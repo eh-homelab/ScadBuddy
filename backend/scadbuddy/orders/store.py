@@ -35,7 +35,6 @@ from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.entities.refs import EntityRef
 from scadbuddy.entities.registry import EntityStore
 from scadbuddy.filament.prints import RunUse, run_uses, runs_uses
-from scadbuddy.inventory.stock import PartsMoved, parts_moved, parts_moves
 from scadbuddy.orders.models import (
     IMPORT_STUCK,
     Actor,
@@ -122,10 +121,9 @@ class CostRows:
     cost_entries: dict[str, list[CostEntry]] = field(default_factory=dict)
     shipping_minor: dict[str, int] = field(default_factory=dict)
     charges: dict[str, list[Charge]] = field(default_factory=dict)
-    #: Each order item's parts (#7067), from its `use` and `return` moves: the known-cost
-    #: ones' ``-sum(amount_minor)``, whether a use not given back is of unknown cost, and
-    #: whether any use is not given back.
-    parts: dict[str, PartsMoved] = field(default_factory=dict)
+    #: The order items that have a `use` or `return` move (#7067). What their parts cost is
+    #: Go's (`orders/costs.py`, `Pricer.moved`).
+    moved_items: set[str] = field(default_factory=set)
 
 
 class UnsetType(Enum):
@@ -2937,14 +2935,15 @@ class OrderStore:
             ).fetchall():
                 charge = Charge.model_validate(row)
                 rows.charges.setdefault(charge.order_id, []).append(charge)
-            # One reading with a re-cost's (`parts_moved`, R-P2-31).
-            items = [
-                r["id"]
+            rows.moved_items.update(
+                r["order_item_id"]
                 for r in c.execute(
-                    "SELECT id FROM order_items WHERE order_id = ANY(%s)", (ids,)
+                    "SELECT DISTINCT order_item_id FROM stock_moves WHERE order_item_id IN"
+                    " (SELECT id FROM order_items WHERE order_id = ANY(%s))"
+                    " AND kind IN ('use', 'return')",
+                    (ids,),
                 ).fetchall()
-            ]
-            rows.parts.update(parts_moved(parts_moves(c, items)))
+            )
         return rows
 
     # -- shipments (§6.3) -------------------------------------------------------------

@@ -24,7 +24,11 @@ from scadbuddy.inventory.core_client import (
     CostAnswer,
     CostQuery,
     CostRefusedError,
+    LineCost,
+    Moved,
     NewestPrice,
+    PartsAnswer,
+    PartsQuery,
     unavailable,
 )
 from scadbuddy.inventory.pricer import GO_DOWN_MEMO, spool_pricer
@@ -70,6 +74,7 @@ from tests.orders.test_cost_entries import usd_rate
 from tests.orders.test_lifecycle import BY, Shop, _slice_quote
 from tests.orders.test_parts_lifecycle import _item as stocked_item
 from tests.orders.test_printing import run_row, settle, started
+from tests.support.costing import go_prices
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -1127,8 +1132,9 @@ async def test_parts_cost_is_the_items_use_and_return_moves(shop: Shop) -> None:
     moves, rounded once; in `cost_minor`, never in `other_minor`."""
     hook = stocked_item(shop, "Silver hook", on_hand=10, cost="599.5")
     order, item = _parts_order(shop, hook)
+    go, prices = go_prices(shop.rows._pool)
 
-    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD)
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, prices)
 
     assert costs is not None
     (line,) = costs.items
@@ -1140,10 +1146,39 @@ async def test_parts_cost_is_the_items_use_and_return_moves(shop: Shop) -> None:
         costs.prints_minor + costs.labour_minor + costs.other_minor + costs.parts_minor
     )
 
+    assert go.moved_calls == [[item.id]]
     shop.lifecycle.unfulfil_item(order.id, item.id, BY)
-    after = await order_costs(shop.rows, NOT_LINKED, order.id, USD)
+    after = await order_costs(shop.rows, NOT_LINKED, order.id, USD, prices)
     assert after is not None
     assert (after.items[0].parts_minor, after.parts_minor) == (0, 0)
+    assert "parts" not in after.items[0].unknown
+
+
+async def test_an_order_with_no_stock_moves_asks_go_nothing(shop: Shop) -> None:
+    order, _ = shop.accepted(quantity=1)
+    go, prices = go_prices(shop.rows._pool, down=True)
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, prices)
+
+    assert costs is not None
+    assert (costs.parts_minor, "parts" in costs.unknown) == (0, False)
+    assert go.moved_calls == []
+
+
+async def test_parts_are_unknown_when_go_does_not_answer(shop: Shop) -> None:
+    """Go out of reach, or no costing at all: an item with stock moves has its parts
+    unknown and 0; the read does not fail."""
+    hook = stocked_item(shop, "Silver hook", on_hand=10, cost="5")
+    order, _ = _parts_order(shop, hook, quantity=1, per_unit=1)
+    go, down = go_prices(shop.rows._pool, down=True)
+
+    for prices in (down, None):
+        costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, prices)
+        assert costs is not None
+        (line,) = costs.items
+        assert (line.parts_minor, "parts" in line.unknown) == (0, True)
+        assert costs.margin_state == "unknown"
+    assert len(go.moved_calls) == 1
 
 
 async def test_an_order_sums_its_items_parts(shop: Shop) -> None:
@@ -1156,14 +1191,15 @@ async def test_an_order_sums_its_items_parts(shop: Shop) -> None:
     order = shop.lifecycle.accept_order(order.id, BY)
     shop.fulfilled(order, shop.get_item(first))
     shop.fulfilled(order, shop.get_item(second))
+    _, prices = go_prices(shop.rows._pool)
 
-    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD)
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, prices)
 
     assert costs is not None
     # 1.5 rounds to 2 and 4.5 to 5: each item rounds once, and the order sums them.
     assert [i.parts_minor for i in costs.items] == [2, 5]
     assert costs.parts_minor == 7
-    margins = order_margins(shop.rows, [shop.get(order)], USD)
+    margins = await asyncio.to_thread(order_margins, shop.rows, [shop.get(order)], USD, prices)
     assert margins[order.id].cost_minor == costs.cost_minor
 
 
@@ -1172,8 +1208,9 @@ async def test_a_cost_unknown_move_makes_parts_unknown(shop: Shop) -> None:
     makes the item's parts unknown, and the margin unknown."""
     bare = stocked_item(shop, "Bare hook", on_hand=0)
     order, _ = _parts_order(shop, bare, quantity=1, per_unit=1)
+    _, prices = go_prices(shop.rows._pool)
 
-    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD)
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, prices)
 
     assert costs is not None
     (line,) = costs.items
@@ -1183,25 +1220,39 @@ async def test_a_cost_unknown_move_makes_parts_unknown(shop: Shop) -> None:
 
 
 async def test_parts_of_an_order_outside_the_shops_currency_are_unknown(shop: Shop) -> None:
-    """Stock costs are in the shop's currency: an order in another one cannot add them."""
+    """Stock costs are in the shop's currency, which Go's answer names: an order in another
+    one cannot add them."""
     hook = stocked_item(shop, "Silver hook", on_hand=10, cost="5")
     order, _ = _parts_order(shop, hook, quantity=1, per_unit=1)
+    with shop.rows._pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO settings (name, value) VALUES ('orders_currency', '\"EUR\"')"
+            " ON CONFLICT (name) DO UPDATE SET value = excluded.value"
+        )
     eur_shop = CostRates(shop_currency="EUR", machine_rate_per_hour="0", labour_per_item="0")
+    _, prices = go_prices(shop.rows._pool)
 
-    costs = await order_costs(shop.rows, NOT_LINKED, order.id, eur_shop)
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, eur_shop, prices)
 
     assert costs is not None
     assert (costs.items[0].parts_minor, "parts" in costs.items[0].unknown) == (0, True)
 
 
-def test_the_profit_report_carries_parts(shop: Shop) -> None:
+async def test_the_profit_report_carries_parts(shop: Shop) -> None:
     hook = stocked_item(shop, "Silver hook", on_hand=10, cost="5")
     order, _ = _parts_order(shop, hook, quantity=1, per_unit=3)
     accepted = shop.get(order).accepted_at
     assert accepted is not None
+    _, prices = go_prices(shop.rows._pool)
 
-    report = profit_report(
-        shop.rows, USD, since=accepted - timedelta(days=1), until=accepted + timedelta(days=1)
+    report = await asyncio.to_thread(
+        lambda: profit_report(
+            shop.rows,
+            USD,
+            since=accepted - timedelta(days=1),
+            until=accepted + timedelta(days=1),
+            prices=prices,
+        )
     )
 
     model, total = report.rows
@@ -1265,6 +1316,21 @@ class Spools:
         self, offer_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
     ) -> list[NewestPrice | None]:
         raise AssertionError("an order's cost asks no price point")
+
+    async def line_costs(
+        self, line_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
+    ) -> list[LineCost | None]:
+        raise AssertionError("an order's cost asks no invoice line")
+
+    async def moved(
+        self, order_item_ids: Sequence[str], *, schedule_to_close: timedelta | None = None
+    ) -> list[Moved]:
+        raise AssertionError("these orders have no stock moves")
+
+    async def parts_unit_costs(
+        self, queries: Sequence[PartsQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[PartsAnswer]:
+        raise AssertionError("an order's cost asks no parts estimate")
 
 
 def lan_attempt(

@@ -32,6 +32,7 @@ from scadbuddy.render.pg_store import MIGRATIONS, migrate
 from scadbuddy.store.refs import BlobRefs
 from tests.conftest import PgPool
 from tests.orders.test_lifecycle import BY, Shop, resolved
+from tests.support.costing import GoRule
 from tests.support.inventory_rows import ItemRows
 
 pytestmark = pytest.mark.requires_postgres
@@ -294,7 +295,7 @@ def test_a_take_too_large_for_an_amount_is_refused(shop: Shop) -> None:
     assert refused.value.slug == "bad_quantity"
     assert shop.go.stock.moves(order_item_id=item.id) == []
     with pytest.raises(LifecycleError) as estimate:
-        shop.lifecycle.parts_unit_cost(item.id, "USD", "USD")
+        shop.lifecycle.parts_unit_costs(item.id, "USD", GoRule(shop.rows._pool).parts_unit_costs)
     assert (estimate.value.slug, estimate.value.unprocessable) == ("bad_quantity", True)
 
 
@@ -311,15 +312,39 @@ def test_the_quote_prices_parts_at_the_fifo_estimate(shop: Shop) -> None:
         BY,
     )
 
+    go = GoRule(shop.rows._pool)
+    parts = go.parts_unit_costs
     # 6 hooks: 4 at 5 and 2 at 8 is 6 each, so 12 a unit; the ring has no lot (unknown,
     # and the estimate says so).
-    assert shop.lifecycle.parts_unit_cost(item.id, "USD", "USD") == (Decimal(12), True)
+    assert shop.lifecycle.parts_unit_costs(item.id, "USD", parts) == (Decimal(12), True)
     # R-P2-33: stock costs are in the shop's currency, so in another one the parts are
-    # unknown; an item with no parts has none to miss.
-    assert shop.lifecycle.parts_unit_cost(item.id, "EUR", "USD") == (Decimal(0), True)
+    # unknown (Go's answer); an item with no parts has none to miss, and Go is not asked.
+    assert shop.lifecycle.parts_unit_costs(item.id, "EUR", parts) == (Decimal(0), True)
+    asked = len(go.parts_calls)
     _, bare = shop.accepted(quantity=1)
-    assert shop.lifecycle.parts_unit_cost(bare.id, "EUR", "USD") == (Decimal(0), False)
-    assert shop.lifecycle.parts_unit_cost("no-such-item", "USD", "USD") == (Decimal(0), False)
+    assert shop.lifecycle.parts_unit_costs(bare.id, "EUR", parts) == (Decimal(0), False)
+    assert shop.lifecycle.parts_unit_costs("no-such-item", "USD", parts) == (Decimal(0), False)
+    assert len(go.parts_calls) == asked
+    [[query]] = go.parts_calls[:1]
+    assert (query.quantity, query.currency) == (3, "USD")
+    assert sorted((str(p.item_id), p.per_unit) for p in query.parts) == sorted(
+        [(hook, 2), (ring, 1)]
+    )
+
+
+def test_the_quotes_parts_are_unknown_when_go_does_not_answer(shop: Shop) -> None:
+    """Go out of reach, or no costing at all: the parts are unknown, and the read goes on."""
+    hook = _item(shop, "Silver hook", on_hand=4, cost="5")
+    order, item = shop.accepted(quantity=1)
+    shop.lifecycle.set_item_parts(order.id, item.id, [ItemPart(item_id=hook, per_unit=1)], BY)
+    down = GoRule(shop.rows._pool, down=True)
+
+    assert shop.lifecycle.parts_unit_costs(item.id, "USD", down.parts_unit_costs) == (
+        Decimal(0),
+        True,
+    )
+    assert shop.lifecycle.parts_unit_costs(item.id, "USD", None) == (Decimal(0), True)
+    assert len(down.parts_calls) == 1
 
 
 def test_an_order_shows_what_it_is_short(shop: Shop) -> None:
@@ -536,10 +561,11 @@ def test_the_estimate_keeps_the_known_share_of_a_mixed_plan(shop: Shop) -> None:
     order, item = shop.accepted(quantity=6)
     shop.lifecycle.set_item_parts(order.id, item.id, [ItemPart(item_id=hook, per_unit=1)], BY)
 
-    assert shop.lifecycle.parts_unit_cost(item.id, "USD", "USD") == (Decimal(4), True)
+    parts = GoRule(shop.rows._pool).parts_unit_costs
+    assert shop.lifecycle.parts_unit_costs(item.id, "USD", parts) == (Decimal(4), True)
     known = _item(shop, "Ring", on_hand=20, cost="2")
     shop.lifecycle.set_item_parts(order.id, item.id, [ItemPart(item_id=known, per_unit=2)], BY)
-    assert shop.lifecycle.parts_unit_cost(item.id, "USD", "USD") == (Decimal(4), False)
+    assert shop.lifecycle.parts_unit_costs(item.id, "USD", parts) == (Decimal(4), False)
 
 
 def test_the_parts_events_name_the_shop_currency(shop: Shop) -> None:

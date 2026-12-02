@@ -694,7 +694,7 @@ class RecostedItem(_Decimals):
     order_id: str | None
     order_item_id: str
     #: The order item's parts cost as job cost reads it (`-sum(amount_minor)` of its
-    #: known-cost `use` and `return` moves, `stock.parts_moved`), before and after.
+    #: known-cost `use` and `return` moves, Go's `costing.PartsCost`), before and after.
     before_minor: Decimal
     after_minor: Decimal
     #: A `use` not given back was of unknown cost, before and after.

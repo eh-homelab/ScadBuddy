@@ -1,8 +1,8 @@
 """The refusals of the inventory routes (#7067): an RFC 9457 problem whose ``type`` ends in
 its ``code``. Since K1 (#6949) the kind, item and stock routes pass scadbuddy-core's
 problems through unchanged (`core_client.py`), with its codes (R-K1-23; the full list is
-Go's `routes/problems.go` `Codes`). `refused` maps the errors of the stock reads Python
-keeps (`inventory/stock.py`) to the same codes; a
+Go's `routes/problems.go` `Codes`). `refused` maps the stock errors Python names
+(`inventory/stock.py`) to the same codes; a
 code shared with the entity routes (`bad_property_schema`, and the entity reference codes) keeps the
 entities' type, so one code has one type."""
 
@@ -52,7 +52,7 @@ _CODES: tuple[tuple[type[Exception], int, str, str], ...] = (
     (LotNotFound, _404, "lot_not_found", "no lot"),
     (UnitNotFound, _404, "unit_not_found", "no unit"),
     (LocationNotFound, _404, "location_not_found", "no location"),
-    # Go's codes (R-K1-23), for the stock reads Python keeps (`estimate_unit_cost`).
+    # Go's codes (R-K1-23).
     (
         WrongTracking,
         _409,

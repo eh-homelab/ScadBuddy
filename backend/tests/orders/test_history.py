@@ -4,6 +4,7 @@ suggested price. Every job's time is pinned: the WSL clock jumps."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -31,6 +32,7 @@ from tests.orders.test_cost_entries import usd_rate
 from tests.orders.test_costs import attempt, priced_order
 from tests.orders.test_lifecycle import BY, Shop, resolved
 from tests.orders.test_parts_lifecycle import _item as stocked_item
+from tests.support.costing import go_prices
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -307,16 +309,29 @@ def test_a_mixed_history_names_filament_from_the_slice_jobs_alone(shop: Shop, po
     assert (answer.main_reason, answer.main_reason_minor) == ("filament", 15)
 
 
-def test_the_items_parts_replace_the_jobs_own_once(shop: Shop, pool: PgPool) -> None:
-    """§11 (#5543), R-P2-27: a job's parts cost (its `use` and `return` moves, #7067) leaves
-    its cost and this item's parts at today's estimate take their place, so they are
-    counted once."""
+async def test_the_items_parts_replace_the_jobs_own_once(shop: Shop, pool: PgPool) -> None:
+    """§11 (#5543), R-P2-27: a job's parts cost (its `use` and `return` moves, #7067, priced
+    by Go) leaves its cost and this item's parts at today's estimate take their place, so
+    they are counted once."""
     hook = stocked_item(shop, "Silver hook", on_hand=10, cost="20")
     job(shop, pool, 3, cost=100, quantity=2, parts=[ItemPart(item_id=hook, per_unit=1)])
+    _, prices = go_prices(shop.rows._pool)
 
-    plain = unit_cost_history(shop.rows, "demo", USD, markup_percent="0", now=NOW)
-    parts = unit_cost_history(
-        shop.rows, "demo", USD, markup_percent="0", now=NOW, parts_unit_minor=Decimal("30.5")
+    plain = await asyncio.to_thread(
+        lambda: unit_cost_history(
+            shop.rows, "demo", USD, markup_percent="0", now=NOW, prices=prices
+        )
+    )
+    parts = await asyncio.to_thread(
+        lambda: unit_cost_history(
+            shop.rows,
+            "demo",
+            USD,
+            markup_percent="0",
+            now=NOW,
+            parts_unit_minor=Decimal("30.5"),
+            prices=prices,
+        )
     )
 
     assert plain.unit_cost_minor == 70

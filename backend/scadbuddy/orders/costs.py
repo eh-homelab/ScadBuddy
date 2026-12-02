@@ -46,11 +46,14 @@ cost is only its entries), nor does a cancelled one, which was never made.
 **Parts** (inventory spec 2026-11-21 §6.6, #7067). An item's parts are what its fulfilment
 took from stock: ``-sum(amount_minor)`` of its ``use`` and ``return`` moves
 (``stock_moves``), each move's cost a snapshot of its lot's cost when it was written,
-rounded once per item; the order sums its items'. A move of unknown cost adds nothing and
+rounded once per item to whole minor units; the order sums its items'. The figure is Go's
+(``costing.Moved``, #9301): one ``Pricer.moved`` call for the items of the rows read that
+have such a move, and none when no item has one. A move of unknown cost adds nothing and
 makes ``parts`` unknown while its use is not given back. Stock costs are in the shop's
-``orders_currency``: for an order in another currency an item with a use not given back
-has ``parts`` unknown and 0. No ``part:`` cost entry exists since #7067 (the parts
-migration converted them), so parts are never counted twice.
+currency, which Go's answer names: for an order in another currency an item with a use not
+given back has ``parts`` unknown and 0. When Go does not answer, or there is no ``prices``,
+an item with such a move has ``parts`` unknown and 0. No ``part:`` cost entry exists since
+#7067 (the parts migration converted them), so parts are never counted twice.
 
 **Charged and margin** (§5). An item is charged its accepted quote's total, nothing once
 it or its order is cancelled, and has no charged figure without an accepted quote. The
@@ -82,12 +85,14 @@ from uuid import UUID
 
 from pydantic import BaseModel, computed_field
 
+from scadbuddy.core.problems import ApiError
 from scadbuddy.inventory import pricer
 from scadbuddy.inventory.core_client import (
     COST_READ_SCHEDULE_TO_CLOSE,
     CostAnswer,
     CostQuery,
     CostRefusedError,
+    Moved,
 )
 from scadbuddy.inventory.pricer import Pricer
 from scadbuddy.orders.currency import minor_exponent
@@ -363,7 +368,8 @@ class _Rows:
     and the price book, read only when an item needs it and then once for them all. With
     ``prices``, the spools that printed the attempts of the orders in ``shop_currency``
     (the currency Go prices in), priced by Go in one call (one per attempt more when Go
-    refuses it, all within ``COST_READ_SCHEDULE_TO_CLOSE``)."""
+    refuses it, all within ``COST_READ_SCHEDULE_TO_CLOSE``), and the parts of the items
+    with stock moves in one more."""
 
     def __init__(
         self,
@@ -380,8 +386,18 @@ class _Rows:
         self.spools: dict[str, Decimal] = {}
         #: The attempts with spools to price that Go did not price.
         self.unpriced: set[str] = set()
+        #: Go's parts of each item with a `use` or `return` move, by item id: none for an
+        #: item Go did not answer for.
+        self.moved: dict[str, Moved] = {}
         if prices is not None and shop_currency is not None:
             self._price([o for o in orders if o.currency == shop_currency], prices)
+        if prices is not None and self.of.moved_items:
+            try:
+                answers = prices.moved(sorted(self.of.moved_items))
+            except ApiError:
+                # The pricer logged it; the parts are unknown and the read does not fail.
+                answers = []
+            self.moved = {m.order_item_id: m for m in answers}
 
     def _price(self, orders: Sequence[Order], prices: Pricer) -> None:
         printed = [
@@ -726,14 +742,17 @@ def _item_cost(
     prints = sum(a.cost_minor for a in attempts)
     others = sum(entry.amount_minor for entry in other)
     parts = 0
-    moved = reader.rows.of.parts.get(item.id)
-    if moved is not None:
-        if not reader.today:
+    if item.id in reader.rows.of.moved_items:
+        moved = reader.rows.moved.get(item.id)
+        if moved is None:
+            # Go did not answer.
+            unknown.append("parts")
+        elif moved.currency != reader.order.currency:
             # Stock costs are in the shop's currency: they cannot be added here.
             if moved.open:
                 unknown.append("parts")
         else:
-            parts = _minor(moved.cost) or 0
+            parts = moved.whole
             if moved.unknown:
                 unknown.append("parts")
     if item.status == "cancelled" or reader.order.status == "cancelled":
@@ -918,7 +937,8 @@ async def order_costs(
     prices: Pricer | None = None,
 ) -> OrderCosts | None:
     """The order's real cost and margin; None for an unknown order. Without ``prices``,
-    no attempt is priced from its spools."""
+    no attempt is priced from its spools, and the parts of an item with stock moves are
+    unknown."""
     costs = await asyncio.to_thread(_read, store, order_id, rates, prices)
     if costs is None:
         return None

@@ -17,6 +17,7 @@ from tests.api.test_orders_lifecycle import fulfil
 from tests.api.test_orders_unfulfil import accepted_order, unfulfil
 from tests.api.test_settings_runtime import _state
 from tests.api.test_versions import SLUG
+from tests.support.costing import install_go_rule
 from tests.support.inventory_rows import insert_item
 from tests.support.order_stock import app_go
 
@@ -79,10 +80,12 @@ def test_a_rule_fills_a_new_item_and_fulfil_takes_its_parts(client: TestClient) 
     assert [(s["name"], s["short"]) for s in parts["short"]] == [("Silver hook", "1")]
 
     fulfil(client, order_id, item_id, 1)
+    go = install_go_rule(client)
 
     costs = client.get(f"/api/v1/orders/{order_id}/costs").json()
     assert costs["items"][0]["cost_entries"] == []
     assert costs["items"][0]["parts_minor"] == 12
+    assert go.moved_calls == [[item_id]]
     assert _on_hand(client, part["id"]) == -1
     refused = client.put(f"/api/v1/orders/{order_id}/items/{item_id}/parts", json={"parts": []})
     assert refused.status_code == 409

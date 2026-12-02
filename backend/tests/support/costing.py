@@ -14,24 +14,39 @@ rules."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from datetime import timedelta
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 from typing import Any
 from uuid import UUID
 
 from fastapi.testclient import TestClient
+from temporalio.client import ActivityFailureError
+from temporalio.exceptions import ApplicationError
 
 from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.filament.component import FILAMENT
 from scadbuddy.inventory.core_client import (
     CostAnswer,
+    CostBadQuantityError,
     CostQuery,
     LineCost,
+    Moved,
     NewestPrice,
+    PartsAnswer,
+    PartsQuery,
     unavailable,
 )
+from scadbuddy.inventory.pricer import Pricer, spool_pricer
+from scadbuddy.inventory.stock import BadQuantity
 from scadbuddy.orders.currency import minor_exponent
 from scadbuddy.orders.integrations import SpoolGroup
 from tests.support.inventory_core import FakeTemporal, Go, install_go
+from tests.support.python_stock import (
+    PartsMoved,
+    estimate_unit_cost,
+    parts_moved,
+    parts_moves,
+)
 
 
 def newest(spools: Iterable[tuple[int, Decimal | None]]) -> CostAnswer:
@@ -104,6 +119,8 @@ class GoRule:
         self.calls: list[list[CostQuery]] = []
         self.offer_calls: list[list[UUID]] = []
         self.line_calls: list[list[UUID]] = []
+        self.moved_calls: list[list[str]] = []
+        self.parts_calls: list[list[PartsQuery]] = []
 
     def _fail_when_down(self) -> None:
         if self.down:
@@ -118,6 +135,71 @@ class GoRule:
         self.line_calls.append(list(line_ids))
         self._fail_when_down()
         return self.lines(line_ids)
+
+    def shop_currency(self) -> str:
+        """Go's ``costing.ShopCurrency``: the setting ``orders_currency``, else USD."""
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT value #>> '{}' AS code FROM settings WHERE name = 'orders_currency'"
+            ).fetchone()
+        return row["code"] if row is not None and row["code"] else "USD"
+
+    def moved(self, order_item_ids: Sequence[str]) -> list[Moved]:
+        """Go's ``costing.Moved``: each order item's parts from its ``use`` and ``return``
+        moves (phase 2's `parts_moved`), ``whole`` rounded half away from zero."""
+        self.moved_calls.append(list(order_item_ids))
+        self._fail_when_down()
+        return self.parts_of(order_item_ids)
+
+    def parts_of(self, order_item_ids: Sequence[str]) -> list[Moved]:
+        currency = self.shop_currency()
+        with self.pool.connection() as conn:
+            found = parts_moved(parts_moves(conn, order_item_ids))
+        answers = []
+        for i in order_item_ids:
+            parts = found.get(i, PartsMoved(Decimal(0), False, False))
+            answers.append(
+                Moved(
+                    order_item_id=i,
+                    cost_minor=parts.cost,
+                    whole=int(parts.cost.quantize(Decimal(1), ROUND_HALF_UP)),
+                    unknown=parts.unknown,
+                    open=parts.open,
+                    currency=currency,
+                )
+            )
+        return answers
+
+    def parts_unit_costs(self, queries: Sequence[PartsQuery]) -> list[PartsAnswer]:
+        """Go's ``costing.PartsCosts``: each part's FIFO estimate (phase 2's
+        `estimate_unit_cost`, which refuses an item counted in units where Go prices it)
+        times its ``per_unit``; 0, and unknown when there are parts, in a currency other
+        than the shop's. A take past what a move's amount holds is `CostBadQuantityError`."""
+        self.parts_calls.append(list(queries))
+        self._fail_when_down()
+        return self.parts(queries)
+
+    def parts(self, queries: Sequence[PartsQuery]) -> list[PartsAnswer]:
+        currency = self.shop_currency()
+        answers = []
+        for query in queries:
+            if query.currency != currency:
+                answers.append(PartsAnswer(unit_cost_minor=Decimal(0), unknown=bool(query.parts)))
+                continue
+            total, unknown = Decimal(0), False
+            with self.pool.connection() as conn:
+                for part in query.parts:
+                    count = Decimal(part.per_unit * query.quantity)
+                    try:
+                        cost, some = estimate_unit_cost(conn, part.item_id, count)
+                    except BadQuantity:
+                        raise CostBadQuantityError(
+                            500, "the inventory activity failed: bad_quantity"
+                        ) from None
+                    total += cost * part.per_unit
+                    unknown = unknown or some
+            answers.append(PartsAnswer(unit_cost_minor=total, unknown=unknown))
+        return answers
 
     def lines(self, line_ids: Sequence[UUID]) -> list[LineCost | None]:
         with self.pool.connection() as conn:
@@ -237,6 +319,45 @@ class GoRule:
         return answers
 
 
+class GoRuleCore:
+    """`GoRule` as the core a `Pricer` asks (`inventory/pricer.py` `SpoolCosts`): each call
+    answers by the rule, or fails as Go out of reach when the rule is ``down``."""
+
+    def __init__(self, rule: GoRule) -> None:
+        self.rule = rule
+
+    async def costs(
+        self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[CostAnswer]:
+        return self.rule(queries)
+
+    async def newest_prices(
+        self, offer_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
+    ) -> list[NewestPrice | None]:
+        return self.rule.newest(offer_ids)
+
+    async def line_costs(
+        self, line_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
+    ) -> list[LineCost | None]:
+        return self.rule.line_costs(line_ids)
+
+    async def moved(
+        self, order_item_ids: Sequence[str], *, schedule_to_close: timedelta | None = None
+    ) -> list[Moved]:
+        return self.rule.moved(order_item_ids)
+
+    async def parts_unit_costs(
+        self, queries: Sequence[PartsQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[PartsAnswer]:
+        return self.rule.parts_unit_costs(queries)
+
+
+def go_prices(pool: Any, *, down: bool = False) -> tuple[GoRule, Pricer]:
+    """A `GoRule` over ``pool`` and a request's `Pricer` over it. Made on the event loop."""
+    rule = GoRule(pool, down=down)
+    return rule, spool_pricer(GoRuleCore(rule))
+
+
 def _rule_type_answer(pool: Any, type_ids: Sequence[UUID], default: Decimal | None) -> CostAnswer:
     with pool.connection() as conn:
         rows = conn.execute(
@@ -269,18 +390,37 @@ def install_go_rule(client: TestClient) -> GoRule:
         assert activity == "inventory.Cost", activity
         queries = [CostQuery.model_validate(q) for q in arg["queries"]]
         offers = [UUID(o) for o in arg.get("offers", [])]
+        lines = [UUID(i) for i in arg.get("lines", [])]
+        order_items: list[str] = list(arg.get("order_items", []))
+        parts = [PartsQuery.model_validate(p) for p in arg.get("parts", [])]
         if queries:
             rule.calls.append(queries)
         if offers:
             rule.offer_calls.append(offers)
+        if lines:
+            rule.line_calls.append(lines)
+        if order_items:
+            rule.moved_calls.append(order_items)
+        if parts:
+            rule.parts_calls.append(parts)
         if rule.down:
             raise RuntimeError("connection refused")
         default = state.settings_store.read({"filament_default_cost_per_kg"})
         answers = rule.answers(queries, default["filament_default_cost_per_kg"]) if queries else []
         points = rule.points(offers)
+        try:
+            priced = rule.parts(parts)
+        except CostBadQuantityError:
+            bad = ApplicationError("bad_quantity", type="bad_quantity", non_retryable=True)
+            return ActivityFailureError(cause=bad)
         return {
             "answers": [a.model_dump(mode="json") for a in answers],
             "prices": [None if p is None else p.model_dump(mode="json") for p in points],
+            "line_costs": [
+                None if c is None else c.model_dump(mode="json") for c in rule.lines(lines)
+            ],
+            "moved": [m.model_dump(mode="json") for m in rule.parts_of(order_items)],
+            "parts": [p.model_dump(mode="json") for p in priced],
         }
 
     install_go(client, FakeTemporal(respond=respond))

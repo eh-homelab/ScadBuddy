@@ -24,6 +24,7 @@ from tests.api.test_orders_unfulfil import accepted_order
 from tests.api.test_printers import create as create_printer
 from tests.api.test_settings_runtime import _state
 from tests.api.test_versions import SLUG
+from tests.support.costing import install_go_rule
 from tests.support.inventory_rows import insert_item
 from tests.support.order_stock import app_go
 
@@ -371,9 +372,11 @@ def test_the_costs_carry_the_parts_taken_from_stock(client: TestClient) -> None:
     parts = {"parts": [{"item_id": hook["id"], "per_unit": 2}]}
     assert client.put(f"/api/v1/orders/{order_id}/items/{item_id}/parts", json=parts).is_success
     fulfil(client, order_id, item_id, 1)
+    go = install_go_rule(client)
 
     costs = client.get(f"/api/v1/orders/{order_id}/costs").json()
 
     assert (costs["items"][0]["parts_minor"], costs["parts_minor"]) == (25, 25)
+    assert go.moved_calls == [[item_id]]
     assert costs["items"][0]["other_minor"] == 0
     assert "parts" not in costs["unknown"]

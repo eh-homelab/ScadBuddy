@@ -3,8 +3,9 @@
 order costs and the spool values), for offers' newest price points (`Pricer.newest`, the
 spool page and the Bambuddy sync), for invoice lines' unit costs (`Pricer.line_costs`, the
 spool page), for order items' parts from their moves (`Pricer.moved`, job cost) and for
-what parts would cost now (`Pricer.parts_unit_costs`, the unit cost history). A request waits on Go out of reach once, and every
-`Pricer` of the process stops asking for ``GO_DOWN_MEMO`` after it."""
+what parts would cost now (`Pricer.parts_unit_costs`, the unit cost history). A request
+waits on Go out of reach once, and every `Pricer` of the process stops asking for
+``GO_DOWN_MEMO`` after it."""
 
 from __future__ import annotations
 
@@ -79,6 +80,9 @@ def forget_go_down() -> None:
 NewestPrices = Callable[[Sequence[UUID]], Sequence[NewestPrice | None]]
 #: Invoice lines' unit costs, in their order: called from the thread a read runs on.
 LineCosts = Callable[[Sequence[UUID]], Sequence[LineCost | None]]
+#: What each query's parts would cost now, in their order: called from the thread a read
+#: runs on.
+PartsUnitCosts = Callable[[Sequence[PartsQuery]], Sequence[PartsAnswer]]
 
 
 class SpoolCosts(Protocol):

@@ -22,7 +22,7 @@ from temporalio.exceptions import ApplicationError
 from scadbuddy.core.problems import ApiError
 from scadbuddy.entities.registry import ENSURE_ENTITY_SQL, EntityStore
 from scadbuddy.inventory.core_client import Done
-from scadbuddy.inventory.stock import BadQuantity, LotNotFound, estimate_unit_cost
+from scadbuddy.inventory.stock import BadQuantity, LotNotFound
 from scadbuddy.orders.models import Actor
 from scadbuddy.orders.stock_activities import OrderStockSteps
 from scadbuddy.orders.stock_start import (
@@ -35,7 +35,7 @@ from scadbuddy.orders.stock_start import (
 )
 from scadbuddy.printers.merge_activities import merge_commit
 from scadbuddy.printers.store import PrinterStore
-from tests.support.python_stock import StockStore
+from tests.support.python_stock import StockStore, estimate_unit_cost
 
 INVENTORY_PROBLEMS = "https://scadbuddy.dev/problems/inventory/"
 

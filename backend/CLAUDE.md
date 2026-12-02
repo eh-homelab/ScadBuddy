@@ -2023,10 +2023,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   tab's `inventory.<Name>` kinds), `kinds.py` (`merged_schema`, `item_schema` and
   `keys_in_use` of the `item_kinds` tree; Go writes the kinds and items now),
   `purchasing_models.py` (the generic purchasing contract, #9006 K3; Go writes the offers and
-  price points), `stock.py` (reads only since #6949 K1 Task 16: `estimate_unit_cost`, and
-  `parts_moved`, the one reader of job cost's parts figure; Go writes every stock row, and
-  `tests/test_no_python_stock_writes.py` keeps it so; phase 2's writes live on as the tests' stand-in
-  for Go, `tests/support/python_stock.py`), `problems.py` (the 4xx problems, `refused`) and
+  price points), `stock.py` (the stock errors only: Go writes every stock row and prices
+  its takes and moves, `costing` reached through `Pricer`, #9301;
+  `tests/test_no_python_stock_writes.py` keeps the writes out; phase 2's writes and arithmetic
+  live on as the tests' stand-in for Go, `tests/support/python_stock.py`), `problems.py` (the 4xx problems, `refused`) and
   `component.py` (`InventoryComponent`).
   Only filament reaches Bambuddy: nothing here calls it, and `bb_sync_plan._suppliers()` keeps a
   supplier made for offers out of it (D16, R-P2-8 to R-P2-10). Tests: `backend/tests/inventory/`.

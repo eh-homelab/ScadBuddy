@@ -39,10 +39,16 @@ from psycopg import errors
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from scadbuddy.core.events import EventBus, OrderChanged, OrderItemChanged, emit
+from scadbuddy.core.problems import ApiError
 from scadbuddy.core.secrets import Kek
-from scadbuddy.inventory.core_client import unavailable
+from scadbuddy.inventory.core_client import (
+    CostBadQuantityError,
+    PartsQuery,
+    PartUse,
+    unavailable,
+)
 from scadbuddy.inventory.models import RecostedItem, RecostResult
-from scadbuddy.inventory.stock import BadQuantity, estimate_unit_cost
+from scadbuddy.inventory.pricer import PartsUnitCosts
 from scadbuddy.orders.models import (
     INVOICE_LINE_SOURCE_PREFIX,
     OPEN_FOR_EDITS,
@@ -5530,40 +5536,43 @@ class Lifecycle:
             if f.accepted_at is not None
         )
 
-    def parts_unit_cost(
-        self, order_item_id: str, currency: str, shop_currency: str
+    def parts_unit_costs(
+        self, order_item_id: str, currency: str, prices: PartsUnitCosts | None
     ) -> tuple[Decimal, bool]:
         """One unit of the order item's parts at what a FIFO take of its quantity would
-        cost now (the plan's Ruling 10, `inventory/stock.py` `estimate_unit_cost`), in the shop's
-        currency, and whether some of it is of unknown cost: the known share is kept and
-        the flag says the rest is missing (R-P2-29). In any other currency stock costs do
-        not apply: the parts are `(0, True)` when the item has any, as job cost reads them
-        (R-P2-33). An item with no parts, or one that does not exist, is `(0, False)`.
-        ``bad_quantity`` (unprocessable) when the take is past what a move's amount holds
+        cost now (the plan's Ruling 10), sold in ``currency``, and whether some of it is of
+        unknown cost: the known share is kept and the flag says the rest is missing
+        (R-P2-29). The figure is Go's (``costing.PartsCosts``, one ``prices`` call), which
+        answers 0 and unknown in a currency other than the shop's (R-P2-33). Go out of reach,
+        or no ``prices``, is `(0, True)`: the parts are unknown and the read goes on. An item
+        with no parts, or one that does not exist, is `(0, False)` and asks nothing.
+        ``bad_quantity`` (unprocessable) when a take is past what a move's amount holds
         (R-P2-16)."""
         item = self.store.item(order_item_id)
         if item is None:
             return Decimal(0), False
         rows = self.parts.item_parts([item.id])[item.id]
-        if currency != shop_currency:
-            return Decimal(0), bool(rows)
-        total = Decimal(0)
-        unknown = False
-        with self.store.transaction() as conn:
-            for row in rows:
-                count = row.per_unit * item.quantity
-                try:
-                    cost, some_unknown = estimate_unit_cost(conn, UUID(row.item_id), Decimal(count))
-                except BadQuantity:
-                    raise LifecycleError(
-                        "bad_quantity",
-                        f"item {item.id} uses {count} of part {row.item_id}: more than one"
-                        " stock move holds at its cost",
-                        unprocessable=True,
-                    ) from None
-                total += cost * row.per_unit
-                unknown = unknown or some_unknown
-        return total, unknown
+        if not rows:
+            return Decimal(0), False
+        if prices is None:
+            return Decimal(0), True
+        query = PartsQuery(
+            parts=[PartUse(item_id=UUID(row.item_id), per_unit=row.per_unit) for row in rows],
+            quantity=item.quantity,
+            currency=currency,
+        )
+        try:
+            [answer] = prices([query])
+        except CostBadQuantityError:
+            raise LifecycleError(
+                "bad_quantity",
+                f"item {item.id} uses more of a part than one stock move holds at its cost",
+                unprocessable=True,
+            ) from None
+        except ApiError:
+            # Logged where it failed (`InventoryCore`, the `Pricer`).
+            return Decimal(0), True
+        return answer.unit_cost_minor, answer.unknown
 
     def recost_lot(
         self, lot_id: UUID, by: Actor, *, request_key: str | None = None

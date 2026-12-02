@@ -1219,8 +1219,10 @@ async def estimate(
         "nothing and sets `parts_unknown`, the known share is kept; in a currency other "
         "than the shop's the parts are 0 and, when the item has any, `parts_unknown`) "
         "replace the past jobs' own parts cost "
-        "(`parts_minor`) in the unit cost and the suggestion. 422 (on `item_id`) when that "
-        "take is past what a stock move's amount holds."
+        "(`parts_minor`) in the unit cost and the suggestion. That figure comes from "
+        "ScadBuddy's costing service; when it does not answer, the parts are 0 and "
+        "`parts_unknown`. 422 (on `item_id`) when that take is past what a stock move's "
+        "amount holds."
     ),
 )
 async def unit_cost(
@@ -1234,16 +1236,17 @@ async def unit_cost(
 ) -> UnitCostHistory:
     check_path(slug, *([item_id] if item_id is not None else []))
     runtime = settings.snapshot().runtime
+    prices = spool_pricer(inventory.core)
     parts_unit: Decimal | None = None
     parts_unknown = False
     if item_id is not None:
         quoted: str = item_id
         try:
             parts_unit, parts_unknown = await asyncio.to_thread(
-                orders.lifecycle.parts_unit_cost,
+                orders.lifecycle.parts_unit_costs,
                 quoted,
                 currency or runtime.orders_currency,
-                runtime.orders_currency,
+                prices.parts_unit_costs,
             )
         except LifecycleError as error:
             # R-P2-30: the take the query's item would make is past what an amount holds.
@@ -1262,7 +1265,7 @@ async def unit_cost(
         currency=currency,
         unit_price_minor=unit_price_minor,
         parts_unit_minor=parts_unit,
-        prices=spool_pricer(inventory.core),
+        prices=prices,
     )
     answer.parts_unknown = parts_unknown
     return answer

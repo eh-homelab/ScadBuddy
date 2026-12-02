@@ -22,6 +22,7 @@ from tests.api.test_orders_lifecycle import fulfil
 from tests.api.test_orders_unfulfil import accepted_order
 from tests.api.test_settings_runtime import _state
 from tests.api.test_versions import SLUG
+from tests.support.costing import install_go_rule
 from tests.support.inventory_core import Go, install_go
 from tests.support.operations import press
 from tests.support.order_stock import app_go
@@ -249,7 +250,14 @@ def test_an_orders_parts_take_from_lots_and_recost_writes_the_order(
     stock = app_go(client).stock
     [use] = stock.moves(item_id=UUID(hook["id"]), limit=1)
     assert (use.kind, use.qty, use.order_item_id) == ("use", Decimal(-2), item_id)
-    # The quote's parts: a FIFO take of 2 from what is left, at 5 each.
+    # Go out of reach: the quote's parts are 0 and unknown, and the read does not fail.
+    unpriced = client.get(
+        "/api/v1/orders/history/unit-cost", params={"slug": SLUG, "item_id": item_id}
+    )
+    assert unpriced.status_code == 200, unpriced.text
+    assert (unpriced.json()["parts_unit_minor"], unpriced.json()["parts_unknown"]) == (0, True)
+    # The quote's parts: a FIFO take of 2 from what is left, at 5 each, as Go prices it.
+    rule = install_go_rule(client)
     history = client.get(
         "/api/v1/orders/history/unit-cost", params={"slug": SLUG, "item_id": item_id}
     ).json()
@@ -258,6 +266,7 @@ def test_an_orders_parts_take_from_lots_and_recost_writes_the_order(
         10,
         False,
     )
+    assert [[q.quantity for q in call] for call in rule.parts_calls] == [[1]]
 
     stock.update_lot(UUID(lot["id"]), LotPatch(unit_cost_minor=Decimal(6)))
     recosted = _post(client, f"/lots/{lot['id']}/recost")
@@ -285,6 +294,7 @@ def test_a_parts_estimate_past_an_amount_is_a_422(client: TestClient) -> None:
     assert client.put(path, json={"parts": [{"item_id": hook["id"], "per_unit": 1000}]}).is_success
     with _state(client).components.get(ORDERS).store.transaction() as conn:
         conn.execute("UPDATE order_items SET quantity = 2000000 WHERE id = %s", (item_id,))
+    install_go_rule(client)
 
     got = client.get("/api/v1/orders/history/unit-cost", params={"slug": SLUG, "item_id": item_id})
 
