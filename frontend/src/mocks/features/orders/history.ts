@@ -68,6 +68,8 @@ export const handlers = [
     const cost = seed.unit_cost_minor + Math.round(parts?.minor ?? 0)
     answer.parts_unit_minor = parts === null ? null : Math.round(parts.minor)
     Object.assign(answer, seed, { unit_cost_minor: cost, suggested_unit_price_minor: suggested(cost, markup, thin), parts_unknown: parts?.unknown ?? false })
+    // Parts of unknown cost make the unit cost estimated, as the API's `unit_cost_history` does.
+    answer.estimated = answer.estimated || answer.parts_unknown
     if (price !== null) {
       const unit = Number(price)
       const percent = unit > 0 ? ((unit - cost) * 100) / unit : null

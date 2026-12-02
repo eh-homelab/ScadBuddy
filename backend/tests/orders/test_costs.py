@@ -74,7 +74,7 @@ from tests.orders.test_cost_entries import usd_rate
 from tests.orders.test_lifecycle import BY, Shop, _slice_quote
 from tests.orders.test_parts_lifecycle import _item as stocked_item
 from tests.orders.test_printing import run_row, settle, started
-from tests.support.costing import go_prices
+from tests.support.costing import GoRule, GoRuleCore, go_prices
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -1165,14 +1165,25 @@ async def test_an_order_with_no_stock_moves_asks_go_nothing(shop: Shop) -> None:
     assert go.moved_calls == []
 
 
+class _OldGo(GoRuleCore):
+    """An older Go that refuses the order items query as ``invalid_input``."""
+
+    async def moved(
+        self, order_item_ids: Sequence[str], *, schedule_to_close: timedelta | None = None
+    ) -> list[Moved]:
+        raise CostRefusedError(500, "the inventory activity failed: unknown field order_items")
+
+
 async def test_parts_are_unknown_when_go_does_not_answer(shop: Shop) -> None:
-    """Go out of reach, or no costing at all: an item with stock moves has its parts
-    unknown and 0; the read does not fail."""
+    """Go out of reach, an older Go that refuses the query (`CostRefusedError`), or no
+    costing at all: an item with stock moves has its parts unknown and 0; the read does not
+    fail."""
     hook = stocked_item(shop, "Silver hook", on_hand=10, cost="5")
     order, _ = _parts_order(shop, hook, quantity=1, per_unit=1)
     go, down = go_prices(shop.rows._pool, down=True)
+    old = spool_pricer(_OldGo(GoRule(shop.rows._pool)))
 
-    for prices in (down, None):
+    for prices in (down, old, None):
         costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, prices)
         assert costs is not None
         (line,) = costs.items

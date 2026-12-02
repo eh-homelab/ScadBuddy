@@ -103,8 +103,9 @@ entries that the moves replace (Ruling 3). Go's costing prices it (`costing.Move
 once per read through `Pricer.moved`, #9301). A `use` of unknown cost that nothing returned
 makes the figure unknown (R-P2-19), and so does Go not answering. The profit report reads
 the same figure (R-P2-31). The quote estimate prices parts at what a FIFO take would cost
-now (`costing.PartsCosts`) and returns `parts_unknown` (R-P2-29), which is true when Go does
-not answer. More in [inventory.md](inventory.md#what-stock-costs-costing-9301).
+now (`costing.PartsCosts`) and returns `parts_unknown` (R-P2-29), which makes the unit
+cost `estimated`. When Go does not answer or refuses the query, `parts_unit_minor` is null,
+`parts_unknown` is true, and each past job keeps its own parts. More in [inventory.md](inventory.md#what-stock-costs-costing-9301).
 
 ## Code
 

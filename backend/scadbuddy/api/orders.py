@@ -1219,9 +1219,11 @@ async def estimate(
         "nothing and sets `parts_unknown`, the known share is kept; in a currency other "
         "than the shop's the parts are 0 and, when the item has any, `parts_unknown`) "
         "replace the past jobs' own parts cost "
-        "(`parts_minor`) in the unit cost and the suggestion. That figure comes from "
-        "ScadBuddy's costing service; when it does not answer, the parts are 0 and "
-        "`parts_unknown`. 422 (on `item_id`) when that take is past what a stock move's "
+        "(`parts_minor`) in the unit cost and the suggestion, and `parts_unknown` makes "
+        "the unit cost `estimated`. That figure comes from ScadBuddy's costing service; "
+        "when it does not answer or refuses the item, `parts_unit_minor` is null, "
+        "`parts_unknown` and `estimated` are true, and each past job keeps its own parts. "
+        "422 (on `item_id`) when that take is past what a stock move's "
         "amount holds."
     ),
 )
@@ -1265,9 +1267,9 @@ async def unit_cost(
         currency=currency,
         unit_price_minor=unit_price_minor,
         parts_unit_minor=parts_unit,
+        parts_unknown=parts_unknown,
         prices=prices,
     )
-    answer.parts_unknown = parts_unknown
     return answer
 
 

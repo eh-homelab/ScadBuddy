@@ -91,10 +91,12 @@ class UnitCostHistory(BaseModel):
     #: How much it exceeded them by, per unit.
     main_reason_minor: Money | None = None
     #: This item's parts per unit at what a FIFO take would cost now, in the unit cost; None
-    #: when not asked about an item.
+    #: when not asked about an item, or when the costing service gave no figure (each job
+    #: then keeps its own parts).
     parts_unit_minor: Money | None = None
     #: Some of those parts would be taken at an unknown cost, left out of
-    #: ``parts_unit_minor`` (R-P2-29).
+    #: ``parts_unit_minor`` (R-P2-29), or there is no figure; it makes the answer
+    #: ``estimated``.
     parts_unknown: bool = False
     #: The settings the figures use.
     markup_percent: str
@@ -197,10 +199,14 @@ def unit_cost_history(
     currency: str | None = None,
     unit_price_minor: Money | None = None,
     parts_unit_minor: Decimal | None = None,
+    parts_unknown: bool = False,
     prices: Pricer | None = None,
 ) -> UnitCostHistory:
     """The model's history in ``currency`` (the shop's by default), and the warning for
-    ``unit_price_minor`` when one is given. Blocking: run it off the event loop. Postgres
+    ``unit_price_minor`` when one is given. ``parts_unit_minor`` is the quoted item's parts
+    per unit at today's estimate, which replace each job's own; with None each job keeps
+    its own. ``parts_unknown`` says some of the quoted item's parts have no known cost, so
+    the unit cost is estimated. Blocking: run it off the event loop. Postgres
     (§8), with ``prices`` one Go call for the spools that printed the jobs (one per attempt more
     when Go refuses it), and no Bambuddy call."""
     currency = currency or rates.shop_currency
@@ -210,6 +216,7 @@ def unit_cost_history(
         markup_percent=markup_percent,
         thin_margin_percent=rates.thin_margin_percent,
         unit_price_minor=unit_price_minor,
+        parts_unknown=parts_unknown,
     )
     jobs = store.fulfilled_items(slug, currency, now - timedelta(days=HISTORY_DAYS), HISTORY_JOBS)
     if not jobs:
@@ -237,9 +244,11 @@ def unit_cost_history(
     answer.units = units
     answer.unit_cost_minor = _per_unit(cost, units)
     # The parts at today's prices replace each job's own, so its unknown parts do not
-    # make the answer estimated.
+    # make the answer estimated; today's parts of unknown cost do.
     swapped = {"parts"} if parts_unit_minor is not None else set()
-    answer.estimated = any(item.estimated or set(item.unknown) - swapped for item, _ in history)
+    answer.estimated = parts_unknown or any(
+        item.estimated or set(item.unknown) - swapped for item, _ in history
+    )
     if over[reason] > 0:
         answer.main_reason = reason
         answer.main_reason_minor = _per_unit(over[reason], units)

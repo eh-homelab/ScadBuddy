@@ -3,6 +3,7 @@ basis, the ledger page, the tags and the summary."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -23,6 +24,7 @@ from scadbuddy.filament.models import (
 )
 from scadbuddy.filament.spools import FilamentDefaults, FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
+from scadbuddy.inventory.core_client import CostRefusedError, LineCost
 from scadbuddy.spools.models import SeenTray
 from tests.conftest import PgPool, open_pg_pool
 from tests.support.costing import GoRule
@@ -344,8 +346,8 @@ def test_a_spool_detail_names_its_invoice(pg_pool: PgPool) -> None:
 
 
 def test_a_spool_detail_names_its_invoice_when_go_is_out_of_reach(pg_pool: PgPool) -> None:
-    """Go out of reach, or no costing at all: the invoice stays and its unit cost is
-    unknown."""
+    """Go out of reach, an older Go that refuses the query (`CostRefusedError`), or no
+    costing at all: the invoice stays and its unit cost is unknown."""
     shop = Shop(pg_pool)
     type_id = shop.type_id()
     line = {"description": "A00-B01", "quantity": 1, "unit_price": "20"}
@@ -356,7 +358,11 @@ def test_a_spool_detail_names_its_invoice_when_go_is_out_of_reach(pg_pool: PgPoo
         ).fetchone()
     assert row is not None
     go = GoRule(pg_pool, down=True)
-    for line_costs in (go.line_costs, None):
+
+    def old_go(line_ids: Sequence[UUID]) -> list[LineCost | None]:
+        raise CostRefusedError(500, "the inventory activity failed: unknown field lines")
+
+    for line_costs in (go.line_costs, old_go, None):
         detail = shop.spools.detail(row["id"], line_costs=line_costs)
         assert detail is not None
         assert detail.invoice is not None

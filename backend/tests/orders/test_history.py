@@ -343,7 +343,7 @@ async def test_the_items_parts_replace_the_jobs_own_once(shop: Shop, pool: PgPoo
 
 def test_the_items_parts_replace_a_jobs_unknown_parts(shop: Shop, pool: PgPool) -> None:
     """A job's parts of unknown cost make the history estimated, unless this item's parts
-    at today's estimate take their place."""
+    at today's estimate take their place and none of those is of unknown cost."""
     ring = stocked_item(shop, "Ring", on_hand=0)
     # The quote's own machine rate, so machine time is not estimated.
     order, item = priced_order(shop, PricingPolicy(machine_rate_per_hour="1"))
@@ -366,3 +366,14 @@ def test_the_items_parts_replace_a_jobs_unknown_parts(shop: Shop, pool: PgPool) 
 
     assert plain.estimated
     assert not parts.estimated
+    # Today's parts of unknown cost make it estimated again.
+    unknown = unit_cost_history(
+        shop.rows,
+        "demo",
+        USD,
+        markup_percent="0",
+        now=NOW,
+        parts_unit_minor=Decimal(2),
+        parts_unknown=True,
+    )
+    assert (unknown.estimated, unknown.parts_unknown) == (True, True)

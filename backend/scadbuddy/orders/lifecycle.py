@@ -5538,14 +5538,15 @@ class Lifecycle:
 
     def parts_unit_costs(
         self, order_item_id: str, currency: str, prices: PartsUnitCosts | None
-    ) -> tuple[Decimal, bool]:
+    ) -> tuple[Decimal | None, bool]:
         """One unit of the order item's parts at what a FIFO take of its quantity would
         cost now (the plan's Ruling 10), sold in ``currency``, and whether some of it is of
         unknown cost: the known share is kept and the flag says the rest is missing
         (R-P2-29). The figure is Go's (``costing.PartsCosts``, one ``prices`` call), which
-        answers 0 and unknown in a currency other than the shop's (R-P2-33). Go out of reach,
-        or no ``prices``, is `(0, True)`: the parts are unknown and the read goes on. An item
-        with no parts, or one that does not exist, is `(0, False)` and asks nothing.
+        answers 0 and unknown in a currency other than the shop's (R-P2-33). Go out of reach
+        or refusing the query, or no ``prices``, is `(None, True)`: no figure, so a caller
+        keeps what it had, and the read goes on. An item with no parts, or one that does
+        not exist, is `(0, False)` and asks nothing.
         ``bad_quantity`` (unprocessable) when a take is past what a move's amount holds
         (R-P2-16)."""
         item = self.store.item(order_item_id)
@@ -5555,7 +5556,7 @@ class Lifecycle:
         if not rows:
             return Decimal(0), False
         if prices is None:
-            return Decimal(0), True
+            return None, True
         query = PartsQuery(
             parts=[PartUse(item_id=UUID(row.item_id), per_unit=row.per_unit) for row in rows],
             quantity=item.quantity,
@@ -5571,7 +5572,7 @@ class Lifecycle:
             ) from None
         except ApiError:
             # Logged where it failed (`InventoryCore`, the `Pricer`).
-            return Decimal(0), True
+            return None, True
         return answer.unit_cost_minor, answer.unknown
 
     def recost_lot(

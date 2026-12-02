@@ -3,6 +3,7 @@ taken from inventory lots when it is fulfilled, given back when it is unfulfille
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -12,6 +13,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
+from scadbuddy.inventory.core_client import CostRefusedError, PartsAnswer, PartsQuery
 from scadbuddy.inventory.models import ItemInput, ReceiveLot, RecostResult
 from scadbuddy.orders import store as store_module
 from scadbuddy.orders.lifecycle import FulfilLine, FulfilmentInput, LifecycleError
@@ -333,18 +335,21 @@ def test_the_quote_prices_parts_at_the_fifo_estimate(shop: Shop) -> None:
 
 
 def test_the_quotes_parts_are_unknown_when_go_does_not_answer(shop: Shop) -> None:
-    """Go out of reach, or no costing at all: the parts are unknown, and the read goes on."""
+    """Go out of reach, an older Go that refuses the parts query, or no costing at all: the
+    parts have no figure and are unknown, and the read goes on."""
     hook = _item(shop, "Silver hook", on_hand=4, cost="5")
     order, item = shop.accepted(quantity=1)
     shop.lifecycle.set_item_parts(order.id, item.id, [ItemPart(item_id=hook, per_unit=1)], BY)
     down = GoRule(shop.rows._pool, down=True)
 
-    assert shop.lifecycle.parts_unit_costs(item.id, "USD", down.parts_unit_costs) == (
-        Decimal(0),
-        True,
-    )
-    assert shop.lifecycle.parts_unit_costs(item.id, "USD", None) == (Decimal(0), True)
+    assert shop.lifecycle.parts_unit_costs(item.id, "USD", down.parts_unit_costs) == (None, True)
+    assert shop.lifecycle.parts_unit_costs(item.id, "USD", None) == (None, True)
     assert len(down.parts_calls) == 1
+
+    def old_go(queries: Sequence[PartsQuery]) -> list[PartsAnswer]:
+        raise CostRefusedError(500, "the inventory activity failed: unknown field parts")
+
+    assert shop.lifecycle.parts_unit_costs(item.id, "USD", old_go) == (None, True)
 
 
 def test_an_order_shows_what_it_is_short(shop: Shop) -> None:

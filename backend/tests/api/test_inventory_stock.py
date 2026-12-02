@@ -12,6 +12,8 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from temporalio.client import ActivityFailureError
+from temporalio.exceptions import ApplicationError
 
 from scadbuddy.inventory.component import INVENTORY, InventoryComponent
 from scadbuddy.inventory.models import LotPatch, ReceiveLot
@@ -23,7 +25,7 @@ from tests.api.test_orders_unfulfil import accepted_order
 from tests.api.test_settings_runtime import _state
 from tests.api.test_versions import SLUG
 from tests.support.costing import install_go_rule
-from tests.support.inventory_core import Go, install_go
+from tests.support.inventory_core import FakeTemporal, Go, install_go
 from tests.support.operations import press
 from tests.support.order_stock import app_go
 
@@ -224,6 +226,21 @@ def test_stock_bodies_pydantic_refuses_never_start(client: TestClient, go: Go) -
 # -- orders ------------------------------------------------------------------------------
 
 
+def _history_without_quoted_parts(client: TestClient, item_id: str) -> None:
+    path = "/api/v1/orders/history/unit-cost"
+    plain = client.get(path, params={"slug": SLUG})
+    quoted = client.get(path, params={"slug": SLUG, "item_id": item_id})
+    assert quoted.status_code == 200, quoted.text
+    got = quoted.json()
+    assert (got["jobs"], got["parts_unit_minor"], got["parts_unknown"], got["estimated"]) == (
+        1,
+        None,
+        True,
+        True,
+    )
+    assert got["unit_cost_minor"] == plain.json()["unit_cost_minor"]
+
+
 @pytest.mark.requires_git
 def test_an_orders_parts_take_from_lots_and_recost_writes_the_order(
     client: TestClient, go: Go
@@ -250,12 +267,13 @@ def test_an_orders_parts_take_from_lots_and_recost_writes_the_order(
     stock = app_go(client).stock
     [use] = stock.moves(item_id=UUID(hook["id"]), limit=1)
     assert (use.kind, use.qty, use.order_item_id) == ("use", Decimal(-2), item_id)
-    # Go out of reach: the quote's parts are 0 and unknown, and the read does not fail.
-    unpriced = client.get(
-        "/api/v1/orders/history/unit-cost", params={"slug": SLUG, "item_id": item_id}
-    )
-    assert unpriced.status_code == 200, unpriced.text
-    assert (unpriced.json()["parts_unit_minor"], unpriced.json()["parts_unknown"]) == (0, True)
+    # Go out of reach, then an older Go that refuses the parts query (`CostRefusedError`):
+    # the quote's parts have no figure, so the job keeps its own parts, the answer is
+    # estimated, and the read does not fail.
+    _history_without_quoted_parts(client, item_id)
+    refused = ApplicationError("unknown field parts", type="invalid_input", non_retryable=True)
+    install_go(client, FakeTemporal(respond=lambda *_: ActivityFailureError(cause=refused)))
+    _history_without_quoted_parts(client, item_id)
     # The quote's parts: a FIFO take of 2 from what is left, at 5 each, as Go prices it.
     rule = install_go_rule(client)
     history = client.get(
