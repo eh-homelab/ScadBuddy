@@ -33,6 +33,7 @@ from scadbuddy.entities.properties import (
     EntityProperty,
     MissingRequiredProperties,
     PropertyChange,
+    PropertyDetail,
     PropertyPatch,
     PropertyValue,
     SchemaChange,
@@ -67,6 +68,9 @@ class EntityPropertyList(BaseModel):
 
 class KindProperties(BaseModel):
     properties: dict[str, dict[str, PropertyValue]]
+    #: Only with `?detail=true` (#8071): each value's unit, method and basis, by ref and key.
+    #: A value with no detail is left out.
+    details: dict[str, dict[str, PropertyDetail]] | None = None
 
 
 class KeyInUse(BaseModel):
@@ -273,10 +277,28 @@ async def get_entity_property_history(
         "and this read is one row per key of those."
     ),
     responses={422: {"description": "`unknown_entity_kind`"}},
+    response_model_exclude_none=True,
 )
-async def list_kind_properties(kind: KindPath, entities: EntitiesDep) -> KindProperties:
-    found = await asyncio.to_thread(entities.properties.of_kind, _kind(kind))
-    return KindProperties(properties=found)
+async def list_kind_properties(
+    kind: KindPath,
+    entities: EntitiesDep,
+    detail: Annotated[
+        bool,
+        Query(
+            description=(
+                "Also give `details`: each value's unit, test method and basis, by ref and "
+                "key (#8071). A value with no detail is left out, and a detail leaves out "
+                "each part that is not known."
+            )
+        ),
+    ] = False,
+) -> KindProperties:
+    name = _kind(kind)
+    if not detail:
+        found = await asyncio.to_thread(entities.properties.of_kind, name)
+        return KindProperties(properties=found)
+    values, details = await asyncio.to_thread(entities.properties.of_kind_detailed, name)
+    return KindProperties(properties=values, details=details)
 
 
 @router.get(

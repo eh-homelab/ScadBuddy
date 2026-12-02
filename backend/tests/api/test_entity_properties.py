@@ -87,6 +87,31 @@ def test_the_kind_read_returns_every_entitys_map(client: TestClient) -> None:
     assert found[two.split(":")[1]] == {"b": "x"}
 
 
+def test_the_kind_read_gives_each_values_detail_only_when_asked(client: TestClient) -> None:
+    """#8071: `?detail=true` adds each value's unit, method and basis; a value with no
+    detail is left out, and so is each part of a detail that is not known."""
+    one, two = _spool_type(client), _spool_type(client)
+    _patch(client, one, {"tensile_strength": 48, "mpn": "M1"})
+    _patch(client, two, {"td": 3})
+    detailed = client.patch(
+        f"/api/v1/entities/{one}/properties",
+        json={"detail": {"tensile_strength": {"unit": "MPa", "basis": "datasheet"}}},
+        headers=press(),
+    )
+    assert detailed.status_code == 200, detailed.text
+
+    plain = client.get("/api/v1/entity-kinds/spool_type/properties").json()
+    assert "details" not in plain
+
+    got = client.get("/api/v1/entity-kinds/spool_type/properties?detail=true")
+    assert got.status_code == 200, got.text
+    body = got.json()
+    ref_one, ref_two = one.split(":")[1], two.split(":")[1]
+    assert body["properties"][ref_one] == {"mpn": "M1", "tensile_strength": 48}
+    assert body["details"][ref_one] == {"tensile_strength": {"unit": "MPa", "basis": "datasheet"}}
+    assert ref_two not in body["details"]
+
+
 def test_a_patch_that_only_removes_on_a_bare_entity_is_empty(client: TestClient) -> None:
     entity = _spool_type(client)
     removed = _patch(client, entity, {"td": None, "mpn": None})
