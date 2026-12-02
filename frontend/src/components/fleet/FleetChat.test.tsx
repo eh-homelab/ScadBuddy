@@ -79,15 +79,13 @@ it('opens another channel, links its GitHub page and names a virtual sender', as
   expect(await screen.findByText('No message in this channel yet.')).toBeInTheDocument()
 })
 
-it('links a sender the registry knows to its session row', async () => {
-  const { user } = renderPage(<FleetPage />)
+it('links a sender the registry knows to its session page', async () => {
+  renderPage(<FleetPage />)
   const shown = await messages('agent-fleet')
   const known = within(shown).getAllByRole('link', { name: 'c8b24e1d' })[0]!
-  expect(known).toHaveAttribute('href', '#fleet-session-c8b24e1d-2d5f-4b20-a63e-32f21dc29980')
+  expect(known).toHaveAttribute('href', '/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980')
   // A handle the registry does not know is shown, not linked.
   expect(within(shown).queryByRole('link', { name: 'f00dcafe' })).not.toBeInTheDocument()
-  await user.click(known)
-  await waitFor(() => expect(document.activeElement?.id).toBe('fleet-session-c8b24e1d-2d5f-4b20-a63e-32f21dc29980'))
 })
 
 it('says when the fleet server serves no chat yet', async () => {

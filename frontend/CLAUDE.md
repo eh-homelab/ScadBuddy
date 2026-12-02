@@ -356,7 +356,7 @@ same way, `vite.config.ts`).
   The Chat (#9465, `components/fleet/FleetChat.tsx`, `chatText.ts`) reads `/fleet/api/channels` and
   `/fleet/api/messages?channel=` (the name percent-encoded, no base64), reads again when the page reads the fleet and on window focus, lays the newest
   page over the older pages read, and draws each message as text (`textParts` links `owner/repo#N`).
-  A sender the registry knows links to its row (`sessionAnchor`). Mocks: `postChatMessage`,
+  A sender the registry knows links to its session page. Mocks: `postChatMessage`,
   `setChatAbsent`; e2e `e2e/fleet.spec.ts`.
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a

@@ -21,7 +21,7 @@ and `GET /api/messages` (`channel`, the name itself in the query; paged back by 
 `before` and `limit`, the newest page first). They read core's
 `GET …/fleet/channels` and `GET …/fleet/channels/{name}/messages` with the `crud.fleet`
 credential, as no agent: no cursor moves and no agent is touched. Each message is drawn as
-text; a sender the registry knows links to its session's row, and an `owner/repo#N` reference
+text; a sender the registry knows links to its session page, and an `owner/repo#N` reference
 and a reference channel's name link to GitHub. The page reads them again when it reads the
 fleet (Refresh and its poll) and when the window gets the focus: no stream that reaches the
 browser carries fleet chat. Direct messages have no read here: the `Store` reads them only as

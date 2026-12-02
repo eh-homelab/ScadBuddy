@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import { ExternalLinkIcon } from 'lucide-react'
 import { FleetAbsentError, readChannelMessages, readChannels, type FleetChannel, type FleetMessage, type FleetSession } from '../../api/fleet'
-import { channelUrl, isHandle, mergeMessages, sessionAnchor, startsRun, textParts } from './chatText'
+import { channelUrl, isHandle, mergeMessages, startsRun, textParts } from './chatText'
 import { PageLoading } from '../PageState'
 import { Spinner } from '../ui/spinner'
 import { formatFullTime, timeAgo } from '../../lib/format'
@@ -14,9 +15,9 @@ import { cn } from '@/lib/utils'
  * session's cursor moves. It reads again each time the page reads the fleet (`readAt`: Refresh
  * and the page's poll) and when the window gets the focus: no stream that reaches the browser
  * carries fleet chat. Every text is drawn as text; a sender whose handle the registry knows
- * links to its session's row (`onShowSession`), and an owner/repo#n reference to GitHub.
+ * links to its session page (`/fleet/sessions/:id`), and an owner/repo#n reference to GitHub.
  */
-export function FleetChat({ sessions, readAt, onShowSession }: { sessions: readonly FleetSession[]; readAt: number | undefined; onShowSession: (sessionId: string) => void }) {
+export function FleetChat({ sessions, readAt }: { sessions: readonly FleetSession[]; readAt: number | undefined }) {
   const chat = useChat(readAt)
   const byHandle = new Map(sessions.flatMap((session) => (session.handle ? [[session.handle, session.session_id] as const] : [])))
 
@@ -56,7 +57,6 @@ export function FleetChat({ sessions, readAt, onShowSession }: { sessions: reado
                 view={chat.view}
                 onOlder={chat.older}
                 byHandle={byHandle}
-                onShowSession={onShowSession}
               />
             )}
           </div>
@@ -101,14 +101,12 @@ function MessagePane({
   view,
   onOlder,
   byHandle,
-  onShowSession,
 }: {
   channel: FleetChannel | undefined
   name: string
   view: ChannelView | undefined
   onOlder: () => void
   byHandle: ReadonlyMap<string, string>
-  onShowSession: (sessionId: string) => void
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const below = useRef<number | null>(null)
@@ -151,7 +149,7 @@ function MessagePane({
             {channel.members.map((handle, index) => (
               <span key={handle}>
                 {index > 0 && ', '}
-                <Sender from={handle} sessionId={byHandle.get(handle)} onShowSession={onShowSession} />
+                <Sender from={handle} sessionId={byHandle.get(handle)} />
               </span>
             ))}
           </p>
@@ -177,7 +175,7 @@ function MessagePane({
         ) : (
           <ol aria-label={`Messages in ${name}, oldest first`} className="flex flex-col">
             {messages.map((message, index) => (
-              <MessageRow key={message.seq} message={message} first={startsRun(messages[index - 1], message)} byHandle={byHandle} onShowSession={onShowSession} />
+              <MessageRow key={message.seq} message={message} first={startsRun(messages[index - 1], message)} byHandle={byHandle} />
             ))}
           </ol>
         )}
@@ -186,13 +184,13 @@ function MessagePane({
   )
 }
 
-function MessageRow({ message, first, byHandle, onShowSession }: { message: FleetMessage; first: boolean; byHandle: ReadonlyMap<string, string>; onShowSession: (sessionId: string) => void }) {
+function MessageRow({ message, first, byHandle }: { message: FleetMessage; first: boolean; byHandle: ReadonlyMap<string, string> }) {
   return (
     <li className={cn('flex flex-col gap-0.5', first ? 'pt-3 first:pt-0' : 'pt-1')}>
       {first ? (
         <div className="flex items-baseline gap-2 text-sm">
           <span className="font-medium">
-            <Sender from={message.from} sessionId={byHandle.get(message.from)} onShowSession={onShowSession} />
+            <Sender from={message.from} sessionId={byHandle.get(message.from)} />
           </span>
           <time dateTime={message.sent_at} title={formatFullTime(Date.parse(message.sent_at))} className="text-xs text-muted-foreground">
             {timeAgo(message.sent_at)}
@@ -218,21 +216,13 @@ function MessageRow({ message, first, byHandle, onShowSession }: { message: Flee
   )
 }
 
-/** A sender: a link to its session's row where the registry knows the handle, else its name. */
-function Sender({ from, sessionId, onShowSession }: { from: string; sessionId: string | undefined; onShowSession: (sessionId: string) => void }) {
+/** A sender: a link to its session page where the registry knows the handle, else its name. */
+function Sender({ from, sessionId }: { from: string; sessionId: string | undefined }) {
   if (sessionId) {
     return (
-      <a
-        href={`#${sessionAnchor(sessionId)}`}
-        onClick={(event) => {
-          event.preventDefault()
-          onShowSession(sessionId)
-        }}
-        className="font-mono text-primary underline-offset-4 hover:underline"
-        title="Show this session"
-      >
+      <Link to={`/fleet/sessions/${sessionId}`} className="font-mono text-primary underline-offset-4 hover:underline" title="Open this session">
         {from}
-      </a>
+      </Link>
     )
   }
   return <span className={isHandle(from) ? 'font-mono' : 'italic'}>{from}</span>

@@ -58,6 +58,3 @@ export const RUN_GAP_MS = 5 * 60_000
 export function startsRun(before: FleetMessage | undefined, message: FleetMessage): boolean {
   return !before || before.from !== message.from || Date.parse(message.sent_at) - Date.parse(before.sent_at) > RUN_GAP_MS
 }
-
-/** The id of a session's row on the Fleet page. */
-export const sessionAnchor = (sessionId: string) => `fleet-session-${sessionId}`
