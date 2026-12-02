@@ -395,6 +395,17 @@ describe('SettingsShell (#2171, #9493)', () => {
     },
   )
 
+  it('says why a page the agent serves is empty while the assistant is set up', async () => {
+    renderSettingsShell(withGhostMcp, { route: '/settings/access/mcp' })
+    expect(await screen.findByRole('status')).toHaveTextContent('Nothing to set on this page yet.')
+  })
+
+  it('says it waits on a page the agent serves while the first answer is out', async () => {
+    Object.assign(availability, { available: false, state: 'checking' })
+    renderSettingsShell(withGhostMcp, { route: '/settings/access/mcp' })
+    expect(await screen.findByRole('status')).toHaveTextContent('Waiting for the assistant service to answer…')
+  })
+
   it.each(['unavailable', 'unreachable'] as const)(
     'shows no "nothing here" notice on an emptied page the agent serves while the assistant is %s',
     async (state) => {
@@ -416,9 +427,11 @@ describe('SettingsShell (#2171, #9493)', () => {
       await user.click(within(pages).getByRole('link', { name: 'Uploads' }))
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
       expect(where()).toBe('/settings/library/uploads')
+      // Focus goes back to the page button, now naming the page chosen, not to the body.
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Library › Uploads' })).toHaveFocus())
     })
 
-    it('closes the sheet when a search result opens', async () => {
+    it('closes the sheet when a search result opens, and leaves the focus on its control', async () => {
       const { user } = renderSettingsShell(fakes, { route: '/settings/library/fonts' })
       await screen.findByLabelText('Gamma')
       await user.click(screen.getByRole('button', { name: 'Library › Fonts' }))
@@ -427,6 +440,7 @@ describe('SettingsShell (#2171, #9493)', () => {
       await user.keyboard('{Enter}')
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
       await waitFor(() => expect(where()).toBe('/settings/library/projects#beta'))
+      expect(screen.getByRole('button', { name: 'Library › Projects & files' })).not.toHaveFocus()
     })
   })
 

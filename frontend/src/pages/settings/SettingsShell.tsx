@@ -163,10 +163,11 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
   const targetPage = pageOf(target)!
   const breadcrumb = `${groupOf(target.group).title} › ${targetPage.title}`
   const [sheetOpen, setSheetOpen] = useState(false)
-  /** Set when a choice in the sheet closes it, so focus is left where the choice put it. */
-  const [sheetChose, setSheetChose] = useState(false)
-  const closeSheet = useCallback(() => {
-    setSheetChose(true)
+  /** Set when a search result closes the sheet: its control takes the focus, not the page button. */
+  const [sheetSearched, setSheetSearched] = useState(false)
+  const closeSheet = useCallback(() => setSheetOpen(false), [])
+  const closeSheetForHit = useCallback(() => {
+    setSheetSearched(true)
     setSheetOpen(false)
   }, [])
 
@@ -231,9 +232,9 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
   }
 
   /** Search above the tree; its results take the tree's place while it holds text. */
-  const column = (onChoose?: () => void) => (
-    <SettingsSearch sections={searchable} onOpen={onChoose}>
-      <SettingsTree location={target} sections={sections} dirtyIds={dirtyIds} hidden={pageHidden} onNavigate={onChoose} />
+  const column = (onPage?: () => void, onHit?: () => void) => (
+    <SettingsSearch sections={searchable} onOpen={onHit}>
+      <SettingsTree location={target} sections={sections} dirtyIds={dirtyIds} hidden={pageHidden} onNavigate={onPage} />
     </SettingsSearch>
   )
 
@@ -252,17 +253,17 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
           <SheetContent
             side="left"
             aria-describedby={undefined}
-            className="w-72 gap-0 overflow-y-auto pb-4"
+            className="gap-0 overflow-y-auto pb-4"
             onCloseAutoFocus={(event) => {
-              // A page or a result was chosen: focus stays where that choice put it.
-              if (sheetChose) event.preventDefault()
-              setSheetChose(false)
+              // A page choice returns focus to the page button; a result's control keeps it.
+              if (sheetSearched) event.preventDefault()
+              setSheetSearched(false)
             }}
           >
             <SheetHeader className="pr-12">
               <SheetTitle>Settings</SheetTitle>
             </SheetHeader>
-            {column(closeSheet)}
+            {column(closeSheet, closeSheetForHit)}
           </SheetContent>
         </Sheet>
       </div>
@@ -318,10 +319,15 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
                       The assistant service is not answering: the settings it serves are hidden until it does.
                     </p>
                   )}
-                  {/* A page the agent serves says why above, or waits for the service's first answer. */}
-                  {allEmpty && !page.servedByAgent && (
+                  {/* One line says why the page is empty. While the service is down, the line above says it. */}
+                  {allEmpty && (!page.servedByAgent || ai.state === 'configured') && (
                     <p role="status" className="text-sm text-muted-foreground">
                       {page.emptyNote ?? 'Nothing to set on this page yet.'}
+                    </p>
+                  )}
+                  {allEmpty && page.servedByAgent && ai.state === 'checking' && (
+                    <p role="status" className="text-sm text-muted-foreground">
+                      Waiting for the assistant service to answer…
                     </p>
                   )}
                   {allEmpty && page.servedByAgent && ai.state === 'not_configured' && (
