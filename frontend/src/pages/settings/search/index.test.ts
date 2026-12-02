@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { Settings } from '../../../api/types'
 import { settingDocs } from '../../../mocks/fixtures'
 import type { SettingsSection } from '../registry'
 import { buildIndex, controlId, keysOf, searchSettings, type SearchEntry } from './index'
@@ -28,8 +29,26 @@ describe('searchSettings', () => {
     expect(searchSettings(entries, 'widgets').map((e) => e.href)).toEqual(['/c', '/b', '/a'])
   })
 
-  it.each(['(', '.*', '   ', ''])('returns nothing for %j', (query) => {
-    expect(searchSettings(index, query)).toEqual([])
+  describe('regex characters and blanks', () => {
+    const docs = {
+      render_timeout: { title: 'Render timeout', description: 'Seconds to wait (then give up).' },
+      public_url: { title: 'Public URL', description: 'Where ScadBuddy is reached.' },
+    } as unknown as Settings['docs']
+    const own = buildIndex(sections, docs, () => false)
+
+    it('matches "(" as plain text', () => {
+      const hits = searchSettings(own, '(')
+      const expected = own.filter((e) =>
+        [e.title, e.help ?? '', e.key ?? '', e.where].join('\n').toLowerCase().includes('('),
+      )
+      expect(hits.length).toBeGreaterThan(0)
+      expect(hits).toHaveLength(expected.length)
+      expect(hits.every((e) => expected.includes(e))).toBe(true)
+    })
+
+    it.each(['.*', '   ', ''])('returns nothing for %j', (query) => {
+      expect(searchSettings(own, query)).toEqual([])
+    })
   })
 })
 
@@ -49,7 +68,10 @@ describe('buildIndex', () => {
     ]
     const built = buildIndex(withEntries, settingDocs, () => false)
     expect(built.find((e) => e.kind === 'control')?.where).toBe('General › Connection')
-    expect(built.find((e) => e.key === 'public_url')?.href).toBe('/settings/general#public-url')
+    const setting = built.find((e) => e.key === 'public_url')
+    expect(setting?.href).toBe('/settings/general#connection')
+    expect(setting?.sectionId).toBe('connection')
+    expect(controlId(withEntries[0]!, 'public_url')).toBe('public-url')
   })
 })
 
@@ -57,6 +79,7 @@ describe('keysOf', () => {
   it('holds the hand-laid keys and no duplicates', () => {
     const keys = keysOf({ id: 'connection', keys: ['public_url', 'extra'] })
     expect(keys).toContain('bambuddy_url')
+    expect(keys).toContain('public_url')
     expect(keys).toContain('extra')
     expect(keys.filter((k) => k === 'public_url')).toHaveLength(1)
   })

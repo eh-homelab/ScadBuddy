@@ -57,7 +57,7 @@ export function buildIndex(
         key,
         sectionId: section.id,
         where,
-        href: `${path}#${controlId(section, key)}`,
+        href,
       })
     }
     for (const entry of section.entries ?? []) {
