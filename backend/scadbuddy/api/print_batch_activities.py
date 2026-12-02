@@ -81,7 +81,8 @@ def _position(raw: dict[str, Any]) -> int:
 
 
 def print_batch_activities(state: Callable[[], AppState]) -> list[Callable[..., Any]]:
-    """The three activities over the app state ``state`` gives when each runs."""
+    """Queue all's activities (plan, each file's step, finish) over the app state
+    ``state`` gives when each runs."""
 
     # Each checks its input before it reads the state.
 
