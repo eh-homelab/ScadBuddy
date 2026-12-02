@@ -11,8 +11,11 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
+from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.auth import check
 from scadbuddy.auth.check import auth_check
+from scadbuddy.auth.component import AUTH
+from scadbuddy.auth.gate import SESSION_COOKIE
 from scadbuddy.auth.models import ANONYMOUS, Caller, PersonalToken, Service
 from scadbuddy.core.problems import install_problem_handlers
 
@@ -33,8 +36,19 @@ def test_the_default_lets_nobody_else_through(client: TestClient) -> None:
     assert body["docs"][NAME]["title"] == "Who else may do what a signed-in person does"
 
 
+BREAK_GLASS = "user:break-glass#break-glass"
+
+
+def _sign_in_break_glass(client: TestClient, app: FastAPI) -> None:
+    auth = getattr(app.state, STATE_ATTR).components.get(AUTH)
+    token, _ = auth.sessions.create(issuer="break-glass", subject="break-glass", kind="break_glass")
+    client.cookies.set(SESSION_COOKIE, token)
+    client.headers["X-ScadBuddy-Request"] = "1"
+
+
 @pytest.mark.requires_postgres
-def test_a_person_sets_and_clears_it(client: TestClient) -> None:
+def test_a_person_sets_and_clears_it(client: TestClient, app: FastAPI) -> None:
+    _sign_in_break_glass(client, app)
     put = client.put(SETTINGS, json={NAME: ["write_token", "delegated", "write_token"]})
     assert put.status_code == 200
     assert put.json()[NAME] == ["delegated", "write_token"]
@@ -52,8 +66,11 @@ def test_an_unknown_entry_is_refused(client: TestClient, value: str) -> None:
 
 @pytest.mark.requires_postgres
 @pytest.mark.parametrize("body", [{NAME: ["write_token"]}, {NAME: None}, {NAME: []}])
-def test_an_agent_cannot_change_it(client: TestClient, body: dict[str, object]) -> None:
-    client.put(SETTINGS, json={NAME: ["delegated"]})
+def test_an_agent_cannot_change_it(
+    client: TestClient, app: FastAPI, body: dict[str, object]
+) -> None:
+    _sign_in_break_glass(client, app)
+    assert client.put(SETTINGS, json={NAME: ["delegated"]}).status_code == 200
     refused = client.put(SETTINGS, json=body, headers=AGENT)
     assert refused.status_code == 403
     assert refused.json()["type"].endswith("person_only")
@@ -138,21 +155,60 @@ def test_the_anonymous_principal_is_unset_by_default(client: TestClient) -> None
 
 
 @pytest.mark.requires_postgres
-def test_a_person_names_the_anonymous_principal_and_clears_it(client: TestClient) -> None:
-    put = client.put(SETTINGS, json={NAME: ["anonymous"], AS: "user:break-glass#break-glass"})
+def test_turning_anonymous_on_stores_the_callers_own_principal(
+    client: TestClient, app: FastAPI
+) -> None:
+    """The principal is never the client's: a body that names another stores the caller's."""
+    _sign_in_break_glass(client, app)
+    put = client.put(SETTINGS, json={NAME: ["anonymous"], AS: ALICE})
     assert put.status_code == 200
     assert put.json()[NAME] == ["anonymous"]
-    assert put.json()[AS] == "user:break-glass#break-glass"
-    assert client.put(SETTINGS, json={AS: ""}).json()[AS] is None
+    assert put.json()[AS] == BREAK_GLASS
+    # A later write of the principal alone changes nothing.
+    assert client.put(SETTINGS, json={AS: ALICE}).json()[AS] == BREAK_GLASS
+    # Turning the entry off clears it.
+    assert client.put(SETTINGS, json={NAME: ["write_token"]}).json()[AS] is None
     assert client.get(SETTINGS).json()[AS] is None
 
 
 @pytest.mark.requires_postgres
-@pytest.mark.parametrize("value", ["has a space", "x" * 301, "tab\there"])
-def test_an_anonymous_principal_that_is_no_principal_is_refused(
-    client: TestClient, value: str
+def test_an_anonymous_caller_cannot_turn_anonymous_on(client: TestClient) -> None:
+    refused = client.put(SETTINGS, json={NAME: ["anonymous"], AS: ALICE})
+    assert refused.status_code == 403
+    assert refused.json()["type"].endswith("person_only")
+    body = client.get(SETTINGS).json()
+    assert body[NAME] == []
+    assert body[AS] is None
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.parametrize(
+    "body",
+    [
+        {NAME: ["anonymous", "delegated", "write_token"]},
+        {NAME: []},
+        {AS: ALICE},
+    ],
+)
+def test_the_anonymous_entry_never_lets_an_anonymous_caller_change_these(
+    client: TestClient, app: FastAPI, body: dict[str, object]
 ) -> None:
-    assert client.put(SETTINGS, json={AS: value}).status_code == 422
+    """Once `anonymous` is on, an anonymous caller still cannot widen or move it."""
+    _sign_in_break_glass(client, app)
+    assert client.put(SETTINGS, json={NAME: ["anonymous"]}).status_code == 200
+    client.cookies.clear()
+    refused = client.put(SETTINGS, json=body)
+    assert refused.status_code == 403
+    assert refused.json()["type"].endswith("person_only")
+    stored = client.get(SETTINGS).json()
+    assert stored[NAME] == ["anonymous"]
+    assert stored[AS] == BREAK_GLASS
+
+
+@pytest.mark.requires_postgres
+def test_a_principal_alone_in_the_body_is_ignored(client: TestClient, app: FastAPI) -> None:
+    _sign_in_break_glass(client, app)
+    assert client.put(SETTINGS, json={AS: ALICE}).status_code == 200
     assert client.get(SETTINGS).json()[AS] is None
 
 

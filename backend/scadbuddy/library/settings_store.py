@@ -587,7 +587,8 @@ class StoredSettings(BambuddyIds):
     #: #9453: the principal an anonymous caller acts as on core's fleet routes while
     #: ``person_routes_also_allow`` names ``anonymous``. ``None`` or empty lets no anonymous
     #: caller through. Read by core only (`tools/go/core/internal/auth/person.go`
-    #: ``PersonAnonymousAsSetting``). A person's to change (`api/settings.py`).
+    #: ``PersonAnonymousAsSetting``). Never the client's: the settings route stores the
+    #: principal of the person who turns ``anonymous`` on (`api/settings.py`).
     person_routes_anonymous_as: str | None = None
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
@@ -994,9 +995,9 @@ class SettingsPatch(BaseModel):
     #: #9412: the callers besides a person signed in themselves that pass core's fleet
     #: ``person`` routes; ``null`` or ``[]`` puts back the default (none). A person's to change.
     person_routes_also_allow: list[PersonAlso] | None = Field(default=None, max_length=4)
-    #: #9453: the principal an anonymous caller acts as on core's fleet routes; ``null`` or
-    #: ``""`` puts back the default (none). Printable ASCII with no space
-    #: (`core/authorship.py` ``_PRINCIPAL``). A person's to change.
+    #: #9453: the principal an anonymous caller acts as on core's fleet routes. The settings
+    #: route drops a value sent here and stores the principal of the person who turns
+    #: ``anonymous`` on (`api/settings.py` ``_person_routes_by_a_person``).
     person_routes_anonymous_as: (
         Annotated[str, StringConstraints(pattern=r"^[\x21-\x7e]{0,300}$")] | None
     ) = None

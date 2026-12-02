@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../../api/client'
 import { mockSettings, setMockSettings } from '../../../mocks/handlers'
+import { mockSignedIn } from '../../../mocks/features/auth'
 import { enter, region as regionNamed, renderSettingsSection } from '../testing'
 import { Component as Administration } from './administration'
 
@@ -253,27 +254,25 @@ describe('Administration activity settings', () => {
     expect(put.mock.calls[1]?.[0]).toMatchObject({ person_routes_also_allow: ['write_token'] })
   })
 
-  it('lets a browser that is not signed in act as the named person, and warns while it is on (#9453)', async () => {
+  it('lets a browser that is not signed in act as the person who turns it on, and warns while it is on (#9453)', async () => {
+    mockSignedIn('break_glass')
     const put = vi.spyOn(api, 'putSettings')
     const { user } = renderSettingsSection(<Administration />)
     await loaded()
     const anonymous = within(region()).getByRole('switch', { name: /not signed in/ })
     expect(anonymous).not.toBeChecked()
     expect(within(region()).queryByRole('alert')).not.toBeInTheDocument()
+    expect(within(region()).getByText('No one')).toBeInTheDocument()
 
     await user.click(anonymous)
-    expect(within(region()).getByRole('alert')).toHaveTextContent(/passes no fleet route until you name/)
-    await enter(user, screen.getByLabelText('Anonymous callers act as'), 'user:break-glass#break-glass')
     expect(within(region()).getByRole('alert')).toHaveTextContent(/Anyone who reaches ScadBuddy past the front door/)
     await user.click(save())
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-    expect(put.mock.calls[0]?.[0]).toMatchObject({
-      person_routes_also_allow: ['anonymous'],
-      person_routes_anonymous_as: 'user:break-glass#break-glass',
-    })
-    await waitFor(async () =>
-      expect((await api.getSettings()).person_routes_anonymous_as).toBe('user:break-glass#break-glass'),
-    )
+    const sent = put.mock.calls[0]?.[0]
+    expect(sent).toMatchObject({ person_routes_also_allow: ['anonymous'] })
+    // The principal is never the page's to send: the API stores the caller's own.
+    expect(sent).not.toHaveProperty('person_routes_anonymous_as')
+    await waitFor(() => expect(within(region()).getByText('user:https://idp.example#alice')).toBeInTheDocument())
   })
 
   it('keeps the retention fields under Advanced', async () => {

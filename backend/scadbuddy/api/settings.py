@@ -46,7 +46,7 @@ from scadbuddy.bambuddy.options import (
 from scadbuddy.bambuddy.print_links import ImportSource
 from scadbuddy.bambuddy.send import SidebarLink
 from scadbuddy.bambuddy.uploads import ProjectTarget
-from scadbuddy.core.authorship import by_a_person
+from scadbuddy.core.authorship import by_a_person, own_session_principal
 from scadbuddy.core.config import LibraryBackend, Slicer, StoreBackend
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.setting_docs import SETTING_DOCS
@@ -720,7 +720,7 @@ async def put_settings(
     _flow_access_by_a_person(patch)
     _front_door_by_a_person(patch, caller)
     _label_printer_by_a_person(patch)
-    _person_routes_by_a_person(patch)
+    patch = _person_routes_by_a_person(patch)
     patch = await asyncio.to_thread(_default_printer, patch, registry)
     if patch.storefront_slice_profile is not None:
         await check_profile(patch.storefront_slice_profile, registry, filament)
@@ -914,21 +914,43 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
         )
 
 
-#: Who besides a person signed in themselves passes core's fleet `person` routes (#9412). A person's
-#: to change, so that no token, agent or delegated session lets itself through.
+#: Who besides a person signed in themselves passes core's fleet `person` routes (#9412, #9453). A
+#: person signed in themselves changes them, so that no token, agent, delegated session or
+#: anonymous caller lets itself through.
 PERSON_ROUTES = frozenset({"person_routes_also_allow", "person_routes_anonymous_as"})
 
 
-def _person_routes_by_a_person(patch: SettingsPatch) -> None:
-    """403 ``person_only`` for a change (or reset) of ``person_routes_also_allow`` by
-    anyone but a person's own session (`core.authorship.by_a_person`)."""
+def _person_routes_by_a_person(patch: SettingsPatch) -> SettingsPatch:
+    """403 ``person_only`` for a change (or reset) of either setting of :data:`PERSON_ROUTES`
+    by anyone but a person signed in themselves with a principal
+    (`core.authorship.own_session_principal`): never an agent, a token, a delegated session,
+    a service or an anonymous caller, in any auth mode.
+
+    ``person_routes_anonymous_as`` is never the client's (#9453): a value or reset sent
+    for it is dropped. A write of ``person_routes_also_allow`` that names ``anonymous``
+    stores the caller's own principal there; any other write of it clears it. So an
+    anonymous caller only ever acts as the person who turned the entry on."""
     touched = (patch.model_fields_set | set(patch.reset)) & PERSON_ROUTES
-    if touched and not by_a_person():
+    # A person signed in themselves only: never an anonymous caller (#9453), which the
+    # `anonymous` entry lets through core's fleet routes and must not let widen itself.
+    if touched and (not by_a_person() or own_session_principal() is None):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            "Only a person changes who passes the person routes: " + ", ".join(sorted(touched)),
+            "Only a person signed in themselves changes who passes the person routes: "
+            + ", ".join(sorted(touched)),
             type_=PERSON_ONLY,
         )
+    anonymous_as = "person_routes_anonymous_as"
+    patch = patch.model_copy(update={"reset": [n for n in patch.reset if n != anonymous_as]})
+    patch.__pydantic_fields_set__.discard(anonymous_as)
+    if "person_routes_also_allow" in patch.model_fields_set:
+        also = patch.person_routes_also_allow or []
+    elif "person_routes_also_allow" in patch.reset:
+        also = []
+    else:
+        return patch
+    principal = own_session_principal() if "anonymous" in also else None
+    return patch.model_copy(update={anonymous_as: principal})
 
 
 #: The label print server (#7170). A person's to change, so that no agent aims a

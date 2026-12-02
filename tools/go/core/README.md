@@ -824,9 +824,12 @@ no credential). Every other `person` route, Python's among them, ignores the set
 No value lets a service, or a `read`, `fleet` or `transcripts` token through.
 
 An anonymous caller passes only as the principal the stored setting `person_routes_anonymous_as`
-names (a JSON string, a principal such as `user:break-glass#break-glass`, which on prod owns the
-fleet tokens: measured with psql on 2026-12-01). With no such principal, `anonymous` lets no one
-through. The gate (`Resolver.personCaller`) puts that principal on the anonymous caller of a
+names (a JSON string). No client writes it: Python's settings route (`api/settings.py`
+`_person_routes_by_a_person`) stores the principal of the person signed in themselves who saves
+`anonymous` (a break-glass session's is `user:break-glass#break-glass`, which on prod owns the
+fleet tokens: measured with psql on 2026-12-01), clears it when `anonymous` goes, and refuses
+either setting to every other caller, an anonymous one included, so the allowance never widens
+itself. With no such principal, `anonymous` lets no one through. The gate (`Resolver.personCaller`) puts that principal on the anonymous caller of a
 route that sets `PersonAlso`, and only when the request carries `X-ScadBuddy-Request: 1` or the
 route is a scriptless GET, so another site's page cannot act as it. The `fleet.transcripts` read
 routes (`Files.Public`'s reads) set `PersonAlso` too, and `fleet` `readers` takes their reader

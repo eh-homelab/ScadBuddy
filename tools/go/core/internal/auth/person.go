@@ -21,7 +21,10 @@ const PersonAlsoSetting = "person_routes_also_allow"
 
 // PersonAnonymousAsSetting is the stored setting that names the principal an anonymous caller
 // acts as while PersonAlsoSetting names AlsoAnonymous (#9453): a JSON string. No row, an empty
-// string or a value that is not a principal lets no anonymous caller through.
+// string or a value that is not a principal lets no anonymous caller through. No client writes
+// it: Python's settings route (api/settings.py _person_routes_by_a_person) stores the principal
+// of the person signed in themselves who turns AlsoAnonymous on, and refuses both settings to
+// every other caller. Core serves no write of either.
 const PersonAnonymousAsSetting = "person_routes_anonymous_as"
 
 // The entries PersonAlsoSetting may hold.
