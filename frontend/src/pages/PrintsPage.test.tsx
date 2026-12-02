@@ -4,7 +4,7 @@ import { Route, Routes, useLocation, useNavigate, useParams } from 'react-router
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Output, PrinterNow, PrintPage, PrintProgress, PrintSummary } from '../api/types'
 import { QUEUE_SHOWN } from '../components/prints/liveJobs'
-import { NOW_POLL_MS } from '../components/prints/NowPrinting'
+import { NOW_POLL_MS } from '../components/printers/usePrintersNow'
 import { REFRESH_AGAIN_MS } from '../components/prints/PrintHistory'
 import { PRINTERS_NOW, setPrintersNow } from '../mocks/features/printersNow'
 import { PRINT_QUEUE, setPrintQueue } from '../mocks/features/printQueue'

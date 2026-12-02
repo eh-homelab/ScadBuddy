@@ -11,7 +11,8 @@ import type * as Embed from '../../lib/embed'
 import type { PrinterNow } from '../../api/types'
 import { LiveJobItem } from './LiveJobItem'
 import { liveJobs } from './liveJobs'
-import { NOW_POLL_MS, NOW_SIGNAL_MS, PrinterStrip, usePrintersNow } from './NowPrinting'
+import { NOW_POLL_MS, NOW_SIGNAL_MS, usePrintersNow } from '../printers/usePrintersNow'
+import { PrinterStrip } from './NowPrinting'
 import { mergeCards } from './nowCards'
 
 /**

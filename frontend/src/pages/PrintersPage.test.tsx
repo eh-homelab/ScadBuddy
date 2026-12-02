@@ -4,7 +4,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from '../api/client'
 import type { AmsUnitView } from '../api/types'
 import type { NowCard } from '../components/prints/nowCards'
-import type * as NowPrinting from '../components/prints/NowPrinting'
+import type * as PrintersNow from '../components/printers/usePrintersNow'
 import { server } from '../mocks/server'
 import { H2C, ONE_NOZZLE_UNITS, amsFor, dryingHt, setMockAms } from '../mocks/features/printerAmsSlots'
 import { setLanLinked, setMockPrinterModel } from '../mocks/features/printers'
@@ -23,8 +23,8 @@ const H2C_NAME = '3DP-31B-598'
  * Undefined: the real read.
  */
 const strip = vi.hoisted(() => ({ now: undefined as { cards: NowCard[] | null; error: string | null } | undefined }))
-vi.mock('../components/prints/NowPrinting', async (importOriginal) => {
-  const real = await importOriginal<typeof NowPrinting>()
+vi.mock('../components/printers/usePrintersNow', async (importOriginal) => {
+  const real = await importOriginal<typeof PrintersNow>()
   return {
     ...real,
     usePrintersNow: () => {
