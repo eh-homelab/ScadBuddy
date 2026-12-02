@@ -26,6 +26,7 @@ from scadbuddy.analyzers.model import (
     change,
     diff_digest,
 )
+from scadbuddy.api.accepted_fixes import analysis_request
 from scadbuddy.bambuddy.print_run import PrintRunRequest
 from scadbuddy.bambuddy.runs import run_key
 from scadbuddy.core.problems import ApiError
@@ -150,6 +151,8 @@ def test_an_unverified_target_is_refused_never_dropped() -> None:
         [change("print_options", "quantity", 3, sources=[SOURCE])],
         [change("print_request", "printer_id", 2, sources=[SOURCE])],
         [change("print_options", "preheat_chamber_target_override", 99, sources=[SOURCE])],
+        # A process setting with no value to set.
+        [change("process_overrides", "enable_support", None, sources=[SOURCE])],
         # Two fixes disagreeing on one setting.
         [
             change("print_options", "timelapse", True, sources=[SOURCE]),
@@ -170,3 +173,12 @@ def test_no_fixes_keep_the_run_key_and_fixes_are_one_key_in_any_order() -> None:
     assert one.accepted_fixes == [DECISION_ID, "b" * 32]
     assert run_key("o", one) == run_key("o", _request(accepted_fixes=[DECISION_ID, "b" * 32]))
     assert run_key("o", one) != run_key("o", plain)
+
+
+def test_the_analysis_takes_the_prints_supports_and_process_settings() -> None:
+    request = _request(supports={"enabled": True}, process_overrides={"enable_support": "0"})
+    analysis = analysis_request(request)
+    assert analysis.supports == request.supports
+    assert analysis.process_overrides == request.process_overrides
+    # The override wins, as the run sends it.
+    assert analysis.supports_asked() is False

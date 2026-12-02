@@ -257,12 +257,13 @@ own (AI spec §11; issue #284). The run already slices then queues, so an
 accepted diff lands on that same request:
 
 1. Filament-level settings go in `filament_overrides` on the queue item.
-2. Process-level settings become a derived local preset.
+2. Process-level settings go in the request's own `process_overrides` (#2998),
+   over any value the request sets.
 3. The 3MF's `project_settings.config` is used only if it is shown to beat the
    resolved process preset. Main spec §3 measured the preset winning.
 
-Each of these is on AI spec §3.2's "to verify" list, so don't rely on any of them
-until a PR verifies it. Analyzer sessions can read and propose, but they can't
+The first and third are on AI spec §3.2's "to verify" list, so don't rely on them
+until a PR verifies them. Analyzer sessions can read and propose, but they can't
 send or print (issue #284, "Agent-mode analyzers"). Every proposed value needs a
 source. A value without one is the analyzer's judgement, and is never applied
 automatically (AI spec §2, D10).

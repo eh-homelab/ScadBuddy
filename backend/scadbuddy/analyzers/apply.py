@@ -130,7 +130,11 @@ def amend(request: PrintRunRequest, changes: Sequence[SettingChange]) -> PrintRu
             options[item.setting] = item.proposed
         elif item.target == "print_request" and item.setting in REQUEST_SETTINGS:
             choices[REQUEST_SETTINGS[item.setting]] = item.proposed
-        elif item.target == "process_overrides" and item.proposed is not None:
+        elif item.target == "process_overrides":
+            if item.proposed is None:
+                raise _unapplicable(
+                    f"a fix cannot set {item.setting!r} [process_overrides] to no value"
+                )
             process[item.setting] = item.proposed
         else:
             raise _unapplicable(f"a print has no {item.setting!r} [{item.target}] a fix can set")

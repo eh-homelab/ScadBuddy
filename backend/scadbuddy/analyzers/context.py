@@ -30,7 +30,9 @@ from scadbuddy.bambuddy.filaments import (
 from scadbuddy.bambuddy.models import Printer
 from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.prime_tower_choice import PrimeTowerChoice
+from scadbuddy.bambuddy.process_overrides import ProcessOverrides, normalised_overrides
 from scadbuddy.bambuddy.resolver import TIERS, PrintChoices, printer_preset_name
+from scadbuddy.bambuddy.supports import SupportsChoice
 from scadbuddy.library.outputs import OutputMeta
 from scadbuddy.render.geometry import GeometryAnalysis
 from scadbuddy.render.plate import PlateGeometry
@@ -91,9 +93,24 @@ class AnalysisRequest(BaseModel):
     #: room for a tower over a file that states it off (#3770) only when this turns it on,
     #: as the send does. Omitted leaves the tower to the file.
     prime_tower: PrimeTowerChoice | None = None
+    #: The print's supports (`PrintRunRequest.supports`, #1899) and its process settings
+    #: (`PrintRunRequest.process_overrides`, #2998). SB1003 reads whether they turn
+    #: supports on (`supports_asked`).
+    supports: SupportsChoice | None = None
+    process_overrides: ProcessOverrides | None = None
     #: What reading a library file's 3MF for the mesh checks may spend (#2087), each
     #: omitted budget the setting's; none past its ceiling.
     read_budget: ReadBudgetOverride | None = None
+
+    def supports_asked(self) -> bool | None:
+        """Whether the print turns supports on or off: an ``enable_support`` process
+        override wins over the ``supports`` choice, as the run sends them
+        (``bambuddy/process_overrides.py``). ``None`` leaves it to the template and the
+        process preset."""
+        value = (normalised_overrides(self.process_overrides) or {}).get("enable_support")
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true"}
+        return None if self.supports is None else self.supports.enabled
 
     @model_validator(mode="after")
     def _one_plate_is_plate_id(self) -> AnalysisRequest:
