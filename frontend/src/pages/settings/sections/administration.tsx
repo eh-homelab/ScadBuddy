@@ -32,6 +32,9 @@ export const id = 'administration'
 export const area: AreaId = 'system'
 export const title = 'Administration'
 export const order = 20
+/** Shown here read-only; the form does not save it. */
+export const keys = ['person_routes_anonymous_as'] as const
+
 export const fieldIds = {
   activity_follow: 'activity-follow',
   activity_ttl_seconds: 'activity-ttl',
