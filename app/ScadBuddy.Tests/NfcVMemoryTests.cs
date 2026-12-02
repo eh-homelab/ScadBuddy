@@ -292,7 +292,9 @@ public class NfcVMemoryTests
 		}));
 		aStarted.Wait();
 		// Tap A's settle is still running: tap B settles all the same.
-		var b = await Task.Run(() => settles.Once(tapB, () => new TapSettle(JournalOutcome.Done, Failed: false)));
+		// A shared lock would block tap B behind tap A: the bounded wait fails the test, not hangs it.
+		var b = await Task.Run(() => settles.Once(tapB, () => new TapSettle(JournalOutcome.Done, Failed: false)))
+			.WaitAsync(TimeSpan.FromSeconds(10));
 		Assert.Equal(JournalOutcome.Done, b.Outcome);
 		Assert.False(a.IsCompleted);
 		releaseA.Set();
