@@ -2174,7 +2174,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   written; the quote is of it (`revision_id` in the operation's request;
   409 `revision_superseded` once another is current, the record's locked check
   included; a cart is refused `order_not_submitted` first). The page (#4673 PR 4): the
-  row's "Slice…" and the drawer's print setups (`QuoteEditor`, `printSetups.ts`,
+  row's "Quote from a slice…" and the drawer's print setups (`QuoteEditor`, `printSetups.ts`,
   `DesignInputs.tsx` for the inputs), each plate's image from the quote's sliced file
   (`GET …/quotes/{quote}/plates/{plate}/thumbnail`, `quote.py` `plate_image`). The lifecycle drops the quote holders §3.4 releases
   after each commit, and `housekeeping_reap_quote_holds` (both Schedules, behind its patch)
@@ -2184,7 +2184,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `price_book_set` and `order_estimate`. Frontend: the Settings page's Orders section
   (`components/orders/FilamentsEditor.tsx`), `PrintPicker`'s `quote` mode with
   `SlotPricing` in each slot's panel and `QuoteSupport` (both
-  `components/orders/QuoteFilaments.tsx`; "Slice…" in `QuoteEditor`), and the estimate in
+  `components/orders/QuoteFilaments.tsx`; "Quote from a slice…" in `QuoteEditor`), and the estimate in
   `AddToOrderDialog`; mocks `src/mocks/features/orders/priceBook.ts`.
   An item's render (#6324, order operations spec §5 "#6324, as built"): the
   `order_item_render` kind of `operations.py` on the `library` queue (`POST
@@ -2194,7 +2194,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   pipeline's render under `later_output_id` (`kit_output_id`, or the storefront's ids for a
   line that holds the storefront's output, #8481; #5701 PR 5, `outputs_for_reference`). A
   storefront line takes the output its slice saved (`storefront_output`) at add or submit,
-  and its render takes it too, with no render job. "Slice…" on an item with a design
+  and its render takes it too, with no render job. "Quote from a slice…" on an item with a design
   and no output starts it, then opens the print dialog on the new output (`useSliceQuotes`
   `render`, the run's `stage` `rendering`); the agent's `order_item_quote` needs none.
   Attachments (#4251, spec §6.2 "As built"): any file on an order, a line item or a print attempt,

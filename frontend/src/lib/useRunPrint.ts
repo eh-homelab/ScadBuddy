@@ -33,7 +33,7 @@ const NO_WARNINGS: FilamentWarning[] = []
  * the warnings that say in plain words why the run failed. Only an entry with a kind and a
  * message is kept.
  */
-function problemWarnings(problem: Problem): FilamentWarning[] {
+export function problemWarnings(problem: Problem): FilamentWarning[] {
   const { warnings } = problem
   if (!Array.isArray(warnings)) return NO_WARNINGS
   return warnings.filter(
@@ -407,5 +407,6 @@ export function useRunPrint({
     setUnanswered(null)
   }
 
-  return { run, running, runError, runWarnings, refused, result, unanswered, reset }
+  // #9476: a batch step remembers the model's choices at Next, and an item's print the bed type.
+  return { run, running, runError, runWarnings, refused, result, unanswered, reset, rememberChoices, rememberBedType }
 }
