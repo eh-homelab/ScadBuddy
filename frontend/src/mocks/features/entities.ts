@@ -1,5 +1,5 @@
 import { HttpResponse, http } from 'msw'
-import type { EntityAttachment, EntityLink, EntityLinkInput, EntityLinkPatch, EntityAttachmentPatch, EntityProperty, PropertyChange, PropertyValue } from '../../components/entities/api'
+import type { EntityAttachment, EntityLink, EntityLinkInput, EntityLinkPatch, EntityAttachmentPatch, EntityProperty, PropertyChange, PropertyDetail, PropertyValue } from '../../components/entities/api'
 import { ORDER_KINDS, PRINT_ARCHIVE, REQUIRED_KINDS, entityParts, hasValue } from '../../components/entities/api'
 import { THUMBNAILED } from '../../components/entities/attachmentMedia'
 import { parts, sha256, sniff } from './orders/attachments'
@@ -35,6 +35,22 @@ function seededSchemas(): Record<string, Record<string, unknown>> {
       },
     },
     spool: { type: 'object', properties: { lot_number: { type: 'string', description: 'Lot or batch number printed on the label' } } },
+    // #8070, `20261202T0412Z_catalog_value_basis.sql`: a material's usual datasheet values.
+    material: {
+      type: 'object',
+      properties: {
+        tensile_strength: { type: 'number', title: 'Tensile strength', description: 'Usual unit MPa. Usual test ISO 527 (ASTM D638).' },
+        elongation_at_break: { type: 'number', title: 'Elongation at break', description: 'Usual unit %. Usual test ISO 527 (ASTM D638).' },
+        flexural_strength: { type: 'number', title: 'Flexural strength', description: 'Usual unit MPa. Usual test ISO 178 (ASTM D790).' },
+        flexural_modulus: { type: 'number', title: 'Flexural modulus', description: 'Usual unit MPa. Usual test ISO 178 (ASTM D790).' },
+        heat_deflection_temp: {
+          type: 'number',
+          title: 'Heat deflection temperature',
+          description: 'Usual unit °C. Usual test ISO 75; give the load in the method, such as ISO 75 at 0.45 MPa.',
+        },
+        impact_strength: { type: 'number', title: 'Impact strength', description: 'Usual unit kJ/m². Usual test ISO 179 (Charpy).' },
+      },
+    },
   }
 }
 
@@ -472,10 +488,12 @@ export const handlers = [
     const entity = refOf(params)
     const { kind } = entityParts(entity)
     if (kind === PRINT_ARCHIVE) return noProperties(request, kind)
-    const body = (await request.json()) as { set?: Record<string, unknown> }
-    const set = body.set
-    if (!set || typeof set !== 'object' || Object.keys(set).length === 0 || Object.keys(body).some((k) => k !== 'set')) {
-      return problem(request, 422, 'set: the patch sets or removes at least one key')
+    const body = (await request.json()) as { set?: Record<string, unknown>; detail?: Record<string, PropertyDetail> }
+    const set = body.set ?? {}
+    const detail = body.detail ?? {}
+    // #8070: `set`, `detail` or both.
+    if (typeof set !== 'object' || typeof detail !== 'object' || Object.keys(set).length + Object.keys(detail).length === 0 || Object.keys(body).some((k) => k !== 'set' && k !== 'detail')) {
+      return problem(request, 422, 'send `set`, `detail` or both')
     }
     if (Object.keys(set).length > MAX_KEYS) return problem(request, 422, `set: the patch names at most ${MAX_KEYS} keys`)
     entityMock.propertyPatches.push({ entity, set })
@@ -491,7 +509,17 @@ export const handlers = [
     const before = entityMock.properties.get(entity) ?? []
     const kept = before.filter((p) => !(p.key in set))
     for (const [key, value] of Object.entries(set)) {
-      if (value !== null) kept.push({ key, value: value as PropertyValue, source: 'manual', updated_at: now(), updated_by: BROWSER })
+      if (value === null) continue
+      // #8070: the same value keeps its detail; a new one clears it.
+      const old = before.find((p) => p.key === key)
+      const same = old !== undefined && JSON.stringify(old.value) === JSON.stringify(value)
+      kept.push({ key, value: value as PropertyValue, source: 'manual', updated_at: now(), updated_by: BROWSER, ...(same ? { unit: old.unit, method: old.method, basis: old.basis } : {}) })
+    }
+    // A detail is written after the values, and needs a value then.
+    for (const [key, one] of Object.entries(detail)) {
+      const at = kept.findIndex((p) => p.key === key)
+      if (at < 0) return coded(request, 422, 'bad_property_value', `property '${key}': a detail needs a value: set the key first`)
+      kept[at] = { ...kept[at]!, unit: one.unit ?? null, method: one.method ?? null, basis: one.basis ?? null, updated_at: now() }
     }
     // `MAX_KEYS`: an entity already past it (a printer merge) can still remove and change keys.
     if (kept.length > Math.max(MAX_KEYS, before.length)) {
