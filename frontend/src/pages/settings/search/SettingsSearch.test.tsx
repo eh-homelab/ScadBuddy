@@ -9,7 +9,7 @@ import type { SettingsSection } from '../registry'
 import { renderSettingsSection, renderSettingsShell } from '../testing'
 import { SettingsSearch } from './SettingsSearch'
 
-// The search field in the Settings column: results replace the area list, Enter opens a
+// The search field in the Settings column: results replace the tree, Enter opens a
 // result, and a setting's own control is focused and marked once it is in the page.
 
 function Where() {
@@ -43,13 +43,13 @@ const sections: readonly SettingsSection[] = [
   { id: 'rendering', group: 'library', page: 'rendering', title: 'Rendering', order: 10, Component: Rendering },
 ]
 
-const areas = () => screen.queryByRole('navigation', { name: 'Settings areas' })
+const tree = () => screen.queryByRole('navigation', { name: 'Settings pages' })
 const field = () => screen.findByRole('combobox', { name: 'Search settings' })
 
 describe('SettingsSearch', () => {
   afterEach(() => localStorage.clear())
 
-  it('lists a match with its place, in place of the area list', async () => {
+  it('lists a match with its place, in place of the tree', async () => {
     const user = userEvent.setup()
     renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
     await user.type(await field(), 'render timeout')
@@ -57,7 +57,7 @@ describe('SettingsSearch', () => {
     const first = within(list).getAllByRole('option')[0]
     expect(first).toHaveTextContent('Render timeout')
     expect(first).toHaveTextContent('Library › Rendering & preview')
-    expect(areas()).toBeNull()
+    expect(tree()).toBeNull()
   })
 
   it('opens the result with Enter: the address, then the control focused and marked', async () => {
@@ -71,7 +71,7 @@ describe('SettingsSearch', () => {
     await waitFor(() => expect(control).toHaveFocus())
     expect(control).toHaveAttribute('data-search-hit')
     expect(screen.queryByRole('listbox')).toBeNull()
-    expect(areas()).not.toBeNull()
+    expect(tree()).not.toBeNull()
     await waitFor(() => expect(control).not.toHaveAttribute('data-search-hit'), { timeout: 3500 })
   })
 
@@ -88,7 +88,7 @@ describe('SettingsSearch', () => {
     expect(options[0]).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('clears with Escape and shows the area list again', async () => {
+  it('clears with Escape and shows the tree again', async () => {
     const user = userEvent.setup()
     renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
     const input = await field()
@@ -97,7 +97,7 @@ describe('SettingsSearch', () => {
     await user.keyboard('{Escape}')
     expect(input).toHaveValue('')
     expect(screen.queryByRole('listbox')).toBeNull()
-    expect(areas()).not.toBeNull()
+    expect(tree()).not.toBeNull()
   })
 
   it('says when nothing matches', async () => {
@@ -108,7 +108,7 @@ describe('SettingsSearch', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
   })
 
-  it('keeps a dirty section dirty and asks nothing when a result opens another area', async () => {
+  it('keeps a dirty section dirty and asks nothing when a result opens another page', async () => {
     const user = userEvent.setup()
     renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
     await user.type(await screen.findByLabelText('Draft text'), 'x')
@@ -117,7 +117,7 @@ describe('SettingsSearch', () => {
     await user.keyboard('{Enter}')
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/library/rendering#rendering'))
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    const bambuddy = within(areas()!).getByRole('link', { name: /Bambuddy/ })
+    const bambuddy = within(tree()!).getByRole('link', { name: /Bambuddy/ })
     expect(within(bambuddy).getByLabelText('unsaved')).toBeInTheDocument()
   })
 

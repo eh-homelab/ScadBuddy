@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ChevronDownIcon } from 'lucide-react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useAiAvailability } from '../../agent/chat/availability'
 import { McpAuthBanner } from '../../components/McpAuthBanner'
@@ -13,10 +14,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem } from '@/components/ui/sidebar'
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AGENT_FIELD_HOME, SettingsAgentProvider } from './agentFields'
 import { BambuddyResourcesProvider } from './bambuddyResources'
@@ -27,17 +27,19 @@ import { SettingsDirtyProvider, useDirtySections, useLeaveHolds } from './dirty'
 import {
   foldIdsOf,
   groupOf,
-  GROUPS,
   pageHref,
+  pageOf,
   PAGES,
   resolveLocation,
+  sectionId,
   SECTION_REGISTRY,
   type PageRef,
   type SettingsPage,
   type SettingsSection,
 } from './registry'
 import { SettingsSearch } from './search/SettingsSearch'
-import { sectionId, useSectionNav } from './sectionNav'
+import { SettingsTree } from './SettingsTree'
+import { useSectionNav } from './sectionNav'
 
 /** Everything a Settings section reads, around the shell or a section rendered on its own. */
 export function SettingsProviders({
@@ -65,7 +67,7 @@ export function SettingsProviders({
 
 /**
  * One section on its page. A `hideWhenEmpty` section whose body holds nothing (each of its
- * settings hid itself) is hidden, and so is its sub-nav link.
+ * settings hid itself) is hidden.
  */
 function SectionSlot({ section, children }: { section: SettingsSection; children: ReactNode }) {
   const context = useContext(CollapseContext)
@@ -153,17 +155,22 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
     [visited, sections],
   )
 
-  const shown = useMemo(
-    () =>
-      sections.filter(
-        (section) => pageKey(section) === targetKey && !(section.hideWhenEmpty && collapse?.empty.has(section.id)),
-      ),
-    [sections, targetKey, collapse?.empty],
+  // Search leaves out the sections of the pages `pageHidden` hides.
+  const searchable = useMemo(
+    () => sections.filter((section) => !pageHidden(pageOf(section)!)),
+    [sections, pageHidden],
   )
-  const shownIds = useMemo(() => shown.map((section) => section.id), [shown])
+  const targetPage = pageOf(target)!
+  const breadcrumb = `${groupOf(target.group).title} › ${targetPage.title}`
+  const [sheetOpen, setSheetOpen] = useState(false)
+  /** Set when a choice in the sheet closes it, so focus is left where the choice put it. */
+  const [sheetChose, setSheetChose] = useState(false)
+  const closeSheet = useCallback(() => {
+    setSheetChose(true)
+    setSheetOpen(false)
+  }, [])
 
   const pane = useRef<HTMLDivElement>(null)
-  const sectionNav = useRef<HTMLElement>(null)
   // #2173 — a section the address names is unfolded first, with any section around it;
   // useSectionNav then scrolls the pane to it.
   const reveal = useReveal()
@@ -171,7 +178,7 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
     if (!ready || hash.length < 2) return
     reveal(sectionId(hash))
   }, [ready, hash, reveal])
-  const { current: currentSection, go: goToSection } = useSectionNav(pane, sectionNav, shownIds, ready)
+  useSectionNav(pane, ready)
 
   // Another page opens at its top, unless the address names a section in it.
   const shownPage = useRef(targetKey)
@@ -223,71 +230,52 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
     )
   }
 
+  /** Search above the tree; its results take the tree's place while it holds text. */
+  const column = (onChoose?: () => void) => (
+    <SettingsSearch sections={searchable} onOpen={onChoose}>
+      <SettingsTree location={target} sections={sections} dirtyIds={dirtyIds} hidden={pageHidden} onNavigate={onChoose} />
+    </SettingsSearch>
+  )
+
   return (
     <div className="flex h-full min-h-0 flex-col md:flex-row">
-      <div className="shrink-0 border-b py-2 md:w-52 md:overflow-y-auto md:border-r md:border-b-0 md:py-6">
-        {/* The search field sits above the area list, and its results take the list's place. */}
-        <SettingsSearch sections={sections}>
-          <nav aria-label="Settings areas">
-            {/* A column from md up; below it one sideways-scrolling strip, with a fade on the
-                right edge to say there is more. One list, so each link exists once. */}
-            <SidebarMenuSub className="mx-0 flex-row overflow-x-auto border-l-0 px-4 [mask-image:linear-gradient(to_right,black_85%,transparent)] md:mx-3.5 md:flex-col md:overflow-visible md:border-l md:px-2.5 md:[mask-image:none]">
-              {GROUPS.map((group) => {
-                const current = group.id === target.group
-                const dirty = sections.some((section) => section.group === group.id && dirtyIds.includes(section.id))
-                return (
-                  <SidebarMenuSubItem key={group.id} className="shrink-0">
-                    <SidebarMenuSubButton asChild isActive={current}>
-                      <Link to={`/settings/${group.id}`} aria-current={current ? 'page' : undefined}>
-                        {group.title}
-                        {dirty && <Badge aria-label="unsaved" className="size-1.5 min-w-0 rounded-full p-0" />}
-                      </Link>
-                    </SidebarMenuSubButton>
-                  </SidebarMenuSubItem>
-                )
-              })}
-            </SidebarMenuSub>
-          </nav>
-        </SettingsSearch>
+      {/* From md up the column; below it one button that opens the same column in a sheet. */}
+      <div className="hidden shrink-0 md:block md:w-60 md:overflow-y-auto md:border-r md:py-6">{column()}</div>
+      <div className="shrink-0 border-b px-4 py-2 md:hidden">
+        <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+          <SheetTrigger asChild>
+            <Button variant="outline" className="w-full min-w-0 justify-between font-normal">
+              <span className="truncate">{breadcrumb}</span>
+              <ChevronDownIcon aria-hidden className="text-muted-foreground" />
+            </Button>
+          </SheetTrigger>
+          <SheetContent
+            side="left"
+            aria-describedby={undefined}
+            className="w-72 gap-0 overflow-y-auto pb-4"
+            onCloseAutoFocus={(event) => {
+              // A page or a result was chosen: focus stays where that choice put it.
+              if (sheetChose) event.preventDefault()
+              setSheetChose(false)
+            }}
+          >
+            <SheetHeader className="pr-12">
+              <SheetTitle>Settings</SheetTitle>
+            </SheetHeader>
+            {column(closeSheet)}
+          </SheetContent>
+        </Sheet>
       </div>
 
       {/* `relative`: the sr-only boxes inside are placed in the pane, not the document,
           which they otherwise made taller than the window, so the window scrolled (#2345). */}
       <div ref={pane} className="sb-settings relative h-full min-h-0 min-w-0 flex-1 overflow-y-auto">
-        <nav
-          ref={sectionNav}
-          aria-label="Settings sections"
-          className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur"
-        >
-          {/* #969: wraps from sm up so every section shows at a glance; on a phone it
-              scrolls sideways, with a fade on the right edge to say there is more. */}
-          <ul className="mx-auto flex max-w-page gap-1 overflow-x-auto px-4 py-2 [mask-image:linear-gradient(to_right,black_85%,transparent)] sm:flex-wrap sm:justify-center sm:overflow-visible sm:[mask-image:none]">
-            {shown.map((section) => (
-              <li key={section.id} className="shrink-0">
-                <a
-                  href={`#${section.id}`}
-                  aria-current={currentSection === section.id ? 'location' : undefined}
-                  onClick={(event) => {
-                    event.preventDefault()
-                    reveal(section.id)
-                    goToSection(section.id, { inPlace: leaveHeld })
-                  }}
-                  // shadcn's tabs look (#3671): the section in view is the active tab. Links,
-                  // not tabs: each moves to its section in this one page.
-                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-transparent px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none aria-[current=location]:border-border aria-[current=location]:bg-background aria-[current=location]:text-foreground aria-[current=location]:shadow-sm dark:aria-[current=location]:bg-input/30"
-                >
-                  {section.title}
-                  {dirtyIds.includes(section.id) && (
-                    <Badge aria-label="unsaved" className="size-1.5 min-w-0 rounded-full p-0" />
-                  )}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </nav>
-
         <div className="mx-auto max-w-2xl px-4 py-6">
-          <h1 className="font-heading text-xl font-semibold tracking-tight">Settings</h1>
+          <h1 className="font-heading text-xl font-semibold tracking-tight">
+            <span className="text-muted-foreground">{groupOf(target.group).title}</span>
+            {' › '}
+            <span>{targetPage.title}</span>
+          </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Each setting says where its value comes from. A value saved here beats the deployment&rsquo;s{' '}
             <span className="sb-num">SCADBUDDY_*</span> variable until it is reset. The API keys are stored on
@@ -321,21 +309,22 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
               const key = pageKey({ group: page.group, page: page.id })
               if (!opened.has(key)) return null
               const pageSections = sections.filter((section) => pageKey(section) === key)
-              const nothingToShow =
-                page.servedByAgent &&
-                ai.state === 'not_configured' &&
-                pageSections.length > 0 &&
-                pageSections.every((s) => s.hideWhenEmpty && collapse?.empty.has(s.id))
+              const allEmpty =
+                pageSections.length > 0 && pageSections.every((s) => s.hideWhenEmpty && collapse?.empty.has(s.id))
               return (
                 <div key={key} data-page={key} hidden={key !== targetKey} className="space-y-4">
-                  {/* Announces the page on a switch; the page's h1 stays "Settings". */}
-                  <h2 className="sr-only">{`${groupOf(page.group).title} › ${page.title}`}</h2>
                   {page.servedByAgent && down && (
                     <p role="status" className="text-sm text-muted-foreground">
                       The assistant service is not answering: the settings it serves are hidden until it does.
                     </p>
                   )}
-                  {nothingToShow && (
+                  {/* A page the agent serves says why above, or waits for the service's first answer. */}
+                  {allEmpty && !page.servedByAgent && (
+                    <p role="status" className="text-sm text-muted-foreground">
+                      {page.emptyNote ?? 'Nothing to set on this page yet.'}
+                    </p>
+                  )}
+                  {allEmpty && page.servedByAgent && ai.state === 'not_configured' && (
                     <p role="status" className="text-sm text-muted-foreground">
                       Nothing here until the assistant service is set up.{' '}
                       <Link to={pageHref(ASSISTANT_STATUS, 'assistant-credentials')} className="underline">

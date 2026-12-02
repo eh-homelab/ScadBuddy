@@ -137,11 +137,9 @@ describe('SettingsPage, every page opened (#2171)', { timeout: 60_000 }, () => {
     const names = [...document.querySelectorAll('section[aria-labelledby], [role="region"]')].map(nameOf)
     const repeated = names.filter((name, index) => names.indexOf(name) !== index)
     expect(repeated).toEqual([])
-    // The page is announced by a heading of its own, the first thing in its part of the pane.
-    const page = screen.getByRole('heading', { level: 2, name: 'Bambuddy › Connection' })
-    expect(page).toBe(document.querySelector('[data-page="bambuddy/connection"]')?.firstElementChild)
-    expect(screen.queryByRole('heading', { level: 2, name: 'Printing › Print defaults' })).toBeNull()
-    // Each section's heading sits under the page's.
+    // The page shown heads the pane with its group and page.
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Bambuddy › Connection')
+    // Each section's heading sits under it.
     for (const { id } of SECTION_REGISTRY) expect(document.getElementById(`${id}-heading`)?.tagName, id).toBe('H3')
   })
 })
@@ -214,10 +212,19 @@ describe('SettingsPage, live (#269)', () => {
     )
     resetAiAvailability()
     const user = userEvent.setup()
-    const hidden = renderPage(<SettingsPage />, { route: '/settings/assistant/status' })
+    const hidden = renderPage(
+      <>
+        <SettingsPage />
+        <Link to="/settings/tools/packages">Open Packages</Link>
+      </>,
+      { route: '/settings/assistant/status' },
+    )
     await seeded()
     await waitFor(() => expect(screen.getByTestId('ai-status')).toHaveAttribute('data-state', 'not_configured'))
-    await user.click(within(screen.getByRole('navigation', { name: 'Settings areas' })).getByRole('link', { name: 'Tools & plugins' }))
+    // Tools & plugins is out of the tree; a direct link still opens its pages.
+    const tree = screen.getByRole('navigation', { name: 'Settings pages' })
+    expect(within(tree).queryByRole('link', { name: 'Tools & plugins' })).toBeNull()
+    await user.click(screen.getByRole('link', { name: 'Open Packages' }))
     expect(screen.queryByRole('region', { name: 'Packages' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Plugin packages' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Plugins' })).not.toBeInTheDocument()
@@ -319,7 +326,7 @@ describe('SettingsPage section links (#1307, #2345, #2346)', () => {
     return <p data-testid="where">{`${location.pathname}${location.hash}`}</p>
   }
 
-  it('scrolls only the pane to the section the URL names, under the nav', async () => {
+  it('scrolls only the pane to the section the URL names', async () => {
     const { scrolls, intoView, restore } = stubLayout({ libraries: 5000 })
     try {
       renderPage(<SettingsPage />, { route: '/settings#libraries' })
@@ -397,69 +404,6 @@ describe('SettingsPage section links (#1307, #2345, #2346)', () => {
     }
   })
 
-  it('marks the section that a load above moves into view current, without a scroll (#2947 review)', async () => {
-    const tops: Record<string, number> = {}
-    const { restore } = stubLayout(tops)
-    const observers = stubResizeObserver()
-    try {
-      renderPage(<SettingsPage />, { route: '/settings/library/rendering' })
-      await seeded()
-      const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-      const ids = within(nav)
-        .getAllByRole('link')
-        .map((link) => link.getAttribute('href')!.slice(1))
-      const at = ids.indexOf('preview')
-      // Each section 1000 px below the last, the first at the top.
-      ids.forEach((id, index) => (tops[id] = index * 1000))
-      act(() => {
-        for (const observer of observers) observer.fire()
-      })
-      const preview = within(nav).getByRole('link', { name: 'Preview' })
-      expect(preview).not.toHaveAttribute('aria-current')
-      // Everything above Preview shrinks as it loads: Preview is now at the top.
-      ids.forEach((id, index) => (tops[id] = (index - at) * 1000))
-      act(() => {
-        for (const observer of observers) observer.fire()
-      })
-      expect(preview).toHaveAttribute('aria-current', 'location')
-    } finally {
-      restore()
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('a section link on a page with unsaved changes scrolls there without a hash, so one Back is still held (#2947 review)', async () => {
-    const { scrolls, restore } = stubLayout({ preview: 5000 })
-    window.history.replaceState(null, '', '/')
-    window.history.pushState(null, '', '/settings/library/rendering')
-    try {
-      const user = userEvent.setup()
-      render(
-        <BrowserRouter>
-          <Routes>
-            <Route path="/settings/*" element={<SettingsPage />} />
-            <Route path="/" element={<p>The catalogue</p>} />
-          </Routes>
-        </BrowserRouter>,
-      )
-      await seeded()
-      await user.clear(screen.getByLabelText('Render timeout'))
-      await user.type(screen.getByLabelText('Render timeout'), '45')
-
-      const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-      await user.click(within(nav).getByRole('link', { name: 'Preview' }))
-      expect(scrolls).toContain(4992)
-      await waitFor(() => expect(document.activeElement).toBe(document.getElementById('preview-heading')))
-      expect(window.location.hash).toBe('')
-
-      act(() => window.history.back())
-      expect(await screen.findByRole('alertdialog', { name: 'Leave without saving?' })).toBeInTheDocument()
-      expect(window.location.pathname).toBe('/settings/library/rendering')
-    } finally {
-      restore()
-    }
-  })
-
   it('unfolds a deep-linked section folded on another page, and scrolls to it once laid out', async () => {
     localStorage.setItem('scadbuddy.settings.collapsed', JSON.stringify(['mcp-auth-mode']))
     const tops: Record<string, number> = {}
@@ -533,29 +477,6 @@ describe('SettingsPage section links (#1307, #2345, #2346)', () => {
     }
   })
 
-  it('a section link puts it in the address, focuses its heading and marks it current', async () => {
-    const { scrolls, restore } = stubLayout({ preview: 5000 })
-    try {
-      const { user } = renderPage(
-        <>
-          <SettingsPage />
-          <Where />
-        </>,
-        { route: '/settings/library/rendering' },
-      )
-      await seeded()
-      const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-      const link = within(nav).getByRole('link', { name: 'Preview' })
-      await user.click(link)
-      expect(screen.getByTestId('where')).toHaveTextContent('#preview')
-      await waitFor(() => expect(document.activeElement).toBe(document.getElementById('preview-heading')))
-      expect(scrolls).toContain(4992)
-      expect(link).toHaveAttribute('aria-current', 'location')
-      expect(within(nav).getByRole('link', { name: 'Rendering' })).not.toHaveAttribute('aria-current')
-    } finally {
-      restore()
-    }
-  })
 })
 
 describe('SettingsPage sections (#322)', () => {
@@ -745,15 +666,11 @@ describe('SettingsPage folded sections (#2173)', () => {
     expect(JSON.parse(localStorage.getItem('scadbuddy.settings.collapsed') ?? '[]')).toEqual(ids)
   })
 
-  it('unfolds the section a link or the nav goes to', async () => {
+  it('unfolds the section a link goes to', async () => {
     localStorage.setItem('scadbuddy.settings.collapsed', JSON.stringify(['preview', 'rendering']))
-    const { user } = renderPage(<SettingsPage />, { route: '/settings#preview' })
+    renderPage(<SettingsPage />, { route: '/settings#preview' })
     await seeded()
     await waitFor(() => expect(fold('Preview')).toHaveAttribute('aria-expanded', 'true'))
     expect(fold('Rendering')).toHaveAttribute('aria-expanded', 'false')
-
-    const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-    await user.click(within(nav).getByRole('link', { name: 'Rendering' }))
-    await waitFor(() => expect(fold('Rendering')).toHaveAttribute('aria-expanded', 'true'))
   })
 })

@@ -1,8 +1,16 @@
-import { sectionId } from './sectionNav'
+// The settings groups and pages, and where a hash or path lands, with no import: the agent's
+// navigate (entry chunk) needs these, and the registry's eager glob would put every Settings
+// section in that chunk (#5016). The e2e specs read the page list from here too.
 
-// The settings groups and pages, and where a hash or path lands, with no section imported:
-// the agent's navigate (entry chunk) needs these, and the registry's eager glob would put
-// every Settings section in that chunk (#5016).
+/** The section a `#hash` names, decoded; a malformed escape is taken as written (#2113). */
+export function sectionId(hash: string): string {
+  const raw = hash.slice(1)
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
 
 export type GroupId =
   | 'printers'
@@ -30,20 +38,29 @@ export const GROUPS: readonly { id: GroupId; title: string }[] = [
 ]
 
 /** A page of a group: `/settings/<group>/<id>`. `servedByAgent`: its sections read the agent's routes. */
-export type SettingsPage = { group: GroupId; id: string; title: string; order: number; servedByAgent: boolean }
+export type SettingsPage = {
+  group: GroupId
+  id: string
+  title: string
+  order: number
+  servedByAgent: boolean
+  /** Why the page can show nothing: shown when every section on it hid itself. */
+  emptyNote?: string
+}
 
-const page = (group: GroupId, id: string, title: string, order: number, servedByAgent = false): SettingsPage => ({
-  group,
-  id,
-  title,
-  order,
-  servedByAgent,
-})
+const page = (
+  group: GroupId,
+  id: string,
+  title: string,
+  order: number,
+  servedByAgent = false,
+  emptyNote?: string,
+): SettingsPage => ({ group, id, title, order, servedByAgent, ...(emptyNote ? { emptyNote } : {}) })
 
 /** Every page, by group in `GROUPS` order, then by `order`. */
 export const PAGES: readonly SettingsPage[] = [
   page('printers', 'printers', 'Printers', 10),
-  page('printers', 'hotend-usage', 'Hotend usage', 20),
+  page('printers', 'hotend-usage', 'Hotend usage', 20, false, 'Nothing here yet: hotend usage shows once Bambuddy is connected and reports a printer with a hotend rack.'),
   page('printing', 'defaults', 'Print defaults', 10),
   page('printing', 'print-watcher', 'Print watcher', 20),
   page('printing', 'remembered', 'Remembered choices', 30),

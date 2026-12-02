@@ -12,6 +12,7 @@ import {
   pagesOf,
   registerSections,
   resolveLocation,
+  sectionId,
   settingsTarget,
   type GroupId,
   type PageRef,
@@ -33,6 +34,7 @@ export {
   PAGES,
   pagesOf,
   resolveLocation,
+  sectionId,
   settingsTarget,
 }
 export type { GroupId, PageRef, SettingsLocation, SettingsPage }
