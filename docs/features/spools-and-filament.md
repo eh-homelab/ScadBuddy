@@ -142,6 +142,13 @@ digits matches a spool's open tag that holds it, with `:` and `-` left out, so `
 finds tag `04A1B2…`. The agent's `filament_spool_list` `q` does the same. Its bulk tools are
 `filament_spools_bulk_update` and `filament_spools_bulk_archive`.
 
+A tag's History on the Tags tab has "Show raw dump" when a complete read of the tag was stored
+(its `raw_blob`, #8271; `components/filament/TagDumpView.tsx`). It shows the dump as hex, block
+by block in the tag's 16 sectors, with each data block as text beside it. A sector's key block
+is never stored, and the view says so. The dump comes from core's
+`GET /filament/tags/{id}/dump` (`tools/go/core/internal/tagreads/dump.go`), which reads the
+`tag_dump` blob the tag's `raw_blob` names from the blob store.
+
 Tray changes and print ends are recorded when a printer report is written
 (`backend/scadbuddy/filament/capture.py`). They are not a workflow of their own.
 
@@ -859,7 +866,11 @@ colour lists only the spools from its history. Each candidate's `in_tray` names 
 and slot of the AMS tray that is its place, else null. The "New tag" card says "No spool holds
 this tag." and lists the candidates first, each with a "This is spool #N" button that binds the
 tag (`bind_spool_id`); the tag's fields, "Create a spool from this tag" and "Bind to a spool"
-come below them. An OpenSpool write holds the published keys of
+come below them. A Bambu tag's draft also holds its Bambu colour code (#8271): core asks the
+API for the one code of Bambu Studio's colour table whose material ID is the tag's and
+whose colours begin with the tag's colours (alpha left out), and puts it in the spool property `colour_code`, with the table's name
+of the colour as `colour_name`. With no such code, or more than one, the draft has neither. The
+spool made from the draft keeps both. An OpenSpool write holds the published keys of
 [openspool.io/rfid.html](https://openspool.io/rfid.html) and every extended key of
 [SnapmakerU1-Extended-Firmware `docs/design/openspool.md` @ 8cb0b4e1](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/8cb0b4e1b1d8f235ca067c0e8a5cabc0197aa11f/docs/design/openspool.md)
 the spool has a value for (`subtype`, `bed_min_temp`, `bed_max_temp`, `alpha`,

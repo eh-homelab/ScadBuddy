@@ -1348,6 +1348,37 @@ def test_a_missing_table_is_503(
     assert "nowhere" in refused.text
 
 
+def test_a_tags_material_and_colours_find_its_code(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#8271: core's tag draft asks by the tag's material ID and colours, alpha dropped."""
+    _table(client, monkeypatch, _profiles(tmp_path))
+    found = client.get(
+        f"{URL}/bambu-colour-codes",
+        params=[("fila_id", "GFA05"), ("rgba", "#FF0000FF"), ("rgba", "#0000ffff")],
+    )
+    assert found.status_code == 200, found.text
+    assert found.json()["code"] == "14500"
+    translucent = client.get(
+        f"{URL}/bambu-colour-codes", params={"fila_id": "GFA17", "rgba": "#F4EE2AFF"}
+    )
+    assert translucent.status_code == 200, translucent.text
+    assert translucent.json()["code"] == "13100"
+
+
+def test_a_tag_lookup_with_no_one_code_is_404_and_a_bad_one_422(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _table(client, monkeypatch, _profiles(tmp_path))
+    url = f"{URL}/bambu-colour-codes"
+    assert client.get(url, params={"fila_id": "GFA00", "rgba": "#123456FF"}).status_code == 404
+    assert client.get(url, params={"fila_id": "GFA00"}).status_code == 422
+    assert client.get(url, params={"rgba": "#000000FF"}).status_code == 422
+    assert client.get(url, params={"fila_id": "GFA00", "rgba": "nope"}).status_code == 422
+    five = [("fila_id", "GFA00")] + [("rgba", "#000000FF")] * 5
+    assert client.get(url, params=five).status_code == 422
+
+
 # -- the amend and the back-fill's review (#9006 K3, plan Task 10) ------------------------
 
 _AMEND = {"subtotal": "4159.92", "tax": "291.20", "shipping": "25", "total": "4476.12"}
