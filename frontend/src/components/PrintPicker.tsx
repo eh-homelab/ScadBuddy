@@ -18,6 +18,7 @@ import type {
   PrintRunRequest,
   PrintRunResult,
   PrintSequence,
+  PrintChoices,
   OrderItemPrintRequest,
   SliceQuoteRequest,
   SupportsChoice,
@@ -365,6 +366,31 @@ function withoutMove<T extends Record<string, unknown>>(move: TowerMove | null):
   }
 }
 const NO_IDS: string[] = []
+
+/** Whether two JSON values are equal, whatever the order of their keys. */
+function sameJson(a: unknown, b: unknown): boolean {
+  const sorted = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(sorted)
+      : value !== null && typeof value === 'object'
+        ? Object.fromEntries(
+            Object.entries(value)
+              .sort(([x], [y]) => x.localeCompare(y))
+              .map(([key, item]) => [key, sorted(item)]),
+          )
+        : value
+  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b))
+}
+
+/** `['a', 'b', 'c']` as "a, b and c". */
+function listed(names: readonly string[]): string {
+  return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+}
+
+/** Supports as they slice: off is off whatever type or angle rides along (`orders/printing.py` `_compared`). */
+function slicedSupports(value: SupportsChoice | null): SupportsChoice | null {
+  return value?.enabled === false ? { enabled: false } : value
+}
 /** A closed dialog follows no topic. */
 const NO_TOPICS: readonly string[] = []
 
@@ -1642,6 +1668,10 @@ export function PrintPicker({
    * again for it), then, once this file's spools are known, the rest.
    */
   const seeding = useRef<'printer' | 'rest' | 'done'>('printer')
+  /** #9476 — bumped by "use the quote's": the seed is applied again, from the printer. */
+  const [reseed, setReseed] = useState(0)
+  /** The seed has been applied: until then the dialog's choices are not yet the quote's. */
+  const [seedDone, setSeedDone] = useState(false)
   // #4673: an item print's quote seeds the dialog as a batch step's own seed does.
   const itemSeed = itemPrint?.seed ?? null
   const seeded = useMemo(
@@ -1677,6 +1707,7 @@ export function PrintPicker({
     // #9476: and the default project's answer, which would replace the seed's filing.
     if ((known && printerId !== wanted) || (lanRow !== null && registryPrinter !== lanRow) || !filaments || !planReady || (!project && (ownProjects.loading || ownDefaultPending))) return
     seeding.current = 'done'
+    setSeedDone(true)
     if (!project && 'project_id' in seed) setOwnProjectId(seed.project_id ?? null)
     // #9476: a folder chosen in place of a project, as Print files it.
     if (!project && typeof seed.folder_id === 'number') {
@@ -1764,7 +1795,39 @@ export function PrintPicker({
     setPartSettings,
     setSeededParts,
     restoreProfiles,
+    reseed,
   ])
+
+  /**
+   * #9476 — the parts of an item's print setup that are not its accepted quote's
+   * (`itemPrint.seed`), named as the dialog names them. The server refuses such a print
+   * (`requote_needed`, `orders/printing.py` `setup_differences`); this says so before
+   * Print. A printer name either side leaves null is not compared, as the server does.
+   */
+  const unquotedSetup: string[] = []
+  if (itemSeed && seedDone && printChoices && !sliced) {
+    const quoted = itemSeed.choices
+    const printerDiffers =
+      (itemSeed.printer_id != null && sentPrinterId !== null && itemSeed.printer_id !== sentPrinterId) ||
+      (itemSeed.printer != null && registryPrinter !== null && itemSeed.printer !== registryPrinter)
+    if (printerDiffers) unquotedSetup.push('printer')
+    if (quoted) {
+      const nozzlesOf = (list: PrintChoices['nozzles'] | undefined) =>
+        (list ?? []).map((nozzle) => `${nozzle.size}:${nozzle.flow ?? 'standard'}`).join(',')
+      if (nozzlesOf(quoted.nozzles) !== nozzlesOf(printChoices.nozzles)) unquotedSetup.push('nozzles')
+      if (
+        (quoted.tier ?? null) !== (printChoices.tier ?? null) ||
+        (quoted.process_name ?? null) !== (printChoices.process_name ?? null)
+      )
+        unquotedSetup.push('quality')
+      if (quoted.bed_type != null && quoted.bed_type !== printChoices.bed_type) unquotedSetup.push('bed plate')
+      if (!sameJson(quoted.filament_overrides ?? {}, printChoices.filament_overrides ?? {}))
+        unquotedSetup.push('filament presets')
+    }
+    if (!sameJson(itemSeed.prime_tower ?? null, primeTower)) unquotedSetup.push('prime tower')
+    if (!sameJson(slicedSupports(itemSeed.supports ?? null), slicedSupports(supports))) unquotedSetup.push('supports')
+    if ((itemSeed.print_sequence ?? null) !== printSequence) unquotedSetup.push('print sequence')
+  }
 
   /** #2672 — this step's run request, what the review lists, and what the check refuses. */
   function stepChoice(): BatchStepChoice | null {
@@ -1884,6 +1947,9 @@ export function PrintPicker({
         // #9476: the rack choice, as the run sends it; the quote does not compare it.
         rack_position: rackPosition,
         rack_algorithm: chosenAlgorithm,
+        // #9476: the tower, supports and sequence as shown, seeded from the quote's.
+        // Others than the quote's are refused `requote_needed`, which `unquotedSetup` says.
+        ...(sliced ? {} : { prime_tower: primeTower, supports, print_sequence: printSequence }),
         // #2998: the slicer settings as shown, seeded from the quote's; none is sent as
         // null, so settings dropped here are not printed as the quote's unseen. Others than
         // the quote's are refused `requote_needed`.
@@ -2527,6 +2593,26 @@ export function PrintPicker({
                           setSeededParts(quoted)
                         }}
                         data-testid="part-settings-use-quoted"
+                      >
+                        use the quote&rsquo;s
+                      </Button>
+                      .
+                    </p>
+                  )}
+                  {unquotedSetup.length > 0 && (
+                    <p className="text-sm text-muted-foreground" role="status" data-testid="setup-unquoted">
+                      {`This print's ${listed(unquotedSetup)} ${unquotedSetup.length === 1 ? 'is' : 'are'} not the accepted quote's, so the print would be refused. Quote again with ${unquotedSetup.length === 1 ? 'it' : 'them'}, or `}
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="h-auto px-0"
+                        onClick={() => {
+                          seeding.current = 'printer'
+                          setSeedDone(false)
+                          setReseed((count) => count + 1)
+                        }}
+                        data-testid="setup-use-quoted"
                       >
                         use the quote&rsquo;s
                       </Button>

@@ -8,6 +8,7 @@ import { resetMockState } from '../../mocks/handlers'
 import { ITEM_APPROVED, ITEM_DRAFT, ORDER_ACCEPTED, ORDER_DRAFT, OUTPUT_REAGAN, state } from '../../mocks/features/orders/state'
 import { OrderPage } from '../../pages/OrderPage'
 import { renderPage } from '../../test/utils'
+import { choose } from '../../test/select'
 import { HttpResponse, http } from 'msw'
 import { choicesView } from '../../mocks/choices'
 import * as fixtures from '../../mocks/fixtures'
@@ -96,13 +97,43 @@ describe('PrintItem', () => {
       { slot_id: 1, spool_id: 27 },
       { slot_id: 2, spool_id: 21 },
     ])
-    // The tower, supports and sequence are left out: the backend takes the quote's.
-    expect(body).not.toHaveProperty('print_sequence')
+    // #9476: the tower, supports and sequence as shown, which are the quote's.
+    expect(body).toMatchObject({ print_sequence: 'by object', prime_tower: null, supports: null })
     // #2998: the slicer settings are sent as the dialog shows them, seeded from the quote's.
     expect(body.process_overrides).toEqual({ skirt_loops: '2' })
     // #9476: the rack choice goes as the run's does; no profile the quote did not slice with.
     expect(body).toMatchObject({ rack_position: null, rack_algorithm: null })
     expect(body).not.toHaveProperty('filament_profiles')
+  })
+
+  // #9476 — a setup other than the quote's is said before Print, with a way back to it.
+  it("names the setup that is not the quote's, and puts the quote's back", async () => {
+    const quoted = { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null }
+    for (const quote of state.quotes) {
+      if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+        Object.assign(quote, {
+          choices: { printer_id: null, printer: null, path: null, choices: quoted, prime_tower: null, supports: null, print_sequence: null },
+        })
+      }
+    }
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    expect(within(dialog).queryByTestId('setup-unquoted')).toBeNull()
+
+    await user.click(within(dialog).getByTestId('print-summary-quality-open'))
+    await choose(user, within(dialog).getByLabelText('Process'), '0.20mm Standard @BBL H2C')
+    const notice = await within(dialog).findByTestId('setup-unquoted')
+    expect(notice).toHaveTextContent("This print's quality is not the accepted quote's, so the print would be refused.")
+
+    await user.click(within(notice).getByTestId('setup-use-quoted'))
+    await waitFor(() => expect(within(dialog).queryByTestId('setup-unquoted')).toBeNull())
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2].choices).toMatchObject({ tier: 'draft', process_name: null })
   })
 
   // #5761 review — a quote with a setup but no spools seeds no plan: the dialog's own picks
