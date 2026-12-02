@@ -259,14 +259,15 @@ func (s *Reads) readImage(r *http.Request) (any, error) {
 }
 
 // readDumpOf answers a read's raw dump, the tag_dump blob its dump_key names, as stored (JSON,
-// format scadbuddy.mifare_classic_1k.v1). 404 no_dump for a read with none (an NDEF read).
+// format scadbuddy.mifare_classic_1k.v1 for a MIFARE read, scadbuddy.openprinttag.v1 for an OpenPrintTag read).
+// 404 no_dump for a read with none (an NDEF read with no OpenPrintTag record).
 func (s *Reads) readDumpOf(r *http.Request) (any, error) {
 	ctx := r.Context()
 	one, err := s.oneRead(ctx, r.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
-	noDump := problem(http.StatusNotFound, "no_dump", "the read has no raw dump: it read no MIFARE blocks")
+	noDump := problem(http.StatusNotFound, "no_dump", "the read has no raw dump: it read no MIFARE blocks and no OpenPrintTag record")
 	if one.DumpKey == nil || *one.DumpKey == "" {
 		return nil, noDump
 	}

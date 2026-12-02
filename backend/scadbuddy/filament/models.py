@@ -2631,7 +2631,7 @@ class TagReadResult(BaseModel):
     openprinttag: dict[str, Any] | None = None
     #: The read's row in the scan history (`filament_tag_reads`).
     tag_read_id: UUID | None = None
-    #: A MIFARE read's raw dump: the content index key of its `tag_dump` blob.
+    #: A MIFARE read's raw dump, or an OpenPrintTag read's record payload (#8067): the content index key of its `tag_dump` blob.
     dump_key: str | None = None
     #: Set by core's area `filament-tag-reads` (#8633, #8472), never by Python: for a read
     #: that no spool holds, the spools the tag may belong to, ranked, the spool of the tag's

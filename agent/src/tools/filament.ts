@@ -1506,8 +1506,8 @@ const tools: Tool[] = [
       "A tag's scans (#8271): each time a phone, the ScadBuddy app or an agent read the tag. Give `tag_id` for the tag's " +
       'reads, newest first: up to `limit` (default 20, at most 200); pass the last `id` as `before` for the next page. ' +
       "Give `read_id` (an `id` from that list, or a tag read's `tag_read_id`) for one read with `decoded`, the fields " +
-      "the server decoded from a Bambu tag's MIFARE blocks. Each read has `at`, `source` (`phone`, `app`, `agent`, " +
-      "`ams`), `actor`, `uid`, `tray_uuid`, `records` (NDEF), `dump_key` (a MIFARE read's raw dump), `image` (the " +
+      "the server decoded from a Bambu tag's MIFARE blocks or an OpenPrintTag record (`format` `openprinttag`). Each read has `at`, `source` (`phone`, `app`, `agent`, " +
+      "`ams`), `actor`, `uid`, `tray_uuid`, `records` (NDEF), `dump_key` (a MIFARE read's raw dump, or an OpenPrintTag read's record payload), `image` (the " +
       'photo taken with the read, `{key, media_type}`) and `location` (`{lat, lon, accuracy_m, at}`). This tool never ' +
       'sees a photo or a place: `withheld` true means the read has one, which only the person who made it sees. 404 `tag_not_found`, ' +
       '`tag_read_not_found`. Reads ScadBuddy only.',
