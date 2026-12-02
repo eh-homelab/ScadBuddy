@@ -292,8 +292,9 @@ lets Claude Code sessions send direct messages and channel posts to each other. 
 binary `scadbuddy-fleet` (`tools/go/fleet/main.go`, uid 10003) serves `/mcp`,
 `GET /api/sessions` (the session registry's view, no secret; #7991), `GET /api/rotations`
 (the login rotations and their checks, no secret; #8693), `POST /api/continue` (a person's
-continue of a target's live sessions, with core's fixed text; #8693) and `GET /healthz` on
-8080. It holds no database secret and no KEK. It reaches the fleet's
+continue of a target's live sessions, with core's fixed text; #8693), `GET /api/channels`
+and `GET /api/messages` (a person's read of fleet chat; #9465) and
+`GET /healthz` on 8080. It holds no database secret and no KEK. It reaches the fleet's
 tables only through core's CRUD routes under `/api/v1/internal/crud/fleet/`
 (`tools/go/core/internal/fleet`; core serves them when `SCADBUDDY_CORE_AREAS` names
 `fleet`) with the `crud.fleet` credential of caller `fleet`. It exchanges its proof for that

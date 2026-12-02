@@ -12,7 +12,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_CORE_CRUD_LISTEN` | none | The CRUD port (`:8082`): only the CRUD routes, the service-token exchange and `/healthz`, as `crud/listener.py` |
 | `SCADBUDDY_CORE_CRUD_UPSTREAM` | required with the CRUD port | Python's own CRUD listener (`http://127.0.0.1:<SCADBUDDY_CRUD_PORT>`): what the CRUD port does not answer goes there, never to the full API |
 | `SCADBUDDY_CORE_TRUSTED_PROXIES` | none | Proxies whose `X-Forwarded-For` is believed, as `SCADBUDDY_TRUSTED_PROXIES` reads them |
-| `SCADBUDDY_CORE_FLEET_URL` | none | The fleet server (`http://scadbuddy-fleet:8080`). Set, core forwards the Fleet page's `GET /fleet/api/sessions`, `GET /fleet/api/rotations` and `POST /fleet/api/continue` to its `/api/…` routes, so the page works on every host that reaches core, not only the LAN host (`fleet_proxy.go`). Only a caller of the class `person` (a person signed in themselves, or a caller the setting `person_routes_also_allow` names: "The person class"), with `X-ScadBuddy-Request: 1`, is forwarded, in every auth mode; the forward carries no cookie or `Authorization`, and a body over 64 KiB is a 413. Every such person sees and may continue every machine's sessions, not only their own (the owner's decision of 2026-12-01; the fleet's README, "Binary"). Unset, those paths go on to Python. A value that is not an `http://` or `https://` URL stops the start |
+| `SCADBUDDY_CORE_FLEET_URL` | none | The fleet server (`http://scadbuddy-fleet:8080`). Set, core forwards the Fleet page's `GET /fleet/api/sessions`, `GET /fleet/api/rotations`, `POST /fleet/api/continue`, `GET /fleet/api/channels` and `GET /fleet/api/messages` to its `/api/…` routes, so the page works on every host that reaches core, not only the LAN host (`fleet_proxy.go`). Only a caller of the class `person` (a person signed in themselves, or a caller the setting `person_routes_also_allow` names: "The person class"), with `X-ScadBuddy-Request: 1`, is forwarded, in every auth mode; the forward carries no cookie or `Authorization`, and a body over 64 KiB is a 413. Every such person sees and may continue every machine's sessions, not only their own (the owner's decision of 2026-12-01; the fleet's README, "Binary"). Unset, those paths go on to Python. A value that is not an `http://` or `https://` URL stops the start |
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
@@ -250,7 +250,10 @@ Area `fleet` (`internal/fleet`) is caller `fleet`'s (scope `crud.fleet`), under
 `DELETE /channels/{name}/members/{session_id}` (`{name}` is a plain name, or `~` and the
 unpadded base64url of any name; a GitHub reference must take that form, because its `/` and `#` would need escapes, and the router
 leaves a path with an escape in it to Python; a bad `~` segment is a 422), `GET
-/agents/{session_id}/channels`, `POST /messages`, `GET /agents/{session_id}/inbox`, `PUT /agents/{session_id}/cursor`. A send publishes
+/agents/{session_id}/channels`, `POST /messages`, `GET /agents/{session_id}/inbox`, `PUT /agents/{session_id}/cursor`, and a person's read of
+fleet chat (#9465, `internal/fleet/chat.go`), which reads as no agent: `GET /channels` (each channel's members' handles and its newest
+message's `last_seq` and `last_sent_at`, null with none; the newest first) and `GET /channels/{name}/messages` (the newest first, below
+`before` when given, paged as the inbox: `limit` and the 4 MiB text cap; an unknown channel is a 404 `unknown-channel`). A send publishes
 `fleet.message` after its commit. An inbox page holds up to `limit` messages (50 by
 default, at most 200) and at most 4 MiB of message text: it stops before the message that
 would pass 4 MiB, always holds at least one, and then says `more`; the cursor moves only past

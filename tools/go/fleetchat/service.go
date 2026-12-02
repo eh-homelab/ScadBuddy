@@ -86,6 +86,7 @@ type Service struct {
 	rotations Rotations
 	continuer Continuer
 	summaries Summaries
+	chat      ChatReader
 	now       func() time.Time
 }
 
