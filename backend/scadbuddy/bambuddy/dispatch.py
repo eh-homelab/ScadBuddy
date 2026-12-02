@@ -30,7 +30,7 @@ from scadbuddy.bambuddy.models import PresetRef, ProcessValue, QueueItemCreate, 
 from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.process_overrides import without_host_side
 from scadbuddy.core.problems import ApiError
-from scadbuddy.printers.lan_models import LanStarted
+from scadbuddy.printers.lan_models import HandedOver, LanStarted
 from scadbuddy.rack.usage import PickedHotend
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,9 @@ class QueueOutcome(BaseModel):
     #: A plate started over the LAN (plan 2026-10-16 Task 9), with no queue item: the
     #: native follow reads it from the printer's report.
     lan: LanStarted | None = None
+    #: A plate handed to a Bambuddy virtual printer (#9494), with no queue item ScadBuddy
+    #: knows and no report to follow.
+    handed_over: HandedOver | None = None
 
 
 class RackChoice(BaseModel):

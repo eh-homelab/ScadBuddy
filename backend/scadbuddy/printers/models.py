@@ -15,12 +15,12 @@ from scadbuddy.printers.address import valid_host
 PrintPath = Literal["bambuddy", "native", "auto"]
 
 #: What a registry row is (#4747): a printer, or one of Bambuddy's virtual printers,
-#: which is never counted as hardware (not in the strip, the dialog or the hot path).
-#: A virtual printer is never a print target either (#4747's decision, #4972): a queue
-#: VP is Bambuddy's queue, which ScadBuddy already drives with tracking, and a proxy VP
-#: is its target. VPs show in Settings and agent reads only; `run_path` puts one on
-#: Bambuddy's path, so `hot_path_native` ignores it, and a run naming one is refused
-#: with a 422 (`print_run.RunRefusalError`).
+#: which is never counted as hardware (not in the strip or the hot path's health).
+#: While Bambuddy is set up, the print dialog lists each enabled, running virtual
+#: printer, and a run can be handed to one (#9494, the owner's decision of 2026-12-01,
+#: which reverses #4972): it is planned on the virtual printer's target and sent over
+#: the LAN (`printers/virtual_dispatch.py`, `print_run._virtual_route`). `run_path` still
+#: puts the virtual printer's own row on Bambuddy's path, so `hot_path_native` ignores it.
 PrinterKind = Literal["physical", "bambuddy_virtual"]
 
 #: A virtual printer's mode, Bambuddy's canonical values (``VP_MODE_VALUES`` in

@@ -35,8 +35,9 @@ never off: `fetch_cert_sha256` reads the leaf certificate's SHA-256 once, when t
 types the access code, and every later connection checks the presented certificate
 against it right after the handshake (`pinned_context`). Every connection dials the
 address `address.lan_address` checks at that moment (a private LAN address). Nothing here connects
-unpinned except `fetch_cert_sha256`, which sends nothing. No log record, exception or
-``repr`` here carries the access code.
+unpinned except `fetch_cert_sha256`, which sends nothing, and a Bambuddy virtual printer's
+connections, which are checked against Bambuddy's CA instead (`ca_context`, #9494). No log
+record, exception or ``repr`` here carries the access code.
 """
 
 from __future__ import annotations
@@ -166,6 +167,21 @@ def ftps_context(cert_sha256_hex: str) -> ssl.SSLContext:
     connection's unread session tickets cut an upload short."""
     context = pinned_context(cert_sha256_hex)
     context.maximum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
+def ca_context(ca_pem: str) -> ssl.SSLContext:
+    """A client context that trusts only certificates ``ca_pem`` signed: a Bambuddy
+    virtual printer's (#9494). Bambuddy signs each virtual printer's leaf with one CA of
+    its own and serves the leaf with that CA as its chain, and it makes a new leaf each
+    time the virtual printer starts (``CertificateService.generate_certificates`` and
+    ``VirtualPrinterInstance.generate_certificates``, maziggy/bambuddy v1.3.2, commit
+    b7d894b5), so a pin of the leaf would fail after any restart. The leaf names the
+    virtual printer's serial, not its address, so the host name is not checked."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_verify_locations(cadata=ca_pem)
     return context
 
 
@@ -444,11 +460,26 @@ class LanPrinter:
     """One printer over the LAN. Each call opens its own connection; reconnecting after
     a dropped one is the caller's (the watch's activity retries)."""
 
-    def __init__(self, host: str, serial: str, access_code: str, cert_sha256: str) -> None:
+    def __init__(
+        self,
+        host: str,
+        serial: str,
+        access_code: str,
+        cert_sha256: str,
+        *,
+        ca_pem: str | None = None,
+    ) -> None:
         self.host = host
         self.serial = serial
         self._access_code = access_code
         self.cert_sha256 = cert_sha256
+        #: A Bambuddy virtual printer's CA (`ca_context`), checked in place of the pin.
+        self.ca_pem = ca_pem
+
+    def _context(self) -> ssl.SSLContext:
+        if self.ca_pem is not None:
+            return ca_context(self.ca_pem)
+        return pinned_context(self.cert_sha256)
 
     def __repr__(self) -> str:
         return f"LanPrinter(host={self.host!r})"
@@ -469,8 +500,9 @@ class LanPrinter:
             MQTT_PORT,
             username=USERNAME,
             password=self._access_code,
-            tls_context=pinned_context(self.cert_sha256),
-            tls_insecure=True,  # the pin is the check; the certificate names no host
+            tls_context=self._context(),
+            # The pin or the CA is the check; the certificate names no host.
+            tls_insecure=True,
             timeout=MQTT_TIMEOUT,
             keepalive=KEEPALIVE,
             logger=_MQTT_LOGGER,
@@ -612,7 +644,14 @@ class LanPrinter:
 
     def _session(self) -> ImplicitFtpTls:
         """A new FTPS session, not yet connected."""
-        return ImplicitFtpTls(context=ftps_context(self.cert_sha256), timeout=FTP_TIMEOUT)
+        if self.ca_pem is not None:
+            context = ca_context(self.ca_pem)
+            # A virtual printer's FTPS is TLS 1.2 only, as a printer's
+            # (``VirtualPrinterFTPServer.start``, maziggy/bambuddy v1.3.2).
+            context.maximum_version = ssl.TLSVersion.TLSv1_2
+        else:
+            context = ftps_context(self.cert_sha256)
+        return ImplicitFtpTls(context=context, timeout=FTP_TIMEOUT)
 
     def _ftps(self, address: str, ftp: ImplicitFtpTls | None = None) -> ImplicitFtpTls:
         """``ftp`` (else a new session) logged in and protected on ``address``; the

@@ -201,6 +201,7 @@ from scadbuddy.print_library.reads import LibraryReads, NativeCopies
 from scadbuddy.printers.hot_path import NATIVE_STORES, hot_path_native, native_backends
 from scadbuddy.printers.lan_models import (
     AwaitedSpool,
+    HandedOver,
     LanQueued,
     LanReport,
     LanStarted,
@@ -208,6 +209,7 @@ from scadbuddy.printers.lan_models import (
 )
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.status import is_fresh, status_from_report
+from scadbuddy.printers.virtual_dispatch import NO_TARGET_REFUSAL, unprintable
 from scadbuddy.rack.rank import (
     RackCandidate,
     RackGroup,
@@ -661,6 +663,9 @@ class PrintRunResult(BaseModel):
     #: Each plate the printer took over the LAN, by the ``subtask_name`` the native
     #: follow reads its progress by (`printers/progress.py`).
     lan: list[LanStarted] = Field(default_factory=list)
+    #: Each plate handed to a Bambuddy virtual printer (#9494): in Bambuddy's queue,
+    #: archive or review list, not yet printing. ``path`` is ``native``.
+    handed_over: list[HandedOver] = Field(default_factory=list)
     #: The plate of each LAN start still to come, in order (#4541): the printer has no
     #: queue, so the run starts one plate copy at a time, each once the printer has
     #: finished the one before, as Bambuddy's queue does. Empty once every one started.
@@ -2782,8 +2787,9 @@ def run_path(row: PrinterRow, seen_at: datetime | None, *, now: datetime) -> Run
     and for ``auto`` the LAN when it has a LAN link whose last report (``seen_at``) is
     fresh (`is_fresh`), else Bambuddy."""
     if row.kind != "physical":
-        # A Bambuddy virtual printer is never on the hot path (#4747): `hot_path_native`
-        # ignores it, whatever its LAN link.
+        # A Bambuddy virtual printer's own row is never on the hot path (#4747):
+        # `hot_path_native` ignores it, whatever its LAN link. A run handed to one
+        # takes `_virtual_route` (#9494).
         return "bambuddy"
     if row.preferred_path != "auto":
         return row.preferred_path
@@ -2922,6 +2928,9 @@ class RunRoute:
     status: PrinterStatus | None
     native: bool
     listed: Printer | None = None
+    #: The Bambuddy virtual printer the run is handed to (#9494); ``row`` is then its
+    #: target, which the run is planned on.
+    via: PrinterRow | None = None
 
     @property
     def printer(self) -> Printer:
@@ -2953,7 +2962,11 @@ async def run_route(
     ``asked`` is the request's own ``path`` (#5352): ``bambuddy`` is Bambuddy's path
     whatever the row says, with no LAN report read."""
     decide = decide or hot_path_native
-    named, bambuddy_id = await _named_printer(printer, printer_id, settings, printers)
+    named, bambuddy_id, via = await _named(printer, printer_id, settings, printers)
+    if via is not None:
+        return await _virtual_route(
+            settings, printers, reports, via, named, bambuddy_id, decide=decide, asked=asked
+        )
     row = named
     if row is None and printers is not None and bambuddy_id is not None:
         row = await asyncio.to_thread(printers.by_bambuddy_id, bambuddy_id)
@@ -3409,8 +3422,21 @@ async def _named_printer(
     settings: StoredSettings,
     printers: PrinterStore | None,
 ) -> tuple[PrinterRow | None, int | None]:
-    """The registry row the request names, if it names one, and the Bambuddy printer the
-    run prints on (``None`` for a row Bambuddy does not reach).
+    """:func:`_named` without the virtual printer: a request that names one is judged
+    by its target."""
+    named, bambuddy_id, _ = await _named(printer, sent, settings, printers)
+    return named, bambuddy_id
+
+
+async def _named(
+    printer: str | None,
+    sent: int | None,
+    settings: StoredSettings,
+    printers: PrinterStore | None,
+) -> tuple[PrinterRow | None, int | None, PrinterRow | None]:
+    """The registry row the request names, if it names one, the Bambuddy printer the
+    run prints on (``None`` for a row Bambuddy does not reach), and the Bambuddy virtual
+    printer the request names, if it names one (#9494): the row is then its target.
 
     Sent with ``printer_id``, ``printer`` is a cross-check (#4442 I1): every other choice
     in the body was made for that Bambuddy printer. A named row merged away or deleted
@@ -3428,28 +3454,37 @@ async def _named_printer(
             raise not_configured(
                 "no printer is chosen and none is configured, so there is nothing to print on"
             )
-        return None, printer_id
+        return None, printer_id, None
     named = await asyncio.to_thread(printers.get, printer)
+    via: PrinterRow | None = None
     if named is not None and named.kind != "physical":
-        # #4747: a Bambuddy virtual printer is not a print target in ScadBuddy; its
-        # queue is Bambuddy's queue, which ScadBuddy drives itself.
-        raise RunRefusalError(
-            f"{named.name} is a Bambuddy virtual printer, not a printer to print on."
-            " Pick the printer it forwards to."
+        # #9494: a Bambuddy virtual printer is planned on its target, the printer it
+        # forwards to, and the run is handed to it (`_virtual_route`).
+        via = named
+        target = (
+            None
+            if via.forwards_to is None
+            else await asyncio.to_thread(printers.get, via.forwards_to)
         )
+        if target is None:
+            raise RunRefusalError(
+                f"{via.name} is a Bambuddy virtual printer and cannot take a print:"
+                f" {NO_TARGET_REFUSAL}."
+            )
+        named = target
     if sent is None:
         if named is None:
             raise RunRefusalError(
                 f"There is no printer {printer} in the registry. Pick another printer."
             )
-        return named, named.bambuddy_printer_id
+        return named, named.bambuddy_printer_id, via
     if named is None:
         logger.info(
             "the named printer is gone; printing on Bambuddy printer %s's row",
             sent,
             extra={"printer": printer, "printer_id": sent},
         )
-        return None, sent
+        return None, sent, None
     if named.bambuddy_printer_id is None:
         # Never printed on the Bambuddy printer instead (#4516): the row may be one only
         # the LAN reaches, whose run the dialog asked for.
@@ -3461,7 +3496,7 @@ async def _named_printer(
             f"disagreeing printer: {named.name} is Bambuddy printer"
             f" {named.bambuddy_printer_id} now, not {sent}."
         )
-    return named, sent
+    return named, sent, via
 
 
 def _not_on_bambuddy(row: PrinterRow) -> str:
@@ -3517,6 +3552,14 @@ async def _registry_path(
                 )
             return "bambuddy", None
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, LAN_NEEDS_KEK)
+    return path, _fresh_status(row, report, now)
+
+
+def _fresh_status(
+    row: PrinterRow, report: tuple[dict[str, Any], datetime] | None, now: datetime
+) -> PrinterStatus:
+    """``row``'s status from its LAN ``report``, refused when there is none or it is
+    older than `printers_now` calls the printer online."""
     if report is None:
         raise RunRefusalError(
             f"{row.name} has not reported over the LAN yet, so its trays and nozzles are not"
@@ -3531,8 +3574,55 @@ async def _registry_path(
         )
     # Parsed here, never from a dumped status, so nothing it drops is relied on (#4336
     # review M6).
-    return path, status_from_report(
+    return status_from_report(
         row, LanReport(serial=row.serial, received_at=seen_at, print=data), now=now
+    )
+
+
+#: A run handed to a virtual printer reads the native slicer's file (#9494).
+VIRTUAL_NEEDS_NATIVE = (
+    "ScadBuddy hands a print to a Bambuddy virtual printer only with its own slicer,"
+    " library and store. Choose those in Settings, or print on the target."
+)
+
+
+async def _virtual_route(
+    settings: StoredSettings,
+    printers: PrinterStore | None,
+    reports: PrinterReportStore | None,
+    via: PrinterRow,
+    target: PrinterRow | None,
+    bambuddy_id: int | None,
+    *,
+    decide: Callable[[StoredSettings, RunPath], bool],
+    asked: RunPath | None,
+) -> RunRoute:
+    """The route of a run handed to the virtual printer ``via`` (#9494): planned on its
+    ``target``'s fresh LAN report, whatever the target's own path, and always over the
+    LAN (`printers/virtual_dispatch.py`). Refused when the virtual printer cannot take
+    it (`unprintable`), when the backends are not the hot path's, or when the request
+    asked for Bambuddy's path."""
+    assert printers is not None  # `_named` names a virtual printer only from the registry
+    if asked == "bambuddy":
+        raise RunRefusalError(
+            f"{via.name} is a Bambuddy virtual printer, which takes a print over the LAN"
+            ' only. Leave path out, or ask for "native".'
+        )
+    reason = unprintable(via, target)
+    if reason is not None or target is None:
+        raise RunRefusalError(f"{via.name} cannot take a print: {reason}.")
+    if not decide(settings, "native"):
+        raise RunRefusalError(VIRTUAL_NEEDS_NATIVE)
+    if not await asyncio.to_thread(printers.opens_access_codes):
+        raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, LAN_NEEDS_KEK)
+    report = None if reports is None else await asyncio.to_thread(reports.get, target.id)
+    return RunRoute(
+        row=target,
+        printer_id=bambuddy_id,
+        path="native",
+        status=_fresh_status(target, report, datetime.now(UTC)),
+        native=True,
+        via=via,
     )
 
 
@@ -3585,6 +3675,9 @@ class PreparedPlates(BaseModel):
     #: workflow's LAN branch keys on. A run checked by a build before it, which could
     #: plan ``path="native"`` without the check's gate, stays on Bambuddy's branch.
     lan_start: bool = False
+    #: The Bambuddy virtual printer the run is handed to (#9494): its registry row.
+    #: ``printer`` is then its target, which the run is planned on.
+    virtual: str | None = None
 
     @field_validator("printer_status", mode="after")
     @classmethod
@@ -3675,6 +3768,9 @@ class PlannedRun(BaseModel):
     #: waits for it rather than send (#6871): ``lan_queue_when_busy`` as the plan read
     #: it. The default keeps every recorded ``print_plan`` result as before.
     queue_when_busy: bool = False
+    #: As :attr:`PreparedPlates.virtual`: each plate is handed to that Bambuddy virtual
+    #: printer (#9494). ``None`` in every recorded ``print_plan`` result.
+    virtual: str | None = None
 
 
 class QueuedPlate(BaseModel):
@@ -4240,6 +4336,7 @@ async def plan_run(
         printer=prepared.printer,
         path=prepared.path,
         lan_start=prepared.lan_start,
+        virtual=prepared.virtual,
     )
 
 
@@ -4360,6 +4457,7 @@ async def _plan_sliced(
         printer=prepared.printer,
         path=prepared.path,
         lan_start=prepared.lan_start,
+        virtual=prepared.virtual,
     )
 
 
@@ -4387,6 +4485,7 @@ def finish_run(
         swapped = [high_flow_warning(RACK_SIDE, flow) for flow in VOLUME_TYPE]
         warnings = [warning for warning in warnings if warning not in swapped]
     lan = [outcome.lan.warnings for outcome in outcomes if outcome.lan is not None]
+    lan += [o.handed_over.warnings for o in outcomes if o.handed_over is not None]
     for plate_warnings in [*(plate.warnings for plate in queued or []), *lan]:
         # A rack warning repeated on every plate is one fact, shown once (spec §6).
         warnings += [warning for warning in plate_warnings if warning not in warnings]
@@ -4620,6 +4719,7 @@ def _queued(
     """
     first = outcomes[0]
     lan = [outcome.lan for outcome in outcomes if outcome.lan is not None]
+    handed = [outcome.handed_over for outcome in outcomes if outcome.handed_over is not None]
     if lan:
         # Over the LAN: nothing is on Bambuddy's queue to link to.
         config = None
@@ -4635,8 +4735,9 @@ def _queued(
         folder_id=folder_id,
         bambuddy_url=config.web_url(QUEUE_PATH) if config is not None else None,
         rack_picks=rack_picks,
-        path="native" if lan else "bambuddy",
+        path="native" if lan or handed else "bambuddy",
         lan=lan,
+        handed_over=handed,
     )
 
 

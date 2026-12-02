@@ -38,9 +38,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import ftplib
+import hashlib
 import json
 import logging
 import secrets
+import ssl
 import tempfile
 import zipfile
 from collections.abc import AsyncIterator, Callable
@@ -58,7 +61,7 @@ from temporalio.exceptions import ApplicationError
 from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
 from scadbuddy.bambuddy.filaments import FilamentWarning
-from scadbuddy.bambuddy.models import PrinterStatus
+from scadbuddy.bambuddy.models import PrinterStatus, VirtualPrinter
 from scadbuddy.bambuddy.output_reader import BlobMissingAnswerError, SlicedBlobs
 from scadbuddy.bambuddy.runs import PrintRunError
 from scadbuddy.bambuddy.trays import (
@@ -92,6 +95,7 @@ from scadbuddy.printers.lan_command_models import LanCommandInput, LanCommandRep
 from scadbuddy.printers.lan_commands import no_profiles, refusal
 from scadbuddy.printers.lan_models import (
     BUSY_STATES,
+    HandedOver,
     LanReport,
     LanStarted,
     ProjectFile,
@@ -104,6 +108,11 @@ from scadbuddy.printers.reports import PrinterReportStore, report_status
 from scadbuddy.printers.spool_wait import TrayReads, spools_now, unread_spools
 from scadbuddy.printers.status import print_error_text, status_from_report
 from scadbuddy.printers.store import KekMissingError, NoAccessCodeError, PrinterStore
+from scadbuddy.printers.virtual_dispatch import (
+    DISPATCH_MODES,
+    NO_ADDRESS_REFUSAL,
+    vp_address,
+)
 from scadbuddy.rack.rank import rack_serials
 from scadbuddy.rack.usage import (
     LanRackUsage,
@@ -122,6 +131,8 @@ from scadbuddy.workflows.print_models import (
     LAN_CERT_CHANGED,
     LAN_CHECK_ACTIVITY,
     LAN_COMMAND_ACTIVITY,
+    LAN_HAND_OVER_ACTIVITY,
+    LAN_HAND_OVER_WAIT,
     LAN_NO_ANSWER,
     LAN_PRINT_ACTIVITY,
     LAN_PROBE_TIMEOUT,
@@ -135,6 +146,7 @@ from scadbuddy.workflows.print_models import (
     LAN_WAIT_POLL,
     LanCheck,
     LanCheckInput,
+    LanHandOverInput,
     LanPrintInput,
     LanSpools,
     LanSpoolsInput,
@@ -233,6 +245,15 @@ def project_filament_count(file: IO[bytes]) -> int:
     return count
 
 
+ConnectVirtual = Callable[[str, str, str, str], LanPrinter]
+
+
+def virtual_printer(host: str, serial: str, access_code: str, ca_pem: str) -> LanPrinter:
+    """A Bambuddy virtual printer over the LAN (#9494): checked against Bambuddy's CA,
+    not a pin (`lan.ca_context`)."""
+    return LanPrinter(host, serial, access_code, "", ca_pem=ca_pem)
+
+
 class QueuePlaces(Protocol):
     """Where a run queued on a busy printer stands among the printer's queued runs
     (#6871): `PrintRunStore`, or the print worker's `RemotePrintRunStore`."""
@@ -250,6 +271,8 @@ class LanDeps:
     #: internal route on the print worker, the content store in the API's process.
     blobs: SlicedBlobs | None = None
     connect: Connect = LanPrinter
+    #: A Bambuddy virtual printer's connection (#9494).
+    connect_virtual: ConnectVirtual = virtual_printer
     start_wait: float = LAN_START_WAIT
     #: Rack hotend usage (#836): ranks a rack print's pick (hot-path Task 8).
     #: Its picks are saved and settled there too (#4543).
@@ -373,6 +396,192 @@ class LanActivities:
             run_id=input.run_id,
             grams_by_slot=uses.grams_by_slot,
             length_by_slot=uses.length_by_slot,
+        )
+
+    async def _virtual(
+        self, printer_id: str, target_id: str
+    ) -> tuple[PrinterRow, PrinterRow, VirtualPrinter, LanPrinter]:
+        """The virtual printer's row, its target's, Bambuddy's view of it now, and its
+        connection (#9494). Everything here refuses before anything is sent: a virtual
+        printer gone, turned off, stopped, moved to another target or to a mode
+        ScadBuddy does not print to (`virtual_dispatch.DISPATCH_MODES`), or with no
+        address. The access code is the target's, which Bambuddy gives every virtual
+        printer with a target (`printers/virtual_dispatch.py`)."""
+        row = await asyncio.to_thread(self.d.printers.get, printer_id)
+        if row is None or row.kind != "bambuddy_virtual" or row.bambuddy_vp_id is None:
+            raise _refused(
+                "This Bambuddy virtual printer is gone from the registry. Print again.",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        if row.forwards_to != target_id:
+            raise _refused(
+                f"{row.name} forwards to another printer since this print was planned."
+                " Print again.",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        target = await asyncio.to_thread(self.d.printers.get, target_id)
+        if target is None:
+            raise _refused(
+                f"{row.name}'s target is gone from the registry. Print again.",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        try:
+            async with client_for(await asyncio.to_thread(self.d.settings_store.load)) as client:
+                vp = await client.virtual_printer(row.bambuddy_vp_id)
+                ca = await client.virtual_printer_ca()
+        except ApiError as error:
+            raise _refused(
+                f"Bambuddy did not say how to reach {row.name}: {error.detail}",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+            ) from None
+        reason: str | None = None
+        if not vp.enabled:
+            reason = "it is turned off in Bambuddy"
+        elif not vp.status.running:
+            reason = "it is not running in Bambuddy"
+        elif vp.mode not in DISPATCH_MODES:
+            reason = f"its mode is {vp.mode}, which ScadBuddy does not print to"
+        host = vp_address(vp.remote_interface_ip, vp.bind_ip)
+        if reason is None and host is None:
+            reason = NO_ADDRESS_REFUSAL
+        if reason is not None or host is None:
+            raise _refused(
+                f"{row.name} cannot take a print: {reason}.",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        try:
+            code = await asyncio.to_thread(self.d.printers.open_access_code, target.id)
+        except KekMissingError as error:
+            raise _failed(str(error), status_code=status.HTTP_503_SERVICE_UNAVAILABLE) from None
+        except NoAccessCodeError:
+            raise _refused(
+                f"{target.name}, {row.name}'s target, has no LAN access code. Link it again"
+                " in Settings > Printers.",
+                status_code=status.HTTP_409_CONFLICT,
+            ) from None
+        lan = self.d.connect_virtual(host, vp.serial or row.serial, code, ca.pem)
+        return row, target, vp, lan
+
+    @activity.defn(name=LAN_HAND_OVER_ACTIVITY)
+    async def lan_hand_over(self, input: LanHandOverInput) -> HandedOver:
+        """Hand one plate to a Bambuddy virtual printer (#9494), as Bambu Studio sends a
+        print to one: the sliced 3MF over FTPS, then ``print.project_file`` with the
+        print's options (``ams_mapping`` from the target's trays, the calibrations).
+
+        Every check that can refuse runs before the upload: the virtual printer
+        (`_virtual`), the target's report and unknown trays, and the trays its SB spools
+        are in. The virtual printer's ``226`` hands the file over: Bambuddy queues,
+        archives or keeps it then, whatever the MQTT does (`printers/virtual_dispatch.py`).
+        So nothing after it raises: a ``project_file`` with no answer is a warning, and
+        the workflow never sends the file twice. ``project_file`` names the file in its
+        ``file`` key, which a queue virtual printer keeps the options under."""
+        row, target, vp, lan = await heartbeating(self._virtual(input.printer, input.target))
+        report = (
+            None
+            if self.d.reports is None
+            else await asyncio.to_thread(self.d.reports.get, target.id)
+        )
+        if report is None:
+            raise _refused(
+                f"{target.name} has not reported over the LAN, so its trays are not known.",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        printer = report_status(target, report, now=datetime.now(UTC))
+        await self._refuse_unknown(target)
+        md5 = hashlib.md5(usedforsecurity=False)
+        with tempfile.SpooledTemporaryFile(max_size=SPOOL_IN_MEMORY) as spool:
+            size = 0
+            try:
+                async for chunk in self._sliced(input.sliced):
+                    await asyncio.to_thread(spool.write, chunk)
+                    md5.update(chunk)
+                    size += len(chunk)
+                    activity.heartbeat()
+            except ApiError as error:
+                retry = error.type == UNAVAILABLE_PROBLEM
+                raise raised_as(error, FAILED, non_retryable=not retry) from None
+            except BlobMissingAnswerError:
+                raise _failed(
+                    "The sliced file is no longer stored. Print again to slice it again.",
+                    status_code=status.HTTP_410_GONE,
+                ) from None
+            spool.seek(0)
+            count = project_filament_count(spool)
+            spool.seek(0)
+            rack = read_rack_plan(spool, input.plate_id)
+            uploaded = LanUploaded(
+                remote_name=input.remote_name,
+                md5=md5.hexdigest(),
+                bytes=size,
+                filament_count=count,
+                rack=rack,
+                run_id=input.run_id,
+            )
+            start = LanPrintInput(
+                printer=target.id,
+                uploaded=uploaded,
+                plate_id=input.plate_id,
+                subtask_name=input.subtask_name,
+                plan=input.plan,
+                timelapse=input.timelapse,
+                layer_inspect=input.layer_inspect,
+                calibrations=input.calibrations,
+                rack_algorithm=input.rack_algorithm,
+                rack_position=input.rack_position,
+                spools=input.spools,
+                sides=input.sides,
+            )
+            start = await self._tray_mapped(target, printer, start)
+            command, warnings, _ = await self._command(target, printer, start)
+            command["print"]["file"] = input.remote_name
+            spool.seek(0)
+            try:
+                await heartbeating(lan.upload(spool, f"{UPLOAD_DIR}{input.remote_name}"))  # type: ignore[arg-type]
+            except ssl.SSLError:
+                raise _refused(
+                    f"{row.name}'s certificate is not signed by Bambuddy's CA, so nothing"
+                    " was sent.",
+                    status_code=status.HTTP_409_CONFLICT,
+                ) from None
+            except (OSError, EOFError, ftplib.Error) as error:
+                # Never sent again: a file the virtual printer took is in Bambuddy already.
+                raise _failed(
+                    f"{row.name} did not take the file ({type(error).__name__}). Check"
+                    " Bambuddy before you print again.",
+                ) from None
+        handed_at = datetime.now(UTC)
+        seq = str(command["print"]["sequence_id"])
+        reply: dict[str, Any] | None = None
+        try:
+            reply = await lan.request(
+                command, name="project_file", seq=seq, wait=LAN_HAND_OVER_WAIT
+            )
+        except (OSError, aiomqtt.MqttError, TimeoutError, ConnectionError) as error:
+            logger.info(
+                "a virtual printer's project_file was not sent",
+                extra={"printer": row.id, "error": type(error).__name__},
+            )
+        taken = reply is not None and refusal(reply) is None
+        if not taken:
+            warnings = [
+                *warnings,
+                FilamentWarning(
+                    kind="virtual-options-not-taken",
+                    message=(
+                        f"{row.name} took the file but did not answer its print options,"
+                        " so Bambuddy uses its own defaults for the trays and calibrations."
+                    ),
+                ),
+            ]
+        return HandedOver(
+            printer=row.id,
+            name=row.name,
+            mode=vp.mode,
+            remote_name=input.remote_name,
+            handed_at=handed_at,
+            plate_id=input.plate_id,
+            options_taken=taken,
+            warnings=warnings,
         )
 
     @activity.defn(name=LAN_CHECK_ACTIVITY)
@@ -865,6 +1074,7 @@ class LanActivities:
     def all(self) -> list[Callable[..., Any]]:
         return [
             self.lan_upload,
+            self.lan_hand_over,
             self.lan_check,
             self.lan_spools,
             self.lan_print,

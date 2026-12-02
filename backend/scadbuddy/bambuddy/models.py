@@ -330,6 +330,16 @@ class VirtualPrinterDiagnostic(BambuddyModel):
     checks: list[VirtualPrinterCheck] = Field(default_factory=list)
 
 
+class VirtualPrinterCa(BambuddyModel):
+    """``GET /api/v1/virtual-printers/ca-certificate``: the CA that signs every virtual
+    printer's certificate, as PEM (``get_ca_certificate_info`` in
+    ``backend/app/services/virtual_printer/certificate.py``, maziggy/bambuddy v1.3.2,
+    commit b7d894b5). Only the public certificate: never the CA's key."""
+
+    pem: str
+    fingerprint_sha256: str | None = None
+
+
 class VirtualPrinterList(BambuddyModel):
     """``GET /api/v1/virtual-printers``: the VPs, and every model code with its name."""
 
