@@ -2,8 +2,8 @@
 -- confidence level for each catalog value and colour.
 
 -- A property's detail: the value's unit, its test method (ISO 527, ISO 178 …) and its basis
--- (where the value comes from). Only `PATCH /entities/{ref}/properties` writes it
--- (`entities/properties.py` `apply_on`).
+-- (where the value comes from). `PATCH /entities/{ref}/properties` sets it
+-- (`entities/properties.py` `apply_on`); a merge copies it (`entities/registry.py` `repoint_entity`).
 ALTER TABLE entity_properties
   ADD COLUMN unit text CHECK (length(unit) BETWEEN 1 AND 32),
   ADD COLUMN method text CHECK (length(method) BETWEEN 1 AND 100),
