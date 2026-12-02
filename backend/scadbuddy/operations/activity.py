@@ -17,8 +17,8 @@ _STATUS: dict[str, ActivityStatus] = {
 }
 
 
-#: How much of a project's name a title shows; `/activity/facets` hands the query box's completion labels the
-#: same (`subject_name_chars`, #4003).
+#: How much of a project's name a title shows; `/activity/facets` hands the query box's
+#: completion labels the same (`subject_name_chars`, #4003).
 TITLE_NAME_CHARS = 40
 #: A Bambuddy subject's prefix; the kind before it in a title already names the thing.
 _ID_PREFIXES = ("library:", "library-folder:", "project:")
