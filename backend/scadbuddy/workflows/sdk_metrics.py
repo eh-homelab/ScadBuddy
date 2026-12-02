@@ -106,3 +106,15 @@ def sdk_runtime(service_name: str) -> Runtime | None:
             global_tags={"service.name": service_name, "service.instance.id": socket.gethostname()},
         )
     )
+
+
+def worker_runtime(service_name: str) -> Runtime | None:
+    """`sdk_runtime` for a process that connects its own client, or none when a variable
+    cannot be used, logged once: the series are optional, the process is not."""
+    try:
+        return sdk_runtime(service_name)
+    except ValueError as err:
+        # A malformed endpoint URL or export interval: temporalio 1.37 raises a plain
+        # ValueError for the first, int() for the second.
+        logger.warning("exporting no Temporal SDK metrics: %s", err)
+        return None
