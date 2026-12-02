@@ -51,13 +51,16 @@ SCOPE_ORDER: tuple[ScopeKind, ...] = (
 SettingValue = str | int | float | bool | None
 
 #: Where an accepted change lands (AI spec §11): filament-level settings in the queue
-#: item's ``filament_overrides``, process-level settings in a derived local preset,
-#: queue-level options in the #88 ``PrintOptions`` overlay, and the print request's
-#: own choices (``choices.bed_type``). ``project_settings_3mf`` is listed so a fixer can name it,
-#: and is never verified until §3.2 is.
+#: item's ``filament_overrides``, process-level settings in the print's own
+#: ``process_overrides`` (#2998, any Bambu Studio key, on both slicers), queue-level
+#: options in the #88 ``PrintOptions`` overlay, and the print request's own choices
+#: (``choices.bed_type``). ``derived_process_preset`` (a Bambuddy local preset) is kept
+#: so a decision stored with it still reads; no fixer proposes it. ``project_settings_3mf``
+#: is listed so a fixer can name it, and is never verified until §3.2 is.
 FixTarget = Literal[
     "print_options",
     "print_request",
+    "process_overrides",
     "filament_overrides",
     "derived_process_preset",
     "project_settings_3mf",
@@ -90,6 +93,7 @@ OUTWARD_TARGETS: frozenset[FixTarget] = frozenset(
     {
         "print_options",
         "print_request",
+        "process_overrides",
         "filament_overrides",
         "derived_process_preset",
         "project_settings_3mf",
@@ -139,8 +143,8 @@ class SettingChange(BaseModel):
 
     target: FixTarget
     setting: str
-    #: ``None`` with ``base_known=False`` when the base cannot be read (Bambuddy exposes
-    #: no preset contents); ``base_note`` then says what is known about it.
+    #: ``None`` with ``base_known=False`` when the analyzer did not read the base;
+    #: ``base_note`` then says what is known about it.
     base: SettingValue = None
     base_known: bool = False
     base_note: str | None = None
