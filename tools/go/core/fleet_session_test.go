@@ -215,7 +215,8 @@ func TestOnlyTheSessionsReadersReadItsPage(t *testing.T) {
 
 // The touches read names each host's context: its config dir, its login and that dir's
 // rotations, each with the session's check result. A login is named by a fleet row's
-// non-secret columns only; an agent-only credential is named by its id alone.
+// non-secret columns only; an agent-only credential is not named: a host keeps its
+// `credential_id`, and a rotation's login is null.
 func TestTheTouchesReadNamesTheSessionsContext(t *testing.T) {
 	f := newFilesAPI(t)
 	f.uploadFixture()

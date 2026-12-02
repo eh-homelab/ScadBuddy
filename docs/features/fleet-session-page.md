@@ -47,8 +47,8 @@ four tabs:
    backfill.
 4. The touches read also answers each host's context (`session.go` `touches`): the registry's
    row (`fleet_session_hosts`, with the machine's hostname), the login by a fleet credential's
-   name, kind and last 4 characters only (never a secret; an agent-only credential is named by
-   its id alone), and the latest rotations of the host's config dir (`fleet_rotations`, through
+   name, kind and last 4 characters only (never a secret; an agent-only credential is not named:
+   the host keeps its `credential_id`, and a rotation's login is null), and the latest rotations of the host's config dir (`fleet_rotations`, through
    `fleet.CloseStale`), each with this session's entry of the rotation's check. The Context tab
    draws it (`components/fleet/session/SessionContext.tsx`), with each rotation's
    `remote_control` entry for this session and the host's `tmux_pane`.
