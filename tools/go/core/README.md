@@ -1368,7 +1368,14 @@ A setting telemetry cannot use (such as a malformed endpoint URL) is logged once
   `transport` and `reason`: `place`, `gap` or `overflow`) and
   `scadbuddy.events.listener.reconnects`. `scadbuddy.auth.would_refuse` (by `class` and
   `reason`) counts the requests and sockets `observe` serves that `enforce` would refuse
-  (the gate's one instrument). Always cumulative.
+  (the gate's one instrument). With a Temporal address, the Temporal Go SDK's own metrics,
+  named with the prefix `temporal_` (`temporal_request`, `temporal_request_latency`,
+  `temporal_activity_execution_latency`, …), in the scope `go.temporal.io/sdk`
+  (`internal/temporalx` `options`, through the SDK's
+  [OpenTelemetry handler](https://pkg.go.dev/go.temporal.io/sdk/contrib/opentelemetry#NewMetricsHandler)).
+  Its counters are monotonic sums. Its latencies are histograms in seconds (unit `s`), with
+  bounds up to 120 s (`latencyBuckets`), since a poll waits up to about a minute. Always
+  cumulative.
 - **Streams.** A change stream or a socket ends its server span when it starts
   (`telemetry.Streaming`), so no span stays open for the hours a stream lasts; its
   `http.server.request.duration` is the time to its start. A socket's span has status 101.
