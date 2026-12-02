@@ -346,8 +346,14 @@ describe('SettingsShell (#2171, #9493)', () => {
 
     it('opens a group at its first page the rule does not hide', async () => {
       Object.assign(availability, { available: false, state: 'not_configured' })
+      const first = renderSettingsShell(withGhostMcp, { route: '/settings/access' })
+      await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Access & security › Sign-in'))
+      first.unmount()
+      // Status & model holds the form that sets the service up: it stays in the tree and opens.
       renderSettingsShell(withGhostMcp, { route: '/settings/assistant' })
-      await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Assistant › Flow answerers'))
+      await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Assistant › Status & model'))
+      expect(linkIn(tree(), 'Status & model')).toHaveAttribute('aria-current', 'page')
+      expect(within(tree()).queryByRole('link', { name: 'Sessions & limits' })).toBeNull()
     })
 
     it('opens a direct link to a hidden page, and says where to look', async () => {

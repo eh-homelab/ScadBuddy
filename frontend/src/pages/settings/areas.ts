@@ -37,7 +37,10 @@ export const GROUPS: readonly { id: GroupId; title: string }[] = [
   { id: 'system', title: 'System' },
 ]
 
-/** A page of a group: `/settings/<group>/<id>`. `servedByAgent`: its sections read the agent's routes. */
+/**
+ * A page of a group: `/settings/<group>/<id>`. `servedByAgent`: its sections read the agent's routes, so the
+ * shell hides it while the service is not set up. Status & model is not one: its credential form sets it up.
+ */
 export type SettingsPage = {
   group: GroupId
   id: string
@@ -76,7 +79,7 @@ export const PAGES: readonly SettingsPage[] = [
   page('library', 'libraries', 'Libraries', 40),
   page('library', 'rendering', 'Rendering & preview', 50),
   page('library', 'history', 'Off-box history', 60),
-  page('assistant', 'status', 'Status & model', 10, true),
+  page('assistant', 'status', 'Status & model', 10),
   page('assistant', 'sessions', 'Sessions & limits', 20, true),
   page('assistant', 'memory', 'Memory & notifications', 30, true),
   page('assistant', 'flow-answerers', 'Flow answerers', 40),

@@ -49,8 +49,8 @@ describe('groups and pages', () => {
   })
 
   it('marks the pages the agent serves', () => {
+    // Status & model holds the credential form that sets the service up, so it is never hidden.
     expect(PAGES.filter((p) => p.servedByAgent).map((p) => `${p.group}/${p.id}`)).toEqual([
-      'assistant/status',
       'assistant/sessions',
       'assistant/memory',
       'tools/builtin',
@@ -81,7 +81,9 @@ describe('resolveLocation', () => {
 
   it("skips a group's hidden pages for the group alone", () => {
     const hidden = (page: { servedByAgent: boolean }) => page.servedByAgent
-    expect(resolveLocation('/settings/assistant', '', sections, hidden)).toEqual({
+    expect(resolveLocation('/settings/assistant', '', sections, hidden)).toEqual({ group: 'assistant', page: 'status', hash: '' })
+    const statusHidden = (page: { group: string; id: string }) => page.group === 'assistant' && page.id !== 'flow-answerers'
+    expect(resolveLocation('/settings/assistant', '', sections, statusHidden)).toEqual({
       group: 'assistant',
       page: 'flow-answerers',
       hash: '',
