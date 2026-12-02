@@ -6,6 +6,7 @@ import { ndefMessageBytes, recordsSha256, sameRecords } from '../../../lib/webNf
 import { newId } from '../../newId'
 import type { TagDump } from '../../../api/filament'
 import { MOCK_UID } from '../devices'
+import { hasScanImage } from '../scan'
 import { BLACK_DUMP_KEY } from './seed'
 import { bindOn, cleanTagUid, findByKey, holderOf, parseCode, resolveCodeText, resolvedSpool, seenTag, setOrigin, spoolRowOf, spoolViewOf, tagOf, tagRowOf, type ChipRead } from './index'
 
@@ -22,7 +23,8 @@ type S = components['schemas']
  * `bind_or_create` for a tag no spool holds, and `none` with no UID. Only OpenSpool's JSON is
  * decoded here; an OpenTag3D record reads as no format. A read with `mifare_blocks` gets core's
  * 422 `mifare_invalid` and `mifare_unreadable` refusals (`mifareRefusal`, #8271); one core takes
- * is answered as a read of its UID, with no `bambu` and no draft. `GET /tags/{id}/dump` answers
+ * is answered as a read of its UID, with no `bambu` and no draft. A read's `image` and
+ * `location` get core's refusals before those (`scanRefusal`). `GET /tags/{id}/dump` answers
  * the seed's Bambu tag's dump, as core's route does (#8271).
  *
  * The write routes (`back_up`, `records_for_spool`, `written`, `restore_records`) keep each
@@ -213,6 +215,47 @@ export function mifareRefusal(body: Record<string, unknown>): Response | null {
   if (twice.length > 0) return mifareUnreadable(`bambutag: block ${twice[0]} appears twice`)
   const named = data.get(0)?.slice(0, 8)
   if (named !== undefined && named !== digits) return mifareUnreadable(`bambutag: block 0 names uid ${named}, not ${digits}`)
+  return null
+}
+
+/** Core's 422 for a read's photo or place that does not fit (`httpx.Invalid`, with no code). */
+const scanInvalid = (loc: 'image' | 'location', msg: string) =>
+  HttpResponse.json(
+    { type: 'about:blank', title: 'Unprocessable Content', status: 422, detail: 'the request did not match the expected shape', instance: READS_PATH, errors: [{ loc: ['body', loc], msg }] },
+    { status: 422, headers: PROBLEM_HEADERS },
+  )
+
+const LOCATION_SKEW_MS = 24 * 60 * 60 * 1000
+const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+
+/**
+ * Core's refusals of a read's photo and place (#8271, `tools/go/core/internal/tagreads/image.go`
+ * `imageOf`, `location.go` `locationOf`), checked before the MIFARE blocks and before anything is
+ * recorded: an `image` that is not `{key, media_type}` of a `scan_image` key and an image type, an
+ * `image` whose key names no stored photo (`scan.ts` `hasScanImage`; 422 `image_not_found`), and a
+ * `location` without `lat`, `lon` and `at`, out of range, or taken more than a day from now.
+ * Null for a read core takes, or one with neither.
+ */
+export function scanRefusal(body: Record<string, unknown>): Response | null {
+  const image = body.image as { key?: unknown; media_type?: unknown } | null | undefined
+  if (image != null) {
+    if (typeof image !== 'object' || typeof image.key !== 'string' || !/^scan_image-[0-9a-f]{64}$/.test(image.key) || typeof image.media_type !== 'string' || !/^image\/(jpeg|png|webp)$/.test(image.media_type))
+      return scanInvalid('image', "image is {key, media_type}: a scan_image blob's key and an image/jpeg, image/png or image/webp type")
+    if (!hasScanImage(image.key))
+      return HttpResponse.json(
+        { type: 'about:blank', title: 'Unprocessable Content', status: 422, detail: 'no scan_image blob has this key; upload the photo first', instance: READS_PATH, code: 'image_not_found' },
+        { status: 422, headers: PROBLEM_HEADERS },
+      )
+  }
+  const at = body.location as { lat?: unknown; lon?: unknown; accuracy_m?: unknown; at?: unknown } | null | undefined
+  if (at != null) {
+    const when = typeof at.at === 'string' ? Date.parse(at.at) : NaN
+    if (typeof at !== 'object' || !isNumber(at.lat) || !isNumber(at.lon) || Number.isNaN(when)) return scanInvalid('location', 'location is {lat, lon, accuracy_m, at}')
+    if (at.lat < -90 || at.lat > 90) return scanInvalid('location', 'lat is from -90 to 90')
+    if (at.lon < -180 || at.lon > 180) return scanInvalid('location', 'lon is from -180 to 180')
+    if (at.accuracy_m != null && (!isNumber(at.accuracy_m) || at.accuracy_m < 0 || at.accuracy_m > 100000)) return scanInvalid('location', 'accuracy_m is from 0 to 100000')
+    if (Math.abs(when - Date.now()) > LOCATION_SKEW_MS) return scanInvalid('location', 'at is within a day of now')
+  }
   return null
 }
 
@@ -537,8 +580,8 @@ export const handlers = [
   }),
   http.post(`${BASE}/tags/reads`, async ({ request }) => {
     const body = (await request.json()) as S['TagReadIn']
-    // #8271: core's refusals of a MIFARE read come before anything is recorded.
-    const refused = body.mifare_blocks != null ? mifareRefusal(body as Record<string, unknown>) : null
+    // #8271: core's refusals of the photo and the place, then of a MIFARE read, come before anything is recorded.
+    const refused = scanRefusal(body as Record<string, unknown>) ?? (body.mifare_blocks != null ? mifareRefusal(body as Record<string, unknown>) : null)
     if (refused) return refused
     // #8758: a paired phone's read (`read_id`) is the mock phone's tag (`devices.ts` `MOCK_UID`), as core loads it.
     const uid = body.read_id ? MOCK_UID : body.uid
