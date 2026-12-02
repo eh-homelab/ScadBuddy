@@ -183,19 +183,22 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
   // Only before the first answer: once the areas are mounted they hold drafts.
   if (!settings) {
     return (
-      <div role="status" aria-busy="true" className="mx-auto max-w-2xl space-y-4 px-4 py-6">
+      <div role="status" aria-busy="true" className="mx-auto max-w-page space-y-4 px-4 py-6">
         <span className="sr-only">Loading settings</span>
         <Skeleton className="h-6 w-32" />
-        <Skeleton className="h-4 w-full" />
-        {[0, 1, 2, 3].map((card) => (
-          <Card key={card} className="gap-3">
-            <CardContent className="space-y-3">
-              <Skeleton className="h-4 w-1/3" />
-              <Skeleton className="h-8 w-full" />
-              <Skeleton className="h-8 w-2/3" />
-            </CardContent>
-          </Card>
-        ))}
+        <Skeleton className="h-4 w-full max-w-prose" />
+        {/* The areas' grid, so the page keeps its shape when the sections arrive. */}
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(36rem,100%),1fr))] items-start gap-4 [&>*]:max-w-3xl">
+          {[0, 1, 2, 3].map((card) => (
+            <Card key={card} className="gap-3">
+              <CardContent className="space-y-3">
+                <Skeleton className="h-4 w-1/3" />
+                <Skeleton className="h-8 w-full" />
+                <Skeleton className="h-8 w-2/3" />
+              </CardContent>
+            </Card>
+          ))}
+        </div>
       </div>
     )
   }
@@ -300,7 +303,7 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
               return (
                 // #9469: the sections fill the width in columns of at least 36rem, each at most
                 // 48rem wide so a lone column keeps its line length. They stay in order row by
-                // row, so `sectionInView` still reads them top to bottom.
+                // row; the sections of a row share a top, which `sectionInView` reads as one row.
                 <div
                   key={area.id}
                   data-area={area.id}

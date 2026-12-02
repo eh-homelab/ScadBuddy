@@ -28,17 +28,29 @@ export function scrollPaneTo(pane: HTMLElement, nav: HTMLElement | null, target:
   else pane.scrollTop = next
 }
 
-/** The last of `ids` whose section has reached the bottom of the sticky nav. */
-export function sectionInView(pane: HTMLElement, nav: HTMLElement | null, ids: readonly string[]): string | null {
+/**
+ * The section that has reached the bottom of the sticky nav. Sections side by side in a
+ * grid row share a top (#9469), so the row that last reached the line is in view, and in
+ * it `preferred` (the section the reader last went to) or else the row's first section.
+ */
+export function sectionInView(
+  pane: HTMLElement,
+  nav: HTMLElement | null,
+  ids: readonly string[],
+  preferred: string | null = null,
+): string | null {
   const line = pane.getBoundingClientRect().top + (nav?.offsetHeight ?? 0) + GAP * 2
-  let current: string | null = null
+  let row: { top: number; ids: string[] } | null = null
   for (const id of ids) {
     const section = document.getElementById(id)
     if (!section) continue
-    if (section.getBoundingClientRect().top <= line) current = id
-    else break
+    const top = section.getBoundingClientRect().top
+    if (top > line) break
+    if (row && Math.abs(top - row.top) < 1) row.ids.push(id)
+    else row = { top, ids: [id] }
   }
-  return current ?? ids[0] ?? null
+  if (!row) return ids[0] ?? null
+  return preferred && row.ids.includes(preferred) ? preferred : row.ids[0]
 }
 
 /** Shows section `id` in the pane, and focuses its heading with `focus`; false when it is not there. */
@@ -66,11 +78,15 @@ export function useSectionNav(
   const { hash } = useLocation()
   const navigate = useNavigate()
   const focusNext = useRef(false)
+  // The section the reader last went to, by a link or a deep link: it stays current while
+  // its grid row is the one in view.
+  const chosen = useRef<string | null>(null)
   const [current, setCurrent] = useState<string | null>(null)
 
   useEffect(() => {
     if (!loaded || hash.length < 2) return
     const id = sectionId(hash)
+    chosen.current = id
     const focus = focusNext.current
     focusNext.current = false
     const element = pane.current
@@ -95,7 +111,7 @@ export function useSectionNav(
   useEffect(() => {
     const element = pane.current
     if (!loaded || !element) return
-    const update = () => setCurrent(sectionInView(element, nav.current, ids))
+    const update = () => setCurrent(sectionInView(element, nav.current, ids, chosen.current))
     update()
     element.addEventListener('scroll', update, { passive: true })
     // A section that loads above the one in view moves it without scrolling the pane.
@@ -116,6 +132,7 @@ export function useSectionNav(
    * opens that one, not the section followed in place.
    */
   const go = (id: string, { inPlace = false }: { inPlace?: boolean } = {}) => {
+    chosen.current = id
     if (inPlace || sectionId(hash) === id) showSection(pane.current, nav.current, id, true)
     else {
       focusNext.current = true
