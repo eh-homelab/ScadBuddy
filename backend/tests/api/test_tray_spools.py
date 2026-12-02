@@ -243,6 +243,12 @@ def test_a_tray_route_names_its_tray_on_the_request_span(
     assert (attributes.get("scadbuddy.ams_id"), attributes.get("scadbuddy.tray_id")) == (0, 3)
 
 
+def test_a_tray_path_that_is_no_number_is_still_422(client: TestClient, lan_printer: str) -> None:
+    """#9102: the span hook skips a segment that is no int, so the route's own validation
+    answers 422, never a 500."""
+    assert client.delete(f"/api/v1/printers/{lan_printer}/trays/a/3/spool").status_code == 422
+
+
 def test_a_link_held_until_the_trays_colour_changes(client: TestClient, lan_printer: str) -> None:
     spool = _sb_spool(client)
     assert client.put(_path(lan_printer), json={"spool_id": str(spool)}).status_code == 200
