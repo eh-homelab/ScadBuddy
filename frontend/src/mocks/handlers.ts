@@ -209,7 +209,6 @@ const state = {
   mediaFiles: new Map<string, ArrayBuffer>(),
   /** #311 — archives whose printer timelapse was pulled, by archive id -> file name. */
   pulledTimelapses: new Map<number, string>(),
-  /** #311 — the queue items "Print again" made, newest last. */
   /** #722 — each built-in's media overlay, read from its record on its first write. */
   mediaOverlays: new Map<string, MediaOverlay>(),
   catalogueOffline: false,

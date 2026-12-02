@@ -1795,7 +1795,7 @@ class TimelapsePull(BaseModel):
         "an explicit request. The name is one of the detail's "
         "`printer_media.remote_files` (read with `printer_media=1`); Bambuddy answers "
         "404 for a name the printer does not have, and ScadBuddy 409 for an archive "
-        "deleted in Bambuddy, as for a reprint. The key needs Read Status (the archive is "
+        "deleted in Bambuddy. The key needs Read Status (the archive is "
         "read first) and Manage Archives; a refusal names the one that was missing."
     ),
 )

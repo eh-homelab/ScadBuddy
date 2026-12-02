@@ -28,7 +28,7 @@ async function printAgainOf(ctx: ToolContext, archive_id: number): Promise<Print
   )
   if (detail.print_again) return detail.print_again
   throw new ToolError(
-    `Print ${archive_id} cannot be printed again: it is still running, or ScadBuddy has no file of it left to print.`,
+    `Print ${archive_id} cannot be printed again: ScadBuddy has no file of it left to print.`,
   )
 }
 
@@ -183,8 +183,7 @@ export const printHistoryTools: Tool[] = [
       'nozzles, quality, options and slicer settings). A sliced file prints as it was sliced, so the slicer ' +
       "settings are left out for it. It runs like print_output: over the LAN where the printer has a path, else " +
       "through Bambuddy's queue, and answers the run (`follow` over the LAN). A choice the print did not record is " +
-      'filled as print_output fills it. Refused when get_print has no `print_again` (a print still running, or one ' +
-      'with no file left to print). ' +
+      'filled as print_output fills it. Refused when get_print has no `print_again` (a print with no file left to print). ' +
       FOLLOW_NAMES,
     input: z.object({
       archive_id: archiveId,
