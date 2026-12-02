@@ -5,10 +5,13 @@ import { parseRgba } from '../../../lib/rgba'
 import { ndefMessageBytes, recordsSha256, sameRecords } from '../../../lib/webNfc'
 import { newId } from '../../newId'
 import type { TagDump } from '../../../api/filament'
+import type { AmsReportDecoded, TagReadView } from '../../../api/tagReads'
 import { MOCK_UID } from '../devices'
+import { amsFor } from '../printerAmsSlots'
+import { printersState } from '../printers'
 import { hasScanImage } from '../scan'
-import { BLACK_DUMP_KEY } from './seed'
-import { bindOn, cleanTagUid, findByKey, holderOf, parseCode, resolveCodeText, resolvedSpool, seenTag, setOrigin, spoolRowOf, spoolViewOf, tagOf, tagRowOf, type ChipRead } from './index'
+import { BLACK_DUMP_KEY, BLACK_KEYS, TAG } from './seed'
+import { bindOn, cleanTagUid, findByKey, holderOf, parseCode, resolveCodeText, resolvedSpool, seenTag, setOrigin, spoolRowOf, spoolViewOf, tagByKeys, tagOf, tagRowOf, type ChipRead } from './index'
 
 type S = components['schemas']
 
@@ -40,6 +43,13 @@ type S = components['schemas']
  * `ARM_SECONDS` ahead. A read
  * job's result is the reading's answer, as `/tags/reads` gives it, with the tag marked seen by
  * the agent.
+ *
+ * #7905 — core's read history: each read `POST /tags/reads` makes with a UID is kept, its id the
+ * answer's `tag_read_id`, beside the seed's reads (`SEED_READ`). `GET /tag-reads/{id}` answers one
+ * as core's `history.go` `answerOf` does, its tag's kind, Bambu flag and spool read at the request.
+ * `POST /tags/reads/slot` records the tag an AMS slot of `printerAmsSlots.ts` reports (`slot.go`):
+ * a printer with no LAN link has sent no report, a slot with `rfid` reports the seed's Bambu tag's
+ * tray UUID and UID unless `setMockSlotTray` names others, and the refusals come in core's order.
  */
 
 const BASE = '/api/v1/filament'
@@ -151,9 +161,93 @@ type Job = S['NfcJob']
 /** Every NFC job, oldest first. */
 let jobs: Job[] = []
 
+/** The seed's reads (#7905): a phone's read of the Bambu tag on S-4, and one of the OpenSpool tag on S-3. */
+export const SEED_READ = {
+  BLACK: '62620009-0000-4000-8000-000000000001',
+  MOVED: '62620009-0000-4000-8000-000000000002',
+}
+
+type StoredRead = Omit<TagReadView, 'tag_kind' | 'bambu' | 'spool'>
+
+const storedRead = (values: Pick<StoredRead, 'id' | 'tag_id' | 'at' | 'source'> & Partial<StoredRead>): StoredRead => ({
+  actor: 'owner@example.com',
+  uid: null,
+  tray_uuid: null,
+  tag_type: null,
+  records: null,
+  dump_key: null,
+  image: null,
+  location: null,
+  withheld: false,
+  device_read_id: null,
+  printer_id: null,
+  ams_id: null,
+  tray_id: null,
+  job_id: null,
+  ...values,
+})
+
+function seedReads(): StoredRead[] {
+  return [
+    storedRead({ id: SEED_READ.BLACK, tag_id: TAG.BLACK, at: '2026-11-02T09:00:00Z', source: 'phone', uid: BLACK_KEYS.uid, tray_uuid: BLACK_KEYS.trayUuid, tag_type: 'mifare_classic', dump_key: BLACK_DUMP_KEY }),
+    storedRead({ id: SEED_READ.MOVED, tag_id: TAG.MOVED, at: '2026-11-10T12:05:00Z', source: 'phone', uid: '04A1B2C3D4E5F6', tag_type: 'ntag215', records: [] }),
+  ]
+}
+
+/** Every read, oldest first. */
+let reads: StoredRead[] = seedReads()
+
+/** The tray UUID and UID an AMS slot with `rfid` reports, by `printer/ams/tray`; unset is the seed's Bambu tag's. */
+let slotTrays = new Map<string, { trayUuid: string; uid: string }>()
+
+/** Makes an AMS slot report `trayUuid` and `uid` as its tag's ("" for none) (#7905). */
+export function setMockSlotTray(printerId: string, amsId: number, trayId: number, trayUuid: string, uid = '') {
+  slotTrays.set(`${printerId}/${amsId}/${trayId}`, { trayUuid, uid })
+}
+
+/** `slot.go` `cutRunes`: a copied string cut to `slotTextMax` (64) runes. */
+const cutRunes = (text: string) => [...text].slice(0, 64).join('')
+
 export function reset() {
   backups = []
   jobs = []
+  reads = seedReads()
+  slotTrays = new Map()
+}
+
+/** `answerOf`: the read with its tag's kind, whether it is Bambu (`isBambu`) and the spool that holds its tag. A Bambu read's records are null. */
+function readAnswer(read: StoredRead): TagReadView {
+  const kind = tagOf(read.tag_id)?.kind ?? 'other'
+  const decoded = read.decoded as Partial<AmsReportDecoded> | null | undefined
+  const bambu = kind === 'bambu_mifare' || (decoded != null && ('guide_commit' in decoded || (decoded.format === 'ams_report' && decoded.bambu === true)))
+  const spool = holderOf(read.tag_id)
+  return { ...read, ...(bambu ? { records: null } : {}), tag_kind: kind, bambu, spool: spool ? { id: spool.id, number: spool.number } : null }
+}
+
+const SLOT_PATH = `/api/v1${BASE}/tags/reads/slot`
+
+/** Core's 422 `slot_invalid` (`slot.go` `slotInvalid`): `loc` names the member, or the whole body when empty. */
+const slotInvalid = (loc: string, msg: string) =>
+  HttpResponse.json(
+    { type: 'about:blank', title: 'Unprocessable Content', status: 422, detail: 'the request did not match the expected shape', instance: SLOT_PATH, errors: [{ loc: loc ? ['body', loc] : ['body'], msg }], code: 'slot_invalid' },
+    { status: 422, headers: PROBLEM_HEADERS },
+  )
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/** `parseSlot`: `{printer_id, ams_id, tray_id}` and nothing else, or core's refusal. */
+function parseSlot(body: unknown): { printerId: string; amsId: number; trayId: number } | Response {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return slotInvalid('', 'the body is an object {printer_id, ams_id, tray_id}')
+  const fields = body as Record<string, unknown>
+  const other = Object.keys(fields).find((name) => name !== 'printer_id' && name !== 'ams_id' && name !== 'tray_id')
+  if (other !== undefined) return slotInvalid(other, 'the body has only printer_id, ams_id and tray_id')
+  const printer = fields.printer_id
+  if (typeof printer !== 'string' || !UUID.test(printer.toLowerCase())) return slotInvalid('printer_id', "printer_id is a printer's id")
+  for (const [name, max] of [['ams_id', 253], ['tray_id', 3]] as const) {
+    const n = fields[name]
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > max) return slotInvalid(name, `${name} is a whole number from 0 to ${max}`)
+  }
+  return { printerId: printer.toLowerCase(), amsId: fields.ams_id as number, trayId: fields.tray_id as number }
 }
 
 // -- MIFARE reads and dumps (#8271) ----------------------------------------------------------
@@ -585,8 +679,49 @@ export const handlers = [
     const refused = scanRefusal(body as Record<string, unknown>) ?? (body.mifare_blocks != null ? mifareRefusal(body as Record<string, unknown>) : null)
     if (refused) return refused
     // #8758: a paired phone's read (`read_id`) is the mock phone's tag (`devices.ts` `MOCK_UID`), as core loads it.
-    const uid = body.read_id ? MOCK_UID : body.uid
-    const found = readOn(cleanTagUid(uid), body.records ?? [], 'phone', body.bind_spool_id, body)
-    return found instanceof Response ? found : HttpResponse.json(found)
+    const uid = cleanTagUid(body.read_id ? MOCK_UID : body.uid)
+    const found = readOn(uid, body.records ?? [], 'phone', body.bind_spool_id, body)
+    if (found instanceof Response) return found
+    // #7905: core keeps each read of a tag in its history and answers its id.
+    if (!found.tag) return HttpResponse.json(found)
+    const read = storedRead({ id: newId(), tag_id: found.tag.id, at: new Date().toISOString(), source: 'phone', uid, tray_uuid: found.tag.tray_uuid ?? null, tag_type: body.tag_type ?? null, records: body.records ?? null })
+    reads.push(read)
+    return HttpResponse.json({ ...found, tag_read_id: read.id })
+  }),
+  http.get(`${BASE}/tag-reads/:id`, ({ params }) => {
+    const read = reads.find((one) => one.id === String(params.id).toLowerCase())
+    return read ? HttpResponse.json(readAnswer(read)) : problem(404, `no tag read ${String(params.id)}`, 'tag_read_not_found')
+  }),
+  // Core's checks, in its order: the body, the printer's report, the slot, its tag, the tag's row.
+  http.post(`${BASE}/tags/reads/slot`, async ({ request }) => {
+    const slot = parseSlot(await request.json().catch(() => null))
+    if (slot instanceof Response) return slot
+    if (!printersState().some((one) => one.id === slot.printerId && one.lan_linked)) return conflict('no_report', 'the printer has sent no report')
+    const tray = amsFor(slot.printerId)
+      .units.find((unit) => unit.ams_id === slot.amsId)
+      ?.slots.find((one) => one.tray_id === slot.trayId)
+    if (!tray) return problem(404, "the printer's report has no such AMS tray", 'slot_not_found')
+    const { trayUuid, uid } = tray.filled && tray.rfid ? (slotTrays.get(`${slot.printerId}/${slot.amsId}/${slot.trayId}`) ?? BLACK_KEYS) : { trayUuid: '', uid: '' }
+    if (!trayUuid && !uid) return conflict('no_tag', 'the AMS tray reports no tag')
+    const tag = tagByKeys(trayUuid, uid)
+    if (!tag) return problem(404, "no tag has the tray's tray UUID or UID", 'tag_not_found')
+    // The mock's AMS keeps no report time, so the report is taken as made now.
+    const decoded: AmsReportDecoded = {
+      format: 'ams_report',
+      decoder_version: 1,
+      reported_at: new Date().toISOString(),
+      // `cleanTray`: a tray UUID that is not empty or all zeros.
+      bambu: /[1-9A-F]/i.test(trayUuid),
+      ...(tray.preset_id ? { tray_info_idx: cutRunes(tray.preset_id) } : {}),
+      ...(tray.material ? { tray_type: cutRunes(tray.material) } : {}),
+      ...(tray.colour ? { tray_color: cutRunes(tray.colour.slice(1).toUpperCase()) } : {}),
+      ...(tray.nozzle_temp_min != null ? { nozzle_temp_min: cutRunes(String(tray.nozzle_temp_min)) } : {}),
+      ...(tray.nozzle_temp_max != null ? { nozzle_temp_max: cutRunes(String(tray.nozzle_temp_max)) } : {}),
+      ...(uid ? { tag_uid: cutRunes(uid) } : {}),
+      ...(trayUuid ? { tray_uuid: cutRunes(trayUuid) } : {}),
+    }
+    const read = storedRead({ id: newId(), tag_id: tag.id, at: new Date().toISOString(), source: 'ams', uid: uid || null, tray_uuid: trayUuid || null, decoded, printer_id: slot.printerId, ams_id: slot.amsId, tray_id: slot.trayId })
+    reads.push(read)
+    return HttpResponse.json(readAnswer(read), { status: 201 })
   }),
 ]

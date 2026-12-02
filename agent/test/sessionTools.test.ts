@@ -7,7 +7,8 @@ import { event } from '../src/sessions/protocol.js'
 import { turnPrincipal } from '../src/tools/harness.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
 import { runTool } from '../src/tools/registry.js'
-import { condense, HANDOFF_TARGET, sessionTools } from '../src/tools/sessions.js'
+import { TAG_SCANS_MAX } from '../src/sessions/tagScans.js'
+import { condense, HANDOFF_TARGET, queuedSeenBy, sessionTools } from '../src/tools/sessions.js'
 import { firstText, services } from './helpers/mcp.js'
 import { agentA, browser } from './support/sessions.js'
 import { PgPublisher } from './support/sql/publisher.js'
@@ -130,6 +131,70 @@ describe('the sessions_* tools', () => {
       expect((await runTool(tool, { title: 'x', browser }, ctx)).isError, JSON.stringify(browser)).toBe(true)
     }
     expect(seen).toHaveLength(2)
+  })
+
+  it('pass tag scans to start and send as refs, each read id once, and refuse more than TAG_SCANS_MAX (#7905)', async () => {
+    const A = '0e5a3c1e-1111-4222-8333-00000000000a'
+    const seen: Record<string, unknown[]> = { start: [], send: [] }
+    const record = {
+      id: S, title: 'x', origin: 'mcp', owner: { kind: 'bearer', id: 'token:a', label: 'a' }, offer: null, status: 'idle',
+      parentId: null, turns: 0, costUsd: 0, budgetUsd: 1, turnActive: false,
+      createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z', archivedAt: null,
+    }
+    const sessions = {
+      keepsBackgroundTools: async () => true,
+      start: async (_owner: unknown, options: Record<string, unknown>) => {
+        seen.start!.push(options.tagScans)
+        return { session: record, turn: { turnId: 't', done: new Promise(() => {}) } }
+      },
+      get: async () => record,
+      events: { lastSeq: async () => 0 },
+      send: async (_id: string, _owner: unknown, _text: string, options: Record<string, unknown>) => {
+        seen.send!.push(options.tagScans)
+        return { turnId: 't', done: new Promise(() => {}) }
+      },
+    }
+    const ctx = {
+      ...services(),
+      sessions: sessions as never,
+      principal: { id: 'token:a', kind: 'bearer' as const, tiers: ['read', 'write'] as ('read' | 'write')[] },
+      progress: async () => {},
+      signal: new AbortController().signal,
+    }
+    const start = sessionTools.find((t) => t.name === 'sessions_start')!
+    const send = sessionTools.find((t) => t.name === 'sessions_send')!
+    // Upper case and a repeat: one ref, lower-cased (tagScans.ts `uniqueScans`).
+    const ids = [A.toUpperCase(), A]
+    expect((await runTool(send, { session_id: S, text: 'hi', tag_scans: ids, wait_seconds: 0 }, ctx)).isError).toBeFalsy()
+    expect((await runTool(start, { prompt: 'hi', tag_scans: ids, wait_seconds: 0 }, ctx)).isError).toBeFalsy()
+    expect(seen).toEqual({ send: [[{ kind: 'tag_read', id: A }]], start: [[{ kind: 'tag_read', id: A }]] })
+    // No tag_scans: no tagScans key at all.
+    await runTool(send, { session_id: S, text: 'hi', wait_seconds: 0 }, ctx)
+    expect(seen.send![1]).toBeUndefined()
+    // The schema refuses more than TAG_SCANS_MAX ids, and a scan without a prompt.
+    const tooMany = Array.from({ length: TAG_SCANS_MAX + 1 }, (_, i) => `0e5a3c1e-1111-4222-8333-${String(i).padStart(12, '0')}`)
+    expect((await runTool(send, { session_id: S, text: 'hi', tag_scans: tooMany, wait_seconds: 0 }, ctx)).isError).toBe(true)
+    expect((await runTool(start, { title: 'x', tag_scans: [A] }, ctx)).isError).toBe(true)
+    expect((await runTool(start, { prompt: '   ', tag_scans: [A] }, ctx)).isError).toBe(true)
+    expect(seen.send).toHaveLength(2)
+    expect(seen.start).toHaveLength(1)
+    // The approval summary names the count it sends, as it does images': each read id once, in any case.
+    const B = '0e5a3c1e-1111-4222-8333-00000000000b'
+    expect(send.summarize?.({ session_id: S, text: 'hi', tag_scans: [A.toUpperCase(), A, B], wait_seconds: 0 } as never)).toBe(
+      `send a message with 2 tag scans to session ${S}`,
+    )
+    expect(start.summarize?.({ prompt: 'hi', tag_scans: ids, wait_seconds: 0 } as never)).toBe('start a session with a prompt and 1 tag scan')
+    // The queue a tool caller reads lists a message's scans by their read ids only.
+    const queuedAt = '2026-12-02T00:00:00.000Z'
+    expect(
+      queuedSeenBy(undefined, [
+        { id: 'q1', text: 'this one?', author: browser, tagScans: [{ kind: 'tag_read', id: A }], queuedAt },
+        { id: 'q2', text: 'no scans', author: browser, queuedAt },
+      ]),
+    ).toEqual([
+      { id: 'q1', text: 'this one?', author: browser, tag_scans: [A], queued_at: queuedAt },
+      { id: 'q2', text: 'no scans', author: browser, queued_at: queuedAt },
+    ])
   })
 
   it('hand off only to principal ids that can exist (PR #715 review)', () => {

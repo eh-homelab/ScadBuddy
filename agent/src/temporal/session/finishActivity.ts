@@ -64,6 +64,7 @@ function headClaim(sessionId: string, next: QueuedMessage): NextClaim {
         text: next.words,
         author,
         ...(next.sent?.length ? { images: next.sent } : {}),
+        ...(next.tag_scans?.length ? { tagScans: next.tag_scans } : {}),
       }),
       event({ type: 'session.status', sessionId, status: 'running' }),
     ],

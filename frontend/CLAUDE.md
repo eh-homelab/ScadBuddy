@@ -305,10 +305,28 @@ same way, `vite.config.ts`).
   `GET /devices/calls/{id}` on each `'resync'` for the events in log order, polls while the socket is down and past the deadline,
   and gives the parent the result's `read_id`; unmounted with its call open, it cancels it, `POST /devices/calls/{id}/cancel`, #9097) and `UseMyPhone`, the Scan page's one mount: `nfc.read` or
   `code.scan` on a phone core says is `callable` (core's call rule, #8772; not `online` or `in_front`), then the read to `POST /filament/tags/reads {read_id}` or
-  `POST /scan/codes {read_id}`; the pairing button when no phone is callable; nothing on a 404. Mocks
+  `POST /scan/codes {read_id}`; the pairing button when no phone is callable; nothing on a 404.
+  The assistant composer's "Scan" (`components/assistant/TagScanPicker.tsx`, below) also calls
+  `usePhones`, `DeviceCall` and `decodeDeviceRead`, with `nfc.read`. Mocks
   `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a `callable` device and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
+- The assistant panel's tag scans (#7905, plan `docs/superpowers/plans/2026-12-02-assistant-tag-scan-attachment.md`):
+  the composer's "Scan" beside "Image" is `components/assistant/TagScanPicker.tsx`, a popover of the sources the
+  page can use now: "Read with {phone name}" (a `callable` phone that lists `nfc.read`, `usePhones`, then
+  `DeviceCall` and `decodeDeviceRead`), "Read with this phone" (`nfcSupport() === 'ok'`: `NfcSession`, then
+  `postTap`) and "From an AMS slot" (`api.listPrinters`, then `api.printerAms` for a LAN-linked printer, its slots
+  with `rfid`; `recordSlotRead`). With no phone and no Web NFC it says how to get one and offers "Pair a phone" (`AddDevice`) where core serves the devices routes; when the devices read failed (`usePhones` `failed`) it says "Could not read your phones." and offers no pairing. A slot whose tag core does not know (`tag_not_found`) says to read the tag with a phone first or add its spool.
+  The popover mounts its sources only while open, so closing it (Escape included) cancels the phone's call and
+  stops the NFC scan. A scan becomes a ref (`agent/chat/protocol.ts` `TagScanRef`) only from core's id: the
+  decoder's `tag_read_id` or the slot read's `id`, checked by `TagScanRefSchema`. `AssistantChat` holds the
+  scans (`scans`, at most `TAG_SCANS_MAX`, one per tag: a later scan with an attached read id or tag id, the
+  picker's `PickedScan` `tagId`, compared case-insensitively, is dropped with "This tag is already attached.", and one past the most with "This message holds the most scans it can."), shows each as a
+  `TagScanChip` (with the slot read as its `view`, else read by id), and `submit` sends them as `tagScans` with
+  the images; a sent message shows its chips under `SentImages` (`FeedItemView`), and so does a queued one (`QueuedMessages`). `api/tagReads.ts` is typed by
+  hand, because the read routes are Go core's. Tests `TagScanPicker.test.tsx`, `AssistantPanel.test.tsx`
+  ("tag scans in the composer"); e2e `e2e/assistant-tag-scan.spec.ts`. The feature doc is
+  [spools-and-filament.md](../docs/features/spools-and-filament.md) ("Tag scans in an assistant message").
 - Fleet (#7994, epic #7972): `pages/FleetPage.tsx` at `/fleet` (nav "Fleet"). It reads the
   fleet server's own API, never core's tables: `api/fleet.ts` (types by hand from `tools/go/fleetchat`
   `registry.go`, `rotations.go`, `continue.go` and `chat.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
@@ -569,7 +587,10 @@ same way, `vite.config.ts`).
   `/filament/rfid/*`; `tags.ts` owns the phone page's routes, `/filament/tags/reads` (a code in
   the records resolves through `index.ts` `resolveCodeText`, which `GET /codes/{code}` shares; a
   read with `mifare_blocks` gets core's 422 `mifare_invalid` and `mifare_unreadable`, `mifareRefusal`,
-  #8271), core's `GET /filament/tags/{id}/dump` (the seed's Bambu tag has one, `BLACK_DUMP_KEY`), the backups,
+  #8271), core's `GET /filament/tags/{id}/dump` (the seed's Bambu tag has one, `BLACK_DUMP_KEY`),
+  core's read history `GET /filament/tag-reads/{id}` (each read `POST /tags/reads` makes, and the
+  seed's `SEED_READ`) and the AMS slot read `POST /filament/tags/reads/slot` (a printer with no LAN
+  link has sent no report; `setMockSlotTray`), the backups,
   `tag-records`, `tag-written` and the restore, and the agents' `/filament/nfc-jobs`, with
   `seedNfcJob`; its test `tags.test.ts` holds it to the real routes' order and answers).
   `/scan` (`pages/filament/ScanPage.tsx`, #7273, spec
@@ -618,7 +639,8 @@ same way, `vite.config.ts`).
   scan}`; a caller that already asked for a fix passes it (`capture(source, place)`). While the
   camera is on, a tag read sends its photo and one fix with it, and with the camera off neither
   (`scanOfRead`, #8271; the mock route refuses them as core does, `tags.ts` `scanRefusal`). These
-  routes are core's (Go), so `api/scan.ts` writes their shapes by hand; mocks
+  routes are core's (Go), so `api/scan.ts` writes their shapes by hand, as `api/tagReads.ts` does
+  for one tag read and an AMS slot's read (#7905, `isAmsReport`); mocks
   `src/mocks/features/scan.ts` (`queueScanCodes`: the mock reads no image). e2e: `e2e/filament.spec.ts`, `e2e/filament-rfid.spec.ts`,
   `e2e/filament-sensors.spec.ts` (a place's sensor, its limit and history, #6268) and
   `e2e/purchasing.spec.ts` (a supplier, a price and an invoice confirmed into spools, and into a

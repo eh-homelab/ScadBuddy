@@ -2466,6 +2466,10 @@ export const spoolRowOf = (spoolId: string) => findSpool(spoolId) ?? null
 /** The tag by its id. */
 export const tagOf = (tagId: string): S['Tag'] | undefined => tagById(tagId)
 
+/** Core's `slotTag` lookup (#7905): the tag of the tray UUID, else of the UID; "" is none. */
+export const tagByKeys = (trayUuid: string, uid: string): S['Tag'] | undefined =>
+  (trayUuid ? state.tags.find((one) => one.tray_uuid === trayUuid) : undefined) ?? (uid ? state.tags.find((one) => one.tag_uid === uid) : undefined)
+
 /** `catalog.find_by_key`: the id of the row whose name or alias has `name`'s key (a subtype's within `material`). */
 export const findByKey = (kind: Aliased, name: string, material: string | null = null) => keyHolder(kind, name, material, undefined, false)?.id ?? null
 

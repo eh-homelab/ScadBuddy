@@ -1,4 +1,5 @@
 import type { Owner, QueuedEntry, SentImage, ServerEvent } from '../../sessions/protocol.js'
+import type { TagScanRef } from '../../sessions/tagScans.js'
 import type { FlowTurn } from '../../tools/registry.js'
 import type { Resolution } from './gate.js'
 
@@ -35,15 +36,16 @@ export type SendAnswer = { accepted: boolean; turn_id: string }
 /**
  * A message sent while the session runs a turn (#6386): the `queue_message` Update's argument and
  * an entry of the workflow's queue. Its id is `turn_id`, the turn it becomes. `words` is what
- * `user.turn` shows (an edit replaces it), and `text` is `words` plus `context`, the page context
- * the panel sent, which an edit keeps. Images go by name only (#2479): `images` for the turn,
- * `sent` (full and preview) for `user.turn`. The row's claim columns as a send sets them
+ * `user.turn` shows (an edit replaces it), and `text` is `words` plus `context` (the tag scans' note,
+ * then the page context the panel sent; manager.ts `send`), which an edit keeps. Images go by name only (#2479): `images` for the turn,
+ * `sent` (full and preview) for `user.turn`; `tag_scans` (#7905) for `user.turn` too. The row's claim columns as a send sets them
  * (durable.ts `DurableTurns.send`): `tiers` (`turn_tiers`) and `bare` (`turn_flow`).
  */
 export type QueuedMessage = Message & {
   words: string
   context?: string
   sent?: SentImage[]
+  tag_scans?: TagScanRef[]
   tiers?: string[] | null
   bare?: boolean
   queued_at: string

@@ -1,6 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { QueuedEntry } from '../../agent/chat/protocol'
+import { SEED_READ } from '../../mocks/features/filament/tags'
 import { QueuedMessages } from './QueuedMessages'
 
 const you = { kind: 'browser', id: 'browser', label: 'You' } as const
@@ -100,5 +101,15 @@ describe('QueuedMessages (#6386)', () => {
   it('offers no changes to a viewer who may not send to the session', () => {
     render(<QueuedMessages entries={entries} sessionId="s1" canChange={false} refusals={{}} onRemove={() => true} onEdit={() => true} />)
     expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('shows the tag scans a queued message carries, and no list without them (#7905)', async () => {
+    const withScan: QueuedEntry = { ...entries[0]!, tagScans: [{ kind: 'tag_read', id: SEED_READ.BLACK }] }
+    render(<QueuedMessages entries={[withScan, entries[1]!]} sessionId="s1" canChange refusals={{}} onRemove={() => true} onEdit={() => true} />)
+    const lists = screen.getAllByRole('list', { name: 'Tag scans queued' })
+    expect(lists).toHaveLength(1)
+    expect(within(lists[0]!).getAllByTestId('tag-scan-chip')).toHaveLength(1)
+    expect(await within(lists[0]!).findByText('Bambu tag')).toBeInTheDocument()
+    expect(within(screen.getAllByRole('listitem', { name: /^Queued/ })[1]!).queryByRole('list', { name: 'Tag scans queued' })).toBeNull()
   })
 })

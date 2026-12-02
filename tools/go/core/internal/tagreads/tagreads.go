@@ -31,8 +31,10 @@
 // is never written.
 //
 // It also answers GET /api/v1/filament/tags/{id}/dump, the tag's raw dump (raw_blob) from the
-// blob store (dump.go, #8271), and POST /api/v1/filament/tags/openprinttag/consumed-weight, the
-// plan of an OpenPrintTag tag's consumed-weight write (consumed.go, #8067).
+// blob store (dump.go, #8271), POST /api/v1/filament/tags/openprinttag/consumed-weight, the
+// plan of an OpenPrintTag tag's consumed-weight write (consumed.go, #8067), and POST
+// /api/v1/filament/tags/reads/slot, which records the tag an AMS slot reports as a read of
+// source ams (slot.go, #7905).
 package tagreads
 
 import (
@@ -96,8 +98,8 @@ type Reads struct {
 	Upstream http.Handler
 }
 
-// Public is the area's public routes: the read, a tag's raw dump, and the OpenPrintTag
-// write plan (#8067).
+// Public is the area's public routes: the read, a tag's raw dump, the OpenPrintTag write
+// plan (#8067) and an AMS slot's read (#7905).
 func (s *Reads) Public() map[string][]auth.Public {
 	return map[string][]auth.Public{Area: {{
 		Pattern: "POST " + Path,
@@ -111,7 +113,7 @@ func (s *Reads) Public() map[string][]auth.Public {
 		Pattern: "POST " + ConsumedPath,
 		Route:   auth.Route{Class: "api", Template: ConsumedPath},
 		Handler: http.HandlerFunc(s.consumed),
-	}}}
+	}, s.slotRoute()}}
 }
 
 // wireBlock is one block as the body carries it.

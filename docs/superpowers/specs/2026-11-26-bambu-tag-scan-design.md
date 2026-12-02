@@ -162,7 +162,8 @@ The owner's decisions (2026-11-26):
   only update besides a tag merge's.
 - The phone's reads write a row; the AMS capture writes one when a tag appears in a tray
   (`capture.py`'s `loaded`), not on every report. As built (#8148), core writes the phone's
-  rows; the agent's NFC jobs and the AMS write none yet.
+  rows; the agent's NFC jobs write none yet; the AMS slot route (`slot.go`, #7905) writes `ams`
+  rows.
 - Routes: `GET /filament/tags/{id}/reads` (paged, newest first) and `GET /filament/tag-reads`
   (the latest scans across tags, for the scan page). Agent tool `filament_tag_reads` (`read`).
 
@@ -239,7 +240,7 @@ writer:
 - With the area off, Python answers a MIFARE read 503 `mifare_needs_core` and writes no history.
 - Both sides find a UID through `filament_tag_uids`. A trigger keeps each tag's `tag_uid` there.
 
-Left for later PRs: history rows for the agent's NFC jobs and the AMS, and the read history
+Left for later PRs: history rows for the agent's NFC jobs and the AMS capture, and the read history
 routes and the agent tool. As built (#8271): the Tags tab shows a tag's raw dump as hex, from
 core's `GET /filament/tags/{id}/dump`, and the draft holds the Bambu colour code.
 

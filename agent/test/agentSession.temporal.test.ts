@@ -22,6 +22,8 @@ import { type SessionManager } from '../src/sessions/manager.js'
 import { RUNTIME_DEFAULTS } from '../src/sessions/runtimeSettings.js'
 import { TASK_QUEUE } from '../src/temporal/names.js'
 import { sessionFinishActivities } from '../src/temporal/session/finishActivity.js'
+import { queuedText } from '../src/temporal/session/workflow.js'
+import { type TagScanRef, withScanNote } from '../src/sessions/tagScans.js'
 import type { BeginOutcome, BeginTurnInput, FinishTurnInput, Message, OpenInputArgs, QueueAnswer, QueueChangedInput, QueuedMessage, QueueState, SessionStart, SessionTurnInput, SessionTurnResult } from '../src/temporal/session/models.js'
 import { QUEUE_MAX } from '../src/temporal/session/models.js'
 import { ACQUIRE_WORKER_ACTIVITY, BACKEND_UNREACHABLE, EDIT_QUEUED_UPDATE, NO_CAPACITY, QUEUE_MESSAGE_UPDATE, QUEUE_QUERY, REMOVE_QUEUED_UPDATE, SESSION_BEGIN_TURN_ACTIVITY, SESSION_QUEUE_CHANGED_ACTIVITY, OPEN_INPUT_UPDATE, TAB_RECONNECTED_UPDATE, OWNER_CHANGED_SIGNAL, PLACEMENT_MOVED, SESSION_GATE_ACTIVITIES as GATE, SESSION_GONE, RELEASE_WORKER_ACTIVITY, SEND_MESSAGE_UPDATE, SESSION_FINISH_ACTIVITY, SESSION_QUEUE, SESSION_SETTINGS_ACTIVITY, SESSION_TURN_ACTIVITY, SESSION_WORKFLOW, sessionHostQueue, TURN_QUERY } from '../src/temporal/session/names.js'
@@ -963,6 +965,29 @@ describe.skipIf(!TEMPORAL_CLI)(`AgentSession${TEMPORAL_SKIP}`, { timeout: 90_000
       expect(turns.map((t) => t.message?.text)).toEqual(['hello', 'q1', 'third, again\n\nctx'])
       expect(await refusal(handleOf(id).executeUpdate(REMOVE_QUEUED_UPDATE, { args: [{ id: 'q1' }] }))).toBe('not_queued')
       expect(await refusal(handleOf(id).executeUpdate(EDIT_QUEUED_UPDATE, { args: [{ id: 'q3', words: 'late' }] }))).toBe('not_queued')
+      await handleOf(id).signal('end')
+      await handleOf(id).result()
+    })
+
+    it('queued edit keeps the scan note (#7905)', async () => {
+      const id = randomUUID()
+      const hold = holdTurns()
+      const scans: TagScanRef[] = [{ kind: 'tag_read', id: '7d1c2b3a-4e5f-4a6b-8c7d-0e1f2a3b4c5d' }]
+      const context = withScanNote('[page: /filament]', scans)
+      await send(env.client, id, message('t1'))
+      await poll(() => turns.length, 1)
+      await enqueue(id, queued('q1', 'what is this?', { context, tag_scans: scans }))
+      // The queue's readers and its written `session.queue` entry list the scans.
+      expect((await handleOf(id).query<QueueState>(QUEUE_QUERY)).queue[0]).toMatchObject({ id: 'q1', tagScans: scans })
+      await poll(() => queueWrites.at(-1)?.queue[0]?.tagScans, scans)
+      const edited = await handleOf(id).executeUpdate<QueueState, [{ id: string; words: string }]>(EDIT_QUEUED_UPDATE, { args: [{ id: 'q1', words: 'and this one?' }] })
+      expect(edited.queue[0]).toMatchObject({ id: 'q1', text: 'and this one?', tagScans: scans })
+      hold.release()
+      await poll(() => finished.map((f) => f.turnId), ['t1', 'q1'])
+      // The new words, then the scans' note and the page context, as manager.ts `send` built them.
+      expect(turns[1]?.message?.text).toBe(queuedText('and this one?', context))
+      // The turn's end started the head with its scans, which headClaim writes on its `user.turn`.
+      expect(finished[0]?.next).toMatchObject({ turn_id: 'q1', words: 'and this one?', tag_scans: scans })
       await handleOf(id).signal('end')
       await handleOf(id).result()
     })

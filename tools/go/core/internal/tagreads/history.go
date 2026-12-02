@@ -77,6 +77,21 @@ type tagRead struct {
 	JobID        *string         `json:"job_id"`
 }
 
+// oneTagRead is the answer of the one-read route: the read, its tag's kind, whether it is
+// Bambu and the spool that holds its tag.
+type oneTagRead struct {
+	tagRead
+	TagKind string      `json:"tag_kind"`
+	Bambu   bool        `json:"bambu"`
+	Spool   *boundSpool `json:"spool"`
+}
+
+// boundSpool is the spool that holds a read's tag: the tag's open binding.
+type boundSpool struct {
+	ID     string `json:"id"`
+	Number int64  `json:"number"`
+}
+
 // readPlace is where a read was made.
 type readPlace struct {
 	Lat       float64   `json:"lat"`
@@ -225,9 +240,73 @@ func (s *Reads) oneRead(ctx context.Context, id string) (tagRead, error) {
 	return one, err
 }
 
-// getRead answers one read, with its decoded fields.
+// getRead answers one read, with its decoded fields, its tag's kind, whether it is Bambu and
+// the spool that holds its tag.
 func (s *Reads) getRead(r *http.Request) (any, error) {
-	return s.oneRead(r.Context(), r.PathValue("id"))
+	answer, err := s.answerOf(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	return answer, nil
+}
+
+// answerOf is the read id as the one-read route answers it: the read, its tag's kind, whether
+// it is Bambu and the spool that holds its tag.
+func (s *Reads) answerOf(ctx context.Context, id string) (oneTagRead, error) {
+	one, err := s.oneRead(ctx, id)
+	if err != nil {
+		return oneTagRead{}, err
+	}
+	answer := oneTagRead{tagRead: one}
+	if err := s.withTag(ctx, &answer); err != nil {
+		return oneTagRead{}, err
+	}
+	return answer, nil
+}
+
+// withTag sets one's TagKind, Bambu and Spool from its tag row and the tag's open binding. A
+// Bambu read has no records: its answer holds JSON null there.
+func (s *Reads) withTag(ctx context.Context, one *oneTagRead) error {
+	var (
+		id     *string
+		number *int64
+	)
+	err := s.Pool.QueryRow(ctx, `SELECT t.kind, s.id::text, s.number::bigint FROM filament_tags t
+ LEFT JOIN filament_tag_bindings b ON b.tag_id = t.id AND b.unbound_at IS NULL
+ LEFT JOIN filament_spools s ON s.id = b.spool_id WHERE t.id = $1::uuid`, one.TagID).Scan(&one.TagKind, &id, &number)
+	if err != nil {
+		return err
+	}
+	if id != nil && number != nil {
+		one.Spool = &boundSpool{ID: *id, Number: *number}
+	}
+	one.Bambu = isBambu(one.TagKind, one.Decoded)
+	if one.Bambu {
+		one.Records = json.RawMessage("null")
+	}
+	return nil
+}
+
+// isBambu says whether a read is a Bambu tag's (the owner, 2026-11-26): its tag is kind
+// bambu_mifare, or decoded holds a Bambu decode (key guide_commit), or decoded is an AMS report
+// (format ams_report) that says bambu.
+func isBambu(kind string, decoded json.RawMessage) bool {
+	if kind == "bambu_mifare" {
+		return true
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(decoded, &fields) != nil {
+		return false
+	}
+	if _, ok := fields["guide_commit"]; ok {
+		return true
+	}
+	var (
+		format string
+		bambu  bool
+	)
+	return json.Unmarshal(fields["format"], &format) == nil && format == amsReport &&
+		json.Unmarshal(fields["bambu"], &bambu) == nil && bambu
 }
 
 // readImage answers a read's photo with its media type. 404 no_image for a read with no

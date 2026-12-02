@@ -1019,6 +1019,38 @@ When a block of the journal does not read at a tap, the phone puts nothing back,
 keeps the journal for the tap after.
 The write is not in the tag's history.
 
+### Tag scans in an assistant message (#7905)
+
+A person attaches tag scans to a message in the assistant panel (plan
+`docs/superpowers/plans/2026-12-02-assistant-tag-scan-attachment.md`). The composer's "Scan"
+button (`frontend/src/components/assistant/TagScanPicker.tsx`) opens a list of the sources the
+page can use now:
+
+- "Read with {phone name}": a paired phone that core says is `callable` and that lists
+  `nfc.read`. The phone reads the tag (`DeviceCall`), and the read goes to
+  `POST /filament/tags/reads` with its `read_id`.
+- "Read with this phone": Web NFC on this page, the ScadBuddy app's MIFARE blocks included
+  (`postTap`). The tap goes to `POST /filament/tags/reads`.
+- "From an AMS slot": a printer's AMS slots whose report has a tag. A printer with no LAN link
+  shows "Not linked over the LAN". A pick records the slot's tag as a read,
+  `POST /filament/tags/reads/slot` (core's `slot.go`), from the printer's latest report.
+
+With no phone and no Web NFC, the list says how to get a source and offers "Pair a phone"
+(`AddDevice`) where core serves the devices routes. When the devices read fails, it says "Could
+not read your phones." and offers no pairing. A slot whose tag ScadBuddy has no row for (core's
+`tag_not_found`) says "ScadBuddy does not know this slot's tag yet. Read it with a phone first,
+or add its spool." Escape, or closing the list, stops the read that runs: the phone's call is
+cancelled and the NFC scan stops.
+
+A scan is a ref to a recorded read, `{kind: 'tag_read', id}`, and the id is core's: the
+`tag_read_id` of the tag decoder's answer, or the `id` of the slot read. An answer with no
+`tag_read_id` adds nothing and says "ScadBuddy read the tag but kept no record of the scan. Try
+again." The composer shows each scan as a chip (`TagScanChip`) and
+keeps one scan per tag: a later scan of the same read, or of a tag already attached (each scan
+records a new read), is dropped with the note "This tag is already attached." It holds at most `TAG_SCANS_MAX` (`frontend/src/agent/chat/protocol.ts`); a scan past that is dropped with the note "This message holds the most scans it can." A message needs words
+to go with its scans. The message sends them as `tagScans`, and the model reads them with the
+tool `filament_tag_reads` (`read_ids`), as untrusted data.
+
 ### A spool draft from a photo of its label (#8069)
 
 The person shows the assistant a photo of a spool's label (plan

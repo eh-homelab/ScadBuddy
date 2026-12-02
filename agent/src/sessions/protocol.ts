@@ -6,6 +6,8 @@
 // event the session layer produces with the frontend's schema itself, so the
 // two cannot drift silently.
 
+import type { TagScanRef } from './tagScans.js'
+
 export const PROTOCOL_VERSION = 1 as const
 
 /** Spec §6 origins. */
@@ -68,9 +70,9 @@ export type SentImage =
 
 /**
  * A message waiting for its turn (#6386): its id is the turn id it runs as, `text` the user's
- * words (never the page context), images by name only (#2479).
+ * words (never the page context), images by name only (#2479), and the tag scans attached (#7905).
  */
-export type QueuedEntry = { id: string; text: string; author: Owner; images?: SentImage[]; queuedAt: string }
+export type QueuedEntry = { id: string; text: string; author: Owner; images?: SentImage[]; tagScans?: TagScanRef[]; queuedAt: string }
 
 export type SessionSummary = {
   sessionId: string
@@ -138,7 +140,8 @@ export type ServerEvent = V &
     /**
      * `images`: the images the user sent with the turn (#1866, images.ts), by name (#2479): the
      * full image and its preview, stored with the session (blobs.ts) and served by the session
-     * route, as a tool result's are. Never their bytes.
+     * route, as a tool result's are. Never their bytes. `tagScans`: the tag scans the person
+     * attached (#7905), by read id.
      */
     | {
         type: 'user.turn'
@@ -147,6 +150,7 @@ export type ServerEvent = V &
         text: string
         author: Owner
         images?: SentImage[]
+        tagScans?: TagScanRef[]
       }
     | {
         type: 'assistant.text.delta'
