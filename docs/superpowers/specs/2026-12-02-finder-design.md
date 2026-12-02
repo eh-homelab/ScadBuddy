@@ -27,7 +27,7 @@ Read from origin/main on 2026-11-29 (a code survey of `frontend/src` and `app/Sc
 
 Observed defects that come from this split:
 
-- The phone's scan route resolves only ScadBuddy codes (`tools/go/core/internal/devices/taskmedia.go` `taskScan` calls `codes.Resolve` and answers the first match). An EAN, UPC or plain QR text names nothing there. The property-value search the spool picker does (#8372, `frontend/src/components/filament/IdentifySpool.tsx`) never runs on that path. This is the owner's "isn't finding the non S- barcodes".
+- The phone's scan route resolves only ScadBuddy codes (`tools/go/core/internal/devices/taskmedia.go` `taskScan` calls `codes.Resolve` on each decoded text (then the tag UID's spool) and answers the first match the field takes, else the first match). An EAN, UPC or plain QR text names nothing there. The property-value search the spool picker does (#8372, `frontend/src/components/filament/IdentifySpool.tsx`) never runs on that path. This is the owner's "isn't finding the non S- barcodes".
 - Formats differ by surface (QR only, QR + EAN/UPC, or all server formats).
 - MIFARE (Bambu) tags are read on some surfaces and ignored on others.
 - The "open the task that waits for this" jump is written more than once (`ScanPage`, `ScanCode`, `StationPage`/`ScanField`).
@@ -36,7 +36,7 @@ Observed defects that come from this split:
 ## Goals
 
 - G1. One reader: the live camera finds codes by itself (no shutter), and NFC is armed at the same time. The first read wins and stops the other.
-- G2. A mode setting: camera and NFC (default), camera only, NFC only. It is a remembered choice with a toggle on the reader (the repo rule that every option is remembered, #6219).
+- G2. A mode setting: camera and NFC (default), camera only, NFC only. It is a remembered choice with a toggle on the reader (as the repo's rule for print and quote options, #6219).
 - G3. Every barcode format: QR, Data Matrix, EAN/UPC, Code 128 and the rest the server decoder reads. A ScadBuddy code opens what it names; any other text goes to search.
 - G4. Several codes in one frame or photo: each is looked up. One fitting hit is used; more show as one list grouped by code, then by kind.
 - G5. Each hit says why it matched: the field and the matched part of its value.
