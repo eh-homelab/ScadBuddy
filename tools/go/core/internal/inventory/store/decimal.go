@@ -4,6 +4,7 @@ import (
 	"math/big"
 	"strings"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
@@ -44,14 +45,14 @@ func arg(r *big.Rat) string { return r.FloatString(6) }
 
 func abs(r *big.Rat) *big.Rat { return new(big.Rat).Abs(r) }
 
-// amount is _amount: round(qty * cost, 6), with qty and the amount inside numeric(20,6);
-// else bad_quantity.
+// amount is costing.Amount, with qty and the amount inside numeric(20,6); else
+// bad_quantity.
 func amount(qty, cost *big.Rat) (*big.Rat, error) {
 	exact := new(big.Rat).Mul(qty, cost)
 	if abs(qty).Cmp(limit) >= 0 || abs(exact).Cmp(limit) >= 0 {
 		return nil, badQuantity(exact.FloatString(6))
 	}
-	out := six(exact)
+	out := costing.Amount(qty, cost)
 	if abs(out).Cmp(limit) >= 0 {
 		return nil, badQuantity(text(out))
 	}

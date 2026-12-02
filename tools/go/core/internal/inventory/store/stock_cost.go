@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
@@ -45,52 +46,6 @@ func SetLotCost(ctx context.Context, tx pgx.Tx, lotID string, c wire.Decimal) (w
 	}
 	out, _, err := Lot(ctx, tx, l.ID)
 	return out, err
-}
-
-// partsMove is an order item's use or return move as job cost reads it (phase 2
-// parts_moves): open is a use that no return names.
-type partsMove struct {
-	id, orderItemID string
-	orderID         *string
-	amount          *big.Rat
-	unknown, open   bool
-}
-
-// partsMoved is phase 2 PartsMoved: an order item's parts as its moves say.
-type partsMoved struct {
-	cost          *big.Rat
-	unknown, open bool
-}
-
-func readPartsMoves(ctx context.Context, tx pgx.Tx, orderItemIDs []string) ([]partsMove, error) {
-	return collect(ctx, tx, func(row pgx.Row) (partsMove, error) {
-		var m partsMove
-		var amt string
-		err := row.Scan(&m.id, &m.orderID, &m.orderItemID, &amt, &m.unknown, &m.open)
-		m.amount = numeric(amt)
-		return m, err
-	}, `SELECT m.id::text, m.order_id, m.order_item_id, m.amount_minor::text, m.cost_unknown,
-		m.kind = 'use' AND NOT EXISTS (SELECT 1 FROM stock_moves r WHERE r.reverses_move_id = m.id)
-		FROM stock_moves m WHERE m.order_item_id = ANY($1) AND m.kind IN ('use', 'return')`, orderItemIDs)
-}
-
-// sumParts is phase 2 parts_moved: each order item's -sum(amount_minor) of its known-cost
-// moves, whether a use not given back is of unknown cost, and whether one is not given
-// back.
-func sumParts(moves []partsMove) map[string]partsMoved {
-	out := map[string]partsMoved{}
-	for _, m := range moves {
-		was, ok := out[m.orderItemID]
-		if !ok {
-			was = partsMoved{cost: new(big.Rat)}
-		}
-		c := new(big.Rat).Set(was.cost)
-		if !m.unknown {
-			c.Sub(c, m.amount)
-		}
-		out[m.orderItemID] = partsMoved{cost: c, unknown: was.unknown || (m.open && m.unknown), open: was.open || m.open}
-	}
-	return out
 }
 
 // Recost is phase 2 recost_lot ("Re-cost past uses", spec §6.6): every use, return and
@@ -140,7 +95,7 @@ func Recost(ctx context.Context, tx pgx.Tx, lotID string, orders []string) (wire
 	if err != nil {
 		return wire.RecostResult{}, err
 	}
-	moves, err := readPartsMoves(ctx, tx, touched)
+	moves, err := costing.ReadMoves(ctx, tx, touched)
 	if err != nil {
 		return wire.RecostResult{}, err
 	}
@@ -148,6 +103,7 @@ func Recost(ctx context.Context, tx pgx.Tx, lotID string, orders []string) (wire
 		id, oldCost, amount string
 		unknown             bool
 	}
+	// Each amount is costing.Amount in the form the CHECK stock_moves_amount holds.
 	rows, err := collect(ctx, tx, func(row pgx.Row) (changed, error) {
 		var c changed
 		return c, row.Scan(&c.id, &c.oldCost, &c.amount, &c.unknown)
@@ -163,18 +119,18 @@ func Recost(ctx context.Context, tx pgx.Tx, lotID string, orders []string) (wire
 	for _, r := range rows {
 		byID[r.id] = r
 	}
-	after := make([]partsMove, len(moves))
+	after := make([]costing.Move, len(moves))
 	for i, m := range moves {
 		after[i] = m
-		if c, ok := byID[m.id]; ok {
-			after[i].amount, after[i].unknown = numeric(c.amount), c.unknown
+		if c, ok := byID[m.ID]; ok {
+			after[i].Amount, after[i].Unknown = numeric(c.amount), c.unknown
 		}
 	}
-	before, now := sumParts(moves), sumParts(after)
+	before, now := costing.PartsCost(moves), costing.PartsCost(after)
 	orderOf := map[string]*string{}
 	for _, m := range moves {
-		if orderOf[m.orderItemID] == nil {
-			orderOf[m.orderItemID] = m.orderID
+		if orderOf[m.OrderItemID] == nil {
+			orderOf[m.OrderItemID] = m.OrderID
 		}
 	}
 	items := make([]string, 0, len(before))
@@ -192,11 +148,11 @@ func Recost(ctx context.Context, tx pgx.Tx, lotID string, orders []string) (wire
 		BeforeUnitCostsMinor: []string{}, Moves: len(rows), Orders: []wire.RecostedItem{}}
 	for _, oi := range items {
 		b, a := before[oi], now[oi]
-		if b.cost.Cmp(a.cost) == 0 && b.unknown == a.unknown {
+		if b.Cost.Cmp(a.Cost) == 0 && b.Unknown == a.Unknown {
 			continue
 		}
 		result.Orders = append(result.Orders, wire.RecostedItem{OrderID: orderOf[oi], OrderItemID: oi,
-			BeforeMinor: text(b.cost), AfterMinor: text(a.cost), BeforeUnknown: b.unknown, AfterUnknown: a.unknown})
+			BeforeMinor: text(b.Cost), AfterMinor: text(a.Cost), BeforeUnknown: b.Unknown, AfterUnknown: a.Unknown})
 	}
 	var costs []*big.Rat
 	for _, r := range rows {

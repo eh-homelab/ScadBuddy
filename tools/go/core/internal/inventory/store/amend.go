@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/assistantcost"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/handlers"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
@@ -257,15 +258,14 @@ func reconciles(total, shipping *big.Rat, lines []wire.InvoiceLine) error {
 }
 
 // unitCostOf is a line's unit cost in minor units: its allocated cost over what it
-// received (ruling 4), at six places, as the confirm writes it.
+// received (ruling 4), costing.LineUnitCostMinor, as the confirm writes it.
 func unitCostOf(l wire.InvoiceLine, currency string) *big.Rat {
 	billed := new(big.Rat).Mul(big.NewRat(int64(l.Quantity), 1), numeric(l.PackSize))
 	received := billed
 	if l.ReceivedUnits != nil {
 		received = numeric(*l.ReceivedUnits)
 	}
-	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(assistantcost.MinorExponent(currency))), nil)
-	return six(new(big.Rat).Quo(new(big.Rat).Mul(numeric(l.AllocatedCost), new(big.Rat).SetInt(scale)), received))
+	return costing.LineUnitCostMinor(numeric(l.AllocatedCost), received, assistantcost.MinorExponent(currency))
 }
 
 // linesCost reports whether a spool's stored cost per kg is the one a unit cost of

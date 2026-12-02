@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/handlers"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/model"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
@@ -60,28 +61,21 @@ func itemExists(name string) error {
 }
 
 // itemsBase is phase 2's _ITEMS: every item with its kind's figures, its stock and its
-// unarchived offers' count (R-P2-37). A lot counts at its on_hand, its value and unknown
-// cost only while it holds stock; a unit counts while in_stock.
+// unarchived offers' count (R-P2-37). A unit counts while in_stock. Its stock value and
+// unknown cost are costing.StockValues's (read).
 const itemsBase = `
 SELECT i.id, i.number, i.kind_id, k.tracking, k.uom, i.name, i.manufacturer, i.low_stock, i.saleable,
     coalesce(i.saleable, k.saleable) AS effective_saleable, i.source, i.source_ref,
     i.edited_fields, i.note, i.archived_at, i.steps, i.shopping_auto_add,
     CASE k.tracking WHEN 'lot' THEN l.on_hand WHEN 'unit' THEN u.on_hand ELSE 0 END AS on_hand,
-    CASE k.tracking WHEN 'lot' THEN l.value WHEN 'unit' THEN u.value ELSE 0 END AS stock_value_minor,
-    CASE k.tracking WHEN 'lot' THEN l.unknown WHEN 'unit' THEN u.unknown ELSE false END AS cost_unknown,
     o.offer_count
 FROM items i
 JOIN item_kinds k ON k.id = i.kind_id
 CROSS JOIN LATERAL (
-    SELECT coalesce(sum(on_hand), 0) AS on_hand,
-        coalesce(sum(on_hand * unit_cost_minor) FILTER (WHERE on_hand > 0), 0) AS value,
-        coalesce(bool_or(cost_unknown) FILTER (WHERE on_hand > 0), false) AS unknown
-    FROM stock_lots WHERE item_id = i.id
+    SELECT coalesce(sum(on_hand), 0) AS on_hand FROM stock_lots WHERE item_id = i.id
 ) l
 CROSS JOIN LATERAL (
-    SELECT count(*) AS on_hand, coalesce(sum(cost_minor), 0) AS value,
-        coalesce(bool_or(cost_unknown), false) AS unknown
-    FROM stock_units WHERE item_id = i.id AND status = 'in_stock'
+    SELECT count(*) AS on_hand FROM stock_units WHERE item_id = i.id AND status = 'in_stock'
 ) u
 CROSS JOIN LATERAL (
     SELECT count(*) AS offer_count FROM supplier_offers
@@ -93,8 +87,7 @@ CROSS JOIN LATERAL (
 // steps.life (R-K1-6), and low (never for a kind that is not counted).
 const itemColumns = `s.id::text, s.number, s.kind_id, s.tracking, s.uom, s.name, s.manufacturer,
     trim_scale(s.low_stock)::text, s.saleable, s.effective_saleable, s.source, s.source_ref,
-    s.edited_fields, s.note, s.archived_at, s.steps, trim_scale(s.on_hand)::text,
-    trim_scale(s.stock_value_minor)::text, s.cost_unknown, s.offer_count,
+    s.edited_fields, s.note, s.archived_at, s.steps, trim_scale(s.on_hand)::text, s.offer_count,
     CASE WHEN jsonb_typeof(s.steps #> '{life,params,hours}') = 'number'
         THEN trim_scale((s.steps #>> '{life,params,hours}')::numeric)::text END,
     CASE WHEN jsonb_typeof(s.steps #> '{life,params,months}') = 'number'
@@ -192,7 +185,7 @@ func (s *Items) read(ctx context.Context, q Querier, clause string, args ...any)
 		var steps []byte
 		if err := rows.Scan(&it.ID, &it.Number, &it.KindID, &it.Tracking, &it.UOM, &it.Name, &it.Manufacturer, &it.LowStock,
 			&it.Saleable, &it.EffectiveSaleable, &it.Source, &it.SourceRef, &it.EditedFields, &it.Note,
-			&it.ArchivedAt, &steps, &it.OnHand, &it.StockValueMinor, &it.CostUnknown, &it.OfferCount,
+			&it.ArchivedAt, &steps, &it.OnHand, &it.OfferCount,
 			&it.LifeHours, &it.LifeMonths, &it.ShoppingAutoAdd, &it.Low); err != nil {
 			rows.Close()
 			return nil, err
@@ -210,6 +203,14 @@ func (s *Items) read(ctx context.Context, q Querier, clause string, args ...any)
 	ids := make([]string, len(out))
 	for i, it := range out {
 		ids[i] = it.ID
+	}
+	stock, err := costing.StockValues(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		v := stock[out[i].ID]
+		out[i].StockValueMinor, out[i].CostUnknown = v.ValueMinor, v.Unknown
 	}
 	compatible, err := compatibleWith(ctx, q, ids)
 	if err != nil {

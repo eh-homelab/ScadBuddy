@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/assistantcost"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/handlers"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
@@ -228,8 +229,7 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 		received = numeric(*l.ReceivedUnits)
 	}
 	// Ruling 4: the price paid, spread over everything received, in minor units.
-	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(assistantcost.MinorExponent(run.head.currency))), nil)
-	unitCost := six(new(big.Rat).Quo(new(big.Rat).Mul(numeric(l.AllocatedCost), new(big.Rat).SetInt(scale)), received))
+	unitCost := costing.LineUnitCostMinor(numeric(l.AllocatedCost), received, assistantcost.MinorExponent(run.head.currency))
 	if l.Kind == "expense" {
 		if err := WriteConsumers(ctx, tx, l, run.by); err != nil {
 			return err

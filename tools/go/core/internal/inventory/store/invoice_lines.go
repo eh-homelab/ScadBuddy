@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
@@ -474,7 +475,7 @@ func scanLine(row pgx.Row) (wire.InvoiceLine, error) {
 	case -1:
 		l.ShortUnits = text(d.Neg(d))
 	}
-	cost := money.String(new(big.Rat).Quo(numeric(l.AllocatedCost), received))
+	cost := costing.LineUnitCost(numeric(l.AllocatedCost), received)
 	l.UnitCost = &cost
 	l.Made, l.Links = []wire.Made{}, []wire.LineLink{}
 	return l, nil

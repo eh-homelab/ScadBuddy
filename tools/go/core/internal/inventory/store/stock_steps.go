@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/handlers"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
@@ -73,7 +74,7 @@ func (Stock) ReceiveLot(ctx context.Context, tx pgx.Tx, item wire.Item, in wire.
 		if err != nil {
 			return wire.Lot{}, err
 		}
-		given = six(new(big.Rat).Quo(total, qty))
+		given = costing.UnitCost(total, qty)
 	}
 	unitCost, unknown := new(big.Rat), true
 	var costCurrency, foreign *string
@@ -553,19 +554,15 @@ func (Stock) EstimateLots(ctx context.Context, q pgx.Tx, itemID string, qty *big
 	if err != nil {
 		return nil, false, err
 	}
-	total, unknown := new(big.Rat), false
-	for _, p := range plan {
-		amt, err := amount(p.qty, p.lot.Cost)
-		if err != nil {
+	parts := make([]costing.Taken, len(plan))
+	for i, p := range plan {
+		if _, err := amount(p.qty, p.lot.Cost); err != nil {
 			return nil, false, err
 		}
-		if p.lot.Unknown {
-			unknown = true
-		} else {
-			total.Add(total, amt)
-		}
+		parts[i] = costing.Taken{Qty: p.qty, UnitCost: p.lot.Cost, Unknown: p.lot.Unknown}
 	}
-	return six(total.Quo(total, qty)), unknown, nil
+	unit, unknown := costing.TakeCost(parts, qty)
+	return unit, unknown, nil
 }
 
 // EstimateUnits is cost.unit's estimate: the qty oldest units in stock, each at its own
@@ -584,25 +581,22 @@ func (Stock) EstimateUnits(ctx context.Context, q pgx.Tx, itemID string, qty *bi
 		return nil, false, err
 	}
 	defer rows.Close()
-	total, unknown, n := new(big.Rat), false, 0
+	var parts []costing.Taken
+	one := big.NewRat(1, 1)
 	for rows.Next() {
 		var c string
 		var u bool
 		if err := rows.Scan(&c, &u); err != nil {
 			return nil, false, err
 		}
-		n++
-		if u {
-			unknown = true
-		} else {
-			total.Add(total, numeric(c))
-		}
+		parts = append(parts, costing.Taken{Qty: one, UnitCost: numeric(c), Unknown: u})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
-	if big.NewRat(int64(n), 1).Cmp(qty) < 0 {
-		unknown = true
+	if short := new(big.Rat).Sub(qty, big.NewRat(int64(len(parts)), 1)); short.Sign() > 0 {
+		parts = append(parts, costing.Taken{Qty: short, UnitCost: new(big.Rat), Unknown: true})
 	}
-	return six(total.Quo(total, qty)), unknown, nil
+	unit, unknown := costing.TakeCost(parts, qty)
+	return unit, unknown, nil
 }
