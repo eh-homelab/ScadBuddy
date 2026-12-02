@@ -20,6 +20,10 @@ func choice(name string, values ...string) Field {
 	return Field{Name: name, Type: "str", Choices: values, Required: true}
 }
 
+// NeedsYouSources are core/events.py NeedsYouSource: the "Needs you" lists a
+// needs_you.changed event names (#9258).
+var NeedsYouSources = []string{"flow_grants", "home_returns", "unknown_trays"}
+
 // Kinds are core/events.py's typed kinds and their fields, in the order pydantic writes
 // them. The shared vectors (backend/tests/fixtures/event-stream-vectors.json, "kinds") are
 // what Python's models say; bus's tests check this table against them.
@@ -69,6 +73,7 @@ func init() {
 		"printer_rack_algorithm", "model_project", "remembered")}, "settings.changed")
 	kinds([]Field{str("decision_id"), str("diagnostic_id"), str("scope"), str("scope_key"),
 		choice("action", "recorded", "removed")}, "analyzer.decision")
+	kinds([]Field{choice("source", NeedsYouSources...)}, "needs_you.changed")
 	status := Field{Name: "status", Type: "str", Nullable: true,
 		Choices: []string{"running", "waiting_input", "waiting_approval", "idle", "done", "failed"}}
 	kinds([]Field{str("session_id"), integer("seq"), status, optStr("replica")},

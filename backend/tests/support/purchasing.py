@@ -8,8 +8,8 @@ Python's, so the spools and types are made through their stores."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from datetime import date
+from collections.abc import Mapping, Sequence
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, cast
 from uuid import UUID
@@ -23,8 +23,9 @@ from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.models import Material, SpoolCreate, SpoolTypeCreate
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
-from scadbuddy.inventory.core_client import Done, InventoryCore
+from scadbuddy.inventory.core_client import Done, InventoryCore, NewestPrice
 from tests.conftest import PgPool
+from tests.support.costing import GoRule
 
 D = Decimal
 
@@ -335,7 +336,8 @@ def sql_linker(pool: PgPool) -> SupplierLinker:
 
 class SqlLinkCore:
     """An `InventoryCore` that answers only `SupplierLinkBambuddy`, by `link_bb_supplier`,
-    so `LocalBbPull` links BB's suppliers in a test with no Go."""
+    so `LocalBbPull` links BB's suppliers in a test with no Go, and offers' newest price
+    points by `GoRule` (`tests/support/costing.py`)."""
 
     def __init__(self, pool: PgPool) -> None:
         self.pool = pool
@@ -348,6 +350,11 @@ class SqlLinkCore:
         if hit is None:
             raise ApiError(409, "supplier_exists", type_="supplier_exists")
         return Done({"supplier_id": str(hit[0]), "how": hit[1]})
+
+    async def newest_prices(
+        self, offer_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
+    ) -> list[NewestPrice | None]:
+        return GoRule(self.pool).points(offer_ids)
 
     def core(self) -> InventoryCore:
         return cast(InventoryCore, self)

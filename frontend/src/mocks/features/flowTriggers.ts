@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw'
 import type { FlowGrantSpec, FlowStandingGrant, FlowTrigger, FlowTriggerCreate } from '../../api/types'
+import { announceNeedsYou } from '../realtime'
 
 /**
  * #2484 — flow triggers (backend `api/flow_triggers.py`). `swap` has two: an hourly
@@ -135,6 +136,7 @@ export function changeFlowTrigger(id: string, fields: Partial<FlowTrigger>): voi
 
 function touched(trigger: FlowTrigger): FlowTrigger {
   changes += 1
+  announceNeedsYou('flow_grants')
   return { ...trigger, seen: `seen-${trigger.id}-${changes}` }
 }
 
@@ -191,6 +193,7 @@ export const handlers = [
       seen: '',
     })
     triggers = [...triggers, created]
+    announceNeedsYou('flow_grants')
     return HttpResponse.json(created, { status: 201 })
   }),
   http.post('/api/v1/flow-triggers/:id/:action', async ({ request, params }) => {
@@ -238,6 +241,7 @@ export const handlers = [
     if (!find(id)) return missing()
     requests.push({ path: `/flow-triggers/${id}`, body: null })
     triggers = triggers.filter((t) => t.id !== id)
+    announceNeedsYou('flow_grants')
     return new HttpResponse(null, { status: 204 })
   }),
 ]

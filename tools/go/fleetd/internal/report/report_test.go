@@ -392,3 +392,62 @@ func TestSentNamesTheRowsCoreTook(t *testing.T) {
 		t.Error("a session that left the scan is no longer sent")
 	}
 }
+
+// oldCore answers PutSession as a core without the tmux_pane field does (crud.ParseBody's
+// "Extra inputs are not permitted"), until it learns the field.
+type oldCore struct {
+	fakeRegistry
+	knowsPane bool
+	panes     []string // the tmux_pane of each row core took
+}
+
+func (o *oldCore) PutSession(_ context.Context, _ string, r discover.Row) error {
+	o.calls = append(o.calls, call{kind: "session", session: r.SessionID, status: r.Status})
+	if r.TmuxPane != "" && !o.knowsPane {
+		return &registry.ProblemError{Status: 422, Detail: "the request did not match the expected shape",
+			Issues: []registry.Issue{{Loc: []string{"body", "tmux_pane"}, Msg: "Extra inputs are not permitted"}}}
+	}
+	o.panes = append(o.panes, r.TmuxPane)
+	return nil
+}
+
+// fleetd may start before core knows tmux_pane (#9413): the row goes without it, none is held
+// back, and the field is tried again once the machine is sent again at the refresh.
+func TestARowGoesWithoutTmuxPaneToACoreThatLacksIt(t *testing.T) {
+	core := &oldCore{}
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	r := New(core, discover.Machine{ID: "m"}, 5*time.Minute)
+	r.now = c.now
+	r.logRefused = func(session string, reason error) { t.Errorf("refused %s: %v", session, reason) }
+	in := rows("busy", "idle")
+	in[0].TmuxPane = "%4"
+
+	if err := r.Report(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.refused) != 0 || !r.Sent(in[0].SessionID) || !r.Sent(in[1].SessionID) {
+		t.Fatalf("held back: %+v", r.refused)
+	}
+	if fmt.Sprint(core.panes) != "[ ]" {
+		t.Fatalf("core took panes %q", core.panes)
+	}
+	// The next scan sends nothing more and is not refused again.
+	core.take()
+	c.t = c.t.Add(10 * time.Second)
+	if err := r.Report(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if got := core.take(); len(got) != 0 {
+		t.Fatalf("sent again: %+v", got)
+	}
+	// Core is updated; at the refresh fleetd sends the pane again.
+	core.knowsPane = true
+	core.panes = nil
+	c.t = c.t.Add(6 * time.Minute)
+	if err := r.Report(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(core.panes) != "[%4 ]" {
+		t.Fatalf("after the refresh core took panes %q", core.panes)
+	}
+}

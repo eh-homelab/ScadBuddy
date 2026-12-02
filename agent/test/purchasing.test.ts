@@ -209,12 +209,48 @@ describe('purchasing tools', () => {
     expect(seen).toHaveLength(0)
   })
 
+  it('an old name names an old line field once, however many lines send it, and takes a line of the new shape', async () => {
+    const seen = record()
+    const old = { description: 'PLA', quantity: 1, unit_price: '20.00', type_id: ITEM }
+    await expect(tool('filament_invoice_upsert').execute({ invoice_id: INVOICE, lines: [old, old] }, ctx())).rejects.toThrow(
+      'filament_invoice_upsert is now `invoice_upsert`, which does not take `lines[].type_id`: see its input',
+    )
+    expect(seen).toHaveLength(0)
+    const line = { description: 'PLA', quantity: 1, unit_price: '20.00', kind: 'stock', item_id: ITEM, adopt_ids: [] }
+    expect(tool('filament_invoice_upsert').parse({ invoice_id: INVOICE, lines: [line] }).lines).toEqual([line])
+  })
+
   // Each old field a saved call may still send, and its refusal, for #9011's removal notes.
   it.each([
     ['filament_price_list', 'price_list', { type_id: ITEM }, 'type_id'],
     ['filament_shopping_add', 'shopping_add', { type_id: ITEM }, 'type_id'],
     ['filament_invoice_upsert', 'invoice_upsert', { invoice_id: INVOICE, fields: {}, update_spool_ids: [] }, 'update_spool_ids'],
     ['filament_cost_per_kg', 'cost_per_unit', { price: '20', net_weight_g: 1000 }, 'net_weight_g'],
+    [
+      'filament_invoice_upsert',
+      'invoice_upsert',
+      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', type_id: ITEM }] },
+      'lines[].type_id',
+    ],
+    [
+      'filament_invoice_upsert',
+      'invoice_upsert',
+      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', supplier_product_id: OFFER }] },
+      'lines[].supplier_product_id',
+    ],
+    [
+      'filament_invoice_upsert',
+      'invoice_upsert',
+      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', proposed_type: {} }] },
+      'lines[].proposed_type',
+    ],
+    [
+      'filament_invoice_upsert',
+      'invoice_upsert',
+      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', update_spool_ids: [] }] },
+      'lines[].update_spool_ids',
+    ],
+    ['inventory_offer_upsert', 'offer_upsert', { fields: { type_id: ITEM } }, 'fields.type_id'],
   ] as const)('%s refuses the old field of %s by name', async (alias, target, args, field) => {
     const seen = record()
     await expect(tool(alias).execute(args, ctx())).rejects.toThrow(`${alias} is now \`${target}\`, which does not take \`${field}\`: see its input`)
@@ -345,6 +381,39 @@ describe('purchasing tool behaviour', () => {
     expect(seen).toEqual([{ subtotal: '171.12', tax: '12.00', respread: true }, { links: [{ entity: `printer:${ITEM}`, share: '1' }] }])
     expect(tool('invoice_amend').risk).toBe('outward')
     expect(tool('invoice_line_links_set').risk).toBe('write')
+  })
+
+  it('confirms with the values of the lines that cost 0, and with no body when there are none (#9301)', async () => {
+    const bodies: string[] = []
+    server.use(
+      http.post(`${INV}/invoices/${INVOICE}/confirm`, async ({ request }) => {
+        bodies.push(await request.text())
+        return HttpResponse.json({ id: INVOICE })
+      }),
+    )
+    const zero_cost = [
+      { position: 2, offer_value_minor: 1250, type_cost_per_kg: '25.5' },
+      { position: 3, offer_value_minor: 499 },
+    ]
+    await run(tool('invoice_confirm'), { invoice_id: INVOICE, zero_cost }, ctx())
+    await run(tool('invoice_confirm'), { invoice_id: INVOICE }, ctx())
+    expect(JSON.parse(bodies[0]!)).toEqual({ zero_cost })
+    expect(bodies[1]).toBe('')
+    expect(tool('invoice_confirm').description).toContain('zero_cost_line_needs_value')
+  })
+
+  it('amends with the values of the $0 lines it adds (#9301)', async () => {
+    const seen: unknown[] = []
+    server.use(
+      http.post(`${INV}/invoices/${INVOICE}/amend`, async ({ request }) => {
+        seen.push(await request.json())
+        return HttpResponse.json({ id: INVOICE, lines: [], changed: [] })
+      }),
+    )
+    const zero_cost = [{ position: 2, offer_value_minor: 1250, type_cost_per_kg: '25.5' }]
+    await run(tool('invoice_amend'), { invoice_id: INVOICE, subtotal: '171.12', zero_cost }, ctx())
+    expect(seen).toEqual([{ subtotal: '171.12', zero_cost }])
+    expect(tool('invoice_amend').description).toContain('zero_cost_line_needs_value')
   })
 
   it('adds and changes shopping rows by item, and reads the list by status', async () => {

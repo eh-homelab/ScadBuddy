@@ -8,6 +8,8 @@ import { PAGES } from './pages'
 test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack is covered by real-backend.spec.ts')
 
 test.use({ viewport: { width: 1280, height: 400 } })
+// Room for the settle poll's own 30 s after the page loads, so it, not the test, reports a page that never settles.
+test.setTimeout(60_000)
 
 for (const path of PAGES) {
   test(`${path} can be scrolled to its end`, async ({ page }) => {

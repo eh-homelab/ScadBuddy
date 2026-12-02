@@ -694,10 +694,6 @@ class Settings(BaseSettings):
     profile_fetch_nozzles: list[NozzleSize] = Field(
         default_factory=lambda: list(get_args(NozzleSize)), min_length=1
     )
-    # SCADBUDDY_TEMPORAL_SDK_METRICS_PORT: the loopback port where a worker's Temporal
-    # SDK exports its own metrics, which the worker's /metrics appends (#3788); 0 turns
-    # it off.
-    temporal_sdk_metrics_port: int = 9464
     # SCADBUDDY_AGENT_INTERNAL_URL: the agent sidecar beside this API, on the pod's
     # loopback (#2704). The flow routes read the agent's tools and their tiers from it
     # (agent/src/routes/flowTools.ts), and refuse when it does not answer.
@@ -918,11 +914,18 @@ class Settings(BaseSettings):
     # _FILAMENT_DEFAULT_COST_PER_KG (#6262 Task 13): the Filament section's settings.
     # `filament_sync` sets a direction per data type (`FilamentSync`); a spool that sets
     # no low-stock percentage is low under `filament_low_stock_pct` of its label weight;
-    # `filament_default_cost_per_kg`, in the shop's `orders_currency`, values a spool with
-    # no cost in the inventory summary (`filament/spools.py` `summary`).
+    # `filament_default_cost_per_kg`, in the shop's `orders_currency`, prices a spool whose
+    # own cost and type's cost are not above 0; Go's costing reads it
+    # (`tools/go/core/internal/costing`).
     filament_sync: FilamentSync = Field(default_factory=FilamentSync)
     filament_low_stock_pct: int = Field(default=20, ge=0, le=100)
     filament_default_cost_per_kg: Decimal | None = Field(default=None, ge=0)
+    # `price_book_spool_cost` picks a colour's price-book cost per kg: the average of its
+    # spools' costs weighted by grams left, or the newest spool's cost.
+    # `price_book_auto_update` lets a change to a spool, a spool type or a setting update
+    # the price book; a cost set by hand stays.
+    price_book_spool_cost: Literal["average", "newest"] = "average"
+    price_book_auto_update: bool = True
     # SCADBUDDY_FILAMENT_WEIGHING_DRIFT_NOTICE_G (#7682): a weighing whose drift is at or
     # over this many grams, either way, is a notice on the spool and in the list.
     filament_weighing_drift_notice_g: int = Field(default=10, ge=0, le=100000)
@@ -1164,11 +1167,6 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
             " together; a form only the API reads would split them."
         ),
         "temporal_namespace": "Paired with the Temporal address; set with it by the deployment.",
-        "temporal_sdk_metrics_port": (
-            "A loopback port each worker's Temporal SDK exports on, read by that worker's"
-            " /metrics (#3788). Fixed by the deployment, like the workers' other Temporal"
-            " settings: only a worker process reads it."
-        ),
         "temporal_task_queue_render": (
             "Paired with the Temporal address: the API and the render workers must name the"
             " same queue, and only the deployment sets both."
@@ -1355,6 +1353,8 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "filament_sync": "live",
         "filament_low_stock_pct": "live",
         "filament_default_cost_per_kg": "live",
+        "price_book_spool_cost": "live",
+        "price_book_auto_update": "live",
         "filament_weighing_drift_notice_g": "live",
         "filament_weighing_finished_left_g": "live",
         "filament_drying_temp_c": "live",

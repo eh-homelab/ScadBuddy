@@ -1,6 +1,7 @@
 import { createContext, useCallback, useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import { isDoneSummary, PendingInputSchema } from './chat/protocol'
+import { attentionNotificationsState } from './attentionNotifications'
 import { PENDING_CHANGES_PATH, subscribePendingChanges } from '../lib/pendingChanges'
 import { fetchNotingSignedOut } from '../lib/signedOut'
 
@@ -307,7 +308,17 @@ export interface Attention {
   refresh: () => void
 }
 
-/** Polls what is waiting on the user while `enabled`, and again whenever the tab comes back into view. */
+/**
+ * Whether the poll reads now: in a shown tab, or in a hidden one that can notify, so that
+ * `attentionNotifications.ts` sees a new request while the pending-input stream is down
+ * (`lib/followedRead.ts` `readsOnSignal`).
+ */
+const pollReads = () => document.visibilityState !== 'hidden' || attentionNotificationsState() === 'granted'
+
+/**
+ * Polls what is waiting on the user while `enabled` and the tab is shown, or hidden with OS
+ * notifications granted, and again whenever the tab comes back into view.
+ */
 export function useAttention(enabled: boolean): Attention {
   const [counts, setCounts] = useState<PendingCounts | null>(null)
   const [running, setRunning] = useState<boolean | null>(null)
@@ -350,7 +361,10 @@ export function useAttention(enabled: boolean): Attention {
       return
     }
     refresh()
-    const timer = setInterval(refresh, ATTENTION_POLL_MS)
+    // #9258: a hidden tab that cannot notify polls nothing; it reads again when it is shown.
+    const timer = setInterval(() => {
+      if (pollReads()) refresh()
+    }, ATTENTION_POLL_MS)
     const onVisible = () => {
       if (document.visibilityState === 'visible') refresh()
     }

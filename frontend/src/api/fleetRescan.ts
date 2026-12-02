@@ -2,7 +2,8 @@
  * #9297 — a person asks a fleet machine's fleetd to check its config dirs' Claude logins again,
  * with no restart: core's `POST /api/v1/fleet/machines/{machine_id}/rescan` and
  * `GET /api/v1/fleet/rescans` (`tools/go/core/internal/fleet/rescan.go`). Python does not serve
- * them, so they are not in `schema.d.ts`. Only a person signed in themselves may call them.
+ * them, so they are not in `schema.d.ts`. They take the class `person`: a person signed in
+ * themselves, or a caller the setting `person_routes_also_allow` names.
  * fleetd reads a request within its scan interval and says when it ran it.
  */
 import { request } from './client'

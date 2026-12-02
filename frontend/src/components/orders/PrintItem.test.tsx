@@ -1,13 +1,18 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, ApiError } from '../../api/client'
+import { api, ApiError, OPERATION_UNFINISHED } from '../../api/client'
 import type { Problem } from '../../api/types'
 import { REQUOTE_HINT } from './PrintItem'
+import { quotedSeed } from './quotedSeed'
 import { resetMockState } from '../../mocks/handlers'
+import { verifiedFixDiagnostic } from '../../mocks/analyzers'
+import { setMockAnalyzerDiagnostics } from '../../mocks/features/analyzers'
+import { acceptTimelapseFix } from '../../test/analyzerFix'
 import { ITEM_APPROVED, ITEM_DRAFT, ORDER_ACCEPTED, ORDER_DRAFT, OUTPUT_REAGAN, state } from '../../mocks/features/orders/state'
 import { OrderPage } from '../../pages/OrderPage'
 import { renderPage } from '../../test/utils'
+import { choose } from '../../test/select'
 import { HttpResponse, http } from 'msw'
 import { choicesView } from '../../mocks/choices'
 import * as fixtures from '../../mocks/fixtures'
@@ -33,6 +38,8 @@ describe('PrintItem', () => {
 
   it("prints an approved item with the dialog's choices, and the item is queued", async () => {
     const printed = vi.spyOn(api, 'printItem')
+    const plate = vi.spyOn(api, 'putPrinterBedType')
+    const remembered = vi.spyOn(api, 'putModelChoices')
     const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
     await user.click(await screen.findByTestId('print-item'))
     const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
@@ -47,6 +54,9 @@ describe('PrintItem', () => {
     // Copies, plates and the project are the item's, never the dialog's.
     expect(body).not.toHaveProperty('copies')
     expect(body).not.toHaveProperty('project_id')
+    // #9476: the printer's plate is remembered; the model's choices are not (the customer's).
+    await waitFor(() => expect(plate).toHaveBeenCalledTimes(1))
+    expect(remembered).not.toHaveBeenCalled()
     await waitFor(() => expect(state.items.find((i) => i.id === ITEM_APPROVED)!.status).toBe('queued'))
     const [attempt] = state.fulfilments.filter((f) => f.order_item_id === ITEM_APPROVED)
     expect(attempt).toMatchObject({ outcome: 'unknown', quantity: 0, copies: 2 })
@@ -96,10 +106,133 @@ describe('PrintItem', () => {
       { slot_id: 1, spool_id: 27 },
       { slot_id: 2, spool_id: 21 },
     ])
-    // The tower, supports and sequence are left out: the backend takes the quote's.
-    expect(body).not.toHaveProperty('print_sequence')
+    // #9476: the tower, supports and sequence as shown, which are the quote's.
+    expect(body).toMatchObject({ print_sequence: 'by object', prime_tower: null, supports: null })
     // #2998: the slicer settings are sent as the dialog shows them, seeded from the quote's.
     expect(body.process_overrides).toEqual({ skirt_loops: '2' })
+    // #9476: the rack choice goes as the run's does; no profile the quote did not slice with.
+    expect(body).toMatchObject({ rack_position: null, rack_algorithm: null })
+    expect(body).not.toHaveProperty('filament_profiles')
+  })
+
+  // #9492 — an item's print applies accepted analyzer fixes: fixes other than the quote's
+  // are said before Print (the server refuses them).
+  it("names fixes that are not the quote's, and sends Checks' own", async () => {
+    setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
+    for (const quote of state.quotes) {
+      if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+        Object.assign(quote, {
+          choices: {
+            printer_id: null,
+            printer: null,
+            path: null,
+            choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
+            prime_tower: null,
+            supports: null,
+            print_sequence: null,
+            accepted_fixes: ['a'.repeat(32)],
+          },
+        })
+      }
+    }
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+
+    const decision = await acceptTimelapseFix(user, dialog)
+    expect(await within(dialog).findByTestId('fixes-unquoted')).toHaveTextContent(
+      "The accepted changes in Checks are not the accepted quote’s, so the print would be refused.",
+    )
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2].accepted_fixes).toEqual([decision])
+  })
+
+  it("seeds the dialog with the quote's accepted fixes, and none for a quote without them", () => {
+    const quote = state.quotes.find((row) => row.order_item_id === ITEM_APPROVED && row.accepted)!
+    const choices = { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null }
+    const fixed = 'b'.repeat(32)
+    expect(quotedSeed({ ...quote, choices: { choices, accepted_fixes: [fixed] } })?.accepted_fixes).toEqual([fixed])
+    expect(quotedSeed({ ...quote, choices: { choices, accepted_fixes: null } })).not.toHaveProperty('accepted_fixes')
+  })
+
+  // #9492 review — a fix the quote recorded that Checks no longer holds is said too, and
+  // Print sends Checks' empty list, not none (none would apply the quote's unseen).
+  it("names a quote's fix that Checks no longer holds, and sends none of it", async () => {
+    for (const quote of state.quotes) {
+      if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+        Object.assign(quote, {
+          choices: {
+            printer_id: null,
+            printer: null,
+            path: null,
+            choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
+            prime_tower: null,
+            supports: null,
+            print_sequence: null,
+            accepted_fixes: ['a'.repeat(32)],
+          },
+        })
+      }
+    }
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    await within(dialog).findByTestId('checks-headline')
+    expect(await within(dialog).findByTestId('fixes-unquoted')).toBeInTheDocument()
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2].accepted_fixes).toEqual([])
+  })
+
+  it("sends Checks' empty list once it holds none, and no notice for a quote without fixes", async () => {
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    await within(dialog).findByTestId('checks-headline')
+    expect(within(dialog).queryByTestId('fixes-unquoted')).toBeNull()
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2].accepted_fixes).toEqual([])
+  })
+
+  // #9476 — a setup other than the quote's is said before Print, with a way back to it.
+  it("names the setup that is not the quote's, and puts the quote's back", async () => {
+    const quoted = { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null }
+    for (const quote of state.quotes) {
+      if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+        Object.assign(quote, {
+          choices: { printer_id: null, printer: null, path: null, choices: quoted, prime_tower: null, supports: null, print_sequence: null },
+        })
+      }
+    }
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    expect(within(dialog).queryByTestId('setup-unquoted')).toBeNull()
+
+    await user.click(within(dialog).getByTestId('print-summary-quality-open'))
+    await choose(user, within(dialog).getByLabelText('Process'), '0.20mm Standard @BBL H2C')
+    const notice = await within(dialog).findByTestId('setup-unquoted')
+    expect(notice).toHaveTextContent("This print's quality is not the accepted quote's, so the print would be refused.")
+
+    await user.click(within(notice).getByTestId('setup-use-quoted'))
+    await waitFor(() => expect(within(dialog).queryByTestId('setup-unquoted')).toBeNull())
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2].choices).toMatchObject({ tier: 'draft', process_name: null })
   })
 
   // #5761 review — a quote with a setup but no spools seeds no plan: the dialog's own picks
@@ -215,6 +348,59 @@ describe('PrintItem', () => {
     // Not a setup that differs: no hint (#5732 review).
     expect(error).not.toHaveTextContent(REQUOTE_HINT)
     expect(state.items.find((i) => i.id === ITEM_APPROVED)!.status).toBe('approved')
+  })
+
+  // #9476 — the check's refusal holds the item's Print, as it holds Print, and is said.
+  it("holds Print while the check refuses these choices", async () => {
+    server.use(
+      http.post(`/api/v1/print/outputs/:id/check`, () =>
+        HttpResponse.json({ errors: ['No spool loaded for slot 2.'], warnings: [], rack: null }),
+      ),
+    )
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    expect(await within(dialog).findByTestId('footer-blocking')).toHaveTextContent('No spool loaded for slot 2.')
+    expect(within(dialog).getByTestId('run-item-print')).toBeDisabled()
+  })
+
+  // #9476 — a lost answer may have started the print: no second Print is offered.
+  it('says a print whose answer never came may have started, and offers no Print', async () => {
+    vi.spyOn(api, 'printItem').mockRejectedValue(
+      new ApiError({ type: OPERATION_UNFINISHED, title: 'Unfinished', status: 503, detail: 'No answer came.' }),
+    )
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    await user.click(run)
+    const lost = await within(dialog).findByTestId('run-unanswered')
+    expect(lost).toHaveTextContent("No answer came. The print may still have started. Check the item's attempts")
+    expect(within(dialog).queryByTestId('run-item-print')).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Close' })).toBeEnabled()
+  })
+
+  // #9476 — a 422 is for these choices: Print is held, and the problem's warnings listed.
+  it('holds Print after a 422 and lists the warnings it carries', async () => {
+    vi.spyOn(api, 'printItem').mockRejectedValue(
+      new ApiError({
+        title: 'Unprocessable',
+        status: 422,
+        detail: 'The objects overlap.',
+        warnings: [{ kind: 'object-conflict', message: 'Plate 1: two objects overlap.' }],
+      } as Problem),
+    )
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    await user.click(run)
+    const error = await within(dialog).findByTestId('quote-error')
+    expect(within(error).getByTestId('quote-warnings')).toHaveTextContent('Plate 1: two objects overlap.')
+    expect(error).toHaveTextContent('The objects overlap.')
+    expect(run).toBeDisabled()
   })
 
   // #4673: a print whose setup differs from the quote's says what to do on this page.

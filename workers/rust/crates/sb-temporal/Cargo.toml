@@ -7,6 +7,8 @@ publish.workspace = true
 [dependencies]
 temporalio-sdk = { workspace = true, features = ["experimental", "opentelemetry"] }
 temporalio-client = { workspace = true, features = ["experimental"] }
+# `otel`: core's instruments for OpenTelemetry meters (`telemetry/temporal.rs`).
+temporalio-common = { workspace = true, features = ["otel"] }
 tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
@@ -19,7 +21,7 @@ opentelemetry-appender-tracing.workspace = true
 tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
 serde_json.workspace = true
-nix = { workspace = true, features = ["resource", "feature"] }
+nix = { workspace = true, features = ["resource", "feature", "hostname"] }
 
 [dev-dependencies]
 opentelemetry_sdk = { workspace = true, features = ["testing"] }

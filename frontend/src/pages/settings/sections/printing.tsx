@@ -14,6 +14,11 @@ export const id = 'printing'
 export const area: AreaId = 'printing'
 export const title = 'Printing defaults'
 export const order = 10
+export const fieldIds = {
+  default_printer: 'printer',
+  print_run_retention_seconds: 'print-run-retention',
+  operation_retention_seconds: 'operation-retention',
+} as const
 
 /**
  * The printer a print starts on, and how long finished print runs and operations are kept.

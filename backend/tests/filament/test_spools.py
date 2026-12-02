@@ -311,9 +311,7 @@ def test_the_drying_settings_come_last_after_the_material(pg_pool: PgPool) -> No
     """#7156 R-7156-5, R-7156-6: the settings `filament_drying_temp_c` and
     `filament_drying_hours` are the last level of a spool's drying defaults; any catalog
     value overrides them, field by field, and a drying that leaves a field out takes them."""
-    defaults = FilamentDefaults(
-        low_stock_pct=20, cost_per_kg=None, drying_temp_c=45, drying_hours=Decimal("4")
-    )
+    defaults = FilamentDefaults(low_stock_pct=20, drying_temp_c=45, drying_hours=Decimal("4"))
     store = FilamentSpoolStore(pg_pool, lambda: defaults)
     material = _material(pg_pool)
     CatalogStore(pg_pool).update("materials", material, MaterialPatch(drying_temp_c=50))

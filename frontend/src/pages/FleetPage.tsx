@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 import { ArrowRightIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
 import {
   FLEET_MAX_PAGE,
@@ -10,6 +11,7 @@ import {
   type FleetRotation,
   type FleetSession,
   type RotationsPage,
+  type SessionSummary as SavedSummary,
   type SessionsPage,
 } from '../api/fleet'
 import {
@@ -25,8 +27,13 @@ import {
   type MachineSummary,
 } from '../components/fleet/fleetView'
 import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
+import { SessionSummary } from '../components/fleet/SessionSummary'
 import { RescanControl } from '../components/fleet/RescanControl'
+import { FleetChat } from '../components/fleet/FleetChat'
 import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
+import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTmux'
+import { NewSessionControl, RemoteControlChips, SendControl } from '../components/fleet/TmuxControls'
+import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
 import { formatFullTime, timeAgo } from '../lib/format'
@@ -46,8 +53,13 @@ export const FLEET_POLL_MS = 30_000
  * never from core's tables. It reads again on "Refresh" and every `FLEET_POLL_MS` while the
  * tab is shown. It sends the continue (all live sessions, one machine's or one
  * session), which `ContinueDialog` confirms first. Each machine has "Check logins"
- * (`RescanControl`, #9297), core's request that the machine's fleetd look at its logins again. A continue shows only where a session is
- * live, because the fleet tells no session that is not live. Every text from the fleet is rendered as text.
+ * (`RescanControl`, #9297), core's request that the machine's fleetd look at its logins again. With
+ * the tmux settings on (#9413), a machine has "New session" and a live session in a tmux pane has
+ * "Type" (`TmuxControls`), and a rotation shows what fleetd did with `/remote-control`. A continue
+ * shows only where a session is live, because the fleet tells no session that is not live. Each
+ * session's summary shows on its row, and its person edits or clears it there (`SessionSummary`,
+ * #8613). The Chat (`FleetChat`, #9465) shows fleet chat's channels and their messages. Every
+ * text from the fleet is rendered as text.
  */
 export function FleetPage() {
   const fleet = useFleet()
@@ -60,7 +72,7 @@ export function FleetPage() {
 
   return (
     <div className="h-full overflow-y-auto" data-testid="fleet-page">
-      <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 px-4 py-6">
+      <div className="mx-auto flex w-full max-w-page min-w-0 flex-col gap-8 px-4 py-6">
         <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div className="flex min-w-0 flex-col gap-1">
             <h1 className="text-lg font-semibold tracking-tight">Fleet</h1>
@@ -119,10 +131,14 @@ export function FleetPage() {
                 onMore={fleet.moreSessions}
                 loadingMore={fleet.sessionsBusy}
                 onContinue={setAsk}
+                onSummary={fleet.patchSummary}
                 rescans={fleet.rescans}
                 onRescan={fleet.setRescan}
+                tmux={fleet.tmux}
+                onCommand={fleet.addCommand}
               />
             )}
+            <FleetChat sessions={fleet.sessions?.sessions ?? []} readAt={fleet.readAt} />
             <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
           </>
         )}
@@ -159,8 +175,11 @@ function SessionsArea({
   onMore,
   loadingMore,
   onContinue,
+  onSummary,
   rescans,
   onRescan,
+  tmux,
+  onCommand,
 }: {
   page: SessionsPage
   limit: number
@@ -169,8 +188,11 @@ function SessionsArea({
   onMore: () => void
   loadingMore: boolean
   onContinue: (ask: ContinueAsk) => void
+  onSummary: (saved: SavedSummary) => void
   rescans: ReadonlyMap<string, FleetRescan>
   onRescan: (rescan: FleetRescan) => void
+  tmux: FleetTmux | undefined
+  onCommand: (command: TmuxCommand) => void
 }) {
   // From the loaded page only, so a machine's live count leaves out sessions past `limit`.
   const machines = machinesOf(page.sessions)
@@ -178,6 +200,7 @@ function SessionsArea({
   const chosen = machines.some((machine) => machine.id === machineId) ? machineId : null
   const shown = sortSessions(onMachine(page.sessions, chosen))
   const live = page.sessions.filter(isLive).length
+  const dirsOf = new Map(tmux?.spawn ? tmux.machines.map((machine) => [machine.machine_id, machine.dirs]) : [])
 
   return (
     <>
@@ -210,6 +233,15 @@ function SessionsArea({
                     />
                   )}
                   <RescanControl hostname={machine.hostname} machineId={machine.id} rescan={rescans.get(machine.id)} onRescan={onRescan} />
+                  {(dirsOf.get(machine.id)?.length ?? 0) > 0 && (
+                    <NewSessionControl
+                      hostname={machine.hostname}
+                      machineId={machine.id}
+                      dirs={dirsOf.get(machine.id) ?? []}
+                      last={tmux?.commands.find((command) => command.kind === 'spawn' && command.machine_id === machine.id)}
+                      onCommand={onCommand}
+                    />
+                  )}
                 </div>
               </div>
             ))}
@@ -229,6 +261,9 @@ function SessionsArea({
               <SessionRow
                 key={session.session_id}
                 session={session}
+                onSummary={onSummary}
+                tmux={tmux}
+                onCommand={onCommand}
                 onContinue={() =>
                   onContinue({ target: { session_id: session.session_id }, name: `Continue session ${sessionLabel(session)}`, subject: 'This session', kind: 'session' })
                 }
@@ -300,14 +335,31 @@ function MachineFacts({ machine }: { machine: MachineSummary }) {
   )
 }
 
-function SessionRow({ session, onContinue }: { session: FleetSession; onContinue: () => void }) {
+function SessionRow({
+  session,
+  tmux,
+  onCommand,
+  onContinue,
+  onSummary,
+}: {
+  session: FleetSession
+  tmux: FleetTmux | undefined
+  onCommand: (command: TmuxCommand) => void
+  onContinue: () => void
+  onSummary: (saved: SavedSummary) => void
+}) {
   const live = isLive(session)
+  // The hosts where fleetd reported the session in a tmux pane, while the setting lets a person type.
+  const panes = tmux?.send ? session.hosts.filter((host) => tmux.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id)) : []
   const named = session.hosts.find((host) => host.name)?.name
   return (
     <li className="flex flex-col gap-3 p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h3 className="flex min-w-0 items-baseline gap-2">
-          <span className="font-mono font-medium">{sessionLabel(session)}</span>
+          {/* #9414 — the session's page: its messages, what it touched and its files. */}
+          <Link to={`/fleet/sessions/${session.session_id}`} className="font-mono font-medium underline-offset-4 hover:underline">
+            {sessionLabel(session)}
+          </Link>
           {named && <span className="truncate text-muted-foreground">{named}</span>}
         </h3>
         <span className="flex items-center gap-1.5 text-xs">
@@ -319,6 +371,22 @@ function SessionRow({ session, onContinue }: { session: FleetSession; onContinue
           {live && <ContinueButton name={`Continue session ${sessionLabel(session)}`} onClick={onContinue} />}
         </span>
       </div>
+      <SessionSummary session={session} onSaved={onSummary} />
+      {panes.length > 0 && (
+        <div className="flex flex-wrap justify-end gap-2">
+          {panes.map((host) => (
+            <SendControl
+              key={host.machine.id}
+              label={sessionLabel(session)}
+              hostname={host.machine.hostname}
+              sessionId={session.session_id}
+              machineId={host.machine.id}
+              last={tmux?.commands.find((command) => command.kind === 'send' && command.session_id === session.session_id && command.machine_id === host.machine.id)}
+              onCommand={onCommand}
+            />
+          ))}
+        </div>
+      )}
       <div className="flex flex-col gap-3">
         {session.hosts.map((host) => (
           <HostFacts key={host.machine.id} host={host} many={session.hosts.length > 1} />
@@ -377,6 +445,7 @@ function HostFacts({ host, many }: { host: FleetHost; many: boolean }) {
 function RotationsArea({ fleet, sessions }: { fleet: Fleet; sessions: readonly FleetSession[] }) {
   const handles = new Map(sessions.map((session) => [session.session_id, sessionLabel(session)]))
   const page = fleet.rotations
+  const remote = new Map(fleet.tmux?.remote_control.map((entry) => [entry.rotation_id, entry.sessions]) ?? [])
   return (
     <section aria-labelledby="fleet-rotations" className="flex flex-col gap-3">
       <h2 id="fleet-rotations" className="font-medium">
@@ -400,7 +469,7 @@ function RotationsArea({ fleet, sessions }: { fleet: Fleet; sessions: readonly F
           ) : (
             <ol aria-label="Rotations, newest first" className="flex flex-col border-l border-line-strong">
               {page.rotations.map((rotation) => (
-                <RotationRow key={rotation.id} rotation={rotation} handles={handles} />
+                <RotationRow key={rotation.id} rotation={rotation} handles={handles} remoteControl={remote.get(rotation.id) ?? []} />
               ))}
             </ol>
           )}
@@ -417,7 +486,15 @@ function RotationsArea({ fleet, sessions }: { fleet: Fleet; sessions: readonly F
   )
 }
 
-function RotationRow({ rotation, handles }: { rotation: FleetRotation; handles: ReadonlyMap<string, string> }) {
+function RotationRow({
+  rotation,
+  handles,
+  remoteControl,
+}: {
+  rotation: FleetRotation
+  handles: ReadonlyMap<string, string>
+  remoteControl: readonly RemoteControlResult[]
+}) {
   return (
     <li className="relative flex flex-col gap-1.5 py-3 pl-5">
       <span aria-hidden="true" className="absolute top-[1.15rem] -left-[5px] size-2.5 rounded-full border-2 border-bg bg-line-strong" />
@@ -457,11 +534,22 @@ function RotationRow({ rotation, handles }: { rotation: FleetRotation; handles: 
           ))}
         </ul>
       )}
+      <RemoteControlChips results={remoteControl} handles={handles} />
     </li>
   )
 }
 
 type Fleet = ReturnType<typeof useFleet>
+
+/** The page with one session's summary as saved. */
+function withSummary(page: SessionsPage, saved: SavedSummary): SessionsPage {
+  return {
+    ...page,
+    sessions: page.sessions.map((session) =>
+      session.session_id === saved.session_id ? { ...session, summary: saved.summary, summary_updated_at: saved.summary_updated_at } : session,
+    ),
+  }
+}
 
 /** What one read did: gave the page its data, failed, or was replaced by a newer read. */
 type ReadOutcome = 'read' | 'failed' | 'superseded'
@@ -490,12 +578,21 @@ function useFleet() {
   const readLimitRef = useRef(SESSIONS_PAGE)
   const sessionsSeq = useRef(0)
   const rotationsSeq = useRef(0)
+  // Summaries saved on this page, each with its number in `savesSeq`: a sessions read that began
+  // before a save keeps its rows and limit, and takes the saved summary over its own.
+  const savesSeq = useRef(0)
+  const saves = useRef<{ seq: number; saved: SavedSummary }[]>([])
 
   const loadSessions = useCallback(async (want: number): Promise<ReadOutcome> => {
     const mine = ++sessionsSeq.current
+    const savedBefore = savesSeq.current
     try {
-      const page = await readSessions(want)
+      const read = await readSessions(want)
       if (mine !== sessionsSeq.current) return 'superseded'
+      // A read that began before this one is superseded and never lands, so no read that lands
+      // later needs a save this one already saw.
+      saves.current = saves.current.filter((save) => save.seq > savedBefore)
+      const page = saves.current.reduce((shown, save) => withSummary(shown, save.saved), read)
       limitRef.current = want
       readLimitRef.current = want
       setLimit(want)
@@ -542,13 +639,16 @@ function useFleet() {
     }
   }, [])
 
+  // A failed read keeps the tmux state on screen, as the rescans; a 404 (core does not serve it) shows no control.
+  const { tmux, load: loadTmux, addCommand } = useFleetTmux()
+
   const setRescan = useCallback((rescan: FleetRescan) => setRescans((shown) => new Map(shown).set(rescan.machine_id, rescan)), [])
 
   const refresh = useCallback(async () => {
-    const [outcomes] = await Promise.all([Promise.all([loadSessions(limitRef.current), loadRotations()]), loadRescans()])
+    const [outcomes] = await Promise.all([Promise.all([loadSessions(limitRef.current), loadRotations()]), loadRescans(), loadTmux()])
     // The read time names a read that gave the page its data, never one that failed.
     if (outcomes.includes('read')) setReadAt(Date.now())
-  }, [loadSessions, loadRotations, loadRescans])
+  }, [loadSessions, loadRotations, loadRescans, loadTmux])
 
   useEffect(() => {
     void refresh()
@@ -584,6 +684,12 @@ function useFleet() {
       .finally(() => setRotationsBusy(false))
   }, [rotations])
 
+  // A saved summary shows at once; a read that began after the save brings the same.
+  const patchSummary = useCallback((saved: SavedSummary) => {
+    saves.current.push({ seq: ++savesSeq.current, saved })
+    setSessions((page) => page && withSummary(page, saved))
+  }, [])
+
   return {
     limit,
     sessions,
@@ -598,8 +704,11 @@ function useFleet() {
     rotationsBusy,
     rescans,
     setRescan,
+    tmux,
+    addCommand,
     refreshNow,
     moreSessions,
     olderRotations,
+    patchSummary,
   }
 }

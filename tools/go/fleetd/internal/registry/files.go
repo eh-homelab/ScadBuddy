@@ -77,6 +77,9 @@ type Settings struct {
 	// CaptureLogins is core's setting fleet_capture_logins: off by default (#9063). An older
 	// core leaves it out, which reads as off.
 	CaptureLogins bool `json:"capture_logins"`
+	// RemoteControlAfterRotation is core's setting fleet_remote_control_after_rotation: off by
+	// default (#9413). An older core leaves it out, which reads as off.
+	RemoteControlAfterRotation bool `json:"remote_control_after_rotation"`
 }
 
 // Settings reads core's fleet settings. A core that does not serve them answers

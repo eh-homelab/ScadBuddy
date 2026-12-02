@@ -747,6 +747,60 @@ def test_the_generic_confirm_answers_the_new_types(
     assert started == [[UUID(new_type)]]
 
 
+@pytest.mark.parametrize("prefix", [URL, "/api/v1/inventory"])
+def test_a_confirm_forwards_the_zero_cost_values(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """#9301: both confirm routes pass the $0 lines' values to Go as they came; a confirm
+    with none sends no body, as before."""
+    _fetches(monkeypatch)
+    made = answer("InvoiceConfirm")
+    go.temporal.answers += [done(200, made), done(200, made)]
+    zero = [
+        {"position": 2, "offer_value_minor": 1250, "type_cost_per_kg": "25.5"},
+        {"position": 3, "offer_value_minor": 499, "type_cost_per_kg": None},
+    ]
+
+    sent = client.post(
+        f"{prefix}/invoices/{made['id']}/confirm", json={"zero_cost": zero}, headers=press()
+    )
+    bare = client.post(f"{prefix}/invoices/{made['id']}/confirm", headers=press())
+
+    assert (sent.status_code, bare.status_code) == (200, 200), sent.text
+    first, second = go.temporal.starts
+    assert first.arg["body"] == {"zero_cost": zero}
+    assert second.arg["body"] is None
+
+
+@pytest.mark.parametrize("prefix", [URL, "/api/v1/inventory"])
+def test_a_zero_cost_line_without_values_is_gos_409(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    go.temporal.answers.append(
+        refusal(409, "zero_cost_line_needs_value", positions=[2, 3], type_cost_positions=[2])
+    )
+    refused = client.post(f"{prefix}/invoices/{MISSING}/confirm", headers=press())
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "zero_cost_line_needs_value"
+    assert (refused.json()["positions"], refused.json()["type_cost_positions"]) == ([2, 3], [2])
+
+
+@pytest.mark.parametrize("prefix", [URL, "/api/v1/inventory"])
+def test_a_zero_cost_entry_that_fits_no_line_stays_gos_422(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    """#9301: Go's 422 for a bad `zero_cost` entry names the lines in `positions`, not
+    `position`, so the confirm's rewrite of a line's 422 to a 409 leaves it a 422."""
+    go.temporal.answers.append(refusal(422, "bad_input", positions=[1, 3]))
+    refused = client.post(
+        f"{prefix}/invoices/{MISSING}/confirm",
+        json={"zero_cost": [{"position": 1, "offer_value_minor": 100}]},
+        headers=press(),
+    )
+    assert refused.status_code == 422, refused.text
+    assert (refused.json()["code"], refused.json()["positions"]) == ("bad_input", [1, 3])
+
+
 # -- the generic /inventory purchasing routes ---------------------------------------------
 
 INVENTORY = "/api/v1/inventory"
@@ -972,7 +1026,6 @@ def test_shopping_writes_forward_to_go(client: TestClient, go: Go) -> None:
         done(200, {"removed": 2}),
     ]
     type_id = added["type_id"]
-    go.reads["/shopping-list"] = (200, {"items": [added]})
 
     made = client.post(
         f"{URL}/shopping-list", json={"type_id": type_id, "quantity_spools": 3}, headers=press()
@@ -995,22 +1048,23 @@ def test_shopping_writes_forward_to_go(client: TestClient, go: Go) -> None:
     add, update, remove, clear = go.temporal.starts
     assert (add.name, add.arg["body"]) == (
         "inventory.ShoppingAdd",
-        {"item_id": type_id, "quantity_packs": 3},
+        {"item_id": type_id, "quantity_packs": 3, "spool_types_only": True},
     )
     assert (update.arg["params"], update.arg["body"]) == (
         {"shopping_id": added["id"]},
-        {"quantity_packs": 2, "status": "purchased"},
+        {"quantity_packs": 2, "status": "purchased", "spool_types_only": True},
     )
-    assert (remove.name, remove.arg["params"]) == (
+    assert (remove.name, remove.arg["params"], remove.arg["body"]) == (
         "inventory.ShoppingRemove",
         {"shopping_id": added["id"]},
+        {"spool_types_only": True},
     )
     assert clear.arg["body"] == {"purchased_only": True, "spool_types_only": True}
+    assert not [r for r in go.seen if r.url.path.endswith("/shopping-list")]
 
 
 def test_a_missing_shopping_row_or_type_passes_gos_code(client: TestClient, go: Go) -> None:
     listed = answer("ShoppingAdd")
-    go.reads["/shopping-list"] = (200, {"items": [listed]})
     go.temporal.answers += [
         refusal(404, "shopping_item_not_found"),
         refusal(422, "bad_shopping_ref"),
@@ -1043,17 +1097,34 @@ def test_the_inventory_list_is_every_items(client: TestClient, go: Go) -> None:
 def test_the_filament_list_changes_only_the_rows_it_shows(
     client: TestClient, go: Go, method: str
 ) -> None:
-    listed = answer("ShoppingList")
-    bolt = {**listed["items"][0], "id": str(uuid4()), "item_id": str(uuid4()), "type_id": None}
-    go.reads["/shopping-list"] = (200, {"items": [*listed["items"], bolt]})
+    """Go refuses a row of an item with no spool type in the write's own transaction
+    (`spool_types_only`), so the route reads no list first."""
+    row_id = str(uuid4())
+    go.temporal.answers.append(refusal(404, "shopping_item_not_found"))
 
-    for row_id in (bolt["id"], str(uuid4())):
-        refused = client.request(
-            method, f"{URL}/shopping-list/{row_id}", json={"note": "x"}, headers=press()
-        )
-        assert refused.status_code == 404, refused.text
-        assert refused.json()["code"] == "shopping_item_not_found"
-    assert go.temporal.starts == []
+    refused = client.request(
+        method, f"{URL}/shopping-list/{row_id}", json={"note": "x"}, headers=press()
+    )
+
+    assert refused.status_code == 404, refused.text
+    assert refused.json()["code"] == "shopping_item_not_found"
+    (start,) = go.temporal.starts
+    assert start.arg["params"] == {"shopping_id": row_id}
+    assert start.arg["body"]["spool_types_only"] is True
+    assert not [r for r in go.seen if r.url.path.endswith("/shopping-list")]
+
+
+def test_a_non_filament_item_is_not_added_to_the_filament_list(client: TestClient, go: Go) -> None:
+    """A `type_id` that names an item with no spool type is Go's 422 `bad_shopping_ref`, never
+    a 201 for a row the list then hides."""
+    bolt = str(uuid4())
+    go.temporal.answers.append(refusal(422, "bad_shopping_ref"))
+
+    refused = client.post(f"{URL}/shopping-list", json={"type_id": bolt}, headers=press())
+
+    assert (refused.status_code, refused.json()["code"]) == (422, "bad_shopping_ref")
+    (start,) = go.temporal.starts
+    assert start.arg["body"] == {"item_id": bolt, "quantity_packs": 1, "spool_types_only": True}
 
 
 # -- purchasing metrics and the cost per kg (Go's, K3 layer 7) -----------------------------
@@ -1277,6 +1348,37 @@ def test_a_missing_table_is_503(
     assert "nowhere" in refused.text
 
 
+def test_a_tags_material_and_colours_find_its_code(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#8271: core's tag draft asks by the tag's material ID and colours, alpha dropped."""
+    _table(client, monkeypatch, _profiles(tmp_path))
+    found = client.get(
+        f"{URL}/bambu-colour-codes",
+        params=[("fila_id", "GFA05"), ("rgba", "#FF0000FF"), ("rgba", "#0000ffff")],
+    )
+    assert found.status_code == 200, found.text
+    assert found.json()["code"] == "14500"
+    translucent = client.get(
+        f"{URL}/bambu-colour-codes", params={"fila_id": "GFA17", "rgba": "#F4EE2AFF"}
+    )
+    assert translucent.status_code == 200, translucent.text
+    assert translucent.json()["code"] == "13100"
+
+
+def test_a_tag_lookup_with_no_one_code_is_404_and_a_bad_one_422(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _table(client, monkeypatch, _profiles(tmp_path))
+    url = f"{URL}/bambu-colour-codes"
+    assert client.get(url, params={"fila_id": "GFA00", "rgba": "#123456FF"}).status_code == 404
+    assert client.get(url, params={"fila_id": "GFA00"}).status_code == 422
+    assert client.get(url, params={"rgba": "#000000FF"}).status_code == 422
+    assert client.get(url, params={"fila_id": "GFA00", "rgba": "nope"}).status_code == 422
+    five = [("fila_id", "GFA00")] + [("rgba", "#000000FF")] * 5
+    assert client.get(url, params=five).status_code == 422
+
+
 # -- the amend and the back-fill's review (#9006 K3, plan Task 10) ------------------------
 
 _AMEND = {"subtotal": "4159.92", "tax": "291.20", "shipping": "25", "total": "4476.12"}
@@ -1342,6 +1444,42 @@ def test_the_generic_amend_answers_gos_body(client: TestClient, go: Go) -> None:
     assert {key: sent[key] for key in _AMEND} == _AMEND
     assert sent["respread"] is False
     assert [{key: one[key] for key in line} for one in sent["lines"]] == [line]
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amend_forwards_the_zero_cost_values(client: TestClient, go: Go, prefix: str) -> None:
+    """#9301: both amend routes pass the $0 lines' values to Go; an amend with none sends no
+    `zero_cost`."""
+    made = answer("InvoiceAmend")
+    go.temporal.answers += [done(200, made), done(200, made)]
+    zero = [{"position": 2, "offer_value_minor": 1250, "type_cost_per_kg": "25.5"}]
+
+    sent = client.post(
+        f"{prefix}/invoices/{made['id']}/amend",
+        json=_AMEND | {"zero_cost": zero},
+        headers=press(),
+    )
+    bare = client.post(f"{prefix}/invoices/{made['id']}/amend", json=_AMEND, headers=press())
+
+    assert (sent.status_code, bare.status_code) == (200, 200), sent.text
+    first, second = go.temporal.starts
+    assert first.arg["body"]["zero_cost"] == zero
+    assert "zero_cost" not in second.arg["body"]
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amended_zero_cost_line_without_values_is_gos_409(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    go.temporal.answers.append(
+        refusal(409, "zero_cost_line_needs_value", positions=[2], type_cost_positions=[2])
+    )
+    refused = client.post(f"{prefix}/invoices/{MISSING}/amend", json=_AMEND, headers=press())
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["positions"]) == (
+        "zero_cost_line_needs_value",
+        [2],
+    )
 
 
 @pytest.mark.parametrize("prefix", [URL, INVENTORY])

@@ -117,8 +117,9 @@ def slices_native(store: SettingsReader) -> Callable[[], bool]:
 def warm_catalogue(
     profiles: Profiles | None, native: Callable[[], bool]
 ) -> asyncio.Task[None] | None:
-    """Build the image's catalogue in the background, so the first native dialog does
-    not wait the seconds it takes; ``None`` without a tree. Only when ``native`` (a
+    """Build the image's catalogue, with ScadBuddy's own presets (:func:`with_own`), in
+    the background, so the first native dialog does not wait the seconds it takes;
+    ``None`` without a tree. Only when ``native`` (a
     blocking read of ``slicer_backend``, run in a thread) says the slices are native:
     otherwise nothing reads it, and the build would hold the GIL for seconds while the
     first requests are served (#4348). Never raises: a failure is logged once, by type,
@@ -142,11 +143,21 @@ async def _warm(profiles: Profiles, native: Callable[[], bool]) -> None:
     if not wanted:
         return
     try:
-        await asyncio.to_thread(native_catalogue, profiles)
+        image = await asyncio.to_thread(native_catalogue, profiles)
     except Exception as error:
         # By type only: the message names files under the image's tree.
         logger.warning(
             "could not build the native preset catalogue", extra={"error": type(error).__name__}
+        )
+        return
+    try:
+        # ScadBuddy's own presets too: `_own_choices` reads each one's document from the
+        # blob store once per process, which a first check would otherwise wait on.
+        await with_own(image, profiles)
+    except Exception as error:
+        logger.warning(
+            "could not read ScadBuddy's own filament presets for the native catalogue",
+            extra={"error": type(error).__name__},
         )
 
 

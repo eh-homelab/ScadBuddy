@@ -87,7 +87,10 @@ Security
   handshake with no live session is closed before it is accepted (``auth/check.py``).
   Outside ``off``, a socket opened under a session closes with `SIGNED_OUT` (4401) when
   the bus carries ``auth.session_revoked`` for it, so the page signs in again rather
-  than reconnecting.
+  than reconnecting. A front-door caller's socket (#9444, no session row) closes with
+  `SIGNED_OUT` at its JWT's ``exp``, and when its header no longer verifies after a
+  ``settings.changed`` or a resync (the front door turned off, another issuer, audience or
+  key, or its email no longer listed for the same principal), in every mode.
 - Topics are authorised as their REST routes are: everything the UI can GET, it may
   follow.
 - Per-connection caps on topics and on inbound frame rate, and a cap on open sockets
@@ -103,15 +106,17 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, assert_never
+from typing import Any, assert_never, get_args
 
 import anyio
+import psycopg
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope
 from starlette.types import Send as ASGISend
 
 from scadbuddy.api.deps import HEX_ID_PATTERN, AppState, StateDep
+from scadbuddy.auth.front_door import HEADER as FRONT_DOOR_HEADER
 from scadbuddy.auth.gate import caller_of
 from scadbuddy.auth.models import Person
 from scadbuddy.core.events import (
@@ -134,6 +139,8 @@ from scadbuddy.core.events import (
     LibraryChanged,
     LibraryRemoved,
     ModelEvent,
+    NeedsYouChanged,
+    NeedsYouSource,
     OpaqueEvent,
     OperationEvent,
     OrderBankDepositsChanged,
@@ -201,12 +208,16 @@ COLLECTION_TOPICS = frozenset(
         "flows",
         "activity",
         "printers",
+        # Every print run (#9258): "Needs you" reads the spools and trays a run waits for.
+        "print-runs",
         # Orders (#4249, spec 2026-10-18 §4): the list re-reads on any order's change.
         "orders",
         # Tasks (#7364): the list of every task a flow asks.
         "tasks",
         # Plugin packages and hosted plugins (#7460): Settings → Tools & plugins.
         "plugin-packages",
+        # The "Needs you" lists (#9258, `core/events.py` `NeedsYouChanged`).
+        *(f"needs-you:{source}" for source in get_args(NeedsYouSource)),
     }
 )
 #: A flow run's id (#1057): a UUID, as ``api/flows.py`` makes them.
@@ -266,7 +277,9 @@ def topics_of(event: AnyEvent) -> list[str]:
             return [f"model:{event.slug}"]
         case OutputEvent():
             return ["outputs", f"model:{event.slug}"]
-        case PrintEvent() | PrintRunEvent() | PrintOutcome():
+        case PrintRunEvent():
+            return [f"print:{event.output_id}", "print-runs"]
+        case PrintEvent() | PrintOutcome():
             return [f"print:{event.output_id}"]
         case FlowRunEvent():
             return ["workflow-runs", f"workflow-run:{event.run_id}"]
@@ -296,6 +309,8 @@ def topics_of(event: AnyEvent) -> list[str]:
             return ["plugin-packages"]
         case AnalyzerDecisionEvent():
             return ["analyzers"]
+        case NeedsYouChanged():
+            return [f"needs-you:{event.source}"]
         case ActivityEvent():
             return ["activity", f"activity:{event.activity_id}"]
         case OrderChanged() | OrderItemChanged():
@@ -379,9 +394,12 @@ async def pump(
     topics: set[str],
     send: Send,
     revoked: Callable[[AuthSessionRevoked], bool] | None = None,
+    still_signed_in: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Forward the bus to the socket until the subscription ends, or until ``revoked``
-    says an ``auth.session_revoked`` ends the socket's session (then True).
+    says an ``auth.session_revoked`` ends the socket's session (then True), or, for a
+    front-door caller, ``still_signed_in`` answers False after a ``settings.changed`` or a
+    resync (then True).
 
     Only events under a followed topic are sent. When the subscription has dropped
     events (it fell ``maxsize`` behind), or the Postgres bus reports a gap in its
@@ -390,6 +408,9 @@ async def pump(
     dropped = 0
     async for event in subscription:
         if revoked is not None and isinstance(event, AuthSessionRevoked) and revoked(event):
+            return True
+        recheck = isinstance(event, SettingsChanged | BusResync) or subscription.dropped != dropped
+        if still_signed_in is not None and recheck and not await still_signed_in():
             return True
         if subscription.dropped != dropped:
             dropped = subscription.dropped
@@ -626,6 +647,7 @@ async def _serve(websocket: WebSocket, state: AppState) -> None:
         def revoked(event: AuthSessionRevoked) -> bool:
             return revokes(event, session_id, principal)
 
+    still_signed_in, expires_in = _front_door_check(websocket, state)
     signed_out = False
 
     async def send(frame: dict[str, Any]) -> None:
@@ -646,16 +668,50 @@ async def _serve(websocket: WebSocket, state: AppState) -> None:
 
         async def follow() -> None:
             nonlocal signed_out
-            signed_out = await pump(subscription, topics, send, revoked)
+            signed_out = await pump(subscription, topics, send, revoked, still_signed_in)
+
+        async def expire(after: float) -> None:
+            nonlocal signed_out
+            await anyio.sleep(after)
+            signed_out = True
 
         checks = _Checks(topics, state.events, send)
         group.start_soon(run, _read(websocket, topics, send, state.events, checks))
         group.start_soon(run, checks.work())
         group.start_soon(run, follow())
         group.start_soon(run, _ping(send))
+        if expires_in is not None:
+            group.start_soon(run, expire(expires_in))
     if signed_out:
         with contextlib.suppress(WebSocketDisconnect, RuntimeError):
             await websocket.close(code=SIGNED_OUT, reason="signed out")
+
+
+def _front_door_check(
+    websocket: WebSocket, state: AppState
+) -> tuple[Callable[[], Awaitable[bool]] | None, float | None]:
+    """For a front-door caller's socket (#9444): whether its header still verifies as the
+    same person, and the seconds until its JWT's ``exp``. ``(None, None)`` for any other."""
+    caller = caller_of(websocket.scope)
+    door = state.front_door
+    header = websocket.headers.get(FRONT_DOOR_HEADER)
+    if not (isinstance(caller, Person) and caller.session.kind == "front_door"):
+        return None, None
+    expires_in = max(0.0, caller.session.absolute_expires_at.timestamp() - time.time())
+    if door is None or not header:
+        return None, expires_in
+    principal = caller.principal
+    source = websocket.client.host if websocket.client else "unknown"
+
+    async def still_signed_in() -> bool:
+        try:
+            person = await asyncio.to_thread(door.resolve, header, source)
+        except psycopg.Error:
+            # A failed read is no proof: the socket stays, and the next change reads again.
+            return True
+        return person is not None and person.principal == principal
+
+    return still_signed_in, expires_in
 
 
 class EventCursor:

@@ -1,7 +1,15 @@
+/** The AMS tray a candidate's place is. */
+export interface TagCandidateTray {
+  printer_id: string
+  printer_name: string
+  /** The tray as a person reads it: "AMS-A slot 2". */
+  slot: string
+}
+
 /**
- * #8633 — a spool an unbound Bambu tag may belong to, as core ranks it (`candidates` in the
- * read's answer, `tools/go/core/internal/tagreads/candidates.go`). Python's schema does not
- * name it, so the type is here, as `BambuTag` is.
+ * #8633, #8472 — a spool an unbound tag may belong to, as core ranks it (`candidates` in the
+ * read's answer, `tools/go/core/internal/tagreads/candidates.go`). Python's schema names the
+ * list only as untyped objects, so the type is here, as `BambuTag` is.
  */
 export interface TagCandidate {
   spool_id: string
@@ -17,6 +25,10 @@ export interface TagCandidate {
   colour_distance?: number | null
   /** The signals the spool matched, strongest first. */
   reasons?: string[]
+  /** When the tag's binding to this spool ended: set for the spool it was last bound to. */
+  unbound_at?: string | null
+  /** The AMS tray that holds the spool, null when no tray does. */
+  in_tray?: TagCandidateTray | null
 }
 
 /** The candidates of a read's answer: only the well-formed ones, so a bad entry shows nothing. */

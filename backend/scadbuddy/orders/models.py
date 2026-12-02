@@ -130,6 +130,9 @@ FilamentEffect = Literal[
 #: Who set a filament's colour, alpha, stops and effect (#6209): the spool ``import``,
 #: which sets them again at each import, or a person (``manual``), which it never does.
 ColourSource = Literal["import", "manual"]
+#: Who set a filament's ``cost_per_kg`` (#9301): the spool ``import``, which sets it again
+#: at each import from Go's answer, or a person (``manual``), which it never does.
+CostSource = Literal["import", "manual"]
 
 
 def _rate(value: str) -> str:
@@ -620,6 +623,12 @@ class QuoteLine(BaseModel):
     quantity: int = Field(ge=0)
     unit_minor: Money
     amount_minor: Money
+    #: A ``filament`` line's price-book filament, its grams and the cost per kilogram it
+    #: was priced at, as decimal strings (#9301). None on every other line, and on a line
+    #: stored without them.
+    filament_id: str | None = None
+    grams: str | None = None
+    cost_per_kg: str | None = None
 
 
 # -- a machine rate (#4625, order operations spec 2026-11-07 §6.2) ----------------------
@@ -1217,6 +1226,9 @@ class FilamentPatch(BaseModel):
     #: run; a colour, alpha, stops or effect sent that differs from the record's makes
     #: it ``manual`` (#6209).
     colour_source: ColourSource | None = None
+    #: ``import`` hands the cost back to the spool import, which sets it at its next run;
+    #: a ``cost_per_kg`` sent that differs from the record's makes it ``manual`` (#9301).
+    cost_source: CostSource | None = None
 
 
 class Filament(BaseModel):
@@ -1245,6 +1257,8 @@ class Filament(BaseModel):
     effect: FilamentEffect | None = None
     #: Who set the colour, alpha, stops and effect: the spool ``import`` or a person.
     colour_source: ColourSource = "manual"
+    #: Who set ``cost_per_kg``: the spool ``import`` (from Go's costing) or a person.
+    cost_source: CostSource = "import"
     #: Whether an import linked the record to spools (``spool_colour`` or ``spool_ids``
     #: set): only then can "Use spool colour" give it a colour from its spools.
     spool_linked: bool = False
@@ -1294,11 +1308,12 @@ class SpoolImportRow(BaseModel):
 
     action: SpoolImportAction
     #: Why a group was skipped: ``no_colour`` (its spools carry only a colour's name,
-    #: and a record's colour is ``#RRGGBB``), ``no_price`` (no spool has a price),
-    #: ``too_long`` (a name past a record's 100 characters) or ``colour_taken`` (another
-    #: record of its material, subtype and brand already has its colour and alpha,
-    #: #6209, #6316). On a matched record, ``colour_taken`` says its colour, alpha, stops
-    #: and effect were kept: another record of its names has the spools' colour and alpha.
+    #: and a record's colour is ``#RRGGBB``), ``no_price`` (Go's answer for
+    #: a new record has no cost), ``too_long`` (a name past a record's 100 characters)
+    #: or ``colour_taken`` (another record of its material, subtype and brand already has
+    #: its colour and alpha, #6209, #6316). On a matched record, ``colour_taken`` says its
+    #: colour, alpha, stops and effect were kept: another record of its names has the
+    #: spools' colour and alpha.
     reason: Literal["no_colour", "no_price", "too_long", "colour_taken"] | None = None
     #: The newest spool's names. A matched record keeps its own: only its price changes.
     material: str
@@ -1317,11 +1332,17 @@ class SpoolImportRow(BaseModel):
     colour_source: ColourSource | None = None
     #: The record made, updated or matched.
     filament_id: str | None = None
-    #: The most recent priced spool's (the highest id), as the record now has it.
+    #: The record's cost after the import: Go's answer for the group's spools (#9301), or
+    #: the cost it kept (``cost_kept``).
     cost_per_kg: str | None = None
+    #: Why a matched record kept its cost: a person set it (``kept_manual``), or Go gave
+    #: no cost for the group (``no_answer``).
+    cost_kept: Literal["kept_manual", "no_answer"] | None = None
+    #: Who set the record's cost after the import.
+    cost_source: CostSource | None = None
     #: What a matched record had before.
     previous_cost_per_kg: str | None = None
-    #: The spread of the group's prices, only when its spools' prices differ.
+    #: The spread of the group's spools' own prices, only when they differ.
     min_cost_per_kg: str | None = None
     max_cost_per_kg: str | None = None
     spool_ids: list[int]
@@ -1362,3 +1383,6 @@ class SpoolImport(BaseModel):
     holds, in ``_filament_key`` order."""
 
     rows: list[SpoolImportRow]
+    #: The method Go costed the groups by (setting ``price_book_spool_cost``); ``None``
+    #: when there was no group to cost.
+    method: str | None = None

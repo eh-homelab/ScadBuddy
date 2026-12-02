@@ -312,3 +312,35 @@ func TestWatchRescansRunsTheSameSeqOfANewMachineRow(t *testing.T) {
 		t.Fatalf("%d rescans, want 2:\n%s", n, e.logs.String())
 	}
 }
+
+// #9413: each read of the machine's rescan hands Options.Commands how many tmux commands wait,
+// so the one poll also runs them.
+func TestWatchRescansHandsTheWaitingCommandsOn(t *testing.T) {
+	e := newEnv(t, false)
+	var waiting atomic.Int64
+	var calls atomic.Int32
+	e.opts.Commands = func(_ context.Context, n int64) {
+		calls.Add(1)
+		waiting.Store(n)
+	}
+	r := e.rotator()
+	e.core.mu.Lock()
+	e.core.commands = 2
+	e.core.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.WatchRescans(ctx, e.opts.Core.(RescanCore), func(context.Context) (bool, error) { return false, nil },
+			5*time.Millisecond)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor(t, func() bool { return waiting.Load() == 2 })
+	e.core.mu.Lock()
+	e.core.commands = 0
+	e.core.mu.Unlock()
+	waitFor(t, func() bool { return waiting.Load() == 0 })
+	if calls.Load() < 2 {
+		t.Fatalf("%d calls", calls.Load())
+	}
+}

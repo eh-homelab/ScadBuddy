@@ -1,6 +1,7 @@
 package activities
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -139,6 +140,37 @@ func TestReSpreadReportsWhatChanged(t *testing.T) {
 	}
 }
 
+// A spool whose cost_per_kg was rounded half up holds 10.7001 for a 2 kg spool at
+// 21.4001 (10.70005 per kg), where half to even gives 10.7000. That is still the cost the
+// line gave, not a person's own, so a re-spread changes it.
+func TestARespreadRecostsASpoolStoredHalfUp(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Acme")
+	white := spoolType(f, "PLA-WHT", "White", 2000)
+	ream := item(f, "general_consumable", "A4 ream")
+	invoice := draft(f, invoiceBody(sid, "subtotal", "21.4001", "shipping", "0", "tax", "0", "total", "21.4001",
+		"lines", []any{map[string]any{"description": "PLA white", "quantity": 1, "unit_price": "21.4001", "item_id": white}}))
+	confirmInvoice(f, id(invoice))
+	same(t, costPerKgs(f, id(invoice)), "10.7000")
+	if _, err := f.pool.Exec(context.Background(), `UPDATE filament_spools SET cost_per_kg = 10.7001
+		WHERE invoice_line_id IN (SELECT id FROM invoice_lines WHERE invoice_id = $1::uuid)`, id(invoice)); err != nil {
+		t.Fatal(err)
+	}
+	got := amend(f, id(invoice), map[string]any{"subtotal": "41.4001", "tax": "0", "shipping": "10", "total": "51.4001",
+		"lines":    []any{map[string]any{"description": "Copy paper", "quantity": 5, "unit_price": "4", "item_id": ream, "pack_size": "500"}},
+		"respread": true})
+	var spool map[string]any
+	for _, c := range listOf(got, "changed") {
+		if c["kind"] == "spool" {
+			spool = c
+		}
+	}
+	if spool == nil || spool["old_unit_cost"] != "10.7001" {
+		t.Fatalf("the spool was not re-costed: %v", got["changed"])
+	}
+	same(t, costPerKgs(f, id(invoice)), spool["new_unit_cost"])
+}
+
 // An amend whose header does not reconcile with the lines is refused, and nothing is
 // written; so is an amend of a draft.
 func TestAnAmendThatDoesNotReconcileIsRefused(t *testing.T) {
@@ -213,5 +245,95 @@ func TestTheReviewListsTheNotFilamentInvoices(t *testing.T) {
 	exec(f, `UPDATE invoices SET note = 'Amended with the H2C' WHERE id = $1::uuid`, noted)
 	if got := review(); !slices.Equal(got, []string{id(off)}) {
 		t.Fatalf("after the amend %v", got)
+	}
+}
+
+// -- $0 lines an amend adds or changes (#9301) ---------------------------------------------
+
+// giftAmend is the amend of the Micro Center invoice that adds a free spool of the gift
+// type and a free ream, with zero the values of its $0 lines.
+func giftAmend(gift, ream string, zero ...map[string]any) map[string]any {
+	return map[string]any{"subtotal": "159.92", "tax": "11.20", "shipping": "0", "total": "171.12",
+		"lines": []any{
+			map[string]any{"description": "PLA gold sample", "quantity": 1, "unit_price": "0", "item_id": gift},
+			map[string]any{"description": "Free paper", "quantity": 1, "unit_price": "0", "item_id": ream, "pack_size": "500"}},
+		"zero_cost": zero}
+}
+
+// A $0 line an amend adds needs its values as a confirm's does: without them 409
+// zero_cost_line_needs_value names it, and nothing is written. An entry for a confirmed line
+// the amend does not change is 422 bad_input.
+func TestAnAmendedZeroCostLineNeedsItsValues(t *testing.T) {
+	f := newFixture(t)
+	invoice, _ := microCenter(f)
+	gift := spoolType(f, "PLA-GLD", "Gold", 500)
+	ream := item(f, "general_consumable", "A4 ream")
+	before := stockCounts(f)
+	got := f.refused("inventory.InvoiceAmend", 409, "zero_cost_line_needs_value", p("invoice_id", invoice),
+		giftAmend(gift, ream))
+	if fmt.Sprint(got["positions"]) != "[2 3]" || fmt.Sprint(got["type_cost_positions"]) != "[2]" {
+		t.Fatalf("%v", got)
+	}
+	got = f.refused("inventory.InvoiceAmend", 422, "bad_input", p("invoice_id", invoice),
+		giftAmend(gift, ream, zeroCost(1, 100, ""), zeroCost(2, 1250, "25"), zeroCost(3, 499, "")))
+	if fmt.Sprint(got["positions"]) != "[1]" {
+		t.Fatalf("%v", got)
+	}
+	if after := stockCounts(f); after != before {
+		t.Fatalf("%s\n%s", before, after)
+	}
+	if read := f.read("/invoices/"+invoice, 200); len(linesOf(read)) != 1 {
+		t.Fatalf("%v", read)
+	}
+}
+
+// With its values an added $0 line's price point is the offer value, its type takes the cost
+// per kg, and its stock keeps cost 0.
+func TestAnAmendedZeroCostLineTakesItsValues(t *testing.T) {
+	f := newFixture(t)
+	invoice, _ := microCenter(f)
+	gift := spoolType(f, "PLA-GLD", "Gold", 500)
+	ream := item(f, "general_consumable", "A4 ream")
+	lines := linesOf(amend(f, invoice, giftAmend(gift, ream, zeroCost(2, 1250, "25.5"), zeroCost(3, 499, ""))))
+	if len(lines) != 3 {
+		t.Fatalf("%v", lines)
+	}
+	for i, want := range []string{"12.5000", "4.9900"} {
+		if pt := pricePoint(f, lines[i+1]); pt["price"] != want || pt["source"] != "invoice" {
+			t.Fatalf("line %d: %v", i+2, pt)
+		}
+	}
+	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "25.5000" {
+		t.Fatalf("type %s, book %s", cost, book)
+	}
+	if got := costPerKgs(f, invoice); len(got) != 3 || got[2] != "0.0000" {
+		t.Fatalf("%v", got)
+	}
+}
+
+// A confirmed line that a respread brings to $0 needs its values too; with them its price
+// point takes the offer value and its type the cost per kg.
+func TestARespreadThatZeroesALineNeedsItsValues(t *testing.T) {
+	f := newFixture(t)
+	white := spoolType(f, "PLA-WHT", "White", 1000)
+	gift := spoolType(f, "PLA-GLD", "Gold", 500)
+	invoice := untaxed(f, supplier(f, "Acme"),
+		map[string]any{"description": "PLA white", "quantity": 2, "unit_price": "20", "item_id": white},
+		map[string]any{"description": "PLA gold", "quantity": 1, "unit_price": "5", "item_id": gift})
+	confirmInvoice(f, id(invoice))
+	// The gold spool was a gift after all: its line's subtotal is 0 and the header's 40.
+	exec(f, `UPDATE invoice_lines SET unit_price = 0, line_subtotal = 0 WHERE invoice_id = $1::uuid AND position = 2`, id(invoice))
+	body := map[string]any{"subtotal": "40", "tax": "0", "shipping": "0", "total": "40", "respread": true}
+	got := f.refused("inventory.InvoiceAmend", 409, "zero_cost_line_needs_value", p("invoice_id", id(invoice)), body)
+	if fmt.Sprint(got["positions"]) != "[2]" || fmt.Sprint(got["type_cost_positions"]) != "[2]" {
+		t.Fatalf("%v", got)
+	}
+	body["zero_cost"] = []any{zeroCost(2, 1250, "25")}
+	lines := linesOf(amend(f, id(invoice), body))
+	if pt := pricePoint(f, lines[1]); pt["price"] != "12.5000" {
+		t.Fatalf("%v", pt)
+	}
+	if cost, _ := typeCost(f, gift); cost != "25.0000" {
+		t.Fatalf("type %s", cost)
 	}
 }

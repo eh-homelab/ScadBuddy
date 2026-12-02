@@ -293,7 +293,7 @@ export function SupplierPage() {
 function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-6xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <Link to={inventoryPaths.suppliers} className="mb-3 inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground">
           <ChevronLeftIcon className="size-3.5" /> Suppliers
         </Link>

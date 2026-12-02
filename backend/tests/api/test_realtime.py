@@ -17,6 +17,9 @@ from starlette.websockets import WebSocketDisconnect
 
 from scadbuddy.api import realtime, runtime
 from scadbuddy.api.deps import STATE_ATTR
+from scadbuddy.auth.front_door import HEADER as FRONT_DOOR_HEADER
+from scadbuddy.auth.front_door import Identity, person_of
+from scadbuddy.auth.gate import CALLER_SCOPE_KEY
 from scadbuddy.core.events import (
     AnalyzerDecisionEvent,
     BusResync,
@@ -398,7 +401,7 @@ def test_allowed_origins_env_is_split_on_commas() -> None:
         ),
         (
             PrintRunEvent(output_id="library:89", slug="library-89", run_id="r1"),
-            ["print:library:89"],
+            ["print:library:89", "print-runs"],
         ),
         (LibraryRemoved(name="BOSL2", commits=["c" * 40]), ["libraries"]),
         (SettingsChanged(section="connection"), ["settings"]),
@@ -567,6 +570,59 @@ def test_a_bus_resync_is_told_to_the_client_whatever_it_follows() -> None:
 
     assert asyncio.run(scenario()) == [{"type": "resync"}]
     assert realtime.topics_of(BusResync()) == []
+
+
+@pytest.mark.parametrize("still", [True, False])
+def test_a_front_door_socket_ends_when_a_settings_change_lets_it_in_no_more(still: bool) -> None:
+    """#9444: a front-door caller's socket asks again whether its header verifies as the same
+    person at each ``settings.changed``, and is signed out (True) when it does not."""
+
+    async def scenario() -> tuple[bool, list[dict[str, Any]], int]:
+        bus = InProcessEventBus()
+        subscription: Subscription = bus.subscribe()
+        bus.publish(SettingsChanged(section="connection"))
+        bus.publish(FontInstalled(family="DejaVu Sans"))
+        sent: list[dict[str, Any]] = []
+        asked = 0
+
+        async def send(frame: dict[str, Any]) -> None:
+            sent.append(frame)
+            subscription.close()
+
+        async def still_signed_in() -> bool:
+            nonlocal asked
+            asked += 1
+            return still
+
+        ended = await realtime.pump(subscription, {"fonts"}, send, None, still_signed_in)
+        return ended, sent, asked
+
+    ended, sent, asked = asyncio.run(scenario())
+    assert asked == 1
+    assert ended is not still
+    assert [frame["kind"] for frame in sent] == (["font.installed"] if still else [])
+
+
+def test_a_front_door_socket_expires_at_its_jwts_exp() -> None:
+    now = time.time()
+    identity = Identity(
+        email="owner@example.com",
+        principal="user:x#owner",
+        subject="s",
+        name=None,
+        issued_at=now,
+        expires_at=now + 30,
+    )
+    person = person_of(identity, "scadbuddy.sso.example")
+    websocket = SimpleNamespace(
+        scope={CALLER_SCOPE_KEY: person}, headers={FRONT_DOOR_HEADER: "a.b.c"}, client=None
+    )
+    state = SimpleNamespace(front_door=None)
+    check, expires_in = realtime._front_door_check(websocket, state)  # type: ignore[arg-type]
+    assert check is None
+    assert expires_in is not None and 25 < expires_in <= 30
+    websocket.scope = {}
+    assert realtime._front_door_check(websocket, state) == (None, None)  # type: ignore[arg-type]
 
 
 def test_rate_limit_refills() -> None:

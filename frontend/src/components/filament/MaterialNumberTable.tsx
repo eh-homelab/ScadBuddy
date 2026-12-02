@@ -51,7 +51,7 @@ export function MaterialNumberTable({ stats, money }: { stats: MaterialNumberSta
                 {g(row.used_g)}
                 {row.wasted_g > 0 && <span className="block text-[12px] text-muted-foreground">{g(row.wasted_g)} wasted</span>}
               </td>
-              <td className={`${TD} text-right tabular-nums`}>{row.value == null ? <span className="text-muted-foreground">No cost</span> : money.format(row.value, stats.currency)}</td>
+              <td className={`${TD} text-right tabular-nums`}>{row.value == null ? <span className="text-muted-foreground">{stats.value_unknown ? 'Unknown' : 'No cost'}</span> : money.format(row.value, stats.currency)}</td>
             </tr>
           ))}
         </tbody>

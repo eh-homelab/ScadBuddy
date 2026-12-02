@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -43,6 +44,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerarelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/changes"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/edits"
@@ -67,6 +69,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pending"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pendingtasks"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/plugins"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pricebook"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/publish"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/questions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime"
@@ -155,6 +158,16 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err != nil {
 		return err
 	}
+	// The price book's settings with no row (#9301): a bad value refuses the start, as
+	// Python's Settings refuses it.
+	spoolCostMethod := env("SCADBUDDY_PRICE_BOOK_SPOOL_COST")
+	if err := costing.ValidateMethod(spoolCostMethod); err != nil {
+		return fmt.Errorf("SCADBUDDY_PRICE_BOOK_SPOOL_COST: %w", err)
+	}
+	priceBookAutoUpdate, err := pricebook.ParseAutoUpdate(env("SCADBUDDY_PRICE_BOOK_AUTO_UPDATE"))
+	if err != nil {
+		return fmt.Errorf("SCADBUDDY_PRICE_BOOK_AUTO_UPDATE: %w", err)
+	}
 	trusted, err := front.ParseNetworks(env("SCADBUDDY_CORE_TRUSTED_PROXIES"))
 	if err != nil {
 		return fmt.Errorf("SCADBUDDY_CORE_TRUSTED_PROXIES: %w", err)
@@ -215,7 +228,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	callers := callerPackages
 	var temporalClient client.Client
 	if temporal != nil {
-		if temporalClient, err = temporalx.Client(*temporal, tel.Tracer()); err != nil {
+		if temporalClient, err = temporalx.Client(*temporal, tel.Tracer(), tel.Meter()); err != nil {
 			return err
 		}
 		defer temporalClient.Close()
@@ -224,10 +237,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	}
 	libraryRuns := libraryAreas && temporal != nil
 	var options []routerOption
+	var libraryStarter libraryrun.Starter
 	if libraryRuns {
-		options = append(options, withLibraryRuns(libraryrun.TemporalStarter{
+		libraryStarter = libraryrun.TemporalStarter{
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
-		}))
+		}
+		options = append(options, withLibraryRuns(libraryStarter))
 	}
 	// The event stream's one LISTEN connection, which both listeners' streams share.
 	hub := bus.NewHub(pool, tel.Meter())
@@ -243,7 +258,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		slog.Warn("SCADBUDDY_SERVICE_BOOTSTRAP_DIR is unset: core refuses, and revokes, every " +
 			"fleet-rotator credential that names a machine")
 	}
-	router, err := newRouter(pool, upstream, keys, areas, env("SCADBUDDY_AUTH_MODE"), callers, tel.Meter(), lookupEnv, tel, options...)
+	fleetRoutes, err := fleetProxy(env(fleetProxyVariable), tel)
+	if err != nil {
+		return err
+	}
+	// The CRUD port serves no page, so only the main router forwards the Fleet page's routes.
+	router, err := newRouter(pool, upstream, keys, areas, env("SCADBUDDY_AUTH_MODE"), callers, tel.Meter(), lookupEnv, tel,
+		append(slices.Clip(options), withFleetProxy(fleetRoutes))...)
 	if err != nil {
 		return err
 	}
@@ -271,6 +292,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	}
 	// The history subscriber (#6949): every replica runs it, and one at a time applies.
 	go history.Run(ctx, pool, history.Options{})
+	if libraryStarter != nil {
+		// The price book subscriber (#9301): it runs the import through the library run's
+		// workflow, so it needs Temporal and that worker. Every replica that runs the
+		// library run's worker runs it, and one at a time applies.
+		go pricebook.Run(ctx, pool, libraryStarter, pricebook.Options{AutoUpdate: priceBookAutoUpdate})
+	}
 	health := func(ctx context.Context) error {
 		_, err := temporalClient.CheckHealth(ctx, &client.CheckHealthRequest{})
 		return err
@@ -278,6 +305,11 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	stopWorkers := []func(context.Context){}
 	if namesArea(areas, "inventory") {
 		acts := activities.New(pool, or(env("SCADBUDDY_ORDERS_CURRENCY"), "USD"))
+		acts.DefaultCostPerKg = env("SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG")
+		acts.SpoolCostMethod = spoolCostMethod
+		if err := costing.ValidateDefaultCost(acts.DefaultCostPerKg); err != nil {
+			return fmt.Errorf("SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG: %w", err)
+		}
 		record := activities.Record(pool, tel.Meter())
 		// The kinds' cached tracking and life_basis come from the code's catalog, which a
 		// deploy can change (#8731). Refresh them beside the HTTP servers: a failure is
@@ -609,12 +641,15 @@ type streams struct {
 	used bool
 }
 
-// routerOptions are newRouter's optional parts: the event stream's areas' hub, and the
+// routerOptions are newRouter's optional parts: the event stream's areas' hub, the
 // Temporal that the filament presets' writes and an unknown tray's resolve start on (none:
-// they answer 503).
+// they answer 503), and the Fleet page's forwarded routes (fleet_proxy.go).
 type routerOptions struct {
 	stream      *streams
 	libraryRuns libraryrun.Starter
+	fleetProxy  []auth.Public
+	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
+	jwksFetch func(ctx context.Context, url string) ([]byte, error)
 }
 
 type routerOption func(*routerOptions)
@@ -623,6 +658,14 @@ func withStreams(s *streams) routerOption { return func(o *routerOptions) { o.st
 
 func withLibraryRuns(s libraryrun.Starter) routerOption {
 	return func(o *routerOptions) { o.libraryRuns = s }
+}
+
+func withJWKSFetch(fetch func(ctx context.Context, url string) ([]byte, error)) routerOption {
+	return func(o *routerOptions) { o.jwksFetch = fetch }
+}
+
+func withFleetProxy(routes []auth.Public) routerOption {
+	return func(o *routerOptions) { o.fleetProxy = routes }
 }
 
 // newRouter answers the named areas: <area> for all its routes here, <area>:read for its GETs.
@@ -642,7 +685,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	if err != nil {
 		return nil, fmt.Errorf("SCADBUDDY_AUTH_MODE: %w", err)
 	}
-	resolver := &auth.Resolver{Pool: pool}
+	// Pomerium's signed identity (#9444) is read from the stored settings; off by default.
+	resolver := &auth.Resolver{Pool: pool, FrontDoor: auth.NewFrontDoor(pool)}
 	if lookupEnv != nil {
 		// Python's own setting: a fleet-rotator credential passes only while its machine's
 		// proof file is there.
@@ -651,6 +695,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	var opts routerOptions
 	for _, option := range options {
 		option(&opts)
+	}
+	if opts.jwksFetch != nil {
+		resolver.FrontDoor.Fetch = opts.jwksFetch
 	}
 	st := opts.stream
 	streamOf := func() *streams {
@@ -741,6 +788,13 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// A person's continue from the fleet chat server (#8693): a target only, never
 			// text; core writes the fixed text and allows each target once a minute.
 			router.Add(fleet.Caller, fleet.ContinueTargetRoutes(pool)...)
+			// A session's summary (#8613): the session sets it through fleet chat, and the
+			// person who owns the session edits or clears it. fleetd's caller has no route to it.
+			router.Add(fleet.Caller, fleet.SummaryRoutes(pool)...)
+			for _, p := range fleet.SummaryPublic(pool) {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
 		case secrets.FleetLoginsArea:
 			// The rotator's leases reveal a sealed login, and a person's fleet login is sealed
 			// (#7984): the area needs the KEK. Its machine binding reads area fleet's tables.
@@ -755,9 +809,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.Add(fleet.Caller, secrets.RotationReads(pool)...)
 			// fleetd reads and acknowledges its machine's rescan (#9297).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RescanRoutes(pool)...)
+			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
+			// Control it typed after a rotation (#9413).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
 			// A person forgets a machine (#8450): its row, its lease and its bound logins. A
-			// person asks a machine for a rescan, and the Fleet page reads them (#9297).
+			// person asks a machine for a rescan, and the Fleet page reads them (#9297). A person
+			// spawns or sends to a machine's tmux session (#9413).
 			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
+			personRoutes = append(personRoutes, fleet.TmuxPublic(pool)...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
@@ -795,6 +854,10 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			for _, p := range reads.Public()[tagreads.Area] {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
+			}
+			// The read history (#8271): a tag's reads, one read, its photo and its dump.
+			for _, p := range reads.History() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 			}
 		case filamentpresets.Area:
 			// Public routes that read documents from the blob store, whose S3 secret is
@@ -893,6 +956,10 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			mountPublic(name)
 		}
 	}
+	for _, p := range opts.fleetProxy {
+		public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+		served = true
+	}
 	var handler http.Handler = router
 	if served {
 		handler = &publicFront{mux: public, next: router}
@@ -906,6 +973,10 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		if devicesNamed {
 			// A paired device holds the same socket with its device token (#8244).
 			sock.Devices = devices.New(pool, keys, nil, lookupEnv)
+		}
+		if transcriptsMounted {
+			// A fleet session's page follows its session's new bytes (#9414).
+			sock.FleetSessions = fleet.SessionReaders{Pool: pool}
 		}
 		return sock, nil
 	}

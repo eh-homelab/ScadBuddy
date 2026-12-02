@@ -1,9 +1,11 @@
 """`/api/v1/orders/{order_id}/purchases` (#6133, spec 2026-11-13 §10, §11): the things a
 storefront customer asked the shop to buy for their project. Each is a purchase link of a
 request item (`order_item_sources`, purpose `purchase`). The shop records what it paid
-(one cost entry and one `purchase` charge, written together), changes it, or marks the
-link not needed. A person or the agent may call each route. A refusal is the orders
-problem (``orders/problems.py`` ``refused``). A record, a change or a decline recomputes
+(one cost entry and one `purchase` charge, written together; a purchase recorded with
+`invoice_line_id` writes only the charge, and its cost entry is the line link's
+`invoice_line:<line id>` entry), changes it, or marks the link not needed. A person or
+the agent may call each route. A refusal is the orders problem (``orders/problems.py``
+``refused``). A record, a change or a decline recomputes
 the handling fee and the auto tax, so it links any balance request it opens after the
 commit, as the charges routes do (``api/orders.py`` ``_run_linked``).
 
@@ -139,7 +141,8 @@ async def update_purchase(
     response_model=PurchaseSource,
     summary="Mark a purchase link not needed",
     description=(
-        "A recorded link loses its cost entry and its charge; the link is `not_needed` "
+        "A recorded link loses its charge, and its cost entry unless it was recorded from "
+        "an invoice line (that entry is the line link's and stays); the link is `not_needed` "
         "with `shop_note`, which the customer reads. The handling fee and the auto tax are "
         "recomputed. A link already not needed is returned as it is. 409 "
         "`purchase_locked` once the order is past `quoted`."

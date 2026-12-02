@@ -28,6 +28,7 @@ const UNVERIFIED_PROBLEM = 'https://scadbuddy.dev/problems/analyzer-fix-unverifi
 const TARGET_LABEL: Record<SettingChange['target'], string> = {
   print_options: 'Print options',
   print_request: 'Print request',
+  process_overrides: 'Process settings',
   filament_overrides: 'Filament overrides',
   derived_process_preset: 'Derived process preset',
   project_settings_3mf: '3MF project settings',

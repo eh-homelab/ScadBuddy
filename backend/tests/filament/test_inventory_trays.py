@@ -110,7 +110,7 @@ def test_a_link_answers_low_stock_by_the_setting(pg_pool: PgPool) -> None:
     )
     printer = _printer(pg_pool)
     percent = 10
-    inventory = FilamentInventory(pg_pool, lambda: FilamentDefaults(percent, None))
+    inventory = FilamentInventory(pg_pool, lambda: FilamentDefaults(percent))
     assert inventory.link(printer, 0, 1, made.id, _seen(), actor="ann").low_stock is False
     percent = 20
     assert inventory.link(printer, 0, 1, made.id, _seen(), actor="ann").low_stock is True

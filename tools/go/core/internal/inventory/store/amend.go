@@ -30,8 +30,9 @@ const amendRefKind = "invoice_amend"
 // invoice_not_confirmed), the body's checks, the new header, the new lines after the
 // others; then the money: without respread the new lines take the tax and shipping that
 // no confirmed line holds (TaxPerLine, Allocate), with respread every line is recomputed
-// (recompute). Then the reconcile (invoice_not_reconciled, with difference), the new
-// lines' confirm (Confirmer.line), and with respread each changed line's stock re-costed
+// (recompute). Then the reconcile (invoice_not_reconciled, with difference), the values of
+// the $0 lines it adds or changes (zeroCostValues, as the confirm's), the new lines'
+// confirm (Confirmer.line), and with respread each changed line's stock re-costed
 // (recostLine) and its consumer rows written again (WriteConsumers). A refusal rolls back
 // everything (the caller's savepoint, Write).
 func (c Confirmer) Amend(ctx context.Context, tx pgx.Tx, invoiceID, shop, key string, body wire.InvoiceAmend, by Actor) (wire.InvoiceAmended, error) {
@@ -117,16 +118,25 @@ func (c Confirmer) Amend(ctx context.Context, tx pgx.Tx, invoiceID, shop, key st
 	for _, l := range old {
 		was[l.ID] = l
 	}
-	var added []wire.InvoiceLine
+	// touched is each line the amend adds or whose line total it changes.
+	var added, touched []wire.InvoiceLine
 	for _, l := range lines {
-		if _, ok := was[l.ID]; !ok {
+		before, ok := was[l.ID]
+		if !ok {
 			added = append(added, l)
 		}
+		if !ok || before.LineTotal != l.LineTotal {
+			touched = append(touched, l)
+		}
+	}
+	values, err := zeroCostValues(ctx, tx, touched, body.ZeroCost)
+	if err != nil {
+		return wire.InvoiceAmended{}, err
 	}
 	if err := lockAdopted(ctx, tx, added); err != nil {
 		return wire.InvoiceAmended{}, err
 	}
-	run := &confirmRun{head: h, shop: shop, by: by, made: map[string]string{}, newTypes: []string{}}
+	run := &confirmRun{head: h, shop: shop, by: by, made: map[string]string{}, newTypes: []string{}, zero: values}
 	for _, l := range added {
 		if err := c.line(ctx, tx, run, l); err != nil {
 			return wire.InvoiceAmended{}, atLine(l.Position, err)
@@ -143,7 +153,7 @@ func (c Confirmer) Amend(ctx context.Context, tx pgx.Tx, invoiceID, shop, key st
 		if !ok || numeric(before.AllocatedCost).Cmp(numeric(l.AllocatedCost)) == 0 && before.LineTotal == l.LineTotal {
 			continue
 		}
-		changed, err := recostLine(ctx, tx, h, key, before, l, by)
+		changed, err := recostLine(ctx, tx, run, key, before, l)
 		if err != nil {
 			return wire.InvoiceAmended{}, atLine(l.Position, err)
 		}
@@ -258,12 +268,28 @@ func unitCostOf(l wire.InvoiceLine, currency string) *big.Rat {
 	return six(new(big.Rat).Quo(new(big.Rat).Mul(numeric(l.AllocatedCost), new(big.Rat).SetInt(scale)), received))
 }
 
+// linesCost reports whether a spool's stored cost per kg is the one a unit cost of
+// unitMinor gives over label grams: was (half to even, handlers.UnitCostPerKg), or the same
+// exact value rounded half up (`money.Quantize`), which an earlier rounding stored.
+// Either is the line's cost, not a person's own.
+func linesCost(stored string, was wire.Decimal, unitMinor *big.Rat, currency string, label int64) bool {
+	if numeric(stored).Cmp(numeric(string(was))) == 0 {
+		return true
+	}
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(assistantcost.MinorExponent(currency))), nil)
+	grams := new(big.Rat).Mul(new(big.Rat).SetInt(scale), big.NewRat(label, 1))
+	exact := new(big.Rat).Quo(new(big.Rat).Mul(unitMinor, big.NewRat(1000, 1)), grams)
+	return numeric(stored).Cmp(money.Quantize(exact)) == 0
+}
+
 // recostLine gives what a re-spread line received or adopted its new unit cost: each lot
 // (SetLotCost) and unit whose cost differs, and each spool whose cost per kg is still the
 // one the old unit cost gave (a person's own cost per kg stays theirs, R-K3-4), with an
-// `edited` event that names the amend. The line's price point takes its new line total.
-// It answers every row it changed.
-func recostLine(ctx context.Context, tx pgx.Tx, h confirmHead, key string, before, after wire.InvoiceLine, by Actor) ([]wire.CostChange, error) {
+// `edited` event that names the amend. The line's price point takes its new line total, or
+// for a $0 line the offer value the person gave (zeroPrice). It answers every row it
+// changed.
+func recostLine(ctx context.Context, tx pgx.Tx, run *confirmRun, key string, before, after wire.InvoiceLine) ([]wire.CostChange, error) {
+	h, by := run.head, run.by
 	oldCost, newCost := unitCostOf(before, h.currency), unitCostOf(after, h.currency)
 	out := []wire.CostChange{}
 	type costRow struct{ kind, id, cost string }
@@ -311,7 +337,7 @@ func recostLine(ctx context.Context, tx pgx.Tx, h confirmHead, key string, befor
 		}
 		was := handlers.UnitCostPerKg(wire.Unit{CostMinor: arg(oldCost)}, h.currency, *s.label)
 		now := handlers.UnitCostPerKg(wire.Unit{CostMinor: arg(newCost)}, h.currency, *s.label)
-		if was == nil || now == nil || numeric(*s.cost).Cmp(numeric(string(*was))) != 0 || *was == *now {
+		if was == nil || now == nil || !linesCost(*s.cost, *was, oldCost, h.currency, *s.label) || *was == *now {
 			continue
 		}
 		if _, err := tx.Exec(ctx, `UPDATE filament_spools SET cost_per_kg = $2::numeric, updated_at = now() WHERE id = $1::uuid`,
@@ -334,12 +360,18 @@ func recostLine(ctx context.Context, tx pgx.Tx, h confirmHead, key string, befor
 			return nil, err
 		}
 		billed := new(big.Rat).Mul(big.NewRat(int64(after.Quantity), 1), numeric(after.PackSize))
-		price, err := money.PricePerPack(numeric(after.LineTotal), billed, numeric(pack))
+		per, err := money.PricePerPack(numeric(after.LineTotal), billed, numeric(pack))
 		if err != nil {
 			return nil, moneyRefusal(err)
 		}
+		price := money.String(per)
+		if v, ok := run.zero[after.Position]; ok && after.ItemID != nil {
+			if price, err = zeroPrice(ctx, tx, by, h.currency, *after.ItemID, v); err != nil {
+				return nil, err
+			}
+		}
 		if _, err := tx.Exec(ctx, `UPDATE offer_price_points SET price = $2::numeric WHERE invoice_line_id = $1::uuid`,
-			after.ID, money.String(price)); err != nil {
+			after.ID, price); err != nil {
 			return nil, err
 		}
 	}

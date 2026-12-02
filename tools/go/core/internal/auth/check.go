@@ -75,8 +75,10 @@ var details = map[string]string{
 }
 
 // WouldRefuse is auth/routes.py would_refuse: why enforce refuses a request of class from c,
-// or "" when it serves it. headerNeeded is false for a socket and a scriptless GET.
-func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, method string) string {
+// or "" when it serves it. headerNeeded is false for a socket and a scriptless GET. also is
+// what PersonAlsoSetting holds: the callers besides a person signed in themselves that pass
+// the "person" class (PersonAlsoOf).
+func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, method string, also []string) string {
 	service := c.Kind == KindService
 	switch {
 	case class == "public" || class == "transfer" || class == "exchange":
@@ -108,12 +110,23 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 	case class == "flow.host" && service && c.Service.Has("flow.host"):
 		return ""
 	case c.Kind == KindAnonymous:
+		// An anonymous caller passes a fleet route only as PersonAnonymousAsSetting's principal,
+		// which the gate gives it on a route that sets PersonAlso (#9453).
+		if (class == "person" || class == TranscriptsClass) && passesPerson(c, also) {
+			if headerNeeded && !requestHeader {
+				return NoRequestHeader
+			}
+			return ""
+		}
 		return SignedOut
 	case (class == "api" || class == "flow.host") && service && !c.Service.Has("api"):
 		return OutOfScope
 	}
 	if c.Kind == KindToken {
 		if class == "person" {
+			if passesPerson(c, also) {
+				return ""
+			}
 			return NotAPerson
 		}
 		if c.TokenScope != "write" && !slices.Contains([]string{"GET", "HEAD", "OPTIONS"}, strings.ToUpper(method)) {
@@ -121,7 +134,7 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 		}
 		return ""
 	}
-	if class == "person" && !(c.Kind == KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass")) {
+	if class == "person" && !(c.Kind == KindPerson && passesPerson(c, also)) {
 		return NotAPerson
 	}
 	if c.Kind == KindPerson && headerNeeded && !requestHeader {
@@ -165,8 +178,13 @@ func Refusal(class, reason string, bearer bool) *httpx.Problem {
 // Route is what Gate needs of one route.
 type Route struct {
 	// Class is the route's class in auth/routes.py: "api" for a public area's routes,
-	// "person" for what only a person signed in themselves may do.
+	// "person" for what a person signed in themselves may do.
 	Class string
+	// PersonAlso lets a "person" route also take the callers PersonAlsoSetting names, and a
+	// "person" or fleet.transcripts route an anonymous caller acting as
+	// PersonAnonymousAsSetting's principal. Gate reads the settings only for a route that sets
+	// it; any other route takes its callers whatever the settings hold.
+	PersonAlso bool
 	// Template is the route as Starlette writes it: the log names it, never the path.
 	Template string
 	// Scriptless is a GET the browser makes with no script (an <img>, a download), which
@@ -239,12 +257,13 @@ func (g *Gate) Wrap(route Route, next http.Handler) http.Handler {
 		if route.Template != "" {
 			telemetry.SetRoute(r.Context(), route.Template)
 		}
-		c := g.Resolver.Caller(r.Context(), r.Header)
-		r = r.WithContext(WithCaller(r.Context(), c))
+		c, also := g.Resolver.personCaller(r.Context(), route,
+			g.Resolver.Caller(withSource(r.Context(), r.RemoteAddr), r.Header), r.Header.Get(RequestHeader) == "1")
+		r = r.WithContext(WithPersonAlso(WithCaller(r.Context(), c), also))
 		if c.IsFleetToken() {
 			// Refused in every mode where enforce would refuse it (auth/check.py auth_check,
 			// #8041): it must never act as its person. Not counted, as Python counts none.
-			if reason := WouldRefuse(route.Class, c, false, false, r.Method); reason != "" {
+			if reason := WouldRefuse(route.Class, c, false, false, r.Method, nil); reason != "" {
 				if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 					w.WriteHeader(http.StatusForbidden)
 					return
@@ -259,7 +278,7 @@ func (g *Gate) Wrap(route Route, next http.Handler) http.Handler {
 		}
 		socket := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 		reason := WouldRefuse(route.Class, c, r.Header.Get(RequestHeader) == "1",
-			!socket && !route.Scriptless, r.Method)
+			!socket && !route.Scriptless, r.Method, also)
 		if reason != "" {
 			if g.Mode == Enforce {
 				if socket {

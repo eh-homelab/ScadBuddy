@@ -25,6 +25,8 @@ export interface RgbaSwatchProps extends Omit<ComponentProps<'span'>, 'children'
   size?: keyof typeof SIZE
   gramsLeft?: number | null
   labelWeight?: number | null
+  /** #8070: the hex is a guess (a catalog colour's `rgba_basis` `approximate`): a dashed ring. */
+  approximate?: boolean
 }
 
 /**
@@ -32,10 +34,12 @@ export interface RgbaSwatchProps extends Omit<ComponentProps<'span'>, 'children'
  * translucent or clear spool never looks like an opaque one. With both the grams left and
  * the label weight known, a thin ring around the disc shows what is left as an arc from
  * twelve o'clock. Hidden from assistive tech: whatever sits beside it names the spool,
- * so a chip shown alone needs a visible or `sr-only` name next to it.
+ * so a chip shown alone needs a visible or `sr-only` name next to it, and an `approximate`
+ * chip needs that word next to it too. An exact colour has a solid edge; an approximate one
+ * a dashed ring around it (#8070).
  * `data-colour` is the `#RRGGBBAA`, for a test.
  */
-export function RgbaSwatch({ rgba, size = 'md', gramsLeft, labelWeight, className, style, ...props }: RgbaSwatchProps) {
+export function RgbaSwatch({ rgba, size = 'md', gramsLeft, labelWeight, approximate = false, className, style, ...props }: RgbaSwatchProps) {
   const colour = parseRgba(rgba) ?? '#000000FF'
   const { px, ring, checker } = SIZE[size]
   const fraction =
@@ -48,7 +52,8 @@ export function RgbaSwatch({ rgba, size = 'md', gramsLeft, labelWeight, classNam
       aria-hidden="true"
       data-testid="rgba-swatch"
       data-colour={colour}
-      className={cn('relative inline-block shrink-0 rounded-full', className)}
+      data-approximate={approximate || undefined}
+      className={cn('relative inline-block shrink-0 rounded-full', approximate && 'outline-1 outline-offset-1 outline-foreground/60 outline-dashed', className)}
       style={{ width: px, height: px, ...style }}
       {...props}
     >

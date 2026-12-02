@@ -991,7 +991,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `continued_from` and `continued_as`, 422 `continued_from_not_archived` otherwise;
   `detail()` is the spool page's read: tags, last tag and its holder, the
   grams `basis`, `in_use`, an archived spool's `closing`; `ledger()` pages every spool's events by an opaque `(at, seq)`
-  cursor; `low_stock` is computed per spool against its effective `low_stock_pct`, else the setting `filament_low_stock_pct` (20 by default, read once per call, before the store takes a pool connection, by its `defaults` reader (`FilamentDefaults`); the summary's `value_left` uses `filament_default_cost_per_kg` for a spool with no cost; Settings → Printing → Filament), `presets.py` (a spool's own presets and K values over its type's, by key; `preset_for` is exact, never a near nozzle; no key is `*`: the 0706Z migration made each `*` row one `migrated` row per model and nozzle, `drop_migrated` deletes them when a spool gets its first type; a ScadBuddy preset's row carries its mirror's Bambuddy id, `EffectivePreset.bambuddy_id`, and every path that hands a preset to Bambuddy sends `for_bambuddy()`), `sb_presets.py` (ScadBuddy's own filament presets, #7176, plan `docs/superpowers/plans/2026-11-23-scadbuddy-filament-presets.md`: `filament_presets`, each document a blob held by `filament_preset` per version, a changed document a new version of the same id; a binding names one by `sb-<id>` in `slicer_filament`, a foreign key through the generated `preset_id` column, refs in `slicing/own_presets.py`; Bambuddy's presets come in only by `import_presets` (`refresh_bambuddy` versions a `bambuddy` preset whose Bambuddy `updated_at` moved, `adopt_held` moves every binding that names a Bambuddy local preset to a ScadBuddy one, each from a `PresetSource`, `LivePresets` reading `GET /local-presets` itself; #7244, the owner's decisions of 2026-11-23: ScadBuddy owns the presets, Bambuddy is at most a mirror target or an import's source, and no copy is kept): in the spool refresh's `filament_bambuddy_pull` activity after the pull while `filament_sync.presets` is `bb_to_sb` or `two_way` (`spools/activities.py`, within the activity's deadline), by hand whatever the direction (`POST /filament/presets/bambuddy-import`, 409 `not_configured` or `instance_changed`, agent `filament_bambuddy_presets_import`), at the API's start for the bindings that still name a Bambuddy local id (`adopt_at_start`, from `slicing/component.py`, retried every `ADOPT_RETRY_S`, on one replica at a time (the session try-lock `ADOPT_LOCK`); nothing bound, or links recorded for another Bambuddy (`links_elsewhere_on`), no call); a 3DFP fetch writes ScadBuddy presets itself and adopts nothing (#7201); the native slicer reads them through `Profiles.own`, on the print worker over `…/print/own-presets`, area `own-presets`, `RemoteFilamentPresets`; Go core reads them for the Presets view (#7204), in `tools/go/core/internal/filamentpresets`, area `filament-presets`: Python has no handler for those three GET paths, and `tests/filament/test_filament_preset_vectors.py` writes `tests/fixtures/filament-preset-vectors.json` with `UPDATE_FILAMENT_PRESET_VECTORS=1` from Python's own `is_credential`, `strip_credentials` and the rule of `_changed_keys`, which the Go tests read, so a change to one of those needs the vectors rewritten and `.github/scripts/select-go.sh` names the file; its three writes (#7204, plan rulings R7, R11, R12, P16 to P18, P24) are the `library` activities of `preset_writes.py`: `filament_preset_copy`, `filament_preset_edit` and `filament_preset_mirror_again` (`PRESET_WRITE_ACTIVITIES`, listed by `main._preset_write_activities`), which Go's workflow `LibraryRun` runs, one attempt each, so Python has no route for them; each takes one JSON object and checks it in its body (`_parsed`), so a bad input is a non-retryable `invalid_input` and never a decode failure Temporal retries; a copy and an edit run their write through `idempotent_write` under the actor, the key and the preset (a repeat reads its stored reply first, `stored`; the same key with another body is `idempotency_key_reused`), take `lock_presets_on` and the row `FOR UPDATE`, refuse an edit of a preset that is not `manual` (`not_manual`) or not at `expected_version` (`version_moved`, with the current version), and keep the document as a blob first (`keep_document`; a blob kept for a refused write stays unheld and the sweep reclaims it); after the commit they send the preset (`mirror_pending`) bounded by `WRITE_MIRROR_TIMEOUT` (30 s), and `preset_mirror.mirror_again` bounded by `RESEND_TIMEOUT` (60 s) for a send again, which answers `sent`, `failed`, `busy`, `in_sync` or `pending` and refuses with `preset_not_found`, `not_mirrored`, `mirror_off`, `not_configured` or `instance_changed`; a timeout is `pending` and a mirror failure never fails the write; tests `tests/filament/test_preset_writes.py` and `test_preset_mirror.py`), `ledger.py` (`filament_spool_events`, the one source of grams left:
+  cursor; `low_stock` is computed per spool against its effective `low_stock_pct`, else the setting `filament_low_stock_pct` (20 by default, read once per call, before the store takes a pool connection, by its `defaults` reader (`FilamentDefaults`); the summary's `value_left` is Go's cost of each spool's grams left (`filament/values.py`), which falls back to `filament_default_cost_per_kg` when the spool's own cost and its type's are not above 0; Settings → Printing → Filament), `presets.py` (a spool's own presets and K values over its type's, by key; `preset_for` is exact, never a near nozzle; no key is `*`: the 0706Z migration made each `*` row one `migrated` row per model and nozzle, `drop_migrated` deletes them when a spool gets its first type; a ScadBuddy preset's row carries its mirror's Bambuddy id, `EffectivePreset.bambuddy_id`, and every path that hands a preset to Bambuddy sends `for_bambuddy()`), `sb_presets.py` (ScadBuddy's own filament presets, #7176, plan `docs/superpowers/plans/2026-11-23-scadbuddy-filament-presets.md`: `filament_presets`, each document a blob held by `filament_preset` per version, a changed document a new version of the same id; a binding names one by `sb-<id>` in `slicer_filament`, a foreign key through the generated `preset_id` column, refs in `slicing/own_presets.py`; Bambuddy's presets come in only by `import_presets` (`refresh_bambuddy` versions a `bambuddy` preset whose Bambuddy `updated_at` moved, `adopt_held` moves every binding that names a Bambuddy local preset to a ScadBuddy one, each from a `PresetSource`, `LivePresets` reading `GET /local-presets` itself; #7244, the owner's decisions of 2026-11-23: ScadBuddy owns the presets, Bambuddy is at most a mirror target or an import's source, and no copy is kept): in the spool refresh's `filament_bambuddy_pull` activity after the pull while `filament_sync.presets` is `bb_to_sb` or `two_way` (`spools/activities.py`, within the activity's deadline), by hand whatever the direction (`POST /filament/presets/bambuddy-import`, 409 `not_configured` or `instance_changed`, agent `filament_bambuddy_presets_import`), at the API's start for the bindings that still name a Bambuddy local id (`adopt_at_start`, from `slicing/component.py`, retried every `ADOPT_RETRY_S`, on one replica at a time (the session try-lock `ADOPT_LOCK`); nothing bound, or links recorded for another Bambuddy (`links_elsewhere_on`), no call); a 3DFP fetch writes ScadBuddy presets itself and adopts nothing (#7201); the native slicer reads them through `Profiles.own`, on the print worker over `…/print/own-presets`, area `own-presets`, `RemoteFilamentPresets`; Go core reads them for the Presets view (#7204), in `tools/go/core/internal/filamentpresets`, area `filament-presets`: Python has no handler for those three GET paths, and `tests/filament/test_filament_preset_vectors.py` writes `tests/fixtures/filament-preset-vectors.json` with `UPDATE_FILAMENT_PRESET_VECTORS=1` from Python's own `is_credential`, `strip_credentials` and the rule of `_changed_keys`, which the Go tests read, so a change to one of those needs the vectors rewritten and `.github/scripts/select-go.sh` names the file; its three writes (#7204, plan rulings R7, R11, R12, P16 to P18, P24) are the `library` activities of `preset_writes.py`: `filament_preset_copy`, `filament_preset_edit` and `filament_preset_mirror_again` (`PRESET_WRITE_ACTIVITIES`, listed by `main._preset_write_activities`), which Go's workflow `LibraryRun` runs, one attempt each, so Python has no route for them; each takes one JSON object and checks it in its body (`_parsed`), so a bad input is a non-retryable `invalid_input` and never a decode failure Temporal retries; a copy and an edit run their write through `idempotent_write` under the actor, the key and the preset (a repeat reads its stored reply first, `stored`; the same key with another body is `idempotency_key_reused`), take `lock_presets_on` and the row `FOR UPDATE`, refuse an edit of a preset that is not `manual` (`not_manual`) or not at `expected_version` (`version_moved`, with the current version), and keep the document as a blob first (`keep_document`; a blob kept for a refused write stays unheld and the sweep reclaims it); after the commit they send the preset (`mirror_pending`) bounded by `WRITE_MIRROR_TIMEOUT` (30 s), and `preset_mirror.mirror_again` bounded by `RESEND_TIMEOUT` (60 s) for a send again, which answers `sent`, `failed`, `busy`, `in_sync` or `pending` and refuses with `preset_not_found`, `not_mirrored`, `mirror_off`, `not_configured` or `instance_changed`; a timeout is `pending` and a mirror failure never fails the write; tests `tests/filament/test_preset_writes.py` and `test_preset_mirror.py`), `ledger.py` (`filament_spool_events`, the one source of grams left:
   the newest absolute reading, then the deltas after it (`basis()` returns that anchor and those
   deltas, and `grams_left()` is built on it); events carry their physical time,
   ordered by `(at, delta before reading, seq)` (a paired plate's `print_run` is skipped for its `bb_usage` row); a time-less event gets a clock-step guard because the WSL clock
@@ -1041,7 +1041,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   route `GET /filament/events` takes `since` (included) and `until` (excluded), so two ranges
   tile, with `spool_id`, `kind`, `source` and a cursor. The price book (the `filaments` rows
   that `orders/pricebook.py` prices) is edited on Filament → Types (`components/orders/FilamentsEditor.tsx`),
-  not in Settings.
+  not in Settings. Core's `price_book` subscriber (`tools/go/core/internal/pricebook`, #9301)
+  keeps it current: a `spool.changed`, `spool_type.changed` or `settings.changed` event
+  past its cursor runs the `library` activity `price_book_import` once per batch, while
+  the setting `price_book_auto_update` is on. Go's `inventory.Cost` (`internal/costing`)
+  gives each group's cost by `price_book_spool_cost`. A row whose `cost_source` is
+  `manual` keeps its cost (the import under `orders/` below).
   The pull, widened (#6265 Task 9, plan `docs/superpowers/plans/2026-11-18-filament-bb-sync.md`
   Decisions 138-152): the pull reads `spool_rows(include_archived=True)` (on the print worker since #6772). A linked
   spool takes BB's archive and restore, K values (under `pulls(presets)`, a person's rows
@@ -1159,8 +1164,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
   API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`; for a confirm
   that answered 202, `inventory/confirm_fetches.py` on its `inventory_operation.changed`), and every
-  refusal is a 409 with Go's code and message. `invoice_money.py` (tax, shipping and cost per kg,
-  largest-remainder at four places) is read by the spool page and the metrics, and
+  refusal is a 409 with Go's code and message. `invoice_money.py` keeps `unit_cost`
+  only, for the spool page (#9301; the tax, shipping and per-kg arithmetic is Go's), and
   `shopping.py` keeps the shopping list's one Python write (R-K3-7; Go owns the list,
   `store/shopping.go`, and `/filament/shopping-list` forwards to it): #6868, an empty spool adds
   its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,
@@ -1171,7 +1176,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The invoice import (#6267, plan `docs/superpowers/plans/2026-11-18-filament-invoice-import.md`):
   `colour_codes.py` (`ColourCodes`, Bambu Studio's `filaments_color_codes.json` read from
   `slicer_profiles_dir`/`BBL/filament/`, cached per process; `GET /filament/bambu-colour-codes?code=`
-  answers 404 for an unknown code and 503 for a missing table), the candidates (`GET
+  answers 404 for an unknown code and 503 for a missing table; with `fila_id` and `rgba` in place
+  of `code` it is `ColourCodes.find`, the one code of a Bambu tag's material ID and colours, which
+  core's tag draft asks for, #8271), the candidates (`GET
   /filament/invoices/{id}/candidates`, Go's: per line, the spools of its material and colour that
   no invoice line received, uncosted and costed), and `InvoicePatch.import_run_id` with the
   conditional `if_import_run_id`.
@@ -1361,7 +1368,14 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   a machine's fleetd to check its logins again with core's `POST
   /api/v1/fleet/machines/{machine_id}/rescan` (#9297, migration
   `20261201T0658Z_fleet_machine_rescans.sql`); the stored setting `fleet_rescan_any_machine` (off
-  by default) lets every person ask any machine.
+  by default) lets every person ask any machine. A person starts Claude Code in a tmux session on a
+  machine or types into a session's pane through core's command queue (#9413, migration
+  `20261201T1540Z_fleet_tmux_commands.sql`: `fleet_machine_commands`,
+  `fleet_session_hosts.tmux_pane`, `fleet_rotations.remote_control`; `tools/go/core/README.md`
+  "tmux commands"). Python keeps only its four stored settings, each off by default and changed
+  only by a person (`api/settings.py` `FLEET_TMUX`, 403 `person_only`): `fleet_tmux_spawn`,
+  `fleet_tmux_send`, `fleet_tmux_any_person` and `fleet_remote_control_after_rotation`; test
+  `tests/api/test_fleet_tmux_settings.py`.
 - `backend/scadbuddy/filament/` labels and printer places (#6955, plan
   `docs/superpowers/plans/2026-11-22-printer-location-labels.md`). A location has a `number`
   (identity, never reused; its code is `L-<n>`; migration `20261122T0603Z_filament_location_numbers.sql`).
@@ -2149,6 +2163,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`quote.py` `print_setup`: printer, path, `PrintChoices`, the `prime_tower`, `supports`,
   `print_sequence` and `process_overrides` (#2998) the body takes in `PrintRunRequest`'s shapes, which `operations.py`
   `preview_request` slices with) and `filament_plan`, null on a manual or archive quote.
+  Its `accepted_fixes` (#9492) are laid over that slice's request by `PreviewSlicer._fixed`
+  and over the item print's run by `accept_run`'s `amend`, both through
+  `api/accepted_fixes.py` `Fixes.of`, as a single print's run applies them; a quote recorded
+  before them reads as none (`_compared`).
   An item's print (`ItemPrintRequest`, `{}` included) takes every part of that setup and
   the spools it omits from the quote's (`printing.py` `QUOTED_SETUP`, `quoted_setup`;
   `operations.py` `filled`); one sent that differs is `requote_needed` with `reason`
@@ -2169,7 +2187,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   written; the quote is of it (`revision_id` in the operation's request;
   409 `revision_superseded` once another is current, the record's locked check
   included; a cart is refused `order_not_submitted` first). The page (#4673 PR 4): the
-  row's "Slice…" and the drawer's print setups (`QuoteEditor`, `printSetups.ts`,
+  row's "Quote from a slice…" and the drawer's print setups (`QuoteEditor`, `printSetups.ts`,
   `DesignInputs.tsx` for the inputs), each plate's image from the quote's sliced file
   (`GET …/quotes/{quote}/plates/{plate}/thumbnail`, `quote.py` `plate_image`). The lifecycle drops the quote holders §3.4 releases
   after each commit, and `housekeeping_reap_quote_holds` (both Schedules, behind its patch)
@@ -2178,7 +2196,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The agent's `order_item_quote` takes `manual` or `slice`, beside `price_book_get`,
   `price_book_set` and `order_estimate`. Frontend: the Settings page's Orders section
   (`components/orders/FilamentsEditor.tsx`), `PrintPicker`'s `quote` mode with
-  `QuoteFilaments` ("Slice…" in `QuoteEditor`), and the estimate in
+  `SlotPricing` in each slot's panel and `QuoteSupport` (both
+  `components/orders/QuoteFilaments.tsx`; "Quote from a slice…" in `QuoteEditor`), and the estimate in
   `AddToOrderDialog`; mocks `src/mocks/features/orders/priceBook.ts`.
   An item's render (#6324, order operations spec §5 "#6324, as built"): the
   `order_item_render` kind of `operations.py` on the `library` queue (`POST
@@ -2188,7 +2207,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   pipeline's render under `later_output_id` (`kit_output_id`, or the storefront's ids for a
   line that holds the storefront's output, #8481; #5701 PR 5, `outputs_for_reference`). A
   storefront line takes the output its slice saved (`storefront_output`) at add or submit,
-  and its render takes it too, with no render job. "Slice…" on an item with a design
+  and its render takes it too, with no render job. "Quote from a slice…" on an item with a design
   and no output starts it, then opens the print dialog on the new output (`useSliceQuotes`
   `render`, the run's `stage` `rendering`); the agent's `order_item_quote` needs none.
   Attachments (#4251, spec §6.2 "As built"): any file on an order, a line item or a print attempt,
@@ -2737,11 +2756,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   answers no JSON or does not answer within `ASSIGNMENTS_TIMEOUT` (2.5 s, inside an item
   print check's 6 s `CHECK_BUDGET_SECONDS`; the read is a `waiting_on_bambuddy` wait, so a
   check cut short in it names Bambuddy)). `POST /orders/price-book/import-spools`
-  (`orders/spool_import.py` `inventory_groups`) makes or updates filament records from the
-  SB spools, on click only, with or without Bambuddy (`PriceBook.spool_import` is always
+  (`orders/price_book_activity.py` `run_price_book_import`, also the `library` activity
+  `price_book_import` that core's `price_book` subscriber starts) makes or updates filament
+  records from the SB spools, with or without Bambuddy (`PriceBook.spool_import` is always
   true); a group is the spools' effective names and `#RRGGBBAA` (#6316: an opaque and a
-  translucent spool of one hue are two records), its `spool_ids` are spool numbers, and the
-  newest priced spool (highest number) prices it. `GET /filament/inventory` and
+  translucent spool of one hue are two records), its `spool_ids` are spool numbers, and Go's
+  `inventory.Cost` prices it (`InventoryCore.costs`, #9301), unless a person set the
+  record's cost (`filaments.cost_source` `manual`). `GET /filament/inventory` and
   `GET /filament/spools/{spool_id}/summary` (`api/filament.py`, `filament/inventory.py`
   `view`, `summary`) replace the removed `/farm/inventory` and `/farm/spools/{id}/summary`;
   they, and an item print's fill on the Bambuddy path, place a spool by the tray a
@@ -2921,19 +2942,20 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   takes what the dialog seeds (#6710 §7.2): `print_sequence`, `process_overrides` and
   `part_settings`. A status that
   cannot be read gives no price (`STATUS_UNREAD`), never a standard-flow guess. One row
-  per variant in `storefront_slice_prices`, keyed by `price_key` (`KEY_VERSION` 4, #6710
-  §7.4): a sha256 of the file the slice reads (the render's 3MF content, or a file
-  listing's pinned sha256), the subject's kind (`key_subject`), the price-book filament per
-  slot (its slot, id, material, cost, colour, and its type's preset it is sliced with), the
-  profile, the choices, the remembered setup (`key_setup`; for a render also the template's
+  per variant in `storefront_slice_prices`, keyed by `price_key` (`KEY_VERSION` 5, #9301):
+  a sha256 of the file the slice reads (the render's 3MF content, or a file
+  listing's pinned sha256), the subject's kind (`key_subject`), each slot's material,
+  colour and the type's preset it is sliced with, the
+  profile, the choices and the remembered setup (`key_setup`; for a render also the template's
   own `print_settings` and `part_print_settings`, each only when not empty, or a mark that
   the model.json refused them; read once in `planned_variant`, kept `TEMPLATE_TTL` (5 s) per
   process by `live_template_settings`, and carried to the run as
-  `SliceVariant.template_settings`, which the slice takes in place of a live read, #7633), and the
-  book's policy and the live machine rate that prices it (`for_quote` through `live_rate`,
-  read again at most once a minute per process, `RATE_TTL`, and carried to the run,
-  `SliceVariant.machine_rate`). Any change is a new
-  key, so an old price is never read again; the row holds no job id and no bytes, so it
+  `SliceVariant.template_settings`, which the slice takes in place of a live read, #7633).
+  The key holds no filament row, cost, policy, currency or machine rate: each read prices
+  the row's plates with the price book and the live machine rate as they stand then
+  (`slice_price.py` `priced`; the rate from `for_quote` through `live_rate`, read again at
+  most once a minute per process, `RATE_TTL`). A change to what the slicer gets is a new
+  key; the row holds no job id and no bytes, so it
   outlives the render prune. `GET …/renders/{job}/estimate` (`renders.py`
   `render_estimate`, `slice_estimate`) answers `StoreEstimate`: `source` `slice` with the
   price of one, `pending` (with `retry_after`) while the slice runs or waits, or `none`
@@ -3186,17 +3208,20 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   set exactly on a `purchase` row (`order_charges_purchase_link`), and an order has at
   most one `handling` row (`order_charges_handling`). Only the lifecycle writes them:
   `Lifecycle.record_purchase` (one transaction under the order's lock: a cost entry on
-  the link's item, kind `material` or `other`, source `purchase:<source id>`; a
-  `purchase` charge of the same amount labelled `purchase_label`; the source
-  `recorded` with both ids; `_rehandle` and `_retax`; the audit row `purchase.recorded`;
+  the link's item, kind `material` or `other`, source `purchase:<source id>`, or with
+  `invoice_line_id` no entry, the source naming the line link's `invoice_line:<line id>`
+  entry (`invoice_line_not_linked`, `invoice_line_taken`); a `purchase` charge of the
+  same amount labelled `purchase_label`; the source `recorded` with both ids; `_rehandle` and `_retax`; the audit row `purchase.recorded`;
   a second record of a recorded link with the same amount and cost kind writes nothing,
   one that differs is `purchase_recorded`), `update_purchase` (the entry and
-  the charge together, `purchase.updated`) and `decline_purchase` (both removed, the
-  source `not_needed` with `shop_note`, `purchase.declined`; a second decline writes
-  nothing). All three work only while `draft` or `quoted` (`purchase_locked`), never on
+  the charge together, or only the charge for an invoice line purchase,
+  `purchase.updated`) and `decline_purchase` (the charge removed, and the entry unless it
+  is an invoice line link's, the source `not_needed` with `shop_note`,
+  `purchase.declined`; a second decline writes nothing). All three work only while `draft` or `quoted` (`purchase_locked`), never on
   a cart; record refuses a `not_needed` link (`purchase_not_pending`), update one not
   recorded (`purchase_not_recorded`). A cost entry with a `purchase:` source is neither
-  removed nor added by hand (`purchase_cost_linked`), and its item's delete is
+  removed nor added by hand (`purchase_cost_linked`), nor is one with an `invoice_line:`
+  source (`invoice_line_cost_linked`), and its item's delete is
   `item_has_entries`, whose text names the decline. The handling fee is
   `money.handling_minor`: Settings → Orders' `orders_purchase_fee_flat_minor` per
   recorded purchase (only for an order in `orders_currency`) plus

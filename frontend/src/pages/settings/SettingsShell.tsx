@@ -25,6 +25,7 @@ import { SettingsCollapseProvider } from './collapse'
 import { CollapseContext, useReveal } from './collapseState'
 import { SettingsDirtyProvider, useDirtySections, useLeaveHolds } from './dirty'
 import { AREAS, foldIdsOf, resolveLocation, SECTION_REGISTRY, type SettingsSection } from './registry'
+import { SettingsSearch } from './search/SettingsSearch'
 import { sectionId, useSectionNav } from './sectionNav'
 
 /** Everything a Settings section reads, around the shell or a section rendered on its own. */
@@ -202,26 +203,31 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
 
   return (
     <div className="flex h-full min-h-0 flex-col md:flex-row">
-      <nav aria-label="Settings areas" className="shrink-0 border-b py-2 md:w-52 md:border-r md:border-b-0 md:py-6">
-        {/* A column from md up; below it one sideways-scrolling strip, with a fade on the
-            right edge to say there is more. One list, so each link exists once. */}
-        <SidebarMenuSub className="mx-0 flex-row overflow-x-auto border-l-0 px-4 [mask-image:linear-gradient(to_right,black_85%,transparent)] md:mx-3.5 md:flex-col md:overflow-visible md:border-l md:px-2.5 md:[mask-image:none]">
-          {AREAS.map((area) => {
-            const current = area.id === target.area
-            const dirty = sections.some((section) => section.area === area.id && dirtyIds.includes(section.id))
-            return (
-              <SidebarMenuSubItem key={area.id} className="shrink-0">
-                <SidebarMenuSubButton asChild isActive={current}>
-                  <Link to={`/settings/${area.id}`} aria-current={current ? 'page' : undefined}>
-                    {area.title}
-                    {dirty && <Badge aria-label="unsaved" className="size-1.5 min-w-0 rounded-full p-0" />}
-                  </Link>
-                </SidebarMenuSubButton>
-              </SidebarMenuSubItem>
-            )
-          })}
-        </SidebarMenuSub>
-      </nav>
+      <div className="shrink-0 border-b py-2 md:w-52 md:overflow-y-auto md:border-r md:border-b-0 md:py-6">
+        {/* The search field sits above the area list, and its results take the list's place. */}
+        <SettingsSearch sections={sections}>
+          <nav aria-label="Settings areas">
+            {/* A column from md up; below it one sideways-scrolling strip, with a fade on the
+                right edge to say there is more. One list, so each link exists once. */}
+            <SidebarMenuSub className="mx-0 flex-row overflow-x-auto border-l-0 px-4 [mask-image:linear-gradient(to_right,black_85%,transparent)] md:mx-3.5 md:flex-col md:overflow-visible md:border-l md:px-2.5 md:[mask-image:none]">
+              {AREAS.map((area) => {
+                const current = area.id === target.area
+                const dirty = sections.some((section) => section.area === area.id && dirtyIds.includes(section.id))
+                return (
+                  <SidebarMenuSubItem key={area.id} className="shrink-0">
+                    <SidebarMenuSubButton asChild isActive={current}>
+                      <Link to={`/settings/${area.id}`} aria-current={current ? 'page' : undefined}>
+                        {area.title}
+                        {dirty && <Badge aria-label="unsaved" className="size-1.5 min-w-0 rounded-full p-0" />}
+                      </Link>
+                    </SidebarMenuSubButton>
+                  </SidebarMenuSubItem>
+                )
+              })}
+            </SidebarMenuSub>
+          </nav>
+        </SettingsSearch>
+      </div>
 
       {/* `relative`: the sr-only boxes inside are placed in the pane, not the document,
           which they otherwise made taller than the window, so the window scrolled (#2345). */}
@@ -233,7 +239,7 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
         >
           {/* #969: wraps from sm up so every section shows at a glance; on a phone it
               scrolls sideways, with a fade on the right edge to say there is more. */}
-          <ul className="mx-auto flex max-w-5xl gap-1 overflow-x-auto px-4 py-2 [mask-image:linear-gradient(to_right,black_85%,transparent)] sm:flex-wrap sm:justify-center sm:overflow-visible sm:[mask-image:none]">
+          <ul className="mx-auto flex max-w-page gap-1 overflow-x-auto px-4 py-2 [mask-image:linear-gradient(to_right,black_85%,transparent)] sm:flex-wrap sm:justify-center sm:overflow-visible sm:[mask-image:none]">
             {shown.map((section) => (
               <li key={section.id} className="shrink-0">
                 <a

@@ -225,6 +225,28 @@ describe('a pass', () => {
     expect(routes.synced[0]?.tasks.map((t) => t.request_id)).toEqual([`durable:${SID}:run-1:toolu_1`, question.id, 'approval:7c1f0000-0000-4000-8000-000000000001'])
   })
 
+  it('hands a failed answer over again on the next pass, and relays it then', async () => {
+    const routes = new FakeRoutes()
+    const failed = { ...held({ decision: 'deny' }), task_id: 'fails' }
+    routes.held = [failed, { ...held({ decision: 'approve' }), task_id: 'next' }]
+    routes.relayedFails.add('fails')
+    const src = sources()
+    const tasks = new PendingTasks(routes, src, () => {})
+    await tasks.pass()
+    expect(routes.relayedCalls).toEqual([['next', 'taken']])
+    // The relay did not land, so core still holds the answer on its task.
+    routes.held = [failed]
+    routes.relayedFails.clear()
+    await tasks.pass()
+    expect(src.responded.map(([, , body]) => body)).toEqual([
+      { kind: 'approval', decision: 'deny', input_hash: HASH },
+      { kind: 'approval', decision: 'approve', input_hash: HASH },
+      { kind: 'approval', decision: 'deny', input_hash: HASH },
+    ])
+    expect(routes.relayedCalls).toEqual([['next', 'taken'], ['fails', 'taken']])
+    expect(routes.synced).toHaveLength(2)
+  })
+
   it('refuses an answer that is not the form it asked, without asking the entry', async () => {
     const routes = new FakeRoutes()
     routes.held = [held({ something: 'else' })]

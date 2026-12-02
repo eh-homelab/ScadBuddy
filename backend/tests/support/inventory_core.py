@@ -16,7 +16,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from scadbuddy.auth.service_auth import ServiceAuth
 from scadbuddy.crud.wire import CRUD_HEADERS
-from scadbuddy.inventory.core_client import InventoryCore
+from scadbuddy.inventory.core_client import COST_ACTIVITY, InventoryCore
 
 #: An answer that never comes: the activity is still running.
 HANG = "hang"
@@ -48,11 +48,13 @@ class FakeTemporal:
     exception the handle's `result` raises. `done` holds the ids that succeeded before:
     a start of one raises `ActivityAlreadyStartedError` (Allow Duplicate Failed Only),
     and its handle answers `done[id]`. `refuse` makes every start fail as Temporal out of
-    reach does."""
+    reach does. `respond`, when set, answers each start from its activity's name and
+    input instead of `answers`."""
 
     answers: list[Any] = field(default_factory=list)
     done: dict[str, Any] = field(default_factory=dict)
     refuse: bool = False
+    respond: Callable[[str, Any], Any] | None = None
     starts: list[Start] = field(default_factory=list)
     handles: list[str] = field(default_factory=list)
 
@@ -63,12 +65,31 @@ class FakeTemporal:
         key = options["id"]
         if key in self.done:
             raise ActivityAlreadyStartedError(key, activity)
+        if self.respond is not None:
+            return FakeHandle(key, self.respond(activity, arg))
         answer = self.answers.pop(0) if self.answers else HANG
         return FakeHandle(key, answer)
 
     def get_activity_handle(self, activity_id: str, **_: Any) -> FakeHandle:
         self.handles.append(activity_id)
         return FakeHandle(activity_id, self.done[activity_id])
+
+
+class CostUnavailable:
+    """Wraps a Temporal client: a start of ``inventory.Cost`` fails at once as Temporal out
+    of reach does, so a read that asks Go's costing is unpriced with no timer; every other
+    call goes to ``wrapped``."""
+
+    def __init__(self, wrapped: Any) -> None:
+        self._wrapped = wrapped
+
+    async def start_activity(self, activity: str, arg: Any, **options: Any) -> Any:
+        if activity == COST_ACTIVITY:
+            raise RPCError("no costing service in this test", RPCStatusCode.UNAVAILABLE, b"")
+        return await self._wrapped.start_activity(activity, arg, **options)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._wrapped, name)
 
 
 class NoTokens:

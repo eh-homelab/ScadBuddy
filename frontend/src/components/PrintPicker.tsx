@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { USER_ONLY } from '../agent/dom'
-import { api, ApiError, nextRackAlgorithmVersion, rackAlgorithmSave } from '../api/client'
+import { api, ApiError, mayHaveRun, nextRackAlgorithmVersion, rackAlgorithmSave } from '../api/client'
 import type {
   AnalysisRequest,
   TraySpoolLink,
@@ -18,11 +18,14 @@ import type {
   PrintRunRequest,
   PrintRunResult,
   PrintSequence,
+  PrintChoices,
   OrderItemPrintRequest,
   SliceQuoteRequest,
   SupportsChoice,
   PrimeTowerChoice,
   RackAlgorithm,
+  Filament,
+  SpoolOption,
 } from '../api/types'
 import {
   arrangedName,
@@ -79,7 +82,7 @@ import { usePreviewSlice } from '../lib/usePreviewSlice'
 import { asSliced } from '../lib/slicedSides'
 import { usePrintChoices } from '../lib/usePrintChoices'
 import { usePrintProgress } from '../lib/usePrintProgress'
-import { printRunBody, useRunPrint } from '../lib/useRunPrint'
+import { printRunBody, problemWarnings, useRunPrint } from '../lib/useRunPrint'
 import { FilamentPicker, WarningList } from './FilamentPicker'
 import { AdvancedSwitch } from './print/AdvancedSwitch'
 import { ColourMatchSwitch } from './print/ColourMatchSwitch'
@@ -100,7 +103,7 @@ import { PlatePreviewDialog } from './print/PlatePreviewDialog'
 import { PlatesToPrint } from './print/PlatesToPrint'
 import { PlateStep } from './print/PlateStep'
 import { plateSwapReminder } from './print/plateSwap'
-import { PresetOverrides } from './print/PresetOverrides'
+import { SlotPreset } from './print/SlotPreset'
 import { FilamentProfilesStep } from './print/FilamentProfilesStep'
 import { PrintSequenceStep } from './print/PrintSequenceStep'
 import { SupportsStep } from './print/SupportsStep'
@@ -118,7 +121,8 @@ import { PlateClearNotice } from './print/PlateClearNotice'
 import { RackNozzleLine, RackNozzleStep } from './print/RackNozzle'
 import { PrintOptionsDisclosure } from './PrintOptionsDisclosure'
 import { DesignInputs, type ItemDesign } from './orders/DesignInputs'
-import { QuoteFilaments } from './orders/QuoteFilaments'
+import { QuoteSupport, SlotPricing } from './orders/QuoteFilaments'
+import { spoolFilament } from '../lib/spoolFilament'
 import { refusalText } from './orders/refusal'
 import { breadcrumbs, type ProjectList, useProjectList } from '../lib/projects'
 import { ProjectPicker } from './ProjectPicker'
@@ -166,8 +170,10 @@ import { Link } from 'react-router'
  *   what they open on: the remembered copies and the page's project, else the last one
  *   printed to; that project is named in a "Filed under" line (#1660). Advanced groups its
  *   steps into collapsible sections, which each viewer's browser remembers open or closed,
- *   and adds the side and rack choices, supports, the prime tower, the print sequence, a
- *   per-slot filament preset override and any slicer setting.
+ *   and adds the side and rack choices, supports, the prime tower, the print sequence and
+ *   any slicer setting. Each slot's panel in the Filaments step holds its filament preset
+ *   (in place of the spool's own) and, in quote mode, the price-book filament it is priced
+ *   with, in both modes.
  * - The footer stays in sight: the slice's estimate, the first check that holds Print,
  *   and Print.
  *
@@ -249,7 +255,8 @@ interface Props {
   }
   /**
    * #1294 — the model's own slicer defaults (`print_settings`), shown read-only for an
-   * output. A library file has none of ScadBuddy's.
+   * output. A library file has none of ScadBuddy's. Left out, the dialog reads them from
+   * the output's model (#9476); the model page passes the ones it has read.
    */
   printSettings?: Record<string, string | string[]> | undefined
   /**
@@ -280,6 +287,12 @@ interface Props {
      * so a new quote keeps them. Left out, the model's remembered ones.
      */
     partSettings?: PartSettingsMap | null
+    /**
+     * #9476 — the item's newest slice quote's print setup, which the dialog opens on as
+     * an item's print opens on its quote's (`itemPrint.seed`). Left out, the model's
+     * remembered choices.
+     */
+    seed?: PrintRunRequest | null
     /**
      * #4673 PR 4 — the item's design, whose inputs the dialog edits in place: changed, the
      * quote sends them, and the backend makes a revision of them first. Left out (a
@@ -359,6 +372,31 @@ function withoutMove<T extends Record<string, unknown>>(move: TowerMove | null):
   }
 }
 const NO_IDS: string[] = []
+
+/** Whether two JSON values are equal, whatever the order of their keys. */
+function sameJson(a: unknown, b: unknown): boolean {
+  const sorted = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(sorted)
+      : value !== null && typeof value === 'object'
+        ? Object.fromEntries(
+            Object.entries(value)
+              .sort(([x], [y]) => x.localeCompare(y))
+              .map(([key, item]) => [key, sorted(item)]),
+          )
+        : value
+  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b))
+}
+
+/** `['a', 'b', 'c']` as "a, b and c". */
+function listed(names: readonly string[]): string {
+  return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+}
+
+/** Supports as they slice: off is off whatever type or angle rides along (`orders/printing.py` `_compared`). */
+function slicedSupports(value: SupportsChoice | null): SupportsChoice | null {
+  return value?.enabled === false ? { enabled: false } : value
+}
 /** A closed dialog follows no topic. */
 const NO_TOPICS: readonly string[] = []
 
@@ -380,7 +418,7 @@ export function PrintPicker({
   onRan,
   onPrinterModel,
   project: pageProjectGiven,
-  printSettings,
+  printSettings: printSettingsGiven,
   batch,
   queue = false,
   content,
@@ -431,6 +469,23 @@ export function PrintPicker({
     setFlaggedId(null)
   }, [givenKey, carry])
   const source: PrintSource | undefined = arranged ? { kind: 'output', output: arranged } : given
+  /**
+   * #9476 — the template's slicer defaults for every caller, not the model page alone:
+   * read from the output's model, whose `print_settings` the run applies by the output's
+   * slug. A slug that names no model (or a failed read) has none to show.
+   */
+  const settingsSlug = printSettingsGiven === undefined && given?.kind === 'output' ? given.output.slug : null
+  const modelSettings = useAsync(
+    async () =>
+      open && settingsSlug
+        ? await api.getModel(settingsSlug).then(
+            (model) => model.print_settings ?? null,
+            () => null,
+          )
+        : null,
+    [open, settingsSlug],
+  )
+  const printSettings = printSettingsGiven ?? modelSettings.data ?? undefined
   /** The output in view, with what Re-arrange needs of it (a library file has none). */
   const inView = source?.kind === 'output' ? source.output : undefined
   const target = inView && backfilled?.id === inView.id ? backfilled : inView
@@ -567,8 +622,12 @@ export function PrintPicker({
    * and only the plates it holds G-code for are offered.
    */
   const sliced = choices?.sliced ?? null
-  /** #284 — the accepted analyzer fixes the checks panel holds, which Print sends. */
-  const [acceptedFixes, setAcceptedFixes] = useState<string[]>(NO_IDS)
+  /**
+   * #284 — the accepted analyzer fixes the checks panel holds, which Print sends; null
+   * while it holds no report (loading, failed, or not shown).
+   */
+  const [checksFixes, setChecksFixes] = useState<string[] | null>(null)
+  const acceptedFixes = checksFixes ?? NO_IDS
   const slicedPlates = useMemo(() => (sliced?.plates ?? []).map((entry) => entry.index), [sliced])
   const plates = useMemo(
     () =>
@@ -1072,6 +1131,12 @@ export function PrintPicker({
     plan,
     choices: printChoicesOf(selection),
   })
+  /**
+   * #9476 — the profiles the check, the background slice and the print send. A quote's
+   * body takes none, so a quote and its item's print slice without them, and the
+   * dialog shows none there: the print slices what was priced.
+   */
+  const sentProfiles = quote || itemPrint ? NO_IDS : filamentProfiles.active
 
   const runPrint = useRunPrint({
     source,
@@ -1089,7 +1154,7 @@ export function PrintPicker({
     printSequence,
     supports,
     primeTower,
-    filamentProfiles: filamentProfiles.active,
+    filamentProfiles: sentProfiles,
     partSettings: sentParts,
     processOverrides: sentProcess,
     filamentSettings: sentFilament,
@@ -1098,7 +1163,7 @@ export function PrintPicker({
     acceptedFixes: sliced ? NO_IDS : acceptedFixes,
     onRan,
   })
-  const { run, running, runError, runWarnings, refused, result, unanswered } = runPrint
+  const { run, running, runError, runWarnings, refused, result, unanswered: runUnanswered } = runPrint
   const queueUrl = result?.bambuddy_url ?? null
   /** #4250 — quote mode: the price book's filaments, and the one chosen per slot. */
   const quoting = quote !== undefined
@@ -1113,19 +1178,68 @@ export function PrintPicker({
   // The quote and item-print modes (`handing`): the one request the dialog hands the page.
   const [handingBusy, setHandingBusy] = useState(false)
   const [handingError, setHandingError] = useState<string | null>(null)
+  /** #9476 — the warnings a refusal's problem carries, listed as the run lists its own. */
+  const [handingWarnings, setHandingWarnings] = useState<FilamentWarning[]>([])
+  /** #9476 — the choices a 422 refused, as `handingKey`: the button is held until one changes. */
+  const [refusedFor, setRefusedFor] = useState<string | null>(null)
+  /**
+   * #9476 — an item's print whose answer never came (`mayHaveRun`): it may have started,
+   * so the dialog says so in place of offering Print again, as the run's `unanswered`.
+   */
+  const [handingUnanswered, setHandingUnanswered] = useState<string | null>(null)
+  /** A print, of either kind, whose answer never came. */
+  const unanswered = runUnanswered ?? handingUnanswered
   const quoteSeed = quote ? JSON.stringify(quote.filaments) : ''
   useEffect(() => {
     if (!open || !quoteSeed) return
     const seeded = JSON.parse(quoteSeed) as Record<string, string | null>
     setPriced(Object.fromEntries(Object.entries(seeded).filter((entry): entry is [string, string] => entry[1] !== null)))
     setHandingError(null)
+    setHandingWarnings([])
+    setRefusedFor(null)
+    setHandingUnanswered(null)
   }, [open, quoteSeed])
-  const unpriced = quoting && (filaments?.slots ?? []).some((slot) => !priced[String(slot.slot_id - 1)])
+  /**
+   * Each colour slot's "Price with this spool", by the key `priced` uses: unset, a slot
+   * follows its spool unless the item names another filament for it (`priced`, seeded from
+   * the item's colours).
+   */
+  const [pricedBySpool, setPricedBySpool] = useState<Record<string, boolean>>({})
+  useEffect(() => {
+    if (open) setPricedBySpool({})
+  }, [open, quoteSeed])
+  const bookFilaments = useMemo(() => priceBook.data?.filaments ?? [], [priceBook.data])
+  /** Per colour slot: its spool, that spool's price-book filament, and whether it is priced by it. */
+  const slotPricing = useMemo(() => {
+    const out = new Map<number, { spool: SpoolOption | undefined; ofSpool: Filament | null; bySpool: boolean }>()
+    if (!quoting) return out
+    for (const slot of filaments?.slots ?? []) {
+      const key = String(slot.slot_id - 1)
+      const spoolId = plan.find((choice) => choice.slot_id === slot.slot_id)?.spool_id
+      const spool = spoolId === undefined ? undefined : (filaments?.spools ?? []).find((row) => row.spool_id === spoolId)
+      const ofSpool = spoolFilament(spool, bookFilaments)
+      const bySpool = pricedBySpool[key] ?? (priced[key] === undefined || priced[key] === ofSpool?.id)
+      out.set(slot.slot_id, { spool, ofSpool, bySpool })
+    }
+    return out
+  }, [quoting, filaments, plan, bookFilaments, pricedBySpool, priced])
+  /** What the quote sends: a slot priced by its spool takes that spool's filament, or none. */
+  const sentPriced = useMemo(() => {
+    const out = { ...priced }
+    for (const [slotId, { ofSpool, bySpool }] of slotPricing) {
+      const key = String(slotId - 1)
+      if (!bySpool) continue
+      if (ofSpool) out[key] = ofSpool.id
+      else delete out[key]
+    }
+    return out
+  }, [priced, slotPricing])
+  const unpriced = quoting && (filaments?.slots ?? []).some((slot) => !sentPriced[String(slot.slot_id - 1)])
   // Only for the queue link while a run is unanswered (a result carries its own), so it
   // is read then, not on every open; a failed read offers to try again.
   const settings = useAsync(
-    async () => (open && unanswered !== null ? await api.getSettings() : null),
-    [open, unanswered !== null],
+    async () => (open && runUnanswered !== null ? await api.getSettings() : null),
+    [open, runUnanswered !== null],
   )
   const bambuddyUrl = bambuddyBase(webUrls(settings.data))
 
@@ -1349,7 +1463,7 @@ export function PrintPicker({
           ...sliceOverrides(
             printSequence,
             supports,
-            filamentProfiles.active,
+            sentProfiles,
             primeTower,
             sentParts,
             sentProcess,
@@ -1564,13 +1678,19 @@ export function PrintPicker({
    * again for it), then, once this file's spools are known, the rest.
    */
   const seeding = useRef<'printer' | 'rest' | 'done'>('printer')
-  // #4673: an item print's quote seeds the dialog as a batch step's own seed does.
+  /** #9476 — bumped by "use the quote's": the seed is applied again, from the printer. */
+  const [reseed, setReseed] = useState(0)
+  /** The seed has been applied: until then the dialog's choices are not yet the quote's. */
+  const [seedDone, setSeedDone] = useState(false)
+  // #4673: an item print's quote seeds the dialog as a batch step's own seed does;
+  // #9476: and a new quote opens on the last one's.
   const itemSeed = itemPrint?.seed ?? null
+  const handSeed = itemSeed ?? quote?.seed ?? null
   const seeded = useMemo(
-    () => batch ?? (itemSeed ? { seed: itemSeed, seedIsOwn: true, seedSlots: NO_IDS } : undefined),
-    [batch, itemSeed],
+    () => batch ?? (handSeed ? { seed: handSeed, seedIsOwn: true, seedSlots: NO_IDS } : undefined),
+    [batch, handSeed],
   )
-  const { askPrinter, changeNozzles, changeQuality, setPlate, setPartSettings, setSeededParts } = picker
+  const { askPrinter, changeNozzles, changeQuality, setBedType, setPlate, setPartSettings, setSeededParts } = picker
   const restoreProfiles = filamentProfiles.restore
   useEffect(() => {
     const seed = seeded?.seed
@@ -1596,9 +1716,16 @@ export function PrintPicker({
         return
       }
     }
-    if ((known && printerId !== wanted) || (lanRow !== null && registryPrinter !== lanRow) || !filaments || !planReady || (!project && ownProjects.loading)) return
+    // #9476: and the default project's answer, which would replace the seed's filing.
+    if ((known && printerId !== wanted) || (lanRow !== null && registryPrinter !== lanRow) || !filaments || !planReady || (!project && (ownProjects.loading || ownDefaultPending))) return
     seeding.current = 'done'
+    setSeedDone(true)
     if (!project && 'project_id' in seed) setOwnProjectId(seed.project_id ?? null)
+    // #9476: a folder chosen in place of a project, as Print files it.
+    if (!project && typeof seed.folder_id === 'number') {
+      setOwnProjectId(null)
+      setOwnFolderId(seed.folder_id)
+    }
     // An item print's quote with no plan seeds none (#4673): the picks stay.
     const seededPlan = seed.filament_plan as PrintRunRequest['filament_plan'] | undefined
     const chosen = seededPlan?.slots ?? []
@@ -1622,6 +1749,7 @@ export function PrintPicker({
     if (!sliced && seedChoices) {
       if ((seedChoices.nozzles ?? []).length > 0) changeNozzles(seedChoices.nozzles ?? [])
       changeQuality({ tier: seedChoices.tier ?? null, processName: seedChoices.process_name ?? null })
+      if (handSeed && seedChoices.bed_type) setBedType(seedChoices.bed_type)
     }
     setOptions(seed.options ?? {})
     if (seed.copies !== undefined && seed.copies !== null) setCopies(seed.copies)
@@ -1665,10 +1793,13 @@ export function PrintPicker({
     planReady,
     project,
     ownProjects.loading,
+    ownDefaultPending,
     sliced,
     askPrinter,
     changeNozzles,
     changeQuality,
+    handSeed,
+    setBedType,
     setPlan,
     setForceColourMatch,
     setPlate,
@@ -1679,7 +1810,50 @@ export function PrintPicker({
     setPartSettings,
     setSeededParts,
     restoreProfiles,
+    reseed,
   ])
+
+  /**
+   * #9476 — the parts of an item's print setup that are not its accepted quote's
+   * (`itemPrint.seed`), named as the dialog names them. The server refuses such a print
+   * (`requote_needed`, `orders/printing.py` `setup_differences`); this says so before
+   * Print. A printer name either side leaves null is not compared, as the server does.
+   */
+  const unquotedSetup: string[] = []
+  if (itemSeed && seedDone && printChoices && !sliced) {
+    const quoted = itemSeed.choices
+    const printerDiffers =
+      (itemSeed.printer_id != null && sentPrinterId !== null && itemSeed.printer_id !== sentPrinterId) ||
+      (itemSeed.printer != null && registryPrinter !== null && itemSeed.printer !== registryPrinter)
+    if (printerDiffers) unquotedSetup.push('printer')
+    if (quoted) {
+      const nozzlesOf = (list: PrintChoices['nozzles'] | undefined) =>
+        (list ?? []).map((nozzle) => `${nozzle.size}:${nozzle.flow ?? 'standard'}`).join(',')
+      if (nozzlesOf(quoted.nozzles) !== nozzlesOf(printChoices.nozzles)) unquotedSetup.push('nozzles')
+      if (
+        (quoted.tier ?? null) !== (printChoices.tier ?? null) ||
+        (quoted.process_name ?? null) !== (printChoices.process_name ?? null)
+      )
+        unquotedSetup.push('quality')
+      if (quoted.bed_type != null && quoted.bed_type !== printChoices.bed_type) unquotedSetup.push('bed plate')
+      if (!sameJson(quoted.filament_overrides ?? {}, printChoices.filament_overrides ?? {}))
+        unquotedSetup.push('filament presets')
+    }
+    if (!sameJson(itemSeed.prime_tower ?? null, primeTower)) unquotedSetup.push('prime tower')
+    if (!sameJson(slicedSupports(itemSeed.supports ?? null), slicedSupports(supports))) unquotedSetup.push('supports')
+    if ((itemSeed.print_sequence ?? null) !== printSequence) unquotedSetup.push('print sequence')
+  }
+  /**
+   * #9492 — the accepted analyzer fixes this item's print sends are not its quote's, so
+   * the server refuses the print (`requote_needed`). It sends Checks' list once Checks
+   * holds a report, an empty one included; before that it sends none, which prints the
+   * quote's. "Use the quote's" cannot change them: a fix is accepted or removed in Checks.
+   */
+  const fixesUnquoted =
+    itemSeed !== null &&
+    !sliced &&
+    checksFixes !== null &&
+    [...checksFixes].sort().join(',') !== [...(itemSeed.accepted_fixes ?? [])].sort().join(',')
 
   /** #2672 — this step's run request, what the review lists, and what the check refuses. */
   function stepChoice(): BatchStepChoice | null {
@@ -1693,12 +1867,14 @@ export function PrintPicker({
       copies,
       plate,
       projectId,
+      // #9476: a folder chosen in place of a project, as Print sends it.
+      folderId,
       options: sentOptions,
       printSequence,
       // What Print would send (#1899, #3628, #717): a batch step keeps them for Queue all.
       supports,
       primeTower,
-      filamentProfiles: filamentProfiles.active,
+      filamentProfiles: sentProfiles,
       partSettings: sentParts,
       processOverrides: sentProcess,
       filamentSettings: sentFilament,
@@ -1727,7 +1903,11 @@ export function PrintPicker({
 
   function nextStep() {
     const choice = stepChoice()
-    if (batch && choice) batch.onNext(choice)
+    if (!batch || !choice) return
+    // #9476: the file's choices, remembered as a print remembers them (the bed type is
+    // remembered by Queue all, once the printer has the file).
+    runPrint.rememberChoices()
+    batch.onNext(choice)
   }
 
   /**
@@ -1735,17 +1915,30 @@ export function PrintPicker({
    * page runs it; the dialog waits only for it to be accepted, not for minutes of slicing,
    * and stays open with its choices when the check refuses it.
    */
-  async function runQuote() {
-    if (!quote || !printChoices) return
+  /** #9476 — a refusal of the quote or the item's print, said as the run says its own. */
+  function handingRefused(cause: unknown) {
+    setHandingError(refusalText(cause))
+    setHandingWarnings(cause instanceof ApiError ? problemWarnings(cause.problem) : [])
+    if (cause instanceof ApiError && cause.status === 422) setRefusedFor(handingKey)
+  }
+
+  function handingStarts() {
     setHandingBusy(true)
     setHandingError(null)
+    setHandingWarnings([])
+    setRefusedFor(null)
+  }
+
+  async function runQuote() {
+    if (!quote || !printChoices) return
+    handingStarts()
     try {
       await quote.start({
         ...(registryPrinter ? { printer: registryPrinter } : {}),
         printer_id: sentPrinterId,
         filament_plan: { slots: plan, force_colour_match: forceColourMatch, ids: 'sb' },
         choices: printChoices,
-        filaments: priced,
+        filaments: sentPriced,
         // A support slot with no filament chosen yet prices nothing.
         support_filaments: Object.fromEntries(Object.entries(support).filter(([, filament]) => filament)),
         // #5627: what the quote slices with, so its print can send the same.
@@ -1758,11 +1951,14 @@ export function PrintPicker({
         ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
         // #9179: and any filament setting by key, per slot.
         ...(sentFilament === null ? {} : { filament_settings: sentFilament }),
+        // #9492: the accepted analyzer fixes, which the quote slices with and records.
+        ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
         ...(designInputs === null ? {} : { inputs: designInputs }),
       })
       close()
     } catch (cause) {
-      setHandingError(refusalText(cause))
+      // The page follows a quote that may be running (`useSliceQuotes`); this is a refusal.
+      handingRefused(cause)
     } finally {
       setHandingBusy(false)
     }
@@ -1771,8 +1967,7 @@ export function PrintPicker({
   /** #4719 — Print an order item: the dialog's choices, posted as the item's print. */
   async function runItemPrint() {
     if (!itemPrint || !printChoices) return
-    setHandingBusy(true)
-    setHandingError(null)
+    handingStarts()
     try {
       await itemPrint.start({
         ...(registryPrinter ? { printer: registryPrinter } : {}),
@@ -1781,6 +1976,12 @@ export function PrintPicker({
         choices: printChoices,
         // #5627: the quote's, as the background slice was made with them.
         ...(sentParts === null ? {} : { part_settings: apiParts(sentParts) }),
+        // #9476: the rack choice, as the run sends it; the quote does not compare it.
+        rack_position: rackPosition,
+        rack_algorithm: chosenAlgorithm,
+        // #9476: the tower, supports and sequence as shown, seeded from the quote's.
+        // Others than the quote's are refused `requote_needed`, which `unquotedSetup` says.
+        ...(sliced ? {} : { prime_tower: primeTower, supports, print_sequence: printSequence }),
         // #2998: the slicer settings as shown, seeded from the quote's; none is sent as
         // null, so settings dropped here are not printed as the quote's unseen. Others than
         // the quote's are refused `requote_needed`.
@@ -1788,10 +1989,18 @@ export function PrintPicker({
         // #9179: the filament settings follow the same rule. Simple sends the quote's,
         // never the remembered ones (#9230).
         ...(sliced ? {} : { filament_settings: sentFilament }),
+        // #9492: the accepted analyzer fixes Checks holds, none included; none sent (no
+        // report yet) applies the quote's. Others than the quote's are refused
+        // `requote_needed`, which `fixesUnquoted` says.
+        ...(!sliced && checksFixes !== null ? { accepted_fixes: [...checksFixes] } : {}),
       })
+      // #9476: the plate the printer now has on it, as a print remembers it. Not the
+      // model's choices: an item's spools and setup are the customer's.
+      runPrint.rememberBedType()
       close()
     } catch (cause) {
-      setHandingError(refusalText(cause))
+      if (mayHaveRun(cause)) setHandingUnanswered((cause as ApiError).detail)
+      else handingRefused(cause)
     } finally {
       setHandingBusy(false)
     }
@@ -1818,6 +2027,10 @@ export function PrintPicker({
     setChosen(null)
     setAlgorithmUnsaved(false)
     runPrint.reset()
+    setHandingError(null)
+    setHandingWarnings([])
+    setRefusedFor(null)
+    setHandingUnanswered(null)
     picker.reset()
     // The choices it carried are reset with the rest.
     carry.set(null)
@@ -2006,27 +2219,42 @@ export function PrintPicker({
   ]
     .filter(Boolean)
     .join(', ')
-  const presetCount = Object.keys(overrides).length
   const filamentCount = filamentChangedCount(sentFilament)
   const slicerSummary = [
-    presetCount === 0 ? null : `${presetCount} filament ${presetCount === 1 ? 'preset' : 'presets'}`,
     ...Object.keys(sentProcess ?? {}),
     filamentCount === 0 ? null : `${filamentCount} filament ${filamentCount === 1 ? 'setting' : 'settings'}`,
   ]
     .filter(Boolean)
     .join(', ')
+  /**
+   * #9476 — what a quote or an item's print sends, as one key: a 422 for these choices
+   * holds the button until one of them changes, as `refused` holds Print.
+   */
+  const handingKey = JSON.stringify([checkRequest, sentPriced, support, designInputs, acceptedFixes])
+  const handingHeld = refusedFor !== null && refusedFor === handingKey
   /** The footer's estimate: the plate the preview shows, as the preview pane says it. */
   const footerEstimate = sliced ? slicedEstimate(sliced, previewPlate, filaments, single ?? 'all') : previewSlice.result
-  /** The first check that holds Print, said beside it. */
-  const footerBlocking = noPlate
-    ? 'No plate is chosen to print.'
-    : missingShown && firstEmpty
-      ? firstEmpty.message
-      : filamentError
-      ? 'ScadBuddy could not read the filament inventory.'
-      : runRefuses
-        ? (check.verdict?.errors?.[0] ?? null)
-        : null
+  /** The first check that holds Print (or Quote, #9476), said beside it. */
+  const footerBlocking =
+    handing && sliced
+      ? 'This file is sliced already, so it cannot be sliced again here.'
+      : noPlate
+        ? 'No plate is chosen to print.'
+        : missingShown && firstEmpty
+          ? firstEmpty.message
+          : filamentError
+            ? 'ScadBuddy could not read the filament inventory.'
+            : runRefuses
+              ? (check.verdict?.errors?.[0] ?? null)
+              : quoting && unpriced
+                ? 'Choose a price-book filament for each slot.'
+                : null
+  /**
+   * #9476 — what holds Quote and an item's Print as it holds Print: no plate, the
+   * inventory unread, a refusal the check found, a 422 for these choices.
+   */
+  const handingHolds =
+    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses
 
   const description =
     result || unanswered !== null
@@ -2034,7 +2262,9 @@ export function PrintPicker({
       : quoting
         ? 'Choose the spools to slice with and the price-book filament for each slot. ScadBuddy slices every plate and prices it; nothing is queued.'
         : itemPrint
-          ? "Choose the spools. Every plate prints, as many as the item still needs; the item then follows the print."
+          ? itemSeed
+            ? "It opens on the accepted quote's setup. Choose the spools; every plate prints, as many as the item still needs, and the item then follows the print."
+            : 'Choose the spools; every plate prints, as many as the item still needs, and the item then follows the print.'
           : sliced
         ? 'This file is sliced already. Choose the spools, and Bambuddy queues it as it is.'
         : native
@@ -2046,15 +2276,20 @@ export function PrintPicker({
             ? 'Choose the spools, nozzles, quality and plate. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.'
             : 'Choose the spools, and the nozzle, bed plate and quality in the summary row. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.'
   const split = (choices || source) && !result && unanswered === null
-  const footer = quoting ? (
+  const footer = handingUnanswered !== null ? (
+          <Button type="button" variant="outline" onClick={close}>
+            Close
+          </Button>
+        ) : quoting ? (
           <>
             <Button type="button" variant="outline" onClick={close} disabled={handingBusy}>
               Cancel
             </Button>
             <Button
               type="button"
-              onClick={() => void runQuote()}
-              disabled={handingBusy || loading || !choices || !planReady || !printChoices || unpriced || Boolean(sliced)}
+              // As Print: an empty slot is said, not sent (#6885).
+              onClick={() => guardMissing(() => void runQuote())}
+              disabled={handingHolds || unpriced}
               data-testid="run-quote"
               {...USER_ONLY}
             >
@@ -2069,17 +2304,8 @@ export function PrintPicker({
             </Button>
             <Button
               type="button"
-              onClick={() => void runItemPrint()}
-              disabled={
-                handingBusy ||
-                loading ||
-                !choices ||
-                !planReady ||
-                !printChoices ||
-                Boolean(sliced) ||
-                partsUnquoted ||
-                quoteFilamentRefused
-              }
+              onClick={() => guardMissing(() => void runItemPrint())}
+              disabled={handingHolds || partsUnquoted || quoteFilamentRefused}
               data-testid="run-item-print"
               {...USER_ONLY}
             >
@@ -2103,7 +2329,16 @@ export function PrintPicker({
             <Button
               type="button"
               onClick={nextStep}
-              disabled={batch.busy || loading || !choices || !planReady || ownProjects.loading || projectCreating}
+              // As Print: held until the default project (#3651) has seeded the step.
+              disabled={
+                batch.busy ||
+                loading ||
+                !choices ||
+                !planReady ||
+                ownProjects.loading ||
+                ownDefaultPending ||
+                projectCreating
+              }
               data-testid="batch-next"
             >
               {batch.busy && <Spinner />}
@@ -2198,9 +2433,9 @@ export function PrintPicker({
       ) : unanswered !== null ? (
         <p role="alert" className="text-sm text-destructive" data-testid="run-unanswered">
           {unanswered}{' '}
-          {
-            "The print may still have been queued. Check Bambuddy's queue before printing again, or it may print twice."
-          }
+          {handingUnanswered !== null
+            ? "The print may still have started. Check the item's attempts on the order before printing again, or it may print twice."
+            : "The print may still have been queued. Check Bambuddy's queue before printing again, or it may print twice."}
         </p>
       ) : (
         <>
@@ -2254,6 +2489,8 @@ export function PrintPicker({
                     onToggle={picker.toggleAdvanced}
                     disabled={projectCreating}
                     native={native}
+                    handing={handing}
+                    sliced={Boolean(sliced)}
                   />
                   <PrintSummary items={summaryItems} expanded={expanded} onExpand={setExpanded} />
                   {lanBlocked.length > 0 && (
@@ -2279,7 +2516,10 @@ export function PrintPicker({
                       ))}
                     </ul>
                   )}
-                  {printerId !== null && <PlateClearNotice printerId={printerId} />}
+                  {/* #9476: not in a quote, which prints nothing; a LAN-only printer by its row. */}
+                  {!quoting && (registryPrinter !== null || printerId !== null) && (
+                    <PlateClearNotice registryPrinter={registryPrinter} printerId={printerId} />
+                  )}
 
                   {filamentError && (
                     <div className="flex items-center gap-3" data-testid="filaments-unavailable">
@@ -2332,9 +2572,34 @@ export function PrintPicker({
                         })
                         picker.reload()
                       }}
-                      slotExtra={
-                        takesParts
-                          ? (slotId) => (
+                      slotExtra={(slotId) => {
+                        const slot = (filaments.slots ?? []).find((row) => row.slot_id === slotId)
+                        const presets = choices?.filament_presets?.[size] ?? []
+                        const chosenPreset = overrides[String(slotId)]
+                        const pricing = slotPricing.get(slotId)
+                        const showPreset = slot !== undefined && choices !== null && !sliced && (presets.length > 0 || chosenPreset !== undefined)
+                        if (!showPreset && !pricing && !takesParts) return null
+                        return (
+                          <div className="grid gap-2.5 border-t pt-2.5" data-testid={`slot-settings-${slotId}`}>
+                            {showPreset && (
+                              <SlotPreset slot={slot} presets={presets} chosen={chosenPreset} onChange={picker.setOverride} />
+                            )}
+                            {pricing && (
+                              <SlotPricing
+                                slotId={slotId}
+                                spool={pricing.spool}
+                                spoolFilament={pricing.ofSpool}
+                                bySpool={pricing.bySpool}
+                                chosen={bookFilaments.find((row) => row.id === priced[String(slotId - 1)]) ?? null}
+                                filaments={bookFilaments}
+                                onBySpool={(next) => setPricedBySpool((current) => ({ ...current, [String(slotId - 1)]: next }))}
+                                onChoose={(id) => {
+                                  setPriced((current) => ({ ...current, [String(slotId - 1)]: id }))
+                                  setPricedBySpool((current) => ({ ...current, [String(slotId - 1)]: false }))
+                                }}
+                              />
+                            )}
+                            {takesParts && (
                               <PartSettingsDisclosure
                                 slotId={slotId}
                                 value={picker.partSettings[String(slotId)]}
@@ -2349,9 +2614,10 @@ export function PrintPicker({
                                 onOpen={() => setPartsOpened(true)}
                                 onChange={(next) => picker.setSlotPartSettings(slotId, next)}
                               />
-                            )
-                          : undefined
-                      }
+                            )}
+                          </div>
+                        )
+                      }}
                     />
                   )}
                   {/* #6218, #8683: on both paths; a native run waits in its own queue. */}
@@ -2379,14 +2645,37 @@ export function PrintPicker({
                       .
                     </p>
                   )}
+                  {unquotedSetup.length > 0 && (
+                    <p className="text-sm text-muted-foreground" role="status" data-testid="setup-unquoted">
+                      {`This print's ${listed(unquotedSetup)} ${unquotedSetup.length === 1 ? 'is' : 'are'} not the accepted quote's, so the print would be refused. Quote again with ${unquotedSetup.length === 1 ? 'it' : 'them'}, or `}
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="h-auto px-0"
+                        onClick={() => {
+                          seeding.current = 'printer'
+                          setSeedDone(false)
+                          setReseed((count) => count + 1)
+                        }}
+                        data-testid="setup-use-quoted"
+                      >
+                        use the quote&rsquo;s
+                      </Button>
+                      .
+                    </p>
+                  )}
+                  {fixesUnquoted && (
+                    <p className="text-sm text-muted-foreground" role="status" data-testid="fixes-unquoted">
+                      The accepted changes in Checks are not the accepted quote&rsquo;s, so the print would be refused. Quote again with them, or change them in Checks.
+                    </p>
+                  )}
                   {quoting && filaments && (
-                    <QuoteFilaments
-                      slots={filaments.slots ?? []}
-                      filaments={priceBook.data?.filaments ?? []}
-                      value={priced}
-                      onChange={setPriced}
-                      support={support}
-                      onSupportChange={setSupport}
+                    <QuoteSupport
+                      colourSlots={new Set((filaments.slots ?? []).map((slot) => slot.slot_id))}
+                      filaments={bookFilaments}
+                      value={support}
+                      onChange={setSupport}
                     />
                   )}
                   {!sliced && (
@@ -2459,7 +2748,7 @@ export function PrintPicker({
                   )}
 
                   {/* #717: outside Advanced, since a suggested profile is on until switched off. */}
-                  {!sliced && (
+                  {!sliced && !handing && (
                     <FilamentProfilesStep suggestions={filamentProfiles.suggestions} onToggle={filamentProfiles.toggle} />
                   )}
                 </>
@@ -2626,7 +2915,8 @@ export function PrintPicker({
                             onSide={picker.setSide}
                             keepsSides={!multiPlate}
                           />
-                          {check.verdict?.rack && (
+                          {/* #9476: a quote's body takes no rack choice; it slices on the printer's ranking. */}
+                          {check.verdict?.rack && !quoting && (
                             <RackNozzleStep
                               rack={check.verdict.rack}
                               algorithm={rackAlgorithm}
@@ -2713,16 +3003,6 @@ export function PrintPicker({
                           onToggle={(next) => sections.set('slicer', next)}
                           summary={slicerSummary}
                         >
-                          {filaments && (filaments.slots ?? []).length > 0 && (
-                            <PresetOverrides
-                              size={size}
-                              slots={filaments.slots ?? []}
-                              presets={choices.filament_presets?.[size] ?? []}
-                              overrides={overrides}
-                              onChange={picker.setOverride}
-                            />
-                          )}
-
                           <SlicerSettingsEditor
                             id="slicer-settings"
                             title="Any setting, by key"
@@ -2772,7 +3052,10 @@ export function PrintPicker({
                       target={analysisTarget}
                       request={analysisRequest}
                       allPlates={single === null}
-                      onAcceptedFixes={setAcceptedFixes}
+                      onAcceptedFixes={setChecksFixes}
+                      // #9476 — Queue all applies no `accepted_fixes` (#9479). The run, a
+                      // quote and an item's print send them (#9492).
+                      fixesApply={!batch}
                     >
                       {verdict}
                     </AnalyzerPanel>
@@ -2825,11 +3108,18 @@ export function PrintPicker({
                 {runError}
               </p>
             ))}
-          {handingError && (
-            <p role="alert" className="mt-3 text-sm text-destructive" data-testid="quote-error">
-              {handingError}
-            </p>
-          )}
+          {handingError &&
+            (handingWarnings.length > 0 ? (
+              // #9476: as the run's refusal, the plain words first.
+              <div role="alert" className="mt-3 text-sm" data-testid="quote-error">
+                <WarningList warnings={handingWarnings} testId="quote-warnings" />
+                <p className="mt-1 text-xs text-subtle">{handingError}</p>
+              </div>
+            ) : (
+              <p role="alert" className="mt-3 text-sm text-destructive" data-testid="quote-error">
+                {handingError}
+              </p>
+            ))}
         </>
       )}
         </div>

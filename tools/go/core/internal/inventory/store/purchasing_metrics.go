@@ -10,12 +10,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
 // The purchasing metrics and the cost per unit of K3 (#9006, plan Task 13; they replace
 // filament/metrics_store.py purchasing and filament/cost_calc.py). The prices per unit and
-// per kg are derived as scanPrice derives them, so a metric and a price point agree.
+// per kg are costing.PerUnit and costing.PerKg, as scanPrice derives them, so a metric and a
+// price point agree.
 
 // PurchasingMetrics is, from since to until (both included, YYYY-MM-DD):
 //   - each item's price per unit at each supplier, one series per currency and pack_uom,
@@ -38,7 +40,7 @@ func PurchasingMetrics(ctx context.Context, q Querier, since, until string) (wir
 		JOIN suppliers s ON s.id = o.supplier_id
 		WHERE pp.on_date BETWEEN $1::date AND $2::date
 		ORDER BY upper(i.name), i.id, upper(s.name), o.supplier_id, pp.currency, o.pack_uom,
-			pp.on_date, pp.created_at, pp.id`, since, until)
+			`+costing.OldestFirst, since, until)
 	if err != nil {
 		return out, err
 	}
@@ -52,10 +54,9 @@ func PurchasingMetrics(ctx context.Context, q Querier, since, until string) (wir
 			&s.TypeID, &s.TypeLabel, &labelG, &s.SupplierID, &s.SupplierName); err != nil {
 			return out, err
 		}
-		perPack := new(big.Rat).Quo(numeric(price), numeric(pack))
-		p.PricePerUnit = four(perPack).FloatString(4)
+		p.PricePerUnit = costing.PerUnit(numeric(price), numeric(pack))
 		if labelG != nil {
-			kg := four(new(big.Rat).Quo(new(big.Rat).Mul(perPack, big.NewRat(1000, 1)), big.NewRat(*labelG, 1))).FloatString(4)
+			kg := costing.PerKg(numeric(price), numeric(pack), *labelG)
 			p.PricePerKg = &kg
 		}
 		k := key{s.ItemID, s.SupplierID, s.Currency, s.PackUOM}
@@ -130,8 +131,8 @@ func costMoney(name, s string) (*big.Rat, string, error) {
 }
 
 // CostPerUnit works out what price, tax and shipping for quantity packs of pack_size units
-// of uom come to per unit (per kg for uom "g"), with the invoice's rounding: four places,
-// half up. cost_per_unit takes all three (what an invoice line gives its stock), and
+// of uom come to per unit (per kg for uom "g"), as costing.PerUnit rounds a price: four
+// places, half to even. cost_per_unit takes all three (what an invoice line gives its stock), and
 // price_per_unit leaves shipping out (a price point's basis). total keeps the most places of
 // its inputs. It writes nothing: cost_too_high at 10^8 or more, else bad_input.
 func CostPerUnit(in CostQuery) (wire.CostPerUnit, error) {
@@ -177,7 +178,7 @@ func CostPerUnit(in CostQuery) (wire.CostPerUnit, error) {
 		per, units = "kg", units.Quo(units, big.NewRat(1000, 1))
 	}
 	total := new(big.Rat).Add(new(big.Rat).Add(price, tax), shipping)
-	cost := four(new(big.Rat).Quo(total, units))
+	cost := numeric(costing.PerUnit(total, units))
 	if cost.Cmp(costLimit) >= 0 {
 		return out, &Refused{Status: 422, Code: "cost_too_high", Detail: "the cost per unit is more than a cost can hold (10^8)"}
 	}
@@ -186,6 +187,6 @@ func CostPerUnit(in CostQuery) (wire.CostPerUnit, error) {
 		Currency: in.Currency, Price: priceText, Tax: taxText, Shipping: shippingText, Quantity: quantity,
 		PackSize: pack.FloatString(places(in.PackSize)), UOM: uom, Per: per, Total: total.FloatString(most),
 		CostPerUnit:  cost.FloatString(4),
-		PricePerUnit: four(new(big.Rat).Quo(new(big.Rat).Add(price, tax), units)).FloatString(4),
+		PricePerUnit: costing.PerUnit(new(big.Rat).Add(price, tax), units),
 	}, nil
 }

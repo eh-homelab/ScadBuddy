@@ -1,16 +1,22 @@
 /**
  * #7994 — the fleet server's views (`tools/go/fleetchat` `registry.go`
- * `NewSessionsHandler` and `rotations.go` `NewRotationsHandler`) and its continue
- * (`continue.go` `NewContinueHandler`). The fleet server is not
+ * `NewSessionsHandler` and `rotations.go` `NewRotationsHandler`), its continue
+ * (`continue.go` `NewContinueHandler`) and its chat reads (`chat.go`). The fleet server is not
  * the API, so `schema.d.ts` has no types for them: the types below follow its JSON. The
- * browser reaches them on its own origin under `/fleet/api/`, which only the LAN host
- * routes to the fleet server (eh-homelab/clusters#4657). On any other host the path is
+ * browser reaches them on its own origin under `/fleet/api/`. The LAN host routes that path
+ * to the fleet server (eh-homelab/clusters#4657); any other host serves it only when core has
+ * `SCADBUDDY_CORE_FLEET_URL` set (`tools/go/core/fleet_proxy.go`), which forwards it for a
+ * caller of the class `person` (a person signed in themselves, or one the setting
+ * `person_routes_also_allow` names). Elsewhere the path is
  * absent: a 404 that is not JSON, the page's own HTML, or a redirect to a sign-in page.
  * That is {@link FleetAbsentError}, not a failure. A JSON 404 is the fleet server's own.
  *
  * Every text in these answers (paths, branches, names) is reported by each machine's
  * service: render it as text, never as HTML.
  */
+import { request } from './client'
+
+import { REQUEST_HEADER } from '../lib/requestHeader'
 
 /** The most sessions or rotations one read gives (`MaxSessionsPage`, `MaxRotationsPage`). */
 export const FLEET_MAX_PAGE = 200
@@ -66,6 +72,12 @@ export interface FleetHost {
 export interface FleetSession {
   session_id: string
   handle: string | null
+  /**
+   * What the session says it works on (#8613), which it sets itself through fleet chat and
+   * its person may edit; null when it has none. Text a session wrote: render it as text.
+   */
+  summary: string | null
+  summary_updated_at: string | null
   last_seen: string
   hosts: FleetHost[]
 }
@@ -148,7 +160,7 @@ const field = (body: unknown, name: string): string | undefined =>
 async function readFleet<T>(path: string, signal?: AbortSignal): Promise<T> {
   // `manual`: a front door that sends the browser to a sign-in page answers a redirect,
   // which is the path being absent here, not a page to follow.
-  const response = await fetch(`/fleet/api/${path}`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal })
+  const response = await fetch(`/fleet/api/${path}`, { headers: { Accept: 'application/json', [REQUEST_HEADER]: '1' }, redirect: 'manual', signal })
   // The fleet server's own 404 is JSON (an `after` that names no rotation): a failure with its detail.
   if (response.type === 'opaqueredirect' || ((response.ok || response.status === 404) && !isJson(response))) throw new FleetAbsentError()
   if (!isJson(response)) throw new FleetReadError(response.status, `HTTP ${response.status}`)
@@ -189,7 +201,7 @@ export interface ContinueTold {
 export async function continueFleet(target: ContinueTarget, signal?: AbortSignal): Promise<ContinueTold[]> {
   const response = await fetch('/fleet/api/continue', {
     method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', [REQUEST_HEADER]: '1' },
     body: JSON.stringify(target),
     redirect: 'manual',
     signal,
@@ -209,6 +221,39 @@ export async function continueFleet(target: ContinueTarget, signal?: AbortSignal
   return told
 }
 
+/** The most characters a session's summary holds, after it is trimmed (core's `SummaryMax`). */
+export const SUMMARY_MAX = 500
+
+/**
+ * Every character Go's `unicode.IsSpace` takes as space, which core's `strings.TrimSpace` trims.
+ * JavaScript's `trim()` differs: it also takes U+FEFF, which core keeps, and not U+0085.
+ */
+const GO_SPACE = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]'
+const GO_TRIM = new RegExp(`^${GO_SPACE}+|${GO_SPACE}+$`, 'g')
+
+/** The summary text as core keeps it: trimmed of Go's space (`summary.go` `readSummary`). */
+export function trimSummary(text: string): string {
+  return text.replace(GO_TRIM, '')
+}
+
+/** A session's summary as core answers a write of it. */
+export interface SessionSummary {
+  session_id: string
+  summary: string | null
+  summary_updated_at: string | null
+}
+
+/**
+ * `PUT /api/v1/fleet/sessions/{session_id}/summary` (`tools/go/core/internal/fleet/summary.go`):
+ * the person edits the summary of a session they own; an empty text clears it. Core trims it,
+ * refuses a control character other than a newline or more than `SUMMARY_MAX` characters
+ * (422), and answers 404 for a session that is not the person's. Core serves it on
+ * ScadBuddy's own origin, not the fleet server, so it is not in `schema.d.ts`.
+ */
+export function setSessionSummary(sessionId: string, text: string): Promise<SessionSummary> {
+  return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/summary`, { method: 'PUT', body: JSON.stringify({ text }) })
+}
+
 /**
  * The fleet page on the LAN sibling of the host the user is on: the second label becomes
  * `internal` (`scadbuddy.sso.nullreference.io` is `scadbuddy.internal.nullreference.io`).
@@ -219,4 +264,46 @@ export function lanFleetUrl(here: Pick<Location, 'protocol' | 'hostname' | 'port
   if (labels.length < 3 || labels[1] === 'internal' || labels.some((label) => label === '')) return null
   labels[1] = 'internal'
   return `${here.protocol}//${labels.join('.')}${here.port ? `:${here.port}` : ''}/fleet`
+}
+
+/**
+ * #9465 — fleet chat as a person reads it (`tools/go/fleetchat` `chat.go`): every channel, and
+ * a channel's messages paged back by seq. It reads as no agent, so no session's cursor moves.
+ * Message text is any session's (or GitHub's): render it as text, never as HTML.
+ */
+export interface FleetChannel {
+  name: string
+  /** The members' handles. */
+  members: string[]
+  /** The newest message's seq and time; null when the channel has none. */
+  last_seq: number | null
+  last_sent_at: string | null
+}
+
+export interface FleetMessage {
+  seq: number
+  /** A session's handle, or a virtual sender's name (such as `github` or `rotator`). */
+  from: string
+  channel?: string
+  text: string
+  sent_at: string
+}
+
+/** A page of a channel's messages, the newest first, and whether older ones remain. */
+export interface MessagesPage {
+  messages: FleetMessage[]
+  more: boolean
+}
+
+/** How many messages a page asks for. */
+export const MESSAGES_PAGE = 50
+
+/** `GET /api/channels`: every channel, the one with the newest message first. */
+export const readChannels = (signal?: AbortSignal) => readFleet<{ channels: FleetChannel[] }>('channels', signal)
+
+/** `GET /api/messages?channel=`: the newest page, or the page below `before`. */
+export function readChannelMessages(channel: string, options: { before?: number; limit?: number } = {}, signal?: AbortSignal) {
+  const query = new URLSearchParams({ channel, limit: String(options.limit ?? MESSAGES_PAGE) })
+  if (options.before) query.set('before', String(options.before))
+  return readFleet<MessagesPage>(`messages?${query.toString()}`, signal)
 }

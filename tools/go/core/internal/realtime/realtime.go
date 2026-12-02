@@ -78,6 +78,9 @@ type Socket struct {
 	// Devices is the devices area, nil when SCADBUDDY_CORE_AREAS does not name it: then every
 	// handshake on DevicePath is refused (device.go).
 	Devices DeviceTokens
+	// FleetSessions is the fleet-files area, nil when SCADBUDDY_CORE_AREAS does not name it:
+	// then every fleet session topic is refused (fleet.go).
+	FleetSessions FleetSessions
 	// slots are the sockets that may be open at once (SCADBUDDY_REALTIME_SOCKETS).
 	slots chan struct{}
 	// gated is open behind Gate.
@@ -152,12 +155,34 @@ func (s *Socket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // open serves a handshake the gate let through.
 func (s *Socket) open(w http.ResponseWriter, r *http.Request) {
 	c := auth.CallerOf(r.Context())
-	who := caller{viewer: c.Principal}
-	if c.Kind == auth.KindPerson {
-		// Only a session's socket closes on its revocation (realtime.py _serve).
-		who.session, who.principal = c.SessionID, c.Principal
+	who := callerFor(c)
+	if reader, ok := s.anonymousReader(r, c); ok {
+		who.reader, who.anonymousReader = reader, true
+	}
+	if c.SessionKind == auth.SessionFrontDoor {
+		// Kept to verify again on a settings change or a resync (frontDoorLive); never logged.
+		who.assertion = r.Header.Get(auth.FrontDoorHeader)
 	}
 	s.accepted(w, r, who)
+}
+
+// callerFor is the socket's caller for c. Only a session's socket closes on its revocation
+// (realtime.py _serve); a front-door caller (#9444) has no session row, so its SessionID is
+// empty and no revocation or read of auth_sessions ends its socket. Its socket closes at its
+// JWT's exp (expire) and when its header no longer verifies as the same person after a
+// settings change or a resync (frontDoorLive), in every mode.
+func callerFor(c auth.Caller) caller {
+	who := caller{viewer: c.Principal}
+	if c.Kind == auth.KindPerson {
+		who.session, who.principal = c.SessionID, c.Principal
+	}
+	if c.SignedIn() {
+		who.reader = c.Principal
+	}
+	if c.SessionKind == auth.SessionFrontDoor {
+		who.expires = c.Expires
+	}
+	return who
 }
 
 // accepted serves a handshake whose caller is who: the origin check, the socket cap, the
@@ -186,10 +211,17 @@ func (s *Socket) accepted(w http.ResponseWriter, r *http.Request, who caller) {
 // caller is a session's socket, as realtime.py _serve keeps it: session is the hex SHA-256
 // of the session's token, principal its person. Any other caller's is empty. viewer is the
 // person any person's socket is for (a session's or an access token's), "" when signed out.
-// A device's socket has its device id and the Authorization header it opened with.
+// A device's socket has its device id and the Authorization header it opened with. reader is
+// the person of a socket signed in themselves, who may follow their fleet sessions (fleet.go),
+// or the principal an anonymous caller acts as (anonymousReader, #9453), read again at each
+// settings change and resync (fleet.go anonymousReaderLive).
 type caller struct {
-	session, principal, viewer string
-	device, authorization      string
+	session, principal, viewer, reader string
+	anonymousReader                    bool
+	device, authorization              string
+	// assertion is a front-door caller's header and expires its JWT's exp (#9444).
+	assertion string
+	expires   time.Time
 }
 
 // person is who a person's socket follows a device call for: "anonymous" when signed out,
@@ -203,6 +235,30 @@ func (c caller) person() string {
 
 // originAllowed is core/origins.py origin_allowed with the public URL and the allowed
 // origins: no Origin (not a browser page), a loopback one, or one of those.
+// anonymousReader is the person routes' `anonymous` entry (#9453) for an anonymous caller c:
+// the stored principal whose fleet sessions the socket reads, as the HTTP reads do
+// (auth.FleetReader), and true. A socket carries no X-ScadBuddy-Request, so only a handshake
+// from a page on ScadBuddy's own origin (ownOrigin) gets it; any other caller gets false.
+func (s *Socket) anonymousReader(r *http.Request, c auth.Caller) (string, bool) {
+	if c.Kind != auth.KindAnonymous || s.Gate == nil || s.Gate.Resolver == nil || !s.ownOrigin(r) {
+		return "", false
+	}
+	return s.Gate.Resolver.AnonymousAs(r.Context()), true
+}
+
+// ownOrigin says whether the handshake names an Origin and originAllowed takes it: a page on
+// ScadBuddy's own origin (#9453): the normalised Origin equals the public URL's origin or a
+// SCADBUDDY_ALLOWED_ORIGINS entry exactly. Unlike originAllowed it takes no loopback origin
+// but one those name, and no request without an Origin.
+func (s *Socket) ownOrigin(r *http.Request) bool {
+	values := r.Header["Origin"]
+	if len(values) == 0 || values[0] == "" {
+		return false
+	}
+	norm, ok := normalisedOrigin(values[0])
+	return ok && s.namedOrigin(r, norm)
+}
+
 func (s *Socket) originAllowed(r *http.Request) bool {
 	values, given := r.Header["Origin"]
 	if !given || len(values) == 0 {
@@ -216,6 +272,15 @@ func (s *Socket) originAllowed(r *http.Request) bool {
 	if host := hostOf(norm); host == "localhost" || host == "127.0.0.1" || host == "[::1]" {
 		return true
 	}
+	if s.namedOrigin(r, norm) {
+		return true
+	}
+	return s.refused(r, origin)
+}
+
+// namedOrigin says whether norm, a normalised origin, is the public URL's (the setting's
+// value, else SCADBUDDY_PUBLIC_URL) or one of SCADBUDDY_ALLOWED_ORIGINS.
+func (s *Socket) namedOrigin(r *http.Request, norm string) bool {
 	public := s.PublicURL
 	if stored, found, err := setting(r.Context(), s.Pool, "public_url"); err != nil {
 		slog.WarnContext(r.Context(), "could not read the public URL", "error", err.Error())
@@ -228,7 +293,7 @@ func (s *Socket) originAllowed(r *http.Request) bool {
 			return true
 		}
 	}
-	return s.refused(r, origin)
+	return false
 }
 
 func (s *Socket) refused(r *http.Request, origin string) bool {
@@ -292,7 +357,10 @@ type session struct {
 	knownTasks map[string]bool
 	// knownFull is set once knownTasks was full (knowTask), under mu. learnTasks clears it when the set has room after its list read.
 	knownFull bool
-	checks    chan bus.Value
+	// reader is who.reader as it is now, under mu: an anonymous caller's changes with the
+	// settings (fleet.go anonymousReaderLive).
+	reader string
+	checks chan bus.Value
 	// link is the socket's ended span; tracer starts the spans of its later work.
 	link   trace.Link
 	tracer trace.Tracer
@@ -311,6 +379,7 @@ func (s *Socket) serve(ctx context.Context, c *conn, who caller) {
 	// The socket's span ended when it was accepted. What the socket does later is traced
 	// apart, linked to that span, never as its child.
 	x := &session{s: s, c: c, who: who, sub: sub, topics: map[string]bool{}, knownTasks: map[string]bool{},
+		reader: who.reader,
 		checks: make(chan bus.Value, CheckQueue),
 		link:   trace.LinkFromContext(ctx),
 		tracer: trace.SpanFromContext(ctx).TracerProvider().Tracer("github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime")}
@@ -321,7 +390,7 @@ func (s *Socket) serve(ctx context.Context, c *conn, who caller) {
 	defer cancel()
 	parts := []func(context.Context) string{
 		func(ctx context.Context) string { return x.read(ctx, limit) },
-		x.work, x.pump, x.ping,
+		x.work, x.pump, x.ping, x.expire,
 		func(ctx context.Context) string { c.keepAlive(ctx.Done()); return "" },
 	}
 	ended := make(chan string, len(parts))
@@ -422,6 +491,13 @@ func (x *session) pump(ctx context.Context) string {
 		}
 		d := x.sub.Dropped()
 		resync := d != dropped || it.Gap || e != nil && e.Kind == "bus.resync"
+		// The front door's settings may have changed (in the lost events too).
+		if (resync || e != nil && e.Kind == "settings.changed") && !x.frontDoorLive(ctx) {
+			return "signed out"
+		}
+		if resync || e != nil && e.Kind == "settings.changed" {
+			x.anonymousReaderLive(ctx)
+		}
 		// Events were lost, a revocation among them maybe: the session is read again.
 		if revocable && resync && !x.live(ctx) {
 			return "signed out"
@@ -462,6 +538,43 @@ func (x *session) pump(ctx context.Context) string {
 			}
 			x.s.Hub.Sent(via, "event")
 		}
+	}
+}
+
+// frontDoorLive says whether a front-door caller's header (#9444) still verifies as the same
+// person, under the settings as they are now; true for any other socket. A failed read keeps
+// the socket: the next change or resync reads again.
+func (x *session) frontDoorLive(ctx context.Context) bool {
+	if x.who.assertion == "" {
+		return true
+	}
+	if x.s.Gate == nil || x.s.Gate.Resolver == nil || x.s.Gate.Resolver.FrontDoor == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	c, err := x.s.Gate.Resolver.FrontDoor.Resolve(ctx, x.who.assertion, "realtime")
+	if err != nil {
+		slog.WarnContext(ctx, "could not read the front door's settings again for a realtime socket",
+			"error", err.Error())
+		return true
+	}
+	return c != nil && c.Principal == x.who.principal
+}
+
+// expire ends a front-door caller's socket (#9444) at its JWT's exp; any other socket's never.
+func (x *session) expire(ctx context.Context) string {
+	if x.who.expires.IsZero() {
+		<-ctx.Done()
+		return ""
+	}
+	timer := time.NewTimer(time.Until(x.who.expires))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ""
+	case <-timer.C:
+		return "signed out"
 	}
 }
 
@@ -558,6 +671,7 @@ func (x *session) frame(ctx context.Context, m message) error {
 	if kind != "subscribe" && kind != "unsubscribe" || requested == nil || requested.Kind != 'a' {
 		return x.sendError("expected subscribe or unsubscribe")
 	}
+	reader := x.currentReader()
 	var bad []bus.Value
 	// allowed is each distinct call topic's answer in this frame: a topic named many times is
 	// read once. MaxFrameChars bounds how many items a frame holds.
@@ -565,9 +679,11 @@ func (x *session) frame(ctx context.Context, m message) error {
 	for _, t := range requested.Items {
 		// A device follows its own topic and, while it may answer tasks, the task topics
 		// (device.go); a person a device call's only when it
-		// owns the device or made the call (device.go). Each call topic is one read of the
+		// owns the device or made the call (device.go), and a fleet session's only when the
+		// session is theirs (fleet.go). Each call or fleet session topic is one read of the
 		// database, so one frame may name at most MaxCallTopics distinct ones.
-		if kind == "subscribe" && t.Kind == 's' && (callTopic.MatchString(t.Str) || x.who.device != "" && taskTopic(t)) {
+		if kind == "subscribe" && t.Kind == 's' && (callTopic.MatchString(t.Str) || fleetTopic(t) ||
+			x.who.device != "" && taskTopic(t)) {
 			ok, seen := allowed[t.Str]
 			if !seen && len(allowed) < MaxCallTopics {
 				// Past the cap a topic is refused unread, and the map stays at the cap.
@@ -598,6 +714,11 @@ func (x *session) frame(ctx context.Context, m message) error {
 	// in one frame after a reconnect never loses all of it to the cap.
 	var accepted, refused []string
 	for _, t := range unique(requested.Items) {
+		if fleetSessionTopic.MatchString(t) && x.reader != reader {
+			// The reader changed while this frame was checked (anonymousReaderLive).
+			refused = append(refused, t)
+			continue
+		}
 		if x.topics[t] || len(x.topics) < MaxTopics {
 			x.topics[t] = true
 			accepted = append(accepted, t)
@@ -817,8 +938,9 @@ var topicPattern = regexp.MustCompile(`^(?:` + strings.Join([]string{
 	`task:` + uuidText,
 	`tasks:[^\x00-\x1f\x7f-\x9f]{1,100}`,
 	`activity:(?:render|operation|print_run|agent_operation):[A-Za-z0-9_-]{1,64}`,
+	`needs-you:(?:` + strings.Join(bus.NeedsYouSources, "|") + `)`,
 	`activity`, `analyzers`, `flows`, `fonts`, `libraries`, `models`, `orders`, `outputs`,
-	`plugin-packages`, `printers`, `settings`, `tasks`, `workflow-runs`,
+	`plugin-packages`, `print-runs`, `printers`, `settings`, `tasks`, `workflow-runs`,
 }, "|") + `)$`)
 
 // ValidTopic is realtime.py valid_topic.

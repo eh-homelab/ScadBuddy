@@ -3,6 +3,7 @@ import { type CodeScan, type ScanSource, decodeScan, storeScanImage } from '../.
 import {
   type CameraState,
   type CapturedScan,
+  type Fix,
   type ScanCamera,
   FILE_STILL_MAX,
   PREVIEW_STILL_MAX,
@@ -100,9 +101,9 @@ export function ScanCameraProvider({ children }: { children: ReactNode }) {
     [attach],
   )
 
-  const scanStill = useCallback(async (still: Blob, source: ScanSource): Promise<CapturedScan> => {
-    // The fix is asked for at once and waited for after the upload, at most LOCATION_WAIT_MS.
-    const place = whereNow()
+  const scanStill = useCallback(async (still: Blob, source: ScanSource, given?: Promise<Fix | null>): Promise<CapturedScan> => {
+    // The fix (the caller's, else one asked for now) is waited for after the upload, at most LOCATION_WAIT_MS.
+    const place = given ?? whereNow()
     const image = await storeScanImage(still)
     const scan = await decodeScan({ key: image.key, source, location: await place })
     setScans((now) => [scan, ...now])
@@ -110,11 +111,11 @@ export function ScanCameraProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const capture = useCallback(
-    async (source: ScanSource = 'shutter') => {
+    async (source: ScanSource = 'shutter', place?: Promise<Fix | null>) => {
       const element = video.current
       if (!stream.current || !element || element.videoWidth === 0) return null
       const still = await stillOf(element, element.videoWidth, element.videoHeight, PREVIEW_STILL_MAX)
-      return scanStill(still, source)
+      return scanStill(still, source, place)
     },
     [scanStill],
   )

@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from scadbuddy.library.settings_store import ModelPrintChoices
 from scadbuddy.orders.component import ORDERS, OrdersComponent
 from scadbuddy.orders.lifecycle import ManualQuoteInput
 from scadbuddy.orders.models import Actor, MachineRateBreakdown
@@ -203,13 +204,15 @@ def test_a_price_that_changed_is_told_before_the_customer_pays(
     listing: dict[str, Any],
     sliced: type[FakeSlicer],
 ) -> None:
-    """The book changed after the add: the key moved. The new key's slice is done, so the
-    checkout takes its price, but tells the customer first."""
+    """The book changed after the add (#9301): the key stands, and the checkout prices its
+    slice with the book now, with no new slice, but tells the customer first."""
     draft, before = firm_line(crud, listing, 43)
+    slices = len(sliced.started)
     set_setup_fee(crud, "4.50")
     job = render_until_done(crud, TOKEN_A, listing, {"width": 43})
     after = priced(crud, job["id"])["price_minor"]
     assert after != before
+    assert len(sliced.started) == slices
     r = submit(crud, draft)
     assert r.status_code == 409, r.text
     assert r.json()["type"] == STOREFRONT_PROBLEMS + "prices_changed"
@@ -227,11 +230,13 @@ def test_a_stale_key_with_no_new_price_goes_to_the_shops_check(
     listing: dict[str, Any],
     sliced: type[FakeSlicer],
 ) -> None:
-    """The book changed after the add and the new key has no ``done`` row: the line has
-    no firm price now. The customer saw one, so the first submit tells them; the next goes
-    to the shop's check."""
+    """The remembered setup changed after the add and the new key has no ``done`` row: the
+    line has no firm price now. The customer saw one, so the first submit tells them; the
+    next goes to the shop's check."""
     draft, _ = firm_line(crud, listing, 44)
-    set_setup_fee(crud, "3.25")
+    _state(crud.api).settings_store.set_model_choices(
+        listing["slug"], ModelPrintChoices(process_overrides={"enable_support": "1"})
+    )
     r = submit(crud, draft)
     assert r.status_code == 409, r.text
     assert r.json()["type"] == STOREFRONT_PROBLEMS + "prices_changed"
@@ -276,23 +281,20 @@ def test_job_cost_reads_the_slice_facts_of_a_cached_price(
     }
 
 
-def test_job_cost_reads_a_missing_slice_fact_as_unknown(
+def test_a_slice_row_with_no_plates_is_no_firm_price(
     crud: CrudCaller,
     listing: dict[str, Any],
     sliced: type[FakeSlicer],
 ) -> None:
-    """A slice row with no plates and no seconds (one written before it kept them) gives
-    a quote with no plates: job cost reads its figures as unknown, never as zero."""
+    """#9301: a read prices a slice's plates with the book now. A row with no plates (one
+    written before it kept them) has nothing to price, so the line is the shop's to price,
+    never charged the total written on the row."""
     draft, _ = firm_line(crud, listing, 47)
     with _state(crud.api).projection.pool.connection() as conn:
         conn.execute("UPDATE storefront_slice_prices SET plates = NULL, print_seconds = NULL")
     r = submit(crud, draft)
-    assert r.status_code == 200, r.text
-    assert costs_of(crud, r.json()["id"]) == {
-        "quoted_seconds": None,
-        "quoted_grams": None,
-        "quoted_filament_minor": None,
-    }
+    assert r.status_code == 409, r.text
+    assert r.json()["items"] == [{"id": draft["items"][0]["id"], "price": "by_hand"}]
 
 
 def quote_breakdowns(crud: CrudCaller, order_id: str) -> list[Any]:
@@ -307,15 +309,15 @@ def quote_breakdowns(crud: CrudCaller, order_id: str) -> list[Any]:
     ]
 
 
-def test_the_quote_records_the_machine_rate_its_slice_price_was_priced_at(
+def test_the_quote_records_the_machine_rate_the_checkout_priced_at(
     crud: CrudCaller,
     listing: dict[str, Any],
     sliced: type[FakeSlicer],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#5774: the checkout's `storefront` quote records the breakdown the slice run priced
-    the variant at, as the price's row keeps it, never a rate read again at checkout: job
-    cost then reads the printer's basis and confidence."""
+    """#5774, #9301: the checkout prices the slice with the live rate, and its `storefront`
+    quote records that rate's breakdown: job cost then reads the printer's basis and
+    confidence. The row keeps the breakdown the slice run wrote its totals at."""
     priced_at = MachineRateBreakdown(
         printer="p-1",
         source="profile",
@@ -338,22 +340,25 @@ def test_the_quote_records_the_machine_rate_its_slice_price_was_priced_at(
         crud, "SELECT machine_rate_breakdown FROM storefront_slice_prices WHERE status = 'done'"
     )
     assert row["machine_rate_breakdown"] == priced_at.model_dump(mode="json")
-    # The rate moves after the slice: the checkout keeps the one that priced the line. Its
-    # rate per hour is the same, so the key and the price stand.
+    # The rate moves after the slice: the checkout records the one that priced the line.
+    # Its rate per hour is the same, so the price stands.
     live[0] = later
     r = submit(crud, draft)
     assert r.status_code == 200, r.text
-    assert quote_breakdowns(crud, r.json()["id"]) == [priced_at.model_dump(mode="json")]
+    assert quote_breakdowns(crud, r.json()["id"]) == [later.model_dump(mode="json")]
 
 
-def test_a_price_stored_before_5774_gives_a_quote_with_no_breakdown(
+def test_a_price_at_the_books_rate_gives_a_quote_with_no_breakdown(
     crud: CrudCaller,
     listing: dict[str, Any],
     sliced: type[FakeSlicer],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def no_rate(_rates: Any, _printer: str) -> None:
+        return None
+
+    monkeypatch.setattr(slice_price, "live_rate", no_rate)
     draft, _ = firm_line(crud, listing, 49)
-    with _state(crud.api).projection.pool.connection() as conn:
-        conn.execute("UPDATE storefront_slice_prices SET machine_rate_breakdown = NULL")
     r = submit(crud, draft)
     assert r.status_code == 200, r.text
     assert quote_breakdowns(crud, r.json()["id"]) == [None]

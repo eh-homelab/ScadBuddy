@@ -243,6 +243,8 @@ export function LibraryPage() {
   /** #2287 — the arranged result in the print dialog, and whether a print of it ran. */
   const [printArranged, setPrintArranged] = useState(false)
   const [arrangedSent, setArrangedSent] = useState(false)
+  /** #9476 — a print ran in the open dialog: its close reads the listing again. */
+  const printedHere = useRef(false)
   const [confirming, setConfirming] = useState<LibraryEntry[]>([])
   const [deleted, setDeleted] = useState<Deleted | null>(null)
   const [transfer, setTransfer] = useState<{ mode: TransferMode; files: LibraryEntry[] } | null>(null)
@@ -910,10 +912,22 @@ export function LibraryPage() {
               ? { kind: 'output', output: arranged.output }
               : undefined
         }
-        onClose={() => (printing ? openPrint(null) : setPrintArranged(false))}
+        onClose={() => {
+          if (printing) openPrint(null)
+          else setPrintArranged(false)
+          // #9476 — the listing is read again after a print, as History reads its outputs
+          // again: once the dialog closes, so the open dialog keeps its file.
+          if (printedHere.current) {
+            printedHere.current = false
+            setReload((n) => n + 1)
+          }
+        }}
         // #3651 — an arranged file opens on the project its sources are all in.
         content={!printing && printArranged ? arranged?.from : undefined}
-        onRan={() => (printing ? undefined : setArrangedSent(true))}
+        onRan={() => {
+          printedHere.current = true
+          if (!printing) setArrangedSent(true)
+        }}
       />
       <DeleteLibraryFilesDialog files={confirming} onClose={() => setConfirming([])} onConfirm={deleteFiles} />
       <FileUploadDialog
@@ -951,7 +965,7 @@ export function LibraryPage() {
 
   return (
     <div ref={pane} data-testid="library-pane" className="h-full overflow-y-auto">
-      <div className={cn('mx-auto flex max-w-6xl flex-col gap-6 p-4 md:flex-row md:p-6', (deleted || done) && 'pb-44')}>
+      <div className={cn('mx-auto flex max-w-page flex-col gap-6 p-4 md:flex-row md:p-6', (deleted || done) && 'pb-44')}>
         <nav aria-label="Library" className="w-full space-y-3 md:w-60 md:shrink-0">
           <ToggleGroup
             type="single"

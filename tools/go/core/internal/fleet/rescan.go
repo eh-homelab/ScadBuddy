@@ -20,7 +20,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
-// RescanAnySetting is the setting that lets every person signed in themselves ask any fleet
+// RescanAnySetting is the setting that lets every caller of the class "person" (auth.PassesPerson) ask any fleet
 // machine for a rescan (#9297). No row, or any value but true, is off: then only the person whose
 // token registered a machine asks it.
 const RescanAnySetting = "fleet_rescan_any_machine"
@@ -37,6 +37,9 @@ type rescan struct {
 	RequestedAt *crud.Time `json:"requested_at"`
 	RanAt       *crud.Time `json:"ran_at"`
 	Pending     bool       `json:"pending"`
+	// Commands is how many of a person's tmux commands wait for the machine's fleetd (#9413,
+	// tmux.go): only fleetd's read sets it, so its one poll also says when to list them.
+	Commands int64 `json:"commands"`
 }
 
 const rescanColumns = `m.id, m.hostname, m.rescan_seq, m.rescan_done_seq, m.rescan_requested_at, m.rescan_ran_at`
@@ -72,7 +75,7 @@ func RescanPublic(pool *pgxpool.Pool) []auth.Public {
 	s := &rescans{Pool: pool}
 	person := func(method, path string, handle func(*http.Request) (any, error)) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, 0),
-			Route: auth.Route{Class: "person", Template: path}}
+			Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
 	}
 	return []auth.Public{
 		person("POST", "/api/v1/fleet/machines/{machine_id}/rescan", s.request),
@@ -107,7 +110,8 @@ func ownsUnlocked(ctx context.Context, pool *pgxpool.Pool, r *http.Request, id s
 }
 
 // read answers fleetd its machine's rescan: {machine_id, hostname, seq, done_seq, requested_at,
-// ran_at, pending}. It writes nothing.
+// ran_at, pending, commands}. Its one write clears the text of every expired send
+// (clearExpiredTexts), so fleetd's poll bounds how long one stays.
 func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.Match("machine_id", machinePattern)
 	if err != nil {
@@ -116,7 +120,16 @@ func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	if err := ownsUnlocked(r.Context(), s.Pool, r, id); err != nil {
 		return nil, err
 	}
-	return scanRescan(s.Pool.QueryRow(r.Context(), `SELECT `+rescanColumns+` FROM fleet_machines m WHERE m.id = $1`, id))
+	if err := clearExpiredTexts(r.Context(), s.Pool); err != nil {
+		return nil, err
+	}
+	out, err := scanRescan(s.Pool.QueryRow(r.Context(), `SELECT `+rescanColumns+` FROM fleet_machines m WHERE m.id = $1`, id))
+	if err != nil {
+		return nil, err
+	}
+	err = s.Pool.QueryRow(r.Context(), `SELECT count(*) FROM fleet_machine_commands
+		WHERE machine_id = $1 AND state = 'pending' AND requested_at >= now() - $2::interval`, id, commandAge).Scan(&out.Commands)
+	return out, err
 }
 
 // ran records that fleetd ran the rescan {seq}. It is idempotent: a seq already recorded changes
@@ -216,8 +229,8 @@ func (s *rescans) request(r *http.Request) (any, error) {
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 			principal_label, outcome, detail, started_at, finished_at)
-			VALUES ('credential', 'fleet.rescan-machine', 'http', 'person', $1, $1, 'ok', $2, now(), now())`,
-			principal, fmt.Sprintf("rescan %d of machine %s (%s) asked", out.Seq, id[:12], out.Hostname))
+			VALUES ('credential', 'fleet.rescan-machine', 'http', 'person', $1, $2, 'ok', $3, now(), now())`,
+			principal, auth.PersonLabel(auth.CallerOf(ctx)), fmt.Sprintf("rescan %d of machine %s (%s) asked", out.Seq, id[:12], out.Hostname))
 		return err
 	})
 	if err != nil {

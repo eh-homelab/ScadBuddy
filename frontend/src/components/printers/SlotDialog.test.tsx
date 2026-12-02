@@ -763,6 +763,9 @@ it('fills Advanced again when the user picks another preset for the spool after 
   const form = await advanced(user, dialog)
   expect(within(form).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA00')
   const high = within(form).getByRole('spinbutton', { name: 'Nozzle max (°C)' })
+  const start = Number((high as HTMLInputElement).value)
+  expect(start).toBeGreaterThan(0)
+  expect(start).not.toBe(235)
   await user.clear(high)
   await user.type(high, '235')
 
@@ -770,7 +773,8 @@ it('fills Advanced again when the user picks another preset for the spool after 
   const filled = await within(dialog).findByRole('form', { name: 'Values to send' })
   await waitFor(() => expect(within(filled).getByText(new RegExp(`values of S-3 and ${MATTE}`))).toBeInTheDocument())
   expect(within(filled).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA01')
-  expect(within(filled).getByRole('spinbutton', { name: 'Nozzle max (°C)' })).not.toHaveValue(235)
+  // The refilled form starts again from the spool and its row, not from the edit.
+  expect(within(filled).getByRole('spinbutton', { name: 'Nozzle max (°C)' })).toHaveValue(start)
   expect(within(filled).queryByRole('button', { name: 'Use the new values' })).toBeNull()
 })
 
@@ -844,6 +848,34 @@ it('keeps the changes in Advanced when the user picks the suggested row the form
   expect(within(dialog).getByRole('form', { name: 'Values to send' })).toBe(form)
   expect(high).toHaveValue(235)
   expect(within(form).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA00')
+})
+
+it('fills Advanced again from the suggested row when the user picks it after another row', async () => {
+  setMockSuggested(BASIC)
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  await advanced(user, dialog)
+  await user.click(within(group).getByRole('radio', { name: new RegExp(MATTE) }))
+  const other = await within(dialog).findByRole('form', { name: 'Values to send' })
+  await waitFor(() => expect(within(other).getByText(new RegExp(`values of S-3 and ${MATTE}`))).toBeInTheDocument())
+  expect(within(other).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA01')
+  const high = within(other).getByRole('spinbutton', { name: 'Nozzle max (°C)' })
+  const start = Number((high as HTMLInputElement).value)
+  expect(start).toBeGreaterThan(0)
+  expect(start).not.toBe(235)
+  await user.clear(high)
+  await user.type(high, '235')
+
+  // The form's values came from the other row, so the suggested row fills the form again.
+  await user.click(within(group).getByRole('radio', { name: new RegExp(BASIC) }))
+  const filled = await within(dialog).findByRole('form', { name: 'Values to send' })
+  await waitFor(() => expect(within(filled).getByText(new RegExp(`values of S-3 and ${BASIC}`))).toBeInTheDocument())
+  expect(filled).not.toBe(other)
+  expect(within(filled).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA00')
+  // The refilled form starts again from the spool and its row, not from the edit.
+  expect(within(filled).getByRole('spinbutton', { name: 'Nozzle max (°C)' })).toHaveValue(start)
+  expect(within(filled).queryByRole('button', { name: 'Use the new values' })).toBeNull()
 })
 
 it('sets the nozzle and the preset source back with Use the new values, so the next read fills the form', async () => {

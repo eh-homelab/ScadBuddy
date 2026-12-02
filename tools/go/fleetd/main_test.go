@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,6 +102,18 @@ func TestParseRotateFlags(t *testing.T) {
 	}
 	cfg, err = parse([]string{"run", "--token-file", "/t", "--no-rotate", "--state-dir", "/s"}, &stderr)
 	if err != nil || !cfg.NoRotate || cfg.StateDir != "/s" {
+		t.Fatalf("flags: %+v %v", cfg, err)
+	}
+}
+
+func TestParseNoTmuxFlag(t *testing.T) {
+	var stderr bytes.Buffer
+	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)
+	if err != nil || cfg.NoTmux {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	cfg, err = parse([]string{"run", "--token-file", "/t", "--no-tmux"}, &stderr)
+	if err != nil || !cfg.NoTmux {
 		t.Fatalf("flags: %+v %v", cfg, err)
 	}
 }
@@ -391,5 +405,193 @@ func TestStartRotatorRunsTheRotatorBeforeTheSettingsRead(t *testing.T) {
 	defer core.mu.Unlock()
 	if len(core.other) > 0 {
 		t.Fatalf("the rotator called core routes this test does not expect: %v", core.other)
+	}
+}
+
+// rescanCore is captureCore with core's rescan routes. Its rescan is pending once the start read
+// of core's settings was asked, and RescanRan marks it done.
+type rescanCore struct {
+	*captureCore
+	startAsked <-chan struct{}
+	done       atomic.Int64
+	ran        chan int64
+}
+
+func (c *rescanCore) RescanState(context.Context) (rotator.RescanState, error) {
+	select {
+	case <-c.startAsked:
+		done := c.done.Load()
+		return rotator.RescanState{Seq: 1, DoneSeq: done, Pending: done < 1}, nil
+	default:
+		return rotator.RescanState{}, nil
+	}
+}
+
+func (c *rescanCore) RescanRan(_ context.Context, seq int64) error {
+	c.done.Store(seq)
+	select {
+	case c.ran <- seq:
+	default:
+	}
+	return nil
+}
+
+// logRecorder is a slog handler that keeps each message it gets.
+type logRecorder struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (h *logRecorder) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *logRecorder) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.msgs = append(h.msgs, r.Message)
+	return nil
+}
+
+func (h *logRecorder) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *logRecorder) WithGroup(string) slog.Handler { return h }
+
+func (h *logRecorder) has(msg string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, m := range h.msgs {
+		if m == msg {
+			return true
+		}
+	}
+	return false
+}
+
+// A rescan reads core's settings before the start read ends (#9372). The rescan reads capture
+// off, and the start read then answers on. startRotator keeps the rescan's capture and logs that
+// it did: the rotator sends no capture at the due steps after the start read ends.
+func TestStartRotatorKeepsARescansCaptureWhenTheStartReadEndsLate(t *testing.T) {
+	logs := &logRecorder{}
+	// slog.SetDefault also sends the log package's output to logs; the cleanup puts both back.
+	prev, out, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(logs))
+	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(out); log.SetFlags(flags) })
+
+	var reads atomic.Int32
+	startAsked := make(chan struct{})
+	release := make(chan struct{})
+	// The first read is the start read: the rescan is pending only after it was asked.
+	read := func(ctx context.Context) (registry.Settings, error) {
+		if reads.Add(1) == 1 {
+			close(startAsked)
+			select {
+			case <-release:
+				return registry.Settings{CaptureLogins: true}, nil
+			case <-ctx.Done():
+				return registry.Settings{}, ctx.Err()
+			}
+		}
+		return registry.Settings{CaptureLogins: false}, nil
+	}
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "claude")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	creds := `{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","accountUuid":"acct-z"}}`
+	if err := os.WriteFile(filepath.Join(cfgDir, ".credentials.json"), []byte(creds), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	later := func() { mu.Lock(); defer mu.Unlock(); now = now.Add(rotator.NoRecoveryWait) }
+	core := &rescanCore{captureCore: &captureCore{}, startAsked: startAsked, ran: make(chan int64, 1)}
+	opts := rotator.Options{Core: core, ConfigDirs: []string{cfgDir}, StateDir: filepath.Join(root, "state"),
+		Home: root, Now: clock}
+	ctx, cancel := context.WithCancel(context.Background())
+	rows := make(chan []discover.Row)
+	var rotating sync.WaitGroup
+	defer rotating.Wait()
+	defer cancel()
+	rot, settings := startRotator(ctx, opts, read, rows, 10*time.Millisecond, &rotating)
+	if rot == nil {
+		t.Fatal("no rotator")
+	}
+	select {
+	case <-core.ran:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the rescan did not run")
+	}
+	select {
+	case <-settings.done:
+		t.Fatal("the start read ended before the rescan ran")
+	default:
+	}
+	close(release)
+	select {
+	case <-settings.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the start read did not end after core answered")
+	}
+	const kept = "fleetd: a rescan read core's settings before the start read ended; fleetd keeps the rescan's login capture"
+	deadline := time.Now().Add(5 * time.Second)
+	for !logs.has(kept) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !logs.has(kept) {
+		t.Fatalf("no log line %q", kept)
+	}
+	// due makes the dir's adoption due and waits for the step that asks core. The second due
+	// step starts only after the first one ends, so each capture of the first step is counted.
+	due := func() {
+		t.Helper()
+		n := core.adopts.Load()
+		later()
+		deadline := time.Now().Add(5 * time.Second)
+		for core.adopts.Load() == n && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if core.adopts.Load() == n {
+			t.Fatal("no due step asked core to adopt the dir's login")
+		}
+	}
+	due()
+	due()
+	if n := core.captures.Load(); n != 0 {
+		t.Fatalf("%d captures after the rescan turned capture off, want 0", n)
+	}
+	// Stop the loops first, so every call they made is recorded before the check.
+	cancel()
+	rotating.Wait()
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	if len(core.other) > 0 {
+		t.Fatalf("the rotator called core routes this test does not expect: %v", core.other)
+	}
+}
+
+// When the rotator's state does not read, the tmux commands never run: startRotator logs that
+// once, so a machine whose spawns and sends all expire says why.
+func TestStartRotatorLogsThatTmuxCommandsAreOffWithTheRotator(t *testing.T) {
+	logs := &logRecorder{}
+	prev, out, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(logs))
+	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(out); log.SetFlags(flags) })
+
+	// A file where the state directory should be: the rotator's state does not read.
+	state := filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(state, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(context.Context) (registry.Settings, error) { return registry.Settings{}, nil }
+	opts := rotator.Options{Core: &captureCore{}, StateDir: state, Commands: func(context.Context, int64) {}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var rotating sync.WaitGroup
+	if rot, _ := startRotator(ctx, opts, read, make(chan []discover.Row), time.Hour, &rotating); rot != nil {
+		t.Fatal("the rotator started on a state directory that is a file")
+	}
+	if !logs.has(tmuxCommandsOff) {
+		t.Fatalf("no %q line in %v", tmuxCommandsOff, logs.msgs)
 	}
 }

@@ -23,7 +23,8 @@ import { BROWSER, Refused, fieldProblem, minorExponent, newId, now, problem, sta
  * #4251 §6.4, #5326 — `GET /orders/{id}/costs` (`backend/scadbuddy/orders/costs.py`) and
  * the time and cost entries' routes. Each attempt is costed from its actual figures, else
  * its quote's (estimated); at the quote's rates, else the price book and today's machine
- * rate (estimated). An item adds its labour (entries, else a default) and its cost
+ * rate (estimated). The mock has no filament ledger: no attempt's filament is priced from
+ * the spools that printed it (`filament_basis` `spools`). An item adds its labour (entries, else a default) and its cost
  * entries; the order its own entries, its shipments and every charge but tax. With a
  * Bambuddy URL, an attempt with archives has a Bambuddy cost of 0.05 a gram, shown and
  * never summed.
@@ -137,8 +138,11 @@ function itemCost(order: Order, item: OrderItem, time: TimeEntry[], other: CostE
       estimated.push('seconds')
     }
     let filament: number | null = null
+    // #9301: the mock has no ledger, so no attempt is priced from the spools that printed it.
+    let filamentBasis: AttemptCost['filament_basis'] = null
     if (g !== null) {
       let perGram = unit?.perGram ?? null
+      if (perGram !== null) filamentBasis = 'quote'
       if (perGram === null) {
         const priced = item.colours
           .map((c) => ({ slot: c.slot, record: state.filaments.find((r) => r.id === c.filament_id) }))
@@ -149,6 +153,7 @@ function itemCost(order: Order, item: OrderItem, time: TimeEntry[], other: CostE
           const perKg = total > 0 ? priced.reduce((a, c, i) => a + Number(c.record!.cost_per_kg) * weights[i]!, 0) / total : priced.reduce((a, c) => a + Number(c.record!.cost_per_kg), 0) / priced.length
           perGram = (perKg * exp) / 1000
           estimated.push('filament')
+          filamentBasis = 'book'
         }
       } else if (estimated.includes('grams')) estimated.push('filament')
       filament = perGram === null ? null : g * perGram
@@ -187,6 +192,7 @@ function itemCost(order: Order, item: OrderItem, time: TimeEntry[], other: CostE
       grams: grams(g),
       seconds: s,
       filament_minor: filamentMinor,
+      filament_basis: filamentMinor === null ? null : filamentBasis,
       machine_minor: machineMinor,
       machine_rate_basis: machineMinor === null ? null : basis,
       machine_rate_confidence: machineMinor === null ? null : confidence,

@@ -212,7 +212,8 @@ from scadbuddy.filament.types import (
     TypeTempError,
     names_preset,
 )
-from scadbuddy.inventory.component import InventoryDep
+from scadbuddy.inventory.component import InventoryComponent, InventoryDep
+from scadbuddy.inventory.pricer import Pricer, spool_pricer
 from scadbuddy.library.settings_store import SettingsStore, StoredSettings
 from scadbuddy.operations.component import OperationsDep
 from scadbuddy.operations.kinds import waiting_on_bambuddy
@@ -1600,11 +1601,18 @@ async def sync_ams_weights(filament: FilamentDep, caller: CallerDep) -> m.AmsSyn
         "shows: the `tag` bound now, the `last_tag` it had before and the number of the "
         "spool that holds that one (`held_by`), its effective `presets` and `k_values`, the "
         "`basis` of its `grams_left` (the anchor reading and the deltas taken off it), and "
-        "`in_use` (it has printed, so it is archived rather than deleted). 404 for none."
+        "`in_use` (it has printed, so it is archived rather than deleted). Its "
+        "`type_suppliers` carry each product's newest price point, its `price_per_kg` and "
+        "its `currency`, from ScadBuddy's costing service; when that service does not answer "
+        "the read still succeeds, the three are null and `prices_unknown` is true. 404 for "
+        "none."
     ),
 )
-async def get_spool(filament: FilamentDep, spool_id: UUID) -> m.SpoolDetail:
-    found = await asyncio.to_thread(filament.spools.detail, spool_id)
+async def get_spool(
+    filament: FilamentDep, inventory: InventoryDep, spool_id: UUID
+) -> m.SpoolDetail:
+    prices = spool_pricer(inventory.core, "the suppliers' prices are unknown")
+    found = await asyncio.to_thread(filament.spools.detail, spool_id, prices.newest)
     if found is None:
         raise _no_spool(spool_id)
     return found
@@ -2709,15 +2717,23 @@ async def list_events(
     summary="Summarise the inventory",
     description=(
         "The unarchived spools in total: their number, grams left, the value of those "
-        "grams at each spool's cost per kg (`null` when none has a cost), the stock by "
+        "grams (`value_left`: Go's cost of each spool's grams left, its own cost per kg above "
+        "0, else its type's, else `filament_default_cost_per_kg`, summed to the cent; `null` "
+        "when none has a cost or, with `value_unknown` true, when Go did not answer), the "
+        "stock by "
         "material, how many sit in a printer's tray (a place with `printer_id` set), how "
         "many are low on stock, how many still need a type, and `consumed_g`: the grams "
         "of every spool's plates, archived ones too, a plate SB and Bambuddy both booked "
         "counted once."
     ),
 )
-async def get_summary(filament: FilamentDep) -> m.InventorySummary:
-    return await asyncio.to_thread(filament.spools.summary)
+async def get_summary(filament: FilamentDep, inventory: InventoryDep) -> m.InventorySummary:
+    return await asyncio.to_thread(filament.spools.summary, _values(inventory))
+
+
+def _values(inventory: InventoryComponent) -> Pricer:
+    """Go's prices for one value read (`filament/values.py`), made on the event loop."""
+    return spool_pricer(inventory.core, "the spools' values are unknown")
 
 
 #: The longest range the metrics routes read: three years, one leap day included.
@@ -2751,15 +2767,18 @@ def _range(since: date | None, until: date | None, default_days: int) -> tuple[d
         "matched. `series` is the grams left after each event, oldest first, the readings "
         "the grams anchored on marked `anchor` (at most 500 points). `metrics` is the "
         "spool's use, waste (`wasted_g`: failed and cancelled plates; `non_print_waste_g`: "
-        "the grams of its `non_print_waste` events, apart), cost used and value left (in "
-        "`currency`, the shop's), burn "
+        "the grams of its `non_print_waste` events, apart), cost used and value left (Go's "
+        "cost of those grams, in `currency`, the shop's; `null` with `value_unknown` true "
+        "when Go did not answer), burn "
         "rate over the last `window_days` and empty day, days since opened and last use, "
         "hours outside dry storage and AMS error; `type_ams_error` is the AMS error over "
         "every spool of its type. 404 for no such spool."
     ),
 )
-async def get_spool_history(filament: FilamentDep, spool_id: UUID) -> mm.SpoolHistory:
-    found = await asyncio.to_thread(filament.metrics.history, spool_id)
+async def get_spool_history(
+    filament: FilamentDep, inventory: InventoryDep, spool_id: UUID
+) -> mm.SpoolHistory:
+    found = await asyncio.to_thread(filament.metrics.history, spool_id, _values(inventory))
     if found is None:
         raise _no_spool(spool_id)
     return found
@@ -2789,7 +2808,8 @@ async def get_forecast(filament: FilamentDep) -> mm.Forecast:
     summary="Stock, consumption and waste",
     description=(
         "The unarchived spools' stock (spools, grams left and value in `currency`, the "
-        "shop's) by `dimension` (`material`, `brand`, `type`, `supplier` or `location`; "
+        "shop's: Go's cost of each spool's grams left, `null` with `value_unknown` true when "
+        "Go did not answer) by `dimension` (`material`, `brand`, `type`, `supplier` or `location`; "
         "default `material`); the grams used and wasted (failed and cancelled plates) "
         "per `bucket` (`week` from Monday or `month`; default `month`) and dimension, from "
         "`since` to `until`, both included (default the 180 days before today); and the "
@@ -2804,13 +2824,16 @@ async def get_forecast(filament: FilamentDep) -> mm.Forecast:
 )
 async def get_metrics(
     filament: FilamentDep,
+    inventory: InventoryDep,
     dimension: mm.Dimension = "material",
     bucket: mm.Bucket = "month",
     since: date | None = None,
     until: date | None = None,
 ) -> mm.InventoryMetrics:
     start, end = _range(since, until, 180)
-    return await asyncio.to_thread(filament.metrics.inventory, dimension, bucket, start, end)
+    return await asyncio.to_thread(
+        filament.metrics.inventory, dimension, bucket, start, end, _values(inventory)
+    )
 
 
 @router.get(
@@ -2843,9 +2866,10 @@ async def get_purchasing_metrics(
     description=(
         "Per material number (a spool type's `code`, which Bambuddy calls `material_number`, "
         "case folded; `key` `null` for untyped spools, listed last): every type of that code "
-        "with `archived`, the unarchived spools, their grams left and their value at each "
-        "spool's cost per kg (else the default cost; `null` when none has a cost) in "
-        "`currency`, the shop's; and `used_g` and `wasted_g`, the grams of the plates that "
+        "with `archived`, the unarchived spools, their grams left and their value (Go's cost "
+        "of each spool's grams left; `null` when none has a cost, or with `value_unknown` "
+        "true when Go did not answer) in `currency`, the shop's; and `used_g` and "
+        "`wasted_g`, the grams of the plates that "
         "ended from `since` to `until`, both included (default the 180 days before today), "
         "counted as `GET /filament/metrics` counts consumption: archived spools too, a plate "
         "SB and Bambuddy both booked once, failed and cancelled plates also as waste. A "
@@ -2854,10 +2878,15 @@ async def get_purchasing_metrics(
     ),
 )
 async def get_material_number_stats(
-    filament: FilamentDep, since: date | None = None, until: date | None = None
+    filament: FilamentDep,
+    inventory: InventoryDep,
+    since: date | None = None,
+    until: date | None = None,
 ) -> mm.MaterialNumberStats:
     start, end = _range(since, until, 180)
-    return await asyncio.to_thread(filament.metrics.material_numbers, start, end)
+    return await asyncio.to_thread(
+        filament.metrics.material_numbers, start, end, _values(inventory)
+    )
 
 
 @router.get(
@@ -2869,9 +2898,10 @@ async def get_material_number_stats(
         "0) come to per kg of filament when each spool holds `net_weight_g` grams: "
         "`cost_per_kg` with all three in (what an invoice line gives its spools), and "
         "`price_per_kg` with shipping out (a price point's basis). Money is a decimal string "
-        "of at most four places, the results rounded half up to four, in `currency`, the "
-        "shop's (`orders_currency`). It writes nothing. 422 for an unknown parameter, an "
-        "amount out of bounds or a cost per kg of 10^8 or more (`cost_too_high`). Go's "
+        "of at most four places, the results rounded once to four places, half to even, in "
+        "`currency`, the shop's (`orders_currency`). It writes nothing. 422 for an unknown "
+        "parameter, an amount out of bounds or a cost per kg of 10^8 or more "
+        "(`cost_too_high`). Go's "
         "`/inventory/cost-per-unit` with `uom=g` works it out."
     ),
 )
@@ -2945,17 +2975,20 @@ async def get_inventory(
     summary="One spool's stock and price, and its filament's",
     description=(
         "What a filament hover card shows (#785): the spool's grams left, its tray and its "
-        "effective `cost_per_kg`, the value of what is left and, with `grams`, what those "
-        "grams cost; and every unarchived spool of the same filament (effective material, "
+        "`cost_per_kg` (Go's: its own above 0, else its type's, else "
+        "`filament_default_cost_per_kg`), the value of what is left and, with `grams`, what "
+        "those grams cost; and every unarchived spool of the same filament (effective material, "
         "subtype, brand and `#RRGGBBAA`, so a translucent spool is not an opaque one's) with "
         "their total grams left and where they are loaded. An archived spool is still "
-        "summarised. With no cost per kg every price and cost is `null`. Each spool is placed "
+        "summarised. With no cost per kg, or with `value_unknown` true (Go did not answer), "
+        "every price and cost is `null`. Each spool is placed "
         "as `GET /filament/inventory` places it. 404 for no such spool."
     ),
 )
 async def get_spool_summary(
     filament: FilamentDep,
     store: SettingsStoreDep,
+    inventory: InventoryDep,
     spool_id: UUID,
     grams: Annotated[
         float | None,
@@ -2963,7 +2996,9 @@ async def get_spool_summary(
     ] = None,
 ) -> m.FilamentSpoolSummary:
     assignments = await _assignments(store, filament.assignments)
-    found = await asyncio.to_thread(filament.inventory.summary, spool_id, grams, assignments)
+    found = await asyncio.to_thread(
+        filament.inventory.summary, spool_id, grams, assignments, _values(inventory)
+    )
     if found is None:
         raise _no_spool(spool_id)
     return found

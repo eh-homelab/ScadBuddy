@@ -26,6 +26,56 @@ settings for a filament. The design is the
 [filament-management spec](../superpowers/specs/2026-11-14-filament-management-design.md).
 The repo skill `.claude/skills/filament-intake` covers adding purchased spools.
 
+### The price book follows the spools
+
+The price book holds one cost per kg for each filament (Filament → Types). Quotes and job
+costs use it ([orders-and-quotes.md](orders-and-quotes.md)). You do not need to update it.
+When a spool, a spool type or a price setting changes, ScadBuddy imports the price book
+again from the spools (#9301). A price setting is `price_book_spool_cost`,
+`price_book_auto_update`, `filament_default_cost_per_kg` or `orders_currency`: a write of
+the settings (`settings.changed` section `connection`) starts the import, and a save of the
+print dialog's remembered choices starts none.
+
+- **Each spool's cost:** its own cost per kg when it is above 0. Else its type's default
+  price. Else the setting `filament_default_cost_per_kg`. So a free spool (cost 0) does not
+  make a colour free.
+- **A spool's value left uses the same cost** (#9301). The inventory summary, the spool's
+  history (cost used and value left), the hover card, the Metrics tab's stock and material
+  numbers, and the `scadbuddy_filament_stock_value` gauge ask Go's costing
+  (`InventoryCore.costs`, a use query of each spool's grams left) once per read
+  (`backend/scadbuddy/filament/values.py`). Python sums Go's answers and rounds each
+  total it shows once. The summary and the metrics value an empty spool at 0 without
+  asking Go. A spool's hover card asks Go for its cost per kg even when it is empty, and
+  shows no value when the spool has no cost. When Go does
+  not answer within `COST_READ_SCHEDULE_TO_CLOSE` (`backend/scadbuddy/inventory/core_client.py`),
+  the read still answers: every value is null and the response says
+  `value_unknown: true`, and the gauge has no series rather than a wrong 0.
+- **One filament's cost** comes from all its unarchived spools. The setting
+  `price_book_spool_cost` selects the rule:
+  - `average` (the default): the average of the spool costs, weighted by the grams left on
+    each spool. When no spool has grams left, the plain average.
+  - `newest`: the cost of the highest-numbered spool that has a cost.
+- **A small change keeps the cost.** When the new cost is less than 0.01 per kg from the
+  price book's cost, the price book keeps its cost (`costing.KeepTolerance` in
+  `tools/go/core/internal/costing`). So a change of less than a cent per kg (rounding, or a
+  print from spools of one price) does not reprice a colour. A storefront price is not lost when
+  a cost moves: its slice is keyed without cost, and each read prices it with the book as it
+  stands ([orders-and-quotes.md](orders-and-quotes.md)).
+- **A cost you set by hand stays.** The import does not change it. The price book's
+  Filaments table shows "set by hand" under such a cost. To give the row back to the
+  import, click **Use spools' cost** on its row. The next import sets its cost from the
+  spools. You can also send `cost_source: "import"` in
+  `PATCH /api/v1/orders/price-book/filaments/{id}`, or call the assistant's `price_book_set`
+  tool with `filament` holding the row's `filament_id` and `cost_source: "import"`. The
+  import report says "cost kept ..., as set by hand" for each row it held (`kept_manual`).
+- **Rows from before the import was automatic.** The migration that added `cost_source`
+  marks a row `manual` when no import ever linked it to spools (no `spool_colour` and no
+  `spool_ids`). It marks every other row `import`.
+- **To stop the updates,** turn off the setting `price_book_auto_update`. Turn it on again
+  and ScadBuddy imports once.
+
+The design is [the costing design](../superpowers/specs/2026-12-01-costing-plumbing-design.md).
+
 ## How it works
 
 The spools and the ledger live in the `filament_*` tables, written by the API. The print
@@ -92,6 +142,13 @@ digits matches a spool's open tag that holds it, with `:` and `-` left out, so `
 finds tag `04A1B2…`. The agent's `filament_spool_list` `q` does the same. Its bulk tools are
 `filament_spools_bulk_update` and `filament_spools_bulk_archive`.
 
+A tag's History on the Tags tab has "Show raw dump" when a complete read of the tag was stored
+(its `raw_blob`, #8271; `components/filament/TagDumpView.tsx`). It shows the dump as hex, block
+by block in the tag's 16 sectors, with each data block as text beside it. A sector's key block
+is never stored, and the view says so. The dump comes from core's
+`GET /filament/tags/{id}/dump` (`tools/go/core/internal/tagreads/dump.go`), which reads the
+`tag_dump` blob the tag's `raw_blob` names from the blob store.
+
 Tray changes and print ends are recorded when a printer report is written
 (`backend/scadbuddy/filament/capture.py`). They are not a workflow of their own.
 
@@ -106,7 +163,7 @@ the result in the type's cost field, and Save writes it. The Metrics tab's "By m
 number" section reads `GET /filament/metrics/material-numbers`
 (`MetricsStore.material_numbers`). A material number is a type's code, case folded, which
 Bambuddy calls `material_number`; archived types of the same code count under it. Each row
-gives the types, the spools in stock, their grams and value at cost, and the grams the
+gives the types, the spools in stock, their grams and value at cost (Go's, as above), and the grams the
 range's prints used, counted as the Consumption chart counts them. The agent reads them
 with `cost_per_unit` (`filament_cost_per_kg` is its alias for one release, #9011) and
 `filament_material_number_stats`.
@@ -423,7 +480,9 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   when that route is missing (G3), so the worker-side block works only once
   `SCADBUDDY_CORE_AREAS` names `unknown-trays`.
 - **The owner is asked** in four places: the "Needs you" list (a source with the agent requests,
-  the flow grants and the pairings, read every 15 s), Filament → Locations, the page of a place,
+  the flow grants and the pairings, read again on each `needs_you.changed` of the unknown trays,
+  which database triggers publish for the writes that change the list,
+  `frontend/src/lib/followedRead.ts`), Filament → Locations, the page of a place,
   and the print dialog's verdict. All four open one dialog. The assistant has two tools:
   `filament_unknown_trays` and `filament_unknown_tray_resolve`.
 - **The dialog's weight** (#8760) is "Weight on the scale (g)": the whole spool as it goes into
@@ -795,10 +854,23 @@ a `url` record whose path ends `/x/<code>` (a printed label) or a `text` record 
 or `S-142`, or a `scadbuddy:spool:<id>` text (`next` `open_code`, with `resolved` in the
 `GET /codes/{code}` shape; `backend/scadbuddy/filament/tag_codes.py`); else it offers to bind
 the tag or make a spool from what the tag says (OpenSpool or OpenTag3D). A code that names no
-row is a new tag. For a Bambu MIFARE read that no spool holds, core also answers
-`candidates` (#8633): at most 10 unarchived spools the tag may belong to, ranked, each with its
-`reasons`. The "New tag" card lists them above "Create a spool", each with a "This is spool #N"
-button that binds the tag (`bind_spool_id`). An OpenSpool write holds the published keys of
+row is a new tag. For a read that answers `bind_or_create` (a Bambu MIFARE read, or an NDEF
+read), core also answers `candidates` (#8633, #8472;
+`tools/go/core/internal/tagreads/candidates.go`): the unarchived spools the tag may belong to,
+at most `unknowntrays.CandidateLimit`, ranked, each with its `reasons`. The spool of the tag's
+latest ended binding is first (`last_bound`, with `unbound_at`). Then come the spools seen
+with the tag's tray UUID, the spools whose type has a slicer preset for the tag's Bambu code
+and the tag's colour (`same_code`), the spools of the tag's material and colour
+(`same_colour`), and then the unknown-tray order of #7143. A tag that gives no material and no
+colour lists only the spools from its history. Each candidate's `in_tray` names the printer
+and slot of the AMS tray that is its place, else null. The "New tag" card says "No spool holds
+this tag." and lists the candidates first, each with a "This is spool #N" button that binds the
+tag (`bind_spool_id`); the tag's fields, "Create a spool from this tag" and "Bind to a spool"
+come below them. A Bambu tag's draft also holds its Bambu colour code (#8271): core asks the
+API for the one code of Bambu Studio's colour table whose material ID is the tag's and
+whose colours begin with the tag's colours (alpha left out), and puts it in the spool property `colour_code`, with the table's name
+of the colour as `colour_name`. With no such code, or more than one, the draft has neither. The
+spool made from the draft keeps both. An OpenSpool write holds the published keys of
 [openspool.io/rfid.html](https://openspool.io/rfid.html) and every extended key of
 [SnapmakerU1-Extended-Firmware `docs/design/openspool.md` @ 8cb0b4e1](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/8cb0b4e1b1d8f235ca067c0e8a5cabc0197aa11f/docs/design/openspool.md)
 the spool has a value for (`subtype`, `bed_min_temp`, `bed_max_temp`, `alpha`,
@@ -818,6 +890,27 @@ label) first asks `GET /tasks?code=<code>`. When an open task waits for that cod
 opens `/x/<code>`, which shows the task first; this does not need the switch (#8550,
 `frontend/src/lib/waitingTask.ts`). When no task waits, or the read of the tasks fails, the page
 acts as it did before.
+
+While the "Scan code" camera is on, each tap also takes a photo and the phone's place (#8271,
+`frontend/src/components/filament/scan/scanCamera.ts` `scanOfRead`). Both depend on the camera:
+with the camera off, or with no camera, the page asks for no place and takes no photo, and the
+read goes with neither. The camera stays as the person set it. With the camera on, the page asks
+for one GPS fix and takes a still of the preview (`capture('nfc')`), which uses that same fix. It
+stores the photo, reads any code in it and lists it under "Codes scanned". Then it posts the read
+with `image` (the stored photo's `{key, media_type}`, never its bytes) and `location`. The fix
+waits at most `LOCATION_WAIT_MS`. `READ_PHOTO_WAIT_MS` bounds how long a tap waits for its photo.
+A photo or a fix that is refused, fails or comes late is left out, and the read goes without it.
+A photo that comes after that wait is not on the read, but it is still stored and listed under
+"Codes scanned". Core checks the photo and the place before it records anything
+(`tools/go/core/internal/tagreads/tagreads.go` `serve`). So when it refuses either (422
+`image_not_found`, a shape error on `image` or `location`, or the 500 "the photo could not be
+checked"), the page posts the read again without them, and the tap's later reads (a MIFARE read's
+plain read) go without them too. Any other 5xx can come after core recorded the read, so the page
+does not post again. While a tap waits, "This session's reads" says "Reading the tag…". Each read's row shows its photo, or the NFC mark
+when it has none. Core keeps the photo and the place on the read's `filament_tag_reads` row. The
+read history shows them only to the person who made the read
+(`tools/go/core/internal/tagreads/history.go` `mayView`). The mock route checks both as core does
+(`frontend/src/mocks/features/filament/tags.ts` `scanRefusal`).
 
 A new spool label's QR code holds the address of its code, `<label base>/x/S-<n>`, as a place
 label does, so a phone camera opens it (#8550, `labelSheet.ts` `spoolPayload`). The label base
@@ -844,6 +937,29 @@ job is never cancelled or expired: it ends with the write's result (its read-bac
 page's error), or, when none comes within 10 minutes of the backup, `failed` with `result.code`
 `no_read_back` (the tag may hold the new records, and its backup can restore it). The agent
 waits for either.
+
+### A spool draft from a photo of its label (#8069)
+
+The person shows the assistant a photo of a spool's label (plan
+`docs/superpowers/plans/2026-12-01-label-photo-draft.md`). The assistant reads the label's text
+itself and calls `filament_label_draft` with what it says: brand, material, variant, colour name
+or hex, weight, diameter and temperatures. To read a QR code or a barcode, the tool also takes the
+photo from the session's workspace (`workspace_path` with its `workspace_sha256`). The agent
+streams the bytes to `POST /api/v1/scan/images` and sends only the key. A photo sent in the chat is
+not in the workspace: the person adds it in the panel's Files, or the assistant gives a code's text
+as `codes`.
+
+Core answers the draft at `POST /api/v1/scan/label-drafts` (area `scan`, `scan/label.go` over
+`tools/go/core/internal/labeldraft`; how it matches: `tools/go/core/README.md`, "Code scans"). It
+decodes the photo, records it as a scan (source `file`), and resolves each code. A code's JSON
+fills the label in place of the text the assistant read; a URL is answered as it is; a ScadBuddy
+code that names a spool answers `existing`. Each name is matched to the catalog with a fuzzy match,
+and a spool type of the matched material, brand and subtype is found by its colour. The answer
+shows each match with its score and the other rows to choose from.
+
+Nothing makes the spool until the person says yes. The tool's description tells the assistant to
+show the draft, ask the person, and only then call `filament_spool_upsert` with the draft as its
+`fields`.
 
 ### The swap wizard (#7168)
 
@@ -993,6 +1109,48 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   upsert that changes only properties skips the row PATCH, so `updated_at` and the
   Bambuddy sync do not change.
 
+### Sources and confidence (#8070)
+
+Plan: [2026-12-01-catalog-source-confidence.md](../superpowers/plans/2026-12-01-catalog-source-confidence.md).
+
+A catalog value and a catalog colour say where they come from and how exact they are.
+
+- A material's values are number properties of the `material` entity. The migration adds the
+  usual datasheet keys to the `material` schema: `tensile_strength`, `elongation_at_break`,
+  `flexural_strength`, `flexural_modulus`, `heat_deflection_temp` and `impact_strength`. Each
+  key's description gives the usual unit and test (ISO 527, ISO 178, ISO 75, ISO 179). A key
+  that the schema has already keeps its own definition
+  (`backend/scadbuddy/migrations/20261202T0412Z_catalog_value_basis.sql`).
+- Any property can have a detail: `unit`, test `method` and `basis` (`datasheet`, `measured`
+  or `approximate`). `null` is not known. `PATCH /entities/{ref}/properties` writes it in
+  `detail`, beside `set` or alone. A detail needs a value after the patch, else 422
+  `bad_property_value`. `GET` returns the detail on each property
+  (`backend/scadbuddy/entities/properties.py` `PropertyDetail`).
+- A new value clears its old detail when the same write gives no new detail. The trigger
+  `entity_properties_clear_detail` does this, so Go's item writes and the row routes'
+  `properties` follow the rule too. The same value again keeps the detail. A detail-only
+  write adds no history event; the history keeps values only.
+- A catalog colour has `rgba_basis`: `official` (the maker's own table), `measured` (read
+  with an instrument), `corrected` (a person fixed the maker's wrong hex) or `approximate`.
+  The first three are exact. A sync writes its source's basis (`colour_catalog.py`
+  `BASIS_OF_SOURCE`): Bambu Studio's colour codes are `official`; filamentcolors.xyz is
+  `measured`, because it reads each printed swatch with a colorimeter
+  ([its About page](https://filamentcolors.xyz/about/)); Bambuddy's catalog is `approximate`.
+- `vendor_rgba` keeps the maker's wrong hex beside a corrected `rgba`. A save that sets
+  `rgba_basis` to `corrected` with a new `rgba`, and sends no `vendor_rgba`, keeps the old
+  `rgba` as `vendor_rgba` when the row has none. A person's new `rgba` with no basis is
+  `approximate`. A change of `rgba_basis` makes the row the person's, so no sync writes it
+  again (`backend/scadbuddy/filament/catalog.py` `_SYNCED_VALUES`, `CatalogStore.update`).
+- UI: an exact colour has a solid swatch and an approximate one a dashed ring
+  (`frontend/src/components/filament/RgbaSwatch.tsx` `approximate`). The Colours catalog says
+  how each hex is known and shows the maker's wrong hex. Its form has "How the colour is
+  known" and "The maker's wrong hex"; a new hex sets the basis to Approximate until the person
+  picks another. The catalog colour picker marks an approximate colour. A material's edit area
+  has "Values and sources": each number value with its unit, test method and source, edited
+  in place. A datasheet or measured value has a solid badge, an approximate one a dashed badge
+  (`frontend/src/components/entities/ValueSources.tsx`).
+- Agent: `entity_property_set` takes `detail` (`agent/src/tools/entities.ts`).
+
 ## Code
 
 - Routes:
@@ -1029,6 +1187,9 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
 - Workflows:
   - `backend/scadbuddy/workflows/spool_refresh.py:104`;
   - `filament_sync.py:68`, `filament_pull.py:43`, `sensor_notify.py:58`.
+- A spool draft from a label photo (#8069): `tools/go/core/internal/labeldraft` and
+  `tools/go/core/internal/scan/label.go`; the agent tool `filament_label_draft` in
+  `agent/src/tools/filament.ts`, over `agent/src/api/labelDrafts.ts`.
 - Agent tools: `agent/src/tools/filament.ts`, `filamentPurchasing.ts` (the colour table, and the purchasing aliases of `purchasing.ts`), `traySpools.ts`, `printerSlots.ts`,
   `printerKProfiles.ts`, `printerCommand.ts` (a printer command's 202, followed or read with `printer_command_get`).
 
@@ -1052,7 +1213,10 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
 - The old spool overlay and native spool tables were dropped
   (`backend/scadbuddy/migrations/20261118T1235Z_drop_native_spool_tables.sql`).
 - Settings: `spool_overlay_refresh_seconds` (the refresh Schedule), `filament_sync`,
-  `filament_low_stock_pct`, `filament_default_cost_per_kg`, `profile_fetch_nozzles`,
+  `filament_low_stock_pct`, `filament_default_cost_per_kg`,
+  `price_book_spool_cost` (`average`, weighted by grams left, or `newest`),
+  `price_book_auto_update` (on by default: a change to a spool, a spool type or a setting
+  updates the price book; a cost set by hand stays), `profile_fetch_nozzles`,
   `filament_preset_mirror`,
   `filament_drying_temp_c` and `filament_drying_hours` (#7156: the drying a spool is offered
   when its spool, type, subtype and material set none; empty by default, so none is offered),
@@ -1102,9 +1266,23 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   inventory list of the kind's items). A code
   opens at `/x/<code>` (`frontend/src/pages/CodePage.tsx`; route `GET /api/v1/codes/{code}`,
   `backend/scadbuddy/api/codes.py`). Any case works, with or without the dash. A number is
-  never reused, and an archived thing still resolves. A `/x/<text>` that names nothing and has
-  no code shape (a maker's barcode), and the scan page's "Search spools for" link, go to the
-  Spools tab's search with `from=scan`, which opens the spool when only one matches (#8372).
+  never reused, and an archived thing still resolves. A text with no code shape (a lot, a
+  maker's barcode) names the one spool, spool type, place, item or item kind whose property
+  value equals it (#8470): a text value, or one text of a list, in any case, and 8 to 14
+  digits as a GTIN-14. At least 4 characters; a number or yes/no value never matches. One live
+  match wins over archived ones. Two or more live matches, or no live match and two or more
+  archived ones, name nothing. The route and core's code scans (`tools/go/core/internal/codes/resolve.go`
+  `resolveValue`) both do this. A `/x/<text>` that names nothing and has no code shape, and
+  the scan page's "Search spools for" link, go to the Spools tab's search with `from=scan`,
+  which opens the spool when only one matches (#8372). That search lists the highest spool
+  number first, which is the newest spool, since a lot is often on many spools.
+- Saving a scanned code (#8470, `frontend/src/components/filament/scan/SaveCode.tsx`): on the
+  scan page, a scanned code that names nothing and has no code shape offers "Add `<code>` to
+  Spool #N as …" for the spool the page opened last: by a tag read, by a code in a photo, or
+  by a pick ("Choose a spool"). The keys are the spool's text and list keys, then `gtin` and
+  `mpn`, then "Another key". A list key gets the code once; a text key takes the code, and
+  its button names the value it replaces. A code of 8 to 14 digits can go onto the spool's
+  type as a GTIN too. The write is `PATCH /api/v1/entities/{entity}/properties`.
 - Printer places: a printer has its own place (`filament_locations.printer_root`, kind
   "Printer"). Its AMS units and external holder hang under it
   (`LocationStore.ensure_printer_on`, `backend/scadbuddy/filament/locations.py`). A printer
@@ -1268,6 +1446,8 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   the #7151 operations in `components/filament/BulkBar.test.tsx`, `pages/filament/LocationPage.test.tsx`,
   `pages/filament/SpoolsTab.search.test.tsx` and `pages/filament/TagsTab.test.tsx`.
 - Agent: `agent/test/printerSlots.test.ts`, `agent/test/printerKProfiles.test.ts`.
+- A spool draft from a label photo (#8069): the Go tests in `tools/go/core/internal/labeldraft/`
+  and `tools/go/core/internal/scan/label_test.go`, and `agent/test/labelDraft.test.ts`.
 
 ## Limits and known issues
 

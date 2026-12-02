@@ -15,8 +15,12 @@ import {
   type InvoiceLine,
   type InvoicePatch,
   type LineCandidates,
+  type ZeroCostValue,
   type Supplier,
+  zeroCostRefusal,
 } from '../../../api/purchasing'
+import { ZeroCostFields } from '../../../components/inventory/purchasing/ZeroCostFields'
+import { useTypeFacts, zeroCostBody, zeroCostHints, zeroLines, type ZeroCostAsked, type ZeroCostText } from '../../../components/inventory/purchasing/zeroCost'
 import { AmendDialog } from '../../../components/inventory/purchasing/AmendDialog'
 import { InvoiceFile } from '../../../components/inventory/purchasing/InvoiceFile'
 import { InvoiceImport } from '../../../components/inventory/purchasing/InvoiceImport'
@@ -47,7 +51,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-7xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <Link to={inventoryPaths.invoices} className="mb-3 inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground">
           <ChevronLeftIcon className="size-3.5" /> Invoices
         </Link>
@@ -93,6 +97,9 @@ export function InvoicePage() {
   const [asking, setAsking] = useState<'confirm' | 'delete' | null>(null)
   const [busy, setBusy] = useState(false)
   const [refusal, setRefusal] = useState<string | null>(null)
+  // The $0 lines' values the confirm sends (#9301), and the lines a refused confirm named.
+  const [zeroTexts, setZeroTexts] = useState<Record<number, ZeroCostText>>({})
+  const [zeroAsked, setZeroAsked] = useState<ZeroCostAsked | null>(null)
   // On a phone the file starts folded, so the form leads; from `lg` it stands beside the form.
   const [fileOpen, setFileOpen] = useState(() => typeof matchMedia !== 'function' || matchMedia('(min-width: 1024px)').matches)
 
@@ -119,6 +126,8 @@ export function InvoicePage() {
   const focusHeading = useRef(false)
 
   const guard = useLeaveGuard(dirty)
+  const free = invoice?.status === 'draft' ? zeroLines(invoice.lines, items, offers, zeroAsked, invoice.minor_exponent) : []
+  const typeFacts = useTypeFacts(free)
 
   useEffect(() => {
     let live = true
@@ -126,6 +135,8 @@ export function InvoicePage() {
     setLoadError(null)
     setFailed(false)
     setSaveError(null)
+    setZeroTexts({})
+    setZeroAsked(null)
     sent.current += 1
     getInvoice(id).then(
       (found) => {
@@ -299,6 +310,8 @@ export function InvoicePage() {
       // The line ids are learnt from every lines answer: a header save sent after this one
       // carries no row keys, so a later refetch needs this map to place the server figures.
       remember(saved, sending.map((row) => row.key))
+      // A refused confirm named the lines as they were: the saved lines are asked about afresh.
+      setZeroAsked(null)
       if (seq === sent.current) {
         setInvoice(saved)
         setSavedKeys(sending.map((row) => row.key))
@@ -384,13 +397,15 @@ export function InvoicePage() {
     if (Object.keys(found).length === 0) timer.current = setTimeout(() => void flush(), SAVE_DELAY_MS)
   }
 
-  async function confirm() {
+  async function confirm(zeroCost: ZeroCostValue[]) {
     setBusy(true)
     setRefusal(null)
     const page = id
     try {
-      const made = await confirmInvoice(page)
+      const made = await confirmInvoice(page, zeroCost)
       if (here.current !== page) return
+      setZeroTexts({})
+      setZeroAsked(null)
       setSpoolsCurrent(false)
       setInvoice(made)
       setDirty(false)
@@ -398,7 +413,10 @@ export function InvoicePage() {
       setAsking(null)
       readSpools()
     } catch (cause) {
-      if (here.current === page) setRefusal(message(cause, 'The invoice could not be confirmed. Try again.'))
+      if (here.current !== page) return
+      const asked = zeroCostRefusal(cause)
+      if (asked) setZeroAsked(asked)
+      setRefusal(asked ? 'Some lines cost nothing: say what each is worth below.' : message(cause, 'The invoice could not be confirmed. Try again.'))
     } finally {
       if (here.current === page) setBusy(false)
     }
@@ -470,6 +488,8 @@ export function InvoicePage() {
                     ? `The total is ${format(invoice.difference ?? '0')} off the lines and shipping. Fix a price, the tax or the shipping.`
                     : null
   const counts = confirmCounts(rows)
+  const zeroHints = zeroCostHints(free, zeroTexts, typeFacts, invoice.minor_exponent)
+  const zeroCost = zeroCostBody(free, zeroTexts, typeFacts, invoice.minor_exponent)
 
   return (
     <Shell>
@@ -591,6 +611,7 @@ export function InvoicePage() {
               {plural(counts.stock, 'line receives', 'lines receive')} stock ({plural(counts.adopted, 'row', 'rows')} adopted), {plural(counts.proposed, 'new item', 'new items')}, {plural(counts.prices, 'price point', 'price points')}. After this the lines are frozen; the note, the file and the links can change, and Amend adds lines.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {free.length > 0 && <ZeroCostFields lines={free} texts={zeroTexts} facts={typeFacts} hints={zeroHints} currency={invoice.currency} disabled={busy} onChange={setZeroTexts} />}
           {refusal && (
             <p role="alert" className="text-[13px] text-warn">
               {refusal}
@@ -599,10 +620,10 @@ export function InvoicePage() {
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              disabled={busy}
+              disabled={busy || zeroCost === null}
               onClick={(event) => {
                 event.preventDefault()
-                void confirm()
+                if (zeroCost) void confirm(zeroCost)
               }}
             >
               Confirm invoice

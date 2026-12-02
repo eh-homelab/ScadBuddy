@@ -1,5 +1,15 @@
 import { HttpResponse, http } from 'msw'
-import type { ContinueTold, FleetHost, FleetMachine, FleetRotation, FleetSession } from '../../api/fleet'
+import {
+  SUMMARY_MAX,
+  trimSummary,
+  type ContinueTold,
+  type FleetChannel,
+  type FleetHost,
+  type FleetMachine,
+  type FleetMessage,
+  type FleetRotation,
+  type FleetSession,
+} from '../../api/fleet'
 
 /**
  * #7994 — the fleet server's `GET /api/sessions`, `GET /api/rotations` and
@@ -9,11 +19,25 @@ import type { ContinueTold, FleetHost, FleetMachine, FleetRotation, FleetSession
  * `CONTINUE_EVERY_MS` with a 429. Machines `LAPTOP` and `BUILDER`, sessions on one or both of them (one stale),
  * and rotations newest first. `setFleetAbsent()` answers as a host that does not route the path (a plain
  * 404), and `setRotationsAbsent()` as a fleet server that has no rotations route yet.
+ *
+ * Core's `PUT /api/v1/fleet/sessions/{id}/summary` (#8613, `tools/go/core/internal/fleet/summary.go`)
+ * edits a session's summary as core does: trimmed of Go's space (`trimSummary`), an empty text clears it, a control character
+ * other than a newline or more than `SUMMARY_MAX` characters is a 422, and a session in
+ * `OTHERS_SESSIONS` (another person's) or unknown is a 404.
+ *
+ * Fleet chat's reads (#9465, `chat.go`): `GET /api/channels` and
+ * `GET /api/messages` (`channel`, `before`, `limit`; the newest first). `agent-fleet`
+ * holds more than one page, a reference channel holds a post from the virtual sender `github`,
+ * and `quiet` holds none. `postChatMessage` adds a message, as a session's send would;
+ * `setChatAbsent()` answers as a fleet server with no chat routes yet.
  */
 
 const SESSIONS = '/fleet/api/sessions'
 const ROTATIONS = '/fleet/api/rotations'
 const CONTINUE = '/fleet/api/continue'
+const SUMMARY = '/api/v1/fleet/sessions/:sessionId/summary'
+const CHANNELS = '/fleet/api/channels'
+const MESSAGES = '/fleet/api/messages'
 
 /** The fleet server takes one continue per target in this window. */
 export const CONTINUE_EVERY_MS = 60_000
@@ -65,12 +89,16 @@ export const FLEET_SESSIONS: FleetSession[] = [
   {
     session_id: '3c9bebac-e652-4625-a8da-5b721515d93c',
     handle: '3c9bebac',
+    summary: 'Writing the Cilium BGP plan for the primary cluster.\nNext: the UDM peer config.',
+    summary_updated_at: ago(4),
     last_seen: ago(1),
     hosts: [host(LAPTOP, { name: 'clusters-ad', git_branch: 'docs/primary-cilium-bgp-plan', cwd: '/home/elan/repos/eh-homelab/clusters', status: 'shell' })],
   },
   {
     session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980',
     handle: 'c8b24e1d',
+    summary: null,
+    summary_updated_at: null,
     last_seen: ago(2),
     hosts: [
       host(LAPTOP, { git_branch: 'feat/7994-fleet-page', last_seen: ago(2), last_rate_limit_at: ago(90), last_reset_at: new Date(Date.now() + 2 * 3_600_000).toISOString() }),
@@ -80,12 +108,16 @@ export const FLEET_SESSIONS: FleetSession[] = [
   {
     session_id: '5d1e9a04-0b7c-4c55-9e1f-2a3b4c5d6e7f',
     handle: null,
+    summary: 'Running the nightly e2e stack.',
+    summary_updated_at: ago(40),
     last_seen: ago(25),
     hosts: [host(BUILDER, { cwd: null, git_branch: null, cc_version: null, credential: null, last_seen: ago(25), stale: true, pid: null })],
   },
   {
     session_id: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d',
     handle: '9a8b7c6d',
+    summary: null,
+    summary_updated_at: null,
     last_seen: ago(5),
     hosts: [host(LAPTOP, { config_dir: '/home/elan/.claude-2', credential: { id: 'gone', name: null, kind: '', last4: '' }, last_seen: ago(5) })],
   },
@@ -130,10 +162,38 @@ export const FLEET_ROTATIONS: FleetRotation[] = [
   },
 ]
 
+/** The chat's channels and members; the messages carry the rest. */
+export const CHAT_CHANNELS: { name: string; members: string[] }[] = [
+  { name: 'agent-fleet', members: ['3c9bebac', '9a8b7c6d', 'c8b24e1d', 'f00dcafe'] },
+  { name: 'eh-homelab/scadbuddy#9465', members: ['c8b24e1d'] },
+  { name: 'quiet', members: ['9a8b7c6d'] },
+]
+
+/** `agent-fleet`'s messages: more than one page, oldest first, the last minutes ago. */
+function chatSeed(): FleetMessage[] {
+  const out: FleetMessage[] = []
+  const senders = ['3c9bebac', '9a8b7c6d', 'f00dcafe']
+  for (let n = 1; n <= 60; n++) {
+    out.push({ seq: n, from: senders[n % 3]!, channel: 'agent-fleet', text: `Status ${n}: still on the same task.`, sent_at: ago(200 - n * 3) })
+  }
+  out.push(
+    { seq: 61, from: 'c8b24e1d', channel: 'eh-homelab/scadbuddy#9465', text: 'Starting the Chat view.', sent_at: ago(15) },
+    { seq: 62, from: 'github', channel: 'eh-homelab/scadbuddy#9465', text: 'CI failed on eh-homelab/ScadBuddy#9466 (run 77).', sent_at: ago(12) },
+    { seq: 63, from: 'c8b24e1d', channel: 'agent-fleet', text: 'Taking eh-homelab/ScadBuddy#9465.\nIt reads <b>channels</b> as text.', sent_at: ago(4) },
+    { seq: 64, from: 'c8b24e1d', channel: 'agent-fleet', text: 'Pushed the first commit.', sent_at: ago(3) },
+  )
+  return out
+}
+
+/** Sessions another person owns: core answers their summary write 404, as for an unknown one. */
+export const OTHERS_SESSIONS = new Set(['5d1e9a04-0b7c-4c55-9e1f-2a3b4c5d6e7f'])
+
 let sessions: FleetSession[] = FLEET_SESSIONS
 let rotations: FleetRotation[] = FLEET_ROTATIONS
 let absent = false
 let rotationsAbsent = false
+let chatAbsent = false
+let chat: FleetMessage[] = chatSeed()
 /** When each target (`all`, `machine:<id>`, `session:<id>`) was last continued. */
 const continuedAt = new Map<string, number>()
 let seq = 0
@@ -150,12 +210,30 @@ export function setFleetAbsent(): void {
 export function setRotationsAbsent(): void {
   rotationsAbsent = true
 }
+export function setChatAbsent(): void {
+  chatAbsent = true
+}
+/** Adds a channel message, as a session's send would, and is it. */
+export function postChatMessage(channel: string, from: string, text: string): FleetMessage {
+  const message: FleetMessage = { seq: (chat.at(-1)?.seq ?? 0) + 1, from, channel, text, sent_at: new Date().toISOString() }
+  chat = [...chat, message]
+  return message
+}
+
+function channelList(): FleetChannel[] {
+  return CHAT_CHANNELS.map((channel) => {
+    const last = chat.filter((message) => message.channel === channel.name).at(-1)
+    return { name: channel.name, members: [...channel.members].sort(), last_seq: last?.seq ?? null, last_sent_at: last?.sent_at ?? null }
+  }).sort((a, b) => (b.last_seq ?? -1) - (a.last_seq ?? -1) || a.name.localeCompare(b.name))
+}
 
 export function reset(): void {
   sessions = FLEET_SESSIONS
   rotations = FLEET_ROTATIONS
   absent = false
   rotationsAbsent = false
+  chatAbsent = false
+  chat = chatSeed()
   continuedAt.clear()
   seq = 0
 }
@@ -221,6 +299,45 @@ export const handlers = [
     }
     const page = rotations.slice(start, start + limit)
     return HttpResponse.json({ rotations: page, more: rotations.length > start + limit }, { headers: { 'Cache-Control': 'no-store' } })
+  }),
+
+  http.get(CHANNELS, ({ request }) => {
+    if (absent || chatAbsent) return notFound()
+    if (new URL(request.url).search) return problem(400, 'the channels take no query parameter')
+    return HttpResponse.json({ channels: channelList() }, { headers: { 'Cache-Control': 'no-store' } })
+  }),
+
+  http.get(MESSAGES, ({ request }) => {
+    if (absent || chatAbsent) return notFound()
+    const url = new URL(request.url)
+    const name = url.searchParams.get('channel')
+    if (!name) return problem(400, 'give the channel')
+    if (!CHAT_CHANNELS.some((channel) => channel.name === name)) return problem(404, 'no channel has that name')
+    const limit = limitOf(url)
+    if (limit instanceof Response) return limit
+    const beforeText = url.searchParams.get('before')
+    const before = beforeText === null ? Infinity : Number(beforeText)
+    if (!Number.isInteger(before) && before !== Infinity) return problem(400, 'before must be a seq of 1 or more')
+    const older = chat.filter((message) => message.channel === name && message.seq < before).reverse()
+    return HttpResponse.json({ messages: older.slice(0, limit), more: older.length > limit }, { headers: { 'Cache-Control': 'no-store' } })
+  }),
+
+  http.put(SUMMARY, async ({ request, params }) => {
+    const id = String(params.sessionId)
+    const at = sessions.findIndex((session) => session.session_id === id)
+    if (at < 0 || OTHERS_SESSIONS.has(id)) return HttpResponse.json({ status: 404, detail: 'no fleet session of yours has that id', reason: 'unknown-session' }, { status: 404 })
+    const body: unknown = await request.json().catch(() => null)
+    const raw = typeof body === 'object' && body !== null && 'text' in body ? body.text : undefined
+    if (typeof raw !== 'string') return HttpResponse.json({ detail: 'the request did not match the expected shape', errors: [] }, { status: 422 })
+    const text = trimSummary(raw)
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(text) || [...text].length > SUMMARY_MAX) {
+      return HttpResponse.json({ detail: `a summary is plain text of at most ${SUMMARY_MAX} characters`, errors: [] }, { status: 422 })
+    }
+    const summary = text === '' ? null : text
+    const summary_updated_at = new Date().toISOString()
+    sessions = sessions.map((session, index) => (index === at ? { ...session, summary, summary_updated_at } : session))
+    return HttpResponse.json({ session_id: id, summary, summary_updated_at })
   }),
 
   http.post(CONTINUE, async ({ request }) => {

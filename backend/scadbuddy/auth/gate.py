@@ -4,8 +4,9 @@ the ASGI scope, where ``CallerDep`` reads it.
 It refuses nothing itself: a request with neither a session cookie nor a bearer (a
 service credential ``sbsvc_…``, plan phase 4, or a personal access token ``sbpat_…``,
 phase 6) costs no lookup, and one whose lookup fails (the database unreachable) is
-anonymous. ``auth/check.py`` decides once the route is matched: ``observe`` counts what
-``enforce`` refuses (plan phases 3 and 8).
+anonymous. With no live session, Pomerium's signed identity header is checked
+(`auth/front_door.py`, #9444) while its setting is on. ``auth/check.py`` decides once
+the route is matched: ``observe`` counts what ``enforce`` refuses (plan phases 3 and 8).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from starlette.datastructures import Headers
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from scadbuddy.auth.front_door import HEADER as FRONT_DOOR_HEADER
 from scadbuddy.auth.models import (
     ANONYMOUS,
     AuthSession,
@@ -53,6 +55,12 @@ class TokenLookup(Protocol):
     def resolve(self, token: str) -> PersonalToken | None: ...
 
 
+class FrontDoorLookup(Protocol):
+    """`auth/front_door.py` `FrontDoor`: ``source`` names who sent a refused header."""
+
+    def resolve(self, header: str, source: str) -> Person | None: ...
+
+
 #: A service credential's prefix (`auth/service_credentials.py`), in the bearer header.
 SERVICE_PREFIX = "sbsvc_"
 #: A personal access token's (`auth/personal_tokens.py`, #4975 phase 6).
@@ -67,12 +75,14 @@ class AuthGate:
         sessions: Callable[[], SessionLookup],
         credentials: Callable[[], CredentialLookup] | None = None,
         tokens: Callable[[], TokenLookup] | None = None,
+        front_door: Callable[[], FrontDoorLookup] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.app = app
         self.sessions = sessions
         self.credentials = credentials
         self.tokens = tokens
+        self.front_door = front_door
         self._clock = clock
         self._logged_at: float | None = None
         self._unlogged = 0
@@ -111,14 +121,26 @@ class AuthGate:
             return ANONYMOUS if personal is None else personal
         header = headers.get("cookie")
         token = cookie_parser(header).get(SESSION_COOKIE) if header else None
-        if not token:
+        if token:
+            try:
+                session = await asyncio.to_thread(self.sessions().resolve, token)
+            except psycopg.Error as error:
+                self._log_failure(error)
+                return ANONYMOUS
+            if session is not None:
+                return Person(session)
+        # No live session: Pomerium's signed identity (#9444), while its setting is on.
+        assertion = headers.get(FRONT_DOOR_HEADER)
+        if self.front_door is None or not assertion:
             return ANONYMOUS
+        client = scope.get("client")
+        source = client[0] if client else "unknown"
         try:
-            session = await asyncio.to_thread(self.sessions().resolve, token)
+            person = await asyncio.to_thread(self.front_door().resolve, assertion, source)
         except psycopg.Error as error:
             self._log_failure(error)
             return ANONYMOUS
-        return ANONYMOUS if session is None else Person(session)
+        return ANONYMOUS if person is None else person
 
     def _log_failure(self, error: psycopg.Error) -> None:
         now = self._clock()

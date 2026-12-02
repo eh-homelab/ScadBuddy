@@ -13,7 +13,7 @@ import base64
 import binascii
 import contextvars
 import logging
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -33,7 +33,7 @@ from scadbuddy.bambuddy.runs import PrintRun, lan_started_in
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.entities.refs import EntityRef
 from scadbuddy.entities.registry import EntityStore
-from scadbuddy.filament.prints import RunUse, run_uses
+from scadbuddy.filament.prints import RunUse, run_uses, runs_uses
 from scadbuddy.inventory.stock import PartsMoved, parts_moved, parts_moves
 from scadbuddy.orders.models import (
     IMPORT_STUCK,
@@ -54,6 +54,7 @@ from scadbuddy.orders.models import (
     ContactInput,
     CostEntry,
     CostEntryInput,
+    CostSource,
     Customer,
     Filament,
     FilamentEffect,
@@ -190,7 +191,8 @@ class FilamentExistsError(ValueError):
 _CUSTOMER = "id, display_name, company, notes, tags, created_at, updated_at, archived_at"
 _FILAMENT = (
     "id, material, subtype, brand, colour_name, colour, cost_per_kg, density_g_cm3,"
-    " density_profile, alpha, extra_colours, effect, colour_source, archived_at, created_at,"
+    " density_profile, alpha, extra_colours, effect, colour_source, cost_source, archived_at,"
+    " created_at,"
     " updated_at, (spool_colour IS NOT NULL OR cardinality(spool_ids) > 0) AS spool_linked"
 )
 #: What a filament's colour is, as a person or the spool import sets it (#6209).
@@ -549,6 +551,8 @@ class ImportRecord:
     #: numbers at the last import; ``None`` and empty before one.
     spool_colour: str | None
     spool_ids: list[int]
+    #: The record's cost, which `spool_import.book_costs` sends Go as the group's ``keep``.
+    cost_per_kg: Decimal
 
 
 @dataclass(frozen=True)
@@ -907,14 +911,16 @@ class OrderStore:
         conn: Conn | None = None,
         density_profile: str | None = None,
         colour_source: ColourSource = "manual",
+        cost_source: CostSource = "manual",
         spool_colour: str | None = None,
         spool_ids: Sequence[int] = (),
     ) -> Filament:
         """A new record; :class:`FilamentExistsError` for an identity a record in the book
         holds (an archived one frees its identity: the index is partial).
         ``density_profile`` names the slicer preset its density was read from (#6136).
-        ``colour_source`` says who set its colour, and ``spool_colour`` and ``spool_ids``
-        link a record the import made to its spools (#6209)."""
+        ``colour_source`` says who set its colour and ``cost_source`` who set its cost
+        (#9301), and ``spool_colour`` and ``spool_ids`` link a record the import made to
+        its spools (#6209)."""
         values = (
             body.material,
             body.subtype,
@@ -928,6 +934,7 @@ class OrderStore:
             body.extra_colours,
             body.effect,
             colour_source,
+            cost_source,
             spool_colour,
             list(spool_ids),
         )
@@ -936,8 +943,8 @@ class OrderStore:
                 row = c.execute(
                     "INSERT INTO filaments (material, subtype, brand, colour_name, colour,"
                     " cost_per_kg, density_g_cm3, density_profile, alpha, extra_colours,"
-                    " effect, colour_source, spool_colour, spool_ids)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " effect, colour_source, cost_source, spool_colour, spool_ids)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                     f" RETURNING {_FILAMENT}",
                     values,
                 ).fetchone()
@@ -966,7 +973,9 @@ class OrderStore:
         ``density_profile`` names the slicer preset it was read from (#6136); the same
         density sent back, as the editor's save does, keeps its preset. In the same way a
         colour, alpha, stops or effect sent that differs from the record's makes its colour
-        ``manual`` (#6209), unless ``colour_source`` is sent."""
+        ``manual`` (#6209), unless ``colour_source`` is sent, and a ``cost_per_kg`` sent
+        that differs from the record's makes its cost ``manual`` (#9301), unless
+        ``cost_source`` is sent."""
         sent = patch.model_fields_set
         fields: dict[str, Any] = {}
         for name in ("material", "colour", "cost_per_kg", "alpha", "extra_colours"):
@@ -981,6 +990,8 @@ class OrderStore:
                 )
         if patch.colour_source is not None:
             fields["colour_source"] = patch.colour_source
+        if patch.cost_source is not None:
+            fields["cost_source"] = patch.cost_source
         try:
             with self._write(conn) as c:
                 look = {name: fields[name] for name in _LOOK if name in fields}
@@ -994,6 +1005,13 @@ class OrderStore:
                         _differs(name, was[name], value) for name, value in look.items()
                     ):
                         fields["colour_source"] = "manual"
+                if "cost_per_kg" in fields and patch.cost_source is None:
+                    was = c.execute(
+                        "SELECT cost_per_kg FROM filaments WHERE id = %s FOR UPDATE",
+                        (filament_id,),
+                    ).fetchone()
+                    if was is not None and was["cost_per_kg"] != fields["cost_per_kg"]:
+                        fields["cost_source"] = "manual"
                 if "density_g_cm3" in sent:
                     density = fields["density_g_cm3"]
                     fields["density_profile"] = None if density is None else density_profile
@@ -1021,7 +1039,7 @@ class OrderStore:
         spool import to match (#6209)."""
         rows = conn.execute(
             "SELECT id, material, subtype, brand, colour, alpha, extra_colours, effect,"
-            " colour_source, spool_colour, spool_ids FROM filaments"
+            " colour_source, spool_colour, spool_ids, cost_per_kg FROM filaments"
             " WHERE archived_at IS NULL ORDER BY id FOR UPDATE"
         ).fetchall()
         return [ImportRecord(**row) for row in rows]
@@ -2319,6 +2337,12 @@ class OrderStore:
         return LanRecord(
             starts=starts, settled_at=row["settled_at"], uses=uses, outcome=row["outcome"]
         )
+
+    def run_uses(self, run_ids: Iterable[str]) -> dict[str, list[RunUse]]:
+        """Each run's uses as the ledger booked them (`filament/prints.py` `runs_uses`), by
+        run id, in one query: what the costs read prices an attempt's spools from."""
+        with self._read(None) as c:
+            return runs_uses(c, set(run_ids))
 
     def lan_runs(self, run_subject: str, subtask_names: list[str]) -> list[PrintRun]:
         """The subject's runs with a LAN start under one of ``subtask_names``, as

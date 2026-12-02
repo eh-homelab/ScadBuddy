@@ -1053,6 +1053,25 @@ def test_the_tag_format_setting_round_trips(client: TestClient) -> None:
     )
 
 
+def test_price_book_settings_have_defaults(client: TestClient) -> None:
+    body = client.get("/api/v1/settings").json()
+    assert body["price_book_spool_cost"] == "average"
+    assert body["price_book_auto_update"] is True
+    assert body["applies"]["price_book_spool_cost"] == "live"
+    assert body["applies"]["price_book_auto_update"] == "live"
+    saved = client.put(
+        "/api/v1/settings",
+        json={"price_book_spool_cost": "newest", "price_book_auto_update": False},
+    )
+    assert saved.status_code == 200, saved.text
+    again = client.get("/api/v1/settings").json()
+    assert again["price_book_spool_cost"] == "newest"
+    assert again["price_book_auto_update"] is False
+    assert (
+        client.put("/api/v1/settings", json={"price_book_spool_cost": "oldest"}).status_code == 422
+    )
+
+
 def test_filament_settings_round_trip(client: TestClient) -> None:
     body = client.get("/api/v1/settings").json()
     assert body["filament_sync"] == _DEFAULT_SYNC

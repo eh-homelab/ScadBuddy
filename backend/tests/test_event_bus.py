@@ -271,6 +271,7 @@ def test_every_kind_from_the_spec_is_known() -> None:
         "plugin_packages.changed",
         "analyzer.decision",
         "activity.changed",
+        "needs_you.changed",
         "printer.report",
         "printer.changed",
         # Camera recording: a printer's feed state changed.

@@ -48,7 +48,8 @@ _CAUSE_WORDS: Final[dict[str, str]] = {"ran_out": "ran out", "archived": "was ar
 #: The transaction-scoped try-lock that one text key is checked and added under.
 _LOCK: Final = "scadbuddy:filament:shopping_auto:"
 #: The lock of one item: Go's store/shopping.go shoppingLock, so a Go count or retire of the
-#: item and an emptied spool of its type add one pending row between them.
+#: item and an emptied spool of its type add one pending row between them. Go's
+#: TestShoppingLockIsPythonsItemLock reads this line and checks that the two keys are equal.
 _ITEM_LOCK: Final = "scadbuddy:inventory:shopping_auto:"
 
 

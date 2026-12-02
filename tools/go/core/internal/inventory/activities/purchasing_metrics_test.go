@@ -69,6 +69,17 @@ func TestPriceSeriesSplitByCurrency(t *testing.T) {
 	}
 }
 
+func TestAPriceSeriesRoundsHalfToEven(t *testing.T) {
+	f := newFixture(t)
+	o := offer(f, supplier(f, "Acme"), spoolType(f, "PLA-TWIN", "White", 1000), "S1", "pack_size", "2")
+	price(f, id(o), "21.4001", "2026-11-02")
+	// 21.4001 / 2 packs / 1 kg is 10.70005.
+	points := listOf(listOf(metrics(f, wholeYear), "prices")[0], "points")
+	if points[0]["price_per_unit"] != "10.7000" || points[0]["price_per_kg"] != "10.7000" {
+		t.Fatalf("%v", points)
+	}
+}
+
 func TestSpendKeepsEachCurrency(t *testing.T) {
 	f := newFixture(t)
 	sid := supplier(f, "Acme")
@@ -148,12 +159,17 @@ func TestACostPerUnitOfAnyUnit(t *testing.T) {
 	}
 }
 
-func TestCostRoundsHalfUpToFourPlaces(t *testing.T) {
+func TestCostRoundsHalfToEvenToFourPlaces(t *testing.T) {
 	f := newFixture(t)
 	if got := cost(f, "price=1&pack_size=3000&uom=g", 200); got["cost_per_unit"] != "0.3333" {
 		t.Fatalf("%v", got)
 	}
 	if got := cost(f, "price=2&pack_size=3000&uom=g", 200); got["cost_per_unit"] != "0.6667" {
+		t.Fatalf("%v", got)
+	}
+	// 21.4001 for 2 kg is 10.70005, a tie at the fifth place.
+	if got := cost(f, "price=21.4001&quantity=2&pack_size=1000&uom=g", 200); got["cost_per_unit"] != "10.7000" ||
+		got["price_per_unit"] != "10.7000" {
 		t.Fatalf("%v", got)
 	}
 }

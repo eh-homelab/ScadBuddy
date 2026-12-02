@@ -234,6 +234,11 @@ type sessionsArgs struct {
 	Limit     int    `json:"limit,omitempty" jsonschema:"The most sessions to return (default 50, at most 200)."`
 }
 
+type summaryArgs struct {
+	SessionID string `json:"session_id" jsonschema:"Your Claude Code session id (a lower-case UUID). Your handle is its first 8 characters."`
+	Text      string `json:"text" jsonschema:"Your summary: plain text, newlines allowed; an empty text clears it."`
+}
+
 type rewindArgs struct {
 	SessionID string `json:"session_id" jsonschema:"Your Claude Code session id (a lower-case UUID). Your handle is its first 8 characters."`
 	Seq       int64  `json:"seq" jsonschema:"Set your cursor back to this seq; messages after it are unread again (0 for all)."`
@@ -303,6 +308,16 @@ func addTools(srv *mcp.Server, svc *Service) {
 			}
 			return jsonResult(map[string]any{"agents": agents})
 		})
+	if svc.summaries != nil {
+		mcp.AddTool(srv, &mcp.Tool{Name: "fleet_set_summary", Description: fmt.Sprintf("Set your session's summary: one or two sentences of your current goal and state, which fleet_sessions and the fleet's sessions view show. Plain text, at most %d characters; an empty text clears it.", MaxSummary)},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in summaryArgs) (*mcp.CallToolResult, any, error) {
+				info, err := svc.SetSummary(ctx, in.SessionID, in.Text)
+				if err != nil {
+					return nil, nil, err
+				}
+				return jsonResult(info)
+			})
+	}
 	if svc.registry == nil {
 		return
 	}

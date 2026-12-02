@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { api } from '../../api/client'
 import type { SpoolType } from '../../api/filament'
-import type { DensityFillRow, Filament, FilamentInput, SpoolImportRow } from '../../api/types'
+import type { DensityFillRow, Filament, FilamentInput, SpoolImport, SpoolImportRow } from '../../api/types'
 import { useAsync } from '../../lib/useAsync'
 import { displayHex, swatchStyle } from '../../lib/filamentSwatch'
 import { Button } from '@/components/ui/button'
@@ -72,20 +72,27 @@ export function filamentLabel(filament: { material: string; subtype?: string | n
 const ACTIONS: Record<SpoolImportRow['action'], string> = { created: 'added', updated: 'updated', unchanged: 'unchanged', skipped: 'skipped' }
 const REASONS: Record<NonNullable<SpoolImportRow['reason']>, string> = {
   no_colour: 'its spools have only a colour name, no colour',
-  no_price: 'none of its spools has a price',
+  no_price: 'none of its spools, their type or the default cost gives a price',
   too_long: 'a name is longer than a filament record takes (100 characters)',
   colour_taken: 'another filament of it already has this colour',
+}
+
+const COST_KEPT: Record<NonNullable<SpoolImportRow['cost_kept']>, string> = {
+  kept_manual: 'as set by hand',
+  no_answer: 'as no spool, type or default cost gives a price',
 }
 
 /** One line of an import's answer: what happened to a filament, and the spread of its spools' prices. */
 function importLine(row: SpoolImportRow): string {
   const name = filamentLabel(row) || row.material
   if (row.action === 'skipped') return `${name}: skipped, ${row.reason ? REASONS[row.reason] : 'nothing to import'}`
-  const price = row.action === 'updated' ? `${row.previous_cost_per_kg} → ${row.cost_per_kg}` : row.cost_per_kg
-  const spread = row.min_cost_per_kg && row.max_cost_per_kg ? ` (spools priced ${row.min_cost_per_kg} to ${row.max_cost_per_kg}; the newest spool's price)` : ''
+  const cost = row.cost_kept
+    ? `, cost kept at ${row.cost_per_kg} per kg, ${COST_KEPT[row.cost_kept]}`
+    : ` at ${row.action === 'updated' && row.previous_cost_per_kg !== row.cost_per_kg ? `${row.previous_cost_per_kg} → ${row.cost_per_kg}` : row.cost_per_kg} per kg`
+  const spread = row.min_cost_per_kg && row.max_cost_per_kg ? ` (spools priced ${row.min_cost_per_kg} to ${row.max_cost_per_kg}; the cost follows the spool cost setting)` : ''
   const density = row.density_profile ? `; density ${row.density_g_cm3} g/cm³ from ${row.density_profile}` : ''
   const kept = row.reason === 'colour_taken' ? `; colour kept at ${row.colour}, as another filament of it already has its spools' colour` : ''
-  return `${name}: ${ACTIONS[row.action]} at ${price} per kg${spread}${density}${kept}`
+  return `${name}: ${ACTIONS[row.action]}${cost}${spread}${density}${kept}`
 }
 
 /**
@@ -109,8 +116,9 @@ function fillLine(row: DensityFillRow): string {
  * deleted, only archived: a quote priced with it keeps its lines, and an item may still name it. "Show archived" lists the archived ones, each
  * with an Unarchive that brings the same record back (#4977). "Import from spools" makes
  * or updates one record per filament of ScadBuddy's spools (names and `#RRGGBBAA`, so an
- * opaque and a translucent spool are two records, #6316), on click only: a quote never
- * reads spools (#4253, spec §8.3; #6262 Task 9: no Bambuddy needed, `spool_import` is
+ * opaque and a translucent spool are two records, #6316), and core's `price_book`
+ * subscriber runs the same import when spools, spool types or price settings change
+ * (#9301): a quote never reads spools (#4253, spec §8.3; #6262 Task 9: no Bambuddy needed, `spool_import` is
  * always true). Each density says where it came from; "Fill densities" writes into every
  * empty one the density its spools give: their own, else their slicer preset's, else
  * the preset's their tray reports (#6136).
@@ -131,9 +139,11 @@ export function FilamentsEditor({
   const book = useAsync(() => api.priceBook(showArchived), [showArchived])
   const [draft, setDraft] = useState<Draft>(EMPTY)
   const [editing, setEditing] = useState<string | null>(null)
+  /** The cost the open edit started with: a save sends `cost_per_kg` only when the person changed it. */
+  const [openedCost, setOpenedCost] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [imported, setImported] = useState<SpoolImportRow[] | null>(null)
+  const [imported, setImported] = useState<SpoolImport | null>(null)
   const [filled, setFilled] = useState<DensityFillRow[] | null>(null)
   /** #7159: the row whose "Make a type" found types of its brand and colour, and its catalog ids. */
   const [choice, setChoice] = useState<{ row: Filament; ids: BookRowIds } | null>(null)
@@ -169,6 +179,7 @@ export function FilamentsEditor({
       await action()
       setDraft(EMPTY)
       setEditing(null)
+      setOpenedCost(null)
       book.refresh()
     } catch (err) {
       setError(refusalText(err))
@@ -182,7 +193,7 @@ export function FilamentsEditor({
     setBusy(true)
     clearNotices()
     try {
-      setImported((await api.importSpools()).rows)
+      setImported(await api.importSpools())
       book.refresh()
     } catch (err) {
       setError(refusalText(err))
@@ -279,7 +290,14 @@ export function FilamentsEditor({
       setError(body)
       return
     }
-    void act(() => (editing ? api.updateFilament(editing, body) : api.createFilament(body)))
+    if (!editing) {
+      void act(() => api.createFilament(body))
+      return
+    }
+    // A cost sent back unchanged would mark the row as set by hand and keep a stale price over an import's.
+    const { cost_per_kg, ...rest } = body
+    const patch = cost_per_kg === openedCost ? rest : body
+    void act(() => api.updateFilament(editing, patch))
   }
 
   const field = (name: keyof Draft, label: string, extra: { width?: string; placeholder?: string; inputMode?: 'decimal' } = {}) => (
@@ -322,7 +340,17 @@ export function FilamentsEditor({
         </span>
       ),
     },
-    { key: 'cost', header: 'Cost per kg', className: 'sb-num', cell: (f) => f.cost_per_kg },
+    {
+      key: 'cost',
+      header: 'Cost per kg',
+      className: 'sb-num',
+      cell: (f) => (
+        <span className="inline-flex flex-col">
+          <span className="sb-num">{f.cost_per_kg}</span>
+          {f.cost_source === 'manual' && <span data-testid="cost-set-by-hand" className="text-xs text-muted-foreground">set by hand</span>}
+        </span>
+      ),
+    },
     {
       key: 'density',
       header: 'Density',
@@ -373,6 +401,7 @@ export function FilamentsEditor({
               disabled={busy}
               onClick={() => {
                 setEditing(f.id)
+                setOpenedCost(f.cost_per_kg)
                 setDraft(draftOf(f))
                 clearNotices()
               }}
@@ -389,6 +418,18 @@ export function FilamentsEditor({
                 title="The next Import from spools sets its colour from the spools"
               >
                 Use spool colour
+              </Button>
+            )}
+            {f.cost_source === 'manual' && book.data?.spool_import && (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => void act(() => api.updateFilament(f.id, { cost_source: 'import' }))}
+                aria-label={`Use the spools' cost for ${filamentLabel(f)}`}
+                title="The next import from spools sets its cost from the spools"
+              >
+                Use spools' cost
               </Button>
             )}
             <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act(() => api.archiveFilament(f.id))} aria-label={`Archive ${filamentLabel(f)}`}>
@@ -443,14 +484,17 @@ export function FilamentsEditor({
       )}
       {imported && (
         <div role="status" aria-label="Spool import" className="text-xs text-muted-foreground">
-          {imported.length === 0 ? (
+          {imported.rows.length === 0 ? (
             <p>ScadBuddy has no spools to import.</p>
           ) : (
-            <ul className="list-disc pl-4">
-              {imported.map((row) => (
-                <li key={row.spool_ids.join(',')}>{importLine(row)}</li>
-              ))}
-            </ul>
+            <>
+              {imported.method && <p>Costs by the {imported.method === 'newest' ? 'newest spool' : 'average of the spools left'} (the spool cost setting).</p>}
+              <ul className="list-disc pl-4">
+                {imported.rows.map((row) => (
+                  <li key={row.spool_ids.join(',')}>{importLine(row)}</li>
+                ))}
+              </ul>
+            </>
           )}
         </div>
       )}
@@ -488,6 +532,7 @@ export function FilamentsEditor({
             disabled={busy}
             onClick={() => {
               setEditing(null)
+              setOpenedCost(null)
               setDraft(EMPTY)
             }}
           >

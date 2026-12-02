@@ -425,6 +425,22 @@ class AnalyzerDecisionEvent(BaseEvent):
     action: Literal["recorded", "removed"]
 
 
+#: A "Needs you" list (#9258): the flow grants waiting for a decision (`GET
+#: /flow-grant-requests`), the spools whose home dry box waits for an answer (`GET
+#: /filament/spools?awaiting_home=true`), and the unknown trays (`GET /filament/unknown-trays`).
+NeedsYouSource = Literal["flow_grants", "home_returns", "unknown_trays"]
+
+
+class NeedsYouChanged(BaseEvent):
+    """A "Needs you" list may have changed (#9258): re-read ``source``'s list. Postgres
+    triggers publish it (`scadbuddy_publish_event`, migrations ``*_needs_you_*.sql``) in the
+    writer's own transaction, so every writer, Python's or Go's, announces it. Published on
+    ``needs-you:<source>``."""
+
+    kind: Literal["needs_you.changed"] = "needs_you.changed"
+    source: NeedsYouSource
+
+
 SessionBusKind = Literal[
     "session.started",
     "session.owner",
@@ -504,6 +520,7 @@ Event = Annotated[
     | SettingsChanged
     | PluginPackagesChanged
     | AnalyzerDecisionEvent
+    | NeedsYouChanged
     | SessionBusEvent
     | BusResync,
     Field(discriminator="kind"),

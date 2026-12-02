@@ -22,6 +22,12 @@ export type SettingsSection = {
   order: number
   Component: ComponentType
   hideWhenEmpty?: boolean
+  /** Setting keys the section saves beyond `HAND_LAID` and `RUNTIME_FIELDS`, for search. */
+  keys?: readonly string[]
+  /** Controls with no setting key (buttons, panels) that search lists. */
+  entries?: readonly { title: string; help?: string }[]
+  /** Element ids of keys whose control is not `setting-<key>`. */
+  fieldIds?: Readonly<Record<string, string>>
 }
 
 export function loadSections(modules: Record<string, unknown>): SettingsSection[] {
@@ -40,6 +46,12 @@ export function loadSections(modules: Record<string, unknown>): SettingsSection[
       throw new Error(`settings section ${path} must export id, area, title, order and Component`)
     }
     if (seen.has(m.id)) throw new Error(`duplicate settings section id "${m.id}"`)
+    if (m.keys !== undefined && !Array.isArray(m.keys)) {
+      throw new Error(`settings section ${path} keys must be an array`)
+    }
+    if (m.entries !== undefined && !Array.isArray(m.entries)) {
+      throw new Error(`settings section ${path} entries must be an array`)
+    }
     seen.add(m.id)
     sections.push({
       id: m.id,
@@ -48,6 +60,9 @@ export function loadSections(modules: Record<string, unknown>): SettingsSection[
       order: m.order,
       Component: m.Component,
       ...(m.hideWhenEmpty === undefined ? {} : { hideWhenEmpty: m.hideWhenEmpty }),
+      ...(m.keys === undefined ? {} : { keys: m.keys }),
+      ...(m.entries === undefined ? {} : { entries: m.entries }),
+      ...(m.fieldIds === undefined ? {} : { fieldIds: m.fieldIds }),
     })
   }
   const rank = (area: AreaId) => AREAS.findIndex((a) => a.id === area)

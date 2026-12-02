@@ -67,6 +67,16 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // A settings section's search metadata (`pages/settings/registry.ts` `SettingsSection`).
+    files: ['src/pages/settings/sections/**/*.{ts,tsx}'],
+    rules: {
+      'react-refresh/only-export-components': [
+        'warn',
+        { allowConstantExport: true, allowExportNames: ['keys', 'entries', 'fieldIds'] },
+      ],
+    },
+  },
   // The public storefront page (spec 2026-11-02 §5.1) imports nothing from the back
   // office: not its pages, any module of its API (the client, or one that imports it),
   // its feature components or the agent. It may share components/Preview.tsx,

@@ -198,7 +198,9 @@ func (e *Event) Topics() []string {
 		return []string{"model:" + t("slug")}
 	case "output.created", "output.deleted", "output.updated":
 		return []string{"outputs", "model:" + t("slug")}
-	case "print.progress", "print.settled", "print.run", "print.outcome":
+	case "print.run":
+		return []string{"print:" + t("output_id"), "print-runs"}
+	case "print.progress", "print.settled", "print.outcome":
 		return []string{"print:" + t("output_id")}
 	case "flow_run.changed":
 		return []string{"workflow-runs", "workflow-run:" + t("run_id")}
@@ -231,6 +233,8 @@ func (e *Event) Topics() []string {
 		return []string{"plugin-packages"}
 	case "analyzer.decision":
 		return []string{"analyzers"}
+	case "needs_you.changed":
+		return []string{"needs-you:" + t("source")}
 	case "activity.changed":
 		return []string{"activity", "activity:" + t("activity_id")}
 	case "order.changed", "order_item.changed":
@@ -243,7 +247,7 @@ func (e *Event) Topics() []string {
 
 // OwnTopics is an opaque event's own topics field (the envelope's topics), nil for a typed
 // event or one with none. Python's socket sends no opaque event; core's sends one only of a
-// namespace it opts in (realtime, device.*).
+// namespace it opts in (realtime, device.*, fleet.session_files).
 func (e *Event) OwnTopics() []string {
 	if !e.Opaque {
 		return nil

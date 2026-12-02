@@ -421,6 +421,20 @@ explicit (above). Only the backend client sends `traceparent`; plugins, `http_re
 and Anthropic never get one. Design:
 `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md` §5.4.
 
+Metrics (#9464) read the Go services' variables (`tools/go/telemetry/setup.go`
+`Endpoint`), in [`agent/src/telemetry/signals.ts`](../../agent/src/telemetry/signals.ts):
+`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` (used as is) or `OTEL_EXPORTER_OTLP_ENDPOINT` with
+`/v1/metrics` appended turns them on; `OTEL_METRICS_EXPORTER=none`, a value without `otlp`
+(with one warning), an endpoint that is not a URL (with one warning) or
+`OTEL_SDK_DISABLED=true` turns them off. They are OTLP/HTTP protobuf,
+always cumulative (Prometheus's OTLP receiver refuses delta), every
+`OTEL_METRIC_EXPORT_INTERVAL` milliseconds (default 60000). With
+`SCADBUDDY_TEMPORAL_ADDRESS` set, `main.ts` installs the Temporal runtime with the same URL
+and the same `OTEL_EXPORTER_OTLP_METRICS_HEADERS` or `OTEL_EXPORTER_OTLP_HEADERS`
+(`temporalRuntimeOptions`, `metricsHeaders`: Temporal's Core reads neither), so the SDK's own `temporal_*` metrics are exported too, with
+durations in seconds and `service.name` `scadbuddy-agent` and `service.instance.id` the host
+name on their resource.
+
 ## 3. The key-encryption key
 
 The Claude credential is stored with envelope encryption (spec §9; see
@@ -2315,7 +2329,8 @@ approve:
 
 - **The badge.** The shell reads `GET /api/v1/ai/pending-input`. It reads again as soon as
   `GET /api/v1/ai/pending-input/changes` says something changed, and every 15 s
-  regardless. The change stream is fed by `NOTIFY scadbuddy_pending`, which a trigger sends
+  while the tab is shown, or hidden with OS notifications granted (any other hidden tab reads
+  again when it is shown). The change stream is fed by `NOTIFY scadbuddy_pending`, which a trigger sends
   on every write to `ai_pending_input`, `ai_approvals` and `ai_questions`
   ([`agent/src/gate/changes.ts`](../../agent/src/gate/changes.ts)).
 - **The page's own notification**, while a ScadBuddy tab is open but hidden

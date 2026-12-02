@@ -503,6 +503,89 @@ describe('useAttention', () => {
     })
     await waitFor(() => expect(result.current.waiting).toBe(2))
   })
+
+  it('polls nothing while the tab is hidden and cannot notify, and reads again when it is shown (#9258)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let calls = 0
+    server.use(
+      http.get('/api/v1/ai/pending-input', () => {
+        calls += 1
+        return HttpResponse.json({ entries: [] })
+      }),
+    )
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      const { result } = renderHook(() => useAttention(true))
+      await waitFor(() => expect(result.current.waiting).toBe(0))
+      expect(calls).toBe(1)
+
+      visibility.mockReturnValue('hidden')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ATTENTION_POLL_MS * 2)
+      })
+      expect(calls).toBe(1)
+
+      visibility.mockReturnValue('visible')
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await waitFor(() => expect(calls).toBe(2))
+    } finally {
+      visibility.mockRestore()
+    }
+  })
+
+  it('keeps polling a hidden tab while OS notifications are granted (#9389)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let calls = 0
+    server.use(
+      http.get('/api/v1/ai/pending-input', () => {
+        calls += 1
+        return HttpResponse.json({ entries: [] })
+      }),
+    )
+    vi.stubGlobal('Notification', { permission: 'granted' })
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    try {
+      const { result } = renderHook(() => useAttention(true))
+      await waitFor(() => expect(result.current.waiting).toBe(0))
+      expect(calls).toBe(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ATTENTION_POLL_MS)
+      })
+      await waitFor(() => expect(calls).toBe(2))
+    } finally {
+      visibility.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('polls nothing in a hidden tab while OS notifications are not granted (#9389)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let calls = 0
+    server.use(
+      http.get('/api/v1/ai/pending-input', () => {
+        calls += 1
+        return HttpResponse.json({ entries: [] })
+      }),
+    )
+    vi.stubGlobal('Notification', { permission: 'default' })
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    try {
+      const { result } = renderHook(() => useAttention(true))
+      await waitFor(() => expect(result.current.waiting).toBe(0))
+      expect(calls).toBe(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ATTENTION_POLL_MS * 2)
+      })
+      expect(calls).toBe(1)
+    } finally {
+      visibility.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('labels', () => {

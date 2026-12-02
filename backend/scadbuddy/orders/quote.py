@@ -49,6 +49,7 @@ from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.part_settings import PartSettingsMap, dumped
 from scadbuddy.bambuddy.preview import PreviewStarted
 from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice
+from scadbuddy.bambuddy.print_run import FixId
 from scadbuddy.bambuddy.process_overrides import (
     FilamentSettings,
     ProcessOverrides,
@@ -159,6 +160,10 @@ class SliceQuoteRequest(BaseModel):
     #: Any Bambu Studio filament settings per slot (#9179,
     #: `PrintRunRequest.filament_settings`), recorded and printed as `process_overrides`.
     filament_settings: FilamentSettings | None = None
+    #: Accepted analyzer fixes (#9492, `PrintRunRequest.accepted_fixes`): checked again and
+    #: laid over the slice's request as a print's run lays them (`api/accepted_fixes.py`),
+    #: and recorded with the rest of the setup, so the item's print applies the same ones.
+    accepted_fixes: list[FixId] = Field(default_factory=list, max_length=32)
 
     @field_validator("process_overrides")
     @classmethod
@@ -171,6 +176,12 @@ class SliceQuoteRequest(BaseModel):
     def _filament_settings_stored(cls, value: FilamentSettings | None) -> FilamentSettings | None:
         # As the print run keeps them, so the recorded setup compares equal.
         return normalised_filament_settings(value)  # type: ignore[return-value]
+
+    @field_validator("accepted_fixes")
+    @classmethod
+    def _fixes_once_in_order(cls, ids: list[str]) -> list[str]:
+        # As the print run keeps them, so the recorded setup compares equal.
+        return sorted(set(ids))
 
 
 class ItemSliceQuoteRequest(SliceQuoteRequest):
@@ -187,8 +198,9 @@ class ItemSliceQuoteRequest(SliceQuoteRequest):
 
 #: The fields of a slice quote's request that are its print setup (#4673): what the print
 #: sends to slice what was priced. `filaments` prices and `filament_plan` has a column
-#: of its own; `part_settings` has its own since #5571. `process_overrides` (#2998) and
-#: `filament_settings` (#9179) are in the `choices` column with the rest, so no migration.
+#: of its own; `part_settings` has its own since #5571. `process_overrides` (#2998),
+#: `filament_settings` (#9179) and `accepted_fixes` (#9492) are in the `choices` column
+#: with the rest, so no migration.
 SETUP_FIELDS = frozenset(
     {
         "printer_id",
@@ -200,6 +212,7 @@ SETUP_FIELDS = frozenset(
         "print_sequence",
         "process_overrides",
         "filament_settings",
+        "accepted_fixes",
     }
 )
 

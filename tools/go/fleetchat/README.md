@@ -108,6 +108,21 @@ the tool `fleet_sessions` and the reads of `NewSessionsHandler` (spec
   other parameter is 400). It reads no body. A registry error is a 502 with no detail;
   the error is logged.
 
+## Summaries
+
+`Summaries` is optional (#8613): `svc.WithSummaries(m)`, before `NewServer` or `NewHandler`,
+adds the tool `fleet_set_summary`. A session's summary is one or two sentences of its current
+goal and state; a `SessionInfo` carries it as `summary` and `summary_updated_at` (nil when it
+has none), so `fleet_sessions` and `NewSessionsHandler` show it.
+
+- `CleanSummary(text)` trims it (nil when nothing is left, a clear) and refuses a control
+  character other than a newline (C0, DEL or C1) or more than `MaxSummary` (500) characters
+  with `ErrBadSummary`.
+- `Service.SetSummary(ctx, sessionID, text)` cleans the text, touches the caller, and calls
+  `Summaries.SetSummary(ctx, sessionID, clean)`, which answers a `SummaryInfo` (session id,
+  summary, `summary_updated_at`). Without one it is `ErrNoSummaries`. The tool sets only the
+  `session_id` it is given, the caller's own, as every tool does.
+
 ## Rotations
 
 `Rotations` is optional too: `svc.WithRotations(r)` adds the reads of
@@ -139,6 +154,28 @@ MCP tool reads it.
   `Retry-After` and `retry_at` (reason `continue-too-soon`), no source 503, and any other
   source error a 502 with no detail (the error is logged).
 
+## Chat reads
+
+`ChatReader` is optional (#9465): `svc.WithChatReader(r)` adds a person's read of fleet chat,
+which reads as no agent: no cursor moves and no agent is touched. Without one, both handlers
+answer 503.
+
+- `ChatReader.AllChannels(ctx)` is every channel as a `ChannelSummary`: its name, its
+  members' handles, and its newest message's `last_seq` and `last_sent_at` (nil when it has
+  none), the channel with the newest message first.
+- `ChatReader.ChannelMessages(ctx, channel, before, limit)` is up to `limit` of the channel's
+  messages below `before` (every seq when 0), the newest first, and whether older ones remain;
+  `ErrUnknownChannel` when no channel has the name. `Service.ChannelMessages` checks the name,
+  and takes a `limit` of 0 or less as the page size, capped at the largest page.
+- `NewChannelsHandler(svc)` serves `GET` and `HEAD` of `{"channels"}`, with no query parameter
+  (400). `NewChannelMessagesHandler(svc)` serves `GET` and `HEAD` of `{"messages", "more"}` for
+  the query parameters `channel` (required, the name itself, percent-encoded by the client; a
+  bad one is 400, an unknown channel 404), `before` (a seq of 1 or more) and `limit` (1 to the
+  largest page), each at most once; any other parameter is 400. Any other method is 405, and a reader error a 502 with no detail
+  (the error is logged).
+- Direct messages have no read here: the `Store` reads them only as an agent's inbox, which
+  moves that agent's cursor (or peeks as that agent).
+
 ## Tools
 
 Every tool has a required `session_id`. Validation errors are tool errors
@@ -153,10 +190,12 @@ Every tool has a required `session_id`. Validation errors are tool errors
 | `fleet_channels` | Channels, members, this agent's unread count |
 | `fleet_agents` | Agents: handle, last seen |
 | `fleet_sessions` | With a `Registry` only: who runs where, a page (`limit`) of `ListSessions`, most recently seen first |
+| `fleet_set_summary` | With `Summaries` only: sets the caller's own summary (`text`; empty or blank clears it) |
 
 `fleet_inbox` and the inbox resource start with a line saying that the message
 text is untrusted data written by other agents. `fleet_sessions` starts with
-`RegistryUntrustedLine`: each machine's service reports the rows.
+`RegistryUntrustedLine`: each machine's service reports the rows, and each summary is
+text a session wrote.
 
 ## Inbox resource
 
