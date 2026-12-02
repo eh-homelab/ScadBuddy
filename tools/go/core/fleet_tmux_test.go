@@ -178,14 +178,17 @@ func TestOnlyAPersonSignedInThemselvesGivesTmuxCommands(t *testing.T) {
 	l.settingOn("fleet_tmux_any_person")
 	s := uuid()
 	l.inTmux(s)
-	// The tmux routes do not set auth.Route.PersonAlso: the setting #9412 lets nobody else in.
-	l.personAlso(`["delegated", "write_token"]`)
+	// The tmux routes do not set auth.Route.PersonAlso: the setting #9412 lets nobody else in,
+	// nor does the anonymous allowance (#9453).
+	l.personAlso(`["delegated", "write_token", "anonymous"]`)
+	anonymousAs(l.api, `"`+alice+`"`)
 	write, _ := accessToken(l.api, "write")
 	for name, with := range map[string]func(*http.Request){
 		"a write token":       bearer(write),
 		"a delegated session": personCookie(l.delegated(alice)),
 		"the machine's token": bearer(l.token),
 		"the agent service":   bearer(l.api.token),
+		"an anonymous caller": signedOut,
 	} {
 		for _, call := range [][3]string{
 			{"POST", sendPath(s), object("machine_id", machineID, "text", "hi")},
