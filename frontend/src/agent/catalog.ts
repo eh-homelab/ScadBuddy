@@ -42,7 +42,7 @@ export const TOOLS = {
       'Go to a route in the app, e.g. "/", "/settings/printers/printers", "/m/name-keychain", "/m/name-keychain/source". ' +
       'Settings is "/settings/<group>/<page>", and "#<section>" opens one section. Pages by group: ' +
       'printers (printers, hotend-usage), printing (defaults, print-watcher, remembered), bambuddy (connection), filament (filament), ' +
-      'shop (orders, pricing, payments, customer-mail), library (projects, uploads, fonts, libraries, rendering, history), ' +
+      'shop (orders, pricing, storefront, payments, customer-mail), library (projects, uploads, fonts, libraries, rendering, history), ' +
       'assistant (status, sessions, memory, flow-answerers), tools (builtin, packages, hosted, remote), ' +
       'access (sign-in, tokens, sessions, service-credentials, mcp, audit-log) and system (diagnostics, administration, about). ' +
       'A group path such as "/settings/shop" opens its first page. ' +

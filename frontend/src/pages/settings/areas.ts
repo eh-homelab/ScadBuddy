@@ -71,6 +71,7 @@ export const PAGES: readonly SettingsPage[] = [
   page('filament', 'filament', 'Filament', 10),
   page('shop', 'orders', 'Orders', 10),
   page('shop', 'pricing', 'Pricing', 20),
+  page('shop', 'storefront', 'Storefront', 25),
   page('shop', 'payments', 'Payments', 30),
   page('shop', 'customer-mail', 'Customer mail', 40),
   page('library', 'projects', 'Projects & files', 10),

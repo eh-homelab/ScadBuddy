@@ -9,7 +9,7 @@ export const page = 'rendering'
 export const title = 'Rendering'
 export const order = 50
 
-/** How renders and editor checks run: their limits, how many at once, and the queue. */
+/** How renders and editor checks run: their limits, how many at once, the queue, and a worker's cache. */
 export function Component() {
   const form = useBackendSettings(id, (s) => fieldsOf(id, s))
   return (

@@ -40,7 +40,7 @@ describe('groups and pages', () => {
   })
 
   it('gives each group its pages in order, and each page an id unique in its group', () => {
-    expect(pagesOf('shop').map((p) => p.title)).toEqual(['Orders', 'Pricing', 'Payments', 'Customer mail'])
+    expect(pagesOf('shop').map((p) => p.title)).toEqual(['Orders', 'Pricing', 'Storefront', 'Payments', 'Customer mail'])
     for (const { id } of GROUPS) {
       const ids = pagesOf(id).map((p) => p.id)
       expect(ids.length, id).toBeGreaterThan(0)

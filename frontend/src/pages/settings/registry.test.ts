@@ -86,6 +86,7 @@ describe('registry', () => {
       ['filament/filament', ['filament']],
       ['shop/orders', ['orders']],
       ['shop/pricing', ['storefront-pricing']],
+      ['shop/storefront', ['storefront']],
       ['shop/payments', ['payments']],
       ['shop/customer-mail', ['storefront-mail']],
       ['library/projects', ['projects']],
@@ -109,7 +110,7 @@ describe('registry', () => {
       ['access/mcp', ['mcp-auth-mode', 'mcp-access-tokens', 'mcp-oidc', 'mcp-connect', 'mcp-plugin-feed']],
       ['access/audit-log', ['audit-log']],
       ['system/diagnostics', ['diagnostics']],
-      ['system/administration', ['administration']],
+      ['system/administration', ['administration', 'live-updates']],
       ['system/about', ['about']],
     ])
   })
