@@ -26,7 +26,7 @@ It builds on #8070 (PR #9508): material values are properties of the `material` 
    (each compared key, its words and which way is better), `compareRows` (each row with
    the two values and `better`: `a`, `b` or `null`). Test `materialCompare.test.ts`.
 4. **My collection.** `frontend/src/components/filament/colourCollection.ts`: `catalogKey`
-   (the backend's `catalog.py` `catalog_key`), `spoolLines`, `colourQuery`, `inLine`,
+   (the backend's `catalog.py` `catalog_key`), `spoolLines`, `lineMaterial`, `inLine`,
    `collection` (owned, missing, and the line's spool colours that the catalog lacks).
    Test `colourCollection.test.ts`.
 5. **The finder UI.** `frontend/src/components/filament/MaterialFinder.tsx`: the presets,
@@ -43,7 +43,7 @@ It builds on #8070 (PR #9508): material values are properties of the `material` 
 
 No new route. The UI reads:
 
-- `GET /filament/catalog/materials`, `/brands` and `/colours?q=`;
+- `GET /filament/catalog/materials`, `/brands` and `/colours`;
 - `GET /entity-kinds/material/properties` and `GET /entity-kinds/material/property-schema`;
 - `GET /entities/material:<id>/properties` (the two compared materials' units and sources);
 - `GET /filament/spools`.
@@ -52,7 +52,7 @@ No new route. The UI reads:
 
 1. **No new route.** Ruling: every view reads the routes above, so no Python or Go route
    changes and no copy needs to move with it. Why: the repo prefers existing reads, and each
-   read is small (materials are tens of rows; the colour read is narrowed by `q`).
+   read is one a page of the Catalog tab already makes.
 2. **The use flags are boolean keys of the `material` schema**: `fibre_reinforced`,
    `flame_retardant`, `esd_safe`, `soluble`, `food_contact` and `uv_resistant`. Ruling: a
    migration merges them as #8070 merged its keys; a key the schema has already keeps its
@@ -89,16 +89,19 @@ No new route. The UI reads:
    readable on a phone.
 8. **A line is a brand, a material and a subtype.** Ruling: the lines offered are those of
    the unarchived spools, by their effective ids, named "Brand Material Subtype". A spool
-   with no brand or no material is in no line. Why: a person asks about a line they buy.
+   with no brand or no material is in no line. The view opens on the line with the most
+   spools. Why: a person asks about a line they buy.
 9. **A catalog colour is in a line** when its maker's key (`catalog_key`) is the key of the
    brand's name or of one of its aliases, and either its `material_name` key is the key of
    "material subtype" (of the material alone when the line has no subtype), or it has no
    `material_name` and its `material_id` is the line's material. Archived colours are left
    out. Why: the colour syncs name the maker's line in `material_name` (Bambu's "PLA
    Basic"); a person's row often has only the material.
-10. **The colour read is narrowed by `q`.** Ruling: the view asks
-    `GET /filament/catalog/colours?q=<material> <subtype>` and then keeps the colours of
-    Ruling 9. Why: a synced colour catalog holds thousands of rows.
+10. **The colour read is the whole catalog, once.** Ruling: the view asks
+    `GET /filament/catalog/colours` once when it opens, and each line keeps its colours by
+    Ruling 9. Why: `q` searches the text columns only, so a colour with no material name
+    (matched by `material_id`) would be lost; the Colours list on the same page reads the
+    whole catalog too.
 11. **A colour is owned** when an unarchived spool of the line has the same colour name
     key, or the same hex with alpha ignored. Ruling: the line's spools whose colour matches
     no catalog colour are listed apart, as "Not in the catalog". Why: a name is the

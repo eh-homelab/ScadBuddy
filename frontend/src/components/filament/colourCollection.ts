@@ -60,8 +60,8 @@ export function spoolLines(spools: readonly Spool[]): Line[] {
   return [...lines.values()].sort((a, b) => a.name.localeCompare(b.name))
 }
 
-/** Ruling 10: the colour catalog's `q` that narrows the read to the line's material. */
-export const colourQuery = (line: Line): string => [line.material, line.subtype].filter(Boolean).join(' ')
+/** The line's material as a maker names it: "material subtype", or the material alone. */
+export const lineMaterial = (line: Line): string => [line.material, line.subtype].filter(Boolean).join(' ')
 
 /** The keys a colour's maker may have to be the brand: its name's and each alias's. */
 export function brandKeys(brand: { name: string; aliases?: readonly string[] | null }): Set<string> {
@@ -76,7 +76,7 @@ export function brandKeys(brand: { name: string; aliases?: readonly string[] | n
 export function inLine(colour: Colour, line: Line, brands: ReadonlySet<string>): boolean {
   if (colour.archived_at) return false
   if (!colour.manufacturer || !brands.has(catalogKey(colour.manufacturer))) return false
-  if (colour.material_name) return catalogKey(colour.material_name) === catalogKey(colourQuery(line))
+  if (colour.material_name) return catalogKey(colour.material_name) === catalogKey(lineMaterial(line))
   return colour.material_id === line.materialId
 }
 

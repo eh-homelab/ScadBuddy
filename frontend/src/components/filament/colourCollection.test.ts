@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CatalogRows, Spool } from '../../api/filament'
-import { brandKeys, catalogKey, collection, colourQuery, inLine, spoolLines, type Line } from './colourCollection'
+import { brandKeys, catalogKey, collection, lineMaterial, inLine, spoolLines, type Line } from './colourCollection'
 
 type Colour = CatalogRows['colours']
 
@@ -46,8 +46,8 @@ describe('spoolLines (#8071)', () => {
       ['Bambu Lab PLA Basic', [1, 2]],
       ['Elegoo PLA Silk', [3]],
     ])
-    expect(colourQuery(lines[1]!)).toBe('PLA Basic')
-    expect(colourQuery(lines[0]!)).toBe('PETG')
+    expect(lineMaterial(lines[1]!)).toBe('PLA Basic')
+    expect(lineMaterial(lines[0]!)).toBe('PETG')
   })
 })
 
