@@ -279,9 +279,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   "Move the prime tower" and the agent's `print_output` `move_prime_tower` send. The process and filament presets are not known there, so it takes
   BBL's defaults or largest values (0.2 mm layers, 45 mm³ prime volume).
   It packs with `packing.py` `GAP_MM` (5 mm) and ignores Bambu's by-object clearance, so a
-  by-object plate fails "too close to others" (#6246). A template plate is one object with
-  colour parts (#6245), so by-object slicing does nothing useful on it: render each piece
-  alone and arrange the pieces, which makes each one its own object (#956). The print check
+  by-object plate fails "too close to others" (#6246). A template plate with no
+  `echo(objects = N)` is written as the objects `render/jobs.py` `template_objects` finds
+  (`render/split.py` `group_shells`: connected shells joined within `GAP_MM`, #6245); a plate
+  with a painted or negative part, or past `group_shells`' caps, stays one object with colour
+  parts, and a template's placed copy in an Arrange layout is one object (#956). The print check
   says so: a by-object print of a plate that is one object of several filaments gets a
   `by-object-one-object` warning with the plate id, never a refusal (`bambuddy/clearance.py`
   `one_object_warnings`, #6781).
