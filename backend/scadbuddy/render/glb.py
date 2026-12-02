@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -124,6 +125,31 @@ def _colour_of(mesh: trimesh.Trimesh) -> str:
     if rgb.dtype.kind == "f" and float(rgb.max(initial=0.0)) <= 1.0:
         rgb = np.rint(rgb * 255)
     return "#" + "".join(f"{int(channel):02X}" for channel in rgb)
+
+
+#: glTF's primitive mode for a triangle list, the mode a primitive with none has.
+_TRIANGLES = 4
+
+
+def glb_triangles(path: Path) -> int:
+    """How many triangles the meshes of the GLB at ``path`` hold, from its JSON chunk
+    alone: what a read budget compares before trimesh loads the buffers. Each mesh is
+    counted once, however many nodes place it."""
+    with path.open("rb") as file:
+        header = file.read(20)
+        if len(header) < 20 or header[:4] != b"glTF" or header[16:20] != b"JSON":
+            raise ValueError(f"{path.name} is not a GLB")
+        document = json.loads(file.read(int.from_bytes(header[12:16], "little")))
+    accessors = document.get("accessors", [])
+    count = 0
+    for mesh in document.get("meshes", []):
+        for primitive in mesh.get("primitives", []):
+            if primitive.get("mode", _TRIANGLES) != _TRIANGLES:
+                continue
+            index = primitive.get("indices", primitive.get("attributes", {}).get("POSITION"))
+            if index is not None:
+                count += int(accessors[index]["count"]) // 3
+    return count
 
 
 def read_glb(path: Path) -> list[ColourPart]:
