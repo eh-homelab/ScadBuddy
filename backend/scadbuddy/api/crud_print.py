@@ -22,10 +22,6 @@ the API's `PrintRunStore`, so its ``print.run`` event and activity row commit wi
 record is natural on its run (``ON CONFLICT (run_id) DO NOTHING``), and its
 ``print.outcome`` commits with it.
 
-The queue item ScadBuddy's reprint queues is recorded as a reprint of the archive's
-subject (`POST /reprints`, #3741), so the Prints page marks it. It is not a send. Natural:
-a reprint recorded again keeps the first record.
-
 The archives a subject's prints produced, the queue items a run queued and an output's
 last print (Q20, Q21, #5298 Task 28) are `bambuddy/print_links.py` `PrintLinkStore`'s
 and `library/output_prints.py` `OutputPrintStore`'s, for `RemotePrintLinks` and
@@ -208,7 +204,7 @@ from scadbuddy.bambuddy.copy_leases import (
 )
 from scadbuddy.bambuddy.models import SpoolAssignment
 from scadbuddy.bambuddy.outcomes import PrintOutcomeStore
-from scadbuddy.bambuddy.print_links import LinkedPrint, PrintLink, PrintReprint, PrintSend
+from scadbuddy.bambuddy.print_links import LinkedPrint, PrintLink, PrintSend
 from scadbuddy.bambuddy.print_run import PrintRunResult
 from scadbuddy.bambuddy.progress import PrintProgress
 from scadbuddy.bambuddy.runs import PrintRun, PrintRunError
@@ -585,24 +581,6 @@ async def record_outcome(body: OutcomeWrite, runs: PrintRunsDep) -> Recorded:
 @router.get("/outcomes/older-open", name="crud_print_older_open_runs")
 async def older_open(subject: str, runs: PrintRunsDep) -> list[PrintRun]:
     return await _outcomes(runs).older_open(subject)
-
-
-class ReprintWrite(BaseModel):
-    """`PrintLinkStore.record_reprint`'s arguments (#3741)."""
-
-    subject: str
-    reprint: PrintReprint
-
-
-@router.post("/reprints", name="crud_print_record_reprint", status_code=status.HTTP_204_NO_CONTENT)
-async def record_reprint(body: ReprintWrite, links: PrintLinksDep) -> None:
-    """The queue item ScadBuddy's reprint of an archive queued (#3741), so the Prints
-    page marks it. Natural: a reprint recorded again keeps the first record."""
-    try:
-        subject = PrintSubject.parse(body.subject)
-    except ValueError as error:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, str(error)) from error
-    await links.record_reprint(subject, body.reprint)
 
 
 # -- links, sends and an output's last print (Q20, Q21) ----------------------------
