@@ -421,6 +421,18 @@ explicit (above). Only the backend client sends `traceparent`; plugins, `http_re
 and Anthropic never get one. Design:
 `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md` §5.4.
 
+Metrics (#9464) follow the same rules as the Go services (`tools/go/telemetry/setup.go`
+`Endpoint`), read by [`agent/src/telemetry/signals.ts`](../../agent/src/telemetry/signals.ts):
+`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` (used as is) or `OTEL_EXPORTER_OTLP_ENDPOINT` with
+`/v1/metrics` appended turns them on; `OTEL_METRICS_EXPORTER=none`, a value without `otlp`
+(with one warning) or `OTEL_SDK_DISABLED=true` turns them off. They are OTLP/HTTP protobuf,
+always cumulative (Prometheus's OTLP receiver refuses delta), every
+`OTEL_METRIC_EXPORT_INTERVAL` milliseconds (default 60000). With
+`SCADBUDDY_TEMPORAL_ADDRESS` set, `main.ts` installs the Temporal runtime with the same URL
+(`temporalRuntimeOptions`), so the SDK's own `temporal_*` metrics are exported too, with
+durations in seconds and `service.name` `scadbuddy-agent` and `service.instance.id` the host
+name on their resource.
+
 ## 3. The key-encryption key
 
 The Claude credential is stored with envelope encryption (spec §9; see

@@ -3024,6 +3024,13 @@ database queries and Bambuddy calls from background loops; it keeps everything t
 starts at a request, a workflow or a named span), and `OTEL_SDK_DISABLED=true`, the kill switch for an SDK
 problem. Design: `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md`.
 
+The agent (the sidecar and the agent-worker) also exports metrics over OTLP/HTTP when
+`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set, with the Go
+services' rules (`OTEL_METRICS_EXPORTER`, `OTEL_SDK_DISABLED`), always cumulative, every
+`OTEL_METRIC_EXPORT_INTERVAL` milliseconds (default 60 s). The Temporal SDK's own metrics
+(`temporal_*`: polls, task latencies, slots) go to the same URL with `service.name`
+`scadbuddy-agent` (`agent/src/telemetry/signals.ts`).
+
 The agent starts as `node --import ./dist/telemetry.js dist/main.js` (the image's
 `CMD` and `pnpm start`): the import registers the ESM loader hook and the SDK before
 the app loads. A chat turn is one trace; an approval ends the turn's spans when the

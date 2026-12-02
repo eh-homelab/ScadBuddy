@@ -1,10 +1,12 @@
 // agent/test/telemetry.setup.test.ts
 import { hostname } from 'node:os'
 import { BatchSpanProcessor, InMemorySpanExporter, NoopSpanProcessor } from '@opentelemetry/sdk-trace'
+import { AggregationTemporality, InMemoryMetricExporter, InstrumentType, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics'
 import { describe, expect, it, vi } from 'vitest'
 import {
   agentResource,
   httpInstrumentation,
+  metricReaders,
   SERVICE_NAME,
   spanProcessors,
   tracingDisabled,
@@ -13,6 +15,27 @@ import {
 import { traceListener } from '../src/telemetry/runtime.js'
 
 describe('telemetry setup', () => {
+  it('reads metrics periodically with an endpoint, cumulative; none without one', async () => {
+    expect(metricReaders({})).toEqual([])
+    expect(metricReaders({ OTEL_EXPORTER_OTLP_ENDPOINT: 'http://alloy:4318', OTEL_METRICS_EXPORTER: 'none' })).toEqual([])
+    expect(metricReaders({ OTEL_EXPORTER_OTLP_ENDPOINT: 'http://alloy:4318', OTEL_SDK_DISABLED: 'true' })).toEqual([])
+    const exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE)
+    const readers = metricReaders({ OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: 'http://alloy:4318/v1/metrics' }, exporter)
+    expect(readers).toHaveLength(1)
+    expect(readers[0]).toBeInstanceOf(PeriodicExportingMetricReader)
+    await readers[0]!.shutdown()
+    // Cumulative whatever the temporality preference says: Prometheus's OTLP receiver refuses delta.
+    vi.stubEnv('OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE', 'delta')
+    try {
+      const own = metricReaders({ OTEL_EXPORTER_OTLP_ENDPOINT: 'http://alloy:4318' })
+      expect(own[0]).toBeInstanceOf(PeriodicExportingMetricReader)
+      expect(own[0]!.selectAggregationTemporality(InstrumentType.COUNTER)).toBe(AggregationTemporality.CUMULATIVE)
+      await own[0]!.shutdown()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('names the service, its build and its host', () => {
     const resource = agentResource({ SCADBUDDY_VERSION: 'sha-abc1234', SCADBUDDY_REVISION: 'a'.repeat(40) })
     expect(resource.attributes).toEqual({
