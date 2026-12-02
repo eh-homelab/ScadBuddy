@@ -4,7 +4,7 @@ import { LINE_INVOICES_MAX } from '../../api/purchasing'
 import type { components } from '../../api/schema'
 import { addDecimals, cmpDecimals, divDecimal, fromScaled, mulDecimal, mulDecimals, roundDecimal, subDecimals, toScaled } from '../../lib/decimal'
 // Cycles (`filament/index.ts` and `inventory.ts` import from here): use them only inside functions.
-import { addInvoicedSpools, adoptableSpools, checkTypeProposal, createType, spoolClaimRefusal, spoolLabelWeight, setInvoicedTypeCost, spoolUsage, typeCodeTaken, typeInfo, updateInvoicedSpool } from './filament'
+import { addInvoicedSpools, adoptableSpools, checkTypeProposal, createType, linkBookType, spoolClaimRefusal, spoolLabelWeight, setInvoicedTypeCost, spoolUsage, typeCodeTaken, typeInfo, updateInvoicedSpool } from './filament'
 import {
   adoptableStock,
   adoptStock,
@@ -652,6 +652,8 @@ function confirmLines(invoice: Stored, lines: Line[], zero: Map<number, S['ZeroC
         if (!madeTypes.has(key)) {
           const type = createType(proposed.spool_type)
           if (type instanceof Response) throw new Error('a checked proposal was refused')
+          // Go's `CreateSpoolType` names no book row: the price book import links it (#9301).
+          linkBookType(type.id, null)
           madeTypes.set(key, type.id)
           newTypes.push(type.id)
         }

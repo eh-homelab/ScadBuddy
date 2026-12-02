@@ -248,8 +248,9 @@ export function FilamentsEditor({
   }
 
   /**
-   * R-7159-4: only the type's cost; the server links the book row of the type's own identity.
-   * R-7344-2: the answer's `filament_id` says which row that is, whatever the dialog forecast.
+   * R-7159-4: only the type's cost; the server names the book row of the type's own identity.
+   * R-7344-2: the answer's `filament_id` says which row that is, whatever the dialog forecast;
+   * `null` when the book has none yet, which the price book import adds (#9301).
    */
   async function linkType(filament: Filament, candidate: TypeCandidate) {
     setBusy(true)
@@ -260,7 +261,9 @@ export function FilamentsEditor({
       setLinked(
         type.filament_id === filament.id
           ? `Linked ${type.code} to ${filamentLabel(filament)}.`
-          : `${type.code} now costs ${filament.cost_per_kg} per kg. It is linked to its own price book row, so ${filamentLabel(filament)} still has no type.`,
+          : type.filament_id === null
+            ? `${type.code} now costs ${filament.cost_per_kg} per kg. The price book adds its own row at its next update, so ${filamentLabel(filament)} still has no type.`
+            : `${type.code} now costs ${filament.cost_per_kg} per kg. It is linked to its own price book row, so ${filamentLabel(filament)} still has no type.`,
       )
       onTypesChanged?.()
       book.refresh()

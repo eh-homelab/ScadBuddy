@@ -68,6 +68,23 @@ print dialog's remembered choices starts none.
   `PATCH /api/v1/orders/price-book/filaments/{id}`, or call the assistant's `price_book_set`
   tool with `filament` holding the row's `filament_id` and `cost_source: "import"`. The
   import report says "cost kept ..., as set by hand" for each row it held (`kept_manual`).
+- **Spool types** (#9301). A type's `filament_id` names the price book row of its
+  identity: its material, subtype and brand names, its colour and its alpha. Saving a type
+  writes no row; a save that sets its cost or identity looks the row up, and `filament_id`
+  is null when the book has none. The import links every unarchived type, with a cost or
+  not, to its identity's row. A type with a cost above 0 whose identity has no row gets one
+  from the import, with the type's colour name, colour, alpha, stops and effect (its colour
+  stays the type's: `colour_source` `manual`). A row that only such types hold (no spools
+  matched it in the import) takes Go's cost for them: the plain average of their costs
+  (`average`) or the highest-numbered type's (`newest`), else `filament_default_cost_per_kg`
+  (`tools/go/core/internal/costing`, a type query). A row that spools matched is priced by
+  its spools. A type with no cost gets no row. The import report lists a row it made or
+  priced for types with their `type_ids` and no `spool_ids`
+  (`backend/scadbuddy/orders/spool_import.py` `_type_pass`).
+- **What waits for the next import.** A type's insert, and a change of its cost, material,
+  subtype, brand or colour, start an import. Archiving or restoring a type, or changing only
+  its colour name, stops or effect, start none: the book follows at the next import. An
+  archived type keeps the row it names.
 - **Rows from before the import was automatic.** The migration that added `cost_source`
   marks a row `manual` when no import ever linked it to spools (no `spool_colour` and no
   `spool_ids`). It marks every other row `import`.
@@ -1042,7 +1059,10 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   its brand, material and subtype (`brand_name`, `material_name`, `subtype_name`) in place
   of their ids; a name the catalog lacks is added, unchecked, in the type's transaction, so
   a refused type adds no row (#8228). The price book's "Make a type" sends the names
-  (`frontend/src/components/filament/makeType.ts`). Reads carry
+  (`frontend/src/components/filament/makeType.ts`); the new type has the row's identity, so
+  its `filament_id` names that row. Linking an existing type sets only its cost: when the
+  type's identity is not the row's, the answer's `filament_id` names the type's own row, or
+  is null until the price book import adds it (#9301). Reads carry
   `missing_properties` and `invalid_properties` (keys only); an archived row is never
   marked. `PATCH /entities/{ref}/properties` refuses removing or emptying a required key
   that has a value (`backend/scadbuddy/entities/required.py`). Items and item kinds follow

@@ -200,7 +200,7 @@ Before #6261, SB dropped the alpha in several places; each changes:
 - The price book kept `#RRGGBB` (`orders/bambuddy.py:63-64`, `_colour`). #6209 closed
   that gap in #6211, before #6261: `filaments.colour` stays `#RRGGBB` beside `alpha`,
   `extra_colours` and `effect` (`20261114T1607Z_filaments_alpha_effect.sql`), and a
-  type's book row takes its alpha (#6261, `filament/types.py` `_link_price_book`).
+  type's book row takes its alpha (#6261; since #9301 `orders/spool_import.py` `_type_pass`).
 
 Where alpha is used:
 - Matching (print dialog nearest colour, BB type matching §8.1, tag
