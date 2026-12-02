@@ -414,10 +414,10 @@ Expected: PASS
 ```csharp
 [Fact] public void HitsWhenSeveralSpoolsAndNoAccept() =>
     Assert.Equal(ReadOutcome.Hits, TaskForm.OutcomeOf(ResultWith(groups: TwoSpools, accept: null), SpoolExpects));
-[Fact] public void FillWhenAccepted() =>
-    Assert.Equal(ReadOutcome.Fill, TaskForm.OutcomeOf(ResultWith(groups: TwoSpools, accept: "spool:a", code: "S-1", fits: true), SpoolExpects));
+[Fact] public void MatchWhenAccepted() =>
+    Assert.Equal(ReadOutcome.Match, TaskForm.OutcomeOf(ResultWith(groups: TwoSpools, accept: "spool:a", code: "S-1", fits: true), SpoolExpects));
 [Fact] public void OldReplyWithoutFindKeepsTheOldOutcome() =>
-    Assert.Equal(ReadOutcome.Fill, TaskForm.OutcomeOf(new ScanResult("S-1", "x", "spool", true), SpoolExpects));
+    Assert.Equal(ReadOutcome.Match, TaskForm.OutcomeOf(new ScanResult("S-1", "x", "spool", true), SpoolExpects));
 ```
 
 - [ ] **Step 2: Run them to see them fail**
