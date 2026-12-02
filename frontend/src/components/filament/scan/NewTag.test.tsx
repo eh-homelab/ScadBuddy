@@ -116,6 +116,14 @@ describe('NewTag (#7273)', () => {
     expect(candidates.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  it('shows the fields of an OpenPrintTag tag no spool holds (#8067)', () => {
+    const openprinttag = { format: 'openprinttag', decoder_version: 1, main: { brand_name: 'Prusament', material_name: 'PLA Prusa Galaxy Black' }, aux: {} }
+    const result = { tag: null, spool: null, decoded: null, draft: null, next: 'bind_or_create', openprinttag } as unknown as TagReadResult
+    renderPage(<NewTag uid="BC6F2F66080104E0" records={[]} result={result} onBound={() => {}} />)
+    expect(screen.getByRole('region', { name: 'On the OpenPrintTag tag' })).toHaveTextContent('Prusament PLA Prusa Galaxy Black')
+    expect(screen.queryByText(/holds no spool data/)).toBeNull()
+  })
+
   it('says a tag with no data and no Bambu fields holds no spool data', () => {
     const result = { tag: null, spool: null, decoded: null, draft: null, next: 'bind_or_create' } as unknown as TagReadResult
     renderPage(<NewTag uid="04C10001" records={[]} result={result} onBound={() => {}} />)
