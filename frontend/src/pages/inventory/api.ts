@@ -25,6 +25,7 @@ export type ItemPatch = Schemas['InventoryItemPatch']
 export type Offer = Schemas['Offer']
 export type OfferInput = Schemas['OfferInput']
 export type OfferPricePoint = Schemas['OfferPricePoint']
+export type ItemNewestPrice = Schemas['ItemNewestPrice']
 export type PriceInput = Schemas['PriceInput']
 export type Lot = Schemas['Lot']
 export type LotPatch = Schemas['LotPatch']
@@ -115,6 +116,13 @@ export const inventoryApi = {
   addPrice: (offerId: string, body: PriceInput) => request<OfferPricePoint>(`${BASE}/offers/${seg(offerId)}/prices`, json('POST', body)),
   /** An offer's price points, newest first. */
   prices: (offerId: string) => request<{ prices: OfferPricePoint[] }>(`${BASE}/offers/${seg(offerId)}/prices`).then((body) => body.prices),
+  /** Each item's newest offer price as Go chooses it, for the items named (none: every item), in `currency` when given. */
+  newestPrices: (itemIds: string[] = [], currency?: string) => {
+    const search = new URLSearchParams(itemIds.map((itemId) => ['item_id', itemId]))
+    if (currency) search.set('currency', currency)
+    const text = search.toString()
+    return request<{ prices: ItemNewestPrice[] }>(`${BASE}/newest-prices${text ? `?${text}` : ''}`).then((body) => body.prices)
+  },
 
   lots: (itemId: string) => request<{ lots: Lot[] }>(`${BASE}/items/${seg(itemId)}/lots`).then((body) => body.lots),
   lot: (id: string) => request<Lot>(`${BASE}/lots/${seg(id)}`),

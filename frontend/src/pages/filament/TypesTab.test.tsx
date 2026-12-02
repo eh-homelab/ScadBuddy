@@ -45,7 +45,7 @@ describe('the Types tab', () => {
     expect((await listShopping()).filter((item) => item.type_id === T.JADE)).toHaveLength(1)
   })
 
-  it('shows the newest per-kg price of a type from its suppliers', async () => {
+  it("shows the supplier price per kg that Go chose as each type's newest", async () => {
     renderPage(<TypesTab />)
     const rows = typeRows(await types())
     const jade = rows.find((row) => row.dataset.type === T.JADE)!
@@ -54,15 +54,36 @@ describe('the Types tab', () => {
     expect(within(mistletoe).getByLabelText('No supplier price')).toBeInTheDocument()
   })
 
-  it('keeps the prices of the sheets that loaded when one fails, and does not call the rest unpriced', async () => {
+  it('reads the newest price from the API, not from the price sheets', async () => {
+    // An older point, which a newest-by-date choice in the browser would never pick.
+    const chosen = { item_id: T.JADE, offer_id: 'o-go', id: 'p-go', price: '99.0000', currency: 'USD', on_date: '2020-01-01', source: 'manual', price_per_unit: '99.0000', price_per_kg: '99.0000' }
+    const asked: string[] = []
+    server.use(
+      http.get('/api/v1/inventory/newest-prices', ({ request }) => {
+        asked.push(new URL(request.url).search)
+        return HttpResponse.json({ prices: [chosen] })
+      }),
+    )
+    renderPage(<TypesTab />)
+    const jade = typeRows(await types()).find((row) => row.dataset.type === T.JADE)!
+    await waitFor(() => expect(within(jade).getByText('$99.00/kg')).toBeInTheDocument())
+    expect(within(jade).getByTitle('From 2020-01-01')).toBeInTheDocument()
+    expect(asked).toEqual([''])
+  })
+
+  it('says the prices are not loaded when Go does not answer, and does not call a type unpriced', async () => {
+    server.use(http.get('/api/v1/inventory/newest-prices', () => HttpResponse.json({ detail: 'down' }, { status: 503 })))
+    renderPage(<TypesTab />)
+    const jade = typeRows(await types()).find((row) => row.dataset.type === T.JADE)!
+    await waitFor(() => expect(within(jade).getByText('Not loaded')).toBeInTheDocument())
+    expect(within(jade).queryByLabelText('No supplier price')).toBeNull()
+  })
+
+  it('keeps the prices when a price sheet, read for the SKUs, fails', async () => {
     server.use(http.get(`/api/v1/inventory/suppliers/${SUPPLIER.MICRO}/price-sheet`, () => HttpResponse.json({ detail: 'down' }, { status: 500 })))
     renderPage(<TypesTab />)
-    const rows = typeRows(await types())
-    const jade = rows.find((row) => row.dataset.type === T.JADE)!
+    const jade = typeRows(await types()).find((row) => row.dataset.type === T.JADE)!
     await waitFor(() => expect(within(jade).getByText('$17.305/kg')).toBeInTheDocument())
-    const inland = rows.find((row) => row.dataset.type === T.INLAND_BLACK)!
-    expect(within(inland).getByText('Not loaded')).toBeInTheDocument()
-    expect(within(inland).queryByLabelText('No supplier price')).toBeNull()
   })
 
   it('shows a type with no price as unpriced', async () => {

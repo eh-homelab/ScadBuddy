@@ -13,14 +13,14 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { inventoryApi, type Item, type Lot, type Move, type Offer, type RecostResult, type Unit, type SettableStatus, type WriteOptions } from './api'
+import { inventoryApi, type Item, type ItemNewestPrice, type Lot, type Move, type Offer, type RecostResult, type Unit, type SettableStatus, type WriteOptions } from './api'
 import { PlaceSelect, PlacesError } from './PlaceSelect'
 import { StillWorking } from './StillWorking'
 import { BoughtOn } from '../../components/inventory/purchasing/BoughtOn'
 import { useLineInvoices } from '../../components/inventory/purchasing/useLineInvoices'
 import { activityHref, failed, usePress } from './usePress'
 import { placeName, usePlaces, type Place } from './places'
-import { dayText, dec, foreignCostText, majorToMinor, minorText, minorToMajor, packCost, pricedOffer, qtyText, SETTABLE_STATUSES, STATUS_LABELS, unitLabel, valueText } from './format'
+import { dayText, dec, foreignCostText, majorToMinor, minorText, minorToMajor, qtyText, SETTABLE_STATUSES, STATUS_LABELS, unitLabel, valueText } from './format'
 
 
 /** A unit cost may keep four places past the currency's own, as `formatUnitCost` shows it. */
@@ -132,7 +132,10 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
     leaving.current = controller
     return () => controller.abort()
   }, [])
-  const priced = offers ? pricedOffer(offers, money.currency) : undefined
+  // Go's newest offer price of the item in the shop's currency (Ruling 4's prefill); the offer it came from names the supplier and pack.
+  const newest = useAsync(() => (money.currency ? inventoryApi.newestPrices([item.id], money.currency).then((found) => found[0] ?? null) : Promise.resolve(null)), [item.id, money.currency])
+  useRefreshOn(version, newest.refresh)
+  const priced = newest.data ? offers?.find((offer) => offer.id === newest.data!.offer_id) : undefined
 
   async function recostLot(lotId: string) {
     if (recosting) return
@@ -248,8 +251,8 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
           </Button>
         ))}
       </div>
-      {offers && !priced && money.currency && <p className="text-[13px] text-muted-foreground">No supplier offer gives a price in {money.currency ?? 'the shop currency'}: enter what a lot cost when you receive it, or leave it empty and set the cost later.</p>}
-      {open === 'receive' && <ReceiveLotForm item={item} offer={priced} money={money} places={places.data ?? []} onDone={done} />}
+      {offers && newest.data !== undefined && !priced && money.currency && <p className="text-[13px] text-muted-foreground">No supplier offer gives a price in {money.currency ?? 'the shop currency'}: enter what a lot cost when you receive it, or leave it empty and set the cost later.</p>}
+      {open === 'receive' && <ReceiveLotForm item={item} offer={priced} point={priced ? newest.data! : undefined} money={money} places={places.data ?? []} onDone={done} />}
       {open === 'use' && <UseForm item={item} onDone={done} />}
       {open === 'count' && <CountForm item={item} onDone={done} />}
       {costed && !recost && <p className="text-[13px] text-muted-foreground">Past uses keep the cost they were taken at. "Re-cost past uses" gives them this lot's cost now, and changes the parts cost of the orders that used them.</p>}
@@ -363,26 +366,25 @@ function RecostSummary({ result, money }: { result: RecostResult; money: ShopMon
   )
 }
 
-function ReceiveLotForm({ item, offer, money, places, onDone }: { item: Item; offer: Offer | undefined; money: ShopMoney; places: Place[]; onDone: () => void }) {
+function ReceiveLotForm({ item, offer, point, money, places, onDone }: { item: Item; offer: Offer | undefined; point: ItemNewestPrice | undefined; money: ShopMoney; places: Place[]; onDone: () => void }) {
   const id = useId()
   const [place, setPlace] = useState<string | null>(null)
   const [qty, setQty] = useState(offer ? offer.pack_size : '')
   const [cost, setCost] = useState<string | null>(null)
   const [note, setNote] = useState('')
   const write = useWrite(onDone)
-  // Until the person types a cost, it follows the quantity: the newest pack price × qty / pack size.
+  // Until the person types a cost: Go's price per unit of the newest offer price.
   const parsedQty = parseDecimal(qty)
-  const prefill = offer && parsedQty && money.currency ? packCost(offer.latest_price!.price, parsedQty, offer.pack_size, money.exponent) : ''
-  const shown = cost ?? prefill
+  const shown = cost ?? (money.currency ? (point?.price_per_unit ?? '') : '')
 
   function submit() {
     if (parsedQty === null || Number(parsedQty) <= 0) return write.fail('Enter how many arrived, such as 100.')
-    let total: string | null = null
+    let unit: string | null = null
     if (shown.trim() && money.currency) {
-      total = majorToMinor(shown, money.exponent)
-      if (total === null) return write.fail(`Enter the total cost, such as 12.50, with up to ${money.exponent} decimals, or leave it empty.`)
+      unit = majorToMinor(shown, money.exponent, money.exponent + UNIT_COST_PLACES)
+      if (unit === null) return write.fail(`Enter the cost of one unit, such as 0.25, with up to ${money.exponent + UNIT_COST_PLACES} decimals, or leave it empty.`)
     }
-    const body = { qty: parsedQty, ...(total !== null ? { total_cost_minor: total } : {}), ...(place ? { location_id: place } : {}), note: note.trim() }
+    const body = { qty: parsedQty, ...(unit !== null ? { unit_cost_minor: unit } : {}), ...(place ? { location_id: place } : {}), note: note.trim() }
     void write.run((o) => inventoryApi.receiveLot(item.id, body, o), 'The lot could not be received. Try again.', ['receiveLot', item.id, body])
   }
 
@@ -391,7 +393,7 @@ function ReceiveLotForm({ item, offer, money, places, onDone }: { item: Item; of
       <Field label="Quantity" id={`${id}-qty`}>
         <Input id={`${id}-qty`} inputMode="decimal" className="w-24" value={qty} onChange={(e) => setQty(e.target.value)} />
       </Field>
-      <Field label={`Total cost (${money.currency ?? 'shop currency'})`} id={`${id}-cost`}>
+      <Field label={`Unit cost (${money.currency ?? 'shop currency'})`} id={`${id}-cost`}>
         <Input id={`${id}-cost`} inputMode="decimal" className="w-28 text-right tabular-nums" value={shown} placeholder="unknown" disabled={!money.currency} onChange={(e) => setCost(e.target.value)} />
       </Field>
       <Field label="Place" id={`${id}-place`}>
@@ -405,7 +407,7 @@ function ReceiveLotForm({ item, offer, money, places, onDone }: { item: Item; of
       </Button>
       {offer && (
         <p className="w-full text-muted-foreground">
-          The cost starts at {offer.supplier_name}'s newest price for {offer.pack_size} {offer.pack_uom}. Change it to what you paid.
+          The unit cost starts at {offer.supplier_name}'s newest price for {offer.pack_size} {offer.pack_uom}, per unit. Change it to what you paid for one.
         </p>
       )}
     </ActionForm>

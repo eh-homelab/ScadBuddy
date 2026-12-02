@@ -1,7 +1,7 @@
 import type { ShopMoney } from '../../components/inventory/purchasing/useMoney'
-import { divDecimal, fromScaled, mulDecimals, parseDecimal, toScaled } from '../../lib/decimal'
+import { fromScaled, parseDecimal, toScaled } from '../../lib/decimal'
 import { formatUnitCost } from '../../lib/money'
-import type { Offer, SettableStatus, Tracking, Unit, UnitStatus } from './api'
+import type { SettableStatus, Tracking, Unit, UnitStatus } from './api'
 
 /** What each tracking means to a person. */
 export const TRACKING_LABELS: Record<Tracking, string> = { lot: 'lots', unit: 'units', filament: 'filament', none: 'not counted' }
@@ -50,11 +50,6 @@ export function valueText(minor: string | null | undefined, unknown: boolean, mo
   return Number(dec(minor)) === 0 ? 'unknown' : `${minorText(minor, money)} and some unknown`
 }
 
-/** `price × qty / packSize` in major units, rounded to the currency's digits (Ruling 4's prefill). */
-export function packCost(price: string, qty: string, packSize: string, exponent: number): string {
-  return divDecimal(mulDecimals(price, qty), packSize, exponent)
-}
-
 /**
  * A typed major amount as minor units (a decimal string), or null when it is not a number of
  * at most `places` decimals (`exponent` by default; more for a unit cost, kept as a fraction).
@@ -81,13 +76,6 @@ export const dayText = (at: string) => new Date(at).toLocaleDateString()
 export const STATUS_LABELS: Record<UnitStatus, string> = { in_stock: 'In stock', in_service: 'In service', retired: 'Retired', scrapped: 'Scrapped', sold: 'Sold', ended: 'Ended' }
 /** The statuses a person can choose, as `STATUS_LABELS` orders them. */
 export const SETTABLE_STATUSES = (Object.keys(STATUS_LABELS) as UnitStatus[]).filter((status): status is SettableStatus => status !== 'ended')
-
-/** The newest offer price in the shop's currency: what "Receive" prefills from (Ruling 4). */
-export function pricedOffer(offers: Offer[], currency: string | null): Offer | undefined {
-  return offers
-    .filter((offer) => offer.latest_price && offer.latest_price.currency === currency)
-    .sort((a, b) => b.latest_price!.on_date.localeCompare(a.latest_price!.on_date))[0]
-}
 
 /** A unit's name in a list: its serial, else its name, else "Unit" and its place. */
 export function unitLabel(unit: Unit, at: number): string {

@@ -242,8 +242,8 @@ and an `edited` event on each unarchived spool of the type that has no cost of i
 confirm is 409 `zero_cost_line_needs_value`, with `positions` and `type_cost_positions`; an
 entry that fits no such line, or two lines of one type with different type costs, is 422
 `bad_input` with `positions`. The invoice page's confirm dialog asks for both values up
-front, prefilled from the offer's newest price and the type's cost (else the worth over the
-pack's label kilograms), and the agent's `invoice_confirm` asks the person. The amend body
+front, prefilled from the offer's newest price and the type's cost (else Go's price per kg
+of the worth over the pack's label weight, `GET /filament/cost-per-kg`), and the agent's `invoice_confirm` asks the person. The amend body
 takes the same `zero_cost` for each $0 line the amend adds or whose `line_total` its respread
 changes, with the same refusals; the amend dialog asks for the lines its 409 names.
 

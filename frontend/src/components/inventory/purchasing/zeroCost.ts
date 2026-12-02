@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { getType } from '../../../api/filament'
+import { calculateCostPerKg, getType } from '../../../api/filament'
 import type { InvoiceLine, ZeroCostValue } from '../../../api/purchasing'
-import { cmpDecimals, divDecimal, mulDecimal, mulDecimals, parseDecimal, roundDecimal, toScaled } from '../../../lib/decimal'
+import { cmpDecimals, parseDecimal, roundDecimal, toScaled } from '../../../lib/decimal'
 import type { Offer } from '../../../pages/inventory/api'
 import type { LineItem } from './invoiceLines'
 
@@ -29,7 +29,7 @@ export interface ZeroLine {
   labelG: number | null
   /** How many units (spools) one pack of the line's offer holds. */
   packSize: string
-  /** The newest price of the line's offer, per pack, rounded to the currency's minor unit. */
+  /** The newest price of the line's offer, per pack, at the currency's places (a prefill the person can change). */
   offerPrice: string | null
 }
 
@@ -44,6 +44,9 @@ export interface TypeFacts {
   cost: string | null
   labelG: number
 }
+
+/** Go's price per kg of an offer value (`useOfferPerKg`), by the question `perKgAsk` makes of it. */
+export type OfferPerKg = Record<string, string>
 
 /**
  * #9301 — the saved lines whose `line_total` is 0 and that name or propose an item: the confirm
@@ -96,17 +99,53 @@ function zeroLine(line: ZeroSource, items: LineItem[], offers: Offer[], typeCost
 export const offerShown = (line: ZeroLine, text: ZeroCostText | undefined) => text?.offer ?? line.offerPrice ?? ''
 
 /**
- * The type cost field as shown: the person's text, else the type's current cost, else the
- * offer value over the pack's label kilograms (pack size × label weight, as a price point's
- * `price_per_kg`) once an offer value is typed.
+ * What to ask Go for the type cost's prefill: the offer value, the pack's spools and their
+ * label grams (`GET /filament/cost-per-kg`'s `price`, `quantity` and `net_weight_g`), as one
+ * key; `null` when there is nothing to ask (a value is typed or the type has a cost, or the
+ * offer value, pack or weight cannot be asked about).
  */
-export function perKgShown(line: ZeroLine, text: ZeroCostText | undefined, facts: TypeFacts | undefined): string {
-  if (text?.perKg !== undefined) return text.perKg
-  if (facts?.cost) return roundDecimal(facts.cost, 4)
+function perKgAsk(line: ZeroLine, text: ZeroCostText | undefined, facts: TypeFacts | undefined): string | null {
+  if (!line.filament || text?.perKg !== undefined || facts?.cost) return null
   const offer = parseDecimal(offerShown(line, text))
   const label = facts?.labelG ?? line.labelG
-  if (!offer || !label || cmpDecimals(offer, '0') <= 0 || cmpDecimals(line.packSize, '0') <= 0) return ''
-  return roundDecimal(divDecimal(mulDecimal(offer, 1000), mulDecimals(line.packSize, String(label)), 4), 4)
+  const pack = Number(line.packSize)
+  if (!offer || (offer.split('.')[1] ?? '').length > 4 || cmpDecimals(offer, '0') <= 0 || !label || !Number.isInteger(pack) || pack < 1 || pack > 1000) return null
+  return `${offer}|${pack}|${label}`
+}
+
+/**
+ * The type cost field as shown: the person's text, else the type's current cost, else Go's
+ * price per kg of the offer value over the pack's label weight (`useOfferPerKg`), once Go
+ * answered.
+ */
+export function perKgShown(line: ZeroLine, text: ZeroCostText | undefined, facts: TypeFacts | undefined, offerPerKg: OfferPerKg = {}): string {
+  if (text?.perKg !== undefined) return text.perKg
+  if (facts?.cost) return facts.cost
+  const ask = perKgAsk(line, text, facts)
+  return (ask && offerPerKg[ask]) ?? ''
+}
+
+/** Asks Go (`GET /filament/cost-per-kg`) for the price per kg of each line's offer value that the type cost field would show; a failed ask leaves the field empty. */
+export function useOfferPerKg(lines: ZeroLine[], texts: Record<number, ZeroCostText>, facts: Record<string, TypeFacts>): OfferPerKg {
+  const [found, setFound] = useState<OfferPerKg>({})
+  const asks = [...new Set(lines.map((line) => perKgAsk(line, texts[line.position], line.typeId ? facts[line.typeId] : undefined)).filter((ask): ask is string => ask !== null))]
+    .sort()
+    .join(',')
+  useEffect(() => {
+    if (!asks) return
+    let live = true
+    for (const ask of asks.split(',')) {
+      const [price, quantity, net] = ask.split('|')
+      calculateCostPerKg({ price: price!, quantity: Number(quantity), net_weight_g: Number(net) }).then(
+        (answer) => live && setFound((was) => ({ ...was, [ask]: answer.price_per_kg })),
+        () => undefined,
+      )
+    }
+    return () => {
+      live = false
+    }
+  }, [asks])
+  return found
 }
 
 /** A decimal above 0 with at most `places` decimals, or `null`. */
@@ -120,23 +159,23 @@ function positive(text: string, places: number): string | null {
 const needs = (what: string, places: number) => (places === 0 ? `${what} above 0, in whole units.` : `${what} above 0, with at most ${places} decimal${places === 1 ? '' : 's'}.`)
 
 /** Each line's fields that cannot be sent yet, and why, by position; empty when every value fits. */
-export function zeroCostHints(lines: ZeroLine[], texts: Record<number, ZeroCostText>, facts: Record<string, TypeFacts>, exponent: number): Record<number, ZeroCostHint> {
+export function zeroCostHints(lines: ZeroLine[], texts: Record<number, ZeroCostText>, facts: Record<string, TypeFacts>, exponent: number, offerPerKg: OfferPerKg = {}): Record<number, ZeroCostHint> {
   const out: Record<number, ZeroCostHint> = {}
   for (const line of lines) {
     const hint: ZeroCostHint = {}
     if (!positive(offerShown(line, texts[line.position]), exponent)) hint.offer = needs('A worth', exponent)
-    if (line.filament && !positive(perKgShown(line, texts[line.position], line.typeId ? facts[line.typeId] : undefined), 4)) hint.perKg = needs('A price', 4)
+    if (line.filament && !positive(perKgShown(line, texts[line.position], line.typeId ? facts[line.typeId] : undefined, offerPerKg), 4)) hint.perKg = needs('A price', 4)
     if (hint.offer || hint.perKg) out[line.position] = hint
   }
   return out
 }
 
 /** The body's `zero_cost` entries, or `null` while a field is missing or out of bounds (`zeroCostHints`). */
-export function zeroCostBody(lines: ZeroLine[], texts: Record<number, ZeroCostText>, facts: Record<string, TypeFacts>, exponent: number): ZeroCostValue[] | null {
-  if (Object.keys(zeroCostHints(lines, texts, facts, exponent)).length > 0) return null
+export function zeroCostBody(lines: ZeroLine[], texts: Record<number, ZeroCostText>, facts: Record<string, TypeFacts>, exponent: number, offerPerKg: OfferPerKg = {}): ZeroCostValue[] | null {
+  if (Object.keys(zeroCostHints(lines, texts, facts, exponent, offerPerKg)).length > 0) return null
   return lines.map((line) => {
     const value: ZeroCostValue = { position: line.position, offer_value_minor: Number(toScaled(parseDecimal(offerShown(line, texts[line.position]))!, exponent)) }
-    if (line.filament) value.type_cost_per_kg = parseDecimal(perKgShown(line, texts[line.position], line.typeId ? facts[line.typeId] : undefined))!
+    if (line.filament) value.type_cost_per_kg = parseDecimal(perKgShown(line, texts[line.position], line.typeId ? facts[line.typeId] : undefined, offerPerKg))!
     return value
   })
 }

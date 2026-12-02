@@ -62,7 +62,7 @@ describe('ItemPage (#7067)', () => {
     expect(screen.getByRole('link', { name: 'Print label' })).toHaveAttribute('href', filamentLinks.itemLabel(INVENTORY.HOOK))
   })
 
-  it('lists the lots and receives one at the newest offer price for the quantity (Ruling 4)', async () => {
+  it("lists the lots and receives one at Go's newest offer price per unit (Ruling 4)", async () => {
     const { user } = render(INVENTORY.HOOK)
     const lots = await screen.findByRole('table', { name: 'Lots' })
     expect(within(lots).getAllByRole('row')).toHaveLength(2)
@@ -73,11 +73,30 @@ describe('ItemPage (#7067)', () => {
     const qty = within(form).getByLabelText('Quantity')
     await user.clear(qty)
     await user.type(qty, '300')
-    // One pack of 100 is 5.99, so 300 cost 17.97.
-    expect(within(form).getByLabelText(/Total cost/)).toHaveValue('17.97')
+    // One pack of 100 is 5.99: Go's price per unit is 0.0599, whatever the quantity.
+    expect(within(form).getByLabelText(/Unit cost/)).toHaveValue('0.0599')
     await user.click(within(form).getByRole('button', { name: 'Receive lot' }))
     await waitFor(() => expect(within(screen.getByRole('table', { name: 'Lots' })).getAllByRole('row')).toHaveLength(3))
-    expect(bodyOf('receiveLot')).toEqual([{ qty: '300', total_cost_minor: '1797', note: '' }])
+    expect(bodyOf('receiveLot')).toEqual([{ qty: '300', unit_cost_minor: '5.99', note: '' }])
+  })
+
+  it("prefills the unit cost from the offer price Go chose, in the shop's currency", async () => {
+    const offer = inventoryMock.offers.find((one) => one.item_id === INVENTORY.HOOK && !one.archived_at)!
+    const asked: URLSearchParams[] = []
+    server.use(
+      http.get('/api/v1/inventory/newest-prices', ({ request }) => {
+        asked.push(new URL(request.url).searchParams)
+        // A price the offer's own newest point does not give: only Go's answer shows it.
+        const chosen = { item_id: INVENTORY.HOOK, offer_id: offer.id, id: 'p-go', price: '7.0000', currency: 'USD', on_date: '2020-01-01', source: 'manual', price_per_unit: '0.0700', price_per_kg: null }
+        return HttpResponse.json({ prices: [chosen] })
+      }),
+    )
+    const { user } = render(INVENTORY.HOOK)
+    await screen.findByRole('table', { name: 'Lots' })
+    await user.click(screen.getByRole('button', { name: 'Receive' }))
+    const form = screen.getByRole('form', { name: 'Receive a lot' })
+    await waitFor(() => expect(within(form).getByLabelText(/Unit cost/)).toHaveValue('0.0700'))
+    expect(asked.map((one) => [one.getAll('item_id'), one.get('currency')])).toContainEqual([[INVENTORY.HOOK], 'USD'])
   })
 
   it('receives a lot of unknown cost when no price is given, and shows it as unknown', async () => {
@@ -88,7 +107,7 @@ describe('ItemPage (#7067)', () => {
     await user.click(screen.getByRole('button', { name: 'Receive' }))
     const form = screen.getByRole('form', { name: 'Receive a lot' })
     await user.type(within(form).getByLabelText('Quantity'), '10')
-    expect(within(form).getByLabelText(/Total cost/)).toHaveValue('')
+    expect(within(form).getByLabelText(/Unit cost/)).toHaveValue('')
     await user.click(within(form).getByRole('button', { name: 'Receive lot' }))
     const lots = await screen.findByRole('table', { name: 'Lots' })
     await waitFor(() => expect(within(lots).getAllByRole('row')).toHaveLength(2))
@@ -252,8 +271,8 @@ describe('ItemPage (#7067)', () => {
     expect(within(row).getByRole('button', { name: 'Edit cost' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Receive' }))
     const form = screen.getByRole('form', { name: 'Receive a lot' })
-    expect(within(form).getByLabelText(/Total cost/)).toBeDisabled()
-    expect(within(form).getByLabelText(/Total cost/)).toHaveValue('')
+    expect(within(form).getByLabelText(/Unit cost/)).toBeDisabled()
+    expect(within(form).getByLabelText(/Unit cost/)).toHaveValue('')
   })
 
   it('shows a lot bought in another currency at that currency\'s own digits', async () => {

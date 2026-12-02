@@ -13,7 +13,7 @@ import { inventoryPaths } from '../../../lib/inventoryLinks'
 import { inventoryApi, type ItemKind, type Offer } from '../../../pages/inventory/api'
 import { EntityLink } from '../../filament/EntityLink'
 import { bodyOfLines, lineErrors, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
-import { askedLines, useTypeFacts, zeroCostBody, zeroCostHints, type ZeroCostAsked, type ZeroCostText, type ZeroSource } from './zeroCost'
+import { askedLines, useOfferPerKg, useTypeFacts, zeroCostBody, zeroCostHints, type ZeroCostAsked, type ZeroCostText, type ZeroSource } from './zeroCost'
 import { ZeroCostFields } from './ZeroCostFields'
 import { InvoiceLinesTable } from './InvoiceLinesTable'
 import { message } from './priceFormat'
@@ -99,8 +99,9 @@ export function AmendDialog({
   ]
   const free = zeroAsked ? askedLines(sentLines, [...items], offers, zeroAsked, invoice.minor_exponent) : []
   const typeFacts = useTypeFacts(free)
-  const zeroHints = zeroCostHints(free, zeroTexts, typeFacts, invoice.minor_exponent)
-  const zeroCost = zeroCostBody(free, zeroTexts, typeFacts, invoice.minor_exponent)
+  const offerPerKg = useOfferPerKg(free, zeroTexts, typeFacts)
+  const zeroHints = zeroCostHints(free, zeroTexts, typeFacts, invoice.minor_exponent, offerPerKg)
+  const zeroCost = zeroCostBody(free, zeroTexts, typeFacts, invoice.minor_exponent, offerPerKg)
   /** A change to what the amend sends asks about its $0 lines afresh. */
   const unask = () => setZeroAsked(null)
 
@@ -240,7 +241,7 @@ export function AmendDialog({
                 </Label>
               </div>
             </RadioGroup>
-            {free.length > 0 && <ZeroCostFields lines={free} texts={zeroTexts} facts={typeFacts} hints={zeroHints} currency={invoice.currency} disabled={busy} onChange={setZeroTexts} />}
+            {free.length > 0 && <ZeroCostFields lines={free} texts={zeroTexts} facts={typeFacts} offerPerKg={offerPerKg} hints={zeroHints} currency={invoice.currency} disabled={busy} onChange={setZeroTexts} />}
             {error && (
               <p role="alert" className="text-warn">
                 {error}

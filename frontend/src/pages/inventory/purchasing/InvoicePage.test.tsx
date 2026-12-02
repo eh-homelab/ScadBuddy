@@ -192,11 +192,12 @@ describe('the invoice page', () => {
       const worth = within(dialog).getByLabelText('Worth per pack')
       await user.clear(worth)
       await user.type(worth, '12.50')
-      await waitFor(() => expect(within(dialog).getByLabelText('Type price per kg')).toHaveValue('12.5'))
+      // Go's price per kg of the worth (`GET /filament/cost-per-kg`), 4 places.
+      await waitFor(() => expect(within(dialog).getByLabelText('Type price per kg')).toHaveValue('12.5000'))
       await user.click(within(dialog).getByRole('button', { name: 'Confirm invoice' }))
       await waitFor(() => expect(bodies).toHaveLength(1))
-      expect(JSON.parse(bodies[0]!)).toEqual({ zero_cost: [{ position: 2, offer_value_minor: 1250, type_cost_per_kg: '12.5' }] })
-      await waitFor(async () => expect((await getType(T.MISTLETOE)).cost_per_kg).toBe('12.5'))
+      expect(JSON.parse(bodies[0]!)).toEqual({ zero_cost: [{ position: 2, offer_value_minor: 1250, type_cost_per_kg: '12.5000' }] })
+      await waitFor(async () => expect(Number((await getType(T.MISTLETOE)).cost_per_kg)).toBe(12.5))
     })
 
     it('takes the type price the person types over the prefill', async () => {

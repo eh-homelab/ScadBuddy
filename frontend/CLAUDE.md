@@ -472,7 +472,8 @@ same way, `vite.config.ts`).
   `/filament/shopping-list` redirect and keep the id, query and hash (`moved.tsx`).
   `TypePage` and the item page show an item's supplier prices (`PricePanel`, `itemId`);
   "Use as default cost" shows only on `TypePage` and only fills the cost field as an unsaved edit, and the Types tab's
-  "Newest price" column reads the suppliers' price sheets. A lot or a unit an invoice line made shows
+  "Newest price" column reads Go's newest offer price of each type (`inventoryApi.newestPrices`,
+  `GET /inventory/newest-prices`), and the item page's Receive form prefills its unit cost from it. A lot or a unit an invoice line made shows
   "Bought on" (`BoughtOn`). The Invoices tab (`InvoicesTab`,
   `components/inventory/purchasing/invoicesQuery.ts`: status and supplier in the address, "Remember my
   view", the last supplier) starts a draft from a dropped, chosen or pasted file

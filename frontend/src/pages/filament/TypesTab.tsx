@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
 import { fillTypesFromProfile, listCatalog, listSpools, listTypes, type CatalogRows, type Spool, type SpoolType, type TypeFill } from '../../api/filament'
-import { addShopping, getPriceSheet, listSuppliers, type PricePoint } from '../../api/purchasing'
+import { addShopping, getPriceSheet, listSuppliers } from '../../api/purchasing'
+import { inventoryApi, type ItemNewestPrice } from '../inventory/api'
 import { FilamentSearchBox } from '../../components/filament/FilamentSearchBox'
 import { FILL_LABELS } from '../../components/filament/profileFill'
 import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
@@ -23,40 +24,38 @@ interface Loaded {
   spoolsOf: Map<string, number>
 }
 
-const stamp = (point: PricePoint) => `${point.on_date}|${point.created_at}`
-
 const nameMap = (rows: { id: string; name: string }[]) => new Map(rows.map((row) => [row.id, row.name]))
 
 const message = (cause: unknown) => (cause instanceof ApiError ? cause.detail : 'The types could not be loaded. Try again.')
 
 /**
- * Each type's newest per-kg price from the suppliers' price sheets, and its SKUs for the
- * search (#6894). A sheet that cannot be read leaves its prices out and sets `failed`, so a
- * type with no price is not called unpriced.
+ * Each type's newest supplier price, as Go chooses it (`GET /inventory/newest-prices`; a
+ * type's item has the type's id), or `null` when it could not be read, so a type with no
+ * price is not called unpriced.
  */
-async function newestPrices(): Promise<{ prices: Map<string, PricePoint>; skus: Map<string, string[]>; failed: boolean }> {
-  const prices = new Map<string, PricePoint>()
+async function newestPrices(): Promise<Map<string, ItemNewestPrice> | null> {
+  try {
+    return new Map((await inventoryApi.newestPrices()).map((point) => [point.item_id, point]))
+  } catch {
+    return null
+  }
+}
+
+/** Each type's unarchived SKUs from the suppliers' price sheets, for the search (#6894); a sheet that cannot be read leaves its SKUs out. */
+async function typeSkus(): Promise<Map<string, string[]>> {
   const skus = new Map<string, string[]>()
   let suppliers
   try {
     suppliers = (await listSuppliers()).filter((supplier) => !supplier.archived_at)
   } catch {
-    return { prices, skus, failed: true }
+    return skus
   }
   const sheets = await Promise.allSettled(suppliers.map((supplier) => getPriceSheet(supplier.id)))
   for (const sheet of sheets) {
     if (sheet.status === 'rejected') continue
-    for (const row of sheet.value) {
-      const typeId = row.offer.type_id
-      if (!typeId) continue
-      if (!row.offer.archived_at) addSku(skus, typeId, row.offer.sku)
-      const point = row.newest
-      if (!point?.price_per_kg || row.offer.archived_at) continue
-      const have = prices.get(typeId)
-      if (!have || stamp(point) > stamp(have)) prices.set(typeId, point)
-    }
+    for (const row of sheet.value) if (row.offer.type_id && !row.offer.archived_at) addSku(skus, row.offer.type_id, row.offer.sku)
   }
-  return { prices, skus, failed: sheets.some((sheet) => sheet.status === 'rejected') }
+  return skus
 }
 
 /** The type's name as a person says it: brand, material, subtype. */
@@ -74,8 +73,8 @@ export function TypesTab() {
   const [data, setData] = useState<Loaded | null>(null)
   const [error, setError] = useState<string | null>(null)
   const money = useMoney()
-  /** The newest per-kg price point per type, read beside the types so a slow supplier call never holds the table. */
-  const [newest, setNewest] = useState<Map<string, PricePoint>>(new Map())
+  /** Go's newest supplier price per type, read beside the types so a slow supplier call never holds the table. */
+  const [newest, setNewest] = useState<Map<string, ItemNewestPrice>>(new Map())
   const [pricesFailed, setPricesFailed] = useState(false)
   const [skus, setSkus] = useState<Map<string, string[]>>(new Map())
   const [propertyTexts, setPropertyTexts] = useState<Map<string, PropertyText[]>>(new Map())
@@ -125,12 +124,12 @@ export function TypesTab() {
 
   useEffect(() => {
     let live = true
-    void newestPrices().then(({ prices, skus: found, failed }) => {
+    void newestPrices().then((prices) => {
       if (!live) return
-      setNewest(prices)
-      setSkus(found)
-      setPricesFailed(failed)
+      setNewest(prices ?? new Map())
+      setPricesFailed(prices === null)
     })
+    void typeSkus().then((found) => live && setSkus(found))
     return () => {
       live = false
     }

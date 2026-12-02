@@ -1,4 +1,4 @@
-import { offerShown, perKgShown, type TypeFacts, type ZeroCostHint, type ZeroCostText, type ZeroLine } from './zeroCost'
+import { offerShown, perKgShown, type OfferPerKg, type TypeFacts, type ZeroCostHint, type ZeroCostText, type ZeroLine } from './zeroCost'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
 
@@ -12,6 +12,7 @@ export function ZeroCostFields({
   lines,
   texts,
   facts,
+  offerPerKg,
   hints,
   currency,
   disabled,
@@ -20,6 +21,8 @@ export function ZeroCostFields({
   lines: ZeroLine[]
   texts: Record<number, ZeroCostText>
   facts: Record<string, TypeFacts>
+  /** Go's price per kg of each offer value (`useOfferPerKg`), the type cost's prefill. */
+  offerPerKg: OfferPerKg
   /** Why a field cannot be sent yet (`zeroCostHints`), shown under it. */
   hints: Record<number, ZeroCostHint>
   currency: string
@@ -74,7 +77,7 @@ export function ZeroCostFields({
                     disabled={disabled}
                     aria-invalid={hint?.perKg ? true : undefined}
                     aria-describedby={hint?.perKg ? `${base}-per-kg-hint` : undefined}
-                    value={perKgShown(line, text, line.typeId ? facts[line.typeId] : undefined)}
+                    value={perKgShown(line, text, line.typeId ? facts[line.typeId] : undefined, offerPerKg)}
                     onChange={(event) => set(line.position, { perKg: event.target.value })}
                   />
                   <InputGroupAddon align="inline-end">{currency}/kg</InputGroupAddon>

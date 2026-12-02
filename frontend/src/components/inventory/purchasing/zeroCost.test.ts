@@ -32,9 +32,12 @@ describe('zeroLines (#9301)', () => {
 })
 
 describe('the values of a $0 line (#9301)', () => {
-  it('prefills the price per kg from the worth over the pack size times the label weight', () => {
-    expect(perKgShown(free({ packSize: '4', labelG: 1000 }), { offer: '100' }, undefined)).toBe('25')
-    expect(perKgShown(free({ packSize: '2', labelG: 500 }), { offer: '15' }, undefined)).toBe('15')
+  it("prefills the price per kg with Go's answer for the worth, the pack and the label weight", () => {
+    // Go's answer, which the worth over the pack's grams (25) would not give: the field shows Go's.
+    const answers = { '100|4|1000': '24.9999' }
+    expect(perKgShown(free({ packSize: '4', labelG: 1000 }), { offer: '100' }, undefined, answers)).toBe('24.9999')
+    expect(perKgShown(free({ packSize: '2', labelG: 500 }), { offer: '15' }, undefined, answers)).toBe('')
+    expect(perKgShown(free({ packSize: '4', labelG: 1000 }), { offer: '100' }, { cost: '15.91', labelG: 1000 }, answers)).toBe('15.91')
   })
 
   it('sends a 4-place offer price as its prefill, rounded to the currency', () => {
@@ -50,6 +53,8 @@ describe('the values of a $0 line (#9301)', () => {
       3: { offer: 'A worth above 0, with at most 2 decimals.' },
     })
     expect(zeroCostBody(lines, { 2: { offer: '1.234' } }, {}, 2)).toBeNull()
-    expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0)).toEqual({ 2: { offer: 'A worth above 0, in whole units.' } })
+    // Until Go answers the price per kg of the worth, that field is empty too.
+    expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0)).toEqual({ 2: { offer: 'A worth above 0, in whole units.', perKg: 'A price above 0, with at most 4 decimals.' } })
+    expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0, { '1.5|1|1000': '1.5000' })).toEqual({ 2: { offer: 'A worth above 0, in whole units.' } })
   })
 })
