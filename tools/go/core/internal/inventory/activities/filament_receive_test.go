@@ -356,72 +356,35 @@ func TestAProposedSpoolTypeIsMadeWithItsItem(t *testing.T) {
 	}
 }
 
-// types.py _link_price_book: a proposed type with a cost_per_kg finds the price book row
-// of its identity (material, subtype and brand names, #RRGGBB and alpha) and gives it the
-// type's cost, keeping its label; else it inserts one with the type's look. Either way
-// the type names the row in filament_id. A type with no cost writes no row.
-func TestAProposedTypeWithACostLinksThePriceBook(t *testing.T) {
+// A proposed type with a cost_per_kg writes no price book row and names none, even when a
+// row of its identity exists: the price book import links and prices it.
+func TestAProposedTypeWithACostWritesNoPriceBookRow(t *testing.T) {
 	f := newFixture(t)
 	st := store.Stock{}
 	ctx := context.Background()
-	create := func(body string) string {
-		var typeID string
-		within(f, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			typeID, err = st.CreateSpoolType(ctx, tx, json.RawMessage(body), store.Actor(browser))
-			return err
-		})
-		return typeID
-	}
-	book := func(typeID string) map[string]any {
-		rows := jsonRows(f, `SELECT to_jsonb(b) - 'created_at' - 'updated_at' || jsonb_build_object('type_cost',
-			t.cost_per_kg::text, 'touched', b.updated_at > b.created_at) FROM filament_spool_types t
-			JOIN filaments b ON b.id = t.filament_id WHERE t.id = $1::uuid`, typeID)
-		if len(rows) != 1 {
-			t.Fatalf("%s: %v", typeID, rows)
-		}
-		return rows[0]
-	}
-	var effect string
-	if err := f.pool.QueryRow(ctx, `SELECT id::text FROM filament_effects WHERE name = 'Silk'`).Scan(&effect); err != nil {
-		t.Fatal(err)
-	}
-	silk := create(`{"code": "PLA-SLK", "material_name": "PLA", "brand_name": "Shiny", "rgba": "#c0c0c0",
-		"colour_name": "Silver", "effect_id": "` + effect + `", "extra_colours": ["#111111", "#222222"],
-		"label_weight_g": 1000, "cost_per_kg": "19.5"}`)
-	got := book(silk)
-	want := map[string]any{"material": "PLA", "subtype": nil, "brand": "Shiny", "colour_name": "Silver", "colour": "#C0C0C0",
-		"cost_per_kg": 19.5, "density_g_cm3": nil, "density_profile": nil, "alpha": float64(255),
-		"extra_colours": []any{"#111111FF", "#222222FF"}, "effect": "silk", "colour_source": "manual", "cost_source": "import", "spool_colour": nil,
-		"spool_ids": []any{}, "archived_at": nil, "type_cost": "19.5000", "touched": false}
-	delete(got, "id")
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got  %v\nwant %v", got, want)
-	}
-
-	exec(f, `INSERT INTO filaments (material, brand, colour_name, colour, cost_per_kg) VALUES ('pla', 'BOLD', 'Ink', '#000000', 30)`)
-	black := create(`{"code": "PLA-BLK", "material_name": "PLA", "brand_name": "Bold", "rgba": "#000000",
-		"colour_name": "Black", "label_weight_g": 1000, "cost_per_kg": "22.25"}`)
-	got = book(black)
-	if got["colour_name"] != "Ink" || got["material"] != "pla" || got["cost_per_kg"] != 22.25 || got["touched"] != true {
-		t.Fatalf("the row of the identity takes the cost and keeps its label: %v", got)
-	}
-	clear := create(`{"code": "PLA-CLR", "material_name": "PLA", "brand_name": "Bold", "rgba": "#00000080",
-		"label_weight_g": 1000, "cost_per_kg": "22.25"}`)
-	if got := book(clear); got["id"] == book(black)["id"] || got["alpha"] != float64(128) || got["colour_name"] != nil {
-		t.Fatalf("another alpha is another row: %v", got)
-	}
-	plain := create(`{"code": "PLA-PLN", "material_name": "PLA", "rgba": "#123456", "label_weight_g": 1000}`)
+	exec(f, `INSERT INTO filaments (material, brand, colour_name, colour, cost_per_kg, cost_source)
+		VALUES ('pla', 'BOLD', 'Ink', '#000000', 30, 'import')`)
+	var typeID string
+	within(f, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		typeID, err = st.CreateSpoolType(ctx, tx, json.RawMessage(`{"code": "PLA-BLK", "material_name": "PLA",
+			"brand_name": "Bold", "rgba": "#000000", "colour_name": "Black", "label_weight_g": 1000,
+			"cost_per_kg": "22.25"}`), store.Actor(browser))
+		return err
+	})
 	var linked *string
-	if err := f.pool.QueryRow(ctx, `SELECT filament_id FROM filament_spool_types WHERE id = $1::uuid`, plain).Scan(&linked); err != nil ||
-		linked != nil {
-		t.Fatalf("a type with no cost links no row: %v %v", linked, err)
+	var cost string
+	if err := f.pool.QueryRow(ctx, `SELECT filament_id, cost_per_kg::text FROM filament_spool_types WHERE id = $1::uuid`,
+		typeID).Scan(&linked, &cost); err != nil || linked != nil || cost != "22.2500" {
+		t.Fatalf("filament_id %v, cost %s, %v", linked, cost, err)
 	}
-	var n int
-	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM filaments`).Scan(&n); err != nil || n != 3 {
-		t.Fatalf("%d rows, %v", n, err)
+	rows := jsonRows(f, `SELECT jsonb_build_object('cost', cost_per_kg::text, 'touched', updated_at > created_at)
+		FROM filaments`)
+	if len(rows) != 1 || rows[0]["cost"] != "30.0000" || rows[0]["touched"] != false {
+		t.Fatalf("%v", rows)
 	}
 }
+
 
 func jsonText(v any) any {
 	b, _ := json.Marshal(v)

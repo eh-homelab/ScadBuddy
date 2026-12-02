@@ -1084,12 +1084,13 @@ func pricePoint(f *fixture, line map[string]any) map[string]any {
 	return rows[0]
 }
 
-// typeCost is the type's cost per kg and its price book row's, "<nil>" for none.
+// typeCost is the type's cost per kg and the price book row it names (filament_id), "<nil>"
+// for none.
 func typeCost(f *fixture, typeID string) (string, string) {
 	f.t.Helper()
 	var cost, book *string
-	if err := f.pool.QueryRow(context.Background(), `SELECT t.cost_per_kg::text, b.cost_per_kg::text FROM filament_spool_types t
-		LEFT JOIN filaments b ON b.id = t.filament_id WHERE t.id = $1::uuid`, typeID).Scan(&cost, &book); err != nil {
+	if err := f.pool.QueryRow(context.Background(), `SELECT cost_per_kg::text, filament_id FROM filament_spool_types
+		WHERE id = $1::uuid`, typeID).Scan(&cost, &book); err != nil {
 		f.t.Fatal(err)
 	}
 	text := func(s *string) string {
@@ -1140,8 +1141,8 @@ func TestAZeroCostLineNeedsItsValues(t *testing.T) {
 }
 
 // With its values a $0 line's price point is the offer value, its type takes the person's
-// cost per kg (with its price book row), and its stock keeps cost 0. The bought line
-// confirms as before.
+// cost per kg, and its stock keeps cost 0. Go writes no price book row and names none: the
+// price book import does both. The bought line confirms as before.
 func TestAZeroCostLineConfirmsWithItsValues(t *testing.T) {
 	f := newFixture(t)
 	invoice, white, gift := giftInvoice(f)
@@ -1156,11 +1157,14 @@ func TestAZeroCostLineConfirmsWithItsValues(t *testing.T) {
 			t.Fatalf("line %d: %v", i+1, l)
 		}
 	}
-	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "25.5000" {
+	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "<nil>" {
 		t.Fatalf("type %s, book %s", cost, book)
 	}
-	if cost, book := typeCost(f, str(done[3]["item_id"])); cost != "20.0000" || book != "20.0000" {
+	if cost, book := typeCost(f, str(done[3]["item_id"])); cost != "20.0000" || book != "<nil>" {
 		t.Fatalf("new type %s, book %s", cost, book)
+	}
+	if n := count(f, "filaments"); n != 0 {
+		t.Fatalf("%d price book rows", n)
 	}
 	if cost, _ := typeCost(f, white); cost != "<nil>" {
 		t.Fatalf("a bought line's type took a cost: %s", cost)
