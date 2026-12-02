@@ -113,6 +113,26 @@ func TestTypesWhoseScoresShowTheSameTie(t *testing.T) {
 	}
 }
 
+// Colour names whose scores differ below the shown step tie too: the closer name by its raw
+// score is not picked alone.
+func TestNamesWhoseScoresShowTheSameTie(t *testing.T) {
+	const label = "ABCDEFGHIJKLMNOPQRST"
+	sub, ins := "ABCDEFGHIJKLMNOPQRSX", "ABCDEFGHIJKLMNOPQRSTU"
+	if a, b := similar(Key(label), Key(sub), false), similar(Key(label), Key(ins), false); a == b || round(a) != round(b) {
+		t.Fatalf("the names must differ below the shown step: %v %v", a, b)
+	}
+	typ := func(id, sub, name string) Type {
+		return Type{ID: id, Code: id, ColourName: name, Rgba: "#808080FF", MaterialID: "pla",
+			BrandID: ptr("bambu"), SubtypeID: ptr(sub), LabelWeightG: 1000, DiameterMM: 1.75}
+	}
+	c := catalog
+	c.Types = []Type{typ("t-matte", "matte", ins), typ("t-basic", "basic", sub)}
+	m := Build(c, Label{Brand: ptr("Bambu Lab"), Material: ptr("PLA"), ColourName: ptr(label)}, nil).Matches.Type
+	if m == nil || m.Exact || len(m.Others) != 1 {
+		t.Fatalf("the names tie: %+v", m)
+	}
+}
+
 func TestADraftWithNoTypeCarriesTheLabel(t *testing.T) {
 	a := Build(catalog, Label{Brand: ptr("Polymaker"), Material: ptr("PETG"), Variant: ptr("Glow"), ColourName: ptr("Black"),
 		WeightG: ptr(1000.4), DiameterMM: ptr(2.85), NozzleTempMin: ptr(260.0), NozzleTempMax: ptr(230.0),

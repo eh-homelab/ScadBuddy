@@ -1307,7 +1307,8 @@ of the text's words 0.95 of that. A score of 0.8 is a match, and up to three oth
 more are `others`. A spool type of the matched material, brand and subtype whose colour name
 matches, or whose colour is within a CIEDE2000 distance of 5, is the draft's `type_id`, and the
 draft then keeps only the values that differ from the type's. The label's weight, then the closer
-name, then the closer colour choose among the types. Types that still tie go by their name, the
+name, then the closer colour choose among the types, each closer as shown (rounded as the match's
+score is). Types that still tie go by their name, the
 others are the type match's `others`, and the match is not `exact` (`labeldraft/draft.go`
 `pickType`, #9511). The answer is `{draft, existing,
 label, matches, codes, unmatched, scan_id, image_error}`; `draft` is null when no material or
