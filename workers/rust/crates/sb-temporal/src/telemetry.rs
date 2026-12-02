@@ -3,7 +3,8 @@
 //! `span_id`. Each signal is also exported over OTLP when [`enabled_with`] says so for it,
 //! from the standard `OTEL_*` variables: spans through [`Scrub`], `tracing` events as log
 //! records (the appender bridge, which reads the trace context of the entered span), and
-//! metrics, the process's own ([`process`]) among them.
+//! metrics, the process's own ([`process`]) and the Temporal SDK's ([`temporal`]) among
+//! them. Every signal carries one resource ([`resource`]).
 //!
 //! [`Scrub`] removes what `backend/scadbuddy/core/trace_scrub.py` removes from the Python
 //! spans: exception messages, status descriptions and attributes that carry a URL or a
@@ -17,6 +18,7 @@
 //! ([`exportable`]): it stays on stdout only.
 
 mod process;
+mod temporal;
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -144,17 +146,14 @@ impl Telemetry {
 pub fn init_telemetry() -> anyhow::Result<Telemetry> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let fmt = stdout_layer(std::io::stdout).with_filter(filter);
-    let resource = || {
-        Resource::builder()
-            .with_service_name(service_name(&env_var))
-            .build()
-    };
+    let resource = || resource(&env_var, host_name());
     let mut telemetry = Telemetry::default();
     if enabled_with(&env_var, METRICS) {
         let exporter = metric_exporter()?;
         let provider = SdkMeterProvider::builder()
             .with_resource(resource())
             .with_periodic_exporter(exporter)
+            .with_view(temporal::temporal_histograms)
             .build();
         opentelemetry::global::set_meter_provider(provider.clone());
         telemetry._process = Some(ProcessMetrics::register(&provider));
@@ -193,6 +192,44 @@ pub fn init_telemetry() -> anyhow::Result<Telemetry> {
         .with(logs)
         .try_init()?;
     Ok(telemetry)
+}
+
+impl Telemetry {
+    /// The Temporal runtime's options: core records its `temporal_*` metrics on the meter
+    /// provider when metrics are exported, and nothing (the default) when they are not.
+    pub fn runtime_options(&self) -> temporalio_sdk::runtime::RuntimeOptions {
+        temporalio_sdk::runtime::RuntimeOptions::builder()
+            .telemetry_options(temporal::telemetry_options(self.meters.as_ref()))
+            .build()
+            .expect("the default heartbeat interval is valid")
+    }
+}
+
+/// `service.name` ([`service_name`]) over what `OTEL_RESOURCE_ATTRIBUTES` sets, and
+/// `service.instance.id` the host name (a pod's name) unless that variable sets one.
+fn resource(env: &impl Fn(&str) -> Option<String>, host: Option<String>) -> Resource {
+    let named = Resource::builder()
+        .with_service_name(service_name(env))
+        .build();
+    let instance = opentelemetry::Key::from_static_str("service.instance.id");
+    match host {
+        Some(host) if named.get(&instance).is_none() => Resource::builder_empty()
+            .with_attributes(
+                named
+                    .iter()
+                    .map(|(k, v)| KeyValue::new(k.clone(), v.clone())),
+            )
+            .with_attribute(KeyValue::new(instance, host))
+            .build(),
+        _ => named,
+    }
+}
+
+fn host_name() -> Option<String> {
+    nix::unistd::gethostname()
+        .ok()
+        .and_then(|h| h.into_string().ok())
+        .filter(|h| !h.is_empty())
 }
 
 /// The JSON lines on stdout (`writer`), each with the entered span's `trace_id` and
@@ -613,6 +650,26 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
         }
+    }
+
+    #[test]
+    fn the_resource_names_the_slicer_and_its_host() {
+        let key = opentelemetry::Key::from_static_str;
+        let r = resource(&env(&[]), Some("scadbuddy-slicer-abc".to_owned()));
+        assert_eq!(
+            r.get(&key("service.name"))
+                .map(|v| v.to_string())
+                .as_deref(),
+            Some("scadbuddy-slicer")
+        );
+        assert_eq!(
+            r.get(&key("service.instance.id"))
+                .map(|v| v.to_string())
+                .as_deref(),
+            Some("scadbuddy-slicer-abc")
+        );
+        let no_host = resource(&env(&[]), None);
+        assert!(no_host.get(&key("service.instance.id")).is_none());
     }
 
     #[test]
