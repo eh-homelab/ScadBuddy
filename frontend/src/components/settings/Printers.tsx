@@ -329,7 +329,7 @@ function VirtualLine({ row, targetName }: { row: PrinterRow; targetName: string 
           <span>{view.running ? 'running' : 'stopped'}</span>
           {view.bind_ip ? <span>bind IP {view.bind_ip}</span> : null}
           {view.remote_interface_ip ? <span>interface {view.remote_interface_ip}</span> : null}
-          <span>Not a printer to print on: print on the printer it forwards to.</span>
+          <span>A print on it is planned on the printer it forwards to and handed to Bambuddy.</span>
         </p>
       )}
     </div>

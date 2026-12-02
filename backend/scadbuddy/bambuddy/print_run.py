@@ -3429,8 +3429,9 @@ async def registry_printer(
 ) -> tuple[PrinterRow | None, int | None]:
     """The registry row a dialog body names as ``printer`` beside ``printer_id``, and the
     Bambuddy printer it is, judged as a run judges them (`_named_printer`): for the reads
-    that are not a run (Arrange, a quote, #4551). A disagreeing pair or a virtual printer
-    is the run's refusal (`RunRefusalError`, a 422)."""
+    that are not a run (Arrange, a quote, #4551). A disagreeing pair, or a virtual
+    printer with no target, is the run's refusal (`RunRefusalError`, a 422); a virtual printer
+    with a target is judged as its target."""
     return await _named_printer(printer, printer_id, settings, printers)
 
 
