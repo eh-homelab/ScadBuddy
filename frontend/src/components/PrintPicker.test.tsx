@@ -5119,6 +5119,20 @@ describe('PrintPicker · Slicer defaults from the template (#1294)', () => {
     expect(value()).toHaveTextContent(/^by layer$/)
   })
 
+  // #9476 — History, an arranged output and an order item pass none: the dialog reads them.
+  it("reads them from the output's model when the caller passes none", async () => {
+    server.use(
+      http.get('/api/v1/models/:slug', ({ params }) =>
+        params['slug'] === output.slug ? HttpResponse.json({ slug: output.slug, name: 'Model', print_settings: SETTINGS }) : undefined,
+      ),
+    )
+    renderPicker()
+    await loaded()
+    await showAdvanced()
+    const list = await screen.findByRole('region', { name: 'Slicer defaults from this template' })
+    expect(within(list).getByText('ironing_type').nextElementSibling).toHaveTextContent('top')
+  })
+
   it('shows nothing for a template with none', async () => {
     renderPicker({ printSettings: {} })
     await loaded()

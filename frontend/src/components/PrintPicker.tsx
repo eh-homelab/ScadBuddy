@@ -254,7 +254,8 @@ interface Props {
   }
   /**
    * #1294 — the model's own slicer defaults (`print_settings`), shown read-only for an
-   * output. A library file has none of ScadBuddy's.
+   * output. A library file has none of ScadBuddy's. Left out, the dialog reads them from
+   * the output's model (#9476); the model page passes the ones it has read.
    */
   printSettings?: Record<string, string | string[]> | undefined
   /**
@@ -385,7 +386,7 @@ export function PrintPicker({
   onRan,
   onPrinterModel,
   project: pageProjectGiven,
-  printSettings,
+  printSettings: printSettingsGiven,
   batch,
   queue = false,
   content,
@@ -436,6 +437,23 @@ export function PrintPicker({
     setFlaggedId(null)
   }, [givenKey, carry])
   const source: PrintSource | undefined = arranged ? { kind: 'output', output: arranged } : given
+  /**
+   * #9476 — the template's slicer defaults for every caller, not the model page alone:
+   * read from the output's model, whose `print_settings` the run applies by the output's
+   * slug. A slug that names no model (or a failed read) has none to show.
+   */
+  const settingsSlug = printSettingsGiven === undefined && given?.kind === 'output' ? given.output.slug : null
+  const modelSettings = useAsync(
+    async () =>
+      open && settingsSlug
+        ? await api.getModel(settingsSlug).then(
+            (model) => model.print_settings ?? null,
+            () => null,
+          )
+        : null,
+    [open, settingsSlug],
+  )
+  const printSettings = printSettingsGiven ?? modelSettings.data ?? undefined
   /** The output in view, with what Re-arrange needs of it (a library file has none). */
   const inView = source?.kind === 'output' ? source.output : undefined
   const target = inView && backfilled?.id === inView.id ? backfilled : inView
