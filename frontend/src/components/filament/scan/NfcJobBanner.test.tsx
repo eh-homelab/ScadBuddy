@@ -168,6 +168,47 @@ describe('NfcJobBanner (#7273)', () => {
     expect(screen.getByRole('region', { name: 'Not checked for other data' })).toBeInTheDocument()
   })
 
+  /** #9566: runs the oldest job to a blank tag whose raw memory was not read; the note stays beside its outcome. */
+  const writeUnchecked = async (user: ReturnType<typeof render>['user']) => {
+    await user.click(await armButton())
+    expect(await screen.findByText('Hold a tag to the phone')).toBeInTheDocument()
+    stub.tap({ serialNumber: UID, records: [] })
+    await waitFor(() => expect(stub.writes).toHaveLength(1))
+    stub.tap(tapOf(UID, RECORDS))
+    expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Not checked for other data' })).toBeInTheDocument()
+  }
+
+  it('takes the "not checked" note away when the next job is armed (#9566)', async () => {
+    seedNfcJob({ kind: 'write', records: RECORDS })
+    const next = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user } = render()
+    await writeUnchecked(user)
+    await user.click(await armButton())
+    await waitFor(() => expect(log.lines()).toContain(`POST ${JOBS}/${next.id}/claim`))
+    expect(await screen.findByText('Hold a tag to the phone')).toBeInTheDocument()
+    // The app read this tag's raw memory and found it blank: the next job has nothing to note.
+    const other = '04:11:22:33:44:55:66'
+    stub.tap({ serialNumber: other, records: [], tag: { raw_memory: 'blank' } })
+    await waitFor(() => expect(stub.writes).toHaveLength(2))
+    stub.tap(tapOf(other, RECORDS))
+    await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${next.id}/result`)).toMatchObject({ uid: other }))
+    expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Not checked for other data' })).toBeNull()
+  })
+
+  it('takes the "not checked" note away when the next job is declined (#9566)', async () => {
+    seedNfcJob({ kind: 'write', records: RECORDS })
+    const next = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user } = render()
+    await writeUnchecked(user)
+    await armButton()
+    await user.click(screen.getByRole('button', { name: 'Decline' }))
+    await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${next.id}/result`)).toEqual({ error: 'declined by the person' }))
+    expect(await screen.findByText('Declined. The agent was told.')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Not checked for other data' })).toBeNull()
+  })
+
   it('declines a job', async () => {
     const job = seedNfcJob({ kind: 'write', records: RECORDS })
     const { user } = render()
