@@ -80,7 +80,9 @@ No new route. The UI reads:
    abrasive, hygroscopic and needs a hardened nozzle. Density, the temperature ranges, the
    drying values, fibre-reinforced, soluble and flexible get no mark: they describe a
    material and do not rank it. Equal values, a missing value, and two units that differ
-   get no mark.
+   get no mark. A value with no unit in its detail is read in the key's usual unit (the
+   schema description's). A flag `false` on both sides is not a row: the catalog columns are
+   never empty, so it says nothing.
 7. **Compare takes two materials.** Ruling: each match has a Compare toggle; a third pick
    drops the oldest. The table shows each compared key that either material has, with the
    unit and the source of each value (`ValueSources`' badge, #8070). Why: two columns stay
