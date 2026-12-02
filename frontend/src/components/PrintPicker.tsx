@@ -1077,6 +1077,12 @@ export function PrintPicker({
     plan,
     choices: printChoicesOf(selection),
   })
+  /**
+   * #9476 — the profiles the check, the background slice and the print send. A quote's
+   * body takes none, so a quote and its item's print slice without them, and the
+   * dialog shows none there: the print slices what was priced.
+   */
+  const sentProfiles = quote || itemPrint ? NO_IDS : filamentProfiles.active
 
   const runPrint = useRunPrint({
     source,
@@ -1094,7 +1100,7 @@ export function PrintPicker({
     printSequence,
     supports,
     primeTower,
-    filamentProfiles: filamentProfiles.active,
+    filamentProfiles: sentProfiles,
     partSettings: sentParts,
     processOverrides: sentProcess,
     filamentSettings: sentFilament,
@@ -1389,7 +1395,7 @@ export function PrintPicker({
           ...sliceOverrides(
             printSequence,
             supports,
-            filamentProfiles.active,
+            sentProfiles,
             primeTower,
             sentParts,
             sentProcess,
@@ -1738,7 +1744,7 @@ export function PrintPicker({
       // What Print would send (#1899, #3628, #717): a batch step keeps them for Queue all.
       supports,
       primeTower,
-      filamentProfiles: filamentProfiles.active,
+      filamentProfiles: sentProfiles,
       partSettings: sentParts,
       processOverrides: sentProcess,
       filamentSettings: sentFilament,
@@ -1821,6 +1827,9 @@ export function PrintPicker({
         choices: printChoices,
         // #5627: the quote's, as the background slice was made with them.
         ...(sentParts === null ? {} : { part_settings: apiParts(sentParts) }),
+        // #9476: the rack choice, as the run sends it; the quote does not compare it.
+        rack_position: rackPosition,
+        rack_algorithm: chosenAlgorithm,
         // #2998: the slicer settings as shown, seeded from the quote's; none is sent as
         // null, so settings dropped here are not printed as the quote's unseen. Others than
         // the quote's are refused `requote_needed`.
@@ -2521,7 +2530,7 @@ export function PrintPicker({
                   )}
 
                   {/* #717: outside Advanced, since a suggested profile is on until switched off. */}
-                  {!sliced && (
+                  {!sliced && !handing && (
                     <FilamentProfilesStep suggestions={filamentProfiles.suggestions} onToggle={filamentProfiles.toggle} />
                   )}
                 </>
@@ -2688,7 +2697,8 @@ export function PrintPicker({
                             onSide={picker.setSide}
                             keepsSides={!multiPlate}
                           />
-                          {check.verdict?.rack && (
+                          {/* #9476: a quote's body takes no rack choice; it slices on the printer's ranking. */}
+                          {check.verdict?.rack && !quoting && (
                             <RackNozzleStep
                               rack={check.verdict.rack}
                               algorithm={rackAlgorithm}

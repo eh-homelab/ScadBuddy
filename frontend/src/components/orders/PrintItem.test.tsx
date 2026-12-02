@@ -100,6 +100,9 @@ describe('PrintItem', () => {
     expect(body).not.toHaveProperty('print_sequence')
     // #2998: the slicer settings are sent as the dialog shows them, seeded from the quote's.
     expect(body.process_overrides).toEqual({ skirt_loops: '2' })
+    // #9476: the rack choice goes as the run's does; no profile the quote did not slice with.
+    expect(body).toMatchObject({ rack_position: null, rack_algorithm: null })
+    expect(body).not.toHaveProperty('filament_profiles')
   })
 
   // #5761 review — a quote with a setup but no spools seeds no plan: the dialog's own picks
