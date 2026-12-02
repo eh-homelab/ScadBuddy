@@ -48,6 +48,13 @@ export const handlers = [
     const sent = /filename="([^"]*)"/.exec(raw)?.[1]
     const id = next++
     const caption = /name="caption"\r\n\r\n([^\r]*)\r\n/.exec(raw)?.[1]
+    // #9558: the run named, which must be the print's, else its newest run.
+    const named = /name="run_id"\r\n\r\n([^\r]*)\r\n/.exec(raw)?.[1]
+    const runs = print.outcome.runs
+    if (named !== undefined && !runs.some((run) => String(run.id) === named)) {
+      return problem(422, 'Unprocessable Content', `print ${print.archive_id} has no run ${named}`)
+    }
+    const newest = [...runs].sort((a, b) => (a.started_at ?? '').localeCompare(b.started_at ?? '') || a.id - b.id).at(-1)
     const added: PrintAttachment = {
       id,
       kind: video ? 'video' : 'photo',
@@ -57,6 +64,7 @@ export const handlers = [
       size_bytes: raw.length,
       promoted_to: [],
       created_at: '2026-10-13T12:00:00Z',
+      run_id: named !== undefined ? Number(named) : (newest?.id ?? null),
     }
     attachments.set(print.archive_id, [...attachmentsOf(print.archive_id), added])
     return HttpResponse.json(added, { status: 201 })
@@ -65,8 +73,16 @@ export const handlers = [
   http.patch(`${base}/prints/:archiveId/attachments/:id`, async ({ params, request }) => {
     const found = attachmentsOf(Number(params['archiveId'])).find((each) => String(each.id) === params['id'])
     if (!found) return noAttachment(params['archiveId'], params['id'])
-    const { caption } = (await request.json()) as { caption: string | null }
-    found.caption = caption?.trim() || null
+    const body = (await request.json()) as { caption?: string | null; run_id?: number | null }
+    if ('run_id' in body) {
+      const print = fixtures.prints.find((p) => String(p.archive_id) === params['archiveId'])
+      if (body.run_id != null && !print?.outcome.runs.some((run) => run.id === body.run_id)) {
+        return problem(422, 'Unprocessable Content', `print ${String(params['archiveId'])} has no run ${body.run_id}`)
+      }
+      found.run_id = body.run_id ?? null
+    }
+    // Only the fields sent change; a body with neither takes the caption off.
+    if ('caption' in body || !('run_id' in body)) found.caption = body.caption?.trim() || null
     return HttpResponse.json(found)
   }),
 
