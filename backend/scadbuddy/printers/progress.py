@@ -19,7 +19,8 @@ run waited out carries how it ended (`LanStarted.ended`), since the printer repo
 next one by then, and each start still to come (`PrintRunResult.lan_waiting`) is a copy
 ``queued``, as one waiting in Bambuddy's queue is, until the run stops (``lan_stopped``).
 While the run waits for a cleared plate (#4939, ``lan_awaiting_clear``) the next one says
-so (`AWAITING_CLEAR`). A run queued on a busy printer (#6871, ``lan_queued``) has
+so (`AWAITING_CLEAR`), and once the plate is said clear, that it starts (#9155,
+`STARTING_NEXT`). A run queued on a busy printer (#6871, ``lan_queued``) has
 started none, and says so (`QUEUED_BUSY`). A run that waits for its spools (#8683,
 ``lan_awaiting_spools``) names each and where it is (`AWAITING_SPOOLS`). The progress
 names the run's controls (`lan_control`, #4942): stop the rest, and say the plate is
@@ -197,6 +198,9 @@ WAITING = "Waiting for the printer to finish the print before it."
 #: The next copy, once the printer has ended the one before, while the run waits for
 #: someone to say the plate is clear (#4939, ``lan_require_plate_clear``).
 AWAITING_CLEAR = "Waiting for someone to say the plate of {printer} is clear."
+#: The next print once someone said the plate is clear (#9155, ``lan_clear_said``), until
+#: the run records the start.
+STARTING_NEXT = "The plate of {printer} was said clear: ScadBuddy starts this print."
 #: A run's first print, queued because the printer was busy with another (#6871).
 QUEUED_BUSY = "Queued: {printer} is busy with another print. Nothing was sent to it yet."
 #: A queued run's first print once the printer holds an ended print (#6871): the print it
@@ -351,6 +355,7 @@ def lan_control(
         printer_idle=result.lan_queued is not None and idle,
         awaiting_spools=known,
         waiting_for_trays=bool(result.lan_awaiting_spools) and not known,
+        clear_said=result.lan_clear_said,
     )
 
 
@@ -432,6 +437,8 @@ class LanProgress:
             )
         elif reasons and result.lan_awaiting_spools:
             reasons[0] = AWAITING_TRAY_READ.format(printer=name or "the printer")
+        elif reasons and result.lan_clear_said:
+            reasons[0] = STARTING_NEXT.format(printer=name or "the printer")
         elif reasons and result.lan_awaiting_clear:
             reasons[0] = AWAITING_CLEAR.format(printer=name or "the printer")
         elif reasons and control is not None and control.queued_for_print:

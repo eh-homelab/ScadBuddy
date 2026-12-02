@@ -123,7 +123,7 @@ describe('QueuedPanel · a LAN run of several plate copies', () => {
   it("offers the run's controls while its progress says prints are still to start", () => {
     const progress: PrintProgress = {
       ...lanProgress,
-      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: true, queued: false, queued_for_print: false, printer_idle: false, waiting_for_trays: false },
+      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: true, queued: false, queued_for_print: false, printer_idle: false, waiting_for_trays: false, clear_said: false },
     }
     render(
       <QueuedPanel result={{ ...queuedResult, path: 'native', copies: 2, lan_waiting: [1] }} printerName="H2C" progress={progress} polling />,
@@ -196,7 +196,7 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
       copies_cancelled: 0,
       copies_in_progress: 0,
       bambuddy_url: '',
-      lan_run: { ...control, queued_for_print, printer_idle: false, waiting_for_trays: false },
+      lan_run: { ...control, queued_for_print, printer_idle: false, waiting_for_trays: false, clear_said: false },
     })
     const { rerender } = render(
       <MemoryRouter>
@@ -227,7 +227,7 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
       copies_cancelled: 0,
       copies_in_progress: 0,
       bambuddy_url: '',
-      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: false, printer_idle: true, waiting_for_trays: false },
+      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: false, printer_idle: true, waiting_for_trays: false, clear_said: false },
     }
     render(
       <MemoryRouter>
@@ -252,7 +252,7 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
       copies_cancelled: 0,
       copies_in_progress: 0,
       bambuddy_url: '',
-      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: true, printer_idle: false, waiting_for_trays: false, queue_place: queuePlace },
+      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: true, printer_idle: false, waiting_for_trays: false, clear_said: false, queue_place: queuePlace },
     })
     const { rerender } = render(
       <MemoryRouter>
