@@ -221,7 +221,9 @@ That stays until a release key signs every build (the #8376 follow-up).
   `Rollback`). `NfcVTag` does the I/O: each command is tried `NfcVMemory.Tries` times, and a
   READ MULTIPLE BLOCKS chunk that fails is read block by block. The capability container's
   size (`NfcVMemory.MemorySize`) is the whole memory, the container included. `NfcBridge`
-  settles the tag's journal first on each tap, then takes the tag's cached NDEF message, else
+  settles the tag's journal once on each tap, before the tap reads or writes the tag: a page
+  write's tap as it arrives, a device call's or a scan's tap in `ReadTagFor`
+  (`NfcVMemory.SettlesAtTap`). A read then takes the tag's cached NDEF message, else
   its raw read; after a rollback, or a settle that failed, it reads the tag again and never
   takes the cache. The page's `nfcvRead` and `nfcvWrite` (`nfc-polyfill.js`) read the tag's memory and
   write core's OpenPrintTag consumed-weight plan. A write checks the lock status (GET MULTIPLE
