@@ -601,7 +601,7 @@ export const primeTowerChoice = z
       'else the process (on whenever a plate uses more than one filament).',
   )
 
-const PRINT_OUTPUT_INPUT = withSource({
+export const PRINT_OUTPUT_INPUT = withSource({
   printer_id: z.number().int().optional(),
   printer: registryPrinter
     .optional()
@@ -678,7 +678,7 @@ const PRINT_OUTPUT_INPUT = withSource({
         '`analyzer-fix-stale`); the rest go over its options and plate type. Omit to apply none.',
     ),
 })
-type PrintOutputArgs = z.infer<typeof PRINT_OUTPUT_INPUT>
+export type PrintOutputArgs = z.infer<typeof PRINT_OUTPUT_INPUT>
 
 /** #4646 — a print over the LAN is filed in a native library folder, never a Bambuddy project. */
 function refuseProject(name: string, args: PrintOutputArgs): void {

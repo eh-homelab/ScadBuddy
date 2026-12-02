@@ -2976,6 +2976,30 @@ describe('print_again and pull_print_timelapse (#311)', () => {
     })
   })
 
+  it('runs what was approved, and refuses as moved once the record resolves to other arguments', async () => {
+    const run: { body?: unknown } = {}
+    const sliced = { output_id: null, library_file_id: 77, library_file_name: 'sign.gcode.3mf', sliced: true }
+    server.use(detail({ ...sliced, seed: SEED }), ...capturedRun('/api/v1/print/library/77/run', run))
+    const pending = firstText(
+      await runTool(tool('print_again'), { archive_id: 35 }, { ...ctx(), pending: new PendingActionStore() }),
+    ) as { arguments: { archive_id: number; run: Record<string, unknown> } }
+    // The approval names the arguments that run: the record's printer, file and plate.
+    expect(pending.arguments.run).toMatchObject({ library_file_id: 77, printer_id: 1, plate_id: 2, copies: 1 })
+
+    // The record now resolves to another plate: the approved arguments do not run.
+    server.use(detail({ ...sliced, seed: { ...SEED, plate_id: 3 } }))
+    const moved = await runTool({ ...tool('print_again'), gated: false }, pending.arguments, ctx())
+    expect(moved.isError).toBe(true)
+    expect(JSON.stringify(moved.content)).toContain('changed since')
+    expect(run.body).toBeUndefined()
+
+    // As approved, they run exactly.
+    server.use(detail({ ...sliced, seed: SEED }))
+    const ran = await runTool({ ...tool('print_again'), gated: false }, pending.arguments, ctx())
+    expect(ran.isError).toBeFalsy()
+    expect(run.body).toMatchObject({ printer_id: 1, plate_id: 2, copies: 1 })
+  })
+
   it('refuses a print with nothing to print again', async () => {
     server.use(detail(null))
     const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())

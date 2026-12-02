@@ -6,8 +6,9 @@ import { binary, binaryImage } from './binary.js'
 import { ok } from './call.js'
 import { slug } from './common.js'
 import { NATIVE_ID_BASE } from '../sessions/touched.js'
-import { FOLLOW_NAMES, printOutputTool } from './print.js'
-import { blob, defineTool, json, ToolError, type Tool, type ToolContext } from './registry.js'
+import { canonicalJson } from '../approvals/service.js'
+import { FOLLOW_NAMES, PRINT_OUTPUT_INPUT, printOutputTool, type PrintOutputArgs } from './print.js'
+import { type ApprovalNeeds, blob, defineTool, json, ToolError, type Tool, type ToolContext } from './registry.js'
 
 // Print history (issue #308): ScadBuddy's own prints, each a Bambuddy archive linked
 // to the output that printed it. Routes: backend/scadbuddy/api/print_history.py.
@@ -91,6 +92,24 @@ function againArgs(archive_id: number, again: PrintAgain): Record<string, unknow
   }
 }
 
+/**
+ * The print_output arguments a print's record resolves to (#9480), as print_output's own
+ * approval resolves them (a registry printer's Bambuddy id), and print_output's line for them.
+ */
+async function resolvedRun(
+  ctx: ToolContext,
+  archive_id: number,
+  needs: ApprovalNeeds,
+): Promise<{ run: PrintOutputArgs; summary: string }> {
+  const args = againArgs(archive_id, await printAgainOf(ctx, archive_id))
+  const { input, summary } = await printOutputTool().prepareApproval(args, ctx, needs)
+  return { run: input as PrintOutputArgs, summary }
+}
+
+const AGAIN_MOVED =
+  "if a person approved this call, the print's record, or the printer it names, changed since. Call print_again " +
+  'again to ask for a new approval'
+
 export const printHistoryTools: Tool[] = [
   defineTool({
     name: 'list_prints',
@@ -167,7 +186,13 @@ export const printHistoryTools: Tool[] = [
       'filled as print_output fills it. Refused when get_print has no `print_again` (a print still running, or one ' +
       'with no file left to print). ' +
       FOLLOW_NAMES,
-    input: z.object({ archive_id: archiveId }),
+    input: z.object({
+      archive_id: archiveId,
+      run: PRINT_OUTPUT_INPUT.optional().describe(
+        "Leave out. The print_output arguments the print's record resolves to: the approval fills them in, a " +
+          'person approves them, and they run as approved. Sent, they must be what the record resolves to now.',
+      ),
+    }),
     risk: 'outward',
     bambuddyScope: ['Read Status', 'Manage Library', 'Manage Queue'],
     routes: [
@@ -178,17 +203,29 @@ export const printHistoryTools: Tool[] = [
       'GET /api/v1/printers/{printer_id}',
     ],
     summarize: ({ archive_id }) => `Print print ${archive_id} again, with the choices it printed with`,
-    // The approval names what prints: the file, the printer, the plate and the settings,
-    // worded as print_output words them. The run reads the print again: what it records
-    // does not change after it.
+    // A person approves the print_output arguments the record resolves to (`run`), worded
+    // as print_output words them, so what runs is what was approved: the session gates
+    // resolve the record again as the call runs and refuse it as moved when it differs.
     prepareApproval: async ({ archive_id }, ctx, needs) => {
-      const args = againArgs(archive_id, await printAgainOf(ctx, archive_id))
-      const { summary } = await printOutputTool().prepareApproval(args, ctx, needs)
-      return { input: { archive_id }, summary: `Print print ${archive_id} again. ${summary}` }
+      const { run, summary } = await resolvedRun(ctx, archive_id, needs)
+      return { input: { archive_id, run }, summary: `Print print ${archive_id} again. ${summary}` }
     },
+    // No flowBinding: a person's approval of a flow's call binds what the backend resolves
+    // (flows/print_binding.py), which does not resolve print_again, so a flow's call is
+    // approved by its archive and resolved as it runs. print_output's binding names a
+    // registry `printer` the script sent, and print_again's arguments name none.
+    movedSinceApproval: AGAIN_MOVED,
     waitsMs: (_, ctx) => ACCEPTING_MS + ctx.renderWaitMs,
-    handler: async ({ archive_id }, ctx) =>
-      printOutputTool().execute(againArgs(archive_id, await printAgainOf(ctx, archive_id)), ctx),
+    // It runs `run` as approved. The record is read again only to check it: a `run` no gate
+    // resolved (a flow's run grant runs a script's arguments as sent) must still be what the
+    // record resolves to, or nothing runs.
+    handler: async ({ archive_id, run }, ctx) => {
+      const { run: now } = await resolvedRun(ctx, archive_id, { summary: false })
+      if (run !== undefined && canonicalJson(run) !== canonicalJson(now)) {
+        throw new ToolError(`print_again was not run: ${AGAIN_MOVED}.`)
+      }
+      return printOutputTool().execute(run ?? now, ctx)
+    },
   }),
 
   defineTool({
