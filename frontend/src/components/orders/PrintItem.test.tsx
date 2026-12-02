@@ -34,6 +34,8 @@ describe('PrintItem', () => {
 
   it("prints an approved item with the dialog's choices, and the item is queued", async () => {
     const printed = vi.spyOn(api, 'printItem')
+    const plate = vi.spyOn(api, 'putPrinterBedType')
+    const remembered = vi.spyOn(api, 'putModelChoices')
     const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
     await user.click(await screen.findByTestId('print-item'))
     const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
@@ -48,6 +50,9 @@ describe('PrintItem', () => {
     // Copies, plates and the project are the item's, never the dialog's.
     expect(body).not.toHaveProperty('copies')
     expect(body).not.toHaveProperty('project_id')
+    // #9476: the printer's plate is remembered; the model's choices are not (the customer's).
+    await waitFor(() => expect(plate).toHaveBeenCalledTimes(1))
+    expect(remembered).not.toHaveBeenCalled()
     await waitFor(() => expect(state.items.find((i) => i.id === ITEM_APPROVED)!.status).toBe('queued'))
     const [attempt] = state.fulfilments.filter((f) => f.order_item_id === ITEM_APPROVED)
     expect(attempt).toMatchObject({ outcome: 'unknown', quantity: 0, copies: 2 })

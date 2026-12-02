@@ -146,6 +146,26 @@ describe('BatchPrintDialog (#2672)', () => {
     await waitFor(() => expect(screen.getByTestId('project-select')).toHaveTextContent('Folder: MakerWorld'))
   })
 
+  // #9476 — a step remembers the file's choices at Next; Queue all, the printer's plate.
+  it("remembers the file's choices at Next and the printer's plate once queued", async () => {
+    const remembered = vi.spyOn(api, 'putLibraryChoices')
+    const plate = vi.spyOn(api, 'putPrinterBedType')
+    const batch = await newBatch(89)
+    const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
+    await step(1, 1)
+    await loaded()
+    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
+    await user.click(screen.getByTestId('batch-next'))
+    await screen.findByRole('dialog', { name: 'Review 1 files' })
+    await waitFor(() => expect(remembered).toHaveBeenCalledWith(89, expect.objectContaining({ tier: expect.any(String) })))
+    expect(plate).not.toHaveBeenCalled()
+
+    await user.click(screen.getByTestId('batch-queue-all'))
+    await screen.findByRole('dialog', { name: 'Batch print queued' })
+    await waitFor(() => expect(plate).toHaveBeenCalledTimes(1))
+    expect(plate.mock.calls[0]![1]).toEqual(expect.any(String))
+  })
+
   it('opens a file whose slots differ on its own suggestion', async () => {
     server.use(
       http.get('/api/v1/print/library/91/choices', () =>

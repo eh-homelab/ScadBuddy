@@ -407,5 +407,6 @@ export function useRunPrint({
     setUnanswered(null)
   }
 
-  return { run, running, runError, runWarnings, refused, result, unanswered, reset }
+  // #9476: a batch step remembers the model's choices at Next, and an item's print the bed type.
+  return { run, running, runError, runWarnings, refused, result, unanswered, reset, rememberChoices, rememberBedType }
 }

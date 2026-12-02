@@ -1885,7 +1885,11 @@ export function PrintPicker({
 
   function nextStep() {
     const choice = stepChoice()
-    if (batch && choice) batch.onNext(choice)
+    if (!batch || !choice) return
+    // #9476: the file's choices, remembered as a print remembers them (the bed type is
+    // remembered by Queue all, once the printer has the file).
+    runPrint.rememberChoices()
+    batch.onNext(choice)
   }
 
   /**
@@ -1966,6 +1970,9 @@ export function PrintPicker({
         // never the remembered ones (#9230).
         ...(sliced ? {} : { filament_settings: sentFilament }),
       })
+      // #9476: the plate the printer now has on it, as a print remembers it. Not the
+      // model's choices: an item's spools and setup are the customer's.
+      runPrint.rememberBedType()
       close()
     } catch (cause) {
       if (mayHaveRun(cause)) setHandingUnanswered((cause as ApiError).detail)
