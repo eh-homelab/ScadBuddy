@@ -135,6 +135,24 @@ describe('writePlaceTag (#7168 R6)', () => {
     expect(stub.writes).toHaveLength(0)
   })
 
+  it("reads a tag that holds data once: the guard uses the precheck's answer (#8068)", async () => {
+    const other = await getLocation(L.DRY_BOX)
+    const reads: unknown[] = []
+    const count = ({ request }: { request: Request }) => {
+      if (new URL(request.url).pathname.endsWith('/tags/reads') && request.method === 'POST') reads.push(request.url)
+    }
+    server.events.on('request:start', count)
+    try {
+      const outcome = write()
+      stub.tap(urlTap(FREE, `${BASE}/x/${other.code}`))
+      await outcome
+      expect(asked).toEqual([{ kind: 'other_format', names: `Place ${other.code}` }])
+      expect(reads).toHaveLength(1)
+    } finally {
+      server.events.removeListener('request:start', count)
+    }
+  })
+
   it('fails when the read-back names another place', async () => {
     const other = await getLocation(L.DRY_BOX)
     const outcome = write()

@@ -95,7 +95,7 @@ static class DeviceMethods
 				{
 					if (consent.Kept && written is null) return DeviceProtocol.Failed(DeviceProtocol.OverwriteKept);
 					if (call.CancelledByPerson) return DeviceProtocol.Failed("cancelled: the person stopped the write on the phone");
-					return DeviceProtocol.Failed(DeviceProtocol.WriteTimedOut(DeviceProtocol.LastWriteTap(written is not null, consent.Waiting, lastTap)));
+					return DeviceProtocol.Failed(DeviceProtocol.WriteTimedOut(DeviceProtocol.LastWriteTap(written is not null, consent.Waiting, consent.Confirmed, lastTap)));
 				}
 				if (NfcBridge.IsClassic(tag))
 				{
@@ -140,6 +140,10 @@ static class DeviceMethods
 						screen.Say("That is another tag. Tap the tag ScadBuddy asked about, or press Keep the tag.");
 						continue;
 					}
+					// The tap asked about, and a tap before the answer, write nothing. At the deadline such a
+					// last tap is Guarded, or Confirmed after "Write over it" (LastWriteTap).
+					if (step is DeviceProtocol.OverwriteStep.Ask or DeviceProtocol.OverwriteStep.WaitForAnswer)
+						lastTap = DeviceProtocol.WriteTap.Guarded;
 					if (step == DeviceProtocol.OverwriteStep.Ask)
 					{
 						screen.Ask(DeviceProtocol.OverwriteAsk(holds), yes =>

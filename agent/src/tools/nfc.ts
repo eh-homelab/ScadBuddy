@@ -447,7 +447,8 @@ export const nfcTools = [
       'records sent; else it fails, with what the tag holds. A tag that already holds data (OpenPrintTag data, another ' +
       "spool's record, or another format's) is written only when the person confirms it at the tag: on the page they " +
       'press "Write over it" and keep the same tag on the phone; on the app they press "Write over it" and tap the same ' +
-      'tag again. Else it fails and the tag keeps its data (on the app, `overwrite_not_confirmed`). A flow run, or a ' +
+      'tag again. Else it fails and the tag keeps its data (on the app, `overwrite_not_confirmed`, or ' +
+      '`overwrite_not_tapped` when they pressed "Write over it" but did not tap the tag again). A flow run, or a ' +
       'session a flow run started or sent the ' +
       "turn of, cannot call it: its approval is a person's, the approval or the Arm on the page.",
     input: z.object({ records: z.array(RECORD).min(1).max(16), timeout_s: TIMEOUT }),

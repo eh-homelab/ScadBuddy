@@ -383,8 +383,12 @@ public static partial class DeviceProtocol
 	public static string? UnsentRead(bool classic, string? lostError) =>
 		lostError is null || classic ? null : "tag_lost: the tag moved before its records were read";
 
-	/// <summary>The last tap an nfc.write saw before its deadline. <c>Guarded</c>: the screen asked whether to write over a tag's data, and the person did not say yes (#8068).</summary>
-	public enum WriteTap { None, Classic, Lost, Written, Guarded }
+	/// <summary>
+	/// The last tap an nfc.write saw before its deadline. <c>Guarded</c>: the screen asked whether to
+	/// write over a tag's data, and the person did not say yes (#8068). <c>Confirmed</c>: the person
+	/// pressed "Write over it", and the tag was not tapped again.
+	/// </summary>
+	public enum WriteTap { None, Classic, Lost, Written, Guarded, Confirmed }
 
 	/// <summary>
 	/// #8068: what an nfc.write does with one tap (<see cref="OverwriteConsent.Tap"/>). <c>Write</c>
@@ -393,9 +397,16 @@ public static partial class DeviceProtocol
 	/// </summary>
 	public enum OverwriteStep { Write, Ask, WaitForAnswer, OtherTag, Kept }
 
-	/// <summary>The tap an nfc.write names at its deadline: an open question, not yet answered with "Write over it", is <c>Guarded</c>.</summary>
-	public static WriteTap LastWriteTap(bool written, bool waiting, WriteTap last) =>
-		written ? WriteTap.Written : waiting ? WriteTap.Guarded : last;
+	/// <summary>
+	/// The tap an nfc.write names at its deadline. An open question, not yet answered with "Write
+	/// over it", is <c>Guarded</c>. When the last tap was the tap asked about (<c>Guarded</c>) and the
+	/// person then pressed "Write over it" (<paramref name="confirmed"/>), it is <c>Confirmed</c>.
+	/// </summary>
+	public static WriteTap LastWriteTap(bool written, bool waiting, bool confirmed, WriteTap last) =>
+		written ? WriteTap.Written
+		: waiting ? WriteTap.Guarded
+		: confirmed && last == WriteTap.Guarded ? WriteTap.Confirmed
+		: last;
 
 	/// <summary>The error of an nfc.write that the person stopped with "Keep the tag".</summary>
 	public const string OverwriteKept = "overwrite_not_confirmed: the person chose to keep the tag's data on the phone; nothing was written";
@@ -436,6 +447,7 @@ public static partial class DeviceProtocol
 	{
 		WriteTap.Written => "no_read_back: the tag was written, but not read back before the deadline",
 		WriteTap.Guarded => "overwrite_not_confirmed: the tag holds data, and the person did not choose to write over it on the phone; nothing was written",
+		WriteTap.Confirmed => "overwrite_not_tapped: the person chose to write over the tag on the phone, but the tag was not tapped again before the deadline; nothing was written",
 		WriteTap.Classic => "bambu_tag: the last tag tapped was MIFARE Classic, such as a Bambu spool's; ScadBuddy never writes one",
 		WriteTap.Lost => "tag_lost: the tag moved before it was written",
 		_ => "no_tag: no tag was tapped before the deadline",
@@ -581,6 +593,12 @@ public sealed class OverwriteConsent
 	public bool Waiting
 	{
 		get { lock (gate) return askedUid is not null && !confirmed && !kept; }
+	}
+
+	/// <summary>True once the person answered "Write over it" to the open question about the tag's records.</summary>
+	public bool Confirmed
+	{
+		get { lock (gate) return askedUid is not null && confirmed && !kept; }
 	}
 
 	/// <summary>True once the person answered "Keep the tag".</summary>

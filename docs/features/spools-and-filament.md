@@ -954,7 +954,8 @@ the records to write, is written only after the person presses "Write over it" o
 call screen and then taps that same tag again while it holds the same records. A second tap
 alone is not consent, and the screen refuses every other tag; it names OpenPrintTag data apart.
 "Keep the tag", or a call that ends with no "Write over it", fails `overwrite_not_confirmed`,
-and nothing is written (`DeviceProtocol.cs` `OverwriteConsent`). On the page, an agent's job asks
+and nothing is written (`DeviceProtocol.cs` `OverwriteConsent`). A call that ends after "Write
+over it" with no later tap of that tag fails `overwrite_not_tapped`, and nothing is written. On the page, an agent's job asks
 the same question as "Write tag", and a "Keep the tag" ends the job with that sentence as its
 error. While the question is open, the job's records are hidden, so the agent's text cannot sit
 beside it, and the job is not yet written: at 0:00 the page ends it with nothing written. With

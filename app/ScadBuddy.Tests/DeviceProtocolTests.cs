@@ -216,6 +216,7 @@ public class DeviceProtocolTests
 	[InlineData(DeviceProtocol.WriteTap.Lost, "tag_lost")]
 	[InlineData(DeviceProtocol.WriteTap.Written, "no_read_back")]
 	[InlineData(DeviceProtocol.WriteTap.Guarded, "overwrite_not_confirmed")]
+	[InlineData(DeviceProtocol.WriteTap.Confirmed, "overwrite_not_tapped")]
 	public void AWriteAtItsDeadlineSaysWhatItsLastTapDid(DeviceProtocol.WriteTap last, string code) =>
 		Assert.Equal(code, DeviceProtocol.CodeOf(DeviceProtocol.WriteTimedOut(last)));
 
@@ -318,11 +319,39 @@ public class DeviceProtocolTests
 	}
 
 	[Theory]
-	[InlineData(false, false, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Lost)]
-	[InlineData(false, true, DeviceProtocol.WriteTap.Classic, DeviceProtocol.WriteTap.Guarded)]
-	[InlineData(true, true, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Written)]
-	public void AWriteAtItsDeadlineNamesAnOpenQuestion(bool written, bool waiting, DeviceProtocol.WriteTap last, DeviceProtocol.WriteTap expected) =>
-		Assert.Equal(expected, DeviceProtocol.LastWriteTap(written, waiting, last));
+	[InlineData(false, false, false, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Lost)]
+	[InlineData(false, true, false, DeviceProtocol.WriteTap.Classic, DeviceProtocol.WriteTap.Guarded)]
+	[InlineData(true, true, false, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Written)]
+	// "Write over it", and no tap after the tap asked about: not tag_lost.
+	[InlineData(false, false, true, DeviceProtocol.WriteTap.Guarded, DeviceProtocol.WriteTap.Confirmed)]
+	// "Write over it", then a tap that moved before its read: the tag was lost.
+	[InlineData(false, false, true, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Lost)]
+	// "Write over it", then a Bambu tag: that tap says why.
+	[InlineData(false, false, true, DeviceProtocol.WriteTap.Classic, DeviceProtocol.WriteTap.Classic)]
+	public void AWriteAtItsDeadlineNamesAnOpenQuestion(bool written, bool waiting, bool confirmed, DeviceProtocol.WriteTap last, DeviceProtocol.WriteTap expected) =>
+		Assert.Equal(expected, DeviceProtocol.LastWriteTap(written, waiting, confirmed, last));
+
+	[Fact]
+	public void AWriteConfirmedButNotTappedAgainSaysSo()
+	{
+		var consent = new OverwriteConsent();
+		Assert.False(consent.Confirmed);
+		consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData);
+		Assert.False(consent.Confirmed);
+		consent.Answer(true);
+		Assert.True(consent.Confirmed);
+		var error = DeviceProtocol.WriteTimedOut(DeviceProtocol.LastWriteTap(false, consent.Waiting, consent.Confirmed, DeviceProtocol.WriteTap.Guarded));
+		Assert.Equal("overwrite_not_tapped", DeviceProtocol.CodeOf(error));
+		Assert.Contains("nothing was written", error);
+		// A tag that changed is asked about again: the answer was about other data.
+		consent.Tap("04A1", Changed, DeviceProtocol.WriteHolds.OpenPrintTag);
+		Assert.False(consent.Confirmed);
+		// "Keep the tag" is never Confirmed.
+		var kept = new OverwriteConsent();
+		kept.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData);
+		kept.Answer(false);
+		Assert.False(kept.Confirmed);
+	}
 
 	[Theory]
 	[InlineData(true, true, "cancelled")]

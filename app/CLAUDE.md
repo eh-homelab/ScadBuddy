@@ -175,7 +175,8 @@ That stays until a release key signs every build (the #8376 follow-up).
   screen (`CallScreen.Ask`: "Keep the tag", "Write over it"). Only after "Write over it" does a
   later tap of the same tag, with the same records, write (`OverwriteConsent`); every other tag
   is refused. "Keep the tag", or the deadline with the question open, fails the call
-  `overwrite_not_confirmed`. It reads every write back and fails `read_back_mismatch` on a difference.
+  `overwrite_not_confirmed`. The deadline after "Write over it" with no later tap of the tag fails
+  it `overwrite_not_tapped` (`DeviceProtocol.LastWriteTap`). It reads every write back and fails `read_back_mismatch` on a difference.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the
   [RFID Tag Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide)'s HKDF), NDEF
   reads and writes, and the bridge to `Resources/Raw/nfc-polyfill.js` (Web NFC's `NDEFReader`).

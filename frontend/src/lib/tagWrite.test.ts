@@ -404,12 +404,18 @@ describe('the write guard (#8068)', () => {
     }
   })
 
-  it('writes nothing when the tag cannot be looked up', async () => {
+  it('writes nothing, asks nothing and keeps the backup when the tag cannot be looked up', async () => {
     server.use(http.post('/api/v1/filament/tags/reads', () => HttpResponse.json({ title: 'Internal Server Error', status: 500, detail: 'the store is down' }, { status: 500 })))
-    const { outcome } = writeSpool(SPOOL, async () => true)
+    const asked: TagHolds[] = []
+    const { outcome } = writeSpool(SPOOL, async (holds) => {
+      asked.push(holds)
+      return true
+    })
     stub.tap(tapOf(UID, [openSpool]))
     const done = await outcome
-    expect(done.status === 'failed' && done.message).toBe('ScadBuddy could not read what the tag holds, so nothing was written: the store is down')
+    // The backup was taken before the guard's read, so its id stays with the outcome.
+    expect(done).toEqual({ status: 'failed', message: 'ScadBuddy could not read what the tag holds, so nothing was written: the store is down', backupId: expect.any(String) })
+    expect(asked).toEqual([])
     expect(stub.writes).toEqual([])
   })
 
