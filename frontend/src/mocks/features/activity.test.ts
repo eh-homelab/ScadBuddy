@@ -18,6 +18,17 @@ describe('activity mock', () => {
     expect(page.items.map((r) => r.id)).toEqual(['render:r1'])
   })
 
+  it('lists a print and an imported print, a week before the rest, whose records the mocks hold', async () => {
+    const page = await api.listActivity(query('from=now-30d'))
+    const run = page.items.find((r) => r.kind === 'print_run')
+    const imported = page.items.find((r) => r.kind === 'print_auto_import')
+    expect(run?.source_id).toBeTruthy()
+    expect((await api.getPrintRun(run!.source_id!)).result?.sliced_library_file_id).not.toBeNull()
+    expect(await api.getPrint(imported!.detail['archive_id'] as number)).toMatchObject({ archive_id: 35 })
+    const week = await api.listActivity(query(''))
+    expect(week.items.map((r) => r.kind)).not.toContain('print_run')
+  })
+
   it('answers 400 for a facet no selected kind declares', async () => {
     const error = await api.listActivity(query('facet.slug=box')).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ApiError)

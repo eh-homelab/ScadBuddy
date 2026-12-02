@@ -150,7 +150,7 @@ const state = {
   /** A duplicate's copy by its `Idempotency-Key`: a re-send gets the first answer, as from the API. */
   duplicates: new Map<string, ModelSummary>(),
   /** #470 — the print runs `POST /print/outputs/:id/run` answered, by id. */
-  printRuns: new Map<string, PrintRun>(),
+  printRuns: new Map<string, PrintRun>([[fixtures.printedRun.id, structuredClone(fixtures.printedRun)]]),
   schemas: { ...fixtures.schemas },
   outputs: [...fixtures.outputs] as Output[],
   sources: {
@@ -329,7 +329,7 @@ export function resetMockState(): void {
   resetMcpOidcMock()
   state.models = fixtures.models.map((m) => ({ ...m }))
   state.duplicates.clear()
-  state.printRuns = new Map()
+  state.printRuns = new Map([[fixtures.printedRun.id, structuredClone(fixtures.printedRun)]])
   state.schemas = { ...fixtures.schemas }
   state.outputs = fixtures.outputs.map((o) => ({ ...o }))
   state.sources = {

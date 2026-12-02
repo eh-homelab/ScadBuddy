@@ -1,7 +1,7 @@
 import { HttpResponse, http } from 'msw'
 import type { Activity, ActivityFacets } from '../../api/types'
 import { CURSOR_HEADER } from '../../lib/readCursor'
-import { renderedJob } from '../fixtures'
+import { printedRun, renderedJob } from '../fixtures'
 
 /**
  * The activity list, its facets and one row (backend/scadbuddy/api/activity.py), over an
@@ -87,6 +87,37 @@ function defaultRows(): Activity[] {
       created_at: renderedJob.created_at,
       updated_at: renderedJob.finished_at ?? renderedJob.created_at,
       finished_at: renderedJob.finished_at ?? null,
+    }),
+    // A print of output `a…a` with its run in the print mocks, so its detail shows the
+    // sliced plate, the settings and how it was made. It and the import below are a week
+    // older than the rest, outside the page tests' default range (`ActivityPage.test.tsx`
+    // `NOW`), so those tests' counts hold.
+    row(`print_run:${printedRun.id}`, {
+      kind: 'print_run',
+      status: 'succeeded',
+      title: 'Print name-keychain',
+      subject: printedRun.subject,
+      source: 'print_runs',
+      source_id: printedRun.id,
+      facets: { subject: printedRun.subject, may_have_queued: false, printer: printedRun.printer },
+      created_at: printedRun.created_at,
+      updated_at: printedRun.finished_at ?? printedRun.created_at,
+      finished_at: printedRun.finished_at ?? null,
+    }),
+    // Archive 35 (a print of `a…a` in the print mocks), which the watcher linked to its model.
+    row('print_auto_import:35', {
+      kind: 'print_auto_import',
+      status: 'succeeded',
+      title: 'Imported print Reagan onto name-keychain',
+      principal: null,
+      subject: 'model:name-keychain',
+      source: 'print_auto_imports',
+      source_id: '35',
+      facets: { state: 'linked', source: 'archive', matched_by: 'job_name' },
+      detail: { archive_id: 35, bambuddy_printer_id: 1, filename: 'name-keychain-reagan.3mf', reason: null, suggested: [] },
+      created_at: '2026-10-02T08:00:00Z',
+      updated_at: '2026-10-02T08:00:00Z',
+      finished_at: '2026-10-02T08:00:00Z',
     }),
   ]
 }

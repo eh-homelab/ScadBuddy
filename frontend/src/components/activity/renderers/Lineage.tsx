@@ -7,8 +7,8 @@ export interface LineageStep {
   caption?: string
   thumb?: string | null
   /**
-   * An app path, or an `/api/` path (a plain anchor in a new tab: the router has no such
-   * page, and the Bambuddy frame stays). Left out, the step is no link.
+   * An app path, or an `/api/` path or an http(s) URL (a plain anchor in a new tab: the
+   * router has no such page, and the Bambuddy frame stays). Left out, the step is no link.
    */
   to?: string
   /** The row's own asset, marked with the accent ring. */
@@ -25,7 +25,7 @@ function To({ to, className, children, ...rest }: { to?: string; className?: str
       </span>
     )
   }
-  if (to.startsWith('/api/')) {
+  if (to.startsWith('/api/') || /^https?:\/\//.test(to)) {
     return (
       <a href={to} target="_blank" rel="noreferrer" className={className} {...rest}>
         {children}

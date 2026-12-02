@@ -1,0 +1,140 @@
+import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Activity, ActivityFacets, PrintRun } from '../../../api/types'
+import { printedRun } from '../../../mocks/fixtures'
+import { seedActivity, setActivityFacets } from '../../../mocks/features/activity'
+import { recordMockPrintRun, resetMockState } from '../../../mocks/handlers'
+import { renderPage } from '../../../test/utils'
+import { ActivityDrawer } from '../ActivityDrawer'
+import { rendererFor } from '.'
+
+const OUTPUT = 'a'.repeat(32)
+const PRINTER = printedRun.printer!
+
+function runRow(run: PrintRun, extra: Partial<Activity> = {}): Activity {
+  return {
+    id: `print_run:${run.id}`,
+    kind: 'print_run',
+    status: 'succeeded',
+    title: 'Print name-keychain',
+    principal: 'browser',
+    session: null,
+    via_tool: null,
+    subject: run.subject,
+    parent_id: null,
+    detail: {},
+    source_id: run.id,
+    facets: { subject: run.subject, may_have_queued: false, printer: PRINTER },
+    created_at: '2026-10-02T09:00:00Z',
+    updated_at: '2026-10-02T09:01:10Z',
+    finished_at: '2026-10-02T09:01:10Z',
+    ...extra,
+  }
+}
+
+function withPrinterNamed(label: string): ActivityFacets {
+  return {
+    kinds: [
+      {
+        key: 'print_run',
+        label: 'Print',
+        facets: [{ name: 'printer', type: 'keyword', label: 'Printer', filterable: true, options: [{ value: PRINTER, label }] }],
+      },
+    ],
+    statuses: ['succeeded'],
+    principals: [],
+    tools: [],
+    subjects: [],
+    subject_name_chars: 40,
+  }
+}
+
+describe('the print renderer', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-03T00:00:00Z') })
+    resetMockState()
+    window.localStorage.clear()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('shows the sliced plates, the printer by name, the settings and how it was made', async () => {
+    seedActivity([runRow(printedRun)])
+    setActivityFacets(withPrinterNamed('Garage H2C'))
+    renderPage(<ActivityDrawer id={`print_run:${printedRun.id}`} onClose={() => {}} />)
+    const plate = await screen.findByRole('img', { name: 'Plate 1 of the sliced file' })
+    expect(plate).toHaveAttribute('src', '/api/v1/print/library/142/plates/1/thumbnail')
+    expect(await screen.findByText('Garage H2C')).toBeInTheDocument()
+    expect(screen.getByText('Slice job').nextElementSibling).toHaveTextContent('#31')
+    const settings = screen.getByRole('group', { name: 'Slice settings' })
+    expect(within(settings).getByText('layer_height')).toBeInTheDocument()
+    expect(within(settings).getByText('0.16')).toBeInTheDocument()
+    expect(within(settings).getByText('nozzle_temperature')).toBeInTheDocument()
+    expect(within(settings).getByText('wall_loops')).toBeInTheDocument()
+
+    const lineage = screen.getByRole('list', { name: 'How it was made' })
+    expect(within(lineage).getByRole('link', { name: /^Output/ })).toHaveAttribute('href', `/edit/${OUTPUT}`)
+    expect(within(lineage).getByText('Slice')).toBeInTheDocument()
+    expect(within(lineage).getByRole('link', { name: /^Sliced file/ })).toHaveAttribute('href', '/library?file=142')
+    const print = within(lineage).getByRole('link', { name: /^Print/ })
+    expect(print).toHaveAttribute('href', 'https://bambuddy.internal.nullreference.io/queue')
+    expect(print).toHaveAttribute('aria-current', 'step')
+  })
+
+  it('shows the printer id, shortened, when no facet names it', async () => {
+    seedActivity([runRow(printedRun)])
+    renderPage(<ActivityDrawer id={`print_run:${printedRun.id}`} onClose={() => {}} />)
+    expect(await screen.findByText(PRINTER.slice(0, 8))).toBeInTheDocument()
+  })
+
+  it('shows the library file when the run has no sliced file', async () => {
+    const unsliced: PrintRun = {
+      ...printedRun,
+      id: 'run-unsliced',
+      subject: 'library:140',
+      output_id: 'library:140',
+      result: { ...printedRun.result!, sliced_library_file_id: null, slice_job_id: null, bambuddy_url: null },
+    }
+    recordMockPrintRun(unsliced)
+    seedActivity([runRow(unsliced)])
+    renderPage(<ActivityDrawer id="print_run:run-unsliced" onClose={() => {}} />)
+    const hero = await screen.findByRole('img', { name: 'The library file' })
+    expect(hero).toHaveAttribute('src', '/api/v1/print/library/140/thumbnail')
+    const lineage = screen.getByRole('list', { name: 'How it was made' })
+    expect(within(lineage).getByRole('link', { name: /^Library file/ })).toHaveAttribute('href', '/library?file=140')
+    expect(within(lineage).queryByText('Slice')).toBeNull()
+    expect(within(lineage).queryByRole('link', { name: /^Sliced file/ })).toBeNull()
+    expect(within(lineage).getByText('Print').closest('[aria-current]')).toHaveAttribute('aria-current', 'step')
+  })
+
+  it('folds a long list of settings behind "Show all"', async () => {
+    const overrides = Object.fromEntries(Array.from({ length: 10 }, (_, n) => [`key_${n}`, String(n)]))
+    const long: PrintRun = {
+      ...printedRun,
+      id: 'run-long',
+      result: { ...printedRun.result!, process_overrides: overrides, filament_settings: null, part_settings: null },
+    }
+    recordMockPrintRun(long)
+    seedActivity([runRow(long)])
+    renderPage(<ActivityDrawer id="print_run:run-long" onClose={() => {}} />)
+    const settings = await screen.findByRole('group', { name: 'Slice settings' })
+    expect(within(settings).getByText('key_7')).toBeInTheDocument()
+    expect(within(settings).queryByText('key_8')).toBeNull()
+    await userEvent.click(within(settings).getByRole('button', { name: 'Show all 10' }))
+    expect(within(settings).getByText('key_9')).toBeInTheDocument()
+  })
+
+  it('says why when the run cannot be read, and keeps the generic sections', async () => {
+    seedActivity([runRow({ ...printedRun, id: 'run-gone' }, { detail: { stages: [{ name: 'Slice', status: 'failed' }] } })])
+    renderPage(<ActivityDrawer id="print_run:run-gone" onClose={() => {}} />)
+    expect(await screen.findByText(/^Could not load the print: /)).toBeInTheDocument()
+    expect(screen.getByText('Slice')).toBeInTheDocument()
+  })
+
+  it('takes the list thumbnail from the subject', () => {
+    const thumbnail = rendererFor('print_run')?.thumbnail
+    expect(thumbnail?.(runRow(printedRun))).toBe(`/api/v1/outputs/${OUTPUT}/thumbnail`)
+    expect(thumbnail?.(runRow(printedRun, { subject: 'library:140' }))).toBe('/api/v1/print/library/140/thumbnail')
+    expect(thumbnail?.(runRow(printedRun, { subject: '' }))).toBeNull()
+  })
+})

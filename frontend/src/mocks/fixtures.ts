@@ -21,6 +21,7 @@ import type {
   ParamPreset,
   Plate,
   PrintDetail,
+  PrintRun,
   TimelapseFrames,
   PrintProgress,
   PrintSummary,
@@ -1066,6 +1067,43 @@ export const renderedJob: Job = {
   outputs: [{ index: 0, name: 'Reagan', bom: [], files: [] }],
   preview_url: `/api/v1/jobs/${'b'.repeat(32)}/preview.glb`,
   workflow_id: `render-${'b'.repeat(32)}`,
+}
+
+/**
+ * A finished print of output `a…a` (Reagan) by the slice-and-queue route: its 3MF copied
+ * to library file 140 and sliced to 142 (`features/library.ts`), with the slice settings
+ * the dialog sent. The activity mocks list it as a `print_run` row.
+ */
+export const printedRun: PrintRun = {
+  id: 'run-activity-1',
+  subject: `output:${'a'.repeat(32)}`,
+  output_id: 'a'.repeat(32),
+  status: 'succeeded',
+  printer: '00000000-0000-4000-8000-0000000000b1',
+  created_at: '2026-10-02T09:00:00Z',
+  finished_at: '2026-10-02T09:01:10Z',
+  error: null,
+  may_have_queued: false,
+  repeated: false,
+  result: {
+    route: 'slice_queue',
+    path: 'bambuddy',
+    library_file_id: 140,
+    printer_id: 1,
+    slice_job_id: 31,
+    sliced_library_file_id: 142,
+    queue_item_ids: [4471],
+    copies: 1,
+    warnings: [],
+    project_id: null,
+    folder_id: 14,
+    bambuddy_url: 'https://bambuddy.internal.nullreference.io/queue',
+    rack_picks: [],
+    lan_awaiting_clear: false,
+    process_overrides: { layer_height: '0.16', sparse_infill_density: '20%', enable_support: '0' },
+    filament_settings: { '1': { nozzle_temperature: ['220'] } },
+    part_settings: { Base: { wall_loops: 3 } },
+  },
 }
 
 /**
