@@ -1686,7 +1686,7 @@ export function PrintPicker({
     () => batch ?? (handSeed ? { seed: handSeed, seedIsOwn: true, seedSlots: NO_IDS } : undefined),
     [batch, handSeed],
   )
-  const { askPrinter, changeNozzles, changeQuality, setPlate, setPartSettings, setSeededParts } = picker
+  const { askPrinter, changeNozzles, changeQuality, setBedType, setPlate, setPartSettings, setSeededParts } = picker
   const restoreProfiles = filamentProfiles.restore
   useEffect(() => {
     const seed = seeded?.seed
@@ -1745,6 +1745,7 @@ export function PrintPicker({
     if (!sliced && seedChoices) {
       if ((seedChoices.nozzles ?? []).length > 0) changeNozzles(seedChoices.nozzles ?? [])
       changeQuality({ tier: seedChoices.tier ?? null, processName: seedChoices.process_name ?? null })
+      if (handSeed && seedChoices.bed_type) setBedType(seedChoices.bed_type)
     }
     setOptions(seed.options ?? {})
     if (seed.copies !== undefined && seed.copies !== null) setCopies(seed.copies)
@@ -1793,6 +1794,8 @@ export function PrintPicker({
     askPrinter,
     changeNozzles,
     changeQuality,
+    handSeed,
+    setBedType,
     setPlan,
     setForceColourMatch,
     setPlate,
