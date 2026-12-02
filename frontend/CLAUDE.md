@@ -473,7 +473,7 @@ same way, `vite.config.ts`).
   `TypePage` and the item page show an item's supplier prices (`PricePanel`, `itemId`);
   "Use as default cost" shows only on `TypePage` and only fills the cost field as an unsaved edit, and the Types tab's
   "Newest price" column reads Go's newest offer price of each type (`inventoryApi.newestPrices`,
-  `GET /inventory/newest-prices`), and the item page's Receive form prefills its unit cost from it. A lot or a unit an invoice line made shows
+  `GET /inventory/newest-prices`), and the item page's Receive form prefills its cost from it: per unit, Go's `price_per_unit`; for the whole lot, the newest price when the quantity is one pack (sent as `total_cost_minor`, which the server divides). A lot or a unit an invoice line made shows
   "Bought on" (`BoughtOn`). The Invoices tab (`InvoicesTab`,
   `components/inventory/purchasing/invoicesQuery.ts`: status and supplier in the address, "Remember my
   view", the last supplier) starts a draft from a dropped, chosen or pasted file

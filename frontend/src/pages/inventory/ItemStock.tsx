@@ -4,7 +4,7 @@ import { settled } from '../../api/client'
 import type { OperationAccepted } from '../../api/types'
 import type { ShopMoney } from '../../components/inventory/purchasing/useMoney'
 import { DataTable, type Column } from '../../components/records/DataTable'
-import { parseDecimal } from '../../lib/decimal'
+import { cmpDecimals, parseDecimal } from '../../lib/decimal'
 import { inventoryAnchors, inventoryPaths } from '../../lib/inventoryLinks'
 import { useAsync } from '../../lib/useAsync'
 import { useHashTarget } from '../../lib/useHashTarget'
@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { inventoryApi, type Item, type ItemNewestPrice, type Lot, type Move, type Offer, type RecostResult, type Unit, type SettableStatus, type WriteOptions } from './api'
 import { PlaceSelect, PlacesError } from './PlaceSelect'
 import { StillWorking } from './StillWorking'
@@ -366,36 +367,64 @@ function RecostSummary({ result, money }: { result: RecostResult; money: ShopMon
   )
 }
 
+/** What the Receive form's cost is: one unit's, or the whole lot's (the server divides it by the quantity). */
+type CostBasis = 'unit' | 'lot'
+
 function ReceiveLotForm({ item, offer, point, money, places, onDone }: { item: Item; offer: Offer | undefined; point: ItemNewestPrice | undefined; money: ShopMoney; places: Place[]; onDone: () => void }) {
   const id = useId()
   const [place, setPlace] = useState<string | null>(null)
   const [qty, setQty] = useState(offer ? offer.pack_size : '')
+  const [basis, setBasis] = useState<CostBasis>('unit')
   const [cost, setCost] = useState<string | null>(null)
   const [note, setNote] = useState('')
   const write = useWrite(onDone)
-  // Until the person types a cost: Go's price per unit of the newest offer price.
   const parsedQty = parseDecimal(qty)
-  const shown = cost ?? (money.currency ? (point?.price_per_unit ?? '') : '')
+  // A lot of exactly one pack costs the newest point's price; any other quantity has no prefill.
+  const onePack = offer !== undefined && parsedQty !== null && cmpDecimals(parsedQty, offer.pack_size) === 0
+  // Until the person types a cost: Go's price per unit, or for one pack the pack's price.
+  const prefill = basis === 'unit' ? point?.price_per_unit : onePack ? point?.price : undefined
+  const shown = cost ?? (money.currency ? (prefill ?? '') : '')
+
+  function choose(next: string) {
+    if (next !== 'unit' && next !== 'lot') return
+    setBasis(next)
+    // A cost typed for one unit is not the lot's, nor the other way round.
+    setCost(null)
+  }
 
   function submit() {
     if (parsedQty === null || Number(parsedQty) <= 0) return write.fail('Enter how many arrived, such as 100.')
-    let unit: string | null = null
+    let minor: string | null = null
     if (shown.trim() && money.currency) {
-      unit = majorToMinor(shown, money.exponent, money.exponent + UNIT_COST_PLACES)
-      if (unit === null) return write.fail(`Enter the cost of one unit, such as 0.25, with up to ${money.exponent + UNIT_COST_PLACES} decimals, or leave it empty.`)
+      if (basis === 'unit') {
+        minor = majorToMinor(shown, money.exponent, money.exponent + UNIT_COST_PLACES)
+        if (minor === null) return write.fail(`Enter the cost of one unit, such as 0.25, with up to ${money.exponent + UNIT_COST_PLACES} decimals, or leave it empty.`)
+      } else {
+        minor = majorToMinor(shown, money.exponent)
+        if (minor === null) return write.fail(`Enter what the whole lot cost, such as 12.50, with up to ${money.exponent} decimals, or leave it empty.`)
+      }
     }
-    const body = { qty: parsedQty, ...(unit !== null ? { unit_cost_minor: unit } : {}), ...(place ? { location_id: place } : {}), note: note.trim() }
+    const costField = minor === null ? {} : basis === 'unit' ? { unit_cost_minor: minor } : { total_cost_minor: minor }
+    const body = { qty: parsedQty, ...costField, ...(place ? { location_id: place } : {}), note: note.trim() }
     void write.run((o) => inventoryApi.receiveLot(item.id, body, o), 'The lot could not be received. Try again.', ['receiveLot', item.id, body])
   }
 
+  const currency = money.currency ?? 'shop currency'
   return (
     <ActionForm name="Receive a lot" onSubmit={submit} error={write.error} running={write.running}>
       <Field label="Quantity" id={`${id}-qty`}>
         <Input id={`${id}-qty`} inputMode="decimal" className="w-24" value={qty} onChange={(e) => setQty(e.target.value)} />
       </Field>
-      <Field label={`Unit cost (${money.currency ?? 'shop currency'})`} id={`${id}-cost`}>
-        <Input id={`${id}-cost`} inputMode="decimal" className="w-28 text-right tabular-nums" value={shown} placeholder="unknown" disabled={!money.currency} onChange={(e) => setCost(e.target.value)} />
-      </Field>
+      <div className="flex flex-col gap-1">
+        <Label htmlFor={`${id}-cost`}>{basis === 'unit' ? `Unit cost (${currency})` : `Total cost (${currency})`}</Label>
+        <div className="flex items-center gap-2">
+          <Input id={`${id}-cost`} inputMode="decimal" className="w-28 text-right tabular-nums" value={shown} placeholder="unknown" disabled={!money.currency} onChange={(e) => setCost(e.target.value)} />
+          <ToggleGroup type="single" variant="outline" size="sm" aria-label="The cost is" value={basis} onValueChange={choose} disabled={!money.currency}>
+            <ToggleGroupItem value="unit">Per unit</ToggleGroupItem>
+            <ToggleGroupItem value="lot">For the whole lot</ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+      </div>
       <Field label="Place" id={`${id}-place`}>
         <PlaceSelect id={`${id}-place`} label="Place" places={places} value={place} onChange={setPlace} />
       </Field>
@@ -405,9 +434,13 @@ function ReceiveLotForm({ item, offer, point, money, places, onDone }: { item: I
       <Button type="submit" size="sm" disabled={write.busy}>
         Receive lot
       </Button>
-      {offer && (
+      {offer && point && (
         <p className="w-full text-muted-foreground">
-          The unit cost starts at {offer.supplier_name}'s newest price for {offer.pack_size} {offer.pack_uom}, per unit. Change it to what you paid for one.
+          {basis === 'unit'
+            ? `Starts at ${offer.supplier_name}'s newest price per unit (${point.price} for ${offer.pack_size} ${offer.pack_uom}). Change it to what you paid.`
+            : onePack
+              ? `Starts at ${offer.supplier_name}'s newest price for ${offer.pack_size} ${offer.pack_uom}. Change it to what you paid.`
+              : `Type what the whole lot cost. ${offer.supplier_name}'s newest price is ${point.price} for ${offer.pack_size} ${offer.pack_uom}.`}
         </p>
       )}
     </ActionForm>

@@ -207,7 +207,7 @@ Standalone Activity `inventory.<Name>` on the queue `inventory`; each read is a 
 route. `api/inventory_purchasing.py` serves `/api/v1/inventory/suppliers`, `/invoices`,
 `/invoice-lines`, `/prices`, an item's price history and `/newest-prices` (each item's newest
 offer price, Go's `costing.NewestItemPrices`: the Types tab's supplier price per kg and the
-Receive form's unit cost read it). `api/filament_purchasing.py` keeps
+Receive form's cost prefill read it). `api/filament_purchasing.py` keeps
 the `/api/v1/filament/*` contract for one release (R-K3-8; #9011 removes it).
 
 **One line model** (ruling 6 of #7068). Every line has the same fields: `kind` (`stock`,
