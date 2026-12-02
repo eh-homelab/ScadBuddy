@@ -1234,8 +1234,9 @@ checks of `candidates.go` `traySeen`: it skips a unit or a tray of another shape
 UUID, else the tag of the UID (`filament_tag_uids`); 404 `tag_not_found` when neither names a
 tag. Then core appends one `filament_tag_reads` row: source `ams`, the caller's `actor`, the
 cleaned `uid` and `tray_uuid`, `printer_id`, `ams_id`, `tray_id`, and `decoded`. `decoded` holds
-`format` `ams_report`, `decoder_version` 1, `reported_at` (the report's `seen_at`), `bambu` (a
-JSON boolean, true when the tray reports a tray UUID), each of the tray's `tray_info_idx`,
+`format` `ams_report`, `decoder_version` 1, `reported_at` (the report's `seen_at`: an old
+report is recorded with its own time), `bambu` (a JSON boolean, true when the tray's tray UUID
+is not empty or all zeros, `cleanTray`), each of the tray's `tray_info_idx`,
 `tray_type`, `tray_sub_brands`, `tray_color`, `tray_weight`, `tray_diameter`,
 `nozzle_temp_min`, `nozzle_temp_max`, `tag_uid` and `tray_uuid` that is a string (cut to
 `slot.go` `slotTextMax` runes), and `remain` when it is a number. The route writes nothing

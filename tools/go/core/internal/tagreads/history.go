@@ -243,13 +243,23 @@ func (s *Reads) oneRead(ctx context.Context, id string) (tagRead, error) {
 // getRead answers one read, with its decoded fields, its tag's kind, whether it is Bambu and
 // the spool that holds its tag.
 func (s *Reads) getRead(r *http.Request) (any, error) {
-	one, err := s.oneRead(r.Context(), r.PathValue("id"))
+	answer, err := s.answerOf(r.Context(), r.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
+	return answer, nil
+}
+
+// answerOf is the read id as the one-read route answers it: the read, its tag's kind, whether
+// it is Bambu and the spool that holds its tag.
+func (s *Reads) answerOf(ctx context.Context, id string) (oneTagRead, error) {
+	one, err := s.oneRead(ctx, id)
+	if err != nil {
+		return oneTagRead{}, err
+	}
 	answer := oneTagRead{tagRead: one}
-	if err := s.withTag(r.Context(), &answer); err != nil {
-		return nil, err
+	if err := s.withTag(ctx, &answer); err != nil {
+		return oneTagRead{}, err
 	}
 	return answer, nil
 }
@@ -295,7 +305,7 @@ func isBambu(kind string, decoded json.RawMessage) bool {
 		format string
 		bambu  bool
 	)
-	return json.Unmarshal(fields["format"], &format) == nil && format == "ams_report" &&
+	return json.Unmarshal(fields["format"], &format) == nil && format == amsReport &&
 		json.Unmarshal(fields["bambu"], &bambu) == nil && bambu
 }
 

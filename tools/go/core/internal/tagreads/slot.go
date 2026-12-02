@@ -26,7 +26,7 @@ import (
 const SlotPath = "/api/v1/filament/tags/reads/slot"
 
 const (
-	// slotBodyMax bounds the slot route's body: three short members.
+	// slotBodyMax bounds the slot route's body: printer_id, ams_id and tray_id.
 	slotBodyMax = 1 << 10
 	// slotTextMax bounds each string the slot read copies from the report, in runes.
 	slotTextMax = 64
@@ -67,9 +67,14 @@ type slotIn struct {
 	amsID, trayID int
 }
 
-// slotInvalid is the slot route's 422 for a body of the wrong shape.
+// slotInvalid is the slot route's 422 for a body of the wrong shape. Its loc names the member
+// loc, or the whole body when loc is "".
 func slotInvalid(loc, msg string) *httpx.Problem {
-	p := httpx.Invalid(httpx.Issue{Loc: []string{"body", loc}, Msg: msg})
+	at := []string{"body"}
+	if loc != "" {
+		at = append(at, loc)
+	}
+	p := httpx.Invalid(httpx.Issue{Loc: at, Msg: msg})
 	p.Extensions = append(p.Extensions, httpx.Field{Key: "code", Value: "slot_invalid"})
 	return p
 }
@@ -168,12 +173,8 @@ func (s *Reads) slot(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	one, err := s.oneRead(ctx, id)
+	answer, err := s.answerOf(ctx, id)
 	if err != nil {
-		return nil, err
-	}
-	answer := oneTagRead{tagRead: one}
-	if err := s.withTag(ctx, &answer); err != nil {
 		return nil, err
 	}
 	return &crud.Reply{Status: http.StatusCreated, Value: answer}, nil
@@ -254,8 +255,9 @@ func stringOf(raw json.RawMessage) string {
 }
 
 // slotDecoded is a slot read's decoded fields: the format, the decoder version, when the
-// printer reported the tray, whether it is a Bambu tag (it reports a tray UUID), and the
-// tray's fields of the right JSON type, each string cut to slotTextMax runes.
+// printer reported the tray, whether it is a Bambu tag (true when the tray's tray UUID is not
+// empty or all zeros, cleanTray), and the tray's fields of the right JSON type, each string cut
+// to slotTextMax runes.
 func slotDecoded(tray map[string]json.RawMessage, seenAt time.Time, bambu bool) map[string]any {
 	out := map[string]any{
 		"format":          amsReport,

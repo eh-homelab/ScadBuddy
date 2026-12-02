@@ -1,11 +1,11 @@
 package tagreads
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -16,27 +16,20 @@ const (
 	slotUID  = "DC999BE3"
 )
 
-// postAt is POST path's status and its JSON object. A json.RawMessage body is sent as it is.
-func (h *harness) postAt(path string, body any) (int, map[string]any) {
+// slotPrinter makes a printer and, unless report is "", its printer_reports row seen now; it
+// answers the printer's id.
+func (h *harness) slotPrinter(report string) string {
 	h.t.Helper()
-	raw, _ := json.Marshal(body)
-	res, err := http.Post(strings.TrimSuffix(h.url, Path)+path, "application/json", bytes.NewReader(raw))
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	defer res.Body.Close()
-	var out map[string]any
-	_ = json.NewDecoder(res.Body).Decode(&out)
-	return res.StatusCode, out
+	return h.slotPrinterSeen(report, "0")
 }
 
-// slotPrinter makes a printer and, unless report is "", its printer_reports row; it answers
-// the printer's id.
-func (h *harness) slotPrinter(report string) string {
+// slotPrinterSeen is slotPrinter with the report seen age ago (a Postgres interval).
+func (h *harness) slotPrinterSeen(report, age string) string {
 	h.t.Helper()
 	printer := h.one("INSERT INTO printers (id, serial, name, model) VALUES (gen_random_uuid(), 'SN1', 'H2C', 'H2C') RETURNING id::text").(string)
 	if report != "" {
-		h.exec(`INSERT INTO printer_reports (printer_id, report, seen_at) VALUES ($1::uuid, $2::jsonb, now())`, printer, report)
+		h.exec(`INSERT INTO printer_reports (printer_id, report, seen_at) VALUES ($1::uuid, $2::jsonb, now() - $3::interval)`,
+			printer, report, age)
 	}
 	return printer
 }
@@ -89,6 +82,24 @@ func TestASlotsReportedTagIsRecordedAsAnAMSRead(t *testing.T) {
 	}
 	if n := h.one("SELECT count(*) FROM filament_tag_reads WHERE source = 'ams'"); n != int64(1) {
 		t.Errorf("%v ams reads", n)
+	}
+}
+
+// Ruling T2-1: an old report is recorded, with the time the printer reported it.
+func TestAnOldReportIsRecordedWithItsOwnTime(t *testing.T) {
+	h := newHarness(t)
+	printer := h.slotPrinterSeen(slotReport(slotTrayOf(slotTray, slotUID)), "2 days")
+	h.exec("INSERT INTO filament_tags (kind, tray_uuid) VALUES ('other', $1)", slotTray)
+	seen := h.one("SELECT seen_at FROM printer_reports WHERE printer_id = $1::uuid", printer).(time.Time)
+	status, got := h.postAt(SlotPath, map[string]any{"printer_id": printer, "ams_id": 0, "tray_id": 2})
+	if status != http.StatusCreated {
+		t.Fatalf("%d %v", status, got)
+	}
+	decoded, _ := got["decoded"].(map[string]any)
+	text, _ := decoded["reported_at"].(string)
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil || !at.Equal(seen) || time.Since(at) < 47*time.Hour {
+		t.Errorf("reported_at %q (%v), want the report's seen_at %v", text, err, seen)
 	}
 }
 
