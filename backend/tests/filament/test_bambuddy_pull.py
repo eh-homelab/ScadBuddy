@@ -2784,38 +2784,35 @@ def test_the_pulls_seen_suppliers_follow_gos_prices(pg_pool: PgPool) -> None:
         "is_purchase_source": False,
     }
     listed = [{"id": 4, "supplier_name": "Shop", **link}]
+    listed_unpriced = [{"id": 4, "supplier_name": "Shop", **link, "quoted_price_per_kg": None}]
     pushed = Pulls.of(FilamentSync(suppliers="sb_to_bb"))
 
-    pull(
-        f,
-        [
-            bb(
-                material_number="gfa00-red",
-                color_name="Blue",
-                suppliers=listed,
-                updated_at=_bb_time(-2),
-            )
-        ],
-        now=NOW,
-        pulls=pushed,
-        prices=GoRule(pg_pool, down=True).newest,
-    )
+    def pulled(colour: str, hours: int, suppliers: list[dict], *, down: bool = False) -> None:
+        pull(
+            f,
+            [
+                bb(
+                    material_number="gfa00-red",
+                    color_name=colour,
+                    suppliers=suppliers,
+                    updated_at=_bb_time(hours),
+                )
+            ],
+            now=NOW,
+            pulls=pushed,
+            prices=GoRule(pg_pool, down=down).newest,
+        )
+
+    # Go down: SB's list would carry no price and equal BB's unpriced one, and would be
+    # taken as seen without `prices_unknown`.
+    pulled("Blue", -2, listed_unpriced, down=True)
     assert _link_seen(pg_pool, made)["suppliers"] == []
 
-    pull(
-        f,
-        [
-            bb(
-                material_number="gfa00-red",
-                color_name="Green",
-                suppliers=listed,
-                updated_at=_bb_time(-1),
-            )
-        ],
-        now=NOW,
-        pulls=pushed,
-        prices=GoRule(pg_pool).newest,
-    )
+    # Go up: SB sends 20.0 where BB shows none, so the lists differ.
+    pulled("Green", -1, listed_unpriced)
+    assert _link_seen(pg_pool, made)["suppliers"] == []
+
+    pulled("Yellow", 0, listed)
     assert _link_seen(pg_pool, made)["suppliers"] == [link]
 
 
