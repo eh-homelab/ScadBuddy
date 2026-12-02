@@ -4,7 +4,11 @@ import { Link, useLocation, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
 import { fillTypesFromProfile, listCatalog, listSpools, listTypes, type CatalogRows, type Spool, type SpoolType, type TypeFill } from '../../api/filament'
 import { addShopping, getPriceSheet, listSuppliers, type PricePoint } from '../../api/purchasing'
-import { FilamentSearchBox } from '../../components/filament/FilamentSearchBox'
+import { ScanQueryBox } from '../../components/filament/ScanQueryBox'
+import { fixed } from '../../components/search/fields'
+import type { QueryField } from '../../components/search/QueryBox'
+import { useQueryText } from '../../components/search/useQueryText'
+import { readQueryText, writeQueryText } from '../../lib/queryTokens'
 import { FILL_LABELS } from '../../components/filament/profileFill'
 import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
 import { filamentLinks } from '../../lib/filamentLinks'
@@ -15,7 +19,6 @@ import { addSku, matchesSearch, parseSearch, typeSearchDoc, type PropertyText } 
 import { Button } from '@/components/ui/button'
 import { IncompleteMark } from '../../components/entities/IncompleteMark'
 import { isIncomplete } from '../../components/entities/definedProperties'
-import { Checkbox } from '@/components/ui/checkbox'
 
 interface Loaded {
   types: SpoolType[]
@@ -63,6 +66,13 @@ async function newestPrices(): Promise<{ prices: Map<string, PricePoint>; skus: 
 function product(type: SpoolType, names: Map<string, string>): string {
   return [type.brand_id, type.material_id, type.subtype_id].map((id) => (id ? names.get(id) : null)).filter(Boolean).join(' ')
 }
+
+/** The query box's keys (#9487): `show:archived` lists archived types too, `is:incomplete` only incomplete ones. */
+const FIELDS: QueryField[] = [
+  { key: 'show', label: 'Show', values: fixed([{ value: 'archived', label: 'Archived types too' }]) },
+  { key: 'is', label: 'Is', values: fixed([{ value: 'incomplete', label: 'Incomplete' }]) },
+]
+const KEYS = new Set(FIELDS.map((field) => field.key))
 
 /** #6262 — the Types tab: every type as a dense table, then the price book it prices from. */
 export function TypesTab() {
@@ -174,10 +184,16 @@ export function TypesTab() {
   const incomplete = params.get('incomplete') === 'true'
   const kept = data?.types.filter((type) => (archived || !type.archived_at) && (!incomplete || isIncomplete(type))) ?? []
   const shown = tokens.length && data ? kept.filter((type) => matchesSearch(typeSearchDoc(type, data.names, skus.get(type.id), { properties: propertyTexts.get(type.id) }), tokens)) : kept
-  const setParam = (key: string, value: string | null) => {
+  const box = useQueryText(params.toString(), writeQueryText([['show', archived ? 'archived' : ''], ['is', incomplete ? 'incomplete' : '']], search, KEYS))
+  /** The box's text as the URL's `q`, `archived` and `incomplete`. */
+  const onText = (text: string) => {
+    const { values, free } = readQueryText(text, KEYS)
     const next = new URLSearchParams(params)
-    if (value) next.set(key, value)
-    else next.delete(key)
+    const put = (key: string, value: string) => (value ? next.set(key, value) : next.delete(key))
+    put('q', free.trim())
+    put('archived', values.get('show')?.includes('archived') ? 'true' : '')
+    put('incomplete', values.get('is')?.includes('incomplete') ? 'true' : '')
+    box.typed(text, next.toString())
     setParams(next, { replace: true })
   }
   return (
@@ -185,21 +201,14 @@ export function TypesTab() {
       <section aria-label="Types" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-3">
-            <FilamentSearchBox
+            <ScanQueryBox
               label="Search types"
-              placeholder="Search: code, brand, colour, hex, SKU  /"
-              value={search}
-              onChange={(text) => setParam('q', text || null)}
-              className="w-full sm:w-80"
+              placeholder="Search: code, brand, colour, hex, SKU, or key:value"
+              value={box.text}
+              fields={FIELDS}
+              onChange={onText}
+              className="w-full sm:w-96"
             />
-            <label className="flex items-center gap-2 text-[13px] text-muted-foreground">
-              <Checkbox checked={archived} aria-label="Show archived types" onCheckedChange={(on) => setParam('archived', on === true ? 'true' : null)} />
-              Show archived
-            </label>
-            <label className="flex items-center gap-2 text-[13px] text-muted-foreground">
-              <Checkbox checked={incomplete} aria-label="Only incomplete" onCheckedChange={(on) => setParam('incomplete', on === true ? 'true' : null)} />
-              Incomplete
-            </label>
           </div>
           <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" size="sm" disabled={filling} title="Fills each type's empty temperatures, density and K values from the slicer preset it prints with." onClick={() => void fillAll()}>
@@ -290,7 +299,7 @@ export function TypesTab() {
                   <tr className="border-t">
                     <td colSpan={9} className="px-2 py-3 text-muted-foreground">
                       {/* With no search, the archived and incomplete filters are the ones that hide a type; a new filter needs its own text here. */}
-                      {!data?.types.length ? 'No types yet. Add one, or make one from a price book row below.' : tokens.length ? `No type matches “${search}”.` : incomplete ? 'No type is incomplete.' : 'No types shown. Tick Show archived types.'}
+                      {!data?.types.length ? 'No types yet. Add one, or make one from a price book row below.' : tokens.length ? `No type matches “${search}”.` : incomplete ? 'No type is incomplete.' : 'No types shown. Add show:archived to the search to list the archived ones.'}
                     </td>
                   </tr>
                 )}

@@ -112,13 +112,49 @@ export function textFromQuery(query: ActivityQuery): string {
   for (const [name, value] of Object.entries(query.facets)) {
     if (value !== '') parts.push(`${name}:${quote(value)}`)
   }
-  // `q` is plain text: each word is quoted when it has a quote or a backslash, or is shaped
-  // like `key:value`, so it reads back as the same free text.
-  for (const word of query.q.split(/\s+/)) {
+  parts.push(...freeWords(query.q))
+  return parts.join(' ')
+}
+
+/**
+ * Free text as box words: each word is quoted when it has a quote or a backslash, or is
+ * shaped like `key:value`, so it reads back as the same free text. With `keys`, only a
+ * `key:value` word whose key is one of them is quoted: the others read back as free text
+ * unquoted.
+ */
+function freeWords(free: string, keys?: ReadonlySet<string>): string[] {
+  const words: string[] = []
+  for (const word of free.split(/\s+/)) {
     if (word === '') continue
     const colon = word.indexOf(':')
-    const keyed = colon > 0 && KEY.test(word.slice(0, colon))
-    parts.push(quote(word, keyed || /["\\]/.test(word)))
+    const keyed = colon > 0 && KEY.test(word.slice(0, colon)) && (keys === undefined || keys.has(word.slice(0, colon)))
+    words.push(quote(word, keyed || /["\\]/.test(word)))
   }
-  return parts.join(' ')
+  return words
+}
+
+/**
+ * A list page's box text, read: the values of each key in `keys`, in the order typed, and
+ * the rest as free text. A keyed token whose key is not in `keys` stays in the free text as
+ * typed. A key with no value yet is being typed, so it is in neither.
+ */
+export function readQueryText(text: string, keys: ReadonlySet<string>): { values: Map<string, string[]>; free: string } {
+  const values = new Map<string, string[]>()
+  const free: string[] = []
+  for (const token of tokenize(text)) {
+    if (token.key !== null && token.value === '') continue
+    if (token.key !== null && keys.has(token.key)) values.set(token.key, [...(values.get(token.key) ?? []), token.value])
+    else free.push(token.key === null ? token.value : text.slice(token.start, token.end))
+  }
+  return { values, free: free.join(' ') }
+}
+
+/**
+ * A list page's box text, written: each `[key, value]` with a value as `key:value`, then the
+ * free text. `keys` are the box's keys, when free text may hold `key:value` words of its own
+ * (a Filament tab's property search, `gtin:…`): those of other keys stay unquoted.
+ */
+export function writeQueryText(pairs: ReadonlyArray<readonly [string, string]>, free: string, keys?: ReadonlySet<string>): string {
+  const parts = pairs.filter(([, value]) => value !== '').map(([key, value]) => `${key}:${quote(value)}`)
+  return [...parts, ...freeWords(free, keys)].join(' ')
 }

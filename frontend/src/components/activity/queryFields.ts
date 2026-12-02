@@ -2,11 +2,8 @@ import type { ActivityFacets } from '../../api/types'
 import { ACTIVITY_KEYS } from '../../lib/queryTokens'
 import { statusLabel } from '../prints/status'
 import { principalLabel, subjectLabel } from './labels'
-import type { QueryField, Suggestion } from './QueryBox'
-
-function fixed(list: Suggestion[]): QueryField['values'] {
-  return () => Promise.resolve(list)
-}
+import { fixed } from '../search/fields'
+import type { QueryField } from '../search/QueryBox'
 
 /**
  * The Activity query box's fields, each serving its values from the facets endpoint. With

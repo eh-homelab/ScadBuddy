@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
+  ANY_TIME,
   DEFAULT_RANGE,
   QUICK_RANGES,
   rangeLabel,
   readRecent,
   rememberRange,
+  resolveOpenRange,
   resolveRange,
   resolveTime,
   shiftRange,
@@ -190,5 +192,19 @@ describe('recent ranges', () => {
   it('survives bad storage', () => {
     localStorage.setItem('scadbuddy.activity.recentRanges', '{nope')
     expect(readRecent()).toEqual([])
+  })
+})
+
+describe('an open range (#9487)', () => {
+  it('names any time, and a range open on one side', () => {
+    expect(rangeLabel(ANY_TIME)).toBe('Any time')
+    expect(rangeLabel({ from: 'now-2h', to: '' })).toBe('Since now-2h')
+    expect(rangeLabel({ from: '', to: 'now-1h' })).toBe('Until now-1h')
+  })
+
+  it('resolves each side, an empty one as open', () => {
+    const now = new Date('2026-12-01T12:00:00Z')
+    expect(resolveOpenRange({ from: 'now-1h', to: '' }, now)).toEqual({ from: new Date('2026-12-01T11:00:00Z'), to: null })
+    expect(resolveOpenRange({ from: 'soon', to: 'now' }, now)).toEqual({ from: null, to: now })
   })
 })

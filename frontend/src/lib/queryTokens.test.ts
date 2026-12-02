@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_ACTIVITY_QUERY } from './activityQuery'
-import { queryFromText, quote, textFromQuery, tokenize } from './queryTokens'
+import { queryFromText, quote, readQueryText, textFromQuery, tokenize, writeQueryText } from './queryTokens'
 
 const NO_FACETS = new Set<string>()
 
@@ -79,5 +79,40 @@ describe('queryFromText', () => {
   })
   it('reads a typed escaped quote as free text', () => {
     expect(queryFromText('"a\\"b"', NO_FACETS, DEFAULT_ACTIVITY_QUERY).q).toBe('a"b')
+  })
+})
+
+describe('readQueryText and writeQueryText (#9487)', () => {
+  const KEYS = new Set(['status', 'customer'])
+
+  it('reads each key in order, and the rest as free text', () => {
+    const { values, free } = readQueryText('status:draft big lid status:ready customer:"Ada L" gtin:0123', KEYS)
+    expect(Object.fromEntries(values)).toEqual({ status: ['draft', 'ready'], customer: ['Ada L'] })
+    expect(free).toBe('big lid gtin:0123')
+  })
+
+  it('reads a key with no value yet as neither a value nor free text', () => {
+    const { values, free } = readQueryText('status: nova gtin:', KEYS)
+    expect(values.size).toBe(0)
+    expect(free).toBe('nova')
+  })
+
+  it('writes the pairs that have a value, then the free text, and reads back the same', () => {
+    const text = writeQueryText(
+      [
+        ['status', 'draft'],
+        ['customer', 'Ada L'],
+        ['status', ''],
+      ],
+      'big status:lid',
+    )
+    expect(text).toBe('status:draft customer:"Ada L" big "status:lid"')
+    const back = readQueryText(text, KEYS)
+    expect(back.free).toBe('big status:lid')
+    expect(back.values.get('status')).toEqual(['draft'])
+  })
+
+  it('with the box keys, leaves a word of another key unquoted', () => {
+    expect(writeQueryText([], 'gtin:0123 status:x', KEYS)).toBe('gtin:0123 "status:x"')
   })
 })

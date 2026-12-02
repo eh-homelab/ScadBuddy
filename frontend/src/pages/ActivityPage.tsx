@@ -11,10 +11,10 @@ import { ACTIVITY_STATUSES } from "../components/activity/labels";
 import { ActivityDrawer } from "../components/activity/ActivityDrawer";
 import { ActivityTable } from "../components/activity/ActivityTable";
 import { NeedsYouSection } from "../components/activity/NeedsYou";
-import { QueryBox } from "../components/activity/QueryBox";
+import { QueryBox } from "../components/search/QueryBox";
 import { activityFields } from "../components/activity/queryFields";
 import { HeldFacets } from "../components/activity/renderers/prints";
-import { TimeRangePicker } from "../components/activity/TimeRangePicker";
+import { TimeRangePicker } from "../components/search/TimeRangePicker";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {

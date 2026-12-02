@@ -359,6 +359,31 @@ test.describe('orders', () => {
     await expect(table.getByRole('link', { name: 'ORD-2026-1', exact: true })).toBeVisible()
   })
 
+  // #9487: the list's filters are keys of the query box; the made date is the time range.
+  test('the query box filters by key, and the time range by the made date', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-10-25T12:00:00Z'))
+    await page.goto('/orders?status=draft&customer=c1a00000-0000-4000-8000-000000000001')
+    const search = page.getByRole('combobox', { name: 'Search orders' })
+    // An old link reads as box text.
+    await expect(search).toHaveValue('status:draft customer:c1a00000-0000-4000-8000-000000000001')
+    await search.fill('')
+    await expect(page).toHaveURL(/\/orders$/)
+    await search.pressSequentially('customer:')
+    await page.getByRole('option', { name: /^Bob Builder/ }).click()
+    await expect(page).toHaveURL(/\/orders\?customer=c1a00000-0000-4000-8000-000000000002$/)
+    await search.pressSequentially('is:')
+    await page.getByRole('option', { name: /^Own model/ }).click()
+    await expect(page).toHaveURL(/customer=c1a00000-0000-4000-8000-000000000002&own_model=1$/)
+    const table = page.getByRole('table', { name: 'Orders' })
+    await expect(table.getByRole('row')).toHaveCount(2)
+
+    await page.getByRole('button', { name: 'Any time' }).click()
+    await page.getByRole('button', { name: 'Last 5 minutes' }).click()
+    await expect(page).toHaveURL(/&from=now-5m&to=now/)
+    await expect(page.getByText('No orders match.')).toBeVisible()
+    await expect(search).toHaveValue('customer:c1a00000-0000-4000-8000-000000000002 is:own_model ')
+  })
+
   // #6334: a cancelled line leaves the live ones and waits, closed, in a group of its own.
   test("the items table's cancelled group", async ({ page }) => {
     await page.goto('/orders')

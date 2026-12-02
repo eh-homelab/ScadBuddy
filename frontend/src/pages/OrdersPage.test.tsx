@@ -5,7 +5,9 @@ import { api } from '../api/client'
 import { resetMockState } from '../mocks/handlers'
 import { ORDER_ACCEPTED, ORDER_CLOSED, ORDER_DRAFT, ORDER_MODELS, seedCart } from '../mocks/features/orders/state'
 import { seedItem, seedLot } from '../mocks/features/inventory'
+import type { UserEvent } from '@testing-library/user-event'
 import { choose } from '../test/select'
+import { addToQueryBox } from '../test/queryBox'
 import { renderPage } from '../test/utils'
 import type { OrderRow } from '../api/types'
 import { sortByMargin } from '../components/orders/marginSort'
@@ -22,10 +24,8 @@ function pinToday() {
   resetOrdersMemory()
 }
 
-/** The Filters button opens the filters past the views. */
-async function openFilters(user: { click: (element: Element) => Promise<void> }) {
-  await user.click(screen.getByRole('button', { name: /^Filters/ }))
-}
+/** Adds `text` at the end of the query box (#9487). */
+const search = (user: UserEvent, text: string) => addToQueryBox(user, 'Search orders', text)
 
 function Location() {
   const location = useLocation()
@@ -79,7 +79,7 @@ describe('OrdersPage (#4249)', () => {
     expect(screen.queryByTestId('low-stock')).not.toBeInTheDocument()
   })
 
-  it('keeps the status chip and the customer in the URL', async () => {
+  it('keeps the status and the customer keys in the URL', async () => {
     const { user } = renderPage(
       <>
         <OrdersPage />
@@ -88,23 +88,45 @@ describe('OrdersPage (#4249)', () => {
       { route: '/orders' },
     )
     await screen.findByRole('table', { name: 'Orders' })
-    await openFilters(user)
-    await user.click(screen.getByRole('button', { name: 'Draft' }))
+    await search(user, 'status:draft ')
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?status=draft')
     await waitFor(() => expect(screen.getByTestId(`order-row-${ORDER_DRAFT}`)).toBeInTheDocument())
     expect(screen.queryByTestId(`order-row-${ORDER_ACCEPTED}`)).toBeNull()
-    await choose(user, screen.getByRole('combobox', { name: 'Customer' }), 'Bob Builder')
+    // The customer's values are the customers, by name.
+    await search(user, 'customer:')
+    await user.click(await screen.findByRole('option', { name: /Bob Builder/ }))
     expect(screen.getByTestId('location')).toHaveTextContent('status=draft&customer=c1a00000-0000-4000-8000-000000000002')
     // Bob's one draft is the storefront request with his own models (#6133).
     await waitFor(() => expect(screen.queryByTestId(`order-row-${ORDER_DRAFT}`)).toBeNull())
     expect(screen.getByTestId(`order-row-${ORDER_MODELS}`)).toBeInTheDocument()
     // #6334: statuses are several at once, in the list's order.
-    await user.click(screen.getByRole('button', { name: 'Accepted' }))
+    await search(user, 'status:accepted ')
     expect(screen.getByTestId('location')).toHaveTextContent('status=draft%2Caccepted&customer=')
-    await user.click(screen.getByRole('button', { name: 'Draft' }))
-    await waitFor(() => expect(screen.getByText('No orders match.')).toBeInTheDocument())
-    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await user.click(screen.getByRole('button', { name: 'Show all' }))
     expect(screen.getByTestId('location')).toHaveTextContent(/\/orders$/)
+    expect(screen.getByRole('combobox', { name: 'Search orders' })).toHaveValue('')
+  })
+
+  it('reads an old link into the box, and its made-from date into the time range (#9487)', async () => {
+    renderPage(<OrdersPage />, { route: '/orders?status=draft,ready&margin=loss_thin&q=ada&from=2026-10-01T00:00:00Z' })
+    const box = await screen.findByRole('combobox', { name: 'Search orders' })
+    expect(box).toHaveValue('status:draft status:ready margin:loss_thin ada')
+    expect(screen.getByRole('button', { name: /^Since / })).toBeInTheDocument()
+  })
+
+  it('narrows to the orders made in a time range', async () => {
+    const { user } = renderPage(
+      <>
+        <OrdersPage />
+        <Location />
+      </>,
+      { route: '/orders' },
+    )
+    await screen.findByTestId(`order-row-${ORDER_DRAFT}`)
+    await user.click(screen.getByRole('button', { name: 'Any time' }))
+    await user.click(screen.getByRole('button', { name: 'Last 5 minutes' }))
+    expect(screen.getByTestId('location')).toHaveTextContent('/orders?from=now-5m&to=now')
+    await waitFor(() => expect(screen.getByText('No orders match.')).toBeInTheDocument())
   })
 
   it('shows a draft as a cart with no customer (#5282)', async () => {
@@ -119,14 +141,13 @@ describe('OrdersPage (#4249)', () => {
     await screen.findByRole('table', { name: 'Orders' })
     // The list leaves the storefront's unsubmitted carts out until they are asked for.
     expect(screen.queryByTestId(`order-row-${cart.id}`)).toBeNull()
-    await openFilters(user)
-    await user.click(screen.getByRole('radio', { name: 'Unsubmitted carts' }))
+    await search(user, 'is:unsubmitted ')
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?unsubmitted=1')
     const row = await screen.findByTestId(`order-row-${cart.id}`)
     expect(within(row).getByRole('link', { name: 'Cart' })).toHaveAttribute('href', `/orders/${cart.id}`)
     expect(within(row).getByText('Visitor')).toBeInTheDocument()
     expect(screen.queryByTestId(`order-row-${ORDER_DRAFT}`)).toBeNull()
-    await user.click(screen.getByRole('radio', { name: 'Storefront' }))
+    await search(user, 'source:storefront ')
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?source=storefront&unsubmitted=1')
     expect(await screen.findByText('Cart')).toBeInTheDocument()
   })
@@ -141,13 +162,11 @@ describe('OrdersPage (#4249)', () => {
     )
     await screen.findByTestId(`order-row-${ORDER_MODELS}`)
     expect(screen.getByTestId(`order-row-${ORDER_DRAFT}`)).toBeInTheDocument()
-    await openFilters(user)
-    await user.click(screen.getByRole('button', { name: 'Purchase pending' }))
+    await search(user, 'is:purchase_pending ')
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?purchase_pending=1')
     await waitFor(() => expect(screen.queryByTestId(`order-row-${ORDER_DRAFT}`)).toBeNull())
     expect(screen.getByTestId(`order-row-${ORDER_MODELS}`)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Own model' }))
-    await user.click(screen.getByRole('button', { name: 'Import stuck' }))
+    await search(user, 'is:own_model is:import_stuck ')
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?own_model=1&purchase_pending=1&import_stuck=1')
     expect(await screen.findByTestId(`order-row-${ORDER_MODELS}`)).toBeInTheDocument()
   })
@@ -400,7 +419,7 @@ describe('OrdersPage views and memory (#6334)', () => {
     const { user } = page()
     await screen.findByRole('table', { name: 'Orders' })
     await user.click(screen.getByTestId('order-view-in_progress'))
-    await user.type(screen.getByRole('searchbox', { name: 'Search orders' }), 'ada')
+    await search(user, ' ada')
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('q=ada'))
     expect(JSON.parse(window.localStorage.getItem(ORDERS_MEMORY_KEY) ?? '{}')).toMatchObject({ query: 'status=accepted%2Cin_production' })
   })
@@ -427,8 +446,8 @@ describe('OrdersPage margin (#5327)', () => {
     expect((await api.orderCosts(ORDER_ACCEPTED)).margin_state).toBe('ok')
 
     await api.addCostEntry(ORDER_ACCEPTED, { kind: 'other', amount_minor: 1_000_000 })
-    await openFilters(user)
-    await user.click(screen.getByRole('radio', { name: 'Loss or thin' }))
+    await search(user, 'margin:')
+    await user.click(await screen.findByRole('option', { name: /Loss or thin/ }))
     expect(screen.getByTestId('location')).toHaveTextContent('/orders?margin=loss_thin')
     await waitFor(() => expect(screen.queryByTestId(`order-row-${ORDER_DRAFT}`)).toBeNull())
     const row = screen.getByTestId(`order-row-${ORDER_ACCEPTED}`)

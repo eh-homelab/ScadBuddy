@@ -17,7 +17,9 @@ test.describe('print history (#310)', () => {
     await expect(prints(page)).toHaveCount(4)
     await expect(page.locator('[data-print="38"]')).toContainText('Deleted in Bambuddy')
 
-    await page.getByRole('combobox', { name: 'Status' }).click()
+    // #9487: the status is a key of the query box; `status:` lists its values.
+    const search = page.getByRole('combobox', { name: 'Search prints' })
+    await search.pressSequentially('status:')
     await page.getByRole('option', { name: 'Failed' }).click()
     await expect(page).toHaveURL(/\/prints\?status=failed$/)
     await expect(prints(page)).toHaveCount(1)
@@ -29,13 +31,13 @@ test.describe('print history (#310)', () => {
     await page.goForward()
     await page.reload()
     await expect(prints(page)).toHaveCount(1)
-    await expect(page.getByRole('combobox', { name: 'Status' })).toHaveText('Failed')
+    await expect(page.getByRole('combobox', { name: 'Search prints' })).toHaveValue('status:failed')
   })
 
   test('text search and Clear filters', async ({ page }) => {
     await page.goto('/prints')
     await expect(prints(page)).toHaveCount(4)
-    await page.getByRole('searchbox', { name: 'Search prints' }).pressSequentially('nova')
+    await page.getByRole('combobox', { name: 'Search prints' }).pressSequentially('nova')
     await expect(page).toHaveURL(/\/prints\?q=nova$/)
     await expect(prints(page)).toHaveCount(1)
     await page.getByRole('button', { name: 'Clear filters' }).first().click()
@@ -73,7 +75,11 @@ test.describe('print history (#310)', () => {
     await expect(page).toHaveURL(/\/m\/name-keychain\/prints$/)
     await expect(page.getByRole('heading', { name: 'Prints' })).toBeVisible()
     await expect(prints(page)).toHaveCount(4)
-    await expect(page.getByRole('combobox', { name: 'Template' })).toHaveCount(0)
+    // A template's own tab has no template key.
+    await page.getByRole('combobox', { name: 'Search prints' }).press('Control+Space')
+    await expect(page.getByRole('option', { name: /^status:/ })).toBeVisible()
+    await expect(page.getByRole('option', { name: /^template:/ })).toHaveCount(0)
+    await page.getByRole('combobox', { name: 'Search prints' }).press('Escape')
 
     await page.getByRole('radiogroup', { name: 'View' }).getByRole('radio', { name: 'List' }).click()
     await expect(page).toHaveURL(/\/m\/name-keychain\/prints\?view=list$/)

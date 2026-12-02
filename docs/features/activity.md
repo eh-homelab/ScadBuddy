@@ -41,9 +41,36 @@ back, forward and links keep them.
   from LAN-only printers, `prints.ts` `lanPrintsActivityPath`) sets `from=now-5y`.
 - "Clear" removes every filter and resets the range.
 
-Code: `frontend/src/components/activity/QueryBox.tsx`, `queryFields.ts`,
-`TimeRangePicker.tsx`; `frontend/src/lib/queryTokens.ts`, `timeRange.ts`,
-`activityQuery.ts`.
+Code: `frontend/src/components/search/QueryBox.tsx` and `TimeRangePicker.tsx` (shared with
+the other lists, below), `frontend/src/components/activity/queryFields.ts`;
+`frontend/src/lib/queryTokens.ts`, `timeRange.ts`, `activityQuery.ts`.
+
+### The same box on the other lists (#9487)
+
+Orders, Customers, Print history, Storefront and the Filament tabs use the same query box,
+each with its own keys. A key's values come from what the list already reads (its statuses,
+its customers, the printers its prints name, the loaded spools' names). The keys map onto
+the URL parameters each list had before, so an old link opens the same filters and shows
+them as box text. Free text searches what the list's search searched before. A value the
+key does not offer filters nothing while it is typed, except the value already in force.
+Only the lists that filter by date have the time range: Orders (when an order was made)
+and Print history (the days a print ran). There it starts at "Any time", and either side
+may be open.
+
+| List | Keys |
+| --- | --- |
+| Orders | `status` (repeats), `customer`, `is` (`owing`, `unsubmitted`, `own_model`, `purchase_pending`, `import_stuck`), `margin:loss_thin`, `source` |
+| Customers | `show:archived` |
+| Print history | `template`, `file`, `status`, `printer` (no `template` or `file` on a template's own Prints tab) |
+| Storefront | `status`, `model`, `material` |
+| Filament → Spools | `is` and `not` (`needs_type`, `low`, `used`, `new`, `loaded`, `incomplete`), `material`, `brand`, `insert`, `location`, `place` |
+| Filament → Types | `show:archived`, `is:incomplete` |
+| Filament → Tags | `kind`, `show:bound`, `show:unbound` |
+| Filament → Presets | `source`, `type` |
+
+Code: `frontend/src/components/search/` (`ListSearch.tsx`, `useQueryText.ts`, `fields.ts`),
+`frontend/src/lib/queryTokens.ts` `readQueryText` and `writeQueryText`, and each list's page;
+the Filament tabs' box with its Scan button is `components/filament/ScanQueryBox.tsx`.
 
 ## Code
 

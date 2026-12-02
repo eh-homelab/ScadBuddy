@@ -1138,7 +1138,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   many live rows lack the key. The spool, type and catalog forms show the defined keys as
   fields, required ones first and marked. A refused save marks each missing or ill-fitting
   field and says "Fill the required properties first". The Spools, Types and catalog lists
-  mark an incomplete row and filter to them ("Incomplete"). "Create type from this spool",
+  mark an incomplete row and filter to them (`is:incomplete` in the search box). "Create type from this spool",
   the price book's "Make a type" and a new tag's "Create a spool from this tag" ask for the
   required keys before they make the row. "Reset to type", the bulk bar's type and linking
   a type to a price book row use the unchecked routes, so they work on an incomplete row
@@ -1168,7 +1168,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   (`frontend/src/components/filament/SpoolScanButton.tsx`, on `ScanButton` from #8550). The
   paired phone comes first ("Tap on my phone", "Scan on my phone", `PhoneRow`). Then the button
   reads with the camera (`BarcodeDetector`) or Web NFC where the device has them. A read fills
-  the box. A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
+  the box's free text; a tab's box keeps its `key:value` filters (`ScanQueryBox`, #9487). A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
   and the quick find and the code box open it. A tag with no text record is looked up with
   `POST /api/v1/filament/tags/reads`; a tag on no spool offers a new spool (`UnknownTag`, as
   the shared spool picker shows it). The station's scan box has the same button.

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../../api/client'
 import { diffPreset, getPreset, mirrorPreset, problemCode, routeMissing, type PresetDetail, type PresetDiff, type PresetKeyChange, type PresetMirror, type PresetSource } from '../../api/filamentPresets'
-import { FilamentSearchBox } from '../../components/filament/FilamentSearchBox'
+import { QueryBox, type QueryField } from '../../components/search/QueryBox'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -11,6 +11,9 @@ import { cn } from '@/lib/utils'
 import { CopyForm, EditForm } from './PresetForms'
 import { count } from './plural'
 import { canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
+
+/** The key filter is free text only: it has no keys to complete. */
+const NO_KEYS: QueryField[] = []
 
 const SOURCE_LABEL: Record<PresetSource, string> = { '3dfp': '3DFP', bambuddy: 'Bambuddy', manual: 'Manual' }
 const MIRROR_LABEL: Record<PresetMirror, string> = { sent: 'Sent to Bambuddy', pending: 'Not sent to Bambuddy yet', failed: 'Send to Bambuddy failed', bambuddy_owned: 'Owned by Bambuddy' }
@@ -272,7 +275,9 @@ function Document({ preset }: { preset: PresetDetail }) {
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-3">
-            <FilamentSearchBox label="Filter keys" placeholder="Filter keys  /" value={filter} onChange={setFilter} className="w-full sm:w-72" />
+            <div className="w-full sm:w-72">
+              <QueryBox label="Filter keys" placeholder="Filter keys" value={filter} fields={NO_KEYS} onChange={(text) => setFilter(text)} />
+            </div>
             <span className="text-[13px] text-muted-foreground tabular-nums">{needle ? `${shown.length} of ${entries.length} keys` : `${entries.length} keys`}</span>
           </div>
           <div className="overflow-x-auto rounded-md border">
@@ -286,7 +291,7 @@ function Document({ preset }: { preset: PresetDetail }) {
                 ))}
                 {shown.length === 0 && (
                   <tr>
-                    <td className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter}”.`}</td>
+                    <td className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter.trim()}”.`}</td>
                   </tr>
                 )}
               </tbody>

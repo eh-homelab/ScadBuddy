@@ -36,7 +36,7 @@ describe('the Spools tab search', () => {
   it('filters as you type and keeps the query in the URL', async () => {
     const { user } = render()
     await table()
-    await user.type(screen.getByRole('searchbox', { name: 'Search spools' }), 'hot pink')
+    await user.type(screen.getByRole('combobox', { name: 'Search spools' }), 'hot pink')
     await waitFor(async () => expect(numbers(await table())).toEqual(['3']))
     expect(screen.getByTestId('search').textContent).toBe('?q=hot+pink')
   })
@@ -44,12 +44,12 @@ describe('the Spools tab search', () => {
   it('finds a spool by #number or number', async () => {
     render('/filament/spools?q=%234')
     await waitFor(async () => expect(numbers(await table())).toEqual(['4']))
-    expect(screen.getByRole('searchbox', { name: 'Search spools' })).toHaveValue('#4')
+    expect(screen.getByRole('combobox', { name: 'Search spools' })).toHaveValue('#4')
   })
 
   it('finds a spool by its hex, with or without #, by brand and by place', async () => {
     const { user } = render()
-    const box = screen.getByRole('searchbox', { name: 'Search spools' })
+    const box = screen.getByRole('combobox', { name: 'Search spools' })
     await table()
     for (const [query, expected] of [
       ['#FF6A13', ['2']],
@@ -76,7 +76,7 @@ describe('the Spools tab search', () => {
 
   it("finds a spool by its open tag's UID or tray UUID, as a reader prints it (#7151)", async () => {
     const { user } = render()
-    const box = screen.getByRole('searchbox', { name: 'Search spools' })
+    const box = screen.getByRole('combobox', { name: 'Search spools' })
     await table()
     for (const [query, expected] of [
       ['04:A1:B2', ['3']],
@@ -102,7 +102,7 @@ describe('the Spools tab search', () => {
     const { user } = render()
     await table()
     await user.keyboard('/')
-    expect(screen.getByRole('searchbox', { name: 'Search spools' })).toHaveFocus()
+    expect(screen.getByRole('combobox', { name: 'Search spools' })).toHaveFocus()
   })
 
   it('reads the properties again when the tab loads its spools again (#7026)', async () => {
@@ -188,7 +188,7 @@ describe('a scan-made spool search (#8372)', () => {
     const { user } = renderScan()
     await waitFor(async () => expect(numbers(await table())).toEqual(['2', '3']))
     await waitFor(() => expect(screen.getByTestId('search').textContent).toBe(`?q=gtin%3A${GTIN}`))
-    await user.type(screen.getByRole('searchbox', { name: 'Search spools' }), ' pink')
+    await user.type(screen.getByRole('combobox', { name: 'Search spools' }), ' pink')
     await waitFor(async () => expect(numbers(await table())).toEqual(['3']))
     expect(screen.queryByRole('heading', { name: /Spool page/ })).not.toBeInTheDocument()
   })
@@ -214,7 +214,7 @@ describe('a scan-made spool search (#8372)', () => {
   it('shows an empty list with the code in the search box when nothing matches', async () => {
     renderScan()
     expect(await screen.findByText(`No spool matches “gtin:${GTIN}” with these filters.`)).toBeInTheDocument()
-    expect(screen.getByRole('searchbox', { name: 'Search spools' })).toHaveValue(`gtin:${GTIN}`)
+    expect(screen.getByRole('combobox', { name: 'Search spools' })).toHaveValue(`gtin:${GTIN}`)
     await waitFor(() => expect(screen.getByTestId('search').textContent).toBe(`?q=gtin%3A${GTIN}`))
   })
 

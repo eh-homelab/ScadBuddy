@@ -81,7 +81,7 @@ async function load(): Promise<Loaded> {
  * remembered material and "Loaded in a printer" filters (a type counts as loaded when one of
  * its spools is). The search is the tabs' (`lib/filamentSearch.ts`); Enter opens the spool or
  * the type. The lists are read each time it opens. Ctrl+K stays out of every text field except
- * one marked `data-quick-find` (the tabs' own `FilamentSearchBox`).
+ * one inside an element marked `data-quick-find` (the tabs' own `ScanQueryBox`).
  * #9030: its Scan button fills the search. A spool's label or tag opens that spool, as Enter
  * on a typed `#87` does; an unknown tag offers a new spool (`SpoolScanButton`).
  */
@@ -91,7 +91,7 @@ export function FilamentQuickFind() {
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (!isQuickFindKey(event) || event.defaultPrevented) return
-      if (isTyping(event.target) && !(event.target as HTMLElement).hasAttribute('data-quick-find')) return
+      if (isTyping(event.target) && !(event.target as HTMLElement).closest('[data-quick-find]')) return
       event.preventDefault()
       setOpen(true)
     }

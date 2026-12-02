@@ -9,6 +9,7 @@ import { entityMock, seedEntityProperties } from '../../mocks/features/entities'
 import { SUPPLIER } from '../../mocks/features/purchasingSeed'
 import { M, ST, T } from '../../mocks/features/filament/seed'
 import { FILAMENT_PETG } from '../../mocks/features/orders/state'
+import { addToQueryBox } from '../../test/queryBox'
 import { renderPage } from '../../test/utils'
 import { filamentLabel } from '../../components/orders/FilamentsEditor'
 import { TypesTab } from './TypesTab'
@@ -310,7 +311,7 @@ describe('the Types tab', () => {
     const { user } = renderPage(<TypesTab />)
     const lacking = await screen.findByRole('link', { name: types[0]!.code })
     expect(within(lacking.closest('tr')!).getByText('Missing required: mpn')).toBeVisible()
-    await user.click(screen.getByRole('checkbox', { name: 'Only incomplete' }))
+    await addToQueryBox(user, 'Search types', 'is:incomplete')
     await waitFor(() => expect(screen.queryByRole('link', { name: types[1]!.code })).toBeNull())
     expect(screen.getByRole('link', { name: types[0]!.code })).toBeInTheDocument()
   })

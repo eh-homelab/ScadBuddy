@@ -174,3 +174,38 @@ describe('TimeRangePicker', () => {
     }
   })
 })
+
+describe('TimeRangePicker with anyTime (#9487)', () => {
+  beforeEach(() => localStorage.clear())
+
+  function openAny(v = { from: '', to: '' }) {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<TimeRangePicker anyTime value={v} onChange={onChange} />)
+    return { user, onChange }
+  }
+
+  it('offers Any time as a quick range, and keeps an open range out of the recent ones', async () => {
+    const { user, onChange } = openAny({ from: 'now-7d', to: 'now' })
+    expect(screen.getByRole('button', { name: 'Earlier' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Last 7 days/ }))
+    await user.click(screen.getByRole('button', { name: 'Any time' }))
+    expect(onChange).toHaveBeenCalledWith({ from: '', to: '' })
+    expect(localStorage.getItem('scadbuddy.activity.recentRanges')).toBeNull()
+  })
+
+  it('hides the move and zoom buttons while a side is open', () => {
+    openAny({ from: '2026-09-27', to: '' })
+    expect(screen.getByRole('button', { name: /^Since / })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Earlier' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Zoom out' })).toBeNull()
+  })
+
+  it('applies a range with one side left empty', async () => {
+    const { user, onChange } = openAny()
+    await user.click(screen.getByRole('button', { name: 'Any time' }))
+    await user.type(screen.getByLabelText('From'), '2026-09-27')
+    await user.click(screen.getByRole('button', { name: 'Apply time range' }))
+    expect(onChange).toHaveBeenCalledWith({ from: '2026-09-27', to: '' })
+  })
+})
