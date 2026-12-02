@@ -181,7 +181,13 @@ That stays until a release key signs every build (the #8376 follow-up).
     code (`TaskForm.ProblemCode`: core's `reason`, else the last part of Python's `type`;
     `TaskForm.PhotoRefusal`).
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
-  `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.
+  `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view. An `nfc.write` backs the
+  tag up, then, when the tag holds data (`DeviceProtocol.WriteGuard`, #8068), asks on the call
+  screen (`CallScreen.Ask`: "Keep the tag", "Write over it"). Only after "Write over it" does a
+  later tap of the same tag, with the same records, write (`OverwriteConsent`); every other tag
+  is refused. "Keep the tag", or the deadline with the question open, fails the call
+  `overwrite_not_confirmed`. The deadline after "Write over it" with no later tap of the tag fails
+  it `overwrite_not_tapped` (`DeviceProtocol.LastWriteTap`). It reads every write back and fails `read_back_mismatch` on a difference.
 - `Platforms/Android/TagLaunchActivity.cs` and `TagLaunch.cs` (pure, tested; #9550): a tag
   tapped while the app is closed or behind opens the app through the activity's
   `TECH_DISCOVERED` filter (`Platforms/Android/Resources/xml/nfc_tech_filter.xml`: MIFARE
@@ -241,6 +247,12 @@ That stays until a release key signs every build (the #8376 follow-up).
 
 - A Bambu tag is never written. `nfc.write` refuses every MIFARE Classic tag
   (`bambu_tag`), and core never sends a MIFARE block, sector or key.
+- An `nfc.write` replaces a tag's data only after the person presses "Write over it" on the
+  call screen and then taps that same tag again (#8068, `DeviceProtocolTests` holds `WriteGuard`
+  and `OverwriteConsent` to it): a tag that holds any record but an empty one, other than the
+  records to write. A second tap alone is never consent. Core's
+  approval does not show what the tag holds, so it is not that confirmation. The page's own
+  writes go through `frontend/src/lib/tagWrite.ts` `writeWithBackup`, which asks on screen.
 - An OpenPrintTag consumed weight (#8067) is written as raw blocks, through the page's
   `nfcvWrite`. Core sends only aux-region blocks, each with the old bytes it planned from. The
   app reads the tag's memory first, then refuses a plan for another UID or block size, a tag
