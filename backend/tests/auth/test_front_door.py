@@ -84,6 +84,12 @@ def test_a_failed_read_keeps_the_keys(caplog: pytest.LogCaptureFixture) -> None:
     assert "JWKS could not be read" in caplog.text
 
 
+@pytest.mark.parametrize("body", [b"[]", b'"keys"', b"7", b"null"])
+def test_a_jwks_that_is_not_an_object_is_no_keys(body: bytes) -> None:
+    door = FrontDoor(lambda: SETTINGS, fetch=lambda _url: body, clock=Clock())
+    assert door.resolve(LIVE, "a") is None
+
+
 def test_a_refused_header_is_logged_once_per_source(caplog: pytest.LogCaptureFixture) -> None:
     door, _, _ = _door()
     forged = LIVE[:-6] + "AAAAAA"
