@@ -286,14 +286,15 @@ The area also serves caller `fleet` a person's continue (#8693; design
 `docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.8), which the
 fleet chat server's `POST /api/continue` calls: `POST /continue` with exactly one of
 `{"all": true}`, `{"machine_id"}` or `{"session_id"}`, an optional `seen_since` (a date and
-time: only the sessions whose registry row was last seen at or after it count and are told), and
-no other field (422; so no text and no sender). The route starts the target's Temporal workflow `FleetContinue`, id
+time: only the sessions whose registry row was last seen at or after it count and are told), an
+optional `text` (1 to `ContinueTextMax` characters, not all space), and no other field (422; so
+no sender). The route starts the target's Temporal workflow `FleetContinue`, id
 `fleet-continue-<target>` (`all`, `machine:<id>` or `session:<uuid>`), on the fleet worker's
 queue, and answers at once `{workflow_id, sessions}`: the id and how many sessions the target
 has with a live registry row and a fleet agent (#9633; `internal/fleet/continue_target.go`).
-The workflow's activity `fleet.continue_target` tells each of them the fixed text
+The workflow's activity `fleet.continue_target` tells each of them the body's `text`, or
 `PersonContinueText` ("The Claude login may have changed. Continue the task you were doing.")
-as a DM from `rotator`, in one statement under the send lock (`tellAllFromRotator`, shared
+when it has none, as a DM from `rotator`, in one statement under the send lock (`tellAllFromRotator`, shared
 with the machine's continue), and announces them in one transaction, one `fleet.message` event
 per chunk of recipients (`announceAll`). Each message keeps the run's id in
 `fleet_messages.continue_run`, so a retried activity tells no one twice. An unknown machine is

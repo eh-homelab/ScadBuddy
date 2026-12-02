@@ -13,7 +13,7 @@ import (
 // A person's continue (#8693 part 2; spec 2026-11-26-fleet-session-registry-and-rotator-design
 // §6.8): the fleet chat server's POST /api/continue asks core, as caller fleet, to tell every
 // live session, one machine's, or one session the fixed text from `rotator`. The body names
-// only the target, and seen_since when given. The route starts the target's workflow (#9633) and answers at once; these
+// only the target, and seen_since and the text when given. The route starts the target's workflow (#9633) and answers at once; these
 // tests start it through fakeContinues, which runs the activity's Tell in the request and holds
 // a target for a minute as the workflow does. The workflow itself is tested in internal/fleet.
 
@@ -219,14 +219,17 @@ func TestAContinueOfManySessionsAnnouncesInChunks(t *testing.T) {
 	}
 }
 
-// The body names exactly one target and, at most, seen_since: text, a session list, two
-// targets, no target or a seen_since that is not a date and time are 422, and only caller fleet (or the service) reaches the route, never a machine's token.
+// The body names exactly one target and, at most, seen_since and a text: a sender, a session
+// list, two targets, no target, a seen_since that is not a date and time, or a text that is
+// empty, only space or too long are 422, and only caller fleet (or the service) reaches the route, never a machine's token.
 func TestAPersonsContinueTakesOnlyATarget(t *testing.T) {
 	l, f := newContinueLogins(t)
 	s := uuid()
 	l.liveOn(s)
 	for _, bad := range []string{
-		object("all", true, "text", "free text"),
+		object("all", true, "text", ""),
+		object("all", true, "text", " \n "),
+		object("all", true, "text", strings.Repeat("x", fleet.ContinueTextMax+1)),
 		object("session_id", s, "sender", "github"),
 		object("machine_id", machineID, "sessions", []any{s}),
 		object("all", true, "session_id", s),
@@ -265,6 +268,21 @@ func TestAPersonsContinueSeenSinceSkipsOlderSessions(t *testing.T) {
 	msgs, _ = l.inboxOf(old)
 	expect(t, len(msgs), 0)
 	expect(t, f.started, []string{"all", "machine:" + machineID, "session:" + old})
+}
+
+// A text in the body is told in place of the default, from `rotator`; the audit row says the
+// person wrote it but does not hold it.
+func TestAPersonsContinueTellsTheirOwnText(t *testing.T) {
+	l, _ := newContinueLogins(t)
+	s := uuid()
+	l.liveOn(s)
+	expect(t, sessionsOf(l.continueTarget(object("session_id", s, "text", "Pull main, then go on."), 200)), 1)
+	msgs, _ := l.inboxOf(s)
+	expect(t, len(msgs), 1)
+	expect(t, msgs[0]["from"], "rotator")
+	expect(t, msgs[0]["text"], "Pull main, then go on.")
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.continue-person'
+		AND detail LIKE '%own text%' AND detail NOT LIKE '%Pull main%'`), 1)
 }
 
 // With no Temporal the route answers 503 and tells no one.

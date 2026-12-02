@@ -18,9 +18,13 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 
-/** The text the fleet server sends (core's `rotator` continue, spec 2026-11-26 §6.7). */
+/** The text the fleet server sends when the person gives none (core's `PersonContinueText`). */
 export const CONTINUE_TEXT = 'The Claude login may have changed. Continue the task you were doing.'
+
+/** The most characters a message may have (core's `ContinueTextMax`). */
+const CONTINUE_TEXT_MAX = 4000
 
 /** What a continue button asks to send, and how the dialog names its target. */
 export interface ContinueAsk {
@@ -85,11 +89,14 @@ const sentText = (sessions: number) =>
  * again may fix offers "Try again". Closing the dialog while it sends drops the answer, not the
  * send. A continue of every session or of a machine's tells only the sessions last seen at or
  * after the "Seen since" time (`SEEN_SINCE_DEFAULT_MS` back when the dialog opens), so an old
- * session the fleet still counts as live is left alone.
+ * session the fleet still counts as live is left alone. The message starts as `CONTINUE_TEXT`
+ * and the person may change it; the request carries it only when it differs.
  */
 export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onClose: () => void }) {
   const [phase, setPhase] = useState<Phase>({ at: 'ask' })
   const [since, setSince] = useState(() => toLocalInput(new Date(Date.now() - SEEN_SINCE_DEFAULT_MS)))
+  const [text, setText] = useState(CONTINUE_TEXT)
+  const textId = useId()
   const sendSeq = useRef(0)
   const sinceId = useId()
   const sinceHintId = useId()
@@ -98,18 +105,21 @@ export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onCl
     sendSeq.current += 1
     setPhase({ at: 'ask' })
     setSince(toLocalInput(new Date(Date.now() - SEEN_SINCE_DEFAULT_MS)))
+    setText(CONTINUE_TEXT)
   }, [ask])
 
   // A single session is the person's own pick, so it takes no "seen since".
   const picksSince = ask !== null && ask.kind !== 'session'
   const seenSince = picksSince ? fromLocalInput(since) : null
   const sinceMissing = picksSince && seenSince === null
+  const message = text.trim()
+  const textMissing = message === ''
 
   const send = () => {
-    if (!ask || sinceMissing) return
+    if (!ask || sinceMissing || textMissing) return
     const mine = ++sendSeq.current
     setPhase({ at: 'sending' })
-    continueFleet(ask.target, { seenSince: seenSince ?? undefined })
+    continueFleet(ask.target, { seenSince: seenSince ?? undefined, text: message === CONTINUE_TEXT ? undefined : message })
       .then((started) => mine === sendSeq.current && setPhase({ at: 'sent', sessions: started.sessions }))
       .catch((cause: unknown) => mine === sendSeq.current && setPhase({ at: 'failed', ...failure(ask, cause) }))
   }
@@ -122,10 +132,31 @@ export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onCl
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{ask ? `${ask.name}?` : ''}</AlertDialogTitle>
-          <AlertDialogDescription>
-            Each live session gets this message from the fleet: “{CONTINUE_TEXT}” A target takes one continue a minute.
-          </AlertDialogDescription>
+          <AlertDialogDescription>Each live session gets this message from the fleet. A target takes one continue a minute.</AlertDialogDescription>
         </AlertDialogHeader>
+        <div className="flex flex-col gap-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <label htmlFor={textId} className="text-sm font-medium">
+              Message
+            </label>
+            {text !== CONTINUE_TEXT && !locked && (
+              <Button type="button" variant="ghost" size="xs" onClick={() => setText(CONTINUE_TEXT)} className="text-muted-foreground hover:text-foreground">
+                Use the default
+              </Button>
+            )}
+          </div>
+          <Textarea
+            id={textId}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            disabled={locked}
+            maxLength={CONTINUE_TEXT_MAX}
+            rows={3}
+            aria-invalid={textMissing || undefined}
+            className="text-sm"
+          />
+          {textMissing && <p className="text-xs text-warn">Write a message.</p>}
+        </div>
         {picksSince && (
           <div className="flex flex-col gap-2">
             <label htmlFor={sinceId} className="text-sm font-medium">
@@ -184,7 +215,7 @@ export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onCl
           ) : (
             <>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <Button type="button" onClick={send} disabled={phase.at === 'sending' || sinceMissing} aria-busy={phase.at === 'sending'}>
+              <Button type="button" onClick={send} disabled={phase.at === 'sending' || sinceMissing || textMissing} aria-busy={phase.at === 'sending'}>
                 {retry ? 'Try again' : 'Send'}
               </Button>
             </>

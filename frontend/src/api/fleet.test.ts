@@ -104,7 +104,7 @@ describe('continueFleet', () => {
 })
 
 describe('seen since', () => {
-  it('goes in the body as an ISO time beside the target, and not without one', async () => {
+  it('goes in the body as an ISO time beside the target, and not without one; so does a text', async () => {
     const bodies: unknown[] = []
     server.use(
       http.post(PATH, async ({ request }) => {
@@ -114,7 +114,8 @@ describe('seen since', () => {
     )
     await continueFleet({ all: true }, { seenSince: new Date('2026-12-01T10:00:00Z') })
     await continueFleet({ machine_id: 'ab'.repeat(32) })
-    expect(bodies).toEqual([{ all: true, seen_since: '2026-12-01T10:00:00.000Z' }, { machine_id: 'ab'.repeat(32) }])
+    await continueFleet({ all: true }, { text: 'Go on.' })
+    expect(bodies).toEqual([{ all: true, seen_since: '2026-12-01T10:00:00.000Z' }, { machine_id: 'ab'.repeat(32) }, { all: true, text: 'Go on.' }])
   })
 })
 

@@ -10,7 +10,9 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // A person's continue (spec 2026-11-26-fleet-session-registry-and-rotator-design §6.8): every
@@ -18,8 +20,11 @@ import (
 // virtual sender `rotator`. The request names only the target: the host writes the text, so no
 // caller of the route can post text of its own.
 
-// continueBodyMax bounds a continue's body: a target is well under it.
-const continueBodyMax = 1 << 10
+// ContinueTextMax is the most characters a continue's own text may have.
+const ContinueTextMax = 4000
+
+// continueBodyMax bounds a continue's body: a target, a time and the text in UTF-8.
+const continueBodyMax = 4*ContinueTextMax + 1<<10
 
 var (
 	// ErrNoContinue says that the host gave the Service no Continuer.
@@ -27,7 +32,7 @@ var (
 	// ErrUnknownTarget says that the target names no machine or session the host knows.
 	ErrUnknownTarget = errors.New("no machine or session has that id")
 	// ErrBadContinueTarget says that the host refused the target's shape.
-	ErrBadContinueTarget = errors.New("the target must be exactly one of all, machine_id or session_id")
+	ErrBadContinueTarget = errors.New("the target must be exactly one of all, machine_id or session_id, with at most seen_since and a text that is not empty")
 )
 
 // TooSoonError says that the target was continued too recently; RetryAt is when it may be
@@ -47,12 +52,14 @@ type Continuer interface {
 }
 
 // ContinueTarget is exactly one of All, MachineID or SessionID. A SeenSince that is not zero
-// keeps only the sessions last seen at or after it.
+// keeps only the sessions last seen at or after it. A Text that is not empty is told in place
+// of the host's default continue text.
 type ContinueTarget struct {
 	All       bool
 	MachineID string
 	SessionID string
 	SeenSince time.Time
+	Text      string
 }
 
 // Continued is a started continue: the host's id of the send (ScadBuddy core's Temporal
@@ -78,8 +85,9 @@ func (s *Service) ContinueSessions(ctx context.Context, t ContinueTarget) (Conti
 
 // NewContinueHandler serves POST of ContinueSessions. The body is a JSON object with exactly
 // one of "all": true, "machine_id" (64 hex characters) or "session_id" (a UUID), an optional
-// "seen_since" (an RFC 3339 time: only the sessions last seen at or after it are told), and no
-// other field: anything else is a 422, a body that is not one JSON object a 400. It takes no query
+// "seen_since" (an RFC 3339 time: only the sessions last seen at or after it are told), an
+// optional "text" (1 to ContinueTextMax characters, not all space: told in place of the
+// default text), and no other field: anything else is a 422, a body that is not one JSON object a 400. It takes no query
 // (400), and any other method is a 405. The answer is {"workflow_id", "sessions"}: the send
 // is started, and it tells that many sessions. An unknown
 // machine or session is a 404, a target continued less than a minute ago a 429 with
@@ -143,6 +151,7 @@ func readTarget(body io.Reader) (ContinueTarget, int, string) {
 		MachineID *string    `json:"machine_id"`
 		SessionID *string    `json:"session_id"`
 		SeenSince *time.Time `json:"seen_since"`
+		Text      *string    `json:"text"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -174,8 +183,12 @@ func readTarget(body io.Reader) (ContinueTarget, int, string) {
 	if in.SeenSince != nil {
 		t.SeenSince = *in.SeenSince
 	}
+	if in.Text != nil {
+		t.Text = *in.Text
+	}
 	switch {
 	case given != 1, in.All != nil && !t.All,
+		in.Text != nil && (strings.TrimSpace(t.Text) == "" || utf8.RuneCountInString(t.Text) > ContinueTextMax),
 		in.MachineID != nil && !machineText.MatchString(t.MachineID),
 		in.SessionID != nil && !uuidText.MatchString(t.SessionID):
 		return ContinueTarget{}, http.StatusUnprocessableEntity, ErrBadContinueTarget.Error()

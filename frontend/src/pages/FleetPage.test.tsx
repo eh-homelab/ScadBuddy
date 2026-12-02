@@ -292,7 +292,7 @@ it('asks before it continues, and sends nothing on Cancel', async () => {
   await sessionList()
   await user.click(screen.getByRole('button', { name: 'Continue all live sessions' }))
   const dialog = await screen.findByRole('alertdialog', { name: 'Continue all live sessions?' })
-  expect(dialog).toHaveTextContent('The Claude login may have changed. Continue the task you were doing.')
+  expect(within(dialog).getByLabelText('Message')).toHaveValue('The Claude login may have changed. Continue the task you were doing.')
   await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
   expect(bodies).toEqual([])
@@ -353,6 +353,29 @@ it('tells only the sessions seen since the time picked, and offers quick choices
   expect((await within(dialog).findByRole('status', { name: 'Continue result' })).textContent).toBe('Sent to 2 sessions.')
   expect(field).toBeDisabled()
   expect(bodies).toHaveLength(1)
+})
+
+it('sends the person’s own message, and none when the default is kept', async () => {
+  const bodies = continueBodies()
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  await user.click(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))
+  const dialog = await screen.findByRole('alertdialog')
+  const field = within(dialog).getByLabelText('Message')
+
+  await user.clear(field)
+  expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled()
+  expect(dialog).toHaveTextContent('Write a message.')
+
+  await user.type(field, '  Pull main, then go on.  ')
+  await user.click(within(dialog).getByRole('button', { name: 'Use the default' }))
+  expect(field).toHaveValue('The Claude login may have changed. Continue the task you were doing.')
+  await user.clear(field)
+  await user.type(field, '  Pull main, then go on.  ')
+  await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+  await within(dialog).findByRole('status', { name: 'Continue result' })
+  expect(field).toBeDisabled()
+  expect(bodies).toEqual([{ session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980', text: 'Pull main, then go on.' }])
 })
 
 it('asks no "seen since" for one session', async () => {

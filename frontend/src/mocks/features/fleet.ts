@@ -265,7 +265,8 @@ async function targetOf(request: Request): Promise<{ key: string; told: (session
     return problem(400, 'the body must be one JSON object')
   }
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return problem(400, 'the body must be one JSON object')
-  const { seen_since: sinceText, ...rest } = body as Record<string, unknown>
+  const { seen_since: sinceText, text, ...rest } = body as Record<string, unknown>
+  if (text !== undefined && (typeof text !== 'string' || text.trim() === '' || [...text].length > 4000)) return problem(422, BAD_TARGET)
   const since = sinceText === undefined ? undefined : typeof sinceText === 'string' ? Date.parse(sinceText) : NaN
   if (since !== undefined && Number.isNaN(since)) return problem(422, BAD_TARGET)
   const target = targetIn(rest)
