@@ -5,7 +5,10 @@
 The Prints page shows what is printing now, the queue and the history, with each print's
 photos, videos and timelapse. A print ScadBuddy did not start can be linked to a model or to a
 file of ScadBuddy's own library by hand (**Import print**, `backend/scadbuddy/api/print_imports.py:101`), and the print watcher does it with no user step for prints
-seen on Bambuddy or on LAN-only printers. Print again re-runs a past print. See README
+seen on Bambuddy or on LAN-only printers. Print again opens the print dialog on a past
+print's own sliced file, else on its output or library file, seeded with that print's
+printer, plate, spools, options and slicer settings (`PrintDetail.print_again`, #9480), and
+runs a print run like every other print. See README
 ["The print watcher"](../../README.md#the-print-watcher-4699).
 
 ## How it works
@@ -19,8 +22,10 @@ models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 
 - UI: `frontend/src/pages/PrintsPage.tsx:38`, `PrintDetailPage.tsx`, `QueueItemPage.tsx`,
   `frontend/src/components/prints/` (NowPrinting, PrintQueue, PrintHistory,
-  UnsortedImports, ImportPrintDialog), `frontend/src/components/PrintAgainDialog.tsx:30`.
-- Routes: `backend/scadbuddy/api/print_history.py:113` (`/prints`, reprint `:1637`),
+  UnsortedImports, ImportPrintDialog); Print again is `PrintDetailPage.tsx` opening
+  `frontend/src/components/PrintPicker.tsx` with `again`.
+- Routes: `backend/scadbuddy/api/print_history.py` (`/prints`; Print again's file and seed:
+  `_print_again`, `_again_seed`),
   `backend/scadbuddy/api/print_imports.py:92`, `backend/scadbuddy/api/print_attachments.py:49`,
   `backend/scadbuddy/api/farm.py:31`.
 - Watcher: `backend/scadbuddy/print_watch/sweep.py`, `nudge.py`, `lan.py:298`;

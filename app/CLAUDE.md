@@ -44,6 +44,7 @@ With the app installed and paired, and the app behind:
 ```bash
 adb -P 5039 shell dumpsys activity services com.ehhomelab.scadbuddy   # TaskService, isForeground=true
 adb -P 5039 shell dumpsys notification --noredact | grep -A3 questions  # a posted task
+adb -P 5039 logcat -d -s ScadBuddyTasks | grep task_service.stop       # why TaskService stopped
 ```
 
 Then open a flow task the phone's owner may answer (a confirm, an enum, a scan by tag and by
@@ -131,10 +132,20 @@ That stays until a release key signs every build (the #8376 follow-up).
     `AndroidMessageHandler`'s read and connect timeouts are 24 h
     ([source](https://github.com/dotnet/android/blob/main/src/Mono.Android/Xamarin.Android.Net/AndroidMessageHandler.cs)), so a read parked after the
     network went away would otherwise hold the gate and stop every later reload (#9077).
-  - `Platforms/Android/TaskService.cs`: the `dataSync` foreground service that keeps the socket
-    with the app behind, from pairing (or the next resume) until the app is swiped away or the
-    pairing ends. Android 15 stops it after 6 hours a day (`OnTimeout`); the next resume starts
-    it again.
+  - `Platforms/Android/TaskService.cs`: the foreground service that keeps the socket with the
+    app behind, from pairing (or the next resume) until the app is swiped away or the pairing
+    ends. Its type is `connectedDevice` (#9551, `ServiceLife.ForegroundType`): "interactions with
+    external devices that require a Bluetooth, NFC, IR, USB, or network connection", with the
+    manifest's `NFC` permission as its prerequisite
+    ([service types](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)).
+    Android 15's 6-hours-a-day limit (`OnTimeout`) applies to `dataSync` and `mediaProcessing`
+    only ([timeout](https://developer.android.com/develop/background-work/services/fgs/timeout));
+    `OnTimeout` still stops it at once. It is sticky: after Android kills the process it starts
+    it again where it allows, and a refused start stops it until the next resume. Each stop,
+    and each refused start, is a `task_service.stop` span (`task_service.reason`:
+    `ServiceLife.NameOf`, pure and tested; `task_service.ran_s`, `error.type`), an OTLP log
+    line (`ScadBuddy.Tasks`) and a logcat line under `ScadBuddyTasks`. Find them in Tempo with
+    `{ resource.service.name = "scadbuddy-app" && name = "task_service.stop" }`.
   - `Platforms/Android/TaskNotifications.cs`: channel `questions` ("Questions for you", high),
     one notification per task tagged with its id, private on the lock screen with the public
     text "ScadBuddy: Question for you", cancelled when the task leaves the list; channel
@@ -171,6 +182,15 @@ That stays until a release key signs every build (the #8376 follow-up).
     `TaskForm.PhotoRefusal`).
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.
+- `Platforms/Android/TagLaunchActivity.cs` and `TagLaunch.cs` (pure, tested; #9550): a tag
+  tapped while the app is closed or behind opens the app through the activity's
+  `TECH_DISCOVERED` filter (`Platforms/Android/Resources/xml/nfc_tech_filter.xml`: MIFARE
+  Classic, NFC-A, NDEF). The activity only brings `MainActivity` forward with the launcher's
+  own intent and finishes; reader mode then takes the person's next tap. The intent's tag is
+  never read: the activity is exported, so any app can send it with a forged `EXTRA_TAG`, and
+  neither the extras nor the Tag parcel can be authenticated. None of its extras or data reach
+  `MainActivity` (`TagLaunch.Forwarded`, `TagLaunch.ForwardedData`), so no device call, task
+  scan or page scan gets a launch tag.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the
   [RFID Tag Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide)'s HKDF), NDEF
   reads and writes, and the bridge to `Resources/Raw/nfc-polyfill.js` (Web NFC's `NDEFReader`).

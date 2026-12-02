@@ -72,7 +72,7 @@ async def list_purchases(order_id: str, orders: OrdersDep) -> list[PurchaseSourc
         "paid model file; source `purchase:<source id>`), a `purchase` charge of the same "
         'amount that the customer pays, labelled "Bought for your project: <the '
         "customer's note, or the link's host>\", and the link `recorded`. The handling fee "
-        "(Settings → Orders) and the auto tax are recomputed. A second record of a "
+        "(Settings > Shop > Orders) and the auto tax are recomputed. A second record of a "
         "recorded link with the same `amount_minor` and `cost_kind` returns it as it is and "
         "writes nothing (200); one that differs is 409 `purchase_recorded` (change it with "
         "`PATCH …/purchases/{source_id}`). 409 `purchase_locked` once the order is past "

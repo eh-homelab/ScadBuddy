@@ -19,7 +19,7 @@ import { harnessTools } from '../src/tools/harness.js'
 import { ALL_TOOLS, tierOf } from '../src/tools/index.js'
 import { runTool, type ToolContext } from '../src/tools/registry.js'
 import { connect, firstText, services, testApp } from './helpers/mcp.js'
-import { frontendBridgeCatalog } from './support/frontendProtocol.js'
+import { frontendBridgeCatalog, frontendSettingsPages } from './support/frontendProtocol.js'
 import { InMemoryPairingStore } from './support/memoryPairings.js'
 
 // The browser_* tools (#254) without a socket: the tab is a TabConnection fed
@@ -85,12 +85,14 @@ describe('the browser_* tools match the tab catalogue (frontend catalog.ts)', ()
     return out
   }
 
-  it('name every Settings area in navigate, as the tab does', async () => {
-    const AREAS = ['general', 'printing', 'library', 'assistant', 'tools', 'mcp', 'audits', 'system']
+  it('name every Settings group and page in navigate, as the tab does', async () => {
+    const { GROUPS, pagesOf } = await frontendSettingsPages()
+    const PAGES = Object.fromEntries(GROUPS.map((group) => [group.id, pagesOf(group.id).map((page) => page.id)]))
     const { TOOLS } = await frontendBridgeCatalog()
-    for (const a of AREAS) {
-      expect(tool('browser_navigate').description).toContain(`"/settings/${a}"`)
-      expect(TOOLS.navigate?.description).toContain(`"/settings/${a}"`)
+    for (const description of [tool('browser_navigate').description, TOOLS.navigate?.description]) {
+      for (const [group, pages] of Object.entries(PAGES)) {
+        expect(description).toContain(`${group} (${pages.join(', ')})`)
+      }
     }
   })
 

@@ -20,7 +20,8 @@ Every number here comes from Bambu Studio's own profiles:
   ``prime_tower_width`` wide (:data:`PRIME_TOWER_SIDE`, the largest in the BBL
   process profiles) and its depth grows with them;
 * with ``wipe_tower_no_sparse_layers`` the objects keep the slicer's keep-out from the
-  tower (:func:`tower_footprint`, ``TowerFootprint.keep_out``);
+  tower (:func:`tower_footprint`, ``TowerFootprint.keep_out``), and objects taller than
+  the gantry rod's clearance stay out of the tower's Y band (``TowerFootprint.rod_gap``);
 * the brim reserved round the tower is :func:`tower_brim`: the larger of
   ``prime_tower_brim_width``'s 3 mm default (:data:`PRIME_TOWER_BRIM`) and the brim
   Bambu Studio draws when that option is ``-1`` ("Auto"), which grows with the
@@ -67,7 +68,7 @@ from __future__ import annotations
 import itertools
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
@@ -75,8 +76,10 @@ import numpy as np
 from scadbuddy.render.plate_profiles import (
     BED_TYPE_LABELS,
     BED_TYPES,
+    CLEARANCES,
     EXTRA_ALIASES,
     PLATE_PROFILES,
+    ROD_DISTANCES,
     TOWER_KEEP_OUTS,
 )
 
@@ -113,16 +116,23 @@ PRIME_TOWER_RIB_WIDTH = 8.0
 #: ``WipeTower::min_depth_per_height`` (src/libslic3r/GCode/WipeTower.cpp L1587-1589):
 #: (tower height, least depth), mm, interpolated between the points.
 MIN_DEPTH_PER_HEIGHT = ((5.0, 5.0), (100.0, 20.0), (250.0, 40.0), (350.0, 60.0))
-#: ``MAX_OUTER_NOZZLE_RADIUS`` (src/libslic3r/Print.hpp L45), mm: the keep-out for an
-#: object no taller than ``nozzle_height``.
+#: ``MAX_OUTER_NOZZLE_RADIUS`` (``src/libslic3r/Print.hpp`` at v02.08.02.61), mm: the
+#: keep-out for an object no taller than ``nozzle_height``.
 NOZZLE_CONE_RADIUS = 4.0
-#: ``GCodeWriter::slope_threshold`` (src/libslic3r/GCodeWriter.cpp L19), 3 degrees: it
-#: sets the radius of the spiral lift round the tower.
+#: ``GCodeWriter::slope_threshold`` (``src/libslic3r/GCodeWriter.cpp`` at v02.08.02.61),
+#: 3 degrees: it sets the radius of the spiral lift round the tower.
 _SLOPE_THRESHOLD = 3 * math.pi / 180
-#: The widest nozzle in the BBL machine presets, mm. Bambu Studio pads the tower by
-#: 2 x the nozzle per side before the "No sparse layers" check
-#: (``compacted_tower_footprint_padding``, ``Print.cpp`` L3335-3348).
+#: The widest nozzle in the BBL machine presets, mm. The nozzle is not known where the
+#: tower is placed.
 WIDEST_NOZZLE = 0.8
+#: The padding Bambu Studio puts round the tower with its brim before the "No sparse
+#: layers" check, mm per side: 2 x ``nozzle_diameter``
+#: (``compacted_tower_footprint_padding`` in ``src/libslic3r/Print.cpp`` at v02.08.02.61),
+#: at the widest nozzle.
+TOWER_PADDING = 2 * WIDEST_NOZZLE
+#: ``WipeTower::Width_To_Nozzle_Ratio`` (``src/libslic3r/GCode/WipeTower.hpp`` at
+#: v02.08.02.61): the tower's line width over the nozzle's diameter.
+WIPE_TOWER_LINE_RATIO = 1.25
 #: ``prime_tower_brim_width``'s default (``PrintConfig.cpp``, and BBL's
 #: ``fdm_process_common.json``), extending outside the tower footprint: the least
 #: brim reserved, for a preset that states a width.
@@ -140,11 +150,16 @@ TOWER_CLEARANCE = 5.0
 #: brim width (the loop count rounds), about 0.2 mm.
 EDGE_MARGIN = 2.0
 
-#: How far past the brim the slicer may still draw: the brim's last loop can end up to
-#: half a line past the brim width (the loop count rounds), half the widest nozzle at
-#: most. :func:`tower_reaches` keeps this, not :data:`EDGE_MARGIN`, between the tower
-#: and the edge of the reachable area.
-BRIM_OVERRUN = WIDEST_NOZZLE / 2
+#: How far past the brim the slicer may still draw, mm. ``WipeTower::finish_layer_new``
+#: (``src/libslic3r/GCode/WipeTower.cpp`` at v02.08.02.61) draws
+#: ``int((brim + spacing / 2) / spacing)`` loops ``spacing`` apart outside the wall,
+#: ``spacing`` being the line width (``Width_To_Nozzle_Ratio`` x the nozzle) less
+#: ``layer_height x (1 - pi / 4)``, so the last loop's centre line ends at most half a
+#: spacing past the brim width. ``GCodeProcessor::check_multi_extruder_gcode_valid``
+#: tests those centre lines' box. At the widest nozzle, with no layer height taken off,
+#: that is half a line. :func:`tower_reaches` keeps this, not :data:`EDGE_MARGIN`, between
+#: the tower and the edge of the reachable area.
+BRIM_OVERRUN = WIPE_TOWER_LINE_RATIO * WIDEST_NOZZLE / 2
 
 #: A printer preset names its nozzle: "Bambu Lab H2C 0.4 nozzle".
 _NOZZLE_SUFFIX = re.compile(r"\s+(\d+(?:\.\d+)?)\s+nozzle$", re.IGNORECASE)
@@ -197,6 +212,11 @@ class TowerFootprint:
     #: The least gap, mm, the slicer accepts between the tower with its brim and an
     #: object: 0 (no overlap) unless "No sparse layers" sets a keep-out.
     keep_out: float
+    #: The least gap on Y, mm, the slicer accepts between the tower with its brim and
+    #: objects taller than the gantry rod's clearance, however far apart they are on X
+    #: (:func:`rod_gap`): 0 unless "No sparse layers" is on and the objects are that
+    #: tall, ``math.inf`` when they are taller than the lid's clearance.
+    rod_gap: float = 0.0
 
     @property
     def size(self) -> tuple[float, float]:
@@ -225,23 +245,85 @@ def _keep_out(plate: PlateGeometry, height: float | None) -> float:
     """The gap the "No sparse layers" check needs between the tower with its brim and
     objects as tall as ``height`` (``None``: tall), mm; 0 for a printer with no profile.
 
-    ``Print::compacted_wipe_tower_clearance_valid`` (``Print.cpp`` L3542-3598) grows the
-    tower by the spiral lift's reach, ``2 * z_hop / (2 pi atan(slope_threshold))``
-    (``compacted_wipe_tower_zone``, L3358-3405), and pads it by its brim plus 2 x the
-    nozzle (L3335-3348). It then needs ``extruder_clearance_max_radius`` - 0.2 mm between
-    that outline and an object taller than ``nozzle_height``, else
-    ``MAX_OUTER_NOZZLE_RADIUS`` - 0.2 mm (``compacted_wipe_tower_clearance``, L3432-3433;
-    ``compacted_tower_half_clearance``, Print.hpp L1270, half on each side). Only the
-    objects' box is known here, so the gap is kept as a box, never as a circle round
-    the corners: a stricter test than the slicer's."""
+    ``Print::compacted_wipe_tower_clearance_valid`` (``src/libslic3r/Print.cpp`` at
+    v02.08.02.61) pads the tower with its brim by :data:`TOWER_PADDING`
+    (``estimated_wipe_tower_footprint``), grows it by the spiral lift's reach,
+    ``2 * z_hop / (2 pi atan(slope_threshold))`` (``compacted_wipe_tower_zone``), and
+    needs ``extruder_clearance_max_radius`` - 0.2 mm between that outline and an object
+    taller than ``nozzle_height``, else ``MAX_OUTER_NOZZLE_RADIUS`` - 0.2 mm
+    (``compacted_wipe_tower_clearance``; ``compacted_tower_half_clearance`` in
+    ``Print.hpp``, half on each side, each grown round). The gap returned is from the
+    tower with its brim along an axis; :func:`in_keep_out` judges a tower by the slicer's
+    rounded outline, and :func:`tower_beside` keeps the gap as a box, which is
+    stricter."""
     spec = TOWER_KEEP_OUTS.get(plate.model) if plate.model is not None else None
     if spec is None:
         return 0.0
     radius, nozzle_height, z_hop = spec
-    reach = 2 * z_hop / (2 * math.pi * math.atan(_SLOPE_THRESHOLD))
     short = height is not None and height <= nozzle_height
     clearance = NOZZLE_CONE_RADIUS if short else radius
-    return (clearance - 0.2) + reach + 2 * WIDEST_NOZZLE
+    return (clearance - 0.2) + _spiral_reach(z_hop) + TOWER_PADDING
+
+
+def _spiral_reach(z_hop: float) -> float:
+    """How far the spiral lift round the tower reaches past it, mm
+    (``compacted_wipe_tower_zone`` in ``Print.cpp`` at v02.08.02.61)."""
+    return 2 * z_hop / (2 * math.pi * math.atan(_SLOPE_THRESHOLD))
+
+
+def rod_gap(plate: PlateGeometry, height: float | None) -> float:
+    """The least gap on Y, mm, that the "No sparse layers" check needs between the tower
+    with its brim and objects as tall as ``height`` (``None``: the plate's printable
+    height, short of the lid), however far apart they are on X; 0 for a printer with no
+    profile or objects no taller than ``extruder_clearance_height_to_rod``.
+
+    The gantry rod spans the whole X axis. ``Print::compacted_wipe_tower_clearance``
+    (``Print.cpp`` at v02.08.02.61) grows the tower's hull (the tower padded by its brim
+    and 2 x the nozzle, then by the spiral lift) and the object's box by half
+    ``extruder_clearance_dist_to_rod`` each on Y; when the two overlap, the object may
+    rise only to ``extruder_clearance_height_to_rod``, else to
+    ``extruder_clearance_height_to_lid``. So an object taller than the lid's clearance
+    is refused wherever the tower stands: ``math.inf``. Preview slice job 578 (prod,
+    2026-12-02) refused a tower 140 mm on X from 50.4 mm objects in its Y band."""
+    model = plate.model
+    if model is None:
+        return 0.0
+    distance = ROD_DISTANCES.get(model)
+    clearances = CLEARANCES.get(model)
+    spec = TOWER_KEEP_OUTS.get(model)
+    if distance is None or clearances is None or spec is None:
+        return 0.0
+    _radius, rod, lid = clearances
+    tall = plate.height if height is None else height
+    if tall <= rod:
+        return 0.0
+    if height is not None and height > lid:
+        return math.inf
+    return distance + _spiral_reach(spec[2]) + TOWER_PADDING
+
+
+def in_keep_out(tower: Rect, objects: Rect, keep_out: float) -> bool:
+    """Whether ``objects`` stand inside the "No sparse layers" keep-out (``keep_out``,
+    :attr:`TowerFootprint.keep_out`) of ``tower`` (with its brim), as the slicer measures
+    it: the tower padded by :data:`TOWER_PADDING` as a box, then both outlines grown
+    round (``compacted_wipe_tower_zone`` and ``compacted_wipe_tower_clearance`` in
+    ``src/libslic3r/Print.cpp`` at v02.08.02.61), so beside a corner the distance is the
+    straight line, not the larger of the two axes. Only the objects' box is known here,
+    which is never smaller than their hull. A ``keep_out`` of 0 is no keep-out."""
+    if keep_out <= 0:
+        return False
+    gap_x = max(0.0, objects.min_x - tower.max_x, tower.min_x - objects.max_x)
+    gap_y = max(0.0, objects.min_y - tower.max_y, tower.min_y - objects.max_y)
+    reach = keep_out - TOWER_PADDING
+    return math.hypot(max(0.0, gap_x - TOWER_PADDING), max(0.0, gap_y - TOWER_PADDING)) < reach
+
+
+def in_rod_band(tower: Rect, objects: Rect, gap: float) -> bool:
+    """Whether ``objects`` stand within ``gap`` (:attr:`TowerFootprint.rod_gap`) of
+    ``tower`` (with its brim) on Y, whatever their X. A ``gap`` of 0 is no band."""
+    if gap <= 0:
+        return False
+    return tower.min_y - gap < objects.max_y and objects.min_y < tower.max_y + gap
 
 
 def tower_footprint(
@@ -293,7 +375,8 @@ def tower_footprint(
         )
         depth = max(least, volume / (LAYER_HEIGHT * width) * PRIME_TOWER_INFILL_GAP)
     keep_out = _keep_out(plate, height) if settings.no_sparse_layers else 0.0
-    return TowerFootprint(width, depth, tower_brim(height), keep_out)
+    band = rod_gap(plate, height) if settings.no_sparse_layers else 0.0
+    return TowerFootprint(width, depth, tower_brim(height), keep_out, band)
 
 
 @dataclass(frozen=True)
@@ -511,20 +594,22 @@ def _tower_sides(inset: Rect, area: Rect, tower: TowerFootprint) -> list[tuple[s
     while a valid placement existed — object at (175, 195.5), tower at (145, 5).
 
     Only the axis the tower eats into is narrowed, and by the tower's size on that
-    axis plus the clearance the object has to keep from it (``TowerFootprint.clearance``).
+    axis plus the clearance the object has to keep from it (``TowerFootprint.clearance``;
+    on Y also ``TowerFootprint.rod_gap``).
     """
     tx, ty = tower.size
     gap = tower.clearance
+    gap_y = max(gap, tower.rod_gap)
     return [
         (
             "front",
             Rect(inset.min_x, inset.min_y, inset.max_x, inset.min_y + ty),
-            Rect(area.min_x, inset.min_y + ty + gap, area.max_x, area.max_y),
+            Rect(area.min_x, inset.min_y + ty + gap_y, area.max_x, area.max_y),
         ),
         (
             "back",
             Rect(inset.min_x, inset.max_y - ty, inset.max_x, inset.max_y),
-            Rect(area.min_x, area.min_y, area.max_x, inset.max_y - ty - gap),
+            Rect(area.min_x, area.min_y, area.max_x, inset.max_y - ty - gap_y),
         ),
         (
             "left",
@@ -548,7 +633,8 @@ def _tower_corner(
     "No sparse layers" keep-out) before the overlap test, so the gap holds on this path
     too and not only where a strip was reserved. Without that a tower could end up
     flush against the object — 2 mm away for a 280x180 model on an H2C — while every
-    assertion still passed.
+    assertion still passed. A tower in the objects' rod band (:func:`in_rod_band`) is
+    refused too.
     """
     tx, ty = tower.size
     if side in ("front", "back"):
@@ -567,7 +653,7 @@ def _tower_corner(
         object_rect.max_x + gap,
         object_rect.max_y + gap,
     )
-    if footprint.overlaps(keep_clear):
+    if footprint.overlaps(keep_clear) or in_rod_band(footprint, object_rect, tower.rod_gap):
         return None
     if any(footprint.overlaps(cutout) for cutout in plate.exclusions):
         return None
@@ -663,7 +749,13 @@ def tower_beside(
     (:func:`tower_brim`) and, with ``settings``, the tower's size
     (:func:`tower_footprint`). A ``height`` of ``None`` reserves the largest brim and
     keep-out; ``settings`` of ``None`` sizes the tower for the default two filaments."""
-    tower = tower_footprint(plate, height, settings)
+    return _beside(object_rect, plate, tower_footprint(plate, height, settings))
+
+
+def _beside(
+    object_rect: Rect, plate: PlateGeometry, tower: TowerFootprint
+) -> tuple[float, float] | None:
+    """:func:`tower_beside` for the footprint ``tower``."""
     for side, strip, _remainder in _tower_sides(_tower_inset(plate), plate.usable, tower):
         corner = _tower_corner(side, strip, object_rect, plate, tower)
         if corner is not None:
@@ -768,24 +860,32 @@ def place_on_plate(
     footprint = tower_footprint(plate, height, settings)
     inset = _tower_inset(plate)
 
-    # First choice: the object stays centred and the tower takes whichever edge
-    # it fits against. Only if none does is the object moved.
-    object_centre = _clear_of_exclusions(area.centre, width, depth, plate)
-    if object_centre is not None:
-        corner = tower_beside(_rect_at(object_centre), plate, height, settings)
-        if corner is not None:
-            return Placement(offset=_offset(object_centre), tower=corner)
+    def _placed(tower: TowerFootprint) -> Placement | None:
+        # First choice: the object stays centred and the tower takes whichever edge
+        # it fits against. Only if none does is the object moved.
+        object_centre = _clear_of_exclusions(area.centre, width, depth, plate)
+        if object_centre is not None:
+            corner = _beside(_rect_at(object_centre), plate, tower)
+            if corner is not None:
+                return Placement(offset=_offset(object_centre), tower=corner)
 
-    for side, strip, remainder in _tower_sides(inset, area, footprint):
-        if width > remainder.width or depth > remainder.depth:
-            continue
-        moved_centre = _clear_of_exclusions(remainder.centre, width, depth, plate, region=remainder)
-        if moved_centre is None:
-            continue
-        moved = _rect_at(moved_centre)
-        corner = _tower_corner(side, strip, moved, plate, footprint)
-        if corner is not None:
-            return Placement(offset=_offset(moved_centre), tower=corner)
+        for side, strip, remainder in _tower_sides(inset, area, tower):
+            if width > remainder.width or depth > remainder.depth:
+                continue
+            moved_centre = _clear_of_exclusions(
+                remainder.centre, width, depth, plate, region=remainder
+            )
+            if moved_centre is None:
+                continue
+            moved = _rect_at(moved_centre)
+            corner = _tower_corner(side, strip, moved, plate, tower)
+            if corner is not None:
+                return Placement(offset=_offset(moved_centre), tower=corner)
+        return None
+
+    placed = _placed(footprint)
+    if placed is not None:
+        return placed
 
     reach = f"reachable by all {plate.extruders} extruders" if plate.extruders > 1 else "printable"
     keep_out = (
@@ -793,9 +893,28 @@ def place_on_plate(
         if footprint.keep_out > TOWER_CLEARANCE
         else ""
     )
+    if footprint.rod_gap > 0 and _placed(replace(footprint, rod_gap=0.0)) is not None:
+        keep_out = _rod_band_reason(plate, height, footprint)
     raise PlateFitError(
         f"the model is {width:.1f} x {depth:.1f} mm, which leaves no room for the "
         f"{footprint.width:.0f} x {footprint.depth:.0f} mm prime tower a multi-colour "
         f"print needs{keep_out} on {plate.model or 'the default plate'} "
         f"({area.width:.0f} x {area.depth:.0f} mm {reach})"
+    )
+
+
+def _rod_band_reason(plate: PlateGeometry, height: float, tower: TowerFootprint) -> str:
+    """Why the tower has no room when only its rod band (``TowerFootprint.rod_gap``)
+    leaves it none, as :func:`place_on_plate` says it."""
+    clearances = CLEARANCES.get(plate.model or "")
+    rod, lid = (clearances[1], clearances[2]) if clearances is not None else (0.0, 0.0)
+    if math.isinf(tower.rod_gap):
+        return (
+            f': with "No sparse layers" the slicer refuses any prime tower beside objects'
+            f" taller than {lid:.0f} mm, the gantry rod's clearance to the lid, and these"
+            f" are {height:.1f} mm,"
+        )
+    return (
+        f", {tower.rod_gap:.0f} mm on Y from objects taller than {rod:.1f} mm, which the"
+        ' gantry rod must pass over with "No sparse layers",'
     )

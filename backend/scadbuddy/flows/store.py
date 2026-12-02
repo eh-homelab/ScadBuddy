@@ -125,7 +125,8 @@ class GrantLapsedError(Exception):
     longer in force with its chain, or no longer lets anyone answer: nothing was recorded."""
 
 
-#: `approval_expiry_seconds` (the agent's Settings → Assistant) when it is not set.
+#: `approval_expiry_seconds` (the agent's Settings > Assistant > Sessions & limits) when it is
+#: not set.
 DEFAULT_APPROVAL_EXPIRY_S = 600
 
 

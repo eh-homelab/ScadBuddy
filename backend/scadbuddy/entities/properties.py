@@ -624,6 +624,28 @@ class EntityPropertyStore:
             found.setdefault(r["ref"], {})[r["key"]] = r["value"]
         return found
 
+    def of_kind_detailed(
+        self, kind: str
+    ) -> tuple[dict[str, dict[str, PropertyValue]], dict[str, dict[str, PropertyDetail]]]:
+        """#8071: `of_kind`, and each value's detail (unit, method, basis) by ref and key, from
+        one read. A value with no detail is left out of the details."""
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT e.ref, p.key, p.value, p.unit, p.method, p.basis FROM entity_properties p"
+                " JOIN entities e ON e.id = p.entity_id WHERE e.kind = %s"
+                ' ORDER BY e.ref, p.key COLLATE "C"',
+                (kind,),
+            ).fetchall()
+        values: dict[str, dict[str, PropertyValue]] = {}
+        details: dict[str, dict[str, PropertyDetail]] = {}
+        for r in rows:
+            values.setdefault(r["ref"], {})[r["key"]] = r["value"]
+            if r["unit"] is not None or r["method"] is not None or r["basis"] is not None:
+                details.setdefault(r["ref"], {})[r["key"]] = PropertyDetail(
+                    unit=r["unit"], method=r["method"], basis=r["basis"]
+                )
+        return values, details
+
     def schema(self, kind: str) -> dict[str, Any]:
         """The kind's property schema; an object schema with no properties when it has
         none. `SchemaOwnedByKind` for `item`, whose schema is each item kind's."""

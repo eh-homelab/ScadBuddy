@@ -9,8 +9,8 @@ import { emitRealtime } from '../mocks/realtime'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { SettingsPage } from './SettingsPage'
-import { SECTION_REGISTRY } from './settings/registry'
-import { SETTLE_MS } from './settings/sectionNav'
+import { pageHref, PAGES, SECTION_REGISTRY } from './settings/registry'
+import { SETTLE_MS } from './settings/areas'
 import { enter, region } from './settings/testing'
 
 /** Bambuddy's "Test connection", as against a plugin endpoint's (RemotePluginsPanel). */
@@ -61,22 +61,43 @@ function nameOf(element: Element): string {
   return element.getAttribute('aria-label') ?? ''
 }
 
-/** Opens each area in turn: an area mounts once opened and stays, so all are mounted after. */
-async function openEveryArea() {
-  const user = userEvent.setup()
-  const areas = screen.getByRole('navigation', { name: 'Settings areas' })
-  for (const link of within(areas).getAllByRole('link')) await user.click(link)
-  await user.click(within(areas).getByRole('link', { name: 'General' }))
+/** A link to every Settings page, beside the page: the tree shows one group's pages at a time. */
+function EveryPage() {
+  return (
+    <nav aria-label="Every page">
+      {PAGES.map((page) => (
+        <Link key={`${page.group}/${page.id}`} to={pageHref({ group: page.group, page: page.id })}>
+          {`${page.group}/${page.id}`}
+        </Link>
+      ))}
+    </nav>
+  )
 }
 
-// #2171 — every opened area stays mounted, so ids and landmark names must stay unique
-// across all of Settings, not only within one area.
-// Every area mounted is all of Settings: it renders slowly under jsdom.
-describe('SettingsPage, every area opened (#2171)', { timeout: 60_000 }, () => {
+/** Settings beside `EveryPage`. */
+const withEveryPage = (
+  <>
+    <SettingsPage />
+    <EveryPage />
+  </>
+)
+
+/** Opens each page in turn: a page mounts once opened and stays, so all are mounted after. */
+async function openEveryPage() {
+  const user = userEvent.setup()
+  const links = within(screen.getByRole('navigation', { name: 'Every page' })).getAllByRole('link')
+  for (const link of links) await user.click(link)
+  await user.click(links.find((link) => link.textContent === 'bambuddy/connection')!)
+}
+
+// #2171 — every opened page stays mounted, so ids and landmark names must stay unique
+// across all of Settings, not only within one page.
+// Every page mounted is all of Settings: it renders slowly under jsdom.
+describe('SettingsPage, every page opened (#2171)', { timeout: 60_000 }, () => {
   it('gives every section an id, heading and body no other element on the page has', async () => {
-    renderPage(<SettingsPage />, { route: '/settings/general' })
+    renderPage(withEveryPage, { route: '/settings/bambuddy/connection' })
     await seeded()
-    await openEveryArea()
+    await openEveryPage()
     await waitFor(() => {
       for (const { id } of SECTION_REGISTRY) {
         expect(document.querySelectorAll(`[id="${id}"]`), id).toHaveLength(1)
@@ -87,9 +108,9 @@ describe('SettingsPage, every area opened (#2171)', { timeout: 60_000 }, () => {
   })
 
   it('nests every heading inside a section below the section’s own h3', async () => {
-    renderPage(<SettingsPage />, { route: '/settings/general' })
+    renderPage(withEveryPage, { route: '/settings/bambuddy/connection' })
     await seeded()
-    await openEveryArea()
+    await openEveryPage()
     // Once the agent's sections have loaded too: their cards bring headings of their own.
     await waitFor(() => expect(screen.queryByTestId('ai-audit-heading')).not.toBeNull())
     await waitFor(() => expect(document.getElementById('ai-credential-heading')).not.toBeNull())
@@ -104,9 +125,9 @@ describe('SettingsPage, every area opened (#2171)', { timeout: 60_000 }, () => {
   })
 
   it('names no two regions alike', async () => {
-    renderPage(<SettingsPage />, { route: '/settings/general' })
+    renderPage(withEveryPage, { route: '/settings/bambuddy/connection' })
     await seeded()
-    await openEveryArea()
+    await openEveryPage()
     // Each section's own heading, once the agent's sections have loaded too.
     await waitFor(() =>
       expect(document.querySelectorAll('section[aria-labelledby]').length).toBeGreaterThanOrEqual(
@@ -116,11 +137,10 @@ describe('SettingsPage, every area opened (#2171)', { timeout: 60_000 }, () => {
     const names = [...document.querySelectorAll('section[aria-labelledby], [role="region"]')].map(nameOf)
     const repeated = names.filter((name, index) => names.indexOf(name) !== index)
     expect(repeated).toEqual([])
-    // The area is announced by a heading of its own, the first thing in its part of the page.
-    const area = screen.getByRole('heading', { level: 2, name: 'General' })
-    expect(area).toBe(document.querySelector('[data-area="general"]')?.firstElementChild)
-    expect(screen.queryByRole('heading', { level: 2, name: 'Printing' })).toBeNull()
-    // Each section's heading sits under the area's.
+    // The page shown heads the pane with its group and page.
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Bambuddy › Connection')
+    // The page's own h2, then each section's h3 under it: no level is skipped.
+    expect(screen.getByRole('heading', { level: 2, name: 'Connection' })).toBeInTheDocument()
     for (const { id } of SECTION_REGISTRY) expect(document.getElementById(`${id}-heading`)?.tagName, id).toBe('H3')
   })
 })
@@ -129,7 +149,7 @@ describe('SettingsPage, live (#269)', () => {
   const OTHER = 'https://scadbuddy.elsewhere.test'
 
   it('follows settings saved elsewhere while the form is untouched', async () => {
-    renderPage(<SettingsPage />, { route: '/settings/general' })
+    renderPage(<SettingsPage />, { route: '/settings/bambuddy/connection' })
     const field = await screen.findByLabelText(/ScadBuddy.s own URL/)
     await api.putSettings({ public_url: OTHER })
     emitRealtime('settings.changed', ['settings'], { section: 'connection' })
@@ -137,7 +157,7 @@ describe('SettingsPage, live (#269)', () => {
   })
 
   it('keeps an edited form and says the settings changed elsewhere', async () => {
-    const { user } = renderPage(<SettingsPage />, { route: '/settings/general' })
+    const { user } = renderPage(<SettingsPage />, { route: '/settings/bambuddy/connection' })
     const field = await screen.findByLabelText(/ScadBuddy.s own URL/)
     // Seeded from the stored settings first; editing before that would be overwritten.
     await waitFor(() => expect(field).not.toHaveValue(''))
@@ -156,7 +176,7 @@ describe('SettingsPage, live (#269)', () => {
   })
 
   it("does not call this tab's own Test connection a change made elsewhere", async () => {
-    const { user } = renderPage(<SettingsPage />, { route: '/settings/general' })
+    const { user } = renderPage(<SettingsPage />, { route: '/settings/bambuddy/connection' })
     const field = await screen.findByLabelText(/ScadBuddy.s own URL/)
     await waitFor(() => expect(field).not.toHaveValue(''))
     await user.clear(field)
@@ -193,10 +213,19 @@ describe('SettingsPage, live (#269)', () => {
     )
     resetAiAvailability()
     const user = userEvent.setup()
-    const hidden = renderPage(<SettingsPage />, { route: '/settings/assistant' })
+    const hidden = renderPage(
+      <>
+        <SettingsPage />
+        <Link to="/settings/tools/packages">Open Packages</Link>
+      </>,
+      { route: '/settings/assistant/status' },
+    )
     await seeded()
     await waitFor(() => expect(screen.getByTestId('ai-status')).toHaveAttribute('data-state', 'not_configured'))
-    await user.click(within(screen.getByRole('navigation', { name: 'Settings areas' })).getByRole('link', { name: 'Tools & plugins' }))
+    // Tools & plugins is out of the tree; a direct link still opens its pages.
+    const tree = screen.getByRole('navigation', { name: 'Settings pages' })
+    expect(within(tree).queryByRole('link', { name: 'Tools & plugins' })).toBeNull()
+    await user.click(screen.getByRole('link', { name: 'Open Packages' }))
     expect(screen.queryByRole('region', { name: 'Packages' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Plugin packages' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Plugins' })).not.toBeInTheDocument()
@@ -205,10 +234,12 @@ describe('SettingsPage, live (#269)', () => {
     // The default handler answers as available.
     server.resetHandlers()
     resetAiAvailability()
-    renderPage(<SettingsPage />, { route: '/settings/tools' })
+    const shown = renderPage(<SettingsPage />, { route: '/settings/tools/packages' })
     const packages = await screen.findByRole('region', { name: 'Packages' })
     expect(await within(packages).findByRole('heading', { name: 'Plugin packages' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Plugins' })).toBeInTheDocument()
+    shown.unmount()
+    renderPage(<SettingsPage />, { route: '/settings/tools/remote' })
+    expect(await screen.findByRole('heading', { name: 'Plugins' })).toBeInTheDocument()
     expect(await screen.findByRole('listitem', { name: 'Plugin endpoint hindsight' })).toBeInTheDocument()
   })
 
@@ -221,7 +252,7 @@ describe('SettingsPage, live (#269)', () => {
           : undefined,
       ),
     )
-    const { user } = renderPage(<SettingsPage />, { route: '/settings/general' })
+    const { user } = renderPage(<SettingsPage />, { route: '/settings/bambuddy/connection' })
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Could not load settings: injected 500')
     expect(screen.queryByText('Loading settings')).not.toBeInTheDocument()
@@ -296,7 +327,7 @@ describe('SettingsPage section links (#1307, #2345, #2346)', () => {
     return <p data-testid="where">{`${location.pathname}${location.hash}`}</p>
   }
 
-  it('scrolls only the pane to the section the URL names, under the nav', async () => {
+  it('scrolls only the pane to the section the URL names', async () => {
     const { scrolls, intoView, restore } = stubLayout({ libraries: 5000 })
     try {
       renderPage(<SettingsPage />, { route: '/settings#libraries' })
@@ -323,7 +354,7 @@ describe('SettingsPage section links (#1307, #2345, #2346)', () => {
         await waitFor(() => expect(scrolls).toContain(4992))
         // The first is the deep link's follow; the section-in-view one comes after it.
         const observer = observers[0]!
-        // Remembered choices finish loading above it and push it down.
+        // The page's content finishes loading and pushes it down.
         tops.libraries = 6900
         act(() => observer.fire())
         expect(scrolls.at(-1)).toBe(6892)
@@ -374,70 +405,7 @@ describe('SettingsPage section links (#1307, #2345, #2346)', () => {
     }
   })
 
-  it('marks the section that a load above moves into view current, without a scroll (#2947 review)', async () => {
-    const tops: Record<string, number> = {}
-    const { restore } = stubLayout(tops)
-    const observers = stubResizeObserver()
-    try {
-      renderPage(<SettingsPage />, { route: '/settings/library' })
-      await seeded()
-      const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-      const ids = within(nav)
-        .getAllByRole('link')
-        .map((link) => link.getAttribute('href')!.slice(1))
-      const at = ids.indexOf('libraries')
-      // Each section 1000 px below the last, the first at the top.
-      ids.forEach((id, index) => (tops[id] = index * 1000))
-      act(() => {
-        for (const observer of observers) observer.fire()
-      })
-      const libraries = within(nav).getByRole('link', { name: 'Libraries' })
-      expect(libraries).not.toHaveAttribute('aria-current')
-      // Everything above Libraries shrinks as it loads: Libraries is now at the top.
-      ids.forEach((id, index) => (tops[id] = (index - at) * 1000))
-      act(() => {
-        for (const observer of observers) observer.fire()
-      })
-      expect(libraries).toHaveAttribute('aria-current', 'location')
-    } finally {
-      restore()
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('a section link on a page with unsaved changes scrolls there without a hash, so one Back is still held (#2947 review)', async () => {
-    const { scrolls, restore } = stubLayout({ libraries: 5000 })
-    window.history.replaceState(null, '', '/')
-    window.history.pushState(null, '', '/settings/library')
-    try {
-      const user = userEvent.setup()
-      render(
-        <BrowserRouter>
-          <Routes>
-            <Route path="/settings/*" element={<SettingsPage />} />
-            <Route path="/" element={<p>The catalogue</p>} />
-          </Routes>
-        </BrowserRouter>,
-      )
-      await seeded()
-      await user.clear(screen.getByLabelText('Render timeout'))
-      await user.type(screen.getByLabelText('Render timeout'), '45')
-
-      const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-      await user.click(within(nav).getByRole('link', { name: 'Libraries' }))
-      expect(scrolls).toContain(4992)
-      await waitFor(() => expect(document.activeElement).toBe(document.getElementById('libraries-heading')))
-      expect(window.location.hash).toBe('')
-
-      act(() => window.history.back())
-      expect(await screen.findByRole('alertdialog', { name: 'Leave without saving?' })).toBeInTheDocument()
-      expect(window.location.pathname).toBe('/settings/library')
-    } finally {
-      restore()
-    }
-  })
-
-  it('unfolds a deep-linked section folded on another area, and scrolls to it once laid out', async () => {
+  it('unfolds a deep-linked section folded on another page, and scrolls to it once laid out', async () => {
     localStorage.setItem('scadbuddy.settings.collapsed', JSON.stringify(['mcp-auth-mode']))
     const tops: Record<string, number> = {}
     const observers = stubResizeObserver()
@@ -462,8 +430,8 @@ describe('SettingsPage section links (#1307, #2345, #2346)', () => {
       await stepUntil(() =>
         expect(screen.getByLabelText('Bambuddy URL')).toHaveValue('https://bambuddy.internal.nullreference.io'),
       )
-      // The old anchor of the one long page lands on its section in the MCP access area.
-      await stepUntil(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/mcp#mcp-auth-mode'))
+      // The old anchor of the one long page lands on its section on the MCP access page.
+      await stepUntil(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/access/mcp#mcp-auth-mode'))
       await stepUntil(() =>
         expect(within(region('Auth mode')).getByRole('button', { name: 'Auth mode' })).toHaveAttribute(
           'aria-expanded',
@@ -510,36 +478,13 @@ describe('SettingsPage section links (#1307, #2345, #2346)', () => {
     }
   })
 
-  it('a section link puts it in the address, focuses its heading and marks it current', async () => {
-    const { scrolls, restore } = stubLayout({ libraries: 5000 })
-    try {
-      const { user } = renderPage(
-        <>
-          <SettingsPage />
-          <Where />
-        </>,
-        { route: '/settings/library' },
-      )
-      await seeded()
-      const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-      const link = within(nav).getByRole('link', { name: 'Libraries' })
-      await user.click(link)
-      expect(screen.getByTestId('where')).toHaveTextContent('#libraries')
-      await waitFor(() => expect(document.activeElement).toBe(document.getElementById('libraries-heading')))
-      expect(scrolls).toContain(4992)
-      expect(link).toHaveAttribute('aria-current', 'location')
-      expect(within(nav).getByRole('link', { name: 'Projects & files' })).not.toHaveAttribute('aria-current')
-    } finally {
-      restore()
-    }
-  })
 })
 
 describe('SettingsPage sections (#322)', () => {
   it('holds an in-app link while anything is unsaved', async () => {
     const user = userEvent.setup()
     render(
-      <MemoryRouter initialEntries={['/settings/library']}>
+      <MemoryRouter initialEntries={['/settings/library/rendering']}>
         <Routes>
           <Route
             path="/settings/*"
@@ -582,7 +527,7 @@ describe('SettingsPage sections (#322)', () => {
     }
     const user = userEvent.setup()
     render(
-      <MemoryRouter initialEntries={['/settings/library']}>
+      <MemoryRouter initialEntries={['/settings/library/rendering']}>
         <Routes>
           <Route
             path="/settings/*"
@@ -610,7 +555,7 @@ describe('SettingsPage sections (#322)', () => {
 
   it('holds the browser Back button while anything is unsaved', async () => {
     window.history.replaceState(null, '', '/')
-    window.history.pushState(null, '', '/settings/library')
+    window.history.pushState(null, '', '/settings/library/rendering')
     const user = userEvent.setup()
     render(
       <BrowserRouter>
@@ -626,7 +571,7 @@ describe('SettingsPage sections (#322)', () => {
 
     act(() => window.history.back())
     const dialog = await screen.findByRole('alertdialog', { name: 'Leave without saving?' })
-    expect(window.location.pathname).toBe('/settings/library')
+    expect(window.location.pathname).toBe('/settings/library/rendering')
     await user.click(within(dialog).getByRole('button', { name: 'Stay' }))
     expect(screen.getByLabelText('Render timeout')).toHaveValue(45)
 
@@ -640,7 +585,7 @@ describe('SettingsPage sections (#322)', () => {
   it('holds a second Back pressed before the dialog is answered', async () => {
     window.history.replaceState(null, '', '/')
     window.history.pushState(null, '', '/elsewhere')
-    window.history.pushState(null, '', '/settings/library')
+    window.history.pushState(null, '', '/settings/library/rendering')
     const user = userEvent.setup()
     render(
       <BrowserRouter>
@@ -661,7 +606,7 @@ describe('SettingsPage sections (#322)', () => {
     const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }))
     act(() => window.history.back())
     await act(() => popped)
-    expect(window.location.pathname).toBe('/settings/library')
+    expect(window.location.pathname).toBe('/settings/library/rendering')
     expect(screen.getByLabelText('Render timeout')).toHaveValue(45)
 
     await user.click(screen.getByRole('button', { name: 'Leave without saving' }))
@@ -680,7 +625,7 @@ describe('SettingsPage folded sections (#2173)', () => {
 
   it('folds a section from its heading, and the next visit keeps it folded', async () => {
     localStorage.clear()
-    const { user, unmount } = renderPage(<SettingsPage />, { route: '/settings/library' })
+    const { user, unmount } = renderPage(<SettingsPage />, { route: '/settings/library/rendering' })
     await seeded()
     expect(fold('Rendering')).toHaveAttribute('aria-expanded', 'true')
     await user.click(fold('Rendering'))
@@ -688,7 +633,7 @@ describe('SettingsPage folded sections (#2173)', () => {
     expect(screen.getByLabelText('Render timeout')).not.toBeVisible()
     unmount()
 
-    renderPage(<SettingsPage />, { route: '/settings/library' })
+    renderPage(<SettingsPage />, { route: '/settings/library/rendering' })
     await seeded()
     expect(fold('Rendering')).toHaveAttribute('aria-expanded', 'false')
     expect(region('Connection').querySelector('h3 button')).toHaveAttribute('aria-expanded', 'true')
@@ -696,7 +641,7 @@ describe('SettingsPage folded sections (#2173)', () => {
 
   it('keeps a folded section’s edits, its Unsaved badge and its Save bar', async () => {
     localStorage.clear()
-    const { user } = renderPage(<SettingsPage />, { route: '/settings/library' })
+    const { user } = renderPage(<SettingsPage />, { route: '/settings/library/rendering' })
     await seeded()
     const timeout = screen.getByLabelText('Render timeout')
     await user.clear(timeout)
@@ -711,26 +656,22 @@ describe('SettingsPage folded sections (#2173)', () => {
 
   it('keeps every fold the page renders in the stored list (#3415 review)', async () => {
     // A Section whose id is missing from the registry's folds would be pruned as stale.
-    const first = renderPage(<SettingsPage />, { route: '/settings/general' })
+    const first = renderPage(<SettingsPage />, { route: '/settings/bambuddy/connection' })
     await seeded()
     const ids = [...document.querySelectorAll('[data-collapsible]')].map((fold) => fold.id)
     expect(ids.length).toBeGreaterThan(0)
     first.unmount()
     localStorage.setItem('scadbuddy.settings.collapsed', JSON.stringify(ids))
-    renderPage(<SettingsPage />, { route: '/settings/general' })
+    renderPage(<SettingsPage />, { route: '/settings/bambuddy/connection' })
     await seeded()
     expect(JSON.parse(localStorage.getItem('scadbuddy.settings.collapsed') ?? '[]')).toEqual(ids)
   })
 
-  it('unfolds the section a link or the nav goes to', async () => {
-    localStorage.setItem('scadbuddy.settings.collapsed', JSON.stringify(['libraries', 'rendering']))
-    const { user } = renderPage(<SettingsPage />, { route: '/settings#libraries' })
+  it('unfolds the section a link goes to', async () => {
+    localStorage.setItem('scadbuddy.settings.collapsed', JSON.stringify(['preview', 'rendering']))
+    renderPage(<SettingsPage />, { route: '/settings#preview' })
     await seeded()
-    await waitFor(() => expect(fold('Libraries')).toHaveAttribute('aria-expanded', 'true'))
+    await waitFor(() => expect(fold('Preview')).toHaveAttribute('aria-expanded', 'true'))
     expect(fold('Rendering')).toHaveAttribute('aria-expanded', 'false')
-
-    const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-    await user.click(within(nav).getByRole('link', { name: 'Rendering' }))
-    await waitFor(() => expect(fold('Rendering')).toHaveAttribute('aria-expanded', 'true'))
   })
 })

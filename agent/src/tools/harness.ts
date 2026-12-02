@@ -51,7 +51,7 @@ export type HarnessTools = {
       ledger?: Pick<SeamLedger, 'tierOf'>
       /** The turn's calls as activities (plan 2026-10-13 Step 9.2): how each starts, and the entry it was approved on. */
       activities?: { start: ToolCallStarter; approvalOf: (toolUseId: string) => CallApproval | undefined }
-      /** Settings → Tools & plugins' stored loadings (#838): which tools are sent upfront. */
+      /** Settings › Tools & plugins' stored loadings (#838): which tools are sent upfront. */
       loadings?: ToolLoadings
     },
   ) => Record<string, McpSdkServerConfigWithInstance>
@@ -102,7 +102,7 @@ export function harnessTools(services: ToolServices, tools: readonly Tool[] = AL
     },
     mcpServers: (session, turn, extras) => {
       const principal = turnPrincipal(session.owner, turn)
-      // Settings → Tools & plugins (#1953): a disabled tool is not offered, and one raised
+      // Settings › Tools & plugins (#1953): a disabled tool is not offered, and one raised
       // past the principal's tiers is not either.
       const builtIn = extras?.builtIn
       const turnTierOf = (t: Tool) => (builtIn ? builtIn.tierOf(`mcp__${SERVER_NAME}__${t.name}`, t.risk) : t.risk)

@@ -19,7 +19,7 @@
 // passes the beta header and the body as they are (gateway/server.ts). A deferred tool the
 // model calls by name without a search still runs: Claude Code holds its schema.
 
-/** Settings → Assistant → Runtime `tool_search` (sessions/turnSettings.ts). */
+/** Settings › Assistant › Sessions & limits `tool_search` (sessions/turnSettings.ts). */
 export type ToolSearchMode = 'off' | 'auto' | 'always'
 
 export const TOOL_SEARCH_MODES: readonly ToolSearchMode[] = ['off', 'auto', 'always']
@@ -34,7 +34,7 @@ export function toolSearchEnv(mode: ToolSearchMode): string {
 
 /**
  * ScadBuddy tools whose definitions are sent on every request by default, whatever the mode
- * (`alwaysLoad`, tools/projections.ts): their default loading is `base`, and Settings → Tools
+ * (`alwaysLoad`, tools/projections.ts): their default loading is `base`, and Settings › Tools
  * & plugins sets each tool's (`ToolLoading` below, #838). What almost every turn starts with. Each eval
  * scenario (agent/evals/scenarios.ts) and the session's own flows open a model
  * (`list_models`, `get_model`, `get_schema`, `get_source`), change it (`update_source`),
@@ -56,7 +56,7 @@ export const UPFRONT_TOOLS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * A ScadBuddy tool's loading (#838), set per tool in Settings → Tools & plugins beside its
+ * A ScadBuddy tool's loading (#838), set per tool in Settings › Tools & plugins beside its
  * access: `base` sends its definition on every request (`alwaysLoad`); `searchable` leaves it
  * to tool search, found by ToolSearch and callable by name all the same. A tool that is `off`
  * is its access (`ai_access`), not a loading. With `tool_search` off every tool loads anyway.

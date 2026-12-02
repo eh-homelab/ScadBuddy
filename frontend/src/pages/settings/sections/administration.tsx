@@ -7,7 +7,7 @@ import { safeHttpUrl } from '../../../lib/safeUrl'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { Advanced, RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { ACTIVITY_REPAIR, ACTIVITY_TTL, CREDENTIAL_RETENTION, fieldsOf, personAlsoValue } from '../values'
 
@@ -29,7 +29,8 @@ const FRONT_DOOR_TEXT = [
 ] as const
 
 export const id = 'administration'
-export const area: AreaId = 'system'
+export const group: GroupId = 'system'
+export const page = 'administration'
 export const title = 'Administration'
 export const order = 20
 /** Shown here read-only; the form does not save it. */

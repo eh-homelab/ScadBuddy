@@ -71,11 +71,11 @@ export const approvalTools: Tool[] = [
       // With the arguments, so a call its input pins outward (pinnedOutward.ts) is judged as it was prepared.
       const effective = tool ? await effectiveTool(tool, ctx, args) : undefined
       if (!tool || !effective) return errorResult(`pending action ${pending_action_id} is for ${action.tool}, which this server cannot run`)
-      if (effective.disabled) return refused(`${tool.name} is disabled in Settings → Tools & plugins; nothing was sent`)
+      if (effective.disabled) return refused(`${tool.name} is disabled in Settings › Tools & plugins; nothing was sent`)
       // Lowered since (#2171): the call no longer asks, so there is nothing to confirm.
       if (!effective.gated) {
         return errorResult(
-          `${tool.name} no longer needs approval: it is "${effective.risk}" in Settings → Tools & plugins now. ` +
+          `${tool.name} no longer needs approval: it is "${effective.risk}" in Settings › Tools & plugins now. ` +
             `Nothing was sent; call ${tool.name} directly with the same arguments.`,
         )
       }

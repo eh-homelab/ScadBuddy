@@ -249,8 +249,9 @@ export function scanRefusal(body: Record<string, unknown>): Response | null {
   }
   const at = body.location as { lat?: unknown; lon?: unknown; accuracy_m?: unknown; at?: unknown } | null | undefined
   if (at != null) {
+    if (typeof at !== 'object') return scanInvalid('location', 'location is {lat, lon, accuracy_m, at}')
     const when = typeof at.at === 'string' ? Date.parse(at.at) : NaN
-    if (typeof at !== 'object' || !isNumber(at.lat) || !isNumber(at.lon) || Number.isNaN(when)) return scanInvalid('location', 'location is {lat, lon, accuracy_m, at}')
+    if (!isNumber(at.lat) || !isNumber(at.lon) || Number.isNaN(when)) return scanInvalid('location', 'location is {lat, lon, accuracy_m, at}')
     if (at.lat < -90 || at.lat > 90) return scanInvalid('location', 'lat is from -90 to 90')
     if (at.lon < -180 || at.lon > 180) return scanInvalid('location', 'lon is from -180 to 180')
     if (at.accuracy_m != null && (!isNumber(at.accuracy_m) || at.accuracy_m < 0 || at.accuracy_m > 100000)) return scanInvalid('location', 'accuracy_m is from 0 to 100000')

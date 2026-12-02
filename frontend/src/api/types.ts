@@ -342,8 +342,6 @@ export type BatchChoice = Schemas['BatchChoice']
 export type BatchSummary = Schemas['BatchSummary']
 export type BatchOutcome = Schemas['BatchOutcome']
 export type NewBatchFile = Schemas['NewBatchFile']
-/** #2951 — Queue all stopped to answer in time: go on from `next_position`. */
-export type BatchQueueProgress = Schemas['BatchQueueProgress']
 export type TrayAssigned = Schemas['TrayAssigned']
 /** #3818, #6262 — the native manual link's body: the SB spool (`spool_id`). */
 export type TraySpoolLink = Schemas['TraySpoolLink']
@@ -584,7 +582,7 @@ export type OrderMail = Schemas['OrderMail']
 export type MessagingBinding = Schemas['MessagingBinding']
 export type PaymentRequestCreate = Partial<Omit<Schemas['PaymentRequestCreate'], 'provider'>> & { provider?: string | null }
 export type PaymentCreate = Defaulted<Schemas['PaymentCreate'], 'notes' | 'method' | 'reference' | 'received_at'>
-/** #5281 — the shop's money rules (Settings → Orders): a rule of the deposit policy, and a
+/** #5281 — the shop's money rules (Settings › Shop › Orders): a rule of the deposit policy, and a
  * way an order reaches its customer at a fixed price. */
 export type DepositRule = Schemas['DepositRule']
 export type ShippingOption = Schemas['ShippingOption']

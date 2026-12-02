@@ -208,7 +208,7 @@ async function failure(promise: Promise<unknown>): Promise<ApplicationFailure> {
 // each call, in a durable turn and a flow run alike, and a failed read of its switch never
 // lets a call through.
 describe('a turn tool whose server refuses its calls (#4757)', () => {
-  const OFF = 'api of plugin package notes is switched off in Settings → Tools & plugins'
+  const OFF = 'api of plugin package notes is switched off in Settings › Tools & plugins'
 
   it.each([
     ['a durable turn', `session-${SESSION}`, 'tool-toolu_approved'],

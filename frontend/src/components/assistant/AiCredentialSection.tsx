@@ -225,7 +225,7 @@ function afterDelete(entry: AiCredentialEntry, credentials: AiCredentialEntry[])
 }
 
 /**
- * #1000, #1093 — Settings → "Claude credentials": the agent service's credentials in the
+ * #1000, #1093 — Settings › Assistant › Status & model, "Claude credentials": the agent service's credentials in the
  * order it tries them (`/api/v1/ai/credentials/entries`, agent `routes/credentials.ts`). A
  * query uses the first usable one and falls back to the next when a credential is refused
  * (disabled until reset or given a new key) or rate limited (usable again on its own at

@@ -185,7 +185,7 @@ fill read none. Bambuddy's presets come in three ways only, each reading `GET
 while `filament_sync.presets` is `bb_to_sb` or `two_way` (a binding that names a Bambuddy
 local preset is moved to a ScadBuddy preset made from it, and a preset made in Bambuddy
 takes a new version when Bambuddy edits it); the one-time import, whatever the direction
-(`POST /filament/presets/bambuddy-import`, Settings → Printing → Filament's "Import presets
+(`POST /filament/presets/bambuddy-import`, Settings › Filament's "Import presets
 from Bambuddy now", agent `filament_bambuddy_presets_import`); and the API's start, which
 adopts every binding that still names a Bambuddy local id (`adopt_at_start`), unless the
 links are another Bambuddy's. A binding left naming one is an error the print dialog shows
@@ -298,7 +298,7 @@ and written to the printer over ScadBuddy's own LAN link: MQTT `extrusion_cali_*
 (`backend/scadbuddy/printers/lan_commands.py`) run by the `LanCommand` workflow
 (`backend/scadbuddy/workflows/lan_command.py`), routes
 `backend/scadbuddy/api/printer_kprofiles.py`. They are shown on the printer's card in
-Settings → Printers (closed until opened: each read asks the printer). The printer must be
+Settings › Printers (closed until opened: each read asks the printer). The printer must be
 linked over the LAN (409 `not_lan_linked`) and heard from lately (409 `printer_offline`).
 Set, batch set and delete take an `Idempotency-Key`: a key sent again joins the run it
 started or reads its outcome, so the command reaches the printer once; a write the printer
@@ -311,8 +311,8 @@ A printer's AMS slots (#7153, moved off Bambuddy by #7276, same plan, Task 8) ar
 the printer's latest LAN report, and shown on the Printers page (`/printers`,
 `frontend/src/pages/PrintersPage.tsx`, #8948): one card per printer
 (`frontend/src/components/printers/PrinterCard.tsx`), with its nozzles and a swatch per slot.
-Settings → Printers keeps the K-profiles and links to the printer's card. A printer with no LAN
-link shows no slots, only a line that says why and a link to Settings → Printers: its slots
+Settings › Printers keeps the K-profiles and links to the printer's card. A printer with no LAN
+link shows no slots, only a line that says why and a link to Settings › Printers: its slots
 come only from a LAN report, and ScadBuddy reads no new data from Bambuddy. This is a ruled
 change from the spec (`docs/superpowers/specs/2026-11-30-printers-page-slots-design.md`), which
 showed such slots read-only.
@@ -677,7 +677,7 @@ ledger expected). The effective empty weight is the spool's insert type's, else 
 (`filament/empty_weight.py`); a reading sent alone on a spool with none is refused, 422
 `no_empty_weight`, and one under the empty weight 422 `reading_below_empty`. The ledger's rules do not change: the weighing's filament anchors as
 before. The spool carries the newest weighing's drift as `last_drift_g` and `drift_notice`
-when it is at or over Settings → Filament → "Drift notice at, grams" (10 by default). The
+when it is at or over Settings › Filament › "Drift notice at, grams" (10 by default). The
 spool page's Weight section says it in a sentence ("Weighed 1180 g on 25 Nov 2026: filament
 980 g + spool 200 g (Plastic, placeholder). The ledger expected 992 g. The scale found 12 g
 less than the prints accounted for."), the timeline says "reading 1180 g, spool 200 g, 12 g
@@ -899,6 +899,8 @@ for one GPS fix and takes a still of the preview (`capture('nfc')`), which uses 
 stores the photo, reads any code in it and lists it under "Codes scanned". Then it posts the read
 with `image` (the stored photo's `{key, media_type}`, never its bytes) and `location`. The fix
 waits at most `LOCATION_WAIT_MS`. `READ_PHOTO_WAIT_MS` bounds how long a tap waits for its photo.
+With "Open what I scan at once" on and the camera on, the page opens the result only after that
+wait.
 A photo or a fix that is refused, fails or comes late is left out, and the read goes without it.
 A photo that comes after that wait is not on the read, but it is still stored and listed under
 "Codes scanned". Core checks the photo and the place before it records anything
@@ -1177,6 +1179,53 @@ A catalog value and a catalog colour say where they come from and how exact they
   (`frontend/src/components/entities/ValueSources.tsx`).
 - Agent: `entity_property_set` takes `detail` (`agent/src/tools/entities.ts`).
 
+### Material filters, compare and my collection (#8071)
+
+Plan: [2026-12-02-material-filters.md](../superpowers/plans/2026-12-02-material-filters.md).
+The finder reads the materials catalog and `GET /entity-kinds/material/properties?detail=true`:
+each material's values, and each value's unit, method and basis by ref and key (`details`; a
+value with no detail is left out, and the read without `detail` answers as before;
+`backend/scadbuddy/api/entity_properties.py` `list_kind_properties`). The compare reads the
+two materials' own properties. My collection reads the spools, the brands and the colours
+catalog. Each view reads when it opens and again on "Read again"; an edit in the list below
+does not reach it on its own.
+
+- The use flags are boolean keys of the `material` schema: `fibre_reinforced`,
+  `flame_retardant`, `esd_safe`, `soluble`, `food_contact` and `uv_resistant`. The migration
+  merges them as #8070 merged its keys; a key that the schema has already keeps its own
+  definition (`backend/scadbuddy/migrations/20261202T0832Z_material_use_keys.sql`). Set them
+  in a material's properties.
+- **Find a material** (Filament → Catalog → Materials, above the list): a use preset sets
+  the filters, and the person can change them after (outdoor: UV resistant and heat
+  deflection at least 60 °C; car interior: heat deflection at least 90 °C; strong: tensile
+  strength at least 60 MPa; flexible; food contact). These numbers are ScadBuddy's own
+  starting points, not a standard. The filters are the use flags, the catalog column
+  `flexible`, and a lowest heat deflection and tensile strength. A missing value never
+  passes a filter, nor does a value whose unit is not the key's usual unit (a value with no
+  unit is read in it); the view says how many materials were left out only for such a value.
+  Archived materials are not listed (`frontend/src/components/filament/materialFilters.ts`,
+  `MaterialFinder.tsx`).
+- **Compare**: each match has a Compare toggle; two picks show a table, and a third pick
+  drops the oldest. A pick that the filters hide stays in the compare and is listed under
+  the matches with its toggle, to unpick it. Each row shows both values with the unit and
+  the source of each (#8070). The better value has a check mark: the higher number for
+  strength, stiffness, elongation, heat deflection, impact and the hours outside dry
+  storage; `true` for flame retardant, ESD safe, UV resistant and food contact; `false` for
+  needs an enclosure, abrasive, hygroscopic and needs a hardened nozzle. Density, the
+  temperatures, drying, fibre-reinforced, soluble and flexible get no mark. Equal values, a
+  missing value and two units that differ get no mark; a value with no unit is read in the
+  key's usual unit (`materialCompare.ts` `COMPARED`).
+- **My collection** (Filament → Catalog → Colours, above the list): a line is a brand, a
+  material and a subtype of the unarchived spools; the view opens on the line with the most
+  spools. A catalog colour is in the line when its maker matches the brand's name or an
+  alias, and its material name matches "material subtype" or "subtype material" (Bambu names
+  "PLA Silk", filamentcolors.xyz "Silk PLA"), all by `catalog_key`. A colour with no
+  material name is in the material's line with no subtype only. Each spool owns at most one
+  colour: the one with its colour name, else, for a spool no name matches, the one with its
+  hex, alpha ignored. The view lists the owned colours with their spool numbers, the missing
+  colours as dashed slots, and the line's spools whose colour the catalog lacks
+  (`colourCollection.ts`, `ColourCollection.tsx`).
+
 ## Code
 
 - Routes:
@@ -1190,9 +1239,9 @@ A catalog value and a catalog colour say where they come from and how exact they
   - its routes (`frontend/src/App.tsx:121-138`);
   - `frontend/src/pages/filament/FilamentPage.tsx:45`, `SpoolPage.tsx:418`;
   - `frontend/src/components/filament/`;
-  - Settings → Printing → Filament (`frontend/src/pages/settings/sections/filament.tsx:911`);
+  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx`);
   - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:477`) and its tray question (`frontend/src/components/print/TrayQuestion.tsx`);
-  - a printer's K-profiles on its card in Settings → Printers (`frontend/src/components/settings/PrinterKProfiles.tsx:83`);
+  - a printer's K-profiles on its card in Settings › Printers (`frontend/src/components/settings/PrinterKProfiles.tsx`);
   - a printer's AMS slots on the Printers page (`frontend/src/pages/PrintersPage.tsx`, `frontend/src/components/printers/`).
 - Core: `backend/scadbuddy/filament/`:
   - the SB spools a print reads: `inventory.py` (`read_sb_spools` at `:957`, `reconcile_trays` at `:453`);

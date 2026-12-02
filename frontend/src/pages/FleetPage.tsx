@@ -573,6 +573,10 @@ function useFleet() {
   const [rotationsBusy, setRotationsBusy] = useState(false)
   // #9297 — each machine's rescan, by machine id, from core (not the fleet server).
   const [rescans, setRescans] = useState<ReadonlyMap<string, FleetRescan>>(new Map())
+  const rescansRef = useRef(rescans)
+  useEffect(() => {
+    rescansRef.current = rescans
+  }, [rescans])
   const limitRef = useRef(SESSIONS_PAGE)
   // The last limit a sessions read answered for: a failed read puts `limitRef` back to it.
   const readLimitRef = useRef(SESSIONS_PAGE)
@@ -629,11 +633,14 @@ function useFleet() {
     }
   }, [])
 
-  // A failed read keeps the rescans on screen: they are a note beside each machine, not the page.
+  // The page reads the rescans only while one asked on this page waits for fleetd; a read never
+  // starts by itself otherwise. A failed read keeps the rescans on screen: they are a note beside
+  // each machine, not the page.
   const loadRescans = useCallback(async () => {
+    if (![...rescansRef.current.values()].some((rescan) => rescan.pending)) return
     try {
       const { rescans: list } = await readFleetRescans()
-      setRescans(new Map(list.map((rescan) => [rescan.machine_id, rescan])))
+      setRescans((shown) => new Map([...shown, ...list.map((rescan) => [rescan.machine_id, rescan] as const)]))
     } catch {
       // Kept as they were.
     }

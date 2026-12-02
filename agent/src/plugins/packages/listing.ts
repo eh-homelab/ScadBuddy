@@ -8,7 +8,7 @@ import { type LoadedPackage, type PackageInstaller, PackageRefusedError } from '
 import { offeredServers, packageServerConfigs } from './mcp.js'
 import type { PackageRepo } from './store.js'
 
-// Listing a plugin package's http MCP server (#4757): Settings → Tools & plugins' refresh of a
+// Listing a plugin package's http MCP server (#4757): Settings › Tools & plugins' refresh of a
 // `package:<pkg>/mcp:<server>` source, as a remote plugin's test lists its tools (routes/plugins.ts
 // `testAndList`). The pin is acquired as a turn loads it (install.ts), the server checked as a turn
 // offers it (mcp.ts `packageServerConfigs`), and one `tools/list` made through the forwarder at the

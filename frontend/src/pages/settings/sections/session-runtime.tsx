@@ -1,9 +1,10 @@
 import { SessionRuntimeSetting } from '../../../components/SessionRuntimeSetting'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'session-runtime'
-export const area: AreaId = 'assistant'
+export const group: GroupId = 'assistant'
+export const page = 'sessions'
 export const title = 'Runtime'
 export const order = 40
 export const entries = [

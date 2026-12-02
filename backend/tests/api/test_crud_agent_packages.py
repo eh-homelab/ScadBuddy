@@ -195,7 +195,7 @@ def test_every_package_write_tells_tools_and_plugins(
     client: TestClient, agent: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#7460: an install, a re-pin, its discard, an approval, a switch and a remove each
-    publish ``plugin_packages.changed`` once committed, so Settings → Tools & plugins reads
+    publish ``plugin_packages.changed`` once committed, so Settings > Tools & plugins reads
     the packages again wherever the write came from; a refused write publishes nothing."""
     seen: list[Any] = []
     monkeypatch.setattr(

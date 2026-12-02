@@ -11,7 +11,7 @@ test.describe('printers page', () => {
   test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack is covered by real-backend.spec.ts')
 
   test('sets a slot from a spool, and the Prints page links to the card', async ({ page }) => {
-    await page.goto('/settings/printing#printers')
+    await page.goto('/settings/printers/printers#printers')
     const h2c = page.getByRole('region', { name: 'Printers' }).getByRole('listitem', { name: `Printer ${H2C_NAME}` })
     const lan = h2c.getByRole('form', { name: `LAN link for ${H2C_NAME}` })
     await lan.getByLabel('Host or IP address').fill('10.0.0.10')

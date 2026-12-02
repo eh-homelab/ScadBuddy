@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Button } from '../components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '../components/ui/dialog'
 import { registerSections } from '../pages/settings/areas'
-import { resolveLocation, SECTION_REGISTRY } from '../pages/settings/registry'
+import { pageHref, resolveLocation, SECTION_REGISTRY } from '../pages/settings/registry'
 import { renderPage } from '../test/utils'
 import { bridge } from './bridge'
 import { USER_ONLY } from './dom'
@@ -65,7 +65,7 @@ function FakeSettings() {
   const { pathname, hash } = useLocation()
   const navigate = useNavigate()
   const target = resolveLocation(pathname, hash)
-  const address = `/settings/${target.area}${target.hash}`
+  const address = `${pageHref(target)}${target.hash}`
   useEffect(() => {
     if (`${pathname}${hash}` !== address) void navigate(address, { replace: true })
   }, [pathname, hash, address, navigate])
@@ -185,7 +185,7 @@ describe('global tools', () => {
 
     expect(await bridge.call('navigate', { route: '/settings' })).toEqual({
       ok: true,
-      result: { route: '/settings/general' },
+      result: { route: '/settings/printers/printers' },
     })
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
 
@@ -198,33 +198,33 @@ describe('global tools', () => {
   it('answers a hash-only move at once, with the hash (#781)', async () => {
     renderShell()
     await waitFor(() => expect(bridge.liveNames()).toContain('navigate'))
-    await bridge.call('navigate', { route: '/settings/general' })
+    await bridge.call('navigate', { route: '/settings/bambuddy/connection' })
 
     vi.useFakeTimers()
     try {
       // No timer is advanced: an answer that waited would still be pending.
-      const answer = await bridge.call('navigate', { route: '/settings/general#connection' })
-      expect(answer).toEqual({ ok: true, result: { route: '/settings/general#connection' } })
+      const answer = await bridge.call('navigate', { route: '/settings/bambuddy/connection#connection' })
+      expect(answer).toEqual({ ok: true, result: { route: '/settings/bambuddy/connection#connection' } })
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('answers a same-area hash move as soon as the sections load, not after the full wait (#5023)', async () => {
+  it('answers a same-page hash move as soon as the sections load, not after the full wait (#5023)', async () => {
     renderShell()
     await waitFor(() => expect(bridge.liveNames()).toContain('navigate'))
-    await bridge.call('navigate', { route: '/settings/general' })
+    await bridge.call('navigate', { route: '/settings/bambuddy/connection' })
 
     registerSections([])
     vi.useFakeTimers()
     try {
       let answer: unknown
-      const pending = bridge.call('navigate', { route: '/settings/general#connection' }).then((value) => (answer = value))
+      const pending = bridge.call('navigate', { route: '/settings/bambuddy/connection#connection' }).then((value) => (answer = value))
       await vi.advanceTimersByTimeAsync(100)
       expect(answer).toBeUndefined()
       registerSections(SECTION_REGISTRY)
       await vi.advanceTimersByTimeAsync(50)
-      expect(answer).toEqual({ ok: true, result: { route: '/settings/general#connection' } })
+      expect(answer).toEqual({ ok: true, result: { route: '/settings/bambuddy/connection#connection' } })
       await pending
     } finally {
       vi.useRealTimers()
@@ -258,13 +258,13 @@ describe('global tools', () => {
   })
 
   it.each(['/settings/library', '/settings'])(
-    'waits for Settings to redirect a section of another area, from %s (#781)',
+    'waits for Settings to redirect a section of another page, from %s (#781)',
     async (start) => {
       renderShell()
       await waitFor(() => expect(bridge.liveNames()).toContain('navigate'))
       await bridge.call('navigate', { route: start })
       const answer = await bridge.call('navigate', { route: `${start}#connection` })
-      expect(answer).toEqual({ ok: true, result: { route: '/settings/general#connection' } })
+      expect(answer).toEqual({ ok: true, result: { route: '/settings/bambuddy/connection#connection' } })
     },
   )
 

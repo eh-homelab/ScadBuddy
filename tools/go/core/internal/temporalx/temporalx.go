@@ -38,15 +38,18 @@ const (
 	// DefaultDevicesQueue is the task queue of core's devices worker: the device calls'
 	// retention (#8251).
 	DefaultDevicesQueue = "devices"
+	// DefaultFleetQueue is the task queue of core's fleet worker: the clearing of expired
+	// tmux sends' texts (#9527).
+	DefaultFleetQueue = "fleet"
 )
 
 // Config is where core's Temporal is: SCADBUDDY_TEMPORAL_ADDRESS (host:port, no TLS, as the
 // Python client uses none), SCADBUDDY_TEMPORAL_NAMESPACE,
 // SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY, SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS,
-// SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY (Python's own variable for the library queue) and
-// SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES.
+// SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY (Python's own variable for the library queue),
+// SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES and SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET.
 type Config struct {
-	Address, Namespace, InventoryQueue, FilamentPresetsQueue, LibraryQueue, DevicesQueue string
+	Address, Namespace, InventoryQueue, FilamentPresetsQueue, LibraryQueue, DevicesQueue, FleetQueue string
 }
 
 // FromEnv reads the Config. An empty address is an error naming its variable: the start
@@ -60,6 +63,7 @@ func FromEnv(env func(string) string) (Config, error) {
 		FilamentPresetsQueue: env("SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS"),
 		LibraryQueue:         env("SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY"),
 		DevicesQueue:         env("SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES"),
+		FleetQueue:           env("SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET"),
 	}
 	if c.Address == "" {
 		return Config{}, errors.New("SCADBUDDY_TEMPORAL_ADDRESS is required when SCADBUDDY_CORE_AREAS names inventory")
@@ -78,6 +82,9 @@ func FromEnv(env func(string) string) (Config, error) {
 	}
 	if c.DevicesQueue == "" {
 		c.DevicesQueue = DefaultDevicesQueue
+	}
+	if c.FleetQueue == "" {
+		c.FleetQueue = DefaultFleetQueue
 	}
 	return c, nil
 }

@@ -964,18 +964,20 @@ describe('command() sends a key and follows an operation (#1053)', () => {
 
   const operation = {
     id: 'op-1',
-    kind: 'reprint',
+    kind: 'timelapse_pull',
     subject: 'archive:35',
     status: 'running',
     created_at: '2026-10-03T00:00:00Z',
   }
-  const again = { queue_item_id: 51, printer_id: 3, bambuddy_url: 'http://b/queue' }
+  // The answer a command's route gives; the timelapse pull's own answers no body.
+  const again = { attached: 'a.mp4' }
+  const pull = () => api.pullTimelapse(35, 'a.mp4') as Promise<unknown>
 
   it('sends one Idempotency-Key and re-sends it after an unanswered answer', async () => {
     printRunPoll.intervalMs = 1
     const keys: (string | null)[] = []
     server.use(
-      http.post('/api/v1/prints/35/reprint', ({ request }) => {
+      http.post('/api/v1/prints/35/timelapse/pull', ({ request }) => {
         keys.push(request.headers.get('Idempotency-Key'))
         return keys.length < 2
           ? new HttpResponse('<html>upstream timed out</html>', { status: 504 })
@@ -983,7 +985,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
       }),
     )
 
-    await expect(api.reprint(35)).resolves.toEqual(again)
+    await expect(pull()).resolves.toEqual(again)
     expect(keys).toHaveLength(2)
     expect(keys[0]).toMatch(/^[0-9a-f]{32}$/)
     expect(keys[1]).toBe(keys[0])
@@ -993,7 +995,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
     printRunPoll.intervalMs = 1
     const keys: (string | null)[] = []
     server.use(
-      http.post('/api/v1/prints/35/reprint', ({ request }) => {
+      http.post('/api/v1/prints/35/timelapse/pull', ({ request }) => {
         keys.push(request.headers.get('Idempotency-Key'))
         return keys.length < 2
           ? HttpResponse.json(
@@ -1010,7 +1012,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
       }),
     )
 
-    await expect(api.reprint(35)).resolves.toEqual(again)
+    await expect(pull()).resolves.toEqual(again)
     expect(keys).toHaveLength(2)
     expect(keys[1]).toBe(keys[0])
   })
@@ -1050,7 +1052,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
     printRunPoll.intervalMs = 1
     let reads = 0
     server.use(
-      http.post('/api/v1/prints/35/reprint', () => HttpResponse.json(operation, { status: 202 })),
+      http.post('/api/v1/prints/35/timelapse/pull', () => HttpResponse.json(operation, { status: 202 })),
       http.get('/api/v1/operations/op-1', () => {
         reads += 1
         return HttpResponse.json(
@@ -1059,14 +1061,14 @@ describe('command() sends a key and follows an operation (#1053)', () => {
       }),
     )
 
-    await expect(api.reprint(35)).resolves.toEqual(again)
+    await expect(pull()).resolves.toEqual(again)
   })
 
   it('keeps following while the operation read answers 503 inventory_unavailable (#9306)', async () => {
     printRunPoll.intervalMs = 1
     let reads = 0
     server.use(
-      http.post('/api/v1/prints/35/reprint', () => HttpResponse.json(operation, { status: 202 })),
+      http.post('/api/v1/prints/35/timelapse/pull', () => HttpResponse.json(operation, { status: 202 })),
       http.get('/api/v1/operations/op-1', () => {
         reads += 1
         return reads < 3
@@ -1084,7 +1086,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
       }),
     )
 
-    await expect(api.reprint(35)).resolves.toEqual(again)
+    await expect(pull()).resolves.toEqual(again)
     expect(reads).toBe(3)
   })
 
@@ -1093,7 +1095,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
     printRunPoll.intervalMs = 1
     let reads = 0
     server.use(
-      http.post('/api/v1/prints/35/reprint', () => HttpResponse.json(operation, { status: 202 })),
+      http.post('/api/v1/prints/35/timelapse/pull', () => HttpResponse.json(operation, { status: 202 })),
       http.get('/api/v1/operations/op-1', () => {
         reads += 1
         return reads < 2
@@ -1110,7 +1112,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
       }),
     )
 
-    await expect(api.reprint(35)).resolves.toEqual(again)
+    await expect(pull()).resolves.toEqual(again)
     expect(reads).toBe(2)
   })
 
@@ -1118,7 +1120,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
     printRunPoll.intervalMs = 1
     printRunPoll.operationFollowMs = 20
     server.use(
-      http.post('/api/v1/prints/35/reprint', () => HttpResponse.json(operation, { status: 202 })),
+      http.post('/api/v1/prints/35/timelapse/pull', () => HttpResponse.json(operation, { status: 202 })),
       http.get('/api/v1/operations/op-1', () =>
         HttpResponse.json(
           { type: 'https://scadbuddy.dev/problems/inventory/inventory_unavailable', title: 'Service Unavailable', status: 503, detail: 'no', code: 'inventory_unavailable' },
@@ -1127,7 +1129,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
       ),
     )
 
-    const caught = await api.reprint(35).catch((e: unknown) => e)
+    const caught = await pull().catch((e: unknown) => e)
     expect((caught as ApiError).problem.type).toBe(OPERATION_UNFINISHED)
     expect(mayHaveRun(caught)).toBe(true)
   })
@@ -1136,11 +1138,11 @@ describe('command() sends a key and follows an operation (#1053)', () => {
     printRunPoll.intervalMs = 1
     printRunPoll.operationFollowMs = 20
     server.use(
-      http.post('/api/v1/prints/35/reprint', () => HttpResponse.json(operation, { status: 202 })),
+      http.post('/api/v1/prints/35/timelapse/pull', () => HttpResponse.json(operation, { status: 202 })),
       http.get('/api/v1/operations/op-1', () => HttpResponse.json(operation)),
     )
 
-    const caught = await api.reprint(35).catch((e: unknown) => e)
+    const caught = await pull().catch((e: unknown) => e)
     expect(caught).toBeInstanceOf(ApiError)
     expect((caught as ApiError).status).toBe(504)
     expect((caught as ApiError).problem.type).toBe(OPERATION_UNFINISHED)
@@ -1154,11 +1156,11 @@ describe('command() sends a key and follows an operation (#1053)', () => {
     printRunPoll.intervalMs = 1
     const error = { type: 'about:blank', status: 502, title: 'Bad Gateway', detail: 'Bambuddy said no', extensions: {} }
     server.use(
-      http.post('/api/v1/prints/35/reprint', () => HttpResponse.json(operation, { status: 202 })),
+      http.post('/api/v1/prints/35/timelapse/pull', () => HttpResponse.json(operation, { status: 202 })),
       http.get('/api/v1/operations/op-1', () => HttpResponse.json({ ...operation, status: 'failed', error })),
     )
 
-    const caught = await api.reprint(35).catch((e: unknown) => e)
+    const caught = await pull().catch((e: unknown) => e)
     expect(caught).toBeInstanceOf(ApiError)
     expect((caught as ApiError).status).toBe(502)
     expect((caught as ApiError).problem.detail).toBe('Bambuddy said no')
@@ -1184,10 +1186,10 @@ describe('command() sends a key and follows an operation (#1053)', () => {
   })
 
   // #2794 — spec 2026-10-13: a slow start is a 202 `accepting` to follow, not a 503 to re-send.
-  const opFollowUrl = '/api/v1/commands/op-reprint-x/updates/k'
+  const opFollowUrl = '/api/v1/commands/op-pull-x/updates/k'
   const opAccepting = () =>
     HttpResponse.json(
-      { status: 'accepting', workflow_id: 'op-reprint-x', update_id: 'k', follow_url: opFollowUrl, retry_after: 0 },
+      { status: 'accepting', workflow_id: 'op-pull-x', update_id: 'k', follow_url: opFollowUrl, retry_after: 0 },
       { status: 202 },
     )
 
@@ -1197,7 +1199,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
     let prefer: string | null = null
     let follows = 0
     server.use(
-      http.post('/api/v1/prints/35/reprint', ({ request }) => {
+      http.post('/api/v1/prints/35/timelapse/pull', ({ request }) => {
         posts += 1
         prefer = request.headers.get('Prefer')
         return opAccepting()
@@ -1208,7 +1210,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
       }),
     )
 
-    await expect(api.reprint(35)).resolves.toEqual(again)
+    await expect(pull()).resolves.toEqual(again)
     expect(prefer).toBe('respond-async')
     expect(posts).toBe(1)
     expect(follows).toBe(2)
@@ -1217,21 +1219,21 @@ describe('command() sends a key and follows an operation (#1053)', () => {
   it('follows into the operation when the followed answer is its own 202 (#2794)', async () => {
     printRunPoll.intervalMs = 1
     server.use(
-      http.post('/api/v1/prints/35/reprint', () => opAccepting()),
+      http.post('/api/v1/prints/35/timelapse/pull', () => opAccepting()),
       http.post(opFollowUrl, () => HttpResponse.json({ ...operation, repeated: false }, { status: 202 })),
       http.get('/api/v1/operations/op-1', () =>
         HttpResponse.json({ ...operation, status: 'succeeded', result: again }),
       ),
     )
 
-    await expect(api.reprint(35)).resolves.toEqual(again)
+    await expect(pull()).resolves.toEqual(again)
   })
 
   it('sends again with its key when the follow says command-resend (#2794)', async () => {
     printRunPoll.intervalMs = 1
     const keys: (string | null)[] = []
     server.use(
-      http.post('/api/v1/prints/35/reprint', ({ request }) => {
+      http.post('/api/v1/prints/35/timelapse/pull', ({ request }) => {
         keys.push(request.headers.get('Idempotency-Key'))
         return keys.length === 1 ? opAccepting() : HttpResponse.json(again, { status: 201 })
       }),
@@ -1240,7 +1242,7 @@ describe('command() sends a key and follows an operation (#1053)', () => {
       ),
     )
 
-    await expect(api.reprint(35)).resolves.toEqual(again)
+    await expect(pull()).resolves.toEqual(again)
     expect(keys).toHaveLength(2)
     expect(keys[1]).toBe(keys[0])
   })
@@ -2024,30 +2026,6 @@ describe('MEDIA_THUMBNAIL_VERSION (#1691)', () => {
         fetched.mockRestore()
       }
     })
-  })
-})
-
-describe('queuePrintBatch (#2951)', () => {
-  it('calls no progress once aborted, though a 202 arrived (#2718 review)', async () => {
-    const run = new AbortController()
-    const batch = { id: 'b-1', status: 'open', items: [] }
-    // The dialog goes while the 202's body is read.
-    const fetched = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
-      ok: true,
-      status: 202,
-      json: async () => {
-        run.abort()
-        return { batch, next_position: 1 }
-      },
-    } as unknown as Response)
-    const onProgress = vi.fn()
-    try {
-      await expect(api.queuePrintBatch('b-1', onProgress, run.signal)).rejects.toThrow()
-      expect(onProgress).not.toHaveBeenCalled()
-      expect(fetched).toHaveBeenCalledTimes(1)
-    } finally {
-      fetched.mockRestore()
-    }
   })
 })
 

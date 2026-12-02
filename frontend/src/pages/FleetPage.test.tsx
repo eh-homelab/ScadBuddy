@@ -605,6 +605,33 @@ it('asks a machine to check its logins again and says when fleetd ran it (#9297)
   expect(screen.getByRole('button', { name: `Check the logins on ${BUILDER.hostname}` })).toBeEnabled()
 })
 
+it('reads no rescans until the person asks a machine for one', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  let reads = 0
+  const seen = ({ request }: { request: Request }) => {
+    if (new URL(request.url).pathname === '/api/v1/fleet/rescans') reads++
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  await sessionList()
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(reads).toBe(0)
+
+  await user.click(screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` }))
+  await screen.findByText(/waiting for fleetd$/)
+  ranFleetRescan(LAPTOP.id)
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  expect(await screen.findByText(/^Logins checked /)).toBeInTheDocument()
+  const after = reads
+  expect(after).toBeGreaterThan(0)
+  // Once it ran, the polls stop reading it.
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  expect(reads).toBe(after)
+})
+
 it('says why core refused a check of the logins (#9297)', async () => {
   refuseFleetRescans()
   const { user } = renderPage(<FleetPage />)

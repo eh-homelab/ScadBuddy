@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { command, isRunning } from './command.js'
+import type { components } from '../api/schema.js'
+import { ACCEPTING_MS, command, isRunning } from './command.js'
 import { binary, binaryImage } from './binary.js'
 import { ok } from './call.js'
 import { slug } from './common.js'
 import { NATIVE_ID_BASE } from '../sessions/touched.js'
-import { blob, defineTool, json, ToolError, type Tool } from './registry.js'
+import { canonicalJson } from '../approvals/service.js'
+import { FOLLOW_NAMES, PRINT_OUTPUT_INPUT, printOutputTool, type PrintOutputArgs } from './print.js'
+import { type ApprovalNeeds, blob, defineTool, json, ToolError, type Tool, type ToolContext } from './registry.js'
 
 // Print history (issue #308): ScadBuddy's own prints, each a Bambuddy archive linked
 // to the output that printed it. Routes: backend/scadbuddy/api/print_history.py.
@@ -14,6 +17,98 @@ const archiveId = z.number().int().min(1).describe("A Bambuddy print archive's i
 /** The route's default page (`api/print_imports.py` `list_auto_imports`). */
 const AUTO_IMPORTS_PAGE = 50
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'must be a day, YYYY-MM-DD')
+
+type PrintAgain = components['schemas']['PrintAgain']
+
+/** get_print's `print_again` (#9480), or a refusal that says why there is none. */
+async function printAgainOf(ctx: ToolContext, archive_id: number): Promise<PrintAgain> {
+  const detail = await ok(
+    ctx.backend.GET('/api/v1/prints/{archive_id}', { params: { path: { archive_id } }, signal: ctx.signal }),
+    `get print ${archive_id}`,
+  )
+  if (detail.print_again) return detail.print_again
+  throw new ToolError(
+    `Print ${archive_id} cannot be printed again: ScadBuddy has no file of it left to print.`,
+  )
+}
+
+/**
+ * print_output's arguments for Print again (#9480): the file and the seed, a null field
+ * left out so print_output fills it as the dialog would. A registry printer goes alone:
+ * print_output resolves the Bambuddy printer it links, or prints over the LAN. A sliced
+ * file prints as it was sliced, so it takes no slicer settings (the backend refuses part
+ * settings for one).
+ */
+function againArgs(archive_id: number, again: PrintAgain): Record<string, unknown> {
+  const { seed } = again
+  const chosen = seed.choices
+  const source =
+    again.library_file_id != null
+      ? { library_file_id: again.library_file_id }
+      : again.output_id != null
+        ? { output_id: again.output_id }
+        : undefined
+  if (source === undefined) throw new ToolError(`Print ${archive_id} names no file to print again.`)
+  const set = <T>(key: string, value: T | null | undefined) => (value == null ? {} : { [key]: value })
+  // The backend answers every field of a choice, null for one not set; print_output's
+  // input leaves such a field out.
+  const unset = <T extends object>(value: T | null | undefined) =>
+    value == null ? null : Object.fromEntries(Object.entries(value).filter(([, field]) => field !== null))
+  return {
+    ...source,
+    ...(seed.printer != null ? { printer: seed.printer } : set('printer_id', seed.printer_id)),
+    copies: seed.copies,
+    plate_id: seed.plate_id,
+    ...(seed.filament_plan
+      ? {
+          filament_plan: {
+            slots: seed.filament_plan.slots,
+            force_colour_match: seed.filament_plan.force_colour_match,
+          },
+        }
+      : {}),
+    ...(chosen
+      ? {
+          nozzles: chosen.nozzles,
+          ...(chosen.process_name ? { process_name: chosen.process_name } : set('tier', chosen.tier)),
+          bed_type: chosen.bed_type,
+          ...(again.sliced ? {} : set('filament_overrides', chosen.filament_overrides)),
+        }
+      : {}),
+    ...set('project_id', seed.project_id),
+    ...set('folder_id', seed.folder_id),
+    ...set('options', unset(seed.options)),
+    ...(again.sliced
+      ? {}
+      : {
+          ...set('print_sequence', seed.print_sequence),
+          ...set('filament_profiles', seed.filament_profiles),
+          ...set('supports', unset(seed.supports)),
+          ...set('prime_tower', unset(seed.prime_tower)),
+          ...set('part_settings', seed.part_settings),
+          ...set('process_overrides', seed.process_overrides),
+          ...set('filament_settings', seed.filament_settings),
+        }),
+  }
+}
+
+/**
+ * The print_output arguments a print's record resolves to (#9480), as print_output's own
+ * approval resolves them (a registry printer's Bambuddy id), and print_output's line for them.
+ */
+async function resolvedRun(
+  ctx: ToolContext,
+  archive_id: number,
+  needs: ApprovalNeeds,
+): Promise<{ run: PrintOutputArgs; summary: string }> {
+  const args = againArgs(archive_id, await printAgainOf(ctx, archive_id))
+  const { input, summary } = await printOutputTool().prepareApproval(args, ctx, needs)
+  return { run: input as PrintOutputArgs, summary }
+}
+
+const AGAIN_MOVED =
+  "if a person approved this call, the print's record, or the printer it names, changed since. Call print_again " +
+  'again to ask for a new approval'
 
 export const printHistoryTools: Tool[] = [
   defineTool({
@@ -82,19 +177,54 @@ export const printHistoryTools: Tool[] = [
     name: 'print_again',
     label: 'Print an earlier print again',
     description:
-      "Queue a print again on Bambuddy: the same sliced file, on the printer and plate it printed on, with Bambuddy's " +
-      'default options. Refused when the archive was deleted in Bambuddy or has no known printer.',
-    input: z.object({ archive_id: archiveId }),
-    risk: 'outward',
-    bambuddyScope: ['Read Status', 'Manage Queue'],
-    routes: ['POST /api/v1/prints/{archive_id}/reprint'],
-    summarize: ({ archive_id }) => `Queue print ${archive_id} again on its printer`,
-    handler: async ({ archive_id }, ctx) =>
-      json(
-        await command(ctx, `print ${archive_id} again`, (headers) =>
-          ctx.backend.POST('/api/v1/prints/{archive_id}/reprint', { params: { path: { archive_id } }, headers }),
-        ),
+      "Print a past print again as a print run, as the print detail page's Print again does (#9480): get_print's " +
+      "`print_again` names the file (the print's own sliced file while the library still holds it, else its output " +
+      'or library file) and the choices it printed with (`seed`: its printer and plate, one copy, its spools, ' +
+      'nozzles, quality, options and slicer settings). A sliced file prints as it was sliced, so the slicer ' +
+      "settings are left out for it. It runs like print_output: over the LAN where the printer has a path, else " +
+      "through Bambuddy's queue, and answers the run (`follow` over the LAN). A choice the print did not record is " +
+      'filled as print_output fills it. Refused when get_print has no `print_again` (a print with no file left to print). ' +
+      FOLLOW_NAMES,
+    input: z.object({
+      archive_id: archiveId,
+      run: PRINT_OUTPUT_INPUT.optional().describe(
+        "Leave out. The print_output arguments the print's record resolves to: the approval fills them in, a " +
+          'person approves them, and they run as approved. Sent, they must be what the record resolves to now.',
       ),
+    }),
+    risk: 'outward',
+    bambuddyScope: ['Read Status', 'Manage Library', 'Manage Queue'],
+    routes: [
+      'GET /api/v1/prints/{archive_id}',
+      'POST /api/v1/print/outputs/{output_id}/run',
+      'POST /api/v1/print/library/{file_id}/run',
+      'GET /api/v1/print/runs/{run_id}',
+      'GET /api/v1/printers/{printer_id}',
+    ],
+    summarize: ({ archive_id }) => `Print print ${archive_id} again, with the choices it printed with`,
+    // A person approves the print_output arguments the record resolves to (`run`), worded
+    // as print_output words them, so what runs is what was approved: the session gates
+    // resolve the record again as the call runs and refuse it as moved when it differs.
+    prepareApproval: async ({ archive_id }, ctx, needs) => {
+      const { run, summary } = await resolvedRun(ctx, archive_id, needs)
+      return { input: { archive_id, run }, summary: `Print print ${archive_id} again. ${summary}` }
+    },
+    // No flowBinding: a person's approval of a flow's call binds what the backend resolves
+    // (flows/print_binding.py), which does not resolve print_again, so a flow's call is
+    // approved by its archive and resolved as it runs. print_output's binding names a
+    // registry `printer` the script sent, and print_again's arguments name none.
+    movedSinceApproval: AGAIN_MOVED,
+    waitsMs: (_, ctx) => ACCEPTING_MS + ctx.renderWaitMs,
+    // It runs `run` as approved. The record is read again only to check it: a `run` no gate
+    // resolved (a flow's run grant runs a script's arguments as sent) must still be what the
+    // record resolves to, or nothing runs.
+    handler: async ({ archive_id, run }, ctx) => {
+      const { run: now } = await resolvedRun(ctx, archive_id, { summary: false })
+      if (run !== undefined && canonicalJson(run) !== canonicalJson(now)) {
+        throw new ToolError(`print_again was not run: ${AGAIN_MOVED}.`)
+      }
+      return printOutputTool().execute(run ?? now, ctx)
+    },
   }),
 
   defineTool({
@@ -395,7 +525,7 @@ export const printHistoryTools: Tool[] = [
     name: 'get_operation',
     label: 'Check a Bambuddy write',
     description:
-      "Read a Bambuddy write (a send, a reprint, project filing, a timelapse pull) that was still running when its " +
+      "Read a Bambuddy write (a send, project filing, a timelapse pull) that was still running when its " +
       'tool returned: its status, and its result or error once it ended.',
     input: z.object({ operation_id: z.string().regex(/^[0-9a-f]{32}$/).describe('The operation id the tool named') }),
     risk: 'read',

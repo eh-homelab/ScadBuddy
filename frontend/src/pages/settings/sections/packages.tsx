@@ -1,10 +1,11 @@
 import { useAiAvailability } from '../../../agent/chat/availability'
 import { PluginPackagesPanel } from '../../../components/settings/PluginPackages'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'packages'
-export const area: AreaId = 'tools'
+export const group: GroupId = 'tools'
+export const page = 'packages'
 export const title = 'Packages'
 export const order = 20
 export const entries = [

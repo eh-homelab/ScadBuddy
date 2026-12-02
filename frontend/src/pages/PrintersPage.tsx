@@ -92,7 +92,7 @@ export function PrintersPage() {
           <p className="text-[13px] text-muted-foreground">
             ScadBuddy knows no printers yet.{' '}
             <Link to={filamentLinks.printers} className="font-medium text-primary underline-offset-4 hover:underline">
-              Add one in Settings → Printers
+              Add one in Settings › Printers
             </Link>
           </p>
         )}

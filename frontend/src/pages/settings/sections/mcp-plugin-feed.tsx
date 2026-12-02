@@ -1,10 +1,11 @@
 import { useAiAvailability } from '../../../agent/chat/availability'
 import { PluginFeedSection } from '../../../components/PluginFeedSection'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'mcp-plugin-feed'
-export const area: AreaId = 'mcp'
+export const group: GroupId = 'access'
+export const page = 'mcp'
 export const title = 'Plugin feed'
 export const order = 50
 export const entries = [

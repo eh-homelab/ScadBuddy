@@ -520,7 +520,7 @@ function ItemMenu({
           ))}
           {off && (
             <DropdownMenuItem asChild>
-              <Link to={UNFULFIL_SETTING}>Open Settings → Orders</Link>
+              <Link to={UNFULFIL_SETTING}>Open Settings › Shop › Orders</Link>
             </DropdownMenuItem>
           )}
         </DropdownMenuContent>

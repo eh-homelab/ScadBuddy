@@ -36,7 +36,6 @@ import type {
   ParamValue,
   Plate,
   PlateFit,
-  PrintAgain,
   PrintDetail,
   TimelapseFrames,
   PrintPage,
@@ -210,8 +209,6 @@ const state = {
   mediaFiles: new Map<string, ArrayBuffer>(),
   /** #311 — archives whose printer timelapse was pulled, by archive id -> file name. */
   pulledTimelapses: new Map<number, string>(),
-  /** #311 — the queue items "Print again" made, newest last. */
-  reprints: [] as { archive_id: number; queue_item_id: number }[],
   /** #722 — each built-in's media overlay, read from its record on its first write. */
   mediaOverlays: new Map<string, MediaOverlay>(),
   catalogueOffline: false,
@@ -364,7 +361,6 @@ export function resetMockState(): void {
   state.renderColors = {}
   state.mediaFiles.clear()
   state.pulledTimelapses.clear()
-  state.reprints = []
   state.mediaOverlays.clear()
   state.catalogueOffline = false
   state.sidebarLinkId = 0
@@ -3280,25 +3276,6 @@ export const handlers = [
           ? { archive_id: print.archive_id, printer_id: print.printer_id, local_timelapse: null, remote_files: remote, warnings: [] }
           : null,
     } satisfies PrintDetail)
-  }),
-
-  // #311 — "Print again": `POST /queue/` with the archive, on its printer.
-  http.post(`${base}/prints/:archiveId/reprint`, ({ params }) => {
-    const print = fixtures.prints.find((p) => String(p.archive_id) === params['archiveId'])
-    if (!print) return problem(404, 'Not Found', `archive ${String(params['archiveId'])} is not a print of any ScadBuddy output`)
-    if (print.status === 'deleted_in_bambuddy') {
-      return problem(409, 'Conflict', `archive ${print.archive_id} was deleted in Bambuddy, so it cannot be printed again`)
-    }
-    const queued = { archive_id: print.archive_id, queue_item_id: 200 + state.reprints.length }
-    state.reprints.push(queued)
-    return HttpResponse.json(
-      {
-        queue_item_id: queued.queue_item_id,
-        printer_id: print.printer_id ?? 1,
-        bambuddy_url: 'https://bambuddy.example/queue',
-      } satisfies PrintAgain,
-      { status: 201 },
-    )
   }),
 
   // #311 — "Pull timelapse from printer": `timelapse/select`, 404 for a name the printer lacks.

@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { http, HttpResponse } from 'msw'
-import { expect, it } from 'vitest'
+import { delay, http, HttpResponse } from 'msw'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { postChatMessage, setChatAbsent } from '../../mocks/features/fleet'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
@@ -99,4 +99,62 @@ it('shows a failed channel read with its detail', async () => {
   server.use(http.get('/fleet/api/channels', () => HttpResponse.json({ status: 502, detail: 'fleet chat could not be read' }, { status: 502 })))
   renderPage(<FleetPage />)
   expect(await screen.findByText('Could not read the channels: fleet chat could not be read')).toBeInTheDocument()
+})
+
+// #9571 — a read that outlived its page set state after the test environment was torn down
+// ("window is not defined"). An unmount aborts the Chat's reads, and a late answer changes nothing.
+
+/** The `/fleet/api/messages` reads that start while the test runs. */
+function messageReads(): { count: number } {
+  const reads = { count: 0 }
+  const seen = ({ request }: { request: Request }) => {
+    if (new URL(request.url).pathname === '/fleet/api/messages') reads.count++
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  return reads
+}
+
+it('aborts a channel read at unmount and reads no messages after it (#9571)', async () => {
+  const errors = vi.spyOn(console, 'error')
+  onTestFinished(() => errors.mockRestore())
+  const signals: AbortSignal[] = []
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.get('/fleet/api/channels', async ({ request }) => {
+      signals.push(request.signal)
+      await held
+      return HttpResponse.json({ channels: [{ name: 'agent-fleet', members: [], last_seq: null, last_sent_at: null }] })
+    }),
+  )
+  const reads = messageReads()
+  const { unmount } = renderPage(<FleetPage />)
+  await screen.findByRole('status', { name: 'Loading the channels' })
+  await waitFor(() => expect(signals.length).toBeGreaterThan(0))
+  unmount()
+  await waitFor(() => expect(signals.every((signal) => signal.aborted)).toBe(true))
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(reads.count).toBe(0)
+  expect(errors).not.toHaveBeenCalled()
+})
+
+it('aborts a message read at unmount (#9571)', async () => {
+  const errors = vi.spyOn(console, 'error')
+  onTestFinished(() => errors.mockRestore())
+  const signals: AbortSignal[] = []
+  server.use(
+    http.get('/fleet/api/messages', async ({ request }) => {
+      signals.push(request.signal)
+      await delay('infinite')
+      return undefined
+    }),
+  )
+  const { unmount } = renderPage(<FleetPage />)
+  await channelList()
+  await waitFor(() => expect(signals.length).toBeGreaterThan(0))
+  unmount()
+  await waitFor(() => expect(signals.every((signal) => signal.aborted)).toBe(true))
+  expect(errors).not.toHaveBeenCalled()
 })

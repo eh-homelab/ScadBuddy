@@ -3,7 +3,7 @@ import { useSubscription, type Confirmation, type RealtimeSignal } from '../../l
 import { useLatest } from '../../lib/useLatest'
 
 /**
- * #6937 — two panels of Settings → Tools & plugins show the plugin packages: Packages, and
+ * #6937 — two panels of Settings › Tools & plugins show the plugin packages: Packages, and
  * Hosted plugins (whose Offer installs or re-pins one). A panel that changed them says so, and
  * the other reads them again at once. A panel ignores its own announcement.
  *

@@ -48,7 +48,6 @@ from scadbuddy.render.bambu3mf import (
     replate_3mf,
     single_plate,
     state_nozzles,
-    stated_no_sparse_layers,
     stated_tower_off,
     stl_3mf,
     write_bambu_3mf,
@@ -413,23 +412,6 @@ def test_only_a_scadbuddy_file_that_states_the_tower_off_reads_as_off(written: P
     )
     assert not stated_tower_off(author)
     assert not stated_tower_off(b"not a zip")
-
-
-def test_no_sparse_layers_reads_as_the_send_reads_it(written: Path) -> None:
-    """#6757: the send keeps the keep-out for an author's file that states "No sparse
-    layers" (`send.file_tower`), so plate fit (SB4001) reads it from such a file too.
-    A file the send prints as it is (`as_is`) reads as off."""
-    author = _restated(
-        written.read_bytes(),
-        wipe_tower_no_sparse_layers=["1"],
-        print_settings_id=["0.20mm Standard"],
-    )
-    assert layout_of(author) == "author"
-    assert stated_no_sparse_layers(author)
-    assert not stated_no_sparse_layers(
-        _restated(written.read_bytes(), print_settings_id=["0.20mm Standard"])
-    )
-    assert not stated_no_sparse_layers(b"not a zip")
 
 
 class TestReplate:
@@ -2766,11 +2748,12 @@ def test_painting_in_the_root_model_is_named_too() -> None:
     assert _bambuddy_slots(hinted, 2) == {1, 2}
 
 
-def test_a_file_that_states_no_sparse_layers_keeps_the_keep_out(tmp_path: Path) -> None:
-    """#6735: an Arrange asked for "No sparse layers", so the file states it, and the
-    send's re-placing keeps the slicer's keep-out round the tower, as the writer did. A
-    60 mm, 20 mm tall body centred on the H2C leaves 86 mm in front of it, less than the
-    keep-out, so the plate is laid out another way."""
+def test_the_prints_no_sparse_layers_keeps_the_keep_out(tmp_path: Path) -> None:
+    """#6735: a print that asks for "No sparse layers" gets the slicer's keep-out round
+    the tower, as the writer keeps it for an Arrange that asked for it. A 60 mm, 20 mm
+    tall body centred on the H2C leaves 86 mm in front of it, less than the keep-out, so
+    the plate is laid out another way. The file's own "1" is not what the slice uses: the
+    process preset the slice loads replaces it (``tower_check.chosen_tower``)."""
     h2c = plate_for("H2C")
     parts = [
         ColourPart(1, "Body", "#FF6AC1", trimesh.creation.box(extents=(60, 60, 20))),
@@ -2778,9 +2761,7 @@ def test_a_file_that_states_no_sparse_layers_keeps_the_keep_out(tmp_path: Path) 
     ]
     render = tmp_path / "render.3mf"
     write_plates_3mf([single_plate(parts)], [p.colour for p in parts], render, thumbnails=None)
-    no_sparse = _restated(render.read_bytes(), wipe_tower_no_sparse_layers=["1"])
-    assert stated_no_sparse_layers(no_sparse)
-    assert not stated_no_sparse_layers(render.read_bytes())
+    stated = _restated(render.read_bytes(), wipe_tower_no_sparse_layers=["1"])
 
     def layout(payload: bytes) -> tuple[object, object, list[float]]:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
@@ -2791,10 +2772,11 @@ def test_a_file_that_states_no_sparse_layers_keeps_the_keep_out(tmp_path: Path) 
         return settings["wipe_tower_x"], settings["wipe_tower_y"], moved
 
     plain = layout(replate_3mf(render.read_bytes(), h2c))
-    kept = layout(replate_3mf(no_sparse, h2c))
+    kept = layout(replate_3mf(render.read_bytes(), h2c, no_sparse_layers=True))
 
     # Centred, the body's front edge is 86.5 mm past the tower; moved back, 100.6 mm.
     assert plain[2] == [175.0, 160.0]
+    assert layout(replate_3mf(stated, h2c)) == plain
     assert kept[2][1] > 160.0
     out = tmp_path / "no-sparse.3mf"
     write_plates_3mf(
@@ -2807,3 +2789,34 @@ def test_a_file_that_states_no_sparse_layers_keeps_the_keep_out(tmp_path: Path) 
         no_sparse_layers=True,
     )
     assert layout(out.read_bytes()) == kept
+
+
+def _tall_and_deep(path: Path) -> bytes:
+    """Two colours, 100 x 300 mm and 50.4 mm tall, laid out by ScadBuddy and stating
+    "No sparse layers" on: taller than the H2C's gantry rod clearance (47.4 mm), and so
+    deep that every spot for the tower shares the objects' Y band."""
+    parts = [
+        ColourPart(1, "Body", "#D3CFB5", trimesh.creation.box(extents=(100, 300, 50.4))),
+        ColourPart(2, "Eye", "#27272C", trimesh.creation.box(extents=(4, 4, 4))),
+    ]
+    write_plates_3mf(
+        [single_plate(parts)],
+        [p.colour for p in parts],
+        path,
+        thumbnails=None,
+        plate=plate_for("H2C"),
+    )
+    return _restated(path.read_bytes(), wipe_tower_no_sparse_layers=["1"])
+
+
+def test_a_file_stating_no_sparse_layers_is_placed_as_the_slice_reads_it(tmp_path: Path) -> None:
+    """The slice's process preset replaces the file's "No sparse layers", and every BBL
+    preset states "0" (preview slice 576, prod, 2026-12-02, sliced a file stating "1"
+    with its tower in the rod band). So a file stating "1" with tall objects is placed;
+    a print that asks for the option is refused, and the refusal names the band."""
+    h2c = plate_for("H2C")
+    payload = _tall_and_deep(tmp_path / "deep.3mf")
+
+    assert _settings_of_bytes(replate_3mf(payload, h2c))["wipe_tower_x"]
+    with pytest.raises(PlateFitError, match="gantry rod"):
+        replate_3mf(payload, h2c, no_sparse_layers=True)

@@ -57,7 +57,7 @@ import { ready, type RouteModule } from './module.js'
 //
 //   GET /api/v1/ai/plugin-feeds/{feed}
 //
-// is Settings → MCP access' read (UI-only, `uiReadProblem`): the feed's address, the auth mode,
+// is Settings › Access & security › MCP access' read (UI-only, `uiReadProblem`): the feed's address, the auth mode,
 // and every package the feed names with whether it is listed, and why not.
 //
 //   PUT    /api/v1/ai/plugin-feeds/{feed}/packages/{name}

@@ -10,7 +10,7 @@ import { SettingsProviders, SettingsShell } from './SettingsShell'
 /** #2171 — `ui` (one section or several) with everything Settings gives it, once loaded. */
 export function renderSettingsSection(
   ui: ReactElement,
-  { route = '/settings/general', sections }: { route?: string; sections?: readonly SettingsSection[] } = {},
+  { route = '/settings/bambuddy/connection', sections }: { route?: string; sections?: readonly SettingsSection[] } = {},
 ) {
   return renderPage(
     <SettingsProviders sections={sections}>
