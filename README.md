@@ -1275,7 +1275,7 @@ Probe that port: the image's `HEALTHCHECK` is the API's 8080.
 
 ### Bambuddy writes on the `bambuddy` queue (#1052, #1053, #1060)
 
-Print runs and every other Bambuddy write (send, project files, projects, reprint,
+Print runs and every other Bambuddy write (send, project files, projects,
 timelapse pull, sidebar registration, and the inbox copies an output delete takes) run as
 Temporal workflows on the `bambuddy` task queue (`SCADBUDDY_TEMPORAL_TASK_QUEUE_BAMBUDDY`),
 with `FollowPrint`'s long `follow_print` activity on `<bambuddy queue>-follow`
@@ -1373,7 +1373,7 @@ clusters. It serves `/healthz` (`{"ok": true, "build_id": …, "task_queue": …
   Print again to slice it again.", without a retry. A blob store that fails the read is
   503 `store_unavailable`, which the worker retries. The worker signs nothing. It does
   not `LISTEN`. It waits until the API lists every area in `worker.py` `PRINT_CRUD_AREAS` (`settings`, `runs`, `operations`,
-  `events`, `printer-ensure`, `reprints`, `uploads`, `previews`, `copy-leases`, `links`,
+  `events`, `printer-ensure`, `uploads`, `previews`, `copy-leases`, `links`,
   `lan-imports`, `printers`, `rack`, `spools`, `transfer-urls`, `access-codes`,
   `filament`, `filament-sync` and `filament-pull`) before
   it serves. Its
@@ -1446,7 +1446,7 @@ clusters. It serves `/healthz` (`{"ok": true, "build_id": …, "task_queue": …
   eh-homelab/clusters#1669. A replica still on the old build takes those tasks and fails
   them as unregistered. A workflow task is retried, so an `Operation` or `FollowPrint`
   there only stalls. An activity task's failure counts against its retry policy: the
-  effect of a reprint, a timelapse pull or a project write runs at most once, so one such
+  effect of a timelapse pull or a project write runs at most once, so one such
   task on an old replica records the operation `failed` as "may have been done" although
   nothing reached Bambuddy, and a check whose three attempts all land there is refused
   with a 500.

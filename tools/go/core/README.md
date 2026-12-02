@@ -16,11 +16,12 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
-| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
+| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `fleet-logins`, it is optional too: without it an expired tmux send's text is cleared only by a request. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES` | `devices` | The task queue of core's devices worker, which runs the device calls' retention when the area `devices` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Retention (#8251)") |
+| `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET` | `fleet` | The task queue of core's fleet worker, which clears the texts of expired tmux sends every 5 minutes when the area `fleet-logins` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set (#9527) |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY` | `library` | Python's own variable (`core/settings.py` `temporal_task_queue_library`): the queue the preset writes' activities run on |
 | `SCADBUDDY_ORDERS_CURRENCY` | `USD` | The shop's currency when the setting `orders_currency` has no row (a lot's cost is in it) |
 
@@ -696,8 +697,13 @@ who asked no longer passes the person check: their token no longer registered th
 `fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session}`
 records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`). An
 expired send's text, any machine's, is cleared at each enqueue, each list of commands, each
-fleetd rescan read and each `GET /api/v1/fleet/tmux` (`clearExpiredTexts`), so while any fleetd
-runs it stays at most one `--interval` past its expiry.
+fleetd rescan read and each `GET /api/v1/fleet/tmux` (`clearExpiredTexts`). The same clearing is
+the activity `fleet.clear_expired_texts` (#9527, `internal/fleet/text_expiry.go`), in the workflow
+`FleetTextExpiry`, which the Schedule `scadbuddy-fleet-text-expiry-<queue>` starts every 5 minutes
+(`TextExpiryEvery`) on core's fleet worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`). Core
+makes or updates that Schedule at each start, with the area `fleet-logins` and
+`SCADBUDDY_TEMPORAL_ADDRESS`. So a text stays at most 5 minutes past its expiry, plus one run's
+time, whether or not a fleetd polls or someone reads the Fleet page.
 
 The session `PUT` takes `tmux_pane` (`%` and digits); an ended row clears it. `PUT
 …/rotations/{id}/remote-control {sessions: [{session_id, result, at}]}` merges fleetd's

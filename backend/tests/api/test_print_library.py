@@ -1937,11 +1937,12 @@ def test_a_library_file_s_print_is_in_the_history_once_bambuddy_archives_it(
     library_file(89)
     run_routes()
     slice_routes()
-    queued_again = queue_route(item_id=51)
+    queue_route(item_id=51)
+    # SB spool ids (`recorded_sb_spools`): Print again seeds a plan of those alone.
     response = run_library(
         client,
         89,
-        json={**body(), "filament_plan": {"slots": [{"slot_id": 1, "spool_id": 9}]}},
+        json={**body(), "filament_plan": {"slots": [{"slot_id": 1, "spool_id": 9}], "ids": "sb"}},
     )
     assert response.status_code == 200, response.text
     # The scheduler dispatched the item: Bambuddy made archive 90 and named it on the item.
@@ -2014,11 +2015,22 @@ def test_a_library_file_s_print_is_in_the_history_once_bambuddy_archives_it(
     respx.get(f"{API}/queue/51").mock(return_value=httpx.Response(404, json={"detail": "gone"}))
     assert [item["archive_id"] for item in client.get("/api/v1/prints").json()["items"]] == [90]
 
-    # And it prints again, on the printer and plate it printed on.
-    reprint = client.post("/api/v1/prints/90/reprint", headers=press())
-    assert reprint.status_code == 201, reprint.text
-    sent = json.loads(queued_again.calls.last.request.content)
-    assert sent["archive_id"] == 90 and sent["printer_id"] == 1
+    # #9480: Print again opens the print dialog on the run's own sliced file, seeded
+    # with this print's printer and plate, one copy and the run's spools.
+    again = detail.json()["print_again"]
+    assert (again["library_file_id"], again["library_file_name"], again["sliced"]) == (
+        77,
+        "sliced.gcode.3mf",
+        True,
+    )
+    assert again["output_id"] is None
+    seed = again["seed"]
+    assert (seed["printer_id"], seed["plate_id"], seed["copies"]) == (
+        detail.json()["printer_id"],
+        1,
+        1,
+    )
+    assert [slot["slot_id"] for slot in seed["filament_plan"]["slots"]] == [1]
 
 
 # --- #1751: a library print's progress, as an output's -------------------------------------

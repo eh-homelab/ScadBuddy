@@ -91,6 +91,97 @@ def tower_asked(
     return None if choice is None else choice.enabled
 
 
+def first_value(value: object) -> object:
+    """A setting's value, a list read by its first value."""
+    if isinstance(value, list):
+        return value[0] if value else None
+    return value
+
+
+def setting_flag(value: object) -> bool | None:
+    """A coBool setting's value, ``None`` when it is not stated."""
+    value = first_value(value)
+    if value is None:
+        return None
+    return str(value) not in ("0", "false", "False")
+
+
+def no_sparse_asked(
+    choice: PrimeTowerChoice | None,
+    overrides: Mapping[str, object],
+    template: Mapping[str, object],
+) -> bool:
+    """Whether the slice compacts the prime tower with "No sparse layers", which is when
+    the slicer keeps that option's keep-out and rod band round it.
+
+    The option is the template's ``print_settings``, then the print's ``choice``, then
+    its process ``overrides``, as the slice lays them over each other (#2998: an
+    explicit override wins), and off when none of them states it. The file's own
+    ``wipe_tower_no_sparse_layers`` is never read: the slice loads a process preset with
+    ``--load-settings``, and a loaded process replaces every key of the file's
+    (``update_full_config`` with ``update_all`` in ``src/BambuStudio.cpp`` at
+    v02.08.02.61), and every BBL process preset states ``"0"``
+    (``fdm_process_common.json``). Preview slice 576 of library file 1000001853 (prod,
+    2026-12-02) states ``"1"`` and sliced a tower that the option refuses (slice 578).
+
+    The slicer then compacts the tower, and checks its clearance, only with
+    ``timelapse_type`` not smooth (``"1"``), ``enable_wrapping_detection`` off
+    (``wipe_tower_sparse_layers_skipped`` in ``src/libslic3r/GCode/WipeTower.cpp``) and
+    ``print_sequence`` by layer (``Print::compacted_wipe_tower_clearance_valid`` in
+    ``src/libslic3r/Print.cpp``), all at v02.08.02.61. Those keys are read from the same
+    layers; one the process preset alone sets is not known here, and leaves the option
+    as asked."""
+    tower = tower_asked(choice, overrides)
+    if tower is None:
+        tower = setting_flag(template.get("enable_prime_tower"))
+    if tower is False:
+        return False
+    asked = setting_flag(template.get("wipe_tower_no_sparse_layers")) or False
+    if choice is not None and choice.no_sparse_layers is not None:
+        asked = choice.no_sparse_layers
+    stated = setting_flag(overrides.get("wipe_tower_no_sparse_layers"))
+    if not (stated if stated is not None else asked):
+        return False
+
+    def last(key: str) -> object:
+        value = first_value(overrides.get(key))
+        return value if value is not None else first_value(template.get(key))
+
+    return (
+        str(last("timelapse_type")) != "1"
+        and setting_flag(last("enable_wrapping_detection")) is not True
+        and str(last("print_sequence")) != "by object"
+    )
+
+
+class TowerRequest(Protocol):
+    """What a print asks of the tower: ``PrintRunRequest``, and ``AnalysisRequest``,
+    which carries the run's own (``api/accepted_fixes.py`` ``analysis_request``)."""
+
+    @property
+    def prime_tower(self) -> PrimeTowerChoice | None: ...
+
+    @property
+    def print_sequence(self) -> str | None: ...
+
+    def overrides(self) -> Mapping[str, object]: ...
+
+
+def tower_overrides(request: TowerRequest) -> dict[str, object]:
+    """The request's process overrides over its ``print_sequence`` shorthand, as the slice
+    gets them: the keys that decide the tower the slice builds (``print_run.check_tower``,
+    and the copy laid out for the run, ``send.Target.no_sparse_layers``)."""
+    shorthand = {} if request.print_sequence is None else {"print_sequence": request.print_sequence}
+    return {**shorthand, **request.overrides()}
+
+
+def slice_no_sparse(request: TowerRequest, template: Mapping[str, object]) -> bool:
+    """:func:`no_sparse_asked` for ``request`` over the template's ``print_settings``
+    (``template``): what the send lays the copy out with (``print_run.plan_run``), and
+    what plate fit (SB4001) judges, so the two cannot disagree."""
+    return no_sparse_asked(request.prime_tower, tower_overrides(request), template)
+
+
 def file_tower_overrides(
     stated_off: bool, choice: PrimeTowerChoice | None, overrides: Mapping[str, object] | None
 ) -> dict[str, str]:

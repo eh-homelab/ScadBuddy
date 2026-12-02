@@ -258,14 +258,19 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   and `replate_3mf` keeps no room at send. A print that turns the tower on (its `prime_tower`
   or its `process_overrides`) gets room for one instead (`replate_3mf` `tower_on`), or a
   `PlateFitError` when it does not fit. Plate fit (`analyzers/builtin.py` SB4001) judges
-  the tower as the send does, by the file and `AnalysisRequest.prime_tower` (the run's
-  tower choice, `api/accepted_fixes.py` `analysis_request`). The tower is `render/plate.py`
+  the tower as the send does, by the file, the template's `print_settings` and
+  `AnalysisRequest`'s `prime_tower`, `print_sequence` and `process_overrides` (the run's,
+  `api/accepted_fixes.py` `analysis_request`), its "No sparse layers" by the send's own
+  `prime_tower.slice_no_sparse`. The tower is `render/plate.py`
   `tower_footprint` (#6735): Bambu Studio's own estimate from the plate's filaments, the prime
   volume and the height (a rib-wall square, 36 mm for two filaments on the H2C, 65 mm for
   eight), and with `wipe_tower_no_sparse_layers` the slicer's keep-out (about 100 mm on the
   H2C from objects taller than `nozzle_height`, `plate_profiles.py` `TOWER_KEEP_OUTS`).
   Arrange packs for that keep-out when its `prime_tower` asks for no sparse layers, and the
-  send keeps it when the file states it. The print dialog's own choice is judged before the
+  send keeps it, with the rod band (`TowerFootprint.rod_gap`), when the slice compacts the
+  tower (`send.Target.no_sparse_layers`, from `prime_tower.no_sparse_asked`: the print's
+  choice and process overrides over the template's, never the file's own value, which the
+  slice's process preset replaces). The print dialog's own choice is judged before the
   slice (#6758, `bambuddy/tower_check.py`, `print_run.check_tower`, the check's
   `PrintCheck.prime_tower`): the file laid out as the send lays it out, its towers judged by
   the tower the request chooses (`prime_tower`, `process_overrides`, the template's
@@ -760,8 +765,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   failed on the H2C, whose right nozzle reaches x 25..330, with "Found G-code in
   unprintable area" and T65535; the same file moved to x 75..255 sliced (measured
   2026-11-20, BambuStudio 02.08.02.61). It keeps its tower unless the target's extruders cannot reach it, it stands on
-  its plate's objects' box (#3770), or the file states "No sparse layers" and the tower is
-  inside that keep-out of them (#6735); the tower is judged at the size the slice builds,
+  its plate's objects' box (#3770), or the print asks for "No sparse layers" and the tower
+  is inside that keep-out or rod band of them (#6735, `send.Target.no_sparse_layers`); the tower is judged at the size the slice builds,
   `tower_footprint` with the file's filaments and rib wall (`towers_within_reach`, in
   `bambuddy/send.py` `_laid_out_for`). A sliced file, another
   slicer's, or one past the caps (`layout_of` `as_is`) prints as it is. The headless CLI

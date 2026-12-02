@@ -27,6 +27,7 @@ from scadbuddy.analyzers.model import Analyzer, AnalyzerDiagnostic, Fix, Source,
 from scadbuddy.analyzers.sources import ACCESSED
 from scadbuddy.api.analyzers import _newest_render
 from scadbuddy.api.deps import STATE_ATTR
+from scadbuddy.bambuddy.prime_tower import slice_no_sparse, tower_overrides
 from scadbuddy.bambuddy.uploads import LibraryCopy
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.library.outputs import OutputMeta, OutputStore
@@ -35,6 +36,7 @@ from scadbuddy.render.schema import CustomizerSchema, Parameter, ParamValue
 from scadbuddy.render.split import ColourPart
 from tests.api.conftest import wait_for_job
 from tests.api.test_events import Recorded
+from tests.api.test_print_run_choices import declare_print_settings
 from tests.api.test_send import BASE, configure, make_output
 from tests.bambuddy.conftest import recording
 from tests.support.operations import press
@@ -128,6 +130,33 @@ def test_without_bambuddy_the_geometry_analyzers_run_and_the_rest_say_why(
     assert "SB1001" not in skipped
     kinds = [scope["kind"] for scope in report["scopes"]]
     assert kinds == ["global", "template", "template_version", "configuration", "print"]
+
+
+def test_plate_fit_reads_the_templates_tower_and_the_runs_overrides(
+    client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SB4001 judges "No sparse layers" from what the send reads: the template's
+    ``print_settings`` (the bundled name-keychain states it "1") and the run's process
+    overrides and print sequence (`prime_tower.slice_no_sparse`)."""
+    output_id = make_output(client, model)
+    declare_print_settings(paths, model, {"wipe_tower_no_sparse_layers": "1"})
+    seen: list[tuple[dict[str, object], dict[str, object]]] = []
+
+    def recorded(request: Any, template: dict[str, object]) -> bool:
+        seen.append((tower_overrides(request), dict(template)))
+        return slice_no_sparse(request, template)
+
+    monkeypatch.setattr("scadbuddy.analyzers.builtin.slice_no_sparse", recorded)
+    request = {"process_overrides": {"timelapse_type": "0"}, "print_sequence": "by layer"}
+    report = _run(client, output_id, request=request)
+
+    assert "SB4001" not in {row["id"] for row in report["skipped"]}
+    assert seen == [
+        (
+            {"print_sequence": "by layer", "timelapse_type": "0"},
+            {"wipe_tower_no_sparse_layers": "1"},
+        )
+    ]
 
 
 def test_the_report_is_built_off_the_loop(

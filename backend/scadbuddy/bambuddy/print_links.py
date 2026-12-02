@@ -13,9 +13,10 @@ share both tables (#1750).
 - ``print_sends``: each queue item a run queued, written by its source's ``record()``
   as each plate is queued (`print_source.record_sends`).
 - ``print_reprints``: each queue item ScadBuddy's reprint of an archive queued
-  (`operations.py` ``reprint_run``, #3741), with the archive it reprints. It is not a
-  send: no run queued it, and that archive is linked already, so the library linking
-  pass, a subject's last run and an order's archives never read it. Only `jobs` does.
+  (#3741), with the archive it reprints. Nothing writes it since Print again became a
+  print run (#9480); the rows kept still mark their items. It is not a send: no run
+  queued it, and that archive is linked already, so the library linking pass, a
+  subject's last run and an order's archives never read it. Only `jobs` does.
 - ``print_links``: each archive a subject's print produced. Two ways a link is found
   (``matched_by``): ``queue_item``, the queue item ScadBuddy created reports
   ``archive_id``; ``content_hash``, once the item is gone, an archive whose
@@ -65,7 +66,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Literal, Protocol, Self
+from typing import Any, Literal, Self
 
 from psycopg import AsyncConnection, Connection
 from psycopg.errors import LockNotAvailable
@@ -212,22 +213,6 @@ def record_lan_start_in(conn: Connection[DictRow], link: LanArchiveLink) -> bool
         (link.archive_id, link.run_id, link.subtask_name),
     ).fetchone()
     return row is not None
-
-
-class PrintReprint(BaseModel):
-    """A queue item ScadBuddy's reprint of an archive queued (#3741)."""
-
-    queue_item_id: int
-    #: The archive it reprints, which is linked to the subject.
-    archive_id: int
-
-
-class ReprintRecorder(Protocol):
-    """Where the queue item ScadBuddy's reprint queued is recorded: `PrintLinkStore` in
-    the API, `crud.print.RemoteReprints` in the print worker, which reaches no SQL for
-    it (#3741, #5295)."""
-
-    async def record_reprint(self, subject: PrintSubject, reprint: PrintReprint) -> None: ...
 
 
 #: How a job was found to be ScadBuddy's (#3741): a record of its queue item (the send a
@@ -745,11 +730,6 @@ class PrintLinkStore:
         twice changes nothing: the first record is kept."""
         await asyncio.to_thread(self._record_sends, subject, list(sends))
 
-    async def record_reprint(self, subject: PrintSubject, reprint: PrintReprint) -> None:
-        """Record the queue item ScadBuddy's reprint of an archive of ``subject`` queued
-        (#3741). Recording it twice changes nothing: the first record is kept."""
-        await asyncio.to_thread(self._record_reprint, subject, reprint)
-
     async def sends_for(self, subject: PrintSubject) -> list[PrintSend]:
         """The subject's sends, in the order they were recorded."""
         return await asyncio.to_thread(self._sends_for, subject)
@@ -941,14 +921,6 @@ class PrintLinkStore:
                     )
                     for send in sends
                 ],
-            )
-
-    def _record_reprint(self, subject: PrintSubject, reprint: PrintReprint) -> None:
-        with self._pool.connection() as conn:
-            conn.execute(
-                "INSERT INTO print_reprints (queue_item_id, subject, archive_id)"
-                " VALUES (%s, %s, %s) ON CONFLICT (queue_item_id) DO NOTHING",
-                (reprint.queue_item_id, subject.key, reprint.archive_id),
             )
 
     def _sends_for(self, subject: PrintSubject, run_id: str | None = None) -> list[PrintSend]:

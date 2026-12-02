@@ -27,10 +27,12 @@ from scadbuddy.bambuddy.filaments import (
     FilamentPlan,
     fold_plates,
 )
-from scadbuddy.bambuddy.models import Printer
+from scadbuddy.bambuddy.models import Printer, ProcessValue
 from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.prime_tower_choice import PrimeTowerChoice
+from scadbuddy.bambuddy.process_overrides import ProcessOverrides, normalised_overrides
 from scadbuddy.bambuddy.resolver import TIERS, PrintChoices, printer_preset_name
+from scadbuddy.library.catalogue import PrintSequence
 from scadbuddy.library.outputs import OutputMeta
 from scadbuddy.render.geometry import GeometryAnalysis
 from scadbuddy.render.plate import PlateGeometry
@@ -91,9 +93,19 @@ class AnalysisRequest(BaseModel):
     #: room for a tower over a file that states it off (#3770) only when this turns it on,
     #: as the send does. Omitted leaves the tower to the file.
     prime_tower: PrimeTowerChoice | None = None
+    #: The print's ``print_sequence`` (`PrintRunRequest.print_sequence`), which decides
+    #: with the next whether the slice compacts the tower ("No sparse layers",
+    #: `prime_tower.slice_no_sparse`), as plate fit judges it.
+    print_sequence: PrintSequence | None = None
+    #: The print's process overrides (#2998, `PrintRunRequest.process_overrides`).
+    process_overrides: ProcessOverrides | None = None
     #: What reading a library file's 3MF for the mesh checks may spend (#2087), each
     #: omitted budget the setting's; none past its ceiling.
     read_budget: ReadBudgetOverride | None = None
+
+    def overrides(self) -> dict[str, ProcessValue]:
+        """``process_overrides`` as the run takes them (`PrintRunRequest.overrides`)."""
+        return normalised_overrides(self.process_overrides) or {}
 
     @model_validator(mode="after")
     def _one_plate_is_plate_id(self) -> AnalysisRequest:
@@ -235,6 +247,10 @@ class AnalysisContext:
     choices: PrintChoices | None = None
     choices_origin: Literal["request", "remembered"] = "request"
     unavailable: dict[InputName, str] = field(default_factory=dict)
+    #: The template's ``print_settings`` as the print run reads them
+    #: (`OutputSource.print_settings`); none for a library file or a model.json that
+    #: refuses them.
+    print_settings: dict[str, ProcessValue] = field(default_factory=dict)
     base: BaseProfile = field(default_factory=BaseProfile)
 
     def has(self, name: InputName) -> bool:
