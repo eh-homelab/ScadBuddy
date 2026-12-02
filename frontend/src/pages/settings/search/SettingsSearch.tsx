@@ -3,7 +3,7 @@ import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardE
 import { useNavigate } from 'react-router'
 import { Input } from '@/components/ui/input'
 import { useSettingsCache } from '../cache'
-import { CollapseContext } from '../collapseState'
+import { CollapseContext, useReveal } from '../collapseState'
 import type { SettingsSection } from '../registry'
 import { scrollPaneTo } from '../sectionNav'
 import { buildIndex, controlId, searchSettings, type SearchEntry } from './index'
@@ -18,9 +18,8 @@ const HIT_MS = 2000
 
 const FOCUSABLE = 'input, select, textarea, button, [tabindex]'
 
-/** The control with `id`, once it is in the page and not inside a hidden area. */
-function visibleControl(id: string): HTMLElement | null {
-  const element = document.getElementById(id)
+/** The control with `id`, once it is in the page and not inside a hidden area or a folded section. */
+function visibleControl(element: HTMLElement | null): HTMLElement | null {
   return element && !element.closest('[hidden]') ? element : null
 }
 
@@ -28,13 +27,20 @@ function visibleControl(id: string): HTMLElement | null {
  * Waits for the control `id`, then scrolls the Settings pane to it, focuses it and marks it
  * with `data-search-hit` for `HIT_MS`. Returns a function that stops all of that.
  */
-function highlightWhenThere(id: string): () => void {
+function highlightWhenThere(id: string, sectionId: string, reveal: (id: string) => void): () => void {
   let poll: number | undefined
   let clear: number | undefined
   let marked: HTMLElement | null = null
   const started = Date.now()
+  let revealed = false
   const attempt = () => {
-    const element = visibleControl(id)
+    const found = document.getElementById(id)
+    const element = visibleControl(found)
+    // A folded section keeps its address, so no hash change unfolds it: unfold it here.
+    if (found && !element && !revealed) {
+      revealed = true
+      reveal(sectionId)
+    }
     if (!element) {
       if (Date.now() - started < WAIT_MS) poll = window.setTimeout(attempt, POLL_MS)
       return
@@ -71,6 +77,7 @@ export function SettingsSearch({
   children?: ReactNode
 }) {
   const navigate = useNavigate()
+  const reveal = useReveal()
   const docs = useSettingsCache().settings?.docs
   const empty = useContext(CollapseContext)?.empty
   const index = useMemo(() => buildIndex(sections, docs ?? {}, (id) => empty?.has(id) ?? false), [sections, docs, empty])
@@ -78,6 +85,8 @@ export function SettingsSearch({
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const results = useMemo(() => searchSettings(index, query).slice(0, SHOWN_MAX), [index, query])
+  // The index can change under the same query; the highlighted row stays in the list.
+  const current = Math.max(0, Math.min(active, results.length - 1))
   const searching = query.trim() !== ''
   const listId = useId()
   const optionId = (position: number) => `${listId}-${position}`
@@ -98,7 +107,7 @@ export function SettingsSearch({
     onOpen?.()
     void navigate(entry.href)
     const section = sections.find((s) => s.id === entry.sectionId)
-    if (entry.kind === 'setting' && section && entry.key) stop.current = highlightWhenThere(controlId(section, entry.key))
+    if (entry.kind === 'setting' && section && entry.key) stop.current = highlightWhenThere(controlId(section, entry.key), section.id, reveal)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -112,10 +121,10 @@ export function SettingsSearch({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       const step = event.key === 'ArrowDown' ? 1 : -1
-      setActive((active + step + results.length) % results.length)
+      setActive((current + step + results.length) % results.length)
     } else if (event.key === 'Enter') {
       event.preventDefault()
-      const entry = results[active]
+      const entry = results[current]
       if (entry) open(entry)
     }
   }
@@ -133,7 +142,7 @@ export function SettingsSearch({
             aria-autocomplete="list"
             aria-expanded={listing}
             aria-controls={listing ? listId : undefined}
-            aria-activedescendant={listing ? optionId(active) : undefined}
+            aria-activedescendant={listing ? optionId(current) : undefined}
             autoComplete="off"
             spellCheck={false}
             placeholder="Search settings"
@@ -175,11 +184,11 @@ export function SettingsSearch({
               key={`${entry.href}|${entry.kind}|${entry.key ?? entry.title}`}
               id={optionId(position)}
               role="option"
-              aria-selected={position === active}
+              aria-selected={position === current}
               // Keeps the focus in the field, so the arrow keys go on working.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => open(entry)}
-              onMouseMove={() => position !== active && setActive(position)}
+              onMouseMove={() => position !== current && setActive(position)}
               className="cursor-pointer rounded-md px-2 py-1.5 aria-selected:bg-accent aria-selected:text-accent-foreground"
             >
               <span className="block text-sm leading-snug font-medium">{entry.title}</span>

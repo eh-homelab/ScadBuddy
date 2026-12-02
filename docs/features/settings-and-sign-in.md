@@ -27,8 +27,9 @@ SQL, such as `filament_shopping_auto_add_empty` (`backend/scadbuddy/filament/sho
 `filament_auto_add_unknown_rfid` (`backend/scadbuddy/filament/rfid_mode.py`, #7156). Every other
 setting is read through the settings store.
 
-Settings has a search field above the area list. It finds each documented setting by its
-title, help text, key and place, and each section and listed control. A result opens its
+Settings has a search field above the area list. It finds each setting that has a
+control, in Settings or on another page, by its title, help text, key and place, and each
+section and listed control. A result opens its
 area and section, then scrolls to the setting's control, focuses it and rings it for two
 seconds. Keys with no control in Settings are listed in `coverage.ts` with their reason:
 set by the deployment (About lists them), edited on another page (the result opens that

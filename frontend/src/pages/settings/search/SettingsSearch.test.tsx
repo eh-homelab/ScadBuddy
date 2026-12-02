@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Section } from '../controls'
 import { useReportDirty } from '../dirty'
 import type { SettingsSection } from '../registry'
-import { renderSettingsShell } from '../testing'
+import { renderSettingsSection, renderSettingsShell } from '../testing'
+import { SettingsSearch } from './SettingsSearch'
 
 // The search field in the Settings column: results replace the area list, Enter opens a
 // result, and a setting's own control is focused and marked once it is in the page.
@@ -128,5 +129,52 @@ describe('SettingsSearch', () => {
     expect(option).toHaveTextContent('Filament › Labels')
     await user.keyboard('{Enter}')
     expect(await screen.findByText('Outside Settings')).toBeInTheDocument()
+  })
+
+  it('unfolds a folded section whose address is already open, then focuses the control', async () => {
+    const user = userEvent.setup()
+    renderSettingsShell(sections, { route: '/settings/library#rendering' })
+    const control = await screen.findByLabelText('Render timeout')
+    await waitFor(() => expect(control).toBeVisible())
+    await user.click(screen.getByText('Rendering', { selector: 'h3 button' }))
+    expect(control).not.toBeVisible()
+    await user.type(await field(), 'render timeout')
+    await screen.findByRole('listbox')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(control).toBeVisible())
+    await waitFor(() => expect(control).toHaveFocus())
+    expect(control).toHaveAttribute('data-search-hit')
+  })
+
+  it('keeps the active row inside the list when the index shrinks under the same query', async () => {
+    const user = userEvent.setup()
+    const two: readonly SettingsSection[] = [
+      { id: 'zebra-a', area: 'general', title: 'Zebra one', order: 10, Component: () => null },
+      { id: 'zebra-b', area: 'general', title: 'Zebra two', order: 20, Component: () => null },
+    ]
+    function Harness() {
+      const [list, setList] = useState(two)
+      return (
+        <>
+          <button onClick={() => setList(two.slice(0, 1))}>Shrink</button>
+          <SettingsSearch sections={list} />
+        </>
+      )
+    }
+    renderSettingsSection(<Harness />)
+    const input = await field()
+    await user.type(input, 'zebra')
+    const before = within(await screen.findByRole('listbox')).getAllByRole('option')
+    await user.keyboard('{ArrowUp}')
+    expect(before.at(-1)).toHaveAttribute('aria-selected', 'true')
+    expect(before.length).toBeGreaterThan(1)
+    await user.click(screen.getByRole('button', { name: 'Shrink' }))
+    const options = within(screen.getByRole('listbox')).getAllByRole('option')
+    expect(options).toHaveLength(before.length - 1)
+    expect(input).toHaveAttribute('aria-activedescendant', options.at(-1)?.id)
+    expect(options.at(-1)).toHaveAttribute('aria-selected', 'true')
+    await user.click(input)
+    await user.keyboard('{Enter}')
+    expect(screen.queryByRole('listbox')).toBeNull()
   })
 })
