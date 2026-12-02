@@ -30,6 +30,40 @@ the remembered ones, or an order item's print its quote's, and names those of th
 output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
 storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
+The printer is a choice in the summary row, in Simple and in Advanced. While Bambuddy is
+set up, the list also holds Bambuddy's virtual printers, each by its own name with its
+mode beside it (#9494, the owner's decision of 2026-12-01, which reverses #4972). The
+server lists the enabled, running ones (`ChoicesView.virtual_printers`,
+`printers/virtual_dispatch.py` `virtual_targets`) and gives a `reason` for one that cannot
+take a print: a proxy virtual printer, one with no target, one whose target has no LAN
+access code, one with no address, or any one while the backends are not the native ones
+(`NEEDS_NATIVE_REFUSAL`). The dialog shows that one but does not let it be chosen. Off
+the native backends every read that names one (the dialog's check, Arrange, a quote) is
+refused as a run is (`print_run._named`, `VIRTUAL_NEEDS_NATIVE`), never judged as its
+target over Bambuddy's path. The strip and the hot path's health still count no virtual printer as hardware.
+
+A run on a virtual printer needs the native backends. `print_run.run_route` plans it on
+its target's registry row and fresh LAN report (`RunRoute.via` is the virtual printer),
+whatever path the target prefers. `PrintRunWorkflow._print_virtual` (behind
+`VIRTUAL_PATCH`) slices every plate, then hands each plate copy to the virtual printer
+(`printers/print_activities.py` `lan_hand_over`). That is the native LAN path that Bambu
+Studio uses: an FTPS upload and an MQTT `project_file` with the trays mapped from the
+target's report, sent to the virtual printer's `remote_interface_ip`, else its `bind_ip`
+unless that is 0.0.0.0. The target's access code opens it, and the TLS check is against
+Bambuddy's CA (`GET /api/v1/virtual-printers/ca-certificate`, `printers/lan.py`
+`ca_context`), since a virtual printer makes a new leaf certificate at each start. A copy
+counts as handed over once the upload is complete: Bambuddy then queues, archives or
+holds the file for review, by the virtual printer's mode. The run succeeds with one
+`HandedOver` per copy, and the dialog says where Bambuddy keeps it
+(`components/print/QueuedPanel.tsx`). Measured in Bambuddy v1.3.2 (commit
+[b7d894b5](https://github.com/maziggy/bambuddy/tree/b7d894b57c0a373f66dc0de49680865b02b3aae5/backend/app/services/virtual_printer),
+read 2026-12-01): `ftp_server.py` `cmd_STOR` answers 226 only after the file is on disk
+and opens as a ZIP, and then calls the mode's handler. `mqtt_server.py`
+`_send_print_response` acks `project_file` with `result` `SUCCESS` and `gcode_state`
+`PREPARE`, and no later report says `RUNNING`. A queue virtual printer takes the options
+under the uploaded file's name (`file`) for 5 s after the upload. A late or missing ack
+adds the warning `virtual-options-not-taken`.
+
 ## Code
 
 - UI: `frontend/src/components/PrintPicker.tsx:370` (design notes `:141-163`), steps in
@@ -61,7 +95,8 @@ storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes 
 
 - Backend: `backend/tests/test_print_workflow.py`, `test_print_native_workflow.py`,
   `test_slice_replay.py`, `backend/tests/slicing/`, `backend/tests/api/test_slice_workflow.py`,
-  `backend/tests/analyzers/`.
+  `backend/tests/analyzers/`, `backend/tests/printers/test_virtual_dispatch.py` (virtual
+  printers).
 - Rust: `workers/rust/crates/sb-slicer/tests/`.
 - e2e: `frontend/e2e/print.spec.ts`, `print-nozzle-plan.spec.ts`.
 
@@ -79,3 +114,6 @@ storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes 
 - Accepted analyzer fixes go with a single print, with each file of a batch's Queue all
   ([#9479](https://github.com/eh-homelab/ScadBuddy/issues/9479)), and with a quote and an
   order item's print ([#9492](https://github.com/eh-homelab/ScadBuddy/issues/9492)).
+- A print handed to a Bambuddy virtual printer is not followed after the hand-over, and
+  its spool use is not booked
+  ([#9500](https://github.com/eh-homelab/ScadBuddy/issues/9500)).

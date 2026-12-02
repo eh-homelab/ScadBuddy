@@ -99,6 +99,8 @@ WarningKind = Literal[
     # it is kept for clients that key on it (#4600 review).
     "rack-left-to-bambuddy",
     "rack-manual-partial",
+    # #9494: a virtual printer took the file but did not answer its project_file.
+    "virtual-options-not-taken",
     # #6876: a rack group ranked as not abrasive while Glow could not be checked on a
     # slot's spool; it names each slot and why.
     "rack-glow-unchecked",

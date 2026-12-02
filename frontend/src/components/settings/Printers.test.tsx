@@ -261,9 +261,9 @@ describe('PrintersPanel (#3823)', () => {
     expect(status).toHaveTextContent('withholds the access code')
     const virtual = await screen.findByRole('listitem', { name: 'Printer H2C Virtual' })
     expect(virtual).toHaveTextContent('Bambuddy virtual printer → 3DP-31B-598 (queue)')
-    expect(virtual).toHaveTextContent('Not a printer to print on')
+    expect(virtual).toHaveTextContent('handed to Bambuddy')
     expect(virtual).not.toHaveTextContent('No longer in Bambuddy')
-    // Not a print target: no path, no LAN form, nothing to link.
+    // No path, no LAN form, nothing to link: a print on it goes to its target's plan.
     expect(within(virtual).queryByRole('combobox')).toBeNull()
     expect(within(virtual).queryByRole('form')).toBeNull()
     const garage = screen.getByRole('listitem', { name: GARAGE })

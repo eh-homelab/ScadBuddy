@@ -974,11 +974,11 @@ def test_a_quote_naming_a_disagreeing_printer_is_refused_before_it_starts(
     assert "disagreeing printer" in refused.json()["detail"]
 
 
-def test_a_quote_naming_a_virtual_printer_is_refused_before_it_starts(
+def test_a_quote_naming_a_virtual_printer_with_no_target_is_refused_before_it_starts(
     native_app: TestClient, model: str, fake_lan: FakeLan
 ) -> None:
-    """#4551 review, #4747: a Bambuddy virtual printer is no print target, so a quote
-    naming one is the check's 422 too."""
+    """#4551 review, #9494: a Bambuddy virtual printer is planned on its target, so a
+    quote naming one with no target is the check's 422 too."""
     row = lan_row(native_app, fake_lan)
     path, body = _quote_body(native_app, model, row)
     virtual = _printers(native_app).store.create(
