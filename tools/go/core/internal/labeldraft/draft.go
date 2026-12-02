@@ -339,10 +339,10 @@ func pickType(all []Type, codeType, material, brand, subtype *string, colourName
 		if a.weighs != b.weighs {
 			return a.weighs
 		}
-		if a.name != b.name {
-			return a.name > b.name
+		if an, bn := shown(a.name), shown(b.name); an != bn {
+			return an > bn
 		}
-		return a.dist < b.dist
+		return shown(1-a.dist/100) > shown(1-b.dist/100)
 	}
 	var found []scored
 	for _, t := range all {
@@ -393,6 +393,16 @@ func pickType(all []Type, codeType, material, brand, subtype *string, colourName
 	name := typeName(best.t)
 	return &picked{row: best.t, match: &Match{Text: text, ID: &best.t.ID, Name: &name, Score: scoreOf(best),
 		Exact: best.name == 1 && len(others) == 0, Others: others}}
+}
+
+// shown is a score as the person sees it, rounded as the match's score is. Types tie when their
+// shown scores are equal. A colour's score is 1 - distance/100, so its distance is compared on
+// that scale. No colour to compare (an infinite distance) stays as it is.
+func shown(v float64) float64 {
+	if math.IsInf(v, 0) {
+		return v
+	}
+	return round(v)
 }
 
 // same says whether a matched id (nil: none matched) allows a type's id.

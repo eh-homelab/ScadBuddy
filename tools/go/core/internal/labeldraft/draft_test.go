@@ -87,6 +87,32 @@ func TestTiedTypesAreOthersAndTheMatchIsNotExact(t *testing.T) {
 	}
 }
 
+// Types whose colours both show the same score tie: the match is not exact, and the other
+// type is a choice. A type whose colour shows a lower score does not tie.
+func TestTypesWhoseScoresShowTheSameTie(t *testing.T) {
+	grey := func(id, sub, rgba string) Type {
+		return Type{ID: id, Code: id, ColourName: "Grey", Rgba: rgba, MaterialID: "pla",
+			BrandID: ptr("bambu"), SubtypeID: ptr(sub), LabelWeightG: 1000, DiameterMM: 1.75}
+	}
+	label := Label{Brand: ptr("Bambu Lab"), Material: ptr("PLA"), ColourName: ptr("Grey"), Rgba: ptr("#808080FF")}
+	// Distances of about 0.58 and 0.97 from the label: both show 0.99.
+	near, nearer := grey("t-basic-grey", "basic", "#818080FF"), grey("t-matte-grey", "matte", "#808180FF")
+	for _, order := range [][]Type{{near, nearer}, {nearer, near}} {
+		c := catalog
+		c.Types = order
+		m := Build(c, label, nil).Matches.Type
+		if m == nil || *m.ID != "t-basic-grey" || m.Exact || len(m.Others) != 1 || m.Others[0].ID != "t-matte-grey" {
+			t.Fatalf("the types tie: %+v", m)
+		}
+	}
+	// A distance of several units shows a lower score: that type is not a choice.
+	c := catalog
+	c.Types = []Type{grey("t-basic-grey", "basic", "#818080FF"), grey("t-silk-grey", "silk", "#8A8080FF")}
+	if m := Build(c, label, nil).Matches.Type; m == nil || *m.ID != "t-basic-grey" || len(m.Others) != 0 {
+		t.Fatalf("one type is best: %+v", m)
+	}
+}
+
 func TestADraftWithNoTypeCarriesTheLabel(t *testing.T) {
 	a := Build(catalog, Label{Brand: ptr("Polymaker"), Material: ptr("PETG"), Variant: ptr("Glow"), ColourName: ptr("Black"),
 		WeightG: ptr(1000.4), DiameterMM: ptr(2.85), NozzleTempMin: ptr(260.0), NozzleTempMax: ptr(230.0),
