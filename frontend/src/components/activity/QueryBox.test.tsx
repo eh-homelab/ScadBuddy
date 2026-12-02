@@ -23,12 +23,15 @@ const fields: QueryField[] = [
 
 function setup(initial = '', list = fields) {
   const onChange = vi.fn()
+  let setFields: (next: QueryField[]) => void = () => {}
   function Host() {
     const [value, setValue] = useState(initial)
+    const [current, setCurrent] = useState(list)
+    setFields = setCurrent
     return (
       <QueryBox
         value={value}
-        fields={list}
+        fields={current}
         label="Search activity"
         onChange={(text, opts) => {
           onChange(text, opts)
@@ -40,7 +43,7 @@ function setup(initial = '', list = fields) {
   const user = userEvent.setup()
   render(<Host />)
   const box = screen.getByRole('combobox', { name: 'Search activity' })
-  return { user, onChange, box: box as HTMLInputElement }
+  return { user, onChange, box: box as HTMLInputElement, setFields: (next: QueryField[]) => act(() => setFields(next)) }
 }
 
 function options() {
@@ -188,5 +191,89 @@ describe('QueryBox', () => {
     expect(screen.getByText('Ctrl+Space')).toBeInTheDocument()
     await user.click(box)
     expect(screen.queryByText('Ctrl+Space')).toBeNull()
+  })
+
+  it('lists nothing, and Enter does nothing, until the values answer', async () => {
+    const never: QueryField = { key: 'tool', label: 'Tool', values: () => new Promise(() => {}) }
+    const { user, box, onChange } = setup('', [never, ...fields])
+    await user.click(box)
+    await user.keyboard('{Control>} {/Control}')
+    expect(options()).toHaveLength(4)
+    await user.keyboard('tool:')
+    expect(screen.queryByRole('option')).toBeNull()
+    onChange.mockClear()
+    await user.keyboard('{Enter}')
+    expect(box).toHaveValue('tool:')
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('closes when a space ends the value', async () => {
+    const { user, box } = setup()
+    await user.type(box, 'status:fai')
+    await screen.findByRole('option', { name: /Failed/ })
+    await user.keyboard(' ')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await user.keyboard('{Control>} {/Control}')
+    expect(options()).toHaveLength(3)
+  })
+
+  it('closes when the values cannot be read', async () => {
+    const broken: QueryField = { key: 'tool', label: 'Tool', values: () => Promise.reject(new Error('down')) }
+    const { user, box } = setup('', [broken])
+    await user.type(box, 'tool:')
+    await act(async () => {})
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(box).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('refreshes an open list when the fields change', async () => {
+    const { user, box, setFields } = setup()
+    await user.click(box)
+    await user.keyboard('{Control>} {/Control}')
+    expect(options()).toHaveLength(3)
+    setFields([...fields, { key: 'printer', label: 'Printer', values: fixed([]) }])
+    expect(options().map((o) => o.textContent)).toContain('printer:Printer')
+  })
+
+  it('ArrowUp from the first option wraps to the last', async () => {
+    const { user, box } = setup()
+    await user.type(box, 'status:')
+    await screen.findByRole('option', { name: /Succeeded/ })
+    await user.keyboard('{ArrowUp}')
+    expect(box).toHaveAttribute('aria-activedescendant', options()[1]?.id)
+    await user.keyboard('{Enter}')
+    expect(box).toHaveValue('status:failed ')
+  })
+
+  it('Tab with no list open moves focus as ever', async () => {
+    const onChange = vi.fn()
+    render(
+      <>
+        <QueryBox value="status:failed" fields={fields} label="Q" onChange={onChange} />
+        <button type="button">Next</button>
+      </>,
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('combobox', { name: 'Q' }))
+    await user.keyboard('{Tab}')
+    expect(screen.getByRole('button', { name: 'Next' })).toHaveFocus()
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('"/" typed in another input stays there', async () => {
+    const onChange = vi.fn()
+    render(
+      <>
+        <QueryBox value="" fields={fields} label="Q" onChange={onChange} />
+        <input aria-label="Other" />
+      </>,
+    )
+    const user = userEvent.setup()
+    const other = screen.getByRole('textbox', { name: 'Other' })
+    await user.click(other)
+    await user.keyboard('/')
+    expect(other).toHaveFocus()
+    expect(other).toHaveValue('/')
+    expect(onChange).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { activeDialog } from '../../agent/dom'
 import { isTyping } from '../../lib/isTyping'
 import { quote, tokenize } from '../../lib/queryTokens'
@@ -117,17 +117,26 @@ export function QueryBox({
     setItems([])
   }
 
-  /** Lists what fits the word at the caret; `force` opens the list for keys too (Ctrl+Space). */
+  /**
+   * Lists what fits the word at the caret; `force` opens the list for keys too (Ctrl+Space).
+   * A value list starts empty until its field answers, so no earlier list can be accepted.
+   */
   function suggest(next: string, caret: number, force: boolean) {
     const context = contextAt(next, caret, fields)
     const mine = ++lookups.current
     if (context.mode === 'key') {
-      if (!force && !open) return
+      // Typing past a word (a space) ends the completion; Ctrl+Space starts it again.
+      if (!force && (!open || context.prefix === '')) {
+        close()
+        return
+      }
       setItems(keyItems(fields, context.prefix))
       setActive(0)
       setOpen(true)
       return
     }
+    setItems([])
+    setActive(0)
     setOpen(true)
     const { field, prefix } = context
     void field.values(prefix).then(
@@ -137,10 +146,16 @@ export function QueryBox({
         setActive(0)
       },
       () => {
-        if (mine === lookups.current) setItems([])
+        if (mine === lookups.current) close()
       },
     )
   }
+
+  // New fields (the facets loaded, a kind chosen) refresh an open list.
+  const refresh = useEffectEvent(() => {
+    if (open && input.current) suggest(text, input.current.selectionStart ?? text.length, true)
+  })
+  useEffect(() => refresh(), [fields])
 
   function accept(item: Item) {
     const box = input.current
@@ -179,6 +194,7 @@ export function QueryBox({
     observer.observe(list, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-selected'] })
     return () => observer.disconnect()
   }, [list])
+  // cmdk scrolls only on its own key handling, not when its `value` is set from here.
   useEffect(() => {
     if (ids.option) document.getElementById(ids.option)?.scrollIntoView?.({ block: 'nearest' })
   }, [ids.option])
