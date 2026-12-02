@@ -534,8 +534,12 @@ class CatalogStore:
             sets.append("empty_weight_basis = 'person'")
         if isinstance(patch, m.ColourPatch) and "rgba" in columns:
             if "rgba_basis" not in columns:
-                # A person's hex with no basis named is a guess (#8070).
-                sets.append("rgba_basis = 'approximate'")
+                # A person's new hex with no basis named is a guess (#8070). The same hex sent
+                # again keeps its basis, so a caller that echoes the row downgrades nothing.
+                sets.append(
+                    "rgba_basis = CASE WHEN rgba = %s THEN rgba_basis ELSE 'approximate' END"
+                )
+                values.append(patch.rgba)
             elif patch.rgba_basis == "corrected" and "vendor_rgba" not in columns:
                 # The maker's hex the correction replaces stays beside it (#8070). SET reads
                 # the row as it was.

@@ -577,6 +577,9 @@ def test_a_new_hex_with_no_basis_is_approximate(pg_pool: PgPool) -> None:
     assert isinstance(made, Colour) and made.rgba_basis == "official"
     store.update("colours", made.id, ColourPatch.model_validate({"name": "Jade"}))
     assert _one(pg_pool, "Jade").rgba_basis == "official"
+    # The same hex sent again (a caller that echoes the row) keeps the basis.
+    store.update("colours", made.id, ColourPatch.model_validate({"rgba": "#FFFFFF"}))
+    assert _one(pg_pool, "Jade").rgba_basis == "official"
     store.update("colours", made.id, ColourPatch.model_validate({"rgba": "#FEFEFE"}))
     assert _one(pg_pool, "Jade").rgba_basis == "approximate"
 

@@ -58,6 +58,8 @@ const FILE_READ_MAX = 25 * 1024 * 1024
 // `write`, the same as filament_type_upsert and filament_spool_upsert, which take `properties` too.
 
 const PROPERTY_KEY = /^[a-z][a-z0-9_]{0,63}$/
+/** The most keys one write names (`entities/properties.py` `MAX_KEYS`). */
+const MAX_KEYS = 200
 // The backend counts code points, and refuses U+0000.
 const codePoints = (max: number) => (s: string) => [...s].length <= max
 const noNul = (s: string) => !s.includes('\u0000')
@@ -68,7 +70,7 @@ const propertyValue = z.union([propertyString(2000), z.number().finite(), z.bool
 /** A properties patch: each key to its new value, `null` removes it. */
 export const propertySet = z
   .record(z.string().regex(PROPERTY_KEY, 'a key is `^[a-z][a-z0-9_]{0,63}$`'), propertyValue.nullable())
-  .refine((set) => Object.keys(set).length > 0 && Object.keys(set).length <= 200, 'give 1 to 200 keys')
+  .refine((set) => Object.keys(set).length > 0 && Object.keys(set).length <= MAX_KEYS, `give 1 to ${MAX_KEYS} keys`)
 
 export type PropertySet = z.infer<typeof propertySet>
 
@@ -84,7 +86,7 @@ const propertyDetail = z
       })
       .strict(),
   )
-  .refine((detail) => Object.keys(detail).length <= 200, 'give up to 200 keys')
+  .refine((detail) => Object.keys(detail).length <= MAX_KEYS, `give up to ${MAX_KEYS} keys`)
 
 /** The rules every property write follows, for a tool's description. */
 export const PROPERTY_RULES =
