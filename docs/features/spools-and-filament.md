@@ -899,6 +899,8 @@ for one GPS fix and takes a still of the preview (`capture('nfc')`), which uses 
 stores the photo, reads any code in it and lists it under "Codes scanned". Then it posts the read
 with `image` (the stored photo's `{key, media_type}`, never its bytes) and `location`. The fix
 waits at most `LOCATION_WAIT_MS`. `READ_PHOTO_WAIT_MS` bounds how long a tap waits for its photo.
+With "Open what I scan at once" on and the camera on, the page opens the result only after that
+wait.
 A photo or a fix that is refused, fails or comes late is left out, and the read goes without it.
 A photo that comes after that wait is not on the read, but it is still stored and listed under
 "Codes scanned". Core checks the photo and the place before it records anything
@@ -937,6 +939,32 @@ job is never cancelled or expired: it ends with the write's result (its read-bac
 page's error), or, when none comes within 10 minutes of the backup, `failed` with `result.code`
 `no_read_back` (the tag may hold the new records, and its backup can restore it). The agent
 waits for either.
+
+OpenPrintTag tags (#8067; plan `docs/superpowers/plans/2026-12-02-openprinttag.md`) are ISO
+15693 (NFC-V) tags in the
+[OpenPrintTag format @ 9794821](https://github.com/OpenPrintTag/openprinttag-specification/tree/979482192cd38f98066d4e64377c224d47810b14):
+an NDEF record of type `application/vnd.openprinttag` that holds CBOR maps. A read of one goes
+through `POST /filament/tags/reads` as any NDEF read does. Core decodes the record and adds
+`openprinttag` to the answer, keeps the record's bytes as a blob with the read's history row,
+and, for a tag no spool holds, makes the draft from the tag's fields
+(`tools/go/core/README.md`, area `filament-tag-reads`). The scan page shows the decoded fields
+in an "On the OpenPrintTag tag" card, as it shows a Bambu read, with the filament left by the
+tag (its full weight less its `consumed_weight`). The ScadBuddy app reads an NFC-V tag's NDEF
+message from Android's cache, else from the raw blocks (READ MULTIPLE BLOCKS, else READ SINGLE
+BLOCK, each tried again); after it puts a stopped write's old bytes back, it reads the tag
+again and does not take the cache. In the app, the card of a spool that holds an OpenPrintTag tag has
+"Write the used weight to the tag". The app reads the tag's memory, core plans the aux blocks
+that change (`POST /filament/tags/openprinttag/consumed-weight`, from the spool's
+`grams_left`), and the app writes only those blocks. Before the write, the app reads the tag
+again and checks that each block comes after the tag's headers (the capability container and
+the NDEF headers before the OpenPrintTag payload), is in the aux region, is not locked, and
+holds the old bytes core planned from.
+After the write, it reads every block back. A write of more than one block keeps an undo
+journal on the phone; when it stops part way, the next tap of that tag puts the old bytes back.
+When they do not all read back, the phone says so and keeps the journal for the tap after.
+When a block of the journal does not read at a tap, the phone puts nothing back, says so and
+keeps the journal for the tap after.
+The write is not in the tag's history.
 
 ### A spool draft from a photo of its label (#8069)
 
@@ -1151,6 +1179,53 @@ A catalog value and a catalog colour say where they come from and how exact they
   (`frontend/src/components/entities/ValueSources.tsx`).
 - Agent: `entity_property_set` takes `detail` (`agent/src/tools/entities.ts`).
 
+### Material filters, compare and my collection (#8071)
+
+Plan: [2026-12-02-material-filters.md](../superpowers/plans/2026-12-02-material-filters.md).
+The finder reads the materials catalog and `GET /entity-kinds/material/properties?detail=true`:
+each material's values, and each value's unit, method and basis by ref and key (`details`; a
+value with no detail is left out, and the read without `detail` answers as before;
+`backend/scadbuddy/api/entity_properties.py` `list_kind_properties`). The compare reads the
+two materials' own properties. My collection reads the spools, the brands and the colours
+catalog. Each view reads when it opens and again on "Read again"; an edit in the list below
+does not reach it on its own.
+
+- The use flags are boolean keys of the `material` schema: `fibre_reinforced`,
+  `flame_retardant`, `esd_safe`, `soluble`, `food_contact` and `uv_resistant`. The migration
+  merges them as #8070 merged its keys; a key that the schema has already keeps its own
+  definition (`backend/scadbuddy/migrations/20261202T0832Z_material_use_keys.sql`). Set them
+  in a material's properties.
+- **Find a material** (Filament → Catalog → Materials, above the list): a use preset sets
+  the filters, and the person can change them after (outdoor: UV resistant and heat
+  deflection at least 60 °C; car interior: heat deflection at least 90 °C; strong: tensile
+  strength at least 60 MPa; flexible; food contact). These numbers are ScadBuddy's own
+  starting points, not a standard. The filters are the use flags, the catalog column
+  `flexible`, and a lowest heat deflection and tensile strength. A missing value never
+  passes a filter, nor does a value whose unit is not the key's usual unit (a value with no
+  unit is read in it); the view says how many materials were left out only for such a value.
+  Archived materials are not listed (`frontend/src/components/filament/materialFilters.ts`,
+  `MaterialFinder.tsx`).
+- **Compare**: each match has a Compare toggle; two picks show a table, and a third pick
+  drops the oldest. A pick that the filters hide stays in the compare and is listed under
+  the matches with its toggle, to unpick it. Each row shows both values with the unit and
+  the source of each (#8070). The better value has a check mark: the higher number for
+  strength, stiffness, elongation, heat deflection, impact and the hours outside dry
+  storage; `true` for flame retardant, ESD safe, UV resistant and food contact; `false` for
+  needs an enclosure, abrasive, hygroscopic and needs a hardened nozzle. Density, the
+  temperatures, drying, fibre-reinforced, soluble and flexible get no mark. Equal values, a
+  missing value and two units that differ get no mark; a value with no unit is read in the
+  key's usual unit (`materialCompare.ts` `COMPARED`).
+- **My collection** (Filament → Catalog → Colours, above the list): a line is a brand, a
+  material and a subtype of the unarchived spools; the view opens on the line with the most
+  spools. A catalog colour is in the line when its maker matches the brand's name or an
+  alias, and its material name matches "material subtype" or "subtype material" (Bambu names
+  "PLA Silk", filamentcolors.xyz "Silk PLA"), all by `catalog_key`. A colour with no
+  material name is in the material's line with no subtype only. Each spool owns at most one
+  colour: the one with its colour name, else, for a spool no name matches, the one with its
+  hex, alpha ignored. The view lists the owned colours with their spool numbers, the missing
+  colours as dashed slots, and the line's spools whose colour the catalog lacks
+  (`colourCollection.ts`, `ColourCollection.tsx`).
+
 ## Code
 
 - Routes:
@@ -1187,6 +1262,11 @@ A catalog value and a catalog colour say where they come from and how exact they
 - Workflows:
   - `backend/scadbuddy/workflows/spool_refresh.py:104`;
   - `filament_sync.py:68`, `filament_pull.py:43`, `sensor_notify.py:58`.
+- OpenPrintTag tags (#8067): `tools/go/core/internal/openprinttag` (the decoder and the
+  consumed-weight plan), `tools/go/core/internal/tagreads` `openprinttag.go` and `consumed.go`;
+  the UI `frontend/src/components/filament/scan/OpenPrintTagFields.tsx` and
+  `WriteConsumedWeight.tsx`, over `frontend/src/lib/nfcv.ts`; the app's
+  `app/ScadBuddy/NfcVMemory.cs` and `Platforms/Android/NfcVTag.cs`.
 - A spool draft from a label photo (#8069): `tools/go/core/internal/labeldraft` and
   `tools/go/core/internal/scan/label.go`; the agent tool `filament_label_draft` in
   `agent/src/tools/filament.ts`, over `agent/src/api/labelDrafts.ts`.

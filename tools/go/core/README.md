@@ -16,11 +16,12 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
-| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
+| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `fleet-logins`, it is optional too: without it an expired tmux send's text is cleared only by a request. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES` | `devices` | The task queue of core's devices worker, which runs the device calls' retention when the area `devices` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Retention (#8251)") |
+| `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET` | `fleet` | The task queue of core's fleet worker, which clears the texts of expired tmux sends every 5 minutes when the area `fleet-logins` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set (#9527) |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY` | `library` | Python's own variable (`core/settings.py` `temporal_task_queue_library`): the queue the preset writes' activities run on |
 | `SCADBUDDY_ORDERS_CURRENCY` | `USD` | The shop's currency when the setting `orders_currency` has no row (a lot's cost is in it) |
 
@@ -220,6 +221,19 @@ deletes the tray's row in one transaction.
 Core runs the one `LibraryRun` worker when `SCADBUDDY_TEMPORAL_ADDRESS` is set and
 `SCADBUDDY_CORE_AREAS` names `filament-presets` or `unknown-trays`. Its queue is still
 `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` (default `filament-presets`).
+
+## A batch print's Queue all
+
+`internal/printbatch` is the workflow `PrintBatch` (#9479), on the `LibraryRun` worker. Core
+serves no route for it: the API's `POST /api/v1/print/batches/{id}/queue` starts it as
+`print-batch-<batch id>`, on the API's `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS`, and
+a start while a run of that id is open joins the run. Its input names the batch and the
+Python queue of its activities. It runs `print_batch_plan`, then `print_batch_queue_file`
+for each position the plan gives, in order (`FileAttempts` tries each; a file that fails
+each time is left as its last try recorded it, and the next file goes on), then
+`print_batch_finish`. Each is a Python activity, as the batch, the run record and a library
+run's start are the API's. So a batch's Queue all waits, unsent, until a core that has the
+worker runs.
 
 ## The price book subscriber
 
@@ -696,8 +710,13 @@ who asked no longer passes the person check: their token no longer registered th
 `fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session}`
 records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`). An
 expired send's text, any machine's, is cleared at each enqueue, each list of commands, each
-fleetd rescan read and each `GET /api/v1/fleet/tmux` (`clearExpiredTexts`), so while any fleetd
-runs it stays at most one `--interval` past its expiry.
+fleetd rescan read and each `GET /api/v1/fleet/tmux` (`clearExpiredTexts`). The same clearing is
+the activity `fleet.clear_expired_texts` (#9527, `internal/fleet/text_expiry.go`), in the workflow
+`FleetTextExpiry`, which the Schedule `scadbuddy-fleet-text-expiry-<queue>` starts every 5 minutes
+(`TextExpiryEvery`) on core's fleet worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`). Core
+makes or updates that Schedule at each start, with the area `fleet-logins` and
+`SCADBUDDY_TEMPORAL_ADDRESS`. So a text stays at most 5 minutes past its expiry, plus one run's
+time, whether or not a fleetd polls or someone reads the Fleet page.
 
 The session `PUT` takes `tmux_pane` (`%` and digits); an ended row clears it. `PUT
 …/rotations/{id}/remote-control {sessions: [{session_id, result, at}]}` merges fleetd's
@@ -1166,6 +1185,44 @@ idempotent: a second post of the same read answers the first row's `tag_read_id`
 second row, but the rest runs again (Python's answer and last-seen mark, the tag's update), and
 an `image` sent with it is not kept. With the area off, Python answers a `read_id` 503
 `device_read_needs_core`.
+
+`internal/openprinttag` (#8067) decodes an OpenPrintTag tag, after the
+[specification @ 9794821](https://github.com/OpenPrintTag/openprinttag-specification/tree/979482192cd38f98066d4e64377c224d47810b14)
+([data format](https://github.com/OpenPrintTag/openprinttag-specification/blob/979482192cd38f98066d4e64377c224d47810b14/docs_src/nfc_data_format.md)):
+the NDEF record of media type `application/vnd.openprinttag` in a tag's memory, or the
+record's payload alone, its meta map, and its main and aux CBOR maps. It has its own bounded
+CBOR reader (a depth limit, an item limit and the 512-byte section limit). Its `Tag` JSON uses
+the specification's field names, gives each enum as its name and `<name>_id`, gives colours as
+`#RRGGBBAA`, and lists the keys it does not know (`unknown_keys`) and the fields that do not
+decode (`invalid_fields`). A broken aux region sets `aux_corrupt` and keeps the main fields.
+`SetConsumed` plans a write of the aux `consumed_weight` (key 0). It keeps the bytes of every
+other aux item and the map's definite or indefinite form, and answers only the blocks of the
+aux region that change, each with its old and new bytes. It is pure, as `internal/bambutag`
+is. `testdata/` holds the specification's encode/decode vectors, and a change bumps
+`DecoderVersion`.
+After Python answers an NDEF read, area `filament-tag-reads` looks for that record in the
+answer's records (`openprinttag.go`). When it decodes, the answer gets `openprinttag`. A read
+that writes a history row also stores the record's payload as a `tag_dump` blob (format
+`scadbuddy.openprinttag.v1`: the UID, the tag type and `payload_hex`) that the row holds, with
+the decoded tag as the row's decoded fields. A payload that does not decode is stored too. For
+a tag no spool holds, a null `draft` from Python becomes a draft from the decoded fields (the
+catalog's material, the brand, the colour, the diameter, the nozzle range, the drying and the
+label weight), and `candidates` take the
+tag's material and colour.
+`POST /api/v1/filament/tags/openprinttag/consumed-weight` (`consumed.go`, the same area) plans
+the write of a spool's used weight to its tag. The phone app makes the write. The body is
+`uid` (16 hex digits, Android's order), `spool_id`, `memory_hex` (the tag's memory as the app
+read it, at most 8 KiB) and `block_size` (1 to 32). The spool must hold the tag by an open
+binding (404 `tag_not_found`, 409 `tag_not_on_spool`). The weight used is the full net
+weight less the spool's `grams_left`, in whole grams, from 0 to the full weight (409
+`spool_weight_unknown`). The full net weight is the tag's (actual, else nominal) when it is a
+finite number above 0 and at most 1e6 g (`consumed.go` `fullWeightMax`), else the spool's
+`label_weight_g` under the same rule (`consumedFrom`); 409 `no_full_weight` when neither is. A tag that core cannot plan for is a 422: `openprinttag_unreadable`,
+`no_aux_region`, `aux_unreadable` or `aux_full`. A body of the wrong shape is a 422
+`openprinttag_invalid`. The answer holds `consumed_weight_g`, `previous_consumed_weight_g`,
+`block_size`, `aux_first_block`, `aux_last_block` and `writes` (`block`, `old_hex`,
+`new_hex`). No writes means that the tag already holds the weight. The write is not in the
+tag's history. With the area off, Python answers the route 404.
 
 The area also serves the read history (#8271, `history.go`, `Reads.History`), class `api`, GET
 only: `/api/v1/filament/tags/{id}/reads` (a tag's `filament_tag_reads` rows, newest first, at most

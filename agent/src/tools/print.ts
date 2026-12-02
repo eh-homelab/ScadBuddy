@@ -237,7 +237,7 @@ async function waitForRun(ctx: ToolContext, run: PrintRun): Promise<PrintRun> {
 }
 
 /** #4660 — what a `follow` handle's names are, said where a tool returns one. */
-const FOLLOW_NAMES =
+export const FOLLOW_NAMES =
   "A `follow` handle's `subtask_names` are the names the printer started the plates under, as its screen " +
   'shows them, for telling the plates apart: they are not an input of get_print_progress, which takes only ' +
   'the `output_id` or `library_file_id`, and filter nothing.'
@@ -601,7 +601,7 @@ export const primeTowerChoice = z
       'else the process (on whenever a plate uses more than one filament).',
   )
 
-const PRINT_OUTPUT_INPUT = withSource({
+export const PRINT_OUTPUT_INPUT = withSource({
   printer_id: z.number().int().optional(),
   printer: registryPrinter
     .optional()
@@ -678,7 +678,7 @@ const PRINT_OUTPUT_INPUT = withSource({
         '`analyzer-fix-stale`); the rest go over its options and plate type. Omit to apply none.',
     ),
 })
-type PrintOutputArgs = z.infer<typeof PRINT_OUTPUT_INPUT>
+export type PrintOutputArgs = z.infer<typeof PRINT_OUTPUT_INPUT>
 
 /** #4646 — a print over the LAN is filed in a native library folder, never a Bambuddy project. */
 function refuseProject(name: string, args: PrintOutputArgs): void {
@@ -765,6 +765,13 @@ function printSummary(args: PrintOutputArgs, printerName?: string, lan = false):
     `${args.accepted_fixes?.length ? `, applying ${args.accepted_fixes.length} accepted analyzer fix${args.accepted_fixes.length === 1 ? '' : 'es'} (${args.accepted_fixes.join(', ')})` : ''}` +
     `${defaulted ? ' (other choices as the print dialog opens)' : ''}`
   )
+}
+
+/** print_output, which print_again runs on a past print's file and choices (#9480). */
+export function printOutputTool(): Tool {
+  const tool = printTools.find((entry) => entry.name === 'print_output')
+  if (tool === undefined) throw new Error('print_output is not registered')
+  return tool
 }
 
 export const printTools: Tool[] = [

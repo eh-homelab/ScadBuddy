@@ -9,6 +9,7 @@ a FastAPI app, and so the route stays a thin adapter. The send bar only uploads
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import io
 import json
@@ -70,6 +71,8 @@ from scadbuddy.render.plate import (
     Rect,
     TowerFootprint,
     TowerSettings,
+    in_keep_out,
+    in_rod_band,
     plate_for,
     tower_beside,
     tower_footprint,
@@ -216,6 +219,10 @@ _TOWER_FOOTPRINT = "#footprint"
 #: off (:attr:`Target.tower_on`, #3770): that copy keeps room for the tower, so it is
 #: never reused for a print that leaves the file's tower off, nor the other way round.
 _TOWER_ON = "+tower"
+#: In a :attr:`Target.key` whose print asks for "No sparse layers"
+#: (:attr:`Target.no_sparse_layers`): that copy keeps the option's keep-out and rod band,
+#: so it is never reused for a print without the option, nor the other way round.
+_NO_SPARSE = "+nosparse"
 #: Why a print's settings per part (#5571) are refused for a 3MF nothing can be
 #: written into (``layout_of`` ``as_is``), or a library file with no 3MF to lay out: it
 #: prints as it is, so it cannot carry them.
@@ -315,6 +322,11 @@ class Target:
     #: written over each plate's own value, which the slicer would apply over the
     #: process file's. ``None`` writes none.
     plate_settings: PlateOverrides | None = None
+    #: The slice prints with "No sparse layers" (``prime_tower.no_sparse_asked``: the
+    #: print's choice and process overrides over the template's, never the file's own
+    #: value): the layout keeps the option's keep-out and rod band
+    #: (:func:`replate_3mf` and :func:`towers_within_reach` ``no_sparse_layers``).
+    no_sparse_layers: bool = False
 
     @property
     def key(self) -> str:
@@ -360,6 +372,8 @@ class Target:
             key = f"{key}{_PLATE_SETTINGS}{plate_settings_digest(self.plate_settings)}"
         if self.tower_on:
             key = f"{key}{_TOWER_ON}"
+        if self.no_sparse_layers:
+            key = f"{key}{_NO_SPARSE}"
         if self.colours is not None:
             # A file recoloured for other spools must not be reused for these.
             key = f"{key}{_RECOLORED}{','.join(self.colours)}"
@@ -384,6 +398,7 @@ class Target:
             part_settings=self.part_settings,
             tower_on=self.tower_on,
             plate_settings=self.plate_settings,
+            no_sparse_layers=self.no_sparse_layers,
         ).key
 
 
@@ -401,6 +416,7 @@ async def target_for(
     part_settings: PartOverrides | None = None,
     tower_on: bool = False,
     plate_settings: PlateOverrides | None = None,
+    no_sparse_layers: bool = False,
 ) -> Target:
     """The plate and nozzle the 3MF is laid out for.
 
@@ -419,7 +435,8 @@ async def target_for(
 
     ``part_settings`` are the print's settings per slot (#5571), only the print run's.
     ``tower_on`` is the run's too (:attr:`Target.tower_on`, #3770), and so are
-    ``plate_settings`` (:attr:`Target.plate_settings`, #6820).
+    ``plate_settings`` (:attr:`Target.plate_settings`, #6820) and ``no_sparse_layers``
+    (:attr:`Target.no_sparse_layers`).
     """
     chosen = tuple(colours) if colours is not None else None
     stats = tuple(nozzle_stats) if nozzle_stats is not None else None
@@ -435,6 +452,7 @@ async def target_for(
             part_settings,
             tower_on,
             plate_settings,
+            no_sparse_layers,
         )
     printer_id = printer_id if printer_id is not None else settings.printer_id
     if printer_id is not None and client is None:
@@ -455,6 +473,7 @@ async def target_for(
             part_settings,
             tower_on,
             plate_settings,
+            no_sparse_layers,
         )
     printer = next((row for row in await client.printers() if row.id == printer_id), None)
     model = printer.model if printer is not None else None
@@ -468,6 +487,7 @@ async def target_for(
         part_settings,
         tower_on,
         plate_settings,
+        no_sparse_layers,
     )
 
 
@@ -551,6 +571,7 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
                         target.plate,
                     ),
                     target.plate,
+                    no_sparse_layers=target.no_sparse_layers,
                 )
             )
         except ArchiveTooLargeError:
@@ -569,6 +590,7 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
             nozzle_volume_type=target.nozzle_volume_type,
             filament_map=target.filament_map,
             tower_on=target.tower_on,
+            no_sparse_layers=target.no_sparse_layers,
         )
     except PlateFitError as error:
         raise ApiError(status.HTTP_409_CONFLICT, str(error), type_=PLATE_FIT_PROBLEM) from error
@@ -641,8 +663,9 @@ def _tower_value(value: float) -> str:
 
 def _tower_on(corner: tuple[float, float], tower: TowerFootprint, objects: Rect) -> bool:
     """Whether ``tower`` (:func:`tower_footprint`, brim included) at ``wipe_tower_x``/``_y``
-    ``corner`` overlaps ``objects`` (#3770), or stands closer to them than its "No sparse
-    layers" keep-out (#6735): the two the slicer refuses.
+    ``corner`` overlaps ``objects`` (#3770), or stands inside its "No sparse layers"
+    keep-out of them (#6735, :func:`in_keep_out`) or their rod band (:func:`in_rod_band`):
+    what the slicer refuses.
 
     The test uses ``keep_out``, not ``TowerFootprint.clearance``, on purpose (#6757). An
     author's tower moves only when the slicer refuses it, so a tower 0 to
@@ -650,21 +673,25 @@ def _tower_on(corner: tuple[float, float], tower: TowerFootprint, objects: Rect)
     :func:`tower_beside` keeps ``clearance``, ScadBuddy's own margin for a place it
     picks."""
     x, y = corner[0] - tower.brim, corner[1] - tower.brim
-    gap = tower.keep_out
-    return Rect(x, y, x + tower.size[0], y + tower.size[1]).overlaps(
-        Rect(objects.min_x - gap, objects.min_y - gap, objects.max_x + gap, objects.max_y + gap)
+    footprint = Rect(x, y, x + tower.size[0], y + tower.size[1])
+    return (
+        footprint.overlaps(objects)
+        or in_keep_out(footprint, objects, tower.keep_out)
+        or in_rod_band(footprint, objects, tower.rod_gap)
     )
 
 
 def file_tower(settings: dict[str, object]) -> TowerSettings:
     """The tower an author's file asks for (#6735): every filament it lists (the plate's
     own are not read, so this is the largest), its ``prime_tower_rib_wall`` (on unless
-    it states ``"0"``) and ``prime_tower_width``, and its ``wipe_tower_no_sparse_layers``.
+    it states ``"0"``) and ``prime_tower_width``, with "No sparse layers" off.
 
     These are the file's own keys. A native slice loads the process preset with
     ``--load-settings``, and the preset's keys replace the file's (#6757). So the tower
     the slice builds can differ from the one judged here: the print's prime tower
-    choice and its process overrides set the keys the slicer uses."""
+    choice and its process overrides set the keys the slicer uses. The file's own
+    ``wipe_tower_no_sparse_layers`` is never read: every BBL process preset states
+    ``"0"`` over it (``prime_tower.no_sparse_asked``)."""
     colours = settings.get("filament_colour")
     filaments = len(colours) if isinstance(colours, list) and colours else 2
     try:
@@ -676,7 +703,6 @@ def file_tower(settings: dict[str, object]) -> TowerSettings:
         width = PRIME_TOWER_SIDE
     return TowerSettings(
         filaments=filaments,
-        no_sparse_layers=stated_value(settings, "wipe_tower_no_sparse_layers") == "1",
         rib_wall=stated_value(settings, "prime_tower_rib_wall") != "0",
         width=width,
     )
@@ -792,13 +818,16 @@ def objects_within_reach(payload: bytes, plate: PlateGeometry) -> bytes:
     return rezipped(payload, {name: model})
 
 
-def towers_within_reach(payload: bytes, plate: PlateGeometry) -> bytes:
+def towers_within_reach(
+    payload: bytes, plate: PlateGeometry, *, no_sparse_layers: bool = False
+) -> bytes:
     """``payload`` with each plate's prime tower that ``plate``'s extruders cannot all
     reach, or that stands on that plate's objects or inside their "No sparse layers"
     keep-out, moved beside those objects by #105's rule (:func:`tower_beside`), else
     unchanged (#4014, #3770). Each tower is the one the slicer builds for its plate's
     height and the file's settings (:func:`tower_footprint`, :func:`file_tower`, #6735),
-    with the brim it draws (#5545).
+    with the brim it draws (#5545), and with the keep-out and rod band of "No sparse
+    layers" when the print asks for it (``no_sparse_layers``, :attr:`Target.no_sparse_layers`).
 
     An author's file keeps the tower where its printer put it: library file 2440, laid
     out on an A1 mini, has it at x 15, and an H2C's second extruder reaches nothing
@@ -806,7 +835,9 @@ def towers_within_reach(payload: bytes, plate: PlateGeometry) -> bytes:
     whose square, brim included, overlaps its plate's objects' box makes the slicer
     report "Object conflicts were detected" (#3770, Knitted Cat). Only such a tower
     moves; a plate whose objects cannot be read, or that leaves no room, keeps its own,
-    and the slicer says why. A tower is judged even where the file seems to print none
+    and the slicer says why. When no spot keeps the "No sparse layers" keep-out the print
+    asks for, a tower that the slicer refuses whatever that option says still moves
+    clear of the objects. A tower is judged even where the file seems to print none
     (``enable_prime_tower`` ``"0"``, or one filament; claude-review on #6691): the print
     dialog's choice (#3628) can turn the tower on at slice time, and a smooth timelapse
     makes one for a single filament (``h2c-plate-layout`` skill), and the send knows
@@ -831,7 +862,7 @@ def towers_within_reach(payload: bytes, plate: PlateGeometry) -> bytes:
         towers = [(float(x), float(y)) for x, y in zip(xs, ys, strict=True)]
     except ValueError:
         return payload
-    asked = file_tower(settings)
+    asked = dataclasses.replace(file_tower(settings), no_sparse_layers=no_sparse_layers)
     try:
         # Read within the read budget, model settings included: a library file is
         # untrusted, and one this cannot read keeps its towers (claude-review on #4057).
@@ -852,11 +883,22 @@ def towers_within_reach(payload: bytes, plate: PlateGeometry) -> bytes:
         objects = Rect(
             float(low[0] - ox), float(low[1] - oy), float(high[0] - ox), float(high[1] - oy)
         )
-        if tower_reaches(tower, plate, height, asked) and not _tower_on(
-            tower, tower_footprint(plate, height, asked), objects
-        ):
+        reaches = tower_reaches(tower, plate, height, asked)
+        footprint = tower_footprint(plate, height, asked)
+        if reaches and not _tower_on(tower, footprint, objects):
             continue
         corner = tower_beside(objects, plate, height, asked)
+        bare = dataclasses.replace(footprint, keep_out=0.0, rod_gap=0.0)
+        if (
+            corner is None
+            and asked.no_sparse_layers
+            and (not reaches or _tower_on(tower, bare, objects))
+        ):
+            # No spot keeps the "No sparse layers" keep-out the print asks for, and this
+            # tower fails whatever that option says. A spot clear of the objects leaves
+            # only the option's refusal, which the print check names.
+            unasked = dataclasses.replace(asked, no_sparse_layers=False)
+            corner = tower_beside(objects, plate, height, unasked)
         if corner is not None:
             moved[index - 1] = corner
     if moved == towers:

@@ -90,6 +90,10 @@ class PrintBatch(BaseModel):
     step: int
     created_at: datetime
     items: list[BatchItem]
+    #: Queue all's workflow still runs (#9479): the dialog reads the batch again until it
+    #: ends. Read from Temporal by ``GET /print/batches/{id}`` and Queue all only; never
+    #: stored.
+    queueing: bool = False
 
 
 class NewBatchFile(BaseModel):

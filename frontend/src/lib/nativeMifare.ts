@@ -1,4 +1,5 @@
 import type { NfcRead } from './nfcSpan'
+import type { NfcvBridge } from './nfcv'
 import { cleanTagUid } from './tagUid'
 
 /** One data block as the ScadBuddy app's bridge gives it (`app/…/NfcBridge.cs`). */
@@ -15,7 +16,7 @@ interface BridgeMifare {
 
 declare global {
   interface Window {
-    ScadBuddyNfc?: { native?: boolean; lastMifare?: BridgeMifare | null }
+    ScadBuddyNfc?: { native?: boolean; lastMifare?: BridgeMifare | null } & NfcvBridge
   }
 }
 

@@ -9,6 +9,7 @@ import { DefinedFields } from '../../entities/DefinedFields'
 import { HandWay } from '../IdentifySpool'
 import { RgbaSwatch } from '../RgbaSwatch'
 import { BambuFields, type BambuTag } from './BambuFields'
+import { OpenPrintTagFields, type OpenPrintTag } from './OpenPrintTagFields'
 import { PhotoButtons, type HeldPhotos } from './PhotoButtons'
 import { TagCandidates } from './TagCandidates'
 import { candidatesOf } from './candidates'
@@ -153,10 +154,11 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
       <p className="font-medium">No spool holds this tag.</p>
       {!made && <TagCandidates candidates={candidates} busy={busy} onChoose={(candidate) => void choose({ id: candidate.spool_id, number: candidate.number })} />}
       {result.bambu && <BambuFields bambu={result.bambu as BambuTag} />}
+      {result.openprinttag && <OpenPrintTagFields tag={result.openprinttag as unknown as OpenPrintTag} />}
       {result.decoded ? (
         <DecodedFields decoded={result.decoded} />
       ) : (
-        !result.bambu && <p className="text-muted-foreground">The tag holds no spool data ScadBuddy can read.</p>
+        !result.bambu && !result.openprinttag && <p className="text-muted-foreground">The tag holds no spool data ScadBuddy can read.</p>
       )}
       <PhotoButtons spool={null} held={held} onHeld={onHeld} />
       {!made && result.draft && <DefinedFields schema={schema} values={defined} onChange={setDefined} errors={fieldErrors} />}

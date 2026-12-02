@@ -77,7 +77,6 @@ from scadbuddy.crud.print import (
     RemotePrintUses,
     RemoteRackUsage,
     RemoteReports,
-    RemoteReprints,
     RemoteSensorNotifications,
     RemoteSettingsStore,
     RemoteUnknownTrays,
@@ -1411,9 +1410,6 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
         outputs=outputs,
         uploads=uploads,
         links=links,
-        # A reprint's queue item is recorded through the API, not this worker's SQL
-        # (#3741, #5295).
-        reprints=RemoteReprints(crud),
         archive_cache=ArchiveCache(),
         library=partial(_given, library),
         # A native slice's start runs whole on the API, under its lock (#5298 Task 31).

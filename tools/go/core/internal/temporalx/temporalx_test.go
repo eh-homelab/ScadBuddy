@@ -104,16 +104,17 @@ func TestTheConfigNeedsAnAddressAndHasItsDefaults(t *testing.T) {
 	}
 	c, err := FromEnv(func(k string) string { return map[string]string{"SCADBUDDY_TEMPORAL_ADDRESS": "temporal:7233"}[k] })
 	if err != nil || c != (Config{Address: "temporal:7233", Namespace: "scadbuddy", InventoryQueue: "inventory",
-		FilamentPresetsQueue: "filament-presets", LibraryQueue: "library", DevicesQueue: "devices"}) {
+		FilamentPresetsQueue: "filament-presets", LibraryQueue: "library", DevicesQueue: "devices", FleetQueue: "fleet"}) {
 		t.Fatalf("%+v %v", c, err)
 	}
 	c, err = FromEnv(func(k string) string {
 		return map[string]string{"SCADBUDDY_TEMPORAL_ADDRESS": "t:1", "SCADBUDDY_TEMPORAL_NAMESPACE": "ns",
 			"SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY": "q", "SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS": "p",
-			"SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY": "l", "SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES": "d"}[k]
+			"SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY": "l", "SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES": "d",
+			"SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET": "f"}[k]
 	})
 	if err != nil || c != (Config{Address: "t:1", Namespace: "ns", InventoryQueue: "q", FilamentPresetsQueue: "p", LibraryQueue: "l",
-		DevicesQueue: "d"}) {
+		DevicesQueue: "d", FleetQueue: "f"}) {
 		t.Fatalf("%+v %v", c, err)
 	}
 	if _, err := Client(c, nil, nil); err != nil {

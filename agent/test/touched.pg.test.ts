@@ -65,6 +65,7 @@ describe.skipIf(!TEST_DATABASE_URL)(`session resources in Postgres${TEST_DATABAS
   }
 
   it('records an edit → render → save output → print session, in order', async () => {
+    const RUN = 'fedcba9876543210fedcba9876543210'
     backend.use(
       http.put(`${BACKEND}/api/v1/models/box/source`, () => HttpResponse.json({ slug: 'box', version: C2 })),
       http.get(`${BACKEND}/api/v1/models/box/schema`, () => HttpResponse.json({ groups: [], parameters: [] })),
@@ -77,8 +78,35 @@ describe.skipIf(!TEST_DATABASE_URL)(`session resources in Postgres${TEST_DATABAS
       http.post(`${BACKEND}/api/v1/models/box/outputs`, () =>
         HttpResponse.json({ id: 'out-1', slug: 'box', params: {} }, { status: 201 }),
       ),
-      http.post(`${BACKEND}/api/v1/prints/7/reprint`, () =>
-        HttpResponse.json({ queue_item_id: 12, printer_id: 1, bambuddy_url: 'http://bambuddy.test/queue' }),
+      // #9480: Print again reads the print's file and choices, then runs a print run.
+      http.get(`${BACKEND}/api/v1/prints/7`, () =>
+        HttpResponse.json({
+          archive_id: 7,
+          print_again: {
+            output_id: null,
+            library_file_id: 5,
+            library_file_name: 'box.3mf',
+            sliced: false,
+            seed: {
+              printer_id: 1,
+              plate_id: 1,
+              copies: 1,
+              filament_plan: { slots: [{ slot_id: 1, spool_id: 9 }], force_colour_match: true, ids: 'sb' },
+              choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'standard', bed_type: 'Cool Plate' },
+            },
+          },
+        }),
+      ),
+      http.post(`${BACKEND}/api/v1/print/library/5/run`, () =>
+        HttpResponse.json({ id: RUN, status: 'running', created_at: '2026-12-01T00:00:00Z' }, { status: 202 }),
+      ),
+      http.get(`${BACKEND}/api/v1/print/runs/${RUN}`, () =>
+        HttpResponse.json({
+          id: RUN,
+          status: 'succeeded',
+          created_at: '2026-12-01T00:00:00Z',
+          result: { library_file_id: 5, copies: 1, queue_item_ids: [12] },
+        }),
       ),
       http.get(`${BACKEND}/api/v1/models/box`, () => HttpResponse.json({ slug: 'box', version: C2 })),
     )
@@ -102,6 +130,7 @@ describe.skipIf(!TEST_DATABASE_URL)(`session resources in Postgres${TEST_DATABAS
       { type: 'revision', id: C2, action: 'created', model: 'box', before: C1, after: C2, tool: 'update_source' },
       { type: 'render_job', id: 'job-1', action: 'created', model: 'box', before: null, after: C2, tool: 'render_model' },
       { type: 'output', id: 'out-1', action: 'created', model: 'box', before: null, after: null, tool: 'render_model' },
+      { type: 'print_run', id: RUN, action: 'created', model: null, before: '7', after: null, tool: 'print_again' },
       { type: 'print', id: '12', action: 'created', model: null, before: '7', after: null, tool: 'print_again' },
     ])
     expect(resources.every((r) => !Number.isNaN(Date.parse(r.at)))).toBe(true)

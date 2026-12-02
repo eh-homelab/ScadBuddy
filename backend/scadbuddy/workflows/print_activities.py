@@ -47,6 +47,7 @@ from scadbuddy.bambuddy.print_run import (
     PreparedPlates,
     PrintRunResult,
     QueuedPlate,
+    RecordedChoices,
     ResolvedProject,
     RunPath,
     asked_path_problem,
@@ -768,6 +769,8 @@ class PrintActivities:
                 "process_overrides": input.input.request.overrides() or None,
                 # #9179: and the filament settings per slot it set.
                 "filament_settings": input.input.request.filament_keys() or None,
+                # #9480: and its other choices, which Print again opens the dialog on.
+                "request": RecordedChoices.of(input.input.request),
             }
         )
 

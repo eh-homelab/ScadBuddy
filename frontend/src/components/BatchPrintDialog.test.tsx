@@ -1,9 +1,11 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../api/client'
+import { api, batchQueuePoll } from '../api/client'
 import type { BatchChoice, PrintBatch, PrintRunRequest } from '../api/types'
+import { verifiedFixDiagnostic } from '../mocks/analyzers'
 import { choicesView } from '../mocks/choices'
+import { setMockAnalyzerDiagnostics } from '../mocks/features/analyzers'
 import { libraryFiles, setMockPrintBatchOutcome } from '../mocks/features/library'
 import { resetMockState } from '../mocks/handlers'
 import { server } from '../mocks/server'
@@ -48,11 +50,25 @@ function slot1() {
   return { checked: radios.find(isChecked)!, other: radios.find((radio) => !isChecked(radio))! }
 }
 
-beforeEach(() => resetMockState())
+beforeEach(() => {
+  resetMockState()
+  // #9479 — Queue all runs on the server; the mock sends one file per read of the batch.
+  batchQueuePoll.intervalMs = 1
+})
 afterEach(() => {
   server.events.removeAllListeners()
   vi.restoreAllMocks()
+  batchQueuePoll.intervalMs = 1000
 })
+
+/** Every read of one batch, counted. */
+function watchBatchReads(batchId: string) {
+  const reads = { count: 0 }
+  server.events.on('request:start', ({ request }) => {
+    if (request.method === 'GET' && new URL(request.url).pathname === `/api/v1/print/batches/${batchId}`) reads.count += 1
+  })
+  return reads
+}
 
 describe('BatchPrintDialog (#2672)', () => {
   it("carries the last file's spools to the next one when its slots are the same", async () => {
@@ -522,68 +538,80 @@ describe('BatchPrintDialog (#2672)', () => {
     expect(screen.getByTestId('batch-queue-all')).toHaveTextContent('Queue all (1)')
   })
 
-  it('follows a Queue all that answers before its last file, from where it stopped (#2951)', async () => {
+  it('says Queue all runs while the server sends the files, then shows the batch queued (#9479)', async () => {
+    batchQueuePoll.intervalMs = 150
     const batch = await newBatch(89, 91)
     for (const position of [0, 1])
       await api.putPrintBatchItem(batch.id, position, { request: { ...REQUEST }, skipped: false, removed: false })
-    const chosen = await api.putPrintBatchStep(batch.id, 2)
-    const started = (n: number) => ({ status: 'started', run_id: `run-${n}`, detail: null, attempt: 0 })
-    const sent: (string | null)[] = []
-    server.use(
-      http.post(`/api/v1/print/batches/${batch.id}/queue`, ({ request }) => {
-        const from = new URL(request.url).searchParams.get('from_position')
-        sent.push(from)
-        if (from === null)
-          return HttpResponse.json(
-            { batch: { ...chosen, items: [{ ...chosen.items[0], outcome: started(0) }, chosen.items[1]] }, next_position: 1 },
-            { status: 202 },
-          )
-        return HttpResponse.json({
-          ...chosen,
-          status: 'queued',
-          items: chosen.items.map((item, n) => ({ ...item, outcome: started(n) })),
-        })
-      }),
-      http.get('/api/v1/print/runs/:id', ({ params }) =>
-        HttpResponse.json({
-          id: params.id,
-          subject: 'library:89',
-          output_id: 'library:89',
-          status: 'running',
-          created_at: '2026-10-13T00:00:00Z',
-        }),
-      ),
-    )
+    await api.putPrintBatchStep(batch.id, 2)
     const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
     await user.click(await screen.findByTestId('batch-queue-all'))
 
-    await screen.findByRole('dialog', { name: 'Batch print queued' })
-    expect(sent).toEqual([null, '1'])
+    await waitFor(() => expect(screen.getByTestId('batch-queue-all')).toHaveTextContent('Queueing…'))
+    expect(screen.getByTestId('batch-queue-all')).toBeDisabled()
+    expect(screen.getByRole('dialog', { name: 'Review 2 files' })).toHaveTextContent('It goes on if you close this.')
+    expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled()
+    // No edit while the server sends the files.
+    expect(within(screen.getByTestId('batch-row-1')).getByRole('button', { name: /^Edit / })).toBeDisabled()
+
+    await screen.findByRole('dialog', { name: 'Batch print queued' }, { timeout: 3000 })
+    expect(screen.getByTestId('batch-outcome-0')).toBeInTheDocument()
+    expect(screen.getByTestId('batch-outcome-1')).toBeInTheDocument()
   })
 
-  it('stops following a Queue all once the dialog is gone (#2718 review)', async () => {
+  it('keeps the batch when it is closed while Queue all runs (#9479)', async () => {
+    batchQueuePoll.intervalMs = 60_000
+    const onClose = vi.fn()
+    const batch = await newBatch(89)
+    await api.putPrintBatchItem(batch.id, 0, { request: { ...REQUEST }, skipped: false, removed: false })
+    await api.putPrintBatchStep(batch.id, 1)
+    const deleted = vi.spyOn(api, 'deletePrintBatch')
+    const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={onClose} />)
+    await user.click(await screen.findByTestId('batch-queue-all'))
+    await waitFor(() => expect(screen.getByTestId('batch-queue-all')).toHaveTextContent('Queueing…'))
+
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(deleted).not.toHaveBeenCalled()
+    await expect(api.getPrintBatch(batch.id)).resolves.toMatchObject({ id: batch.id })
+  })
+
+  it('stops reading the batch once the dialog is gone (#9479)', async () => {
+    batchQueuePoll.intervalMs = 100
     const batch = await newBatch(89, 91)
     for (const position of [0, 1])
       await api.putPrintBatchItem(batch.id, position, { request: { ...REQUEST }, skipped: false, removed: false })
-    const chosen = await api.putPrintBatchStep(batch.id, 2)
-    const sent: (string | null)[] = []
-    let answer: () => void = () => {}
-    const answered = new Promise<void>((resolve) => (answer = resolve))
-    server.use(
-      http.post(`/api/v1/print/batches/${batch.id}/queue`, async ({ request }) => {
-        sent.push(new URL(request.url).searchParams.get('from_position'))
-        await answered
-        return HttpResponse.json({ batch: chosen, next_position: 1 }, { status: 202 })
-      }),
-    )
+    await api.putPrintBatchStep(batch.id, 2)
+    const reads = watchBatchReads(batch.id)
     const { user, unmount } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
     await user.click(await screen.findByTestId('batch-queue-all'))
-    await waitFor(() => expect(sent).toEqual([null]))
+    await waitFor(() => expect(screen.getByTestId('batch-queue-all')).toHaveTextContent('Queueing…'))
 
     unmount()
-    answer()
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(sent).toEqual([null])
+    const seen = reads.count
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(reads.count).toBe(seen)
+  })
+
+  it("offers a step's analyzer fixes and saves the accepted ones for Queue all (#9479)", async () => {
+    setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
+    const saved = watchItems()
+    const batch = await newBatch(89)
+    const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
+    await step(1, 1)
+    await loaded()
+    const row = await screen.findByTestId('diagnostic-SB9901')
+    await user.click(within(row).getByRole('button', { name: 'Preview fix: Record a timelapse' }))
+    const preview = await within(row).findByTestId('fix-preview-timelapse-on')
+    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Apply' })).toBeEnabled())
+    await user.click(within(preview).getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByTestId('accepted-changes')).toHaveTextContent('1 accepted change goes with this print.')
+
+    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
+    await user.click(screen.getByTestId('batch-next'))
+    await screen.findByRole('dialog', { name: 'Review 1 files' })
+    expect(saved[0]?.request?.accepted_fixes).toHaveLength(1)
   })
 
   it("saves a step's choices when it is left through the strip (#2718 review)", async () => {
