@@ -27,8 +27,9 @@ from scadbuddy.tasks.widgets import (
 )
 
 _FILE_WIDGETS = ("photo", "file")
-#: #9484 — the keys of a `scan_list` row, and the longest row summary.
-_ROW_KEYS = frozenset({"key", "reads", "code", "summary"})
+#: #9484 — the keys of a `scan_list` row, and the longest row summary. `type` is the spool
+#: type the tag read's draft names, so a flow can make the spool without the tag's data.
+_ROW_KEYS = frozenset({"key", "reads", "code", "summary", "type"})
 MAX_SUMMARY = 120
 #: The longest row key, tag read id and code.
 _MAX_ID = 200
@@ -84,13 +85,13 @@ def _short_text(value: Any, limit: int = _MAX_ID) -> bool:
 
 def _row_problem(text: Any) -> str | None:
     """What is wrong with one `scan_list` item: the JSON text of
-    ``{"key", "reads", "code", "summary"}``, with one or two tag read ids."""
+    ``{"key", "reads", "code", "summary", "type"}``, with one or two tag read ids."""
     try:
         row = json.loads(text) if isinstance(text, str) else None
     except ValueError:
         row = None
     if not isinstance(row, dict) or set(row) != _ROW_KEYS:
-        return "each row is {key, reads, code, summary}"
+        return "each row is {key, reads, code, summary, type}"
     reads = row["reads"]
     if not _short_text(row["key"]):
         return "a row's key is text"
@@ -98,6 +99,8 @@ def _row_problem(text: Any) -> str | None:
         return "a row has one or two tag reads"
     if row["code"] is not None and not _short_text(row["code"]):
         return "a row's code is text or null"
+    if row["type"] is not None and not _short_text(row["type"]):
+        return "a row's type is text or null"
     if not isinstance(row["summary"], str) or len(row["summary"]) > MAX_SUMMARY:
         return f"a row's summary is at most {MAX_SUMMARY} characters"
     return None

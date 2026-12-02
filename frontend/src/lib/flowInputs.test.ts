@@ -244,3 +244,38 @@ describe("a prompt's answer (#7364)", () => {
     expect(toInputs(fields, { constructor: '1\n2' } as never).inputs).toEqual({ constructor: [1, 2] })
   })
 })
+
+describe('scan lists and multi-selects (#9484)', () => {
+  const row = { key: 'T1', reads: ['r1'], code: null, summary: 'New: PLA Basic', type: 't-1' }
+  const schema = {
+    type: 'object',
+    properties: {
+      rows: { type: 'array', items: { type: 'string' }, 'x-sb-widget': 'scan_list', default: [JSON.stringify(row)] },
+      pick: { type: 'array', items: { type: 'string', enum: ['a', 'b', 'c'] }, default: ['a', 'b', 'c'] },
+    },
+  }
+
+  it('gives the scan_list widget and the options of an enum array', () => {
+    const [rows, pick] = inputFields(schema)
+    expect(rows).toMatchObject({ name: 'rows', widget: 'scan_list' })
+    expect(pick).toMatchObject({ name: 'pick', options: ['a', 'b', 'c'] })
+  })
+
+  it('starts a scan list at its rows and a multi-select at its ticked options', () => {
+    const values = initialValues(inputFields(schema))
+    expect(values['rows']).toEqual([row])
+    expect(values['pick']).toEqual(['a', 'b', 'c'])
+  })
+
+  it('passes arrays through: each row as its JSON text, the ticked options in enum order', () => {
+    const fields = inputFields(schema)
+    const { inputs, errors } = toInputs(fields, { rows: [row], pick: ['c', 'a'] }, { answer: true })
+    expect(errors).toEqual({})
+    expect(inputs).toEqual({ rows: [JSON.stringify(row)], pick: ['a', 'c'] })
+  })
+
+  it('sends an empty multi-select as no options', () => {
+    const fields = inputFields(schema)
+    expect(toInputs(fields, { rows: [], pick: [] }, { answer: true }).inputs).toEqual({ rows: [], pick: [] })
+  })
+})

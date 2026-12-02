@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { AnswerProblem } from '../../api/types'
-import { defaultText, expectedText, initialValues, itemLines, noErrors, toInputs, type InputField, type InputValues } from '../../lib/flowInputs'
+import { defaultText, expectedText, initialValues, itemLines, noErrors, toInputs, type InputField, type InputValues, type ScanListRow } from '../../lib/flowInputs'
 import { autoSends } from '../../lib/scanAutoSend'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { LibraryField } from './widgets/LibraryField'
+import { MultiSelectField } from './widgets/MultiSelectField'
+import { ScanListField } from './widgets/ScanListField'
 import { ScanField, type ScanOffer } from './widgets/ScanField'
 import { Segmented } from './widgets/Segmented'
 import { Stepper } from './widgets/Stepper'
@@ -163,11 +165,11 @@ function Field({
   taskId?: string
   expect?: InputsOptions['expect']
   field: InputField
-  value: string | boolean
+  value: InputValues[string]
   error?: string
   answer: boolean
   names: boolean
-  onChange: (next: string | boolean) => void
+  onChange: (next: InputValues[string]) => void
 }) {
   const id = useId()
   const help = `${id}-help`
@@ -176,7 +178,7 @@ function Field({
   const becomes = answer && !required && typeof value === 'string' && value.trim() === '' ? defaultText(field) : ''
   const lines = [
     field.description,
-    field.type === 'array' && 'One per line.',
+    field.type === 'array' && !field.options && field.widget !== 'scan_list' && 'One per line.',
     becomes && `Left empty, this is ${becomes}.`,
   ].filter(Boolean)
   const described = [lines.length > 0 ? help : '', error ? `${id}-error` : '']
@@ -225,6 +227,29 @@ function Field({
         >
           {field.label}
         </Button>
+        {hint}
+        {problem}
+      </div>
+    )
+  }
+
+  // #9484 — a scan list and a multi-select hold lists, not text.
+  if (field.type === 'array' && field.widget === 'scan_list') {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <Label id={`${id}-label`}>{label}</Label>
+        <ScanListField id={id} value={Array.isArray(value) ? (value as ScanListRow[]) : []} onChange={onChange} />
+        {hint}
+        {problem}
+      </div>
+    )
+  }
+
+  if (field.type === 'array' && field.options) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <Label id={`${id}-label`}>{label}</Label>
+        <MultiSelectField label={field.label} options={field.options} value={Array.isArray(value) ? (value as string[]) : []} describedBy={described || undefined} invalid={Boolean(error)} onChange={onChange} />
         {hint}
         {problem}
       </div>

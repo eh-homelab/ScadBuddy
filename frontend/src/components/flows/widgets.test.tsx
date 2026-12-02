@@ -41,6 +41,19 @@ describe('task widgets (#8062)', () => {
     expect(onSubmit).toHaveBeenCalledWith({ size: 'M', colour: 'd' })
   })
 
+  it('draws an enum array as check boxes and a scan list as its rows (#9484)', async () => {
+    const row = { key: 'code:S-36', reads: ['code:S-36'], code: 'S-36', summary: 'S-36 Spool #36', type: null }
+    const { user, onSubmit } = draw({
+      pick: { type: 'array', items: { type: 'string', enum: ['a', 'b'] }, default: ['a', 'b'], title: 'Rows' },
+      rows: { type: 'array', items: { type: 'string' }, 'x-sb-widget': 'scan_list', default: [JSON.stringify(row)], title: 'Items' },
+    })
+    expect(screen.queryByText('One per line.')).toBeNull()
+    await user.click(screen.getByRole('checkbox', { name: 'b' }))
+    expect(screen.getByRole('list', { name: 'Scanned items' })).toHaveTextContent('S-36 Spool #36')
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ pick: ['a'], rows: [JSON.stringify(row)] })
+  })
+
   it('draws a boolean as a switch', async () => {
     const { user, onSubmit } = draw({ ok: { type: 'boolean', title: 'Looks fine' } })
     const control = screen.getByRole('switch', { name: /Looks fine/ })

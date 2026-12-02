@@ -11,7 +11,21 @@ export type InputScalar = 'string' | 'integer' | 'number' | 'boolean'
 export type InputType = InputScalar | 'array'
 export type InputFormat = 'email' | 'date' | 'date-time'
 /** #8062 — a task field's `x-sb-widget`. */
-export type InputWidget = 'scan' | 'photo' | 'file' | 'entity' | 'weight' | 'confirm'
+export type InputWidget = 'scan' | 'photo' | 'file' | 'entity' | 'weight' | 'confirm' | 'scan_list'
+
+/**
+ * #9484 — one row of a `scan_list` field: one item, with its tag read ids (one, or two for a
+ * Bambu spool's two tags), the code it is known by, a short text and the spool type its tag
+ * names. The answer holds each row as its JSON text (`backend/scadbuddy/tasks/answer_check.py`
+ * `scan_list_problems`).
+ */
+export interface ScanListRow {
+  key: string
+  reads: string[]
+  code: string | null
+  summary: string
+  type: string | null
+}
 
 export interface InputField {
   name: string
@@ -42,13 +56,15 @@ export interface InputField {
   attachTo?: { entity: string } | { field: string }
   /** #9003 — the attachment's role with `attach_to` (such as `label`). */
   role?: string
+  /** #9484 — an array of `enum` strings: a multi-select of these options. */
+  options?: string[]
 }
 
-/** What the form holds: text per input, a checkbox's boolean. */
-export type InputValues = Record<string, string | boolean>
+/** What the form holds: text per input, a checkbox's boolean, a multi-select's options, a scan list's rows. */
+export type InputValues = Record<string, string | boolean | string[] | ScanListRow[]>
 
 const SCALARS = new Set(['string', 'integer', 'number', 'boolean'])
-const WIDGETS = new Set<unknown>(['scan', 'photo', 'file', 'entity', 'weight', 'confirm'] satisfies InputWidget[])
+const WIDGETS = new Set<unknown>(['scan', 'photo', 'file', 'entity', 'weight', 'confirm', 'scan_list'] satisfies InputWidget[])
 const FORMATS = new Set<unknown>(['email', 'date', 'date-time'] satisfies InputFormat[])
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -119,6 +135,7 @@ export function inputFields(schema: unknown): InputField[] {
     const expects = expectsOf(prop['expects'])
     const attachTo = attachToOf(widget, prop['attach_to'])
     const itemType = isObject(items) && typeof items['type'] === 'string' ? (items['type'] as InputScalar) : undefined
+    const options = type === 'array' && isObject(items) ? strings(items['enum']) : undefined
     return [
       {
         name,
@@ -138,6 +155,7 @@ export function inputFields(schema: unknown): InputField[] {
         ...(prop['x-sb-autosubmit'] === false ? { autosubmit: false as const } : {}),
         ...(attachTo ? { attachTo } : {}),
         ...(attachTo && typeof prop['role'] === 'string' ? { role: prop['role'] } : {}),
+        ...(options ? { options } : {}),
       },
     ]
   })
@@ -199,11 +217,38 @@ export function itemLines(text: string): { line: number; text: string }[] {
   return text.split('\n').flatMap((item, i) => (item.trim() === '' ? [] : [{ line: i + 1, text: item }]))
 }
 
-/** The form at each input's default: an array one item per line. */
+/** #9484 — a scan list's rows from the JSON texts of its default; a text that is no row is left out. */
+export function scanListRows(value: unknown): ScanListRow[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((text): ScanListRow[] => {
+    try {
+      const row: unknown = JSON.parse(String(text))
+      if (!isObject(row) || typeof row['key'] !== 'string' || !strings(row['reads'])) return []
+      return [
+        {
+          key: row['key'],
+          reads: row['reads'] as string[],
+          code: typeof row['code'] === 'string' ? row['code'] : null,
+          summary: typeof row['summary'] === 'string' ? row['summary'] : '',
+          type: typeof row['type'] === 'string' ? row['type'] : null,
+        },
+      ]
+    } catch {
+      return []
+    }
+  })
+}
+
+const isScanList = (field: InputField) => field.type === 'array' && field.widget === 'scan_list'
+const isMultiSelect = (field: InputField) => field.type === 'array' && field.options !== undefined && !isScanList(field)
+
+/** The form at each input's default: an array one item per line, a multi-select's and a scan list's as lists. */
 export function initialValues(fields: InputField[]): InputValues {
   return Object.fromEntries(
     fields.map((field) => {
       if (field.type === 'boolean') return [field.name, field.default === true]
+      if (isScanList(field)) return [field.name, scanListRows(field.default)]
+      if (isMultiSelect(field)) return [field.name, (strings(field.default) ?? []).filter((one) => field.options!.includes(one))]
       if (field.default === undefined || field.default === null) return [field.name, '']
       if (Array.isArray(field.default)) return [field.name, field.default.map(String).join('\n')]
       if (isDateTime(field)) return [field.name, localInput(String(field.default))]
@@ -259,6 +304,15 @@ export function toInputs(
     const raw = values[field.name]
     if (field.type === 'boolean') {
       inputs[field.name] = raw === true
+      continue
+    }
+    if (isScanList(field)) {
+      inputs[field.name] = (Array.isArray(raw) ? (raw as ScanListRow[]) : []).map((row) => JSON.stringify(row))
+      continue
+    }
+    if (isMultiSelect(field)) {
+      const ticked = Array.isArray(raw) ? (raw as string[]) : []
+      inputs[field.name] = field.options!.filter((one) => ticked.includes(one))
       continue
     }
     const text = typeof raw === 'string' ? raw : ''

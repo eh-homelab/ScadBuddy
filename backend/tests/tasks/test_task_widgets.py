@@ -285,13 +285,20 @@ def test_scan_list_needs_array() -> None:
 
 
 def _row(**more: Any) -> str:
-    row = {"key": "t:abc", "reads": ["r1", "r2"], "code": None, "summary": "PLA Basic Red"}
+    row = {
+        "key": "t:abc",
+        "reads": ["r1", "r2"],
+        "code": None,
+        "summary": "PLA Basic Red",
+        "type": None,
+    }
     return json.dumps(row | more)
 
 
 def test_scan_list_answer_shape() -> None:
     assert scan_list_problems([_row()]) == []
-    assert scan_list_problems([_row(code="S-3")]) == []
+    assert scan_list_problems([_row(code="S-3", type="t-1")]) == []
+    assert scan_list_problems([_row(type=3)]) != []
     assert scan_list_problems([json.dumps({"key": "t:abc"})]) != []
     assert scan_list_problems([_row(reads=[])]) != []
     assert scan_list_problems([_row(reads=["a", "b", "c"])]) != []
