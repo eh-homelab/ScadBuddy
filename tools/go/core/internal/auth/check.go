@@ -248,7 +248,7 @@ func (g *Gate) Wrap(route Route, next http.Handler) http.Handler {
 		if route.Template != "" {
 			telemetry.SetRoute(r.Context(), route.Template)
 		}
-		c := g.Resolver.Caller(r.Context(), r.Header)
+		c := g.Resolver.Caller(withSource(r.Context(), r.RemoteAddr), r.Header)
 		also := g.Resolver.personAlso(r.Context(), route, c)
 		r = r.WithContext(WithPersonAlso(WithCaller(r.Context(), c), also))
 		if c.IsFleetToken() {

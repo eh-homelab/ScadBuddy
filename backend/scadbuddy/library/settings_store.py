@@ -53,6 +53,7 @@ from typing import (
     get_args,
     get_origin,
 )
+from urllib.parse import urlsplit
 
 from psycopg import Connection
 from psycopg.rows import DictRow
@@ -71,6 +72,7 @@ from pydantic import (
     model_validator,
 )
 
+from scadbuddy.auth.front_door import FrontDoorSettings, ascii_lower
 from scadbuddy.auth.routes import PersonAlso
 from scadbuddy.bambuddy.models import (
     DEFAULT_ALGORITHM,
@@ -566,6 +568,16 @@ class StoredSettings(BambuddyIds):
     #: reads the row on every request (`tools/go/core/internal/fleet/rescan.go` `request`, 403
     #: `rescan-not-allowed` while off).
     fleet_rescan_any_machine: bool = False
+    #: #9444: whether a request with no session is a person when Pomerium's signed identity
+    #: header verifies (`auth/front_door.py`; Go's `internal/auth/frontdoor.go`). Off by
+    #: default. It takes effect only with the issuer, the audience and the JWKS URL set,
+    #: and passes only the emails ``front_door_people`` lists (``email`` or
+    #: ``email=principal``). A person's to change (`api/settings.py`).
+    front_door_identity: bool = False
+    front_door_issuer: str | None = None
+    front_door_audience: str | None = None
+    front_door_jwks_url: str | None = None
+    front_door_people: list[str] | None = None
     #: #9412: the callers besides a person signed in themselves that pass core's fleet
     #: ``person`` routes (`auth/routes.py` ``PERSON_ALSO``). Empty by default: a person signed
     #: in themselves only. Read by core only, for a route that sets ``auth.Route.PersonAlso``
@@ -957,6 +969,23 @@ class SettingsPatch(BaseModel):
     fleet_forget_any_machine: bool | None = None
     #: #9297: whether every person may ask any fleet machine for a rescan; ``null``: the default.
     fleet_rescan_any_machine: bool | None = None
+    #: #9444: Pomerium's signed identity; ``null`` puts each back to its default (off,
+    #: unset, nobody). A person's to change.
+    front_door_identity: bool | None = None
+    front_door_issuer: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=253)]
+        | None
+    ) = None
+    front_door_audience: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=253)]
+        | None
+    ) = None
+    front_door_jwks_url: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048)] | None
+    ) = None
+    front_door_people: list[Annotated[str, StringConstraints(max_length=512)]] | None = Field(
+        default=None, max_length=50
+    )
     #: #9412: the callers besides a person signed in themselves that pass core's fleet
     #: ``person`` routes; ``null`` or ``[]`` puts back the default (none). A person's to change.
     person_routes_also_allow: list[PersonAlso] | None = Field(default=None, max_length=4)
@@ -1188,6 +1217,34 @@ class SettingsPatch(BaseModel):
     def _server_url(cls, url: str | None) -> str | None:
         return None if url is None else server_url(url)
 
+    @field_validator("front_door_jwks_url")
+    @classmethod
+    def _jwks_url(cls, url: str | None) -> str | None:
+        if url is None:
+            return None
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+            raise ValueError("the JWKS URL must be an https URL without credentials")
+        return url
+
+    @field_validator("front_door_people")
+    @classmethod
+    def _front_door_people(cls, entries: list[str] | None) -> list[str] | None:
+        """Each ``email`` or ``email=principal``, the email in lower case, once each."""
+        if entries is None:
+            return None
+        out: dict[str, str] = {}
+        for entry in entries:
+            email, sep, principal = entry.partition("=")
+            email = ascii_lower(email.strip())
+            principal = principal.strip()
+            if "@" not in email or any(c.isspace() for c in email):
+                raise ValueError(f"{email!r} is not an email address")
+            if sep and (not principal or any(c.isspace() for c in principal)):
+                raise ValueError(f"the principal for {email} is empty or has a space")
+            out[email] = f"{email}={principal}" if principal else email
+        return list(out.values())
+
     @field_validator("flow_answerers")
     @classmethod
     def _answerers_once(cls, rules: list[str] | None) -> list[str] | None:
@@ -1278,6 +1335,11 @@ PUBLIC_URL: Setting[str | None] = Setting("public_url")
 DEFAULT_PLATE: Setting[str | None] = Setting("default_plate")
 LAN_REQUIRE_PLATE_CLEAR: Setting[bool] = Setting("lan_require_plate_clear")
 LAN_QUEUE_WHEN_BUSY: Setting[bool] = Setting("lan_queue_when_busy")
+FRONT_DOOR_IDENTITY: Setting[bool] = Setting("front_door_identity")
+FRONT_DOOR_ISSUER: Setting[str | None] = Setting("front_door_issuer")
+FRONT_DOOR_AUDIENCE: Setting[str | None] = Setting("front_door_audience")
+FRONT_DOOR_JWKS_URL: Setting[str | None] = Setting("front_door_jwks_url")
+FRONT_DOOR_PEOPLE: Setting[list[str] | None] = Setting("front_door_people")
 PERSON_ROUTES_ALSO_ALLOW: Setting[list[PersonAlso] | None] = Setting("person_routes_also_allow")
 
 
@@ -2145,3 +2207,16 @@ def _solid_concurrency(values: Mapping[str, Any], defaults: Settings) -> int:
     except ValueError:
         return defaults.solid_concurrency
     return int(value)
+
+
+def front_door_settings(store: SettingsStore) -> FrontDoorSettings:
+    """The settings `auth/front_door.py` `FrontDoor` reads (#9444), from the cache while
+    the store follows its listener."""
+    people: list[str] | None = store.get(FRONT_DOOR_PEOPLE)
+    return FrontDoorSettings(
+        enabled=store.get(FRONT_DOOR_IDENTITY),
+        issuer=store.get(FRONT_DOOR_ISSUER),
+        audience=store.get(FRONT_DOOR_AUDIENCE),
+        jwks_url=store.get(FRONT_DOOR_JWKS_URL),
+        people=tuple(people or ()),
+    )

@@ -11,8 +11,8 @@ import (
 )
 
 // PersonAlsoSetting is the stored setting that names the callers, besides a person signed in
-// themselves (a login or break_glass session), that pass a "person" route whose Route sets
-// PersonAlso (#9412): a list of AlsoDelegated and AlsoWriteToken (auth/routes.py PERSON_ALSO).
+// themselves (Caller.SignedIn: a login, break_glass or front-door caller), that pass a
+// "person" route whose Route sets PersonAlso (#9412): a list of AlsoDelegated and AlsoWriteToken (auth/routes.py PERSON_ALSO).
 // No row, an empty list or a value that is not a list is the default: a person signed in
 // themselves only. No entry lets an anonymous caller, a service or a read, fleet or transcripts
 // token through.
@@ -42,7 +42,7 @@ func PersonEntry(c Caller) string {
 
 // passesPerson says whether c passes the "person" class when the setting holds also.
 func passesPerson(c Caller, also []string) bool {
-	if c.Kind == KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass") {
+	if c.SignedIn() {
 		return true
 	}
 	entry := PersonEntry(c)
