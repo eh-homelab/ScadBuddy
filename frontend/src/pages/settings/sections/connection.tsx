@@ -18,7 +18,7 @@ import { useSettingsConnectionAgent, useSettingsAgentField } from '../agentField
 import { groupOf, pageHref, pageOf, type PageRef } from '../areas'
 import { useBambuddyResources } from '../bambuddyResources'
 import { useSettingsCache } from '../cache'
-import { FieldRow } from '../controls'
+import { FieldRow, LINK } from '../controls'
 import { docOf } from '../fields'
 import { FieldBadge, SavedSection } from '../formParts'
 import type { GroupId } from '../registry'
@@ -36,8 +36,6 @@ export const fieldIds = {
   bambuddy_api_key: 'bambuddy-key',
   bambuddy_render_api_key: 'bambuddy-render-key',
 } as const
-
-const LINK = 'underline underline-offset-2 hover:text-foreground'
 
 /**
  * The choices between Bambuddy and ScadBuddy's own that stay with the feature they change.
