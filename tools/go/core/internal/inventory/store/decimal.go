@@ -21,25 +21,6 @@ func badQuantity(what string) error {
 			"and small enough that a stock move's amount fits: " + what}
 }
 
-// six is _six: six places, half away from zero, as Postgres round (FloatString rounds
-// half away from zero).
-func six(r *big.Rat) *big.Rat {
-	out, _ := new(big.Rat).SetString(r.FloatString(6))
-	return out
-}
-
-// text is a decimal as models.py _Decimals writes it: plain, with no trailing zero.
-func text(r *big.Rat) string {
-	s := r.FloatString(6)
-	if strings.Contains(s, ".") {
-		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
-	}
-	if s == "-0" {
-		return "0"
-	}
-	return s
-}
-
 // arg is r as a numeric parameter's text.
 func arg(r *big.Rat) string { return r.FloatString(6) }
 
@@ -54,7 +35,7 @@ func amount(qty, cost *big.Rat) (*big.Rat, error) {
 	}
 	out := costing.Amount(qty, cost)
 	if abs(out).Cmp(limit) >= 0 {
-		return nil, badQuantity(text(out))
+		return nil, badQuantity(costing.Text(out))
 	}
 	return out, nil
 }
@@ -62,7 +43,7 @@ func amount(qty, cost *big.Rat) (*big.Rat, error) {
 // whole is _whole: an each item takes whole numbers only; every quantity has at most six
 // places.
 func whole(uom string, qty *big.Rat) error {
-	if qty.Cmp(six(qty)) != 0 || (uom == "each" && !qty.IsInt()) {
+	if qty.Cmp(costing.Six(qty)) != 0 || (uom == "each" && !qty.IsInt()) {
 		return badQuantity(qty.RatString())
 	}
 	return nil
@@ -94,7 +75,7 @@ func cost(d wire.Decimal) (*big.Rat, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.Sign() < 0 || r.Cmp(six(r)) != 0 {
+	if r.Sign() < 0 || r.Cmp(costing.Six(r)) != 0 {
 		return nil, badQuantity(string(d))
 	}
 	return r, nil

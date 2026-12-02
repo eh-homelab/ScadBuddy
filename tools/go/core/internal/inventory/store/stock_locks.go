@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
@@ -151,7 +152,7 @@ func (m move) write(ctx context.Context, tx pgx.Tx) (wire.Move, error) {
 		err := tx.QueryRow(ctx, `UPDATE stock_lots SET on_hand = on_hand + $1::numeric WHERE id = $2::uuid
 			AND abs(on_hand + $1::numeric) < $3::numeric RETURNING id::text`, arg(m.Qty), *m.Lot, arg(limit)).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return wire.Move{}, badQuantity(text(m.Qty))
+			return wire.Move{}, badQuantity(costing.Text(m.Qty))
 		}
 		if err != nil {
 			return wire.Move{}, err

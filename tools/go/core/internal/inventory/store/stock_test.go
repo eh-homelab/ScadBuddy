@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
@@ -221,12 +222,12 @@ func TestSixPlacesRoundHalfAwayFromZero(t *testing.T) {
 		"-0.4999995": "-0.5", "0.4999995": "0.5", "0.49999949": "0.499999", "566.66666666": "566.666667", "-0": "0",
 	} {
 		r, _ := new(big.Rat).SetString(in)
-		if got := text(six(r)); got != want {
+		if got := costing.Text(costing.Six(r)); got != want {
 			t.Errorf("six(%s) = %s, want %s", in, got, want)
 		}
 	}
 	got, err := amount(rat("-1.5"), rat("0.333333"))
-	if err != nil || text(got) != "-0.5" {
+	if err != nil || costing.Text(got) != "-0.5" {
 		t.Fatalf("%v %v", got, err)
 	}
 	var refused *Refused

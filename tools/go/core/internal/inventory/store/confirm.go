@@ -412,7 +412,7 @@ func (c Confirmer) adopt(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire
 		return covered, nil
 	}
 	if big.NewRat(int64(len(l.AdoptIDs)), 1).Cmp(received) > 0 {
-		return nil, lineRefused(l.Position, "it adopts %d rows but receives %s", len(l.AdoptIDs), text(received))
+		return nil, lineRefused(l.Position, "it adopts %d rows but receives %s", len(l.AdoptIDs), costing.Text(received))
 	}
 	seen := map[string]bool{}
 	cost := arg(unitCost)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/assistantcost"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
@@ -85,7 +86,7 @@ func SetLineLinks(ctx context.Context, tx pgx.Tx, lineID string, in []wire.LineL
 		if l.Share != nil {
 			shared++
 			r, err := decimal(*l.Share)
-			if err != nil || r.Sign() <= 0 || r.Cmp(six(r)) != 0 {
+			if err != nil || r.Sign() <= 0 || r.Cmp(costing.Six(r)) != 0 {
 				return wire.LineLinkList{}, badInput("a share is above 0 with at most six places: %s", *l.Share)
 			}
 			s := arg(r)

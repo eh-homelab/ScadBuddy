@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
@@ -53,4 +54,4 @@ func readOnly(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) er
 func Quantity(s string) (*big.Rat, error) { return decimal(wire.Decimal(s)) }
 
 // Text is a decimal as the wire writes it: plain, six places at most, no trailing zero.
-func Text(r *big.Rat) string { return text(r) }
+func Text(r *big.Rat) string { return costing.Text(r) }

@@ -314,8 +314,8 @@ func recostLine(ctx context.Context, tx pgx.Tx, run *confirmRun, key string, bef
 			WHERE id = $1::uuid`, r.id, arg(newCost)); err != nil {
 			return nil, err
 		}
-		out = append(out, wire.CostChange{Kind: r.kind, ID: r.id, LineID: after.ID, OldUnitCost: text(numeric(r.cost)),
-			NewUnitCost: text(newCost)})
+		out = append(out, wire.CostChange{Kind: r.kind, ID: r.id, LineID: after.ID, OldUnitCost: costing.Text(numeric(r.cost)),
+			NewUnitCost: costing.Text(newCost)})
 	}
 	type spoolRow struct {
 		id    string

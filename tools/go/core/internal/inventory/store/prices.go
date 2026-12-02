@@ -49,10 +49,10 @@ func scanPrice(row pgx.Row, extra ...any) (wire.PricePoint, error) {
 		return p, err
 	}
 	paid, size := numeric(price), numeric(pack)
-	p.Price = text(paid)
-	p.PricePerUnit = text(numeric(costing.PerUnit(paid, size)))
+	p.Price = costing.Text(paid)
+	p.PricePerUnit = costing.Text(numeric(costing.PerUnit(paid, size)))
 	if labelG != nil {
-		kg := text(numeric(costing.PerKg(paid, size, *labelG)))
+		kg := costing.Text(numeric(costing.PerKg(paid, size, *labelG)))
 		p.PricePerKg = &kg
 	}
 	return p, nil

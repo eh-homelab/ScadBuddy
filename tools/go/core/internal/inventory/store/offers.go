@@ -54,7 +54,7 @@ func scanOffer(row pgx.Row, extra ...any) (wire.Offer, error) {
 	if err := row.Scan(dest...); err != nil {
 		return o, err
 	}
-	o.PackSize = text(numeric(pack))
+	o.PackSize = costing.Text(numeric(pack))
 	return o, nil
 }
 
@@ -215,7 +215,7 @@ func packSize(d wire.Decimal) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if r.Sign() <= 0 || r.Cmp(six(r)) != 0 {
+	if r.Sign() <= 0 || r.Cmp(costing.Six(r)) != 0 {
 		return "", badInput("pack_size is above 0 with at most six places: %s", d)
 	}
 	return arg(r), nil

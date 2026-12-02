@@ -167,7 +167,7 @@ func checkLine(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 		r.pack = big.NewRat(1, 1)
 	}
 	if l.ReceivedUnits != nil {
-		if r.received, err = decimal(*l.ReceivedUnits); err != nil || r.received.Sign() <= 0 || r.received.Cmp(six(r.received)) != 0 {
+		if r.received, err = decimal(*l.ReceivedUnits); err != nil || r.received.Sign() <= 0 || r.received.Cmp(costing.Six(r.received)) != 0 {
 			return r, badInput("received_units is above 0 with at most six places: %s", *l.ReceivedUnits)
 		}
 	}
@@ -459,21 +459,21 @@ func scanLine(row pgx.Row) (wire.InvoiceLine, error) {
 		l.AdoptIDs = []string{}
 	}
 	packR := numeric(pack)
-	l.PackSize = text(packR)
+	l.PackSize = costing.Text(packR)
 	billed := new(big.Rat).Mul(big.NewRat(int64(l.Quantity), 1), packR)
 	received := billed
 	if l.ReceivedUnits != nil {
 		received = numeric(*l.ReceivedUnits)
-		s := text(received)
+		s := costing.Text(received)
 		l.ReceivedUnits = &s
 	}
-	l.BilledUnits = text(billed)
+	l.BilledUnits = costing.Text(billed)
 	l.FreeUnits, l.ShortUnits = "0", "0"
 	switch d := new(big.Rat).Sub(received, billed); d.Sign() {
 	case 1:
-		l.FreeUnits = text(d)
+		l.FreeUnits = costing.Text(d)
 	case -1:
-		l.ShortUnits = text(d.Neg(d))
+		l.ShortUnits = costing.Text(d.Neg(d))
 	}
 	cost := costing.LineUnitCost(numeric(l.AllocatedCost), received)
 	l.UnitCost = &cost

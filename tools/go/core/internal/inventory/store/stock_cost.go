@@ -144,7 +144,7 @@ func Recost(ctx context.Context, tx pgx.Tx, lotID string, orders []string) (wire
 		}
 		return items[i] < items[j]
 	})
-	result := wire.RecostResult{ItemID: l.ItemID, UnitCostMinor: text(l.Cost), CostUnknown: l.Unknown,
+	result := wire.RecostResult{ItemID: l.ItemID, UnitCostMinor: costing.Text(l.Cost), CostUnknown: l.Unknown,
 		BeforeUnitCostsMinor: []string{}, Moves: len(rows), Orders: []wire.RecostedItem{}}
 	for _, oi := range items {
 		b, a := before[oi], now[oi]
@@ -152,7 +152,7 @@ func Recost(ctx context.Context, tx pgx.Tx, lotID string, orders []string) (wire
 			continue
 		}
 		result.Orders = append(result.Orders, wire.RecostedItem{OrderID: orderOf[oi], OrderItemID: oi,
-			BeforeMinor: text(b.Cost), AfterMinor: text(a.Cost), BeforeUnknown: b.Unknown, AfterUnknown: a.Unknown})
+			BeforeMinor: costing.Text(b.Cost), AfterMinor: costing.Text(a.Cost), BeforeUnknown: b.Unknown, AfterUnknown: a.Unknown})
 	}
 	var costs []*big.Rat
 	for _, r := range rows {
@@ -163,7 +163,7 @@ func Recost(ctx context.Context, tx pgx.Tx, lotID string, orders []string) (wire
 	}
 	slices.SortFunc(costs, func(a, b *big.Rat) int { return a.Cmp(b) })
 	for _, c := range costs {
-		result.BeforeUnitCostsMinor = append(result.BeforeUnitCostsMinor, text(c))
+		result.BeforeUnitCostsMinor = append(result.BeforeUnitCostsMinor, costing.Text(c))
 	}
 	return result, nil
 }
