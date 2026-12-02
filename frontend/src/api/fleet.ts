@@ -184,6 +184,16 @@ export function readRotations(options: { after?: string; limit?: number } = {}, 
 /** Who a continue tells: every live session, one machine's, or one session. */
 export type ContinueTarget = { all: true } | { machine_id: string } | { session_id: string }
 
+/**
+ * A continue's options: with `seenSince`, only the sessions last seen at or after it are told;
+ * with `text`, the sessions get it in place of the fleet's default message.
+ */
+export interface ContinueOptions {
+  seenSince?: Date
+  text?: string
+  signal?: AbortSignal
+}
+
 /** A started continue: core's workflow that sends it, and how many live sessions it tells. */
 export interface ContinueStarted {
   workflow_id: string
@@ -203,19 +213,19 @@ export class FleetContinueTimeoutError extends Error {
 
 /**
  * `POST /api/continue`: the fleet starts telling the target's live sessions its fixed continue
- * message, and answers at once with how many it tells; the request carries the target only,
- * never text. `sessions` 0 is an answer: no session of the target was live. The refusals are
+ * message (or `text`), and answers at once with how many it tells; the request carries the
+ * target, `seen_since` and `text` only. `sessions` 0 is an answer: no session of the target was live. The refusals are
  * {@link FleetContinueTooSoonError} (once a minute per target), {@link FleetUnknownTargetError}
  * (a 404 the fleet server answers), and {@link FleetAbsentError} where the host does not route
  * the path, as for the reads; no answer in {@link CONTINUE_TIMEOUT_MS} is a
  * {@link FleetContinueTimeoutError}; anything else is a {@link FleetReadError}.
  */
-export async function continueFleet(target: ContinueTarget, signal?: AbortSignal): Promise<ContinueStarted> {
+export async function continueFleet(target: ContinueTarget, { seenSince, text, signal }: ContinueOptions = {}): Promise<ContinueStarted> {
   const timeout = AbortSignal.timeout(CONTINUE_TIMEOUT_MS)
   const response = await fetch('/fleet/api/continue', {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', [REQUEST_HEADER]: '1' },
-    body: JSON.stringify(target),
+    body: JSON.stringify({ ...target, ...(seenSince && { seen_since: seenSince.toISOString() }), ...(text !== undefined && { text }) }),
     redirect: 'manual',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   }).catch((cause: unknown) => {

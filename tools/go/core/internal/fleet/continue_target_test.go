@@ -106,7 +106,7 @@ func (c *startClient) DescribeWorkflowExecution(_ context.Context, id, _ string)
 // one after it closed.
 func TestTheContinueStartIsOnePerTarget(t *testing.T) {
 	c := &startClient{}
-	id, err := TemporalContinues{Client: c, Queue: "fleet"}.Start(context.Background(), "session:abc")
+	id, err := TemporalContinues{Client: c, Queue: "fleet"}.Start(context.Background(), ContinueInput{Target: "session:abc"})
 	if err != nil || id != "fleet-continue-session:abc" {
 		t.Fatalf("start: %q %v", id, err)
 	}
@@ -127,7 +127,7 @@ func TestTheContinueStartIsOnePerTarget(t *testing.T) {
 func TestAContinueStartWhileOneRunsIsRefused(t *testing.T) {
 	since := time.Date(2026, 12, 2, 20, 40, 0, 0, time.UTC)
 	c := &startClient{running: true, since: since}
-	_, err := TemporalContinues{Client: c, Queue: "fleet"}.Start(context.Background(), "all")
+	_, err := TemporalContinues{Client: c, Queue: "fleet"}.Start(context.Background(), ContinueInput{Target: "all"})
 	var running *ContinueRunning
 	if !errors.As(err, &running) || !running.RetryAt.Equal(since.Add(time.Minute)) {
 		t.Fatalf("got %v; want a ContinueRunning at %v", err, since.Add(time.Minute))

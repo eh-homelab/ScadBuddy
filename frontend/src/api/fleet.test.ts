@@ -103,6 +103,22 @@ describe('continueFleet', () => {
   })
 })
 
+describe('seen since', () => {
+  it('goes in the body as an ISO time beside the target, and not without one; so does a text', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.post(PATH, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ workflow_id: 'fleet-continue-all', sessions: 0 })
+      }),
+    )
+    await continueFleet({ all: true }, { seenSince: new Date('2026-12-01T10:00:00Z') })
+    await continueFleet({ machine_id: 'ab'.repeat(32) })
+    await continueFleet({ all: true }, { text: 'Go on.' })
+    expect(bodies).toEqual([{ all: true, seen_since: '2026-12-01T10:00:00.000Z' }, { machine_id: 'ab'.repeat(32) }, { all: true, text: 'Go on.' }])
+  })
+})
+
 describe('the request header', () => {
   // Core's forward (`tools/go/core/fleet_proxy.go`) refuses a request without it.
   it('goes with every read and every continue', async () => {
