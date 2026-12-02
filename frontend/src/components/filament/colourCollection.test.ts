@@ -105,4 +105,14 @@ describe('inLine and collection (#8071)', () => {
     expect(found.missing.map((one) => one.name)).toEqual(['White'])
     expect(found.uncatalogued).toEqual([])
   })
+
+  it('gives a spool whose name matches one colour and whose hex matches another only the name match', () => {
+    const [line] = spoolLines([spool(1, { subtype: 'Basic', colour: 'Jade White', rgba: '#000000FF' })]) as [Line]
+    const jade = colour('Jade White', { material_name: 'PLA Basic', rgba: '#FFFFFFFF' })
+    const black = colour('Black', { material_name: 'PLA Basic', rgba: '#000000FF' })
+    const found = collection(line, [black, jade], keys)
+    expect(found.owned.map((one) => one.colour.name)).toEqual(['Jade White'])
+    expect(found.missing.map((one) => one.name)).toEqual(['Black'])
+    expect(found.uncatalogued).toEqual([])
+  })
 })
