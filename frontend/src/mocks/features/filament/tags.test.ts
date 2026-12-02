@@ -205,6 +205,8 @@ describe("the tag mocks' photo and place (#8271)", () => {
     ['an image with no key', { image: { media_type: 'image/jpeg' } }, 'image', "image is {key, media_type}: a scan_image blob's key and an image/jpeg, image/png or image/webp type"],
     ['an image of another type', { image: { key: KEY, media_type: 'image/gif' } }, 'image', "image is {key, media_type}: a scan_image blob's key and an image/jpeg, image/png or image/webp type"],
     ['a location with no time', { location: { lat: 1, lon: 2 } }, 'location', 'location is {lat, lon, accuracy_m, at}'],
+    ['a location that is no object', { location: 'here' }, 'location', 'location is {lat, lon, accuracy_m, at}'],
+    ['an image that is no object', { image: 'scan_image-x' }, 'image', "image is {key, media_type}: a scan_image blob's key and an image/jpeg, image/png or image/webp type"],
     ['a latitude past 90', { location: { lat: 91, lon: 2, at: now() } }, 'location', 'lat is from -90 to 90'],
     ['a longitude past 180', { location: { lat: 1, lon: -181, at: now() } }, 'location', 'lon is from -180 to 180'],
     ['a negative accuracy', { location: { lat: 1, lon: 2, accuracy_m: -1, at: now() } }, 'location', 'accuracy_m is from 0 to 100000'],

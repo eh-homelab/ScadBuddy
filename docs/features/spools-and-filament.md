@@ -899,6 +899,8 @@ for one GPS fix and takes a still of the preview (`capture('nfc')`), which uses 
 stores the photo, reads any code in it and lists it under "Codes scanned". Then it posts the read
 with `image` (the stored photo's `{key, media_type}`, never its bytes) and `location`. The fix
 waits at most `LOCATION_WAIT_MS`. `READ_PHOTO_WAIT_MS` bounds how long a tap waits for its photo.
+With "Open what I scan at once" on and the camera on, the page opens the result only after that
+wait.
 A photo or a fix that is refused, fails or comes late is left out, and the read goes without it.
 A photo that comes after that wait is not on the read, but it is still stored and listed under
 "Codes scanned". Core checks the photo and the place before it records anything
