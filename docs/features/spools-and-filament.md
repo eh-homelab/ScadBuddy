@@ -886,6 +886,40 @@ page's error), or, when none comes within 10 minutes of the backup, `failed` wit
 `no_read_back` (the tag may hold the new records, and its backup can restore it). The agent
 waits for either.
 
+### Batch scan (#9484)
+
+The scan page's **Batch** button collects many reads on one screen, for a box of new spools
+or a shelf (spec `docs/superpowers/specs/2026-12-02-batch-scan-design.md`). Each read is a row:
+NFC taps, camera reads and phone reads all go to the list, and none opens a card or a page.
+Two tags of one Bambu spool are one row, keyed by the tray UUID (`lib/batchScan.ts`
+`rowKeyOf`); a Bambu row shows how many of its tags were read and offers "Scan second tag". A
+read that failed stays in the list with "Retry". The batch is kept in `localStorage` under
+`scadbuddy.scan.batch` on that device, so a reload keeps it. **Stop** asks "N scanned. Is that
+the count?" before the review. The review lists each row with its code and label; a new tag
+whose read names candidates (#8633) shows "May be spool #N", with "This is #N", which binds the
+tag, and "Not this one".
+
+The actions take the selected rows (`frontend/src/components/filament/scan/batch/`):
+
+- **Make spools** makes a spool from each new tag that names a spool type, with one set of the
+  required properties for all of them, full at the label weight. It asks first when a row may
+  be a spool you have. A tag that names no type offers "Pick the type".
+- **Set location** moves each spool to a place you pick, or to the place the batch scanned,
+  one spool at a time, with `if_occupied: 'refuse'`.
+- **Add photo** walks the rows and adds a label photo to each spool.
+- **Add to invoice** picks a draft invoice and adds a stock line per spool type, which adopts
+  the spools. "Split a line" shares one line's amount over the new lines by spool count, and
+  takes that line off. A spool on another draft is offered unticked; a spool on a confirmed
+  invoice is left out.
+- **Print labels** opens the labels page for the selected spools. Past `MAX_LABELS` it says
+  so and does not open it.
+- **Edit spools** opens the bulk edit dialog for the selected spools, then reads each one again.
+- **Ask the assistant** starts an assistant session whose first message lists the rows as data
+  (the agent's `POST /api/v1/ai/scan/batch`, `agent/src/routes/scanBatch.ts`) and opens it.
+
+Every spool action makes the spools from new tags first. Each row keeps a mark of what was done
+to it, or why it was refused.
+
 ### The swap wizard (#7168)
 
 `/filament/swap` ("Swap spools" on the Spools tab's toolbar; `pages/filament/SwapPage.tsx`) is a

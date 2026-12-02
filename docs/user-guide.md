@@ -563,6 +563,23 @@ A confirmed line can link to the thing it was for. An expense line linked to a p
 adds a maintenance event to that printer. One linked to an order adds a material cost
 to that order. A stock line's links are references only.
 
+### Take in a box
+
+Use the scan page's batch mode on your phone to add a box of new spools in one pass.
+
+1. Open **Scan** and tap **Batch**.
+2. Hold each tag to the phone. A Bambu spool has two tags; read both if you can. Each read
+   adds a row to the list. **Undo last** removes the last read.
+3. Tap **Stop**. Check the count, then tap **Yes**, or **Scan more**.
+4. Tick the rows, or **Select all**, and pick an action: **Make spools**, **Add to
+   invoice**, **Set location**, **Add photo**, **Print labels**, **Edit spools** or **Ask the
+   assistant**.
+5. When a row says "May be spool #N", tap **This is #N** if it is that spool, or **Not this
+   one**.
+6. Tap **Clear batch** when you are done.
+
+The batch stays on the phone until you clear it, also when you reload the page.
+
 ### Suppliers and their prices
 
 ![The Suppliers tab](images/purchasing-suppliers.png)

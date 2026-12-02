@@ -5,6 +5,7 @@ import { parseRgba } from '../../../lib/rgba'
 import { ndefMessageBytes, recordsSha256, sameRecords } from '../../../lib/webNfc'
 import { newId } from '../../newId'
 import { MOCK_UID } from '../devices'
+import { M, spoolId, T } from './seed'
 import { bindOn, cleanTagUid, findByKey, holderOf, parseCode, resolveCodeText, resolvedSpool, seenTag, setOrigin, spoolRowOf, spoolViewOf, tagOf, tagRowOf, type ChipRead } from './index'
 
 type S = components['schemas']
@@ -287,6 +288,32 @@ function resolveRecords(records: readonly S['NdefRecord'][]): S['Resolved'] | nu
 }
 
 /** `read_on`: a reading's answer. A read with a UID finds or makes its tag, marked seen by `source`; with `bindSpoolId` it binds it there. */
+/**
+ * #9484 — Bambu tags a scan batch reads (the mocks' stand-in for core's MIFARE decode, which a
+ * browser cannot read): two tags of one tray, and a tag of another tray whose read ranks a
+ * spool it may belong to. Each holds its tray UUID and a draft that names a spool type.
+ */
+const BATCH_TAGS: Record<string, { tray: string; type: string; material: string; colour: string; candidates: unknown[] }> = {
+  '04B10000000001': { tray: 'B47C0FF3E1A24C55A0D1E2F3A4B5C6D7', type: T.JADE, material: 'PLA Basic', colour: '#FFFFFFFF', candidates: [] },
+  '04B10000000002': { tray: 'B47C0FF3E1A24C55A0D1E2F3A4B5C6D7', type: T.JADE, material: 'PLA Basic', colour: '#FFFFFFFF', candidates: [] },
+  '04B20000000001': {
+    tray: 'C58D1AA4F2B35D66B1E2F3A4B5C6D7E8',
+    type: T.BLACK,
+    material: 'PLA Basic',
+    colour: '#000000FF',
+    candidates: [{ spool_id: spoolId(4), number: 4, code: 'S-4', material: 'PLA', colour_name: 'Black', rgba: '#000000FF', label_weight_g: 1000, grams_left: 120, reasons: ['colour'] }],
+  },
+}
+
+/** A batch tag's read: its Bambu fields, tray UUID, draft and candidates over the plain read. */
+function batchTagRead(uid: string, found: S['TagReadResult']): S['TagReadResult'] {
+  const batch = BATCH_TAGS[uid]
+  if (!batch) return found
+  const bambu = { tray_uid: batch.tray, detailed_filament_type: batch.material, filament_type: 'PLA', color: batch.colour, spool_weight_g: 1000, complete: true }
+  const draft = found.spool ? null : { material_id: M.PLA, type_id: batch.type, rgba: batch.colour, label_weight_g: 1000, weight_locked: false }
+  return { ...found, tag: found.tag ? { ...found.tag, kind: 'bambu_mifare', tray_uuid: batch.tray } : null, bambu, draft, ...(found.spool ? {} : { candidates: batch.candidates }) } as S['TagReadResult']
+}
+
 function readOn(uid: string | null, records: readonly S['NdefRecord'][], source: 'phone' | 'agent', bindSpoolId?: string | null, chip: ChipRead = {}): S['TagReadResult'] | Response {
   const decoded = decodeOpenSpool(records)
   if (bindSpoolId && uid === null) return problem(422, 'a tag with no UID cannot be bound', 'no_uid')
@@ -303,14 +330,14 @@ function readOn(uid: string | null, records: readonly S['NdefRecord'][], source:
   const spool = holderOf(tag.id)
   // A tag a spool holds opens the spool, whatever its records say: the binding is the stronger claim.
   const resolved = spool ? null : resolveRecords(records)
-  return {
+  return batchTagRead(uid, {
     tag: tagRowOf(tag),
     spool,
     decoded,
     draft: decoded && !spool ? draftOf(decoded) : null,
     resolved,
     next: spool ? 'open_spool' : resolved ? 'open_code' : 'bind_or_create',
-  }
+  })
 }
 
 export const handlers = [
