@@ -19,6 +19,8 @@ type PrintRunResult struct {
 	filament_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	// The folder_id property
 	folder_id PrintRunResult_PrintRunResult_folder_idable
+	// The handed_over property
+	handed_over []HandedOverable
 	// The lan property
 	lan []LanStartedable
 	// The lan_awaiting_clear property
@@ -702,6 +704,22 @@ func (m *PrintRunResult) GetFieldDeserializers() map[string]func(i878a80d2330e89
 		}
 		return nil
 	}
+	res["handed_over"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfObjectValues(CreateHandedOverFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]HandedOverable, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = v.(HandedOverable)
+				}
+			}
+			m.SetHandedOver(res)
+		}
+		return nil
+	}
 	res["lan"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetCollectionOfObjectValues(CreateLanStartedFromDiscriminatorValue)
 		if err != nil {
@@ -933,6 +951,12 @@ func (m *PrintRunResult) GetFolderId() PrintRunResult_PrintRunResult_folder_idab
 	return m.folder_id
 }
 
+// GetHandedOver gets the handed_over property value. The handed_over property
+// returns a []HandedOverable when successful
+func (m *PrintRunResult) GetHandedOver() []HandedOverable {
+	return m.handed_over
+}
+
 // GetLan gets the lan property value. The lan property
 // returns a []LanStartedable when successful
 func (m *PrintRunResult) GetLan() []LanStartedable {
@@ -1063,6 +1087,18 @@ func (m *PrintRunResult) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a
 	}
 	{
 		err := writer.WriteObjectValue("folder_id", m.GetFolderId())
+		if err != nil {
+			return err
+		}
+	}
+	if m.GetHandedOver() != nil {
+		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetHandedOver()))
+		for i, v := range m.GetHandedOver() {
+			if v != nil {
+				cast[i] = v.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable)
+			}
+		}
+		err := writer.WriteCollectionOfObjectValues("handed_over", cast)
 		if err != nil {
 			return err
 		}
@@ -1234,6 +1270,11 @@ func (m *PrintRunResult) SetFolderId(value PrintRunResult_PrintRunResult_folder_
 	m.folder_id = value
 }
 
+// SetHandedOver sets the handed_over property value. The handed_over property
+func (m *PrintRunResult) SetHandedOver(value []HandedOverable) {
+	m.handed_over = value
+}
+
 // SetLan sets the lan property value. The lan property
 func (m *PrintRunResult) SetLan(value []LanStartedable) {
 	m.lan = value
@@ -1331,6 +1372,7 @@ type PrintRunResultable interface {
 	GetCopies() *int32
 	GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetFolderId() PrintRunResult_PrintRunResult_folder_idable
+	GetHandedOver() []HandedOverable
 	GetLan() []LanStartedable
 	GetLanAwaitingClear() *bool
 	GetLanAwaitingSpools() []AwaitedSpoolable
@@ -1353,6 +1395,7 @@ type PrintRunResultable interface {
 	SetCopies(value *int32)
 	SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetFolderId(value PrintRunResult_PrintRunResult_folder_idable)
+	SetHandedOver(value []HandedOverable)
 	SetLan(value []LanStartedable)
 	SetLanAwaitingClear(value *bool)
 	SetLanAwaitingSpools(value []AwaitedSpoolable)
