@@ -2003,7 +2003,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   TTL needs another plan; never edit a merged migration. The agent: `src/activity/kinds.ts` (its kinds) and `tools/activity.ts`
   (`activity_list`, `activity_get`, `activity_watch`), the tier boundary: a caller without
   `outward` sees only its own principal's. Frontend: `pages/ActivityPage.tsx`,
-  `components/activity/` (table, filters, drawer, `ActivityBell`) and
+  `components/activity/` (table, query box and time range picker, drawer and its `renderers/`, `ActivityBell`) and
   `mocks/features/activity.ts`.
 - `backend/scadbuddy/inventory/` — the item core (#7067, spec
   `docs/superpowers/specs/2026-11-21-inventory-and-purchasing-design.md` §6.4-6.6; page

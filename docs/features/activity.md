@@ -25,7 +25,9 @@ back, forward and links keep them.
   (who started it), `tool` and `subject`. With one kind selected, that kind's filterable
   facets are keys too (for example `slug` for a render). `kind` and `status` may repeat;
   each other key takes one value. Any other text is a free-text search (`q`). A value
-  with a space is quoted: `subject:"project-name:big lid"`.
+  with a space is quoted: `subject:"project-name:big lid"`. A `status` the API does not
+  know, or a `kind` the facets do not list, filters nothing while it is typed
+  (`status:fai`); the box keeps the text.
 - Ctrl+Space lists the keys, and typing after `key:` lists that key's values from the
   facets. Arrow keys move, Enter or Tab accepts, Escape closes. "/" moves the cursor to
   the box. Typing replaces the current history entry; an accepted value adds one.
@@ -35,7 +37,8 @@ back, forward and links keep them.
   the URL leaves out. A relative range is resolved again at each read, so live updates
   move the window. A range that does not resolve (a bad time, or `from` not before `to`)
   reads as the default. An old link's `since=24h`, `7d` or `30d` reads as `from=now-24h`,
-  `now-7d` or `now-30d`.
+  `now-7d` or `now-30d`. A link from another page that lists a history (a model's prints
+  from LAN-only printers, `prints.ts` `lanPrintsActivityPath`) sets `from=now-5y`.
 - "Clear" removes every filter and resets the range.
 
 Code: `frontend/src/components/activity/QueryBox.tsx`, `queryFields.ts`,
@@ -46,7 +49,7 @@ Code: `frontend/src/components/activity/QueryBox.tsx`, `queryFields.ts`,
 
 - Route: `backend/scadbuddy/api/activity.py:46`; core `backend/scadbuddy/activity/`.
 - UI: `frontend/src/pages/ActivityPage.tsx`, `frontend/src/components/activity/ActivityBell.tsx:61`,
-  `ActivityDrawer.tsx:125`.
+  `ActivityDrawer.tsx` `ActivityDrawer`.
 - Attribution header: `backend/scadbuddy/core/authorship.py` (the `AgentAuthorship`
   middleware), `agent/src/tools/authorship.ts`.
 - Agent tools: `agent/src/tools/activity.ts`.
