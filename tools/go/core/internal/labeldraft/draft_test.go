@@ -125,11 +125,14 @@ func TestNamesWhoseScoresShowTheSameTie(t *testing.T) {
 		return Type{ID: id, Code: id, ColourName: name, Rgba: "#808080FF", MaterialID: "pla",
 			BrandID: ptr("bambu"), SubtypeID: ptr(sub), LabelWeightG: 1000, DiameterMM: 1.75}
 	}
-	c := catalog
-	c.Types = []Type{typ("t-matte", "matte", ins), typ("t-basic", "basic", sub)}
-	m := Build(c, Label{Brand: ptr("Bambu Lab"), Material: ptr("PLA"), ColourName: ptr(label)}, nil).Matches.Type
-	if m == nil || m.Exact || len(m.Others) != 1 {
-		t.Fatalf("the names tie: %+v", m)
+	matte, basic := typ("t-matte", "matte", ins), typ("t-basic", "basic", sub)
+	for _, order := range [][]Type{{matte, basic}, {basic, matte}} {
+		c := catalog
+		c.Types = order
+		m := Build(c, Label{Brand: ptr("Bambu Lab"), Material: ptr("PLA"), ColourName: ptr(label)}, nil).Matches.Type
+		if m == nil || *m.ID != "t-basic" || m.Exact || len(m.Others) != 1 || m.Others[0].ID != "t-matte" {
+			t.Fatalf("the names tie, and the first type by its name is picked: %+v", m)
+		}
 	}
 }
 
