@@ -344,7 +344,7 @@ The web editor for definitions is part of plan 3 (the web package).
 - Test: `tools/go/core/internal/devices/taskmedia_test.go`, `tools/go/core/internal/devices/find_test.go`
 
 **Interfaces:**
-- Consumes: `find.Runner`, `find.Seeds`, `find.Request`, `find.Reply`, `find.resolveTagUID` (exported as `find.ResolveTagUID`).
+- Consumes: `find.Runner`, `find.Store` (loaded through `Runner.Defs`), `find.Request`, `find.Reply`, `find.resolveTagUID` (exported as `find.ResolveTagUID`).
 - Produces:
   - `ScanResult` gains `Find *find.Reply \`json:"find"\``. `Code`, `Resolved` and `Fits` keep their meaning. When the reply has an accept, `Resolved` is that hit. Otherwise it is the first fitting exact hit, else the first exact hit, as before.
   - `POST /api/v1/devices/find` takes a `find.Request` with the device token. It reads what `taskScan` reads, with no owner filter, as `codes.Resolve` has none.
@@ -360,6 +360,7 @@ func TestTaskScanOfAnEANFindsTheTypesSpools(t *testing.T) {
 func TestTaskScanWithOneFittingSpoolAccepts(t *testing.T) { /* one spool of that type -> find.accept set, code "S-1", fits true */ }
 func TestDevicesFindListsSpoolsForAnEmptyQuery(t *testing.T) { /* POST /api/v1/devices/find {"definition":"pick","query":"","overrides":{"filter":{"kinds":["spool"]}}} -> spools, cursor */ }
 func TestDevicesFindNeedsTheDeviceToken(t *testing.T) { /* no token -> 401 */ }
+func TestTaskScanRunsTheEditedDefinition(t *testing.T) { /* Put "task.scan" with an override; the task scan's reply reflects it */ }
 ```
 
 `TestTaskScanOfASpoolLabel` and `TestTaskScanOutsideExpects` must pass with no edit.
