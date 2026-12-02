@@ -80,12 +80,47 @@ func TestCostRefusesBadInputWithoutRetry(t *testing.T) {
 			"7f1d1c0e-5b7a-4a52-9c1e-0d3c7a9b2e11"}, Grams: &some}}},
 		"keep with grams": {Queries: []costing.Query{{SpoolIDs: []string{"6f1d1c0e-5b7a-4a52-9c1e-0d3c7a9b2e11"}, Grams: &some,
 			Keep: &some}}},
+		"no queries and no offers": {Queries: []costing.Query{}, Offers: []string{}},
+		"bad offer id":             {Offers: []string{"nope"}},
+		"bad offer id beside a query": {Queries: []costing.Query{{SpoolIDs: []string{"6f1d1c0e-5b7a-4a52-9c1e-0d3c7a9b2e11"}}},
+			Offers: []string{"nope"}},
 	} {
 		_, err := f.runCost(in)
 		var app *temporal.ApplicationError
 		if !errors.As(err, &app) || app.Type() != "invalid_input" || !app.NonRetryable() {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestCostAnswersOffersAlone(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Bambu Lab")
+	priced := id(offer(f, sid, spoolType(f, "PLA-COST", "Red", 1000), "P", "pack_size", "2"))
+	bare := id(offer(f, sid, spoolType(f, "PLA-BARE", "Blue", 1000), "B"))
+	price(f, priced, "21.4001", "2026-11-02")
+	out, err := f.runCost(CostInput{Offers: []string{priced, bare}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Answers) != 0 || len(out.Prices) != 2 || out.Prices[1] != nil {
+		t.Fatalf("%+v", out)
+	}
+	if p := out.Prices[0]; p == nil || p.OfferID != priced || p.Currency != "USD" || p.PricePerKg == nil ||
+		*p.PricePerKg != "10.7000" || p.PricePerUnit != "10.7000" {
+		t.Fatalf("%+v", p)
+	}
+}
+
+func TestCostAnswersQueriesAndOffersTogether(t *testing.T) {
+	f := newFixture(t)
+	o := id(offer(f, supplier(f, "Shop"), spoolType(f, "PLA-BOTH", "Red", 1000), "O"))
+	out, err := f.runCost(CostInput{Queries: []costing.Query{{SpoolIDs: []string{f.costSpool("20")}}}, Offers: []string{o}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Answers) != 1 || len(out.Prices) != 1 || out.Prices[0] != nil {
+		t.Fatalf("%+v", out)
 	}
 }
 

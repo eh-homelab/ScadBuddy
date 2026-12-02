@@ -348,10 +348,8 @@ def test_a_spool_with_no_invoice_has_none(pg_pool: PgPool) -> None:
     assert detail.type_suppliers == []
 
 
-def test_the_detail_lists_the_types_suppliers(pg_pool: PgPool) -> None:
-    """Each unarchived offer of the type's item from an unarchived supplier, with its
-    newest price and the price per kg (a 1 kg spool)."""
-    shop = Shop(pg_pool)
+def _three_suppliers(shop: Shop) -> UUID:
+    """A spool whose type has two listed offers and two hidden ones, and its id."""
     type_id = shop.type_id()
     other = shop.supplier("Beta")
     first = shop.offer(type_id, "A-1", pack_size=2)
@@ -361,14 +359,57 @@ def test_the_detail_lists_the_types_suppliers(pg_pool: PgPool) -> None:
     shop.offer(type_id, "G-1", supplier_id=hidden)
     shop.price(first, "40")
     shop.price(second, "25", on_date=date(2026, 11, 1))
-    shop.price(second, "22.5")
+    shop.price(second, "22.5", currency="EUR")
     spool = shop.spools.create(
         SpoolCreate(material_id=shop.material(), type_id=type_id), actor="ann"
     )
-    detail = shop.spools.detail(spool.id)
+    return spool.id
+
+
+def test_the_detail_lists_the_types_suppliers(pg_pool: PgPool) -> None:
+    """Each unarchived offer of the type's item from an unarchived supplier, with Go's
+    newest price point, its price per kg (a 1 kg spool) and its currency, from one call: a
+    newer point in another currency is still the newest."""
+    shop = Shop(pg_pool)
+    spool = _three_suppliers(shop)
+    go = GoRule(pg_pool)
+    detail = shop.spools.detail(spool, go.newest)
     assert detail is not None
-    rows = [(r.supplier_name, r.sku, r.newest_price, r.price_per_kg) for r in detail.type_suppliers]
-    assert rows == [
-        ("Acme", "A-1", Decimal("40.0000"), Decimal("20.0000")),
-        ("Beta", "B-1", Decimal("22.5000"), Decimal("22.5000")),
+    rows = [
+        (r.supplier_name, r.sku, r.newest_price, r.price_per_kg, r.currency)
+        for r in detail.type_suppliers
     ]
+    assert rows == [
+        ("Acme", "A-1", Decimal("40.0000"), Decimal("20.0000"), "USD"),
+        ("Beta", "B-1", Decimal("22.5000"), Decimal("22.5000"), "EUR"),
+    ]
+    assert not detail.prices_unknown
+    assert len(go.offer_calls) == 1
+
+
+def test_the_detail_reads_without_go(pg_pool: PgPool) -> None:
+    """Go out of reach, or no costing at all: the suppliers stay, their prices are unknown,
+    and the read asks Go once."""
+    shop = Shop(pg_pool)
+    spool = _three_suppliers(shop)
+    go = GoRule(pg_pool, down=True)
+    for prices in (go.newest, None):
+        detail = shop.spools.detail(spool, prices)
+        assert detail is not None
+        assert detail.prices_unknown
+        assert [
+            (r.sku, r.newest_price, r.price_per_kg, r.currency) for r in detail.type_suppliers
+        ] == [
+            ("A-1", None, None, None),
+            ("B-1", None, None, None),
+        ]
+    assert len(go.offer_calls) == 1
+
+
+def test_a_spool_with_no_suppliers_asks_go_nothing(pg_pool: PgPool) -> None:
+    store, spool = _spool(pg_pool)
+    go = GoRule(pg_pool, down=True)
+    detail = store.detail(spool, go.newest)
+    assert detail is not None
+    assert not detail.prices_unknown
+    assert go.offer_calls == []

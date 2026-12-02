@@ -595,7 +595,7 @@ many commands wait. Only when that count is above zero does fleetd list them
    never run twice.
 
 The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
-read (it logs "the rotator is off"). `--no-rotate` does not stop them; `--no-tmux` does.
+read (it logs "the rotator is off", and then that tmux commands are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
 
 ## What it writes
 

@@ -1,11 +1,12 @@
-"""`InventoryCore.costs` (#9301, costing design §2): each call starts Go's read-only
-`inventory.Cost` as a standalone activity with an id of its own, and gives its answers in
-the order of the queries. Temporal is a fake (`tests/support/inventory_core.py`)."""
+"""`InventoryCore.costs` and `InventoryCore.newest_prices` (#9301, costing design §2): each
+call starts Go's read-only `inventory.Cost` as a standalone activity with an id of its own,
+and gives its answers in the order of the queries or the offers. Temporal is a fake
+(`tests/support/inventory_core.py`)."""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -13,10 +14,17 @@ from uuid import UUID
 import pytest
 from temporalio.client import ActivityFailureError
 from temporalio.common import ActivityIDReusePolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, TimeoutType
+from temporalio.exceptions import TimeoutError as ActivityTimeout
 
 from scadbuddy.core.problems import ApiError
-from scadbuddy.inventory.core_client import CostAnswer, CostQuery, CostRefusedError
+from scadbuddy.inventory.core_client import (
+    CostAnswer,
+    CostQuery,
+    CostRefusedError,
+    GoUnreachableError,
+    NewestPrice,
+)
 from tests.support.inventory_core import FakeHandle, FakeTemporal, core
 
 A = UUID("00000000-0000-4000-8000-00000000000a")
@@ -154,3 +162,89 @@ async def test_a_start_that_hangs_is_bounded_by_the_deadline() -> None:
 
     assert refused.value.status == 503
     assert refused.value.extensions["code"] == "inventory_unavailable"
+    assert not isinstance(refused.value, GoUnreachableError)
+
+
+async def test_a_run_that_timed_out_is_not_go_unreachable() -> None:
+    timed_out = ActivityFailureError(
+        cause=ActivityTimeout(
+            "schedule to close", type=TimeoutType.SCHEDULE_TO_CLOSE, last_heartbeat_details=[]
+        )
+    )
+    temporal = FakeTemporal(answers=[timed_out])
+
+    with pytest.raises(ApiError) as failed:
+        await core(temporal).costs([CostQuery(spool_ids=[A])])
+
+    assert failed.value.status == 503
+    assert not isinstance(failed.value, GoUnreachableError)
+
+
+async def test_temporal_out_of_reach_is_go_unreachable() -> None:
+    with pytest.raises(GoUnreachableError) as failed:
+        await core(FakeTemporal(refuse=True)).costs([CostQuery(spool_ids=[A])])
+
+    assert failed.value.status == 503
+    assert failed.value.extensions["code"] == "inventory_unavailable"
+
+
+def _point(offer: UUID, kg: str | None = "10.7000") -> dict[str, object]:
+    return {
+        "offer_id": str(offer),
+        "id": "00000000-0000-4000-8000-0000000000ff",
+        "price": "21.4001",
+        "currency": "EUR",
+        "on_date": "2026-11-02",
+        "source": "manual",
+        "price_per_unit": "10.7000",
+        "price_per_kg": kg,
+    }
+
+
+async def test_newest_prices_sends_offers_with_a_fresh_id_and_reads_them_in_order() -> None:
+    temporal = FakeTemporal(answers=[{"answers": None, "prices": [None, _point(A, None)]}])
+
+    got = await core(temporal).newest_prices([B, A], schedule_to_close=timedelta(seconds=5))
+
+    [start] = temporal.starts
+    assert start.name == "inventory.Cost"
+    assert start.options["id"].startswith("inventory.Cost:")
+    assert start.arg == {"queries": [], "offers": [str(B), str(A)]}
+    assert start.options["schedule_to_close_timeout"] == timedelta(seconds=5)
+    assert got[0] is None
+    assert got[1] == NewestPrice(
+        offer_id=A,
+        id=UUID("00000000-0000-4000-8000-0000000000ff"),
+        price=Decimal("21.4001"),
+        currency="EUR",
+        on_date=date(2026, 11, 2),
+        source="manual",
+        price_per_unit=Decimal("10.7000"),
+        price_per_kg=None,
+    )
+
+
+async def test_newest_prices_of_no_offers_asks_nothing() -> None:
+    temporal = FakeTemporal()
+
+    assert await core(temporal).newest_prices([]) == []
+    assert temporal.starts == []
+
+
+async def test_newest_prices_of_another_length_is_an_error() -> None:
+    temporal = FakeTemporal(answers=[{"answers": None, "prices": [_point(A)]}])
+
+    with pytest.raises(ApiError) as failed:
+        await core(temporal).newest_prices([A, B])
+
+    assert failed.value.extensions["code"] == "inventory_activity_failed"
+
+
+async def test_newest_prices_out_of_reach_is_503_and_a_refusal_is_cost_refused() -> None:
+    with pytest.raises(ApiError) as down:
+        await core(FakeTemporal(refuse=True)).newest_prices([A])
+    assert down.value.status == 503
+
+    refused = ApplicationError("no queries", type="invalid_input", non_retryable=True)
+    with pytest.raises(CostRefusedError):
+        await core(FakeTemporal(answers=[ActivityFailureError(cause=refused)])).newest_prices([A])

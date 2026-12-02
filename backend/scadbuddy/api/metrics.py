@@ -13,7 +13,7 @@ from scadbuddy.core.metrics import CONTENT_TYPE_LATEST
 from scadbuddy.filament import metrics_export
 from scadbuddy.filament.component import FILAMENT
 from scadbuddy.inventory.component import INVENTORY
-from scadbuddy.orders.costs import spool_pricer
+from scadbuddy.inventory.pricer import spool_pricer
 from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.factory import store_usage
 

@@ -185,7 +185,14 @@ A price point (`offer_price_points`) is a pack price in any ISO currency (R-7067
 It has a date and a source (`invoice` with its invoice line, or `manual`). A manual point
 comes from `inventory.PriceAdd`; an invoice confirm writes an `invoice` point for each line
 with an offer (`tools/go/core/internal/inventory/store/confirm.go`). The newest by date, then
-by when it was written, is the offer's price.
+by when it was written, then by id, in any currency, is the offer's price
+(`tools/go/core/internal/costing/prices.go` `NewestPrices`; #9301). Its price per unit and per
+kg are worked out exactly and rounded once, to four places, half to even (`costing.PerUnit`,
+`costing.PerKg`). Python reads the newest points through `inventory.Cost` with `offers`
+(`backend/scadbuddy/inventory/pricer.py`): the spool page's suppliers and the price per kg
+that the Bambuddy sync pushes as a supplier link's `quoted_price_per_kg`. When Go does not
+answer, the spool page lists its suppliers with no prices and `prices_unknown` set, and the
+sync pushes the spool's other fields but no supplier list.
 
 Routes: `POST /inventory/offers`, `PATCH /inventory/offers/{id}`, `POST
 .../archive`, `GET/POST /inventory/offers/{id}/prices`, `GET /inventory/items/{id}/offers`
@@ -208,7 +215,7 @@ default `quantity × pack_size`), `adopt_ids`, `colour_code` and `received_at`. 
 filament only. The price paid stays fixed and is spread over the units received (ruling 4):
 10 billed and 11 received gives each unit `allocated_cost / 11`, and the line shows one free
 unit. Tax and shipping are spread over the lines by value, at four places, by the largest
-remainder (`internal/inventory/money`, a port of `filament/invoice_money.py`).
+remainder (`internal/inventory/money`).
 
 **Candidates.** `GET /inventory/invoices/{id}/candidates` lists, per line, the items it could
 be (by offer SKU, `mpn`, name or colour code) and the stock it could adopt. A special type may

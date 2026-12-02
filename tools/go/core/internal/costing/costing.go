@@ -1,5 +1,8 @@
 // Package costing answers the cost per kg of a filament: the spools of one group, or one
-// spool, priced by one rule (design 2026-12-01-costing-plumbing-design.md §1).
+// spool, priced by one rule (design 2026-12-01-costing-plumbing-design.md §1). It also
+// holds the price rule (prices.go): which price point of an offer is the newest
+// (NewestFirst, NewestPrices), and a pack's price per unit and per kg (PerUnit, PerKg),
+// which Go's reads use in process and Python reaches through the activity inventory.Cost.
 //
 // Each spool's cost is its own cost_per_kg when above 0, else its type's when above 0, else
 // the default cost when above 0, else none. The default cost is the setting
@@ -223,7 +226,7 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 		answers[i], perKg = answer(named[i], m, currency, spools, uses[i] != nil)
 		if uses[i] != nil && perKg != nil {
 			exact := new(big.Rat).Mul(perKg, uses[i])
-			cost := round4(exact.Quo(exact, big.NewRat(1000, 1)))
+			cost := Round4(exact.Quo(exact, big.NewRat(1000, 1)))
 			answers[i].Cost = &cost
 		}
 		if keeps[i] != nil && answers[i].CostPerKg != nil {
@@ -469,7 +472,7 @@ func answer(ids []string, m Method, shop string, spools map[string]spool, use bo
 	default:
 		cost = average(priced)
 	}
-	text := round4(cost)
+	text := Round4(cost)
 	a.CostPerKg = &text
 	return a, cost
 }
@@ -492,9 +495,11 @@ func average(priced []spool) *big.Rat {
 	return sum.Quo(sum, new(big.Rat).SetInt64(int64(len(priced))))
 }
 
-// round4 writes a cost of 0 or more with 4 places, rounding half to even.
-func round4(r *big.Rat) string {
-	scaled := new(big.Rat).Mul(r, big.NewRat(10000, 1))
+// Round4 writes r with 4 places, rounding half to even. A negative r rounds as its absolute
+// value and gets a "-"; one that rounds to zero prints "0.0000".
+func Round4(r *big.Rat) string {
+	scaled := new(big.Rat).Abs(r)
+	scaled.Mul(scaled, big.NewRat(10000, 1))
 	q, rem := new(big.Int).DivMod(scaled.Num(), scaled.Denom(), new(big.Int))
 	switch new(big.Int).Lsh(rem, 1).Cmp(scaled.Denom()) {
 	case 1:
@@ -504,6 +509,10 @@ func round4(r *big.Rat) string {
 			q.Add(q, big.NewInt(1))
 		}
 	}
+	sign := ""
+	if r.Sign() < 0 && q.Sign() > 0 {
+		sign = "-"
+	}
 	whole, frac := new(big.Int).DivMod(q, big.NewInt(10000), new(big.Int))
-	return fmt.Sprintf("%s.%04d", whole.String(), frac.Int64())
+	return fmt.Sprintf("%s%s.%04d", sign, whole.String(), frac.Int64())
 }

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
@@ -189,11 +190,21 @@ func personMay(ctx context.Context, tx pgx.Tx, mine bool) (bool, error) {
 	return SettingOn(ctx, tx, TmuxAnyPersonSetting)
 }
 
+// clearExpiredTexts clears the text of every machine's send that expired unclaimed. Each command
+// write, each list of a machine's commands, each fleetd's rescan poll and each Fleet page read
+// runs it, so an expired text stays at most one fleetd poll interval while any fleetd runs.
+func clearExpiredTexts(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}) error {
+	_, err := q.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
+		WHERE text IS NOT NULL AND requested_at < now() - $1::interval`, commandAge)
+	return err
+}
+
 // enqueue writes a pending command for machine after it checked the queue's bound, and clears the
 // text of expired sends.
 func enqueue(ctx context.Context, tx pgx.Tx, machine string, insert string, args ...any) (command, error) {
-	if _, err := tx.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
-		WHERE text IS NOT NULL AND requested_at < now() - $1::interval`, commandAge); err != nil {
+	if err := clearExpiredTexts(ctx, tx); err != nil {
 		return command{}, err
 	}
 	var waiting int
@@ -216,24 +227,44 @@ func audit(ctx context.Context, tx pgx.Tx, principal, action, detail string) err
 	return err
 }
 
-// knownDirs are the directories a spawn on machine may use: each cwd and worktree_root of the
-// machine's session rows, the newest first, at most knownDirsMax.
-func knownDirs(ctx context.Context, q interface {
+type querier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, machine string) ([]string, error) {
-	rows, err := q.Query(ctx, `SELECT dir FROM (
-			SELECT d.dir, max(h.last_seen) AS seen FROM fleet_session_hosts h,
-				LATERAL (VALUES (h.cwd), (h.worktree_root)) AS d(dir)
-			WHERE h.machine_id = $1 AND d.dir IS NOT NULL GROUP BY d.dir) k
-		ORDER BY seen DESC, dir LIMIT $2`, machine, knownDirsMax)
+}
+
+// knownDirsOf are the directories a spawn may use on each machine: each cwd and worktree_root
+// of the machine's session rows, the newest first, at most knownDirsMax per machine. With a
+// machine, it reads only that machine's rows; with "", every machine's, in one query.
+func knownDirsOf(ctx context.Context, q querier, machine string) (map[string][]string, error) {
+	rows, err := q.Query(ctx, `SELECT machine_id, dir FROM (
+			SELECT machine_id, dir, row_number() OVER (PARTITION BY machine_id ORDER BY seen DESC, dir) AS n
+			FROM (SELECT h.machine_id, d.dir, max(h.last_seen) AS seen FROM fleet_session_hosts h,
+					LATERAL (VALUES (h.cwd), (h.worktree_root)) AS d(dir)
+				WHERE d.dir IS NOT NULL AND ($1::text = '' OR h.machine_id = $1)
+				GROUP BY h.machine_id, d.dir) k) r
+		WHERE n <= $2 ORDER BY machine_id, n`, machine, knownDirsMax)
 	if err != nil {
 		return nil, err
 	}
-	dirs, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if dirs == nil {
-		dirs = []string{}
+	out := map[string][]string{}
+	var id, dir string
+	_, err = pgx.ForEachRow(rows, []any{&id, &dir}, func() error {
+		out[id] = append(out[id], dir)
+		return nil
+	})
+	return out, err
+}
+
+// knownDirs are machine's directories (knownDirsOf), never nil.
+func knownDirs(ctx context.Context, q querier, machine string) ([]string, error) {
+	all, err := knownDirsOf(ctx, q, machine)
+	return dirsOf(all, machine), err
+}
+
+func dirsOf(all map[string][]string, machine string) []string {
+	if dirs := all[machine]; dirs != nil {
+		return dirs
 	}
-	return dirs, err
+	return []string{}
 }
 
 // spawn asks machine's fleetd to start Claude Code in a new detached tmux session in {dir}, one
@@ -396,6 +427,9 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 		return nil, err
 	}
 	ctx := r.Context()
+	if err := clearExpiredTexts(ctx, s.Pool); err != nil {
+		return nil, err
+	}
 	anyPerson, err := SettingOn(ctx, s.Pool, TmuxAnyPersonSetting)
 	if err != nil {
 		return nil, err
@@ -421,13 +455,13 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	all, err := knownDirsOf(ctx, s.Pool, "")
+	if err != nil {
+		return nil, err
+	}
 	machines := []machineDirs{}
 	for _, id := range ids {
-		dirs, err := knownDirs(ctx, s.Pool, id)
-		if err != nil {
-			return nil, err
-		}
-		machines = append(machines, machineDirs{MachineID: id, Dirs: dirs})
+		machines = append(machines, machineDirs{MachineID: id, Dirs: dirsOf(all, id)})
 	}
 	panes, err := queryAll(ctx, s.Pool, func(row pgx.CollectableRow) (paneOf, error) {
 		var p paneOf
@@ -495,8 +529,7 @@ func (s *tmuxCommands) pending(r *http.Request, p crud.Params) (any, error) {
 	if err := ownsUnlocked(ctx, s.Pool, r, id); err != nil {
 		return nil, err
 	}
-	if _, err := s.Pool.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
-		WHERE machine_id = $1 AND text IS NOT NULL AND requested_at < now() - $2::interval`, id, commandAge); err != nil {
+	if err := clearExpiredTexts(ctx, s.Pool); err != nil {
 		return nil, err
 	}
 	list, err := queryAll(ctx, s.Pool, collectCommand, `SELECT `+commandSelect+` FROM fleet_machine_commands c
