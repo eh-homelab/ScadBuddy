@@ -46,7 +46,7 @@ from scadbuddy.bambuddy.options import (
 from scadbuddy.bambuddy.print_links import ImportSource
 from scadbuddy.bambuddy.send import SidebarLink
 from scadbuddy.bambuddy.uploads import ProjectTarget
-from scadbuddy.core.authorship import by_a_person, own_session_principal
+from scadbuddy.core.authorship import by_a_person
 from scadbuddy.core.config import LibraryBackend, Slicer, StoreBackend
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.setting_docs import SETTING_DOCS
@@ -720,7 +720,7 @@ async def put_settings(
     _flow_access_by_a_person(patch)
     _front_door_by_a_person(patch, caller)
     _label_printer_by_a_person(patch)
-    patch = _person_routes_by_a_person(patch)
+    patch = _person_routes_by_a_person(patch, caller)
     patch = await asyncio.to_thread(_default_printer, patch, registry)
     if patch.storefront_slice_profile is not None:
         await check_profile(patch.storefront_slice_profile, registry, filament)
@@ -920,11 +920,11 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
 PERSON_ROUTES = frozenset({"person_routes_also_allow", "person_routes_anonymous_as"})
 
 
-def _person_routes_by_a_person(patch: SettingsPatch) -> SettingsPatch:
+def _person_routes_by_a_person(patch: SettingsPatch, caller: Caller) -> SettingsPatch:
     """403 ``person_only`` for a change (or reset) of either setting of :data:`PERSON_ROUTES`
-    by anyone but a person signed in themselves with a principal
-    (`core.authorship.own_session_principal`): never an agent, a token, a delegated session,
-    a service or an anonymous caller, in any auth mode.
+    by anyone but a person signed in with a ScadBuddy session (:data:`FRONT_DOOR_CHANGERS`)
+    and a principal, in every auth mode: never an agent, a token, a delegated or front-door
+    session, a service or an anonymous caller.
 
     ``person_routes_anonymous_as`` is never the client's (#9453): a value or reset sent
     for it is dropped. A write of ``person_routes_also_allow`` that names ``anonymous``
@@ -933,7 +933,12 @@ def _person_routes_by_a_person(patch: SettingsPatch) -> SettingsPatch:
     touched = (patch.model_fields_set | set(patch.reset)) & PERSON_ROUTES
     # A person signed in themselves only: never an anonymous caller (#9453), which the
     # `anonymous` entry lets through core's fleet routes and must not let widen itself.
-    if touched and (not by_a_person() or own_session_principal() is None):
+    signed_in = (
+        isinstance(caller, Person)
+        and caller.session.kind in FRONT_DOOR_CHANGERS
+        and bool(caller.principal)
+    )
+    if touched and not (signed_in and by_a_person()):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "Only a person signed in themselves changes who passes the person routes: "
@@ -949,7 +954,7 @@ def _person_routes_by_a_person(patch: SettingsPatch) -> SettingsPatch:
         also = []
     else:
         return patch
-    principal = own_session_principal() if "anonymous" in also else None
+    principal = caller.principal if "anonymous" in also and isinstance(caller, Person) else None
     return patch.model_copy(update={anonymous_as: principal})
 
 

@@ -151,15 +151,6 @@ def requester_record() -> dict[str, Any]:
     return {"kind": "browser"} if person is None else {"kind": "browser", "principal": person}
 
 
-def own_session_principal() -> str | None:
-    """The principal of a person's own session (a login or break-glass one) that no agent
-    authored, or None for anyone else: a delegated session, a token, a service, nobody."""
-    requester = _requester.get()
-    if _author.get() is not None or requester.kind != "person":
-        return None
-    return requester.principal or None
-
-
 def by_a_person() -> bool:
     """Whether the request may do what only a person does (a flow's answers, approvals
     and grants, spec §7.3): no agent author, and no service credential or delegated
