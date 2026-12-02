@@ -365,7 +365,7 @@ export function MetricsTab() {
           title="Stock"
           note={
             metrics
-              ? `${g(metrics.stock.reduce((sum, row) => sum + row.grams_left, 0))} left${stockValue != null ? `, worth ${money.format(stockValue, metrics.currency)} at cost` : ''}, by ${dimension}.`
+              ? `${g(metrics.stock.reduce((sum, row) => sum + row.grams_left, 0))} left${metrics.value_unknown ? ', value unknown: the cost service did not answer. Reload to try again' : stockValue != null ? `, worth ${money.format(stockValue, metrics.currency)} at cost` : ''}, by ${dimension}.`
               : `Grams left now, by ${dimension}.`
           }
         >
