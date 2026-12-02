@@ -41,7 +41,7 @@ import asyncio
 import logging
 import math
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -63,7 +63,7 @@ from scadbuddy.bambuddy.models import (
 from scadbuddy.core.problems import DATABASE_ERRORS, ApiError
 from scadbuddy.crud.client import CrudUnavailableError
 from scadbuddy.filament.colour import same_opacity
-from scadbuddy.filament.models import FilamentInventorySpool, HeldTrays
+from scadbuddy.filament.models import EffectivePreset, FilamentInventorySpool, HeldTrays
 from scadbuddy.print_library.reads import LibraryReads, reads_for, served_reads
 
 logger = logging.getLogger(__name__)
@@ -169,6 +169,9 @@ class SpoolOption(BaseModel):
     colour: str | None = None
     slicer_filament: str | None = None
     slicer_filament_name: str | None = None
+    #: Where the SB spool's preset for the nozzle size comes from (#9094): its own row
+    #: (``spool``) or its filament type's (``type``). ``None`` when it names none.
+    slicer_filament_from: Literal["spool", "type"] | None = None
     #: The SB spool's grams left (its ledger), or Bambuddy's own reconciled figure for a
     #: spool loaded in the chosen printer, which wins where both exist.
     remaining_g: float | None = None
@@ -534,6 +537,7 @@ def build_options(
             colour=normalise_colour(spool.effective.rgba),
             slicer_filament=preset.slicer_filament if preset else None,
             slicer_filament_name=preset.slicer_filament_name if preset else None,
+            slicer_filament_from=preset_from(preset),
             storage_location=spool.names.location,
             loaded=(
                 LoadedAt(
@@ -580,7 +584,35 @@ def name_presets(
         preset = preset_for(presets[option.sb_number], PRINTER_MODEL, nozzle)
         option.slicer_filament = preset.slicer_filament if preset else None
         option.slicer_filament_name = preset.slicer_filament_name if preset else None
+        option.slicer_filament_from = preset_from(preset)
     return options
+
+
+def name_held_presets(
+    options: FilamentOptions, presets: Mapping[int, Sequence[EffectivePreset]], nozzle: str
+) -> FilamentOptions:
+    """A native run's ``options`` with each SB spool's preset for the ``nozzle`` size
+    named, and where it comes from, by the spool's number (#9094), as the resolver takes
+    it first (`resolver._own_preset`). A tray's ``slicer_filament`` stays its
+    ``tray_info_idx``, which the resolver reads after the spool's preset."""
+    # Here, not at the top: `filament.presets` reads the resolver's `PRINTER_MODEL`.
+    from scadbuddy.bambuddy.resolver import PRINTER_MODEL
+    from scadbuddy.filament.presets import preset_for
+
+    for option in options.spools:
+        if option.sb_number is None:
+            continue
+        preset = preset_for(presets.get(option.sb_number, ()), PRINTER_MODEL, nozzle)
+        option.slicer_filament_name = preset.slicer_filament_name if preset else None
+        option.slicer_filament_from = preset_from(preset)
+    return options
+
+
+def preset_from(preset: EffectivePreset | None) -> Literal["spool", "type"] | None:
+    """`SpoolOption.slicer_filament_from` of an SB spool's effective ``preset``."""
+    if preset is None:
+        return None
+    return "spool" if preset.overridden else "type"
 
 
 def _options(

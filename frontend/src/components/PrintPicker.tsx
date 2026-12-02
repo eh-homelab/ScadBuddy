@@ -2615,7 +2615,16 @@ export function PrintPicker({
                         return (
                           <div className="grid gap-2.5 border-t pt-2.5" data-testid={`slot-settings-${slotId}`}>
                             {showPreset && (
-                              <SlotPreset slot={slot} presets={presets} chosen={chosenPreset} onChange={picker.setOverride} />
+                              <SlotPreset
+                                slot={slot}
+                                presets={presets}
+                                chosen={chosenPreset}
+                                size={size}
+                                spool={(filaments.spools ?? []).find(
+                                  (row) => row.spool_id === plan.find((choice) => choice.slot_id === slotId)?.spool_id,
+                                )}
+                                onChange={picker.setOverride}
+                              />
                             )}
                             {pricing && (
                               <SlotPricing

@@ -209,6 +209,12 @@ class BambuddyUploadStore:
         two outputs record is the later upload's."""
         return await asyncio.to_thread(self._outputs_for_files, list(library_file_ids))
 
+    async def library_copied_from(self, library_file_id: int) -> int | None:
+        """The library file whose print recorded ``library_file_id`` as its copy, under
+        its subject ``library:<file id>`` (#9094); ``None`` for a file no library print
+        recorded. A file two library prints record is the later upload's."""
+        return await asyncio.to_thread(self._library_copied_from, library_file_id)
+
     async def relocate(self, library_file_ids: Iterable[int], folder_id: int | None) -> None:
         """Record that a person moved these files into ``folder_id`` (#2670). Bambuddy
         keeps a moved file's id, so its slices and everything else keyed by the id stay
@@ -820,6 +826,18 @@ class BambuddyUploadStore:
                 (ids,),
             ).fetchall()
         return {row["library_file_id"]: row["output_id"] for row in rows}
+
+    def _library_copied_from(self, library_file_id: int) -> int | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT output_id FROM output_bambuddy_uploads WHERE library_file_id = %s"
+                " AND output_id LIKE 'library:%%'"
+                " ORDER BY created_at DESC, output_id LIMIT 1",
+                (library_file_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return int(row["output_id"].removeprefix("library:"))
 
     def _relocate(self, ids: list[int], folder_id: int | None) -> None:
         if not ids:

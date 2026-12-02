@@ -505,6 +505,36 @@ def test_the_preview_slices_with_the_held_spools_own_preset(
     assert presets[0] == "Generic PLA @BBL H2C", presets
 
 
+def test_the_dialogs_tray_names_the_held_spools_preset(
+    native_app: TestClient, model: str, fake_lan: FakeLan
+) -> None:
+    """#9094: the tray's row names the preset its SB spool slices with on the mounted
+    nozzle, and that the spool's own row gives it, in the choices and the filament step."""
+    row = lan_row(native_app, fake_lan)
+    spool = held_spool(native_app)
+    filament: Filament = _state(native_app).components.get(FILAMENT)
+    own = SpoolPresetCreate(
+        printer_model="H2C",
+        nozzle_diameter="0.4",
+        slicer_filament="Generic PLA @BBL H2C",
+        slicer_filament_name="Generic PLA",
+    )
+    assert filament.spools.set_presets(spool.id, [own], actor="test") is not None
+    output = make_output(native_app, model)
+
+    choices = native_app.get(f"/api/v1/print/outputs/{output}/choices", params={"printer": row})
+    filaments = native_app.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
+
+    assert choices.status_code == 200, choices.text
+    assert filaments.status_code == 200, filaments.text
+    for read in (choices.json()["filaments"], filaments.json()):
+        (held,) = [option for option in read["spools"] if option["sb_number"] == spool.number]
+        assert (held["slicer_filament_name"], held["slicer_filament_from"]) == (
+            "Generic PLA",
+            "spool",
+        )
+
+
 def test_the_preview_request_carries_no_spool_hint(
     native_app: TestClient, model: str, fake_lan: FakeLan, slicer: FakeSlicer
 ) -> None:

@@ -1480,6 +1480,35 @@ def test_the_choices_are_remembered_per_library_file(client: TestClient) -> None
 
 
 @respx.mock
+def test_a_per_print_copy_shares_the_choices_of_the_file_it_copies(client: TestClient) -> None:
+    """#9094: a library print's copy is recorded under its subject, ``library:<file id>``.
+    The dialog opened on the copy reads and writes the choices of the file it copies,
+    up the chain of copies to the nearest one with choices remembered."""
+    configure(client)
+    library_file(89)
+    library_file(141)
+    library_file(142)
+    run_routes()
+    uploads = _state(client).uploads
+    asyncio.run(uploads.record("library:89", LibraryCopy(id=141, folder_id=None, target_key="k")))
+    asyncio.run(uploads.record("library:141", LibraryCopy(id=142, folder_id=None, target_key="k")))
+    remembered = {"process_name": "0.16mm High Quality @BBL H2C", "tier": "fine"}
+
+    put = client.put("/api/v1/print/library/89/choices", json=remembered)
+    copy = client.get("/api/v1/print/library/141/choices").json()["model_choices"]
+    copy_of_copy = client.get("/api/v1/print/library/142/choices").json()["model_choices"]
+    written = client.put("/api/v1/print/library/142/choices", json={"tier": "draft"})
+    source = client.get("/api/v1/print/library/89/choices").json()["model_choices"]
+
+    assert put.status_code == 200, put.text
+    assert copy["process_name"] == "0.16mm High Quality @BBL H2C"
+    assert copy_of_copy["process_name"] == "0.16mm High Quality @BBL H2C"
+    assert written.status_code == 200, written.text
+    assert source["tier"] == "draft"
+    assert _state(client).settings_store.library_choices(142).tier is None
+
+
+@respx.mock
 def test_a_remembered_printer_that_is_gone_falls_through(client: TestClient) -> None:
     configure(client)
     library_file(89)

@@ -1251,6 +1251,22 @@ async def native_library_source(
     )
 
 
+async def choices_file(file_id: int, uploads: BambuddyUploadStore, store: SettingsStore) -> int:
+    """The library file whose remembered choices file ``file_id`` reads and writes
+    (#9094). A per-print copy (`BambuddyUploadStore.library_copied_from`) takes the
+    choices of the file it copies: up the chain of copies, the nearest file with choices
+    remembered, else the first file that is no copy. Any other file takes its own."""
+    seen = {file_id}
+    current = file_id
+    while await asyncio.to_thread(store.library_choices, current) == ModelPrintChoices():
+        source = await uploads.library_copied_from(current)
+        if source is None or source in seen:
+            break
+        seen.add(source)
+        current = source
+    return current
+
+
 @router.get(
     "/{file_id}/choices",
     response_model=ChoicesView,
@@ -1278,7 +1294,7 @@ async def get_library_choices(
     ScadBuddy cannot read them from (#2550). On a printer a run reaches natively
     (``printer``, plan 2026-10-18 D2) nothing is read of Bambuddy, as an output's."""
     settings = store.load()
-    remembered = store.library_choices(file_id)
+    remembered = store.library_choices(await choices_file(file_id, uploads, store))
     native = await library.serving_native()
     # The remembered printer opens a native route only: Bambuddy's choices fall back
     # from a remembered printer that is gone themselves (`choices_for`).
@@ -1296,6 +1312,7 @@ async def get_library_choices(
             profiles=slicing.profiles,
             registry=printers,
             inventory=filament.inventory,
+            presets=filament.presets,
             rack=rack,
         )
         return await with_lan_printers(native_view, settings, printers)
@@ -1340,11 +1357,13 @@ async def get_library_choices(
     response_model=ModelPrintChoices,
     summary="Remember this library file's choices",
 )
-def put_library_choices(
-    file_id: FileIdPath, body: ModelPrintChoices, store: SettingsStoreDep
+async def put_library_choices(
+    file_id: FileIdPath, body: ModelPrintChoices, store: SettingsStoreDep, uploads: UploadsDep
 ) -> ModelPrintChoices:
-    """Replaces this file's entry whole; an empty body forgets it. Needs no Bambuddy."""
-    return store.set_library_choices(file_id, body)
+    """Replaces the entry of the file whose choices this file reads (`choices_file`)
+    whole; an empty body forgets it. Needs no Bambuddy."""
+    chosen = await choices_file(file_id, uploads, store)
+    return await asyncio.to_thread(store.set_library_choices, chosen, body)
 
 
 @router.get(
@@ -1383,6 +1402,7 @@ async def get_library_filaments(
             source,
             route,
             filament.inventory,
+            presets=filament.presets,
             plate_id=plate_id,
             all_plates=all_plates,
             plate_ids=plate_ids,

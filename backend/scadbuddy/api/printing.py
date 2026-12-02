@@ -82,7 +82,7 @@ from scadbuddy.bambuddy.client import MJPEG_TYPE, client_for
 from scadbuddy.bambuddy.component import ArchiveCacheDep
 from scadbuddy.bambuddy.destinations import DefaultDestination, default_destination
 from scadbuddy.bambuddy.filament_ids import filament_material, filament_name
-from scadbuddy.bambuddy.filaments import MAX_PLATES, FilamentOptions
+from scadbuddy.bambuddy.filaments import MAX_PLATES, FilamentOptions, name_held_presets
 from scadbuddy.bambuddy.models import DEFAULT_ALGORITHM, RackAlgorithm
 from scadbuddy.bambuddy.output_reader import LocalOutputs
 from scadbuddy.bambuddy.preview import (
@@ -161,6 +161,7 @@ from scadbuddy.dialog_reads.reads import dialog_client, maybe_dialog_client
 from scadbuddy.filament.component import FilamentDep
 from scadbuddy.filament.inventory import FilamentInventory, route_trays
 from scadbuddy.filament.models import TrayView
+from scadbuddy.filament.presets import SpoolPresetSource
 from scadbuddy.filament.unknown_tray_rows import PoolUnknownTrays
 from scadbuddy.library.outputs import require_output
 from scadbuddy.library.presets import TEMPLATE_ID_PREFIX
@@ -1799,6 +1800,7 @@ async def get_filaments(
             OutputSource(store=outputs, meta=meta, uploads=uploads, settings=settings),
             route,
             filament.inventory,
+            presets=filament.presets,
             plate_id=plate_id,
             all_plates=all_plates,
             plate_ids=plate_ids,
@@ -1856,6 +1858,7 @@ async def get_choices(
             profiles=slicing.profiles,
             registry=printers,
             inventory=filament.inventory,
+            presets=filament.presets,
             rack=rack,
         )
         return await with_lan_printers(native_view, settings, printers)
@@ -1885,6 +1888,19 @@ async def _held_in(inventory: FilamentInventory, route: RunRoute) -> TrayView | 
     return await route_trays(inventory, route.row, route.status)
 
 
+async def _named(
+    options: FilamentOptions, route: RunRoute, presets: SpoolPresetSource
+) -> FilamentOptions:
+    """``options`` with each SB spool's preset named for the printer's mounted nozzle
+    (`name_held_presets`, #9094), so the dialog says which preset a slot slices with."""
+    assert route.status is not None
+    numbers = [option.sb_number for option in options.spools if option.sb_number is not None]
+    nozzle = route.status.nozzles[0].nozzle_diameter if route.status.nozzles else None
+    if not numbers or not nozzle:
+        return options
+    return name_held_presets(options, await presets.presets(numbers), nozzle)
+
+
 async def native_filaments(
     source: PrintSource,
     route: RunRoute,
@@ -1893,10 +1909,12 @@ async def native_filaments(
     plate_id: int,
     all_plates: bool,
     plate_ids: list[int] | None,
+    presets: SpoolPresetSource | None = None,
 ) -> FilamentOptions:
-    """The filament step on a native run (#3818 tier A, D1): no Bambuddy call."""
+    """The filament step on a native run (#3818 tier A, D1): no Bambuddy call. With
+    ``presets``, each SB spool's preset is named (`_named`) for the dialog."""
     assert route.status is not None
-    return await filament_options(
+    options = await filament_options(
         None,
         source,
         printer_id=route.printer_id,
@@ -1906,6 +1924,7 @@ async def native_filaments(
         trays_from=route.status,
         held=await _held_in(inventory, route),
     )
+    return options if presets is None else await _named(options, route, presets)
 
 
 async def native_choices(
@@ -1917,11 +1936,12 @@ async def native_choices(
     profiles: Profiles | None,
     registry: Printers,
     inventory: FilamentInventory,
+    presets: SpoolPresetSource,
     rack: RackUsage | None,
 ) -> ChoicesView:
     """The dialog's choices on a native run (D2-D5): the registry, the report, the
     image's presets and the trays with the SB spool in each; no Bambuddy call."""
-    return await native_choices_for(
+    view = await native_choices_for(
         source,
         settings,
         route,
@@ -1931,6 +1951,8 @@ async def native_choices(
         held=await _held_in(inventory, route),
         rack=rack,
     )
+    view.filaments = await _named(view.filaments, route, presets)
+    return view
 
 
 async def failed_before_queueing(state: AppState, run_subject: str) -> str | None:

@@ -1,6 +1,6 @@
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { FilamentPresetOption, PresetRef, SlotNeed } from '../../api/types'
+import type { FilamentPresetOption, PresetRef, SlotNeed, SpoolOption } from '../../api/types'
 import { refKey } from '../../lib/printChoices'
 
 type Props = {
@@ -9,11 +9,41 @@ type Props = {
   presets: FilamentPresetOption[]
   /** The preset chosen for the slot, if any. */
   chosen: PresetRef | undefined
+  /** The nozzle size the presets are for, in mm. */
+  size: string
+  /** The spool chosen for the slot: the slot slices with its preset when none is chosen. */
+  spool: SpoolOption | undefined
   onChange: (slotId: number, key: string) => void
 }
 
 /** The select's value for the spool's own preset: Radix's select takes no empty value. */
 const OWN = 'own'
+
+/**
+ * The option that keeps the spool's own preset, named as the slicer takes it
+ * (`bambuddy/resolver.py` `resolve`, #9094): the spool's preset for the nozzle size, else
+ * the tray's reported preset, else Bambu's Generic preset of the spool's material.
+ */
+function ownPreset(spool: SpoolOption | undefined, size: string): { label: string; from: string | null } {
+  if (!spool) return { label: "The spool's own preset", from: null }
+  if (spool.slicer_filament_name) {
+    return {
+      label: `Spool's preset: ${spool.slicer_filament_name}`,
+      from:
+        spool.slicer_filament_from === 'spool'
+          ? `Set on the spool, for a ${size} mm nozzle.`
+          : `From the spool's filament type, for a ${size} mm nozzle.`,
+    }
+  }
+  if (spool.spool_id < 0 && spool.slicer_filament) {
+    return {
+      label: `Tray's preset: ${spool.slicer_filament}`,
+      from: `The spool has no preset for a ${size} mm nozzle, so the slicer uses the preset the AMS reports for the tray.`,
+    }
+  }
+  const generic = `Bambu's Generic ${spool.material}`
+  return { label: generic, from: `The spool has no preset for a ${size} mm nozzle, so the slicer uses ${generic}.` }
+}
 
 /** "PLA" for "PLA Basic" or "PLA-CF": the material a preset and a slot are matched by. */
 function materialFamily(material: string | null | undefined): string {
@@ -25,8 +55,9 @@ function materialFamily(material: string | null | undefined): string {
  * Filaments step. A slot is offered only presets of its own material (#2166), and any
  * preset when its material is unknown; the one chosen stays listed.
  */
-export function SlotPreset({ slot, presets, chosen, onChange }: Props) {
+export function SlotPreset({ slot, presets, chosen, size, spool, onChange }: Props) {
   const id = `preset-override-${slot.slot_id}`
+  const own = ownPreset(spool, size)
   const family = materialFamily(slot.material)
   const offered = presets.filter(
     (row) =>
@@ -45,7 +76,7 @@ export function SlotPreset({ slot, presets, chosen, onChange }: Props) {
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value={OWN}>The spool&apos;s own preset</SelectItem>
+          <SelectItem value={OWN}>{own.label}</SelectItem>
           {offered.map((row) => (
             <SelectItem key={refKey(row.ref)} value={refKey(row.ref)}>
               {row.name}
@@ -53,6 +84,11 @@ export function SlotPreset({ slot, presets, chosen, onChange }: Props) {
           ))}
         </SelectContent>
       </Select>
+      {!chosen && own.from && (
+        <p className="text-xs text-muted-foreground" data-testid={`slot-preset-from-${slot.slot_id}`}>
+          {own.from}
+        </p>
+      )}
     </div>
   )
 }
