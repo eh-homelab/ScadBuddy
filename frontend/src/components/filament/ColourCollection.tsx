@@ -1,4 +1,4 @@
-import { ChevronDownIcon } from 'lucide-react'
+import { ChevronDownIcon, RefreshCwIcon } from 'lucide-react'
 import { useState } from 'react'
 import { listCatalog, listSpools, type CatalogRows, type Spool } from '../../api/filament'
 import { filamentLinks } from '../../lib/filamentLinks'
@@ -6,6 +6,7 @@ import { failure } from '../../lib/mediaFiles'
 import { useAsync } from '../../lib/useAsync'
 import { cn } from '@/lib/utils'
 import { AppLink } from '../AppLink'
+import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { RgbaSwatch } from './RgbaSwatch'
 import { brandKeys, collection, spoolLines, type Line } from './colourCollection'
@@ -16,7 +17,8 @@ type Colour = CatalogRows['colours']
  * #8071 — my collection: for one line (a brand, a material and a subtype), the catalog
  * colours a spool holds and the ones no spool holds (plan
  * `docs/superpowers/plans/2026-12-02-material-filters.md`, Rulings 8 to 11). Shown above the
- * Colours catalog. It reads nothing until the person opens it.
+ * Colours catalog. It reads nothing until the person opens it, and reads again on "Read again"
+ * (no realtime topic follows the catalog or the spools).
  */
 export function ColourCollection() {
   const [open, setOpen] = useState(false)
@@ -47,11 +49,11 @@ function Lines() {
   const colours = useAsync(() => listCatalog('colours'), [])
   const [chosen, setChosen] = useState<string | null>(null)
 
-  const error = spools.error ?? brands.error
-  if (error) {
+  const failed = spools.error ? { what: 'Your spools', error: spools.error } : brands.error ? { what: 'The brands', error: brands.error } : null
+  if (failed) {
     return (
       <p role="alert" className="border-t px-3 py-2 text-[13px] text-warn">
-        Your spools could not be loaded: {failure(error)}
+        {failed.what} could not be loaded: {failure(failed.error)}
       </p>
     )
   }
@@ -62,23 +64,34 @@ function Lines() {
   }
   const line = lines.find((one) => one.key === chosen) ?? fullest(lines)!
   const brand = brands.data.find((one) => one.id === line.brandId)
+  const readAgain = () => {
+    spools.refresh()
+    brands.refresh()
+    colours.refresh()
+  }
   return (
     <div className="flex flex-col gap-3 border-t px-3 py-3 text-[13px]">
-      <label className="flex flex-wrap items-center gap-2">
-        <span>Line</span>
-        <Select value={line.key} onValueChange={setChosen}>
-          <SelectTrigger size="sm" aria-label="Line" className="min-w-56">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {lines.map((one) => (
-              <SelectItem key={one.key} value={one.key}>
-                {one.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex flex-wrap items-center gap-2">
+          <span>Line</span>
+          <Select value={line.key} onValueChange={setChosen}>
+            <SelectTrigger size="sm" aria-label="Line" className="min-w-56">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {lines.map((one) => (
+                <SelectItem key={one.key} value={one.key}>
+                  {one.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </label>
+        <Button type="button" size="xs" variant="ghost" onClick={readAgain} className="ml-auto">
+          <RefreshCwIcon aria-hidden="true" />
+          Read again
+        </Button>
+      </div>
       {colours.error ? (
         <p role="alert" className="text-warn">
           The colours could not be loaded: {failure(colours.error)}
@@ -98,7 +111,7 @@ function LineColours({ line, colours, brands }: { line: Line; colours: readonly 
   return (
     <div className="flex flex-col gap-3">
       {total === 0 ? (
-        <p className="text-muted-foreground">The catalog has no colour of this line. Add its colours in the Colours list below.</p>
+        <p className="text-muted-foreground">The catalog has no colour of this line. Add its colours in the Colours list below, then read again.</p>
       ) : (
         <>
           <p>

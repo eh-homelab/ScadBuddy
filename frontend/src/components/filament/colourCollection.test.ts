@@ -58,7 +58,7 @@ describe('inLine and collection (#8071)', () => {
   it("keeps the maker's colours of the line: by material name, or by material when it has none", () => {
     expect(inLine(colour('Jade White', { material_name: 'PLA Basic' }), basic, keys)).toBe(true)
     expect(inLine(colour('Alias maker', { manufacturer: 'BAMBU', material_name: 'PLA-Basic' }), basic, keys)).toBe(true)
-    expect(inLine(colour('Hot Pink', {}), basic, keys)).toBe(true)
+    expect(inLine(colour('Hot Pink', {}), basic, keys)).toBe(false)
     expect(inLine(colour('Matte', { material_name: 'PLA Matte' }), basic, keys)).toBe(false)
     expect(inLine(colour('Other maker', { manufacturer: 'Elegoo', material_name: 'PLA Basic' }), basic, keys)).toBe(false)
     expect(inLine(colour('PETG', { material_id: 'material-petg' }), basic, keys)).toBe(false)
@@ -67,7 +67,7 @@ describe('inLine and collection (#8071)', () => {
 
   it('splits the line into owned and missing colours, by name key or by hex with alpha ignored', () => {
     const jade = colour('Jade White', { material_name: 'PLA Basic', rgba: '#FFFFFFFF' })
-    const pink = colour('Hot Pink', { rgba: '#F5547C80' })
+    const pink = colour('Hot Pink', { material_name: 'PLA Basic', rgba: '#F5547C80' })
     const black = colour('Black', { material_name: 'PLA Basic', rgba: '#000000FF' })
     const matte = colour('Ivory', { material_name: 'PLA Matte' })
     const found = collection(basic, [black, jade, pink, matte], keys)
@@ -78,5 +78,31 @@ describe('inLine and collection (#8071)', () => {
     ])
     expect(found.missing.map((one) => one.name)).toEqual(['Black'])
     expect(found.uncatalogued.map((one) => one.number)).toEqual([7])
+  })
+
+  it('accepts both word orders of the material name: "PLA Silk" and "Silk PLA"', () => {
+    const [silk] = spoolLines([spool(1, { subtype: 'Silk+' })]) as [Line]
+    expect(inLine(colour('Gold', { material_name: 'PLA Silk+' }), silk, keys)).toBe(true)
+    expect(inLine(colour('Gold', { material_name: 'Silk PLA+' }), silk, keys)).toBe(false)
+    expect(inLine(colour('Gold', { material_name: 'Silk+ PLA' }), silk, keys)).toBe(true)
+    expect(inLine(colour('Gold', { material_name: 'PLA Matte' }), silk, keys)).toBe(false)
+  })
+
+  it('puts a colour with no material name only in the line with no subtype', () => {
+    const [plain] = spoolLines([spool(1, {})]) as [Line]
+    expect(inLine(colour('Hot Pink', {}), plain, keys)).toBe(true)
+    expect(inLine(colour('Hot Pink', {}), basic, keys)).toBe(false)
+    expect(inLine(colour('Hot Pink', { material_id: 'material-petg' }), plain, keys)).toBe(false)
+  })
+
+  it('lets each spool own at most one colour: a name match first, a hex match only for a spool no name matched', () => {
+    const [line] = spoolLines([spool(1, { subtype: 'Basic', colour: 'Jade White', rgba: '#FFFFFFFF' })]) as [Line]
+    const jade = colour('Jade White', { material_name: 'PLA Basic', rgba: '#FFFFFFFF' })
+    const white = colour('White', { material_name: 'PLA Basic', rgba: '#FFFFFFFF' })
+    // "White" sorts after "Jade White", and before it would not change the answer.
+    const found = collection(line, [white, jade], keys)
+    expect(found.owned.map((one) => one.colour.name)).toEqual(['Jade White'])
+    expect(found.missing.map((one) => one.name)).toEqual(['White'])
+    expect(found.uncatalogued).toEqual([])
   })
 })

@@ -1133,7 +1133,13 @@ A catalog value and a catalog colour say where they come from and how exact they
 ### Material filters, compare and my collection (#8071)
 
 Plan: [2026-12-02-material-filters.md](../superpowers/plans/2026-12-02-material-filters.md).
-No route was added: each view reads routes that exist (the plan's "Interfaces").
+The finder reads the materials catalog and `GET /entity-kinds/material/properties?detail=true`:
+each material's values, and each value's unit, method and basis by ref and key (`details`; a
+value with no detail is left out, and the read without `detail` answers as before;
+`backend/scadbuddy/api/entity_properties.py` `list_kind_properties`). The compare reads the
+two materials' own properties. My collection reads the spools, the brands and the colours
+catalog. Each view reads when it opens and again on "Read again"; an edit in the list below
+does not reach it on its own.
 
 - The use flags are boolean keys of the `material` schema: `fibre_reinforced`,
   `flame_retardant`, `esd_safe`, `soluble`, `food_contact` and `uv_resistant`. The migration
@@ -1146,25 +1152,30 @@ No route was added: each view reads routes that exist (the plan's "Interfaces").
   strength at least 60 MPa; flexible; food contact). These numbers are ScadBuddy's own
   starting points, not a standard. The filters are the use flags, the catalog column
   `flexible`, and a lowest heat deflection and tensile strength. A missing value never
-  passes a filter; the view says how many materials were left out only for a missing value.
+  passes a filter, nor does a value whose unit is not the key's usual unit (a value with no
+  unit is read in it); the view says how many materials were left out only for such a value.
   Archived materials are not listed (`frontend/src/components/filament/materialFilters.ts`,
   `MaterialFinder.tsx`).
-- **Compare**: each match has a Compare toggle; two picks show a table, and a third pick drops
-  the oldest. Each row shows both values with the unit and the source of each (#8070). The
-  better value has a check mark: the higher number for strength, stiffness, elongation, heat
-  deflection, impact and the hours outside dry storage; `true` for flame retardant, ESD safe,
-  UV resistant and food contact; `false` for needs an enclosure, abrasive, hygroscopic and
-  needs a hardened nozzle. Density, the temperatures, drying, fibre-reinforced, soluble and
-  flexible get no mark. Equal values, a missing value and two units that differ get no mark;
-  a value with no unit is read in the key's usual unit (`materialCompare.ts` `COMPARED`).
+- **Compare**: each match has a Compare toggle; two picks show a table, and a third pick
+  drops the oldest. A pick that the filters hide stays in the compare and is listed under
+  the matches with its toggle, to unpick it. Each row shows both values with the unit and
+  the source of each (#8070). The better value has a check mark: the higher number for
+  strength, stiffness, elongation, heat deflection, impact and the hours outside dry
+  storage; `true` for flame retardant, ESD safe, UV resistant and food contact; `false` for
+  needs an enclosure, abrasive, hygroscopic and needs a hardened nozzle. Density, the
+  temperatures, drying, fibre-reinforced, soluble and flexible get no mark. Equal values, a
+  missing value and two units that differ get no mark; a value with no unit is read in the
+  key's usual unit (`materialCompare.ts` `COMPARED`).
 - **My collection** (Filament → Catalog → Colours, above the list): a line is a brand, a
   material and a subtype of the unarchived spools; the view opens on the line with the most
   spools. A catalog colour is in the line when its maker matches the brand's name or an
-  alias, and its material name matches "material subtype" (or, with no material name, its
-  material is the line's), all by `catalog_key`. A colour is owned when a spool of the line
-  has the same colour name, or the same hex with alpha ignored. The view lists the owned
-  colours with their spool numbers, the missing colours as dashed slots, and the line's
-  spools whose colour the catalog lacks (`colourCollection.ts`, `ColourCollection.tsx`).
+  alias, and its material name matches "material subtype" or "subtype material" (Bambu names
+  "PLA Silk", filamentcolors.xyz "Silk PLA"), all by `catalog_key`. A colour with no
+  material name is in the material's line with no subtype only. Each spool owns at most one
+  colour: the one with its colour name, else, for a spool no name matches, the one with its
+  hex, alpha ignored. The view lists the owned colours with their spool numbers, the missing
+  colours as dashed slots, and the line's spools whose colour the catalog lacks
+  (`colourCollection.ts`, `ColourCollection.tsx`).
 
 ## Code
 

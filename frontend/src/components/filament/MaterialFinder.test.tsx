@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { seedEntityProperties } from '../../mocks/features/entities'
 import { M } from '../../mocks/features/filament/seed'
@@ -37,7 +37,7 @@ describe('MaterialFinder (#8071)', () => {
     expect(screen.getByRole('checkbox', { name: 'UV resistant' })).toBeChecked()
     expect(screen.getByRole('spinbutton', { name: 'Lowest heat deflection (°C)' })).toHaveValue(60)
     expect(matches()).toEqual(['PETG'])
-    expect(screen.getByText(/2 more have no value for a filter/)).toBeInTheDocument()
+    expect(screen.getByText(/2 more have no value, or a value in another unit, for a filter/)).toBeInTheDocument()
 
     // A changed value leaves the preset.
     const lowest = screen.getByRole('spinbutton', { name: 'Lowest heat deflection (°C)' })
@@ -82,5 +82,40 @@ describe('MaterialFinder (#8071)', () => {
     await user.click(screen.getByRole('button', { name: 'Compare TPU' }))
     expect(await screen.findByRole('table', { name: 'PETG and TPU compared' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Compare PLA' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it("counts a value in another unit than the filter's as no value, and says how to add it", async () => {
+    seed()
+    await entityApi.setDetails(`material:${M.PETG}`, { heat_deflection_temp: { unit: '°F' } })
+    const { user } = await open()
+    await user.click(screen.getByRole('button', { name: 'Outdoor' }))
+    expect(screen.getByText('No material matches.')).toBeInTheDocument()
+    expect(screen.getByText("3 more have no value, or a value in another unit, for a filter. Add it in the material's properties below, then read again.")).toBeInTheDocument()
+  })
+
+  it('reads the materials and their values again on "Read again"', async () => {
+    seed()
+    const { user } = await open()
+    await user.click(screen.getByRole('button', { name: 'Outdoor' }))
+    expect(matches()).toEqual(['PETG'])
+    seedEntityProperties(`material:${M.PLA}`, { heat_deflection_temp: 65, uv_resistant: true })
+    await user.click(screen.getByRole('button', { name: 'Read again' }))
+    await waitFor(() => expect(matches()).toEqual(['PETG', 'PLA']))
+  })
+
+  it('keeps a pick that a filter hides, with a way to unpick it', async () => {
+    seed()
+    const { user } = await open()
+    await user.click(screen.getByRole('button', { name: 'Compare PLA' }))
+    await user.click(screen.getByRole('button', { name: 'Compare PETG' }))
+    await user.click(screen.getByRole('button', { name: 'Flexible' }))
+    expect(matches()).toEqual(['TPU'])
+    expect(await screen.findByRole('table', { name: 'PLA and PETG compared' })).toBeInTheDocument()
+    const hidden = screen.getByRole('list', { name: 'Picked, hidden by the filters' })
+    expect(within(hidden).getAllByRole('listitem').map((item) => item.dataset.name)).toEqual(['PLA', 'PETG'])
+    await user.click(within(hidden).getByRole('button', { name: 'Compare PLA' }))
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    expect(screen.getByText('Pick two materials to compare them.')).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Picked, hidden by the filters' })).getAllByRole('listitem').map((item) => item.dataset.name)).toEqual(['PETG'])
   })
 })

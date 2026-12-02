@@ -44,15 +44,23 @@ It builds on #8070 (PR #9508): material values are properties of the `material` 
 No new route. The UI reads:
 
 - `GET /filament/catalog/materials`, `/brands` and `/colours`;
-- `GET /entity-kinds/material/properties` and `GET /entity-kinds/material/property-schema`;
+- `GET /entity-kinds/material/properties?detail=true` (Ruling 1) and
+  `GET /entity-kinds/material/property-schema`;
 - `GET /entities/material:<id>/properties` (the two compared materials' units and sources);
 - `GET /filament/spools`.
 
 ## Rulings
 
-1. **No new route.** Ruling: every view reads the routes above, so no Python or Go route
-   changes and no copy needs to move with it. Why: the repo prefers existing reads, and each
-   read is one a page of the Catalog tab already makes.
+1. **No new route; the bulk read takes an opt-in for the details.** Ruling:
+   `GET /entity-kinds/{kind}/properties` takes `detail=true`, which adds `details`: each
+   value's unit, method and basis by ref and key, from the same read
+   (`backend/scadbuddy/entities/properties.py` `of_kind_detailed`); a value with no detail is
+   left out, and without the flag the answer is as before. The route is Python's only: Go
+   core writes item properties but serves no `/entity-kinds` route, so no Go copy moves with
+   it. Test: `backend/tests/api/test_entity_properties.py`
+   `test_the_kind_read_gives_each_values_detail_only_when_asked` (Postgres, CI only). Why: the
+   filters must know each value's unit (Ruling 4), and one read per material would not scale
+   to a shop's list.
 2. **The use flags are boolean keys of the `material` schema**: `fibre_reinforced`,
    `flame_retardant`, `esd_safe`, `soluble`, `food_contact` and `uv_resistant`. Ruling: a
    migration merges them as #8070 merged its keys; a key the schema has already keeps its
@@ -61,8 +69,10 @@ No new route. The UI reads:
 3. **Flexible is the catalog column** `filament_materials.flexible`, not a new key. Ruling:
    the filter reads the column. Why: the column exists and the material form edits it.
 4. **A missing value never passes a filter.** Ruling: a ticked flag needs `true`; a lowest
-   value needs a number at or above it. The list says how many materials were left out
-   only for a missing value. Archived materials are not listed. Why: a filter that passes
+   value needs a number at or above it, in the key's usual unit. A value whose detail names
+   another unit counts as missing, as the compare marks no row whose units differ
+   (`materialFilters.ts` `inUsualUnit`); a value with no unit is read in the usual unit. The
+   list says how many materials were left out only for a missing value or another unit. Archived materials are not listed. Why: a filter that passes
    an unknown value would show a material that may not do the job.
 5. **The presets set the filters, which the person can change after.** Ruling:
    - Outdoor: UV resistant, heat deflection at least 60 °C.
@@ -93,27 +103,44 @@ No new route. The UI reads:
    spools. Why: a person asks about a line they buy.
 9. **A catalog colour is in a line** when its maker's key (`catalog_key`) is the key of the
    brand's name or of one of its aliases, and either its `material_name` key is the key of
-   "material subtype" (of the material alone when the line has no subtype), or it has no
-   `material_name` and its `material_id` is the line's material. Archived colours are left
-   out. Why: the colour syncs name the maker's line in `material_name` (Bambu's "PLA
-   Basic"); a person's row often has only the material.
+   "material subtype" or of "subtype material" (of the material alone when the line has no
+   subtype), or it has no `material_name`, its `material_id` is the line's material and the
+   line has no subtype. Archived colours are left out. Why: the colour syncs name the maker's
+   line in `material_name` in both word orders: Bambu's `fila_type` is "PLA Silk", and
+   filamentcolors.xyz's type is "Silk PLA" (prod's colour catalog, read 2026-12-02 with the
+   agent's `filament_catalog_list` `q` `silk`, held "PLA Silk", "Silk PLA", "PLA Silk+" and
+   "Silk PLA+"). A colour with no material name says nothing about a subtype, so it belongs
+   only to the material's line with no subtype; in a subtype's line it would show as
+   Missing in each one.
 10. **The colour read is the whole catalog, once.** Ruling: the view asks
-    `GET /filament/catalog/colours` once when it opens, and each line keeps its colours by
-    Ruling 9. Why: `q` searches the text columns only, so a colour with no material name
+    `GET /filament/catalog/colours` once when it opens, and again on "Read again" (Ruling
+    15), and each line keeps its colours by Ruling 9. Why: `q` searches the text columns only, so a colour with no material name
     (matched by `material_id`) would be lost; the Colours list on the same page reads the
     whole catalog too.
-11. **A colour is owned** when an unarchived spool of the line has the same colour name
-    key, or the same hex with alpha ignored. Ruling: the line's spools whose colour matches
-    no catalog colour are listed apart, as "Not in the catalog". Why: a name is the
-    maker's identity of a colour; a hex catches a spool named another way.
+11. **A colour is owned** when an unarchived spool of the line holds it. Ruling: each spool
+    holds at most one colour. A spool holds the line's first colour, in name order, with its
+    colour name's key; only a spool that no name matches holds the first colour with its
+    hex, alpha ignored. The line's spools that hold no catalog colour are listed apart, as
+    "Not in the catalog". Why: a name is the maker's identity of a colour; a hex catches a
+    spool named another way, but two colours can share a hex ("Jade White" and "White"), and
+    one spool must not own both.
 12. **Where it lives.** Ruling: the Catalog tab. Materials shows "Find a material" above
     its list; Colours shows "My collection" above its list. Why: both views read catalog
     rows, and the Catalog tab is where people edit them; no new tab or page route.
 13. **No agent tool.** Ruling: the agent already reads the same data
     (`filament_catalog_list`, `entity_property_list`, `filament_spool_list`). Why: the
     views are reads of existing data; a tool can follow if the agent needs it.
+14. **A pick the filters hide stays picked.** Ruling: it stays in the compare and is listed
+    under the matches as "Picked, hidden by the filters", with its Compare toggle to unpick
+    it. Why: a person who narrows the filters after picking keeps the compare they asked
+    for, and can still drop it.
+15. **The views read again on "Read again".** Ruling: each view has a "Read again" button
+    that reads its data again; an edit in the lists below does not reach it on its own. Why:
+    no realtime topic follows the catalog, the properties or the spools, and the lists below
+    reload only themselves.
 
 ## Checks
 
 Local: frontend typecheck, eslint on the touched files, and each touched vitest file one at
-a time. The migration's test needs Postgres and runs in CI.
+a time; ruff and mypy on the touched Python files. The migration's test and the route's
+test need Postgres and run in CI.

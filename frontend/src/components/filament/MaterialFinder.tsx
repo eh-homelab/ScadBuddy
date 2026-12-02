@@ -1,4 +1,4 @@
-import { CheckIcon, ChevronDownIcon } from 'lucide-react'
+import { CheckIcon, ChevronDownIcon, RefreshCwIcon } from 'lucide-react'
 import { useState } from 'react'
 import { listCatalog } from '../../api/filament'
 import { failure } from '../../lib/mediaFiles'
@@ -10,14 +10,31 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { compareRows, type Side } from './materialCompare'
-import { EMPTY_FILTERS, FLAGS, MINIMUMS, USE_PRESETS, filterMaterials, presetOf, valueOf, type FlagKey, type Material, type MaterialFilters, type MaterialValues, type MinimumKey } from './materialFilters'
+import {
+  EMPTY_FILTERS,
+  FLAGS,
+  MINIMUMS,
+  USE_PRESETS,
+  filterMaterials,
+  presetOf,
+  valueOf,
+  type FlagKey,
+  type Material,
+  type MaterialDetails,
+  type MaterialFilters,
+  type MaterialValues,
+  type MinimumKey,
+} from './materialFilters'
 import { TD, TH } from './formClasses'
 
 /**
  * #8071 — find a material by use or by value, and compare two (plan
  * `docs/superpowers/plans/2026-12-02-material-filters.md`). Shown above the Materials catalog.
  * It reads nothing until the person opens it: the materials, every material's property values
- * and, for the two compared, their properties with units and sources.
+ * with their details and, for the two compared, their properties with units and sources. It
+ * reads them again on "Read again" (no realtime topic follows the catalog or the properties).
+ * A pick that the filters hide stays in the compare and is listed apart, with its Compare
+ * toggle to unpick it.
  */
 export function MaterialFinder() {
   const [open, setOpen] = useState(false)
@@ -40,9 +57,11 @@ export function MaterialFinder() {
 
 function Finder() {
   const materials = useAsync(() => listCatalog('materials'), [])
-  const values = useAsync(() => entityApi.kindProperties('material'), [])
+  const values = useAsync(() => entityApi.kindPropertiesDetailed('material'), [])
   const [filters, setFilters] = useState<MaterialFilters>(EMPTY_FILTERS)
   const [picked, setPicked] = useState<string[]>([])
+  /** Bumped by "Read again", so the compare reads its two materials again too. */
+  const [round, setRound] = useState(0)
 
   if (materials.error || values.error) {
     return (
@@ -54,8 +73,13 @@ function Finder() {
   if (!materials.data || !values.data) return <p className="border-t px-3 py-2 text-[13px] text-muted-foreground">Loading the materials…</p>
 
   const all = materials.data
-  const known = values.data
-  const { matches, unknown } = filterMaterials(all, known, filters)
+  const { values: known, details } = values.data
+  const { matches, unknown } = filterMaterials(all, known, filters, details)
+  const readAgain = () => {
+    materials.refresh()
+    values.refresh()
+    setRound(round + 1)
+  }
   const preset = presetOf(filters)
   const toggleFlag = (flag: FlagKey, on: boolean) =>
     setFilters({ ...filters, flags: on ? [...filters.flags, flag] : filters.flags.filter((one) => one !== flag) })
@@ -68,6 +92,12 @@ function Finder() {
   // Ruling 7: a third pick drops the oldest.
   const togglePick = (id: string) => setPicked(picked.includes(id) ? picked.filter((one) => one !== id) : [...picked, id].slice(-2))
   const pair = picked.map((id) => all.find((one) => one.id === id)).filter((one): one is Material => one !== undefined)
+  const hidden = pair.filter((one) => !matches.includes(one))
+  const pickButton = (material: Material) => (
+    <Button type="button" size="xs" variant={picked.includes(material.id) ? 'secondary' : 'ghost'} aria-pressed={picked.includes(material.id)} onClick={() => togglePick(material.id)}>
+      Compare {material.name}
+    </Button>
+  )
 
   return (
     <div className="flex flex-col gap-3 border-t px-3 py-3 text-[13px]">
@@ -114,7 +144,7 @@ function Finder() {
           {unknown > 0 && (
             <span className="text-muted-foreground">
               {' '}
-              {unknown} more {unknown === 1 ? 'has' : 'have'} no value for a filter. Add it in the material's properties below.
+              {unknown} more {unknown === 1 ? 'has' : 'have'} no value, or a value in another unit, for a filter. Add it in the material's properties below, then read again.
             </span>
           )}
         </p>
@@ -123,29 +153,44 @@ function Finder() {
             Clear the filters
           </Button>
         )}
+        <Button type="button" size="xs" variant="ghost" onClick={readAgain} className="ml-auto">
+          <RefreshCwIcon aria-hidden="true" />
+          Read again
+        </Button>
       </div>
       <ul aria-label="Matching materials" className="divide-y rounded-md border">
         {matches.map((material) => (
           <li key={material.id} data-name={material.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1.5">
             <span className="min-w-24 font-medium">{material.name}</span>
-            <span className="flex-1 text-muted-foreground">{facts(material, known)}</span>
-            <Button type="button" size="xs" variant={picked.includes(material.id) ? 'secondary' : 'ghost'} aria-pressed={picked.includes(material.id)} onClick={() => togglePick(material.id)}>
-              Compare {material.name}
-            </Button>
+            <span className="flex-1 text-muted-foreground">{facts(material, known, details)}</span>
+            {pickButton(material)}
           </li>
         ))}
       </ul>
-      {pair.length === 2 ? <Compare a={pair[0]!} b={pair[1]!} /> : <p className="text-muted-foreground">Pick two materials to compare them.</p>}
+      {hidden.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <p className="text-muted-foreground">Picked to compare, but the filters hide {hidden.length === 1 ? 'it' : 'them'}:</p>
+          <ul aria-label="Picked, hidden by the filters" className="divide-y rounded-md border border-dashed">
+            {hidden.map((material) => (
+              <li key={material.id} data-name={material.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1.5">
+                <span className="min-w-24 flex-1 font-medium">{material.name}</span>
+                {pickButton(material)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {pair.length === 2 ? <Compare a={pair[0]!} b={pair[1]!} round={round} /> : <p className="text-muted-foreground">Pick two materials to compare them.</p>}
     </div>
   )
 }
 
-/** What a match shows beside its name: the values the filters read, where it has them. */
-function facts(material: Material, known: MaterialValues): string {
+/** What a match shows beside its name: the values the filters read, where it has them, each in its own unit. */
+function facts(material: Material, known: MaterialValues, details: MaterialDetails): string {
   const parts: string[] = []
   for (const { key, label, unit } of MINIMUMS) {
     const have = valueOf(material, known, key)
-    if (typeof have === 'number') parts.push(`${label.replace('Lowest ', '')} ${have} ${unit}`)
+    if (typeof have === 'number') parts.push(`${label.replace('Lowest ', '')} ${have} ${details[material.id]?.[key]?.unit ?? unit}`)
   }
   for (const { key, label } of FLAGS) if (valueOf(material, known, key) === true) parts.push(label)
   return parts.join(', ')
@@ -158,8 +203,8 @@ function shown(side: Side): string {
   return side.unit ? `${String(value)} ${side.unit}` : String(value)
 }
 
-function Compare({ a, b }: { a: Material; b: Material }) {
-  const properties = useAsync(() => Promise.all([entityApi.properties(`material:${a.id}`), entityApi.properties(`material:${b.id}`)]), [a.id, b.id])
+function Compare({ a, b, round }: { a: Material; b: Material; round: number }) {
+  const properties = useAsync(() => Promise.all([entityApi.properties(`material:${a.id}`), entityApi.properties(`material:${b.id}`)]), [a.id, b.id, round])
   if (properties.error) {
     return (
       <p role="alert" className="text-warn">

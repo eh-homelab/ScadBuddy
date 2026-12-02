@@ -69,25 +69,47 @@ export function brandKeys(brand: { name: string; aliases?: readonly string[] | n
 }
 
 /**
+ * The keys a colour's material name may have to be the line's: "material subtype" and
+ * "subtype material" (Bambu's `fila_type` is "PLA Silk"; filamentcolors.xyz names "Silk
+ * PLA"), or the material alone without a subtype.
+ */
+function materialKeys(line: Line): Set<string> {
+  if (!line.subtype) return new Set([catalogKey(line.material)])
+  return new Set([catalogKey(`${line.material} ${line.subtype}`), catalogKey(`${line.subtype} ${line.material}`)])
+}
+
+/**
  * Ruling 9: a colour of the line. Its maker is the brand, and either its maker's material
- * name is the line's "material subtype" (the material alone without a subtype), or it has
- * no material name and its material is the line's.
+ * name is the line's material and subtype in either word order (the material alone
+ * without a subtype), or it has no material name, its material is the line's, and the line
+ * has no subtype.
  */
 export function inLine(colour: Colour, line: Line, brands: ReadonlySet<string>): boolean {
   if (colour.archived_at) return false
   if (!colour.manufacturer || !brands.has(catalogKey(colour.manufacturer))) return false
-  if (colour.material_name) return catalogKey(colour.material_name) === catalogKey(lineMaterial(line))
-  return colour.material_id === line.materialId
+  if (colour.material_name) return materialKeys(line).has(catalogKey(colour.material_name))
+  return line.subtypeId === null && colour.material_id === line.materialId
 }
 
 const rgbOf = (rgba: string | null | undefined) => (rgba ? rgba.slice(0, 7).toUpperCase() : null)
 
-/** Ruling 11: whether a spool is that colour, by its name's key or by its hex with alpha ignored. */
-function holds(spool: Spool, colour: Colour): boolean {
-  const name = spool.effective?.colour_name
-  if (name && catalogKey(name) !== '' && catalogKey(name) === catalogKey(colour.name)) return true
-  const rgb = rgbOf(spool.effective?.rgba)
-  return rgb !== null && rgb === rgbOf(colour.rgba)
+/**
+ * Ruling 11: the colour each spool holds, at most one per spool. A spool takes the first
+ * colour (in the order given) whose name has its colour name's key; only a spool that no
+ * name matches takes the first colour with its hex, alpha ignored.
+ */
+function heldColours(spools: readonly Spool[], colours: readonly Colour[]): Map<string, Colour> {
+  const held = new Map<string, Colour>()
+  for (const spool of spools) {
+    const name = spool.effective?.colour_name
+    const key = name ? catalogKey(name) : ''
+    const rgb = rgbOf(spool.effective?.rgba)
+    const found =
+      (key !== '' ? colours.find((colour) => catalogKey(colour.name) === key) : undefined) ??
+      (rgb !== null ? colours.find((colour) => rgbOf(colour.rgba) === rgb) : undefined)
+    if (found) held.set(spool.id, found)
+  }
+  return held
 }
 
 export interface Collection {
@@ -101,14 +123,13 @@ export interface Collection {
 
 export function collection(line: Line, colours: readonly Colour[], brands: ReadonlySet<string>): Collection {
   const ours = colours.filter((colour) => inLine(colour, line, brands)).sort((a, b) => a.name.localeCompare(b.name))
+  const held = heldColours(line.spools, ours)
   const owned: Collection['owned'] = []
   const missing: Colour[] = []
-  const matched = new Set<string>()
   for (const colour of ours) {
-    const spools = line.spools.filter((spool) => holds(spool, colour))
+    const spools = line.spools.filter((spool) => held.get(spool.id) === colour)
     if (spools.length === 0) missing.push(colour)
     else owned.push({ colour, spools })
-    for (const spool of spools) matched.add(spool.id)
   }
-  return { owned, missing, uncatalogued: line.spools.filter((spool) => !matched.has(spool.id)) }
+  return { owned, missing, uncatalogued: line.spools.filter((spool) => !held.has(spool.id)) }
 }

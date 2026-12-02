@@ -1,5 +1,5 @@
 import type { CatalogRows } from '../../api/filament'
-import type { PropertyValue } from '../entities/api'
+import type { PropertyDetail, PropertyValue } from '../entities/api'
 
 /**
  * #8071 — the material filters and the use presets (plan
@@ -12,6 +12,15 @@ import type { PropertyValue } from '../entities/api'
 export type Material = CatalogRows['materials']
 /** Each material's property values, by the material's id (`GET /entity-kinds/material/properties`). */
 export type MaterialValues = Record<string, Record<string, PropertyValue>>
+/** Each material's value details, by the material's id and key (the same read with `?detail=true`). */
+export type MaterialDetails = Record<string, Record<string, PropertyDetail>>
+
+/**
+ * Whether a value is in the key's usual unit: a value with no unit is read in it. The filters
+ * count a value in another unit as unknown, and the compare marks no row whose units differ
+ * (`materialCompare.ts`), so neither compares numbers in two units.
+ */
+export const inUsualUnit = (unit: string | null | undefined, usual: string): boolean => unit == null || unit === usual
 
 export type FlagKey = 'fibre_reinforced' | 'flame_retardant' | 'esd_safe' | 'soluble' | 'flexible' | 'food_contact' | 'uv_resistant'
 export type MinimumKey = 'heat_deflection_temp' | 'tensile_strength'
@@ -58,7 +67,9 @@ export function valueOf(material: Material, values: MaterialValues, key: string)
 
 type Verdict = 'pass' | 'fail' | 'unknown'
 
-function verdict(material: Material, values: MaterialValues, filters: MaterialFilters): Verdict {
+const usualUnit = (key: string) => MINIMUMS.find((one) => one.key === key)?.unit
+
+function verdict(material: Material, values: MaterialValues, filters: MaterialFilters, details: MaterialDetails): Verdict {
   let unknown = false
   for (const flag of filters.flags) {
     const have = valueOf(material, values, flag)
@@ -68,22 +79,29 @@ function verdict(material: Material, values: MaterialValues, filters: MaterialFi
   for (const [key, lowest] of Object.entries(filters.minimums)) {
     if (lowest === undefined) continue
     const have = valueOf(material, values, key)
-    if (typeof have !== 'number') unknown = true
+    const usual = usualUnit(key)
+    if (typeof have !== 'number' || (usual !== undefined && !inUsualUnit(details[material.id]?.[key]?.unit, usual))) unknown = true
     else if (have < lowest) return 'fail'
   }
   return unknown ? 'unknown' : 'pass'
 }
 
 /**
- * Ruling 4: the unarchived materials that meet every filter. A missing value never passes;
- * `unknown` counts the materials left out only for a missing value.
+ * Ruling 4: the unarchived materials that meet every filter. A missing value never passes, nor
+ * does a value in another unit than the key's usual one (`inUsualUnit`); `unknown` counts the
+ * materials left out only for such a value.
  */
-export function filterMaterials(materials: readonly Material[], values: MaterialValues, filters: MaterialFilters): { matches: Material[]; unknown: number } {
+export function filterMaterials(
+  materials: readonly Material[],
+  values: MaterialValues,
+  filters: MaterialFilters,
+  details: MaterialDetails = {},
+): { matches: Material[]; unknown: number } {
   const matches: Material[] = []
   let unknown = 0
   for (const material of materials) {
     if (material.archived_at) continue
-    const found = verdict(material, values, filters)
+    const found = verdict(material, values, filters, details)
     if (found === 'pass') matches.push(material)
     else if (found === 'unknown') unknown += 1
   }

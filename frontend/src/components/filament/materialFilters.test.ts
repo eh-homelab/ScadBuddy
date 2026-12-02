@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CatalogRows } from '../../api/filament'
-import { EMPTY_FILTERS, USE_PRESETS, filterMaterials, presetOf, type MaterialFilters } from './materialFilters'
+import { EMPTY_FILTERS, USE_PRESETS, filterMaterials, inUsualUnit, presetOf, type MaterialFilters } from './materialFilters'
 
 type Material = CatalogRows['materials']
 
@@ -42,6 +42,24 @@ describe('filterMaterials (#8071)', () => {
   it('counts the materials left out only for a missing value', () => {
     // PLA is known to be too low; PA-CF has no UV value and TPU has neither value.
     expect(ids({ ...EMPTY_FILTERS, flags: ['uv_resistant'], minimums: { heat_deflection_temp: 60 } })).toEqual({ matches: [ASA], unknown: 2 })
+  })
+})
+
+describe('filterMaterials and units (#8071)', () => {
+  it("counts a value in another unit than the key's usual one as unknown, as the compare does", () => {
+    const details = {
+      asa: { heat_deflection_temp: { unit: '°F' } },
+      pla: { heat_deflection_temp: { unit: '°C', basis: 'datasheet' as const } },
+    }
+    // ASA's 95 is °F, so it is not known in °C; PLA's 55 °C is too low; PA-CF has no unit, read as °C.
+    expect(filterMaterials([PLA, ASA, PACF], VALUES, { ...EMPTY_FILTERS, minimums: { heat_deflection_temp: 60 } }, details)).toEqual({ matches: [PACF], unknown: 1 })
+  })
+
+  it('reads a value with no unit in the usual unit', () => {
+    expect(inUsualUnit(undefined, '°C')).toBe(true)
+    expect(inUsualUnit(null, '°C')).toBe(true)
+    expect(inUsualUnit('°C', '°C')).toBe(true)
+    expect(inUsualUnit('°F', '°C')).toBe(false)
   })
 })
 

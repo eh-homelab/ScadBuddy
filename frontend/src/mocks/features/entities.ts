@@ -562,11 +562,20 @@ export const handlers = [
     const kind = String(params.kind)
     if (kind === PRINT_ARCHIVE) return noProperties(request, kind)
     const found: Record<string, Record<string, PropertyValue>> = {}
+    // #8071: `?detail=true` adds each value's detail, as `api/entity_properties.py` does: a value
+    // with no detail is left out, and so is each unknown part of a detail.
+    const detailed = new URL(request.url).searchParams.get('detail') === 'true'
+    const details: Record<string, Record<string, Record<string, string>>> = {}
     for (const [entity, list] of entityMock.properties) {
       const parts = entityParts(entity)
-      if (parts.kind === kind && list.length) found[parts.ref] = Object.fromEntries(list.map((p) => [p.key, p.value]))
+      if (parts.kind !== kind || !list.length) continue
+      found[parts.ref] = Object.fromEntries(list.map((p) => [p.key, p.value]))
+      for (const p of list) {
+        const detail = Object.fromEntries(Object.entries({ unit: p.unit, method: p.method, basis: p.basis }).filter(([, v]) => v != null)) as Record<string, string>
+        if (Object.keys(detail).length) (details[parts.ref] ??= {})[p.key] = detail
+      }
     }
-    return HttpResponse.json({ properties: found })
+    return HttpResponse.json(detailed ? { properties: found, details } : { properties: found })
   }),
   http.get('/api/v1/entity-kinds/:kind/property-schema', ({ request, params }) => {
     const kind = String(params.kind)
