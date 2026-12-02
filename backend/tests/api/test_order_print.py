@@ -1092,6 +1092,8 @@ def test_a_quotes_accepted_fixes_are_recorded_and_its_print_applies_them(
     assert attempt["sliced_sha256"] == quote["sliced_sha256"]
     [request] = sent
     assert request.accepted_fixes == [decision]
+    run = follow_run(bambuddy, attempt["print_run_id"])
+    assert run["status"] == "succeeded", run
     assert json.loads(queued.calls.last.request.content)["timelapse"] is True
 
 

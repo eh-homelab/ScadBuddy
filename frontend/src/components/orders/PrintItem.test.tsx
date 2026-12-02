@@ -145,7 +145,7 @@ describe('PrintItem', () => {
 
     const decision = await acceptTimelapseFix(user, dialog)
     expect(await within(dialog).findByTestId('fixes-unquoted')).toHaveTextContent(
-      "The accepted changes in Checks are not the accepted quote's, so the print would be refused.",
+      "The accepted changes in Checks are not the accepted quote’s, so the print would be refused.",
     )
     await user.click(run)
     await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
