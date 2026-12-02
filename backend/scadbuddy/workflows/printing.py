@@ -1198,6 +1198,8 @@ class PrintRunWorkflow(_PlateStarts):
         for index, (plate, sliced, job_id, preset_key, native) in enumerate(plates):
             first: QueueOutcome | None = None
             for copy in range(1, planned.copies + 1):
+                if outcomes:
+                    self._stop_if_cancelled()
                 handed = await self._hand_over(
                     input,
                     accepted,
