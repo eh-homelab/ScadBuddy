@@ -4,7 +4,8 @@
 
 Settings is grouped into Printers, Printing, Bambuddy, Filament, Shop, Library, Assistant,
 Tools & plugins, Access & security and System, each with pages
-(`frontend/src/pages/settings/areas.ts` `GROUPS`, `PAGES`): the Bambuddy connection, printers, spools, print defaults, the blob store,
+(`frontend/src/pages/settings/areas.ts` `GROUPS`, `PAGES`): the Bambuddy connection, the filament sync with Bambuddy and its
+one-time imports, printers, spools, print defaults, ScadBuddy's own address (System › Server address), the blob store,
 fonts and libraries, the git remote, the assistant's credentials and limits, tool access,
 payments and storefront mail. Sign-in is ScadBuddy's own OIDC login with a break-glass
 code; personal access tokens give scripts and `bambuddy-fs` API access; service

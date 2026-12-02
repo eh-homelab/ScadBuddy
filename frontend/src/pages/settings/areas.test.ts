@@ -119,17 +119,21 @@ describe('resolveLocation', () => {
   it('sends each old area address to its fixed page', () => {
     expect(OLD_AREA_PAGE).toEqual({
       general: { group: 'bambuddy', page: 'connection' },
-      printing: { group: 'printing', page: 'defaults' },
-      library: { group: 'library', page: 'projects' },
-      assistant: { group: 'assistant', page: 'status' },
-      tools: { group: 'tools', page: 'builtin' },
       mcp: { group: 'access', page: 'mcp' },
       audits: { group: 'access', page: 'audit-log' },
-      system: { group: 'system', page: 'diagnostics' },
     })
     for (const [area, { group, page }] of Object.entries(OLD_AREA_PAGE)) {
       expect(resolveLocation(`/settings/${area}`, '', sections), area).toEqual({ group, page, hash: '' })
     }
+  })
+
+  it("opens an old area that is a group now at that group's first page", () => {
+    // The old Printing area held Printers, Filament, Orders and Pricing; its address now opens Print defaults.
+    expect(resolveLocation('/settings/printing', '', sections)).toEqual({ group: 'printing', page: 'defaults', hash: '' })
+    expect(resolveLocation('/settings/library', '', sections)).toEqual({ group: 'library', page: 'projects', hash: '' })
+    expect(resolveLocation('/settings/assistant', '', sections)).toEqual({ group: 'assistant', page: 'status', hash: '' })
+    expect(resolveLocation('/settings/tools', '', sections)).toEqual({ group: 'tools', page: 'builtin', hash: '' })
+    expect(resolveLocation('/settings/system', '', sections)).toEqual({ group: 'system', page: 'server-address', hash: '' })
   })
 })
 

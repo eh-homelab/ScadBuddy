@@ -60,7 +60,7 @@ function intercept(
  * #322 — an in-app "leave with unsaved changes?" guard. Bambuddy embeds ScadBuddy in a
  * sandboxed iframe without `allow-modals`, so neither `beforeunload` nor `confirm()` can
  * ask; instead, while `dirty`, a navigation to another page is held and the page shows
- * its own dialog. Navigations within the page (the section nav) pass, and with `within`
+ * its own dialog. Navigations within the page (a #hash change) pass, and with `within`
  * so does every path under that prefix. Held are:
  *
  * - clicks on in-app links, plain anchors included;

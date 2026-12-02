@@ -723,7 +723,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "log_level": SettingDoc(
             "Log level",
             "The least severe message the server logs: DEBUG, INFO, WARNING, ERROR or"
-            " CRITICAL. DEBUG can be verbose.",
+            " CRITICAL. DEBUG can be verbose. The HTTP client's own request lines show"
+            " only at WARNING and above, because a request URL can hold a signature.",
         ),
         "event_log_retention_seconds": SettingDoc(
             "Keep live-update events for",

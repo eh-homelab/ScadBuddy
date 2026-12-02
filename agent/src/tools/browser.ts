@@ -368,10 +368,10 @@ export const browserTools: Tool[] = [
       PREFIX +
       'go to a route in the app, e.g. "/", "/settings/printers/printers", "/m/name-keychain", "/m/name-keychain/source". ' +
       'Settings is "/settings/<group>/<page>", and "#<section>" opens one section. Pages by group: ' +
-      'printers (printers, hotend-usage), printing (defaults, print-watcher, remembered), bambuddy (connection), filament (filament), ' +
+      'printers (printers, hotend-usage), printing (defaults, print-watcher, remembered), bambuddy (connection, filament-sync, imports), filament (filament), ' +
       'shop (orders, pricing, storefront, payments, customer-mail), library (projects, uploads, fonts, libraries, rendering, history), ' +
       'assistant (status, sessions, memory, flow-answerers), tools (builtin, packages, hosted, remote), ' +
-      'access (sign-in, tokens, sessions, service-credentials, mcp, audit-log) and system (diagnostics, administration, about). ' +
+      'access (sign-in, tokens, sessions, service-credentials, mcp, audit-log) and system (server-address, diagnostics, administration, about). ' +
       'A group path such as "/settings/shop" opens its first page. The ' +
       'catalogue ("/") takes its search, filters, sort and view from the query: ' +
       '"/?q=keychain&tag=a&tag=b&origin=builtin|mine&sort=name&view=list" (tags are ANDed). Returns the route ' +

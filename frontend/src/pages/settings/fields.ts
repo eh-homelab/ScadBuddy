@@ -6,6 +6,8 @@ import type { Settings, SettingsUpdate } from '../../api/types'
  */
 export type SectionId =
   | 'connection'
+  | 'server-address'
+  | 'bambuddy-sync'
   | 'printing'
   | 'print-watcher'
   | 'flow-answerers'
@@ -177,13 +179,13 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'administration',
     kind: 'url',
   },
-  // #6262 Task 13 — the Filament section: the numbers a spool falls back on. Its sync choices
-  // (`filament_sync`) are laid out by hand in the section (`HAND_LAID`).
+  // How often Bambuddy's spools are pulled, beside the sync's directions (`HAND_LAID`).
   {
     name: 'spool_overlay_refresh_seconds',
-    section: 'filament',
+    section: 'bambuddy-sync',
     kind: 'seconds',
   },
+  // #6262 Task 13 — the Filament section: the numbers a spool falls back on.
   {
     name: 'filament_low_stock_pct',
     section: 'filament',

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -314,7 +315,8 @@ type picked struct {
 // pickType is the type a code names, else the best type of the material (and of the brand
 // and subtype, when they matched) whose colour name matches or whose colour is within
 // closeColour of rgba. Ties go to the label's weight, then the closer name, then the
-// closer colour.
+// closer colour. Types that still tie are the match's others (at most othersMax), and the
+// match is then not exact: the person chooses.
 func pickType(all []Type, codeType, material, brand, subtype *string, colourName string, rgba *string, weightG *float64) *picked {
 	if codeType != nil {
 		for _, t := range all {
@@ -333,16 +335,16 @@ func pickType(all []Type, codeType, material, brand, subtype *string, colourName
 		name, dist float64
 		weighs     bool
 	}
-	var best *scored
 	better := func(a, b scored) bool {
 		if a.weighs != b.weighs {
 			return a.weighs
 		}
-		if a.name != b.name {
-			return a.name > b.name
+		if an, bn := shown(a.name), shown(b.name); an != bn {
+			return an > bn
 		}
-		return a.dist < b.dist
+		return shown(1-a.dist/100) > shown(1-b.dist/100)
 	}
+	var found []scored
 	for _, t := range all {
 		if t.MaterialID != *material || !same(brand, t.BrandID) || !same(subtype, t.SubtypeID) {
 			continue
@@ -358,21 +360,49 @@ func pickType(all []Type, codeType, material, brand, subtype *string, colourName
 		if s.name < matchAt && s.dist > closeColour {
 			continue
 		}
-		if best == nil || better(s, *best) {
-			best = &s
-		}
+		found = append(found, s)
 	}
-	if best == nil {
+	if len(found) == 0 {
 		return nil
 	}
+	// The catalog's order is not fixed: types that tie go by their name, then their id.
+	sort.SliceStable(found, func(i, j int) bool {
+		a, b := found[i], found[j]
+		if better(a, b) || better(b, a) {
+			return better(a, b)
+		}
+		if an, bn := typeName(a.t), typeName(b.t); an != bn {
+			return an < bn
+		}
+		return a.t.ID < b.t.ID
+	})
+	best := found[0]
 	text := colourName
 	if text == "" {
 		text = *rgba
 	}
+	scoreOf := func(s scored) float64 { return round(max(s.name, 1-s.dist/100)) }
+	// The types that tie with the best are the others: the label does not say which it is.
+	others := []Choice{}
+	for _, s := range found[1:] {
+		if better(best, s) || len(others) == othersMax {
+			break
+		}
+		others = append(others, Choice{ID: s.t.ID, Name: typeName(s.t), Score: scoreOf(s)})
+	}
 	name := typeName(best.t)
-	score := round(max(best.name, 1-best.dist/100))
-	return &picked{row: best.t, match: &Match{Text: text, ID: &best.t.ID, Name: &name, Score: score,
-		Exact: best.name == 1, Others: []Choice{}}}
+	return &picked{row: best.t, match: &Match{Text: text, ID: &best.t.ID, Name: &name, Score: scoreOf(best),
+		Exact: best.name == 1 && len(others) == 0, Others: others}}
+}
+
+// shown is a score as the person sees it, rounded as the match's score is. Types tie when their
+// shown scores are equal. A colour's score is 1 - distance/100, so its distance is compared on
+// that scale. No colour to compare (an infinite distance) stays as it is.
+func shown(v float64) float64 {
+	if math.IsInf(v, 0) {
+		return v
+	}
+	return round(v)
 }
 
 // same says whether a matched id (nil: none matched) allows a type's id.

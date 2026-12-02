@@ -20,7 +20,7 @@ The **Filament** section is ScadBuddy's own filament inventory. It covers:
 
 The print dialog picks from these spools (ScadBuddy's own, "SB" spools). Tray changes and
 finished prints are recorded against them. The inventory can sync with Bambuddy's in
-either direction. A new spool type with a 3dfilamentprofiles.com id can have its slicer
+either direction (Settings › Bambuddy › Filament sync). A new spool type with a 3dfilamentprofiles.com id can have its slicer
 presets fetched per printer model and nozzle. Filament profiles (#717) bundle print
 settings for a filament. The design is the
 [filament-management spec](../superpowers/specs/2026-11-14-filament-management-design.md).
@@ -202,7 +202,7 @@ fill read none. Bambuddy's presets come in three ways only, each reading `GET
 while `filament_sync.presets` is `bb_to_sb` or `two_way` (a binding that names a Bambuddy
 local preset is moved to a ScadBuddy preset made from it, and a preset made in Bambuddy
 takes a new version when Bambuddy edits it); the one-time import, whatever the direction
-(`POST /filament/presets/bambuddy-import`, Settings › Filament's "Import presets
+(`POST /filament/presets/bambuddy-import`, Settings › Bambuddy › Imports' "Import presets
 from Bambuddy now", agent `filament_bambuddy_presets_import`); and the API's start, which
 adopts every binding that still names a Bambuddy local id (`adopt_at_start`), unless the
 links are another Bambuddy's. A binding left naming one is an error the print dialog shows
@@ -949,8 +949,13 @@ the page can write back.
 Every tag write is read back; a write of new data is also guarded (#8068; plan
 `docs/superpowers/plans/2026-12-02-tag-write-guard.md`). Before a write of new data (a spool's
 "Write tag", a place's tag, an agent's write), the write guard looks at what the tag holds. A
-blank tag (no record, or only empty records), and a tag that holds exactly the records to
-write, are written at once. Otherwise the page reads the tag as it is (`POST
+tag that holds exactly the records to write is written at once. A tag that reads as blank (no
+record, or only empty records) can still hold another app's data outside an NDEF message, and
+the write erases it (#9566). The ScadBuddy app reads the raw memory of such a tag (NTAG and
+Ultralight pages, NFC-V blocks; `app/ScadBuddy/TagMemory.cs`): when it holds other data, the
+page and the app's call screen ask first, and say that the backup, which holds records only,
+does not keep it. A browser's Web NFC cannot read raw memory, so there the page writes the tag
+and says that it could not check it for other data ("Not checked for other data"). Otherwise the page reads the tag as it is (`POST
 /filament/tags/reads` with `tap: false`, so no scan history row; a tag with an OpenPrintTag record is not read) and asks the person when the
 tag holds OpenPrintTag data, another spool's record (a spool record of another spool, or of
 no spool), or data in another format (a code of another thing, or any other record). On a tag
@@ -967,7 +972,8 @@ person's paired phone when its app is in front and lists `nfc.read` or `nfc.writ
 tool makes a device call (core's `/api/v1/devices` routes), records the read as the page records
 its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`. A
 write there waits for a person's approval of core's pending action first, and the app backs the
-tag up and reads it back. The approval does not show what the tag holds, so the app guards the
+tag up and reads it back. A later tap of the same tag with the same records uses that backup
+again, so the taps while the screen asks upload no more dumps (`DeviceProtocol.cs` `WriteBackup`). The approval does not show what the tag holds, so the app guards the
 write too: core sends records only, so a tag that holds any record but an empty one, other than
 the records to write, is written only after the person presses "Write over it" on the phone's
 call screen and then taps that same tag again while it holds the same records. A second tap
@@ -977,7 +983,8 @@ and nothing is written (`DeviceProtocol.cs` `OverwriteConsent`). A call that end
 over it" with no later tap of that tag fails `overwrite_not_tapped`, and nothing is written. On the page, an agent's job asks
 the same question as "Write tag", and a "Keep the tag" ends the job with that sentence as its
 error. While the question is open, the job's records are hidden, so the agent's text cannot sit
-beside it, and the job is not yet written: at 0:00 the page ends it with nothing written. With
+beside it, and the job is not yet written: at 0:00 the page ends it with nothing written, also
+when the tag answers again as the time runs out. With
 no such phone, the tool queues an NFC job: the page shows the job
 and its records, and nothing runs until a person arms it and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
 (`ARM_SECONDS`) for the tap. Once the page has backed the tag up for a write (`write_begun`), the
@@ -1029,7 +1036,10 @@ decodes the photo, records it as a scan (source `file`), and resolves each code.
 fills the label in place of the text the assistant read; a URL is answered as it is; a ScadBuddy
 code that names a spool answers `existing`. Each name is matched to the catalog with a fuzzy match,
 and a spool type of the matched material, brand and subtype is found by its colour. The answer
-shows each match with its score and the other rows to choose from.
+shows each match with its score and the other rows to choose from. When the label fits more than
+one spool type equally, the type match is not exact and lists the other types; the tool's
+description tells the assistant to show them. A second draft of the same photo by the same person
+soon after the first answers the same scan, so a retry records no second scan (#9511).
 
 Nothing makes the spool until the person says yes. The tool's description tells the assistant to
 show the draft, ask the person, and only then call `filament_spool_upsert` with the draft as its
@@ -1288,7 +1298,8 @@ does not reach it on its own.
   - its routes (`frontend/src/App.tsx:121-138`);
   - `frontend/src/pages/filament/FilamentPage.tsx:45`, `SpoolPage.tsx:418`;
   - `frontend/src/components/filament/`;
-  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx`);
+  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx`), and the sync with Bambuddy and its
+    one-time imports in Settings › Bambuddy › Filament sync and Imports (`bambuddy-sync.tsx`, `bambuddy-imports.tsx`);
   - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:477`) and its tray question (`frontend/src/components/print/TrayQuestion.tsx`);
   - a printer's K-profiles on its card in Settings › Printers (`frontend/src/components/settings/PrinterKProfiles.tsx`);
   - a printer's AMS slots on the Printers page (`frontend/src/pages/PrintersPage.tsx`, `frontend/src/components/printers/`).

@@ -253,6 +253,24 @@ public class DeviceProtocolTests
 	}
 
 	[Fact]
+	public void AWriteGuardsABlankTagWhoseMemoryHoldsOtherData()
+	{
+		var wanted = Records(Read("text", hex: "6869")).ToJsonString();
+		// #9566: no record but empty ones, and other data outside an NDEF message.
+		Assert.Equal(DeviceProtocol.WriteHolds.RawData, DeviceProtocol.WriteGuard(Records(), wanted, rawData: true));
+		Assert.Equal(DeviceProtocol.WriteHolds.RawData, DeviceProtocol.WriteGuard(Records(Read("empty")), wanted, rawData: true));
+		// The records decide when the tag holds any.
+		Assert.Equal(DeviceProtocol.WriteHolds.OtherData, DeviceProtocol.WriteGuard(Records(Read("url", hex: "00")), wanted, rawData: true));
+		Assert.Equal(DeviceProtocol.WriteHolds.None, DeviceProtocol.WriteGuard(Records(), wanted, rawData: false));
+	}
+
+	[Fact]
+	public void TheQuestionAboutOtherDataSaysTheBackupDoesNotKeepIt() =>
+		Assert.Equal(
+			"This tag holds data outside an NDEF message, maybe another app's. Its backup does not keep that data. Write over it, or keep the tag as it is?",
+			DeviceProtocol.OverwriteAsk(DeviceProtocol.WriteHolds.RawData));
+
+	[Fact]
 	public void TheWriteGuardAsksOnThePhonesScreen()
 	{
 		Assert.Equal(
@@ -316,6 +334,44 @@ public class DeviceProtocolTests
 		Assert.Equal(DeviceProtocol.OverwriteStep.Write, consent.Tap("04A1", "[]", DeviceProtocol.WriteHolds.None));
 		Assert.False(consent.Waiting);
 		Assert.False(consent.Refuses("04B2"));
+	}
+
+	[Fact]
+	public void AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps()
+	{
+		var consent = new OverwriteConsent();
+		var backup = new WriteBackup();
+		var uploads = 0;
+		// One tap as DeviceMethods.NfcWrite runs it: a backup only when none holds these records, then the consent's step.
+		DeviceProtocol.OverwriteStep Tap(string uid, string records, DeviceProtocol.WriteHolds holds)
+		{
+			if (backup.KeyFor(uid, records) is null) backup.Took(uid, records, $"dump-{++uploads}");
+			return consent.Tap(uid, records, holds);
+		}
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		// Taps while the question is open, then the tap after "Write over it", reuse the first backup.
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		consent.Answer(true);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Write, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		Assert.Equal(1, uploads);
+		Assert.Equal("dump-1", backup.KeyFor("04A1", Held));
+	}
+
+	[Fact]
+	public void AWriteBacksUpATagAgainOnlyWhenItsRecordsOrItsUidChanged()
+	{
+		var backup = new WriteBackup();
+		Assert.Null(backup.KeyFor("04A1", Held));
+		backup.Took("04A1", Held, "dump-1");
+		Assert.Equal("dump-1", backup.KeyFor("04A1", Held));
+		// Other records on the same tag: the backup no longer holds what the tag holds.
+		Assert.Null(backup.KeyFor("04A1", Changed));
+		// Another tag needs a backup of its own.
+		Assert.Null(backup.KeyFor("04B2", Held));
+		backup.Took("04A1", Changed, "dump-2");
+		Assert.Equal("dump-2", backup.KeyFor("04A1", Changed));
+		Assert.Null(backup.KeyFor("04A1", Held));
 	}
 
 	[Theory]

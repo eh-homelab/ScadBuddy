@@ -78,6 +78,7 @@ static class DeviceMethods
 		// stops the wait for a tap at once, so the call ends overwrite_not_confirmed. It is declared
 		// before the screen, so it is disposed only after the screen and its buttons are gone.
 		var consent = new OverwriteConsent();
+		var backups = new WriteBackup();
 		using var keep = CancellationTokenSource.CreateLinkedTokenSource(call.Token);
 		await using var screen = await CallScreen.Show("Write a tag", "Tap the tag to write on the back of the phone. ScadBuddy never writes a Bambu spool's tag.", call);
 		NfcBridge.Instance.StartCall(onTap);
@@ -121,19 +122,26 @@ static class DeviceMethods
 						screen.Say("The tag moved before its backup was read. Tap it again.");
 						continue;
 					}
-					// No write without its backup: an upload that fails ends the call.
-					string backup;
-					try { (backup, _, _, _) = await SendDump(call, tag, before); }
-					catch (OperationCanceledException) when (call.Token.IsCancellationRequested)
+					var held = before["records"] as JsonArray ?? new JsonArray();
+					var heldJson = held.ToJsonString();
+					// No write without its backup: an upload that fails ends the call. A later tap of the
+					// same tag with the same records uses that backup again (#9585).
+					var backup = backups.KeyFor(uid, heldJson);
+					if (backup is null)
 					{
-						return DeviceProtocol.Failed(DeviceProtocol.WriteStopped(call.CancelledByPerson, call.Ended));
+						try { (backup, _, _, _) = await SendDump(call, tag, before); }
+						catch (OperationCanceledException) when (call.Token.IsCancellationRequested)
+						{
+							return DeviceProtocol.Failed(DeviceProtocol.WriteStopped(call.CancelledByPerson, call.Ended));
+						}
+						backups.Took(uid, heldJson, backup);
 					}
 					call.Event(DeviceProtocol.TagFound(uid, tech, 0, 0, backup));
 					// #8068: a tag that holds data is written only after "Write over it" on this screen,
-					// and then only at a later tap of that tag that still holds the same records.
-					var held = before["records"] as JsonArray ?? new JsonArray();
-					var holds = DeviceProtocol.WriteGuard(held, wanted);
-					var step = consent.Tap(uid, held.ToJsonString(), holds);
+					// and then only at a later tap of that tag that still holds the same records. A tag that
+					// reads as blank but holds other data outside an NDEF message is asked about too (#9566).
+					var holds = DeviceProtocol.WriteGuard(held, wanted, TagMemory.HoldsRawData(before));
+					var step = consent.Tap(uid, heldJson, holds);
 					if (step == DeviceProtocol.OverwriteStep.Kept) return DeviceProtocol.Failed(DeviceProtocol.OverwriteKept);
 					if (step == DeviceProtocol.OverwriteStep.OtherTag)
 					{

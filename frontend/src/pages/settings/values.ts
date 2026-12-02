@@ -53,7 +53,8 @@ const ID_FIELDS: readonly FieldName[] = ['library_folder_id', 'last_project_id']
 
 /** The fields each section saves. The runtime ones come from `RUNTIME_FIELDS`. */
 export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
-  connection: ['bambuddy_url', 'bambuddy_web_urls', 'bambuddy_api_key', 'bambuddy_render_api_key', 'public_url'],
+  connection: ['bambuddy_url', 'bambuddy_web_urls', 'bambuddy_api_key', 'bambuddy_render_api_key'],
+  'server-address': ['public_url'],
   printing: ['default_printer', 'print_run_retention_seconds', 'operation_retention_seconds'],
   // #4699 — the print watcher's settings; only a person saves them (403 `person_only`).
   // #6041 — and the LAN-only printers it leaves alone, by registry id.
@@ -115,21 +116,15 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
   uploads: ['asset_fetch_domains'],
-  // #6262, #6264 — what moves between ScadBuddy and Bambuddy: spools and weights in, tags out.
-  // #6625 — and the nozzles a 3DFP preset fetch exports.
-  // #6868 — and whether an empty spool adds its type to the shopping list (stored only).
+  // #6265 — which way each kind of filament data moves between ScadBuddy and Bambuddy.
   // #6905 — and how long the sync's pass history is kept (stored only), beside that history.
+  // #7176 — and whether ScadBuddy's filament presets are copied to Bambuddy (stored only).
   // #7156 — and whether ScadBuddy holds Bambuddy's auto-add of unknown RFID spools off (stored only).
+  'bambuddy-sync': ['filament_sync', 'filament_preset_mirror', 'filament_sync_pass_ttl_days', 'filament_auto_add_unknown_rfid'],
+  // #6625 — the nozzles a 3DFP preset fetch exports.
+  // #6868 — and whether an empty spool adds its type to the shopping list (stored only).
   // #7170 — and the CUPS server the Labels page prints to (stored only, a person's session saves it).
-  filament: [
-    'filament_sync',
-    'profile_fetch_nozzles',
-    'filament_preset_mirror',
-    'filament_shopping_auto_add_empty',
-    'filament_sync_pass_ttl_days',
-    'filament_auto_add_unknown_rfid',
-    'filament_label_server_url',
-  ],
+  filament: ['profile_fetch_nozzles', 'filament_shopping_auto_add_empty', 'filament_label_server_url'],
 }
 
 /** #7156 — the drying defaults' bounds (`core/settings.py`): empty offers none. */

@@ -7,7 +7,7 @@
  */
 import { ApiError } from '../api/client'
 import { createTagBackup, postTagRead, restoreTagBackup, unbindTag, type TagReadResult, type TagRow } from '../api/filament'
-import { holdsData, holdsText, isOpenPrintTag, tagHolds, type TagHolds, type WriteTarget } from './tagGuard'
+import { blankCheck, holdsData, holdsText, isOpenPrintTag, tagHolds, type TagHolds, type WriteTarget } from './tagGuard'
 import { cleanTagUid } from './tagUid'
 import { ndefMessageBytes, notWritable, sameRecords, type NfcSession, type Reading, type WireRecord } from './webNfc'
 
@@ -91,6 +91,12 @@ export interface WriteOptions {
   target?: WriteTarget
   /** #8068: asks the person whether to write over what the tag holds. With none, a guarded tag is refused. */
   confirmOverwrite?: (holds: TagHolds) => Promise<boolean>
+  /**
+   * #9566: called when a guarded write goes to a tag that reads as blank and the reader cannot
+   * read the tag's raw memory (`tagGuard.ts` `blankCheck` `unchecked`, as on Web NFC). The page
+   * says that it cannot check the tag for other data; the write goes on.
+   */
+  onUnchecked?: () => void
 }
 
 /**
@@ -104,25 +110,41 @@ const GUARDED: ReadonlySet<WriteOptions['reason']> = new Set(['spool_write', 'pl
  * `asked` says the person was asked and said yes. A blank tag, or one that holds the records to
  * write, costs no request; otherwise the tag is looked up (no tap, no scan history row) and the
  * person is asked. `known` is the precheck's read of the same reading: with it, no request goes.
+ * A tag that reads as blank is asked about only when the app found other data in its raw memory
+ * (#9566); when the reader cannot see that memory, `unchecked` is called and the write goes on.
  */
-async function guard(now: Reading, written: WireRecord[], target: WriteTarget | undefined, ask: WriteOptions['confirmOverwrite'], known: TagReadResult | undefined): Promise<{ kept: string } | { asked: boolean }> {
-  if (!holdsData(now.records, written)) return { asked: false }
-  let read: TagReadResult | null = null
-  if (!now.records.some(isOpenPrintTag)) {
-    try {
-      read = known ?? (await postTagRead({ uid: now.uid, records: now.records, tap: false }))
-    } catch (cause) {
-      return { kept: `ScadBuddy could not read what the tag holds, so nothing was written: ${detailOf(cause)}` }
+async function guard(
+  now: Reading,
+  written: WireRecord[],
+  target: WriteTarget | undefined,
+  ask: WriteOptions['confirmOverwrite'],
+  known: TagReadResult | undefined,
+  unchecked: WriteOptions['onUnchecked'],
+): Promise<{ kept: string } | { asked: boolean }> {
+  let holds: TagHolds | null
+  if (!holdsData(now.records, written)) {
+    const blank = blankCheck(now, written)
+    if (blank === 'unchecked') unchecked?.()
+    if (blank !== 'raw_data') return { asked: false }
+    holds = { kind: 'raw_data' }
+  } else {
+    let read: TagReadResult | null = null
+    if (!now.records.some(isOpenPrintTag)) {
+      try {
+        read = known ?? (await postTagRead({ uid: now.uid, records: now.records, tap: false }))
+      } catch (cause) {
+        return { kept: `ScadBuddy could not read what the tag holds, so nothing was written: ${detailOf(cause)}` }
+      }
     }
+    holds = tagHolds(now.records, written, read, target)
   }
-  const holds = tagHolds(now.records, written, read, target)
   if (!holds) return { asked: false }
   const text = holdsText(holds)
   if (!ask) return { kept: `${text} Nothing was written.` }
   return (await ask(holds)) ? { asked: true } : { kept: `${text} The tag keeps it. Nothing was written.` }
 }
 
-export async function writeWithBackup({ session, reason, jobId, precheck, prepare, confirm, onStep, onClaimed, signal, target, confirmOverwrite }: WriteOptions): Promise<WriteOutcome> {
+export async function writeWithBackup({ session, reason, jobId, precheck, prepare, confirm, onStep, onClaimed, signal, target, confirmOverwrite, onUnchecked }: WriteOptions): Promise<WriteOutcome> {
   const release = session.claim()
   if (!release) return { status: 'failed', message: 'Another write is running. Nothing was written.', backupId: null }
   onClaimed?.()
@@ -175,7 +197,7 @@ export async function writeWithBackup({ session, reason, jobId, precheck, prepar
     const refused = notWritable(written)
     if (refused) return { status: 'failed', message: `This record cannot be written from this page: ${refused}. Nothing was written.`, backupId }
     if (GUARDED.has(reason)) {
-      const answer = await guard(now, written, target, confirmOverwrite, known)
+      const answer = await guard(now, written, target, confirmOverwrite, known, onUnchecked)
       if (signal?.aborted) return stopped('Stopped. Nothing was written.')
       if ('kept' in answer) return { status: 'failed', message: answer.kept, backupId }
       // Web NFC and the app's bridge write to whichever tag is in range next. After a question,
@@ -188,6 +210,8 @@ export async function writeWithBackup({ session, reason, jobId, precheck, prepar
         } catch {
           return stopped('Stopped. Nothing was written.')
         }
+        // A stop that comes with the tap (an agent job at 0:00) writes nothing (#9585).
+        if (signal?.aborted) return stopped('Stopped. Nothing was written.')
         if (again.uid !== now.uid) return stopped(OTHER_TAG_AFTER_ASK)
         if (!sameRecords(again.records, now.records)) return stopped(CHANGED_AFTER_ASK)
       }
