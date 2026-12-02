@@ -25,7 +25,7 @@ export function CustomerPage() {
 
   if (view.error) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <h1 className="text-xl font-semibold tracking-tight">Customer</h1>
         <p role="alert" className="mt-2 text-[13px] text-warn">
           Could not load this customer: {view.error.message}
@@ -35,7 +35,7 @@ export function CustomerPage() {
   }
   if (!customer) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-6" role="status" aria-label="Loading customer">
+      <div className="mx-auto max-w-page px-4 py-6" role="status" aria-label="Loading customer">
         <h1 className="text-xl font-semibold tracking-tight">Customer</h1>
         <Skeleton className="mt-3 h-24 w-full" />
       </div>
@@ -58,7 +58,7 @@ export function CustomerPage() {
 
   return (
     <div className="h-full overflow-y-auto" data-testid="customer-page">
-      <div className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-6">
+      <div className="mx-auto flex max-w-page flex-col gap-4 px-4 py-6">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-xl font-semibold tracking-tight">{customer.display_name}</h1>
           {customer.archived_at ? (

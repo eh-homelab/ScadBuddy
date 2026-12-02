@@ -268,7 +268,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
           data-view={query.view}
           className={
             query.view === 'cards'
-              ? 'grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3'
+              ? 'grid grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-3'
               : 'flex flex-col gap-2'
           }
         >
@@ -304,7 +304,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
           role="status"
           aria-label="Loading prints"
           className={
-            query.view === 'cards' ? 'grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3' : 'flex flex-col gap-2'
+            query.view === 'cards' ? 'grid grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-3' : 'flex flex-col gap-2'
           }
         >
           <span className="sr-only">Loading prints</span>

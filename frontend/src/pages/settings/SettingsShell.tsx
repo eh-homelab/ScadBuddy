@@ -233,7 +233,7 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
         >
           {/* #969: wraps from sm up so every section shows at a glance; on a phone it
               scrolls sideways, with a fade on the right edge to say there is more. */}
-          <ul className="mx-auto flex max-w-5xl gap-1 overflow-x-auto px-4 py-2 [mask-image:linear-gradient(to_right,black_85%,transparent)] sm:flex-wrap sm:justify-center sm:overflow-visible sm:[mask-image:none]">
+          <ul className="mx-auto flex max-w-page gap-1 overflow-x-auto px-4 py-2 [mask-image:linear-gradient(to_right,black_85%,transparent)] sm:flex-wrap sm:justify-center sm:overflow-visible sm:[mask-image:none]">
             {shown.map((section) => (
               <li key={section.id} className="shrink-0">
                 <a

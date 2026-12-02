@@ -8,10 +8,23 @@ stored: every figure is computed on read.
 **Prints** (§4.1). Every attempt counts, test prints and failures included. Its grams are its
 ``actual_grams``, else the grams of the quote it printed from (the item's quote whose
 ``sliced_sha256`` is the attempt's, else its accepted slice or archive quote, #4777) times
-the units it was sent (``copies``, else ``quantity``, else 1), marked ``estimated``. Those
-grams are priced at that quote's own price per gram (its filament lines over its grams),
-else at the price book's ``cost_per_kg`` of the item's colour slots' filaments, weighted by
-the quote's grams per slot when known and equally otherwise, marked ``estimated``. Its seconds
+the units it was sent (``copies``, else ``quantity``, else 1), marked ``estimated``. Its
+filament (``filament_basis``) is, first, the spools that printed it (#9301, ``spools``): an
+attempt with a ``print_run_id`` whose run's every ledger use (`filament/prints.py`
+`run_uses`) has ended, and whose uses' grams are its ``actual_grams``, costs the sum of
+Go's ``cost`` for each use's spool and grams (`InventoryCore.costs`, one call for every
+attempt of the rows read; a use of 0 g costs 0 and is not asked). Only an order in the
+shop's currency, which Go prices in, is asked; any other keeps the quote or the book.
+When Go refuses a call's queries, each attempt is asked alone, so the others keep their
+answers. Else its grams are priced at the quote's own price per gram (its
+filament lines over its grams, ``quote``), else at the price book's ``cost_per_kg`` of the
+item's colour slots' filaments, weighted by the quote's grams per slot when known and
+equally otherwise (``book``), marked ``estimated``. A ``quote`` filament is ``estimated`` too
+when its grams are, or when the attempt had spools to price and Go did not price them all
+(Go out of reach, a refused query, a spool with no cost, or an answer in another currency
+than the order's). A request's `Pricer` waits on Go out of reach once, then stops asking;
+Go out of reach is logged once per request (by `InventoryCore.costs`), and any other
+failure once (by the `Pricer`). The read does not fail. Its seconds
 (``actual_seconds``, else the quote's seconds times the units, ``estimated``) are priced at
 the quote's ``machine_time`` line over its seconds, else at today's machine rate of the
 printer it printed on (#4625; a printer merged away since by the serial it kept; a
@@ -49,7 +62,8 @@ a part that needs one is ``unknown``. Bambuddy's own cost of an attempt's archiv
 beside the sums and never added to them (``bambuddy/costs.py``).
 
 The orders list's margins (§6.2, #5327) are ``order_margins``: the same ``_order_costs`` as
-the order's own read, over rows read once for every order of the page, and no Bambuddy call.
+the order's own read, over rows read once for every order of the page, one Go call for
+the page's spools (one per attempt more when Go refuses it), and no Bambuddy call.
 """
 
 from __future__ import annotations
@@ -57,11 +71,21 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
+from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal, Protocol
+from uuid import UUID
 
 from pydantic import BaseModel, computed_field
 
+from scadbuddy.core.problems import ApiError
+from scadbuddy.inventory.core_client import (
+    COST_READ_SCHEDULE_TO_CLOSE,
+    CostAnswer,
+    CostQuery,
+    CostRefusedError,
+    unavailable,
+)
 from scadbuddy.orders.currency import minor_exponent
 from scadbuddy.orders.integrations import NotLinkedError
 from scadbuddy.orders.models import (
@@ -100,6 +124,77 @@ MachineRateBasis = Literal[
     "quote_actuals", "quote_estimate", "printer_actuals", "printer_estimate", "price_book"
 ]
 MarginState = Literal["ok", "thin", "loss", "unknown"]
+#: What priced an attempt's filament (#9301): the spools that printed it, its quote's price
+#: per gram, or the price book.
+FilamentBasis = Literal["spools", "quote", "book"]
+
+
+class SpoolCosts(Protocol):
+    """What the read asks of Go (`InventoryCore.costs`)."""
+
+    async def costs(
+        self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[CostAnswer]: ...
+
+
+class Pricer:
+    """Go's answers to a request's use queries (``core.costs`` at
+    ``COST_READ_SCHEDULE_TO_CLOSE``), asked from the thread its read runs on: each call
+    runs on the loop this is made on, and the thread waits for it. Made on that loop, once
+    per request. After a call fails for any reason but Go refusing its queries
+    (`CostRefusedError`), each later call raises 503 ``inventory_unavailable`` at once, so
+    a request waits on Go out of reach once. The first failure `InventoryCore.costs` does
+    not log itself (it logs Go out of reach) is logged here, by its type, once."""
+
+    def __init__(self, core: SpoolCosts) -> None:
+        self._core = core
+        self._loop = asyncio.get_running_loop()
+        self._down = False
+        self._logged = False
+
+    def __call__(self, queries: Sequence[CostQuery]) -> list[CostAnswer]:
+        if self._down:
+            raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            # Waiting here would block the loop the call needs.
+            raise RuntimeError("a spool pricer is called on the event loop")
+        call = self._core.costs(list(queries), schedule_to_close=COST_READ_SCHEDULE_TO_CLOSE)
+        try:
+            return asyncio.run_coroutine_threadsafe(call, self._loop).result()
+        except CostRefusedError as error:
+            self._log(error)
+            raise
+        except Exception as error:
+            self._down = True
+            if not (isinstance(error, ApiError) and error.status == 503):
+                self._log(error)
+            raise
+
+    def _log(self, error: Exception) -> None:
+        if not self._logged:
+            self._logged = True
+            logger.warning(
+                "the spools that printed are unpriced: %s: %s", type(error).__name__, error
+            )
+
+
+def spool_pricer(core: SpoolCosts) -> Pricer:
+    """A `Pricer` over ``core``, for one request. Made on the event loop."""
+    return Pricer(core)
+
+
+def _ask(prices: Pricer, queries: Sequence[CostQuery]) -> list[CostAnswer | None]:
+    """``prices(queries)``, or ``None`` for each query when the call fails."""
+    if not queries:
+        return []
+    try:
+        return list(prices(queries))
+    except Exception:
+        return [None] * len(queries)
 
 
 class ArchiveCosts(Protocol):
@@ -153,6 +248,8 @@ class AttemptCost(BaseModel):
     seconds: int | None = None
     #: ``grams`` at its price per gram; None with no grams or no price.
     filament_minor: Money | None
+    #: What priced ``filament_minor``; None with no figure.
+    filament_basis: FilamentBasis | None = None
     #: ``seconds`` at the machine rate; None with no seconds or no rate.
     machine_minor: Money | None = None
     #: #5774 (§6): which rate priced ``machine_minor``, and that rate's confidence
@@ -306,12 +403,83 @@ def _unit(quote: Quote | None) -> _Unit | None:
 
 class _Rows:
     """The orders' rows (``OrderStore.cost_rows``), each table read once for every order,
-    and the price book, read only when an item needs it and then once for them all."""
+    and the price book, read only when an item needs it and then once for them all. With
+    ``prices``, the spools that printed the attempts of the orders in ``shop_currency``
+    (the currency Go prices in), priced by Go in one call."""
 
-    def __init__(self, store: OrderStore, orders: Sequence[Order]) -> None:
+    def __init__(
+        self,
+        store: OrderStore,
+        orders: Sequence[Order],
+        prices: Pricer | None = None,
+        shop_currency: str | None = None,
+    ) -> None:
         self.store = store
         self.of = store.cost_rows(orders)
         self._filaments: dict[str, Filament] | None = None
+        #: Each attempt's filament from the spools that printed it, in its order's currency's
+        #: major units, by attempt id.
+        self.spools: dict[str, Decimal] = {}
+        #: The attempts with spools to price that Go did not price.
+        self.unpriced: set[str] = set()
+        if prices is not None and shop_currency is not None:
+            self._price([o for o in orders if o.currency == shop_currency], prices)
+
+    def _price(self, orders: Sequence[Order], prices: Pricer) -> None:
+        printed = [
+            (order, attempt)
+            for order in orders
+            for item in self.of.items.get(order.id, [])
+            for attempt in self.of.fulfilments.get(item.id, [])
+            if attempt.print_run_id is not None and attempt.actual_grams is not None
+        ]
+        if not printed:
+            return
+        uses = self.store.run_uses(a.print_run_id for _, a in printed if a.print_run_id)
+        queries: list[CostQuery] = []
+        spans: list[tuple[Order, Fulfilment, int, int]] = []
+        for order, attempt in printed:
+            mine = uses.get(attempt.print_run_id or "", [])
+            if not mine or any(use.grams is None for use in mine):
+                continue
+            # Only when the uses hold the attempt's grams: a slot no SB spool held, or a
+            # plate whose end dropped its estimate, is not in them.
+            used = _grams(sum((Decimal(str(use.grams)) for use in mine), Decimal(0)))
+            if used != _grams(Decimal(str(attempt.actual_grams))):
+                continue
+            # A use of no grams (an end that dropped its estimate) costs nothing.
+            start = len(queries)
+            queries.extend(
+                CostQuery(spool_ids=[UUID(use.spool_id)], grams=Decimal(str(use.grams)))
+                for use in mine
+                if use.grams is not None and use.grams > 0
+            )
+            spans.append((order, attempt, start, len(queries)))
+        answers: list[CostAnswer | None] = []
+        if queries:
+            try:
+                answers = list(prices(queries))
+            except CostRefusedError:
+                if len(spans) == 1:
+                    # The same queries would be refused again.
+                    answers = [None] * len(queries)
+                else:
+                    # Ask each attempt alone: one that Go refuses leaves the others priced.
+                    for _, _, start, end in spans:
+                        answers.extend(_ask(prices, queries[start:end]))
+            except Exception:
+                # The pricer logged it; the read falls back and does not fail.
+                answers = [None] * len(queries)
+        for order, attempt, start, end in spans:
+            costs = [
+                answer.cost
+                for answer in answers[start:end]
+                if answer is not None and answer.currency == order.currency
+            ]
+            if len(costs) != end - start or None in costs:
+                self.unpriced.add(attempt.id)
+                continue
+            self.spools[attempt.id] = sum((c for c in costs if c is not None), Decimal(0))
 
     def filament(self, filament_id: str) -> Filament | None:
         if self._filaments is None:
@@ -435,14 +603,21 @@ class _Item:
             estimated.append("seconds")
 
         filament: Decimal | None = None
-        if grams is not None:
+        filament_basis: FilamentBasis | None = None
+        spools = self.rows.spools.get(attempt.id)
+        if spools is not None:
+            filament, filament_basis = spools.scaleb(self.exponent), "spools"
+        elif grams is not None:
             per_gram = unit.per_gram if unit is not None else None
             if per_gram is None:
                 per_gram = self.book_per_gram(unit)
                 if per_gram is not None:
                     estimated.append("filament")
-            elif "grams" in estimated:
-                estimated.append("filament")
+                    filament_basis = "book"
+            else:
+                filament_basis = "quote"
+                if "grams" in estimated or attempt.id in self.rows.unpriced:
+                    estimated.append("filament")
             filament = None if per_gram is None else grams * per_gram
 
         machine: Decimal | None = None
@@ -483,6 +658,7 @@ class _Item:
                 grams=_grams(grams),
                 seconds=seconds,
                 filament_minor=filament_minor,
+                filament_basis=None if filament_minor is None else filament_basis,
                 machine_minor=machine_minor,
                 machine_rate_basis=None if machine_minor is None else basis,
                 machine_rate_confidence=None if machine_minor is None else confidence,
@@ -692,11 +868,13 @@ def _order_costs(rows: _Rows, order: Order, rates: CostRates) -> OrderCosts:
     return costs
 
 
-def _read(store: OrderStore, order_id: str, rates: CostRates) -> OrderCosts | None:
+def _read(
+    store: OrderStore, order_id: str, rates: CostRates, prices: Pricer | None
+) -> OrderCosts | None:
     order = store.order(order_id)
     if order is None:
         return None
-    return _order_costs(_Rows(store, [order]), order, rates)
+    return _order_costs(_Rows(store, [order], prices, rates.shop_currency), order, rates)
 
 
 class OrderMargin(BaseModel):
@@ -713,11 +891,13 @@ class OrderMargin(BaseModel):
 
 
 def order_margins(
-    store: OrderStore, orders: Sequence[Order], rates: CostRates
+    store: OrderStore, orders: Sequence[Order], rates: CostRates, prices: Pricer | None = None
 ) -> dict[str, OrderMargin]:
-    """Each order's margin by id, from one read of every order's rows (§8: Postgres
-    only, no Bambuddy call). Blocking: run it off the event loop."""
-    rows = _Rows(store, orders)
+    """Each order's margin by id, from one read of every order's rows (§8: Postgres,
+    with ``prices`` one Go call for the page's spools, one per attempt more when Go
+    refuses it, and no Bambuddy call). Blocking: run
+    it off the event loop."""
+    rows = _Rows(store, orders, prices, rates.shop_currency)
     margins: dict[str, OrderMargin] = {}
     for order in orders:
         costs = _order_costs(rows, order, rates)
@@ -754,10 +934,15 @@ async def _bambuddy(integrations: ArchiveCosts, items: list[ItemCost]) -> bool:
 
 
 async def order_costs(
-    store: OrderStore, integrations: ArchiveCosts, order_id: str, rates: CostRates
+    store: OrderStore,
+    integrations: ArchiveCosts,
+    order_id: str,
+    rates: CostRates,
+    prices: Pricer | None = None,
 ) -> OrderCosts | None:
-    """The order's real cost and margin; None for an unknown order."""
-    costs = await asyncio.to_thread(_read, store, order_id, rates)
+    """The order's real cost and margin; None for an unknown order. Without ``prices``,
+    no attempt is priced from its spools."""
+    costs = await asyncio.to_thread(_read, store, order_id, rates, prices)
     if costs is None:
         return None
     costs.bambuddy_unavailable = await _bambuddy(integrations, costs.items)

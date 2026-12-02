@@ -13,7 +13,7 @@ from fastapi import APIRouter, Path
 from pydantic import BaseModel, Field
 
 from scadbuddy.auth.component import AuthDep, CallerDep
-from scadbuddy.auth.models import Caller, Person
+from scadbuddy.auth.models import Caller, signed_in_themselves
 from scadbuddy.auth.personal_tokens import (
     DEFAULT_LIFETIME,
     MAX_LIFETIME,
@@ -57,7 +57,7 @@ def _view(info: TokenInfo) -> AccessTokenView:
 
 
 def _principal(caller: Caller) -> str:
-    if isinstance(caller, Person) and caller.session.kind in ("login", "break_glass"):
+    if signed_in_themselves(caller):
         return caller.principal
     raise ApiError(401, "sign in to manage your access tokens", type_=f"{PROBLEMS}signed-out")
 

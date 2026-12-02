@@ -69,8 +69,9 @@ const (
 
 var callTopic = regexp.MustCompile(`^device:call:` + uuidText + `$`)
 
-// MaxCallTopics is the most distinct call topics one subscribe frame may name. Each distinct
-// topic is one read of who may follow the call, once per frame however often it is named.
+// MaxCallTopics is the most distinct call and fleet session topics (fleet.go) one subscribe
+// frame may name. Each distinct topic is one read of who may follow it, once per frame however
+// often it is named.
 const MaxCallTopics = 8
 
 // deviceBearer says whether the handshake carries a device token.
@@ -109,9 +110,9 @@ func unauthorized(w http.ResponseWriter) {
 func deviceEvent(e *bus.Event) bool { return e.Opaque && strings.HasPrefix(e.Kind, "device.") }
 
 // topicsOf is every topic e is news for on this socket: a typed event's (Event.Topics), or a
-// device event's own.
+// device event's or a fleet session event's own.
 func topicsOf(e *bus.Event) []string {
-	if deviceEvent(e) {
+	if deviceEvent(e) || fleetEvent(e) {
 		return e.OwnTopics()
 	}
 	return e.Topics()
@@ -119,7 +120,7 @@ func topicsOf(e *bus.Event) []string {
 
 // frameOf is e's socket frame for the matched topics.
 func frameOf(e *bus.Event, matched []string) string {
-	if deviceEvent(e) {
+	if deviceEvent(e) || fleetEvent(e) {
 		return e.OpaqueFrame(matched)
 	}
 	return e.Frame(matched)
@@ -184,6 +185,9 @@ func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		return x.s.Devices.CallVisible(ctx, strings.TrimPrefix(t.Str, CallTopicPrefix), x.who.person())
+	}
+	if fleetTopic(t) {
+		return x.fleetAllowed(ctx, t)
 	}
 	return ValidTopic(t)
 }
@@ -349,5 +353,5 @@ func (x *session) topicShaped(t bus.Value) bool {
 	if x.who.device != "" {
 		return t.Kind == 's' && t.Str == DeviceTopicPrefix+x.who.device || taskTopic(t)
 	}
-	return ValidTopic(t) || t.Kind == 's' && callTopic.MatchString(t.Str)
+	return ValidTopic(t) || t.Kind == 's' && callTopic.MatchString(t.Str) || fleetTopic(t)
 }

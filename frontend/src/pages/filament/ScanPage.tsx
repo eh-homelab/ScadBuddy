@@ -1,5 +1,5 @@
 import { CopyIcon, NfcIcon } from 'lucide-react'
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 import { ApiError } from '../../api/client'
@@ -13,6 +13,7 @@ import { DecodedFields, NewTag } from '../../components/filament/scan/NewTag'
 import type { HeldPhotos } from '../../components/filament/scan/PhotoButtons'
 import { ScanCameraProvider } from '../../components/filament/scan/ScanCameraProvider'
 import { ScanCode } from '../../components/filament/scan/ScanCode'
+import { type ScanSpool, ScanSpoolContext, spoolOfResolved, useScanSpool } from '../../components/filament/scan/scanSpool'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { codeLabel, codeTarget } from '../../lib/resolvedCode'
 import { waitedCode, waitingTaskPath } from '../../lib/waitingTask'
@@ -72,10 +73,13 @@ function writeOpenAtOnce(on: boolean) {
  * agent's NFC job shows on top until the person arms or declines it (`NfcJobBanner`). With "Open
  * what I scan at once" on, a read that opens something navigates there, and the page starts
  * the scan by itself when it opens. A browser without Web NFC gets the page's address to open
- * elsewhere.
+ * elsewhere. #8470: the spool a read or a scan opened last is the page's open spool
+ * (`ScanSpoolContext`), which a code that names nothing can be added to.
  */
 export function ScanPage() {
   const [support] = useState(nfcSupport)
+  const [spool, setSpool] = useState<ScanSpool | null>(null)
+  const openSpool = useMemo(() => ({ spool, open: setSpool }), [spool])
   // The scan toggle sits in the title row, which stays at the top, so it never covers the reads.
   const [toggleSlot, setToggleSlot] = useState<HTMLElement | null>(null)
   // The shell's <main> clips overflow, so the page scrolls itself, as every page does; the sticky
@@ -92,10 +96,12 @@ export function ScanPage() {
         <p className="text-muted-foreground">Hold a tag or a label to the phone: a spool's tag, a place's tag, or a label with a code such as L-12 or S-142.</p>
         <UseMyPhone />
       </div>
-      <ScanCameraProvider>
-        <ScanCode />
-        {support === 'ok' ? <Scanner toggleSlot={toggleSlot} /> : <Unsupported embedded={support === 'embedded'} />}
-      </ScanCameraProvider>
+      <ScanSpoolContext.Provider value={openSpool}>
+        <ScanCameraProvider>
+          <ScanCode />
+          {support === 'ok' ? <Scanner toggleSlot={toggleSlot} /> : <Unsupported embedded={support === 'embedded'} />}
+        </ScanCameraProvider>
+      </ScanSpoolContext.Provider>
     </div>
     </div>
   )
@@ -296,6 +302,14 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
     )
   }
   const opened = entries.find((one) => one.key === openKey) ?? null
+  // #8470: a read that opened a spool, or a code on a tag that named one, is the page's open spool.
+  const openSpool = useScanSpool()?.open
+  const readSpool = opened?.result.spool ?? spoolOfResolved(opened?.result.resolved)
+  const readId = readSpool?.id
+  const readNumber = readSpool?.number
+  useEffect(() => {
+    if (openSpool && readId && readNumber) openSpool({ id: readId, number: readNumber })
+  }, [openSpool, readId, readNumber])
 
   return (
     <>
@@ -308,7 +322,8 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
         {announcement}
       </p>
       <NfcJobBanner session={session} onAnnounce={setAnnouncement} />
-      {opened?.result.bambu && <BambuFields bambu={opened.result.bambu as BambuTag} />}
+      {/* A tag no spool holds shows its Bambu fields in the New tag card, below the spools it may belong to (#8472). */}
+      {opened?.result.bambu && opened.result.next !== 'bind_or_create' && <BambuFields bambu={opened.result.bambu as BambuTag} />}
       {opened && (
         <ReadView
           key={opened.key}
