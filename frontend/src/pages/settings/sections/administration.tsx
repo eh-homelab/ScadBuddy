@@ -9,7 +9,13 @@ import { docOf } from '../fields'
 import { Advanced, RuntimeRows, SavedSection } from '../formParts'
 import type { AreaId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
-import { ACTIVITY_REPAIR, ACTIVITY_TTL, CREDENTIAL_RETENTION, fieldsOf } from '../values'
+import { ACTIVITY_REPAIR, ACTIVITY_TTL, CREDENTIAL_RETENTION, fieldsOf, personAlsoValue } from '../values'
+
+/** #9412 — the callers `person_routes_also_allow` may name, with the switch that names each. */
+const PERSON_ALSO = [
+  { entry: 'delegated', label: "The assistant's browser, for its person" },
+  { entry: 'write_token', label: 'A write access token, for its person' },
+] as const
 
 /** #9444 — the front door's text settings, each with an example of its value. */
 const FRONT_DOOR_TEXT = [
@@ -28,13 +34,19 @@ export const order = 20
 
 /**
  * Who the activity bell follows, how long activity and ended service credentials are kept
- * (#8539), whether fleetd uploads session files (#8612), whom the front door signs in (#9444),
- * and the Temporal UI (#668).
+ * (#8539), whether fleetd uploads session files (#8612), who else passes the fleet person routes
+ * (#9412), whom the front door signs in (#9444), and the Temporal UI (#668).
  */
 export function Component() {
   const form = useBackendSettings(id, (s) => fieldsOf(id, s))
   const { value, setField, errors } = form
   const temporalUi = safeHttpUrl(form.settings.temporal_ui_url)
+  const personAlso = value('person_routes_also_allow').split(',').filter(Boolean)
+  const setPersonAlso = (entry: string, on: boolean) =>
+    setField(
+      'person_routes_also_allow',
+      personAlsoValue(on ? [...personAlso, entry] : personAlso.filter((name) => name !== entry)),
+    )
   return (
     <SavedSection form={form} id={id} title={title}>
       <FieldRow
@@ -165,6 +177,24 @@ export function Component() {
           checked={value('fleet_rescan_any_machine') === 'true'}
           onCheckedChange={(checked) => setField('fleet_rescan_any_machine', checked ? 'true' : 'false')}
         />
+      </FieldRow>
+      <FieldRow
+        id="setting-person_routes_also_allow"
+        {...docOf(form.settings, 'person_routes_also_allow')}
+        error={errors.person_routes_also_allow}
+      >
+        <div className="grid gap-2">
+          {PERSON_ALSO.map(({ entry, label }) => (
+            <SwitchField
+              key={entry}
+              id={`setting-person_routes_also_allow-${entry}`}
+              label={label}
+              userOnly={false}
+              checked={personAlso.includes(entry)}
+              onCheckedChange={(checked) => setPersonAlso(entry, checked)}
+            />
+          ))}
+        </div>
       </FieldRow>
       <FieldRow
         id="setting-front_door_identity"

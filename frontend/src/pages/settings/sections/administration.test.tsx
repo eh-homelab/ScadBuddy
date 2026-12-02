@@ -228,6 +228,31 @@ describe('Administration activity settings', () => {
     await waitFor(async () => expect((await api.getSettings()).front_door_identity).toBe(true))
   })
 
+  it('lets a write token or the assistant\'s browser pass the person routes only when switched on (#9412)', async () => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    const token = within(region()).getByRole('switch', { name: /write access token/ })
+    const browser = within(region()).getByRole('switch', { name: /assistant's browser/ })
+    expect(token).not.toBeChecked()
+    expect(browser).not.toBeChecked()
+
+    await user.click(token)
+    await user.click(browser)
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({ person_routes_also_allow: ['delegated', 'write_token'] })
+    await waitFor(async () =>
+      expect((await api.getSettings()).person_routes_also_allow).toEqual(['delegated', 'write_token']),
+    )
+    await landed(put, 0)
+
+    await user.click(within(region()).getByRole('switch', { name: /assistant's browser/ }))
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(put.mock.calls[1]?.[0]).toMatchObject({ person_routes_also_allow: ['write_token'] })
+  })
+
   it('keeps the retention fields under Advanced', async () => {
     renderSettingsSection(<Administration />)
     await loaded()

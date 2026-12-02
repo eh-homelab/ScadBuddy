@@ -131,10 +131,10 @@ func TestAFrontDoorCallerIsAPersonSignedIn(t *testing.T) {
 	if !c.SignedIn() {
 		t.Fatal("a front-door caller is not signed in")
 	}
-	if reason := WouldRefuse("person", *c, true, true, "POST"); reason != "" {
+	if reason := WouldRefuse("person", *c, true, true, "POST", nil); reason != "" {
 		t.Fatalf("person class: %q", reason)
 	}
-	if reason := WouldRefuse(TranscriptsClass, *c, true, true, "GET"); reason != "" {
+	if reason := WouldRefuse(TranscriptsClass, *c, true, true, "GET", nil); reason != "" {
 		t.Fatalf("transcripts class: %q", reason)
 	}
 	off := v.Settings.settings()

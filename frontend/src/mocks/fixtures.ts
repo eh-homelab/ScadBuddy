@@ -1303,6 +1303,8 @@ export const settings: Settings = {
   front_door_audience: null,
   front_door_jwks_url: null,
   front_door_people: [],
+  // #9412 — who else passes core's fleet person routes; stored only, nobody by default.
+  person_routes_also_allow: [],
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,
   has_git_remote_token: false,

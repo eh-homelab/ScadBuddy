@@ -221,6 +221,10 @@ func TestSpoolTypesOnlyWritesKeepToTheFilamentRows(t *testing.T) {
 	f := newFixture(t)
 	bolt := item(f, "hardware", "M3 bolt")
 	f.refused("inventory.ShoppingAdd", 422, "bad_shopping_ref", nil, map[string]any{"item_id": bolt, "spool_types_only": true})
+	// An add by offer resolves the offer's item first, and that item is checked too.
+	boltOffer := offer(f, supplier(f, "Bolts"), bolt, "M3")
+	f.refused("inventory.ShoppingAdd", 422, "bad_shopping_ref", nil,
+		map[string]any{"offer_id": id(boltOffer), "spool_types_only": true})
 	if got := shopping(f, ""); len(got) != 0 {
 		t.Fatalf("%v", got)
 	}

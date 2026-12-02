@@ -105,6 +105,8 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'front_door_audience',
     'front_door_jwks_url',
     'front_door_people',
+    // #9412 — who besides a person signed in themselves passes core's fleet person routes (none by default).
+    'person_routes_also_allow',
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
   uploads: ['asset_fetch_domains'],
@@ -241,6 +243,11 @@ export function answerersValue(rules: readonly string[]): string {
   return answerersOrder(rules).join(',')
 }
 
+/** #9412 — `person_routes_also_allow` as the form holds it: sorted, once each, comma-joined. */
+export function personAlsoValue(entries: readonly string[]): string {
+  return [...new Set(entries)].sort().join(',')
+}
+
 /** #6041 — the form's value for a list of registry printer ids (uuids): sorted, comma-joined. */
 export function registryIdsValue(ids: readonly string[]): string {
   return [...new Set(ids)].sort().join(',')
@@ -260,6 +267,7 @@ export function baseline(settings: Settings, name: FieldName): string {
   // #7156 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_auto_add_unknown_rfid') return settings.filament_auto_add_unknown_rfid === false ? 'false' : 'true'
   if (name === 'flow_answerers') return answerersValue(settings.flow_answerers ?? [])
+  if (name === 'person_routes_also_allow') return personAlsoValue(settings.person_routes_also_allow ?? [])
   // #8574 — on until the settings say otherwise, as the backend's default.
   if (name === 'device_task_answers') return settings.device_task_answers === false ? 'false' : 'true'
   if (name === 'print_auto_import_sources') return sourcesValue(settings.print_auto_import_sources ?? [])
@@ -334,6 +342,8 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
   if (name === 'filament_sync') return syncParts(raw)
   // #7471 — an empty list is people only.
   if (name === 'flow_answerers') return raw === '' ? [] : raw.split(',')
+  // #9412 — an empty list is a person signed in themselves only.
+  if (name === 'person_routes_also_allow') return raw === '' ? [] : raw.split(',')
   // #4699 — an empty list allows no source (each print goes to Unsorted imports) or skips no printer.
   if (name === 'print_auto_import_sources') return raw === '' ? [] : raw.split(',')
   if (name === 'print_auto_import_skip_printers') return raw === '' ? [] : raw.split(',').map(Number)

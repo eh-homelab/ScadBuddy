@@ -578,8 +578,11 @@ def _mode_vectors(pool: PgPool, monkeypatch: pytest.MonkeyPatch) -> list[dict[st
     parts: dict[Any, Any] = {AUTH: SimpleNamespace(would_refuse=WouldRefuse(metrics))}
     settings = SimpleNamespace(auth_mode="off")
     app = FastAPI(dependencies=[Depends(auth_check)])
+    # `person_routes_also_allow` at its default (#9412); `person_also` holds it set.
     app.state.scadbuddy = SimpleNamespace(
-        settings=settings, components=SimpleNamespace(get=lambda key: parts[key])
+        settings=settings,
+        components=SimpleNamespace(get=lambda key: parts[key]),
+        settings_store=SimpleNamespace(get=lambda _setting: []),
     )
 
     async def answer() -> dict[str, bool]:
@@ -676,6 +679,38 @@ def _would_refuse_vectors() -> dict[str, Any]:
     }
 
 
+#: The values of `person_routes_also_allow` (#9412) the `person_also` rows take.
+PERSON_ALSO_SETS: list[list[str]] = [
+    [],
+    ["delegated"],
+    ["write_token"],
+    ["delegated", "write_token"],
+]
+
+
+def _person_also_vectors() -> dict[str, Any]:
+    """The `person` class with the setting `person_routes_also_allow` at each value: the
+    callers of `would_refuse`'s rows, by name."""
+    rows = []
+    for also in PERSON_ALSO_SETS:
+        for name, caller in REFUSE_CALLERS.items():
+            for method in ("GET", "post"):
+                for request_header in (False, True):
+                    reason = would_refuse(
+                        "person",
+                        caller,
+                        request_header=request_header,
+                        header_needed=True,
+                        method=method,
+                        person_also=also,
+                    )
+                    rows.append([also, name, method, request_header, reason])
+    return {
+        "columns": ["person_also", "caller", "method", "request_header", "reason"],
+        "rows": rows,
+    }
+
+
 def _refusal_vectors() -> list[dict[str, Any]]:
     cases = []
     for reason in REASONS:
@@ -763,6 +798,7 @@ def test_the_shared_vectors(pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch) ->
         "mode_callers": MODE_CALLERS,
         "modes": _mode_vectors(pg_pool, monkeypatch),
         "would_refuse": _would_refuse_vectors(),
+        "person_also": _person_also_vectors(),
         "refusals": _refusal_vectors(),
         "mode_settings": _mode_settings(monkeypatch),
         "metric": _metric(),

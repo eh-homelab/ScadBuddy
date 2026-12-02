@@ -80,6 +80,10 @@ type vectors struct {
 		Columns []string
 		Rows    [][]any
 	} `json:"would_refuse"`
+	PersonAlso struct {
+		Columns []string
+		Rows    [][]any
+	} `json:"person_also"`
 	Refusals []struct {
 		Class, Reason, Type, Title, Detail string
 		Bearer                             bool
@@ -356,6 +360,19 @@ func TestWouldRefuseVectors(t *testing.T) {
 	if !slices.Equal(v.WouldRefuse.Columns, want) {
 		t.Fatalf("columns %v", v.WouldRefuse.Columns)
 	}
+	callers := vectorCallers(t, v)
+	for _, row := range v.WouldRefuse.Rows {
+		want, _ := row[5].(string)
+		got := WouldRefuse(row[0].(string), callers[row[1].(string)], row[3].(bool), row[4].(bool), row[2].(string), nil)
+		if got != want {
+			t.Errorf("%v: %q", row, got)
+		}
+	}
+}
+
+// vectorCallers are would_refuse's callers, by name.
+func vectorCallers(t *testing.T, v *vectors) map[string]Caller {
+	t.Helper()
 	callers := map[string]Caller{}
 	for name, d := range v.WouldRefuse.Callers {
 		c := Caller{Kind: Kind(d["kind"].(string))}
@@ -375,11 +392,38 @@ func TestWouldRefuseVectors(t *testing.T) {
 		}
 		callers[name] = c
 	}
-	for _, row := range v.WouldRefuse.Rows {
-		want, _ := row[5].(string)
-		got := WouldRefuse(row[0].(string), callers[row[1].(string)], row[3].(bool), row[4].(bool), row[2].(string))
+	return callers
+}
+
+// TestPersonAlsoVectors holds the "person" class with PersonAlsoSetting at each value (#9412)
+// to Python's would_refuse.
+func TestPersonAlsoVectors(t *testing.T) {
+	v := loadVectors(t)
+	if want := []string{"person_also", "caller", "method", "request_header", "reason"}; !slices.Equal(v.PersonAlso.Columns, want) {
+		t.Fatalf("columns %v", v.PersonAlso.Columns)
+	}
+	if len(v.PersonAlso.Rows) == 0 {
+		t.Fatal("no person_also rows")
+	}
+	callers := vectorCallers(t, v)
+	for _, row := range v.PersonAlso.Rows {
+		also := []string{}
+		for _, x := range row[0].([]any) {
+			also = append(also, x.(string))
+		}
+		want, _ := row[4].(string)
+		c, ok := callers[row[1].(string)]
+		if !ok {
+			t.Fatalf("no caller %v", row[1])
+		}
+		got := WouldRefuse("person", c, row[3].(bool), true, row[2].(string), also)
 		if got != want {
 			t.Errorf("%v: %q", row, got)
+		}
+		// A handler's own check (PassesPerson) agrees with the gate's, header aside.
+		ctx := WithPersonAlso(WithCaller(context.Background(), c), also)
+		if passes := WouldRefuse("person", c, true, true, "POST", also) == ""; PassesPerson(ctx) != passes {
+			t.Errorf("%v: PassesPerson %v", row, !passes)
 		}
 	}
 }
