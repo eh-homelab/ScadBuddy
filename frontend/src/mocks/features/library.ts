@@ -1,3 +1,4 @@
+import { pictureResponse } from '../picture'
 import { HttpResponse, delay, http } from 'msw'
 import { BAMBUDDY_LIBRARY_FILES_MISSING } from '../../api/client'
 import type {
@@ -409,8 +410,8 @@ export const handlers = [
     return HttpResponse.json(result)
   }),
 
-  http.get(`${base}/print/library/:id/plates/:index/thumbnail`, () => pngResponse()),
-  http.get(`${base}/print/library/:id/thumbnail`, () => pngResponse()),
+  http.get(`${base}/print/library/:id/plates/:index/thumbnail`, () => pictureResponse()),
+  http.get(`${base}/print/library/:id/thumbnail`, () => pictureResponse()),
   // #1031 — the file itself, always a download, as `get_library_file` serves it.
   http.get(`${base}/print/library/:id/file`, ({ params }) => {
     const file = listedFiles().find((row) => row.id === Number(params['id']))

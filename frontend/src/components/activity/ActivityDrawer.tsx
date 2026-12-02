@@ -91,7 +91,21 @@ export function ActivityDrawer({ id, onClose }: Props) {
                 Back
               </Button>
             )}
-            <Label htmlFor="activity-advanced" className="ml-auto font-normal">
+            {row && (
+              // The row's status, who started it and when, above the hero: in view however tall it is.
+              <p data-testid="activity-meta" className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-muted-foreground">
+                <StatusBadge status={row.status} />
+                <span aria-hidden="true">·</span>
+                <span>{principalLabel(row.principal)}</span>
+                {row.created_at && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{timing(row)}</span>
+                  </>
+                )}
+              </p>
+            )}
+            <Label htmlFor="activity-advanced" className="ml-auto shrink-0 font-normal">
               Advanced
             </Label>
             <Switch id="activity-advanced" checked={advanced} onCheckedChange={toggleAdvanced} />
@@ -111,53 +125,46 @@ export function ActivityDrawer({ id, onClose }: Props) {
       ) : (
         <>
           {Hero && view.data && <Hero key={row.id} row={row} detail={view.data} advanced={advanced} />}
-          <dl className="flex flex-col gap-2">
-            <Row label="Status">
-              <StatusBadge status={row.status} />
-            </Row>
-            <Row label="Started by">{principalLabel(row.principal)}</Row>
-            <Row label="When">{timing(row)}</Row>
-            {advanced && (
-              <>
-                {row.workflow_id && (
-                  <Row label="Workflow">
-                    {temporal ? (
-                      <a href={temporal} target="_blank" rel="noreferrer" className={LINK}>
-                        {row.workflow_id}
-                      </a>
-                    ) : (
-                      row.workflow_id
-                    )}
-                  </Row>
-                )}
-                {row.run_id && <Row label="Run">{row.run_id}</Row>}
-                {row.traceparent && (
-                  <Row label="Trace">
-                    {trace && traceId ? (
-                      <a href={trace} target="_blank" rel="noreferrer" className={LINK}>
-                        {traceId}
-                      </a>
-                    ) : (
-                      (traceId ?? row.traceparent)
-                    )}
-                  </Row>
-                )}
-                {row.facets && Object.keys(row.facets).length > 0 && (
-                  <Row label="Facets">{JSON.stringify(row.facets)}</Row>
-                )}
-                {row.via_tool && (
-                  <Row label="Via tool">
-                    {/* Every tool's tier and disable settings, a remote plugin's (`<server>__<tool>`)
-                        and ScadBuddy's own, are in Remote MCP plugins for now: ScadBuddy's own
-                        tools' tables are in that section (`RemotePlugins.tsx`) until they move. */}
-                    <Link to="/settings/tools#remote" className={LINK}>
-                      {row.via_tool}
-                    </Link>
-                  </Row>
-                )}
-              </>
-            )}
-          </dl>
+          {advanced && (
+            <dl className="flex flex-col gap-2">
+              {row.workflow_id && (
+                <Row label="Workflow">
+                  {temporal ? (
+                    <a href={temporal} target="_blank" rel="noreferrer" className={LINK}>
+                      {row.workflow_id}
+                    </a>
+                  ) : (
+                    row.workflow_id
+                  )}
+                </Row>
+              )}
+              {row.run_id && <Row label="Run">{row.run_id}</Row>}
+              {row.traceparent && (
+                <Row label="Trace">
+                  {trace && traceId ? (
+                    <a href={trace} target="_blank" rel="noreferrer" className={LINK}>
+                      {traceId}
+                    </a>
+                  ) : (
+                    (traceId ?? row.traceparent)
+                  )}
+                </Row>
+              )}
+              {row.facets && Object.keys(row.facets).length > 0 && (
+                <Row label="Facets">{JSON.stringify(row.facets)}</Row>
+              )}
+              {row.via_tool && (
+                <Row label="Via tool">
+                  {/* Every tool's tier and disable settings, a remote plugin's (`<server>__<tool>`)
+                      and ScadBuddy's own, are in Remote MCP plugins for now: ScadBuddy's own
+                      tools' tables are in that section (`RemotePlugins.tsx`) until they move. */}
+                  <Link to="/settings/tools#remote" className={LINK}>
+                    {row.via_tool}
+                  </Link>
+                </Row>
+              )}
+            </dl>
+          )}
           {view.data && <Generic row={row} view={view.data} advanced={advanced} onOpenChild={(child) => setIds([...ids, child])} />}
         </>
       )}

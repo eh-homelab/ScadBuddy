@@ -80,6 +80,7 @@ import {
 } from '../lib/modelFolder'
 import { resolveOptions } from '../lib/printOptions'
 import { keychainGlb } from './glb'
+import { pictureResponse } from './picture'
 import { aiPluginHandlers, resetAiPluginMocks } from './aiPlugins'
 import { choicesView } from './choices'
 import { normalisePresetText } from '../lib/presetName'
@@ -2132,6 +2133,9 @@ export const handlers = [
     })
   }),
 
+  // A model's thumbnail: a picture for every model.
+  http.get(`${base}/models/:slug/thumbnail`, () => pictureResponse()),
+
   // #624 — the strip's small copy: the image, or a video's poster (404 with none).
   http.get(`${base}/models/:slug/media/:id/thumbnail`, ({ params }) => {
     const slug = String(params['slug'])
@@ -3034,13 +3038,11 @@ export const handlers = [
     })
   }),
 
-  // A job's preview from a named view: a placeholder image once the job has geometry.
+  // A job's preview from a named view: a picture once the job has geometry.
   http.get(`${base}/jobs/:id/views/:view`, ({ params }) => {
     const job = state.jobs.get(String(params['id']))
     if (!job || !job.bbox_mm) return problem(404, 'Preview not ready')
-    return HttpResponse.arrayBuffer(bytesOf(PLACEHOLDER_PNG).buffer as ArrayBuffer, {
-      headers: { 'Content-Type': 'image/png' },
-    })
+    return pictureResponse()
   }),
 
   // #1289 — the per-colour breakdown: a placeholder image, with the legend in the
@@ -3387,7 +3389,9 @@ export const handlers = [
       if (!fixtures.prints.some((p) => String(p.archive_id) === params['archiveId'])) {
         return problem(404, 'Not Found', `archive ${String(params['archiveId'])} is not a print of any ScadBuddy output`)
       }
-      return HttpResponse.arrayBuffer(mediaBytes('', '', 'image'), { headers: { 'Content-Type': 'image/png' } })
+      return path === 'photos/:name'
+        ? HttpResponse.arrayBuffer(mediaBytes('', '', 'image'), { headers: { 'Content-Type': 'image/png' } })
+        : pictureResponse()
     }),
   ),
 
