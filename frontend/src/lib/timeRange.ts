@@ -25,7 +25,7 @@ const RECENT_MAX = 5
 
 const RELATIVE = /^now(?:([+-])(\d+)([smhdwMy]))?(?:\/([dwMy]))?$/
 const ABSOLUTE =
-  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
 
 function addUnit(d: Date, sign: number, n: number, unit: string): Date {
   const k = sign * n
@@ -91,7 +91,7 @@ export function resolveTime(text: string, now: Date, edge: 'from' | 'to'): Date 
   }
   const abs = ABSOLUTE.exec(s)
   if (!abs) return null
-  const [, y, mo, da, h, mi, sec, zone] = abs
+  const [, y, mo, da, h, mi, sec, frac, zone] = abs
   let d = new Date(Number(y), Number(mo) - 1, Number(da))
   if (d.getMonth() !== Number(mo) - 1 || d.getDate() !== Number(da)) return null
   if (h === undefined) {
@@ -101,7 +101,15 @@ export function resolveTime(text: string, now: Date, edge: 'from' | 'to'): Date 
   } else if (zone) {
     d = new Date(s.replace(' ', 'T'))
   } else {
-    d = new Date(Number(y), Number(mo) - 1, Number(da), Number(h), Number(mi), Number(sec ?? 0))
+    d = new Date(
+      Number(y),
+      Number(mo) - 1,
+      Number(da),
+      Number(h),
+      Number(mi),
+      Number(sec ?? 0),
+      Math.round(Number(frac ?? 0) * 1000),
+    )
   }
   return Number.isNaN(d.getTime()) ? null : d
 }

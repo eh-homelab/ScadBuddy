@@ -49,6 +49,10 @@ describe('resolveTime', () => {
     expect(resolveTime('2026-12-01', now, 'from')).toEqual(at(0))
   })
 
+  it('keeps fractional seconds', () => {
+    expect(resolveTime('2026-12-01T09:00:01.250', now, 'from')).toEqual(new Date(2026, 11, 1, 9, 0, 1, 250))
+  })
+
   it('returns null for garbage', () => {
     expect(resolveTime('garbage', now, 'from')).toBeNull()
     expect(resolveTime('', now, 'from')).toBeNull()
@@ -67,6 +71,18 @@ describe('resolveTime calendar edges', () => {
   it('steps hours by elapsed time in any zone', () => {
     expect(resolveTime('now-6h', now, 'from')?.getTime()).toBe(now.getTime() - 6 * 3600e3)
     expect(resolveTime('now+90m', now, 'to')?.getTime()).toBe(now.getTime() + 90 * 60e3)
+  })
+
+  it('steps hours by elapsed time across a DST change', () => {
+    const saved = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    try {
+      const at = new Date('2026-03-08T12:00:00Z')
+      expect(resolveTime('now-12h', at, 'from')!.getTime()).toBe(at.getTime() - 12 * 3600e3)
+    } finally {
+      if (saved === undefined) delete process.env.TZ
+      else process.env.TZ = saved
+    }
   })
 
   it('rejects an absolute time that would roll over', () => {
