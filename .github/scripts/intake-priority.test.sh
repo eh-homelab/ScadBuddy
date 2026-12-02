@@ -18,6 +18,7 @@ case "\$*" in
   *updateProjectV2ItemFieldValue*) echo "\$*" >> "$work/mutations"; echo '{}' ;;
   *ProjectV2Item*) cat "$work/item.json" ;;
   *"/comments"*) cat "$work/comments.json" ;;
+  *"issues/123") cat "$work/issue.json" ;;
   *) echo "unexpected gh call: \$*" >&2; exit 2 ;;
 esac
 EOF
@@ -41,6 +42,7 @@ options='[{"id":"o0","name":"P0 - Critical Path"},{"id":"o1","name":"P1 - High"}
 
 # item <current priority or ""> [options json]
 item() {
+  labels
   jq -n --arg cur "$1" --argjson opts "${2:-$options}" \
     '{data: {node: {priority: (if $cur == "" then null else {name: $cur} end),
       project: {id: "PVT_1", field: {id: "F_PRI", options: $opts}}}}}' > "$work/item.json"
@@ -56,7 +58,13 @@ comments() {
   done
 }
 
-# Returns "<exit>:<option set or none>".
+# labels <name>...: the issue's labels.
+labels() {
+  jq -n '{labels: [$ARGS.positional[] | {name: .}]}' --args "$@" > "$work/issue.json"
+}
+
+# Returns "<exit>:<option set or none>". Each run starts with no labels,
+# unless the case calls `labels` after `item`.
 run() {
   local status set_to
   : > "$work/mutations"
@@ -89,6 +97,11 @@ check "only someone else's marker: fails, sets nothing" "1:none" "$(run)"
 item ""
 comments 'intake[bot]' 'summary with no marker'
 check "no marker: fails, sets nothing" "1:none" "$(run)"
+
+item ""
+labels bug duplicate
+comments 'intake[bot]' 'Possible duplicate of #12'
+check "a duplicate with no marker passes and sets nothing" "0:none" "$(run)"
 
 item "P3 - Low"
 comments 'intake[bot]' '<!-- intake-priority: P1 -->'

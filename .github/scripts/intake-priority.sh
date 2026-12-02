@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Sets a new issue's board Priority from the intake agent's choice.
 #
-# The agent cannot write the board (issue-intake.yml lets no agent touch it),
-# so it ends its summary comment with a marker, `<!-- intake-priority: P<n> -->`,
+# The agent is told not to write the board (issue-intake.yml's prompt,
+# "Project board"), so it ends its summary comment with a marker,
+# `<!-- intake-priority: P<n> -->`,
 # chosen by docs/project/issue-priority.md. This step reads the marker from
 # comments written by the intake App (BOT_LOGIN) and no one else, so text that
 # anyone else puts on the issue cannot pick the Priority. It then sets that
 # option on ITEM_ID.
 #
 # A Priority that is already set is kept: a person set it, or an earlier intake
-# did. No marker, or a Priority field or option that cannot be found, fails the
+# did. An issue labelled `duplicate` gets none: intake stops at the duplicate
+# (prompt "Step 3") before it picks one. Otherwise no marker, or a Priority field or option that cannot be found, fails the
 # step: an issue with no Priority sorts after every ranked one in find-work,
 # and nobody notices it there.
 #
@@ -26,6 +28,12 @@ item="$(gh api graphql \
 current="$(jq -r '.data.node.priority.name // empty' <<< "$item")"
 if [ -n "$current" ]; then
   echo "Priority is already ${current}; kept."
+  exit 0
+fi
+
+if gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" \
+     | jq -e '[.labels[].name] | index("duplicate")' > /dev/null; then
+  echo "Issue is labelled duplicate; no Priority set."
   exit 0
 fi
 
