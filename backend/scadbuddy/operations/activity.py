@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
+from scadbuddy.activity.detail import request_refs, summary_line
 from scadbuddy.activity.kinds import operation_kind_key
 from scadbuddy.activity.models import ActivityRow, ActivityStatus
 
@@ -43,7 +45,25 @@ def _subject_text(subject: str) -> str:
     return subject
 
 
-def row_of(op: Operation, workflow_id: str | None = None, run_id: str | None = None) -> ActivityRow:
+def _detail(op: Operation, request: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The request's ids (``refs``, #9488) and, for a failure, why in one line (#9490)."""
+    detail: dict[str, Any] = {}
+    refs = request_refs(request)
+    if refs:
+        detail["refs"] = refs
+    summary = summary_line(op.error.detail) if op.error is not None else None
+    if summary:
+        detail["summary"] = summary
+    return detail
+
+
+def row_of(
+    op: Operation,
+    workflow_id: str | None = None,
+    run_id: str | None = None,
+    request: Mapping[str, Any] | None = None,
+) -> ActivityRow:
+    """``request`` is the operation's stored request; only its ids reach the row."""
     return ActivityRow(
         id=f"operation:{op.id}",
         kind=operation_kind_key(op.kind),
@@ -52,6 +72,7 @@ def row_of(op: Operation, workflow_id: str | None = None, run_id: str | None = N
         title=f"{op.kind.replace('_', ' ').capitalize()} {_subject_text(op.subject)}",
         source="operations",
         source_id=op.id,
+        detail=_detail(op, request),
         workflow_id=workflow_id,
         run_id=run_id,
     )

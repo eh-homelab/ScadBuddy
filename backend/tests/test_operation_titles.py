@@ -28,5 +28,5 @@ from scadbuddy.operations.activity import row_of
     ],
 )
 def test_a_title_reads_its_subject(kind: str, subject: str, title: str) -> None:
-    op = SimpleNamespace(id="o1", kind=kind, subject=subject, status="running")
+    op = SimpleNamespace(id="o1", kind=kind, subject=subject, status="running", error=None)
     assert row_of(cast(Any, op)).title == title

@@ -12,7 +12,7 @@ from psycopg import Connection
 from scadbuddy.activity.index import ActivityIndex
 from scadbuddy.core.events import Event
 from scadbuddy.render.activity import row_of
-from scadbuddy.render.job_models import Job, JobState, JobTableKind
+from scadbuddy.render.job_models import Job, JobState, JobTableKind, StepInfo
 from scadbuddy.render.projection import JobProjection
 from tests.conftest import PgPool
 
@@ -55,6 +55,42 @@ def test_row_shape() -> None:
     assert row.kind == "render" and row.subject == "demo"
     assert row.source == "render_jobs" and row.source_id == job.id
     assert row.facets == {"slug": "demo", "model_version": "abc123"}
+
+
+def test_a_render_row_carries_its_steps_as_stages() -> None:
+    """#9490: the drawer reads `detail.stages`, each a name and an activity status."""
+    job = make_job(state="running").model_copy(
+        update={
+            "steps": [
+                StepInfo(name="Render", state="done"),
+                StepInfo(name="Split", state="running", done=2, total=5),
+                StepInfo(name="Pack"),
+            ]
+        }
+    )
+    assert row_of(job).detail == {
+        "stages": [
+            {"name": "Render", "status": "succeeded"},
+            {"name": "Split", "status": "running", "done": 2, "total": 5},
+            {"name": "Pack", "status": "queued"},
+        ]
+    }
+
+
+def test_a_failed_render_says_why_in_one_line() -> None:
+    job = make_job(state="failed").model_copy(
+        update={
+            "error": "\nopenscad exited 1: Parser error in line 3\nTrace:\n  ...",
+            "steps": [StepInfo(name="Render", state="failed")],
+        }
+    )
+    detail = row_of(job).detail
+    assert detail["summary"] == "openscad exited 1: Parser error in line 3"
+    assert detail["stages"] == [{"name": "Render", "status": "failed"}]
+
+
+def test_a_pending_render_has_no_detail() -> None:
+    assert row_of(make_job()).detail == {}
 
 
 @pytest.mark.requires_postgres

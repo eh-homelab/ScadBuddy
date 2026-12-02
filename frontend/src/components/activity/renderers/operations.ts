@@ -36,6 +36,29 @@ export function subjectOfOperation(row: Activity): Subject | null {
   return null
 }
 
+/** The order an operation acted on, and its line item, from the request's ids on the row. */
+export interface OrderRef {
+  orderId: string
+  itemId: string | null
+}
+
+function refText(value: unknown): string | null {
+  if (typeof value === 'string' && value) return value
+  return typeof value === 'number' ? String(value) : null
+}
+
+/**
+ * The order and line item the row's `detail.refs` names (#9488): the backend copies the
+ * request's top-level `*_id` values there. A row with no `order_id` names none.
+ */
+export function orderOfOperation(row: Activity): OrderRef | null {
+  const refs = row.detail.refs
+  if (typeof refs !== 'object' || refs === null) return null
+  const { order_id: order, item_id: item } = refs as Record<string, unknown>
+  const orderId = refText(order)
+  return orderId ? { orderId, itemId: refText(item) } : null
+}
+
 /** An operation row's list picture: the asset's stored image, read with no fetch of its record. */
 export function operationThumbnail(row: Activity): string | null {
   const subject = subjectOfOperation(row)
