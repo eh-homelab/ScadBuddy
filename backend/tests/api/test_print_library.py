@@ -1938,10 +1938,11 @@ def test_a_library_file_s_print_is_in_the_history_once_bambuddy_archives_it(
     run_routes()
     slice_routes()
     queue_route(item_id=51)
+    # SB spool ids (`recorded_sb_spools`): Print again seeds a plan of those alone.
     response = run_library(
         client,
         89,
-        json={**body(), "filament_plan": {"slots": [{"slot_id": 1, "spool_id": 9}]}},
+        json={**body(), "filament_plan": {"slots": [{"slot_id": 1, "spool_id": 9}], "ids": "sb"}},
     )
     assert response.status_code == 200, response.text
     # The scheduler dispatched the item: Bambuddy made archive 90 and named it on the item.

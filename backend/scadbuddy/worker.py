@@ -1525,6 +1525,7 @@ PRINT_CRUD_AREAS = frozenset(
         "operations",
         "events",
         "printer-ensure",
+        "reprints",
         "uploads",
         "previews",
         "copy-leases",
