@@ -544,6 +544,11 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Temporal UI URL",
             "The Temporal web UI, where render workflows can be inspected. Empty shows no link.",
         ),
+        "trace_url_template": SettingDoc(
+            "Trace URL",
+            "A link to one trace, with {trace_id} where the trace id goes, for example a"
+            " Grafana Explore URL on the Tempo data source. Empty shows no link.",
+        ),
         # -- Filament (#6262) -----------------------------------------------------------
         "filament_sync": SettingDoc(
             "Spools",
@@ -738,7 +743,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "event_log_retention_kinds": SettingDoc(
             "Keep events of a kind for",
-            "Seconds to keep each kind of event, by kind prefix, such as job: 3600. A"
+            "Seconds to keep each kind of event, by kind prefix, as a JSON object such as"
+            ' {"job": 3600}. A'
             " prefix covers its sub-kinds, and the longest matching prefix wins. 0 keeps"
             " that kind forever. An event's own retention beats this, and the first two"
             " settings apply to the kinds left over.",

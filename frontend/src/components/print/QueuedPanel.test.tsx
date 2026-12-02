@@ -123,7 +123,7 @@ describe('QueuedPanel · a LAN run of several plate copies', () => {
   it("offers the run's controls while its progress says prints are still to start", () => {
     const progress: PrintProgress = {
       ...lanProgress,
-      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: true, queued: false, queued_for_print: false, printer_idle: false, waiting_for_trays: false },
+      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: true, queued: false, queued_for_print: false, printer_idle: false, waiting_for_trays: false, clear_said: false },
     }
     render(
       <QueuedPanel result={{ ...queuedResult, path: 'native', copies: 2, lan_waiting: [1] }} printerName="H2C" progress={progress} polling />,
@@ -196,7 +196,7 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
       copies_cancelled: 0,
       copies_in_progress: 0,
       bambuddy_url: '',
-      lan_run: { ...control, queued_for_print, printer_idle: false, waiting_for_trays: false },
+      lan_run: { ...control, queued_for_print, printer_idle: false, waiting_for_trays: false, clear_said: false },
     })
     const { rerender } = render(
       <MemoryRouter>
@@ -227,7 +227,7 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
       copies_cancelled: 0,
       copies_in_progress: 0,
       bambuddy_url: '',
-      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: false, printer_idle: true, waiting_for_trays: false },
+      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: false, printer_idle: true, waiting_for_trays: false, clear_said: false },
     }
     render(
       <MemoryRouter>
@@ -252,7 +252,7 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
       copies_cancelled: 0,
       copies_in_progress: 0,
       bambuddy_url: '',
-      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: true, printer_idle: false, waiting_for_trays: false, queue_place: queuePlace },
+      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: true, printer_idle: false, waiting_for_trays: false, clear_said: false, queue_place: queuePlace },
     })
     const { rerender } = render(
       <MemoryRouter>
@@ -272,5 +272,38 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
     renderQueued({ ...queued, lan_queued: { state: 'RUNNING', job: theirs, place: null } })
     expect(screen.queryByTestId('lan-queued-place')).toBeNull()
     expect(screen.getByRole('link', { name: 'Open the queue' })).toBeInTheDocument()
+  })
+})
+
+describe('QueuedPanel · a print sent to a Bambuddy virtual printer (#9494)', () => {
+  const handed = (mode: string, remote: string) => ({
+    printer: '00000000-0000-4000-8000-0000000000f1',
+    name: 'Bambuddy',
+    mode,
+    remote_name: remote,
+    handed_at: '2026-12-01T12:00:00Z',
+    plate_id: 1,
+    options_taken: true,
+    warnings: [],
+  })
+
+  it('names the virtual printer and where Bambuddy keeps the file', () => {
+    renderPanel({
+      ...queuedResult,
+      path: 'native',
+      bambuddy_url: 'http://bambuddy.local/queue',
+      handed_over: [handed('queue', 'scadbuddy-run-1-p1.3mf'), handed('queue', 'scadbuddy-run-1-p1-c2.3mf')],
+    })
+    const said = screen.getByTestId('handed-over')
+    expect(said).toHaveTextContent('Sliced and sent to Bambuddy — 2 copies.')
+    expect(said).toHaveTextContent("It is in Bambuddy's print queue.")
+    expect(screen.getByRole('link', { name: 'Open Bambuddy' })).toHaveAttribute('href', 'http://bambuddy.local/queue')
+    expect(said).not.toHaveTextContent('over the LAN')
+  })
+
+  it('says an archive virtual printer prints nothing by itself', () => {
+    renderPanel({ ...queuedResult, path: 'native', handed_over: [handed('archive', 'scadbuddy-run-1-p1.3mf')] })
+    expect(screen.getByTestId('handed-over')).toHaveTextContent('Sliced and sent to Bambuddy — 1 copy.')
+    expect(screen.getByTestId('handed-over')).toHaveTextContent('Bambuddy archived it.')
   })
 })

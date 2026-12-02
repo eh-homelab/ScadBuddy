@@ -269,6 +269,13 @@ LAN_WAIT_ACTIVITY = "lan_wait"
 LAN_WAIT_POLL = 10.0
 #: A succeeded run's result rewritten as its later LAN starts are made (#4541).
 PRINT_LAN_UPDATE_ACTIVITY = "print_lan_update"
+#: A plate handed to a Bambuddy virtual printer (#9494): the sliced 3MF over FTPS,
+#: then its ``print.project_file`` over MQTT, in one activity.
+LAN_HAND_OVER_ACTIVITY = "lan_hand_over"
+#: How long ``lan_hand_over`` waits for the virtual printer's answer to its
+#: ``project_file``, in seconds: Bambuddy answers it at once, with no printer involved
+#: (`printers/virtual_dispatch.py`).
+LAN_HAND_OVER_WAIT = 10.0
 #: The printer read before a LAN run's first upload (#6871): busy, the run waits.
 LAN_CHECK_ACTIVITY = "lan_check"
 #: The printer's trays read for the spools a native run chose (#8683): with the plan's
@@ -420,6 +427,28 @@ class LanPrintInput(BaseModel):
     spools: dict[int, SpoolOption] = Field(default_factory=dict)
     #: As `LanSpoolsInput.sides` (#8683): ``_tray_mapped`` maps an SB spool only to a
     #: tray that feeds its slot's side. Empty in an input from before it.
+    sides: dict[int, Literal["L", "R"]] = Field(default_factory=dict)
+
+
+class LanHandOverInput(BaseModel):
+    """``lan_hand_over`` (#9494): ``printer`` is the virtual printer's registry row,
+    ``target`` the printer it forwards to, whose report maps the trays. The other fields
+    are `LanUploadInput`'s and `LanPrintInput`'s."""
+
+    printer: str
+    target: str
+    run_id: str
+    sliced: SlicedSource
+    remote_name: str
+    plate_id: int
+    subtask_name: str
+    plan: FilamentPlan
+    timelapse: bool = False
+    layer_inspect: bool = True
+    calibrations: LanCalibrations = Field(default_factory=LanCalibrations)
+    rack_algorithm: RackAlgorithm = DEFAULT_ALGORITHM
+    rack_position: int | None = None
+    spools: dict[int, SpoolOption] = Field(default_factory=dict)
     sides: dict[int, Literal["L", "R"]] = Field(default_factory=dict)
 
 

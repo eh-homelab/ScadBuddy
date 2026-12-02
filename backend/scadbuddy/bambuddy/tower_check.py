@@ -57,6 +57,8 @@ from scadbuddy.render.bambu3mf import (
 )
 from scadbuddy.render.objects3mf import UnreadableObjectsError, plate_boxes
 from scadbuddy.render.plate import (
+    SIDE_SCRAPE_LENGTH,
+    SIDE_SCRAPE_WALL_GAP,
     PlateGeometry,
     Rect,
     TowerFootprint,
@@ -161,6 +163,32 @@ def _width(value: object) -> float | None:
     return width if math.isfinite(width) and width > 0 else None
 
 
+def _number(value: object) -> float | None:
+    try:
+        number = float(str(first_value(value)))
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _side_scrape(layers: Sequence[Mapping[str, object]]) -> float:
+    """How far the side scrape takes the nozzle outside the tower, mm, as the last of
+    ``layers`` that states each key sets it: ``prime_tower_side_scrape_wall_gap`` +
+    ``prime_tower_side_scrape_length`` with ``prime_tower_side_scrape`` on, else 0
+    (``prime_tower_side_scrape_margin``, ``src/libslic3r/GCode/WipeTower.cpp`` at
+    v02.09.02.62, #8327). A key no layer states is Bambu Studio's default."""
+    on = False
+    gap, length = SIDE_SCRAPE_WALL_GAP, SIDE_SCRAPE_LENGTH
+    for layer in layers:
+        flag = setting_flag(layer.get("prime_tower_side_scrape"))
+        on = flag if flag is not None else on
+        stated_gap = _number(layer.get("prime_tower_side_scrape_wall_gap"))
+        gap = stated_gap if stated_gap is not None else gap
+        stated_length = _number(layer.get("prime_tower_side_scrape_length"))
+        length = stated_length if stated_length is not None else length
+    return max(0.0, gap + length) if on else 0.0
+
+
 def chosen_tower(
     stated: TowerSettings,
     choice: PrimeTowerChoice | None,
@@ -172,7 +200,8 @@ def chosen_tower(
     overrides, as the slice lays them over each other (#2998: an explicit override wins).
 
     "No sparse layers" is :func:`~scadbuddy.bambuddy.prime_tower.no_sparse_asked`, never
-    the file's own value."""
+    the file's own value. The side scrape (:func:`_side_scrape`) is the template's and the
+    overrides', never the file's: the slice's process preset replaces the file's keys."""
     no_sparse = no_sparse_asked(choice, overrides, template)
     rib_wall = stated.rib_wall
     width = stated.width
@@ -180,7 +209,13 @@ def chosen_tower(
         rib = setting_flag(layer.get("prime_tower_rib_wall"))
         rib_wall = rib if rib is not None else rib_wall
         width = _width(layer.get("prime_tower_width")) or width
-    return dataclasses.replace(stated, no_sparse_layers=no_sparse, rib_wall=rib_wall, width=width)
+    return dataclasses.replace(
+        stated,
+        no_sparse_layers=no_sparse,
+        rib_wall=rib_wall,
+        width=width,
+        side_scrape=_side_scrape((template, overrides)),
+    )
 
 
 def _places(

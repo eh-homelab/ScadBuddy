@@ -674,6 +674,50 @@ class TestRodBand:
         assert tower_beside(objects, h2c, 205.0, self.NO_SPARSE) is None
 
 
+class TestSideScrape:
+    """#8327: with Bambu Studio 02.09's side scrape on, the slicer grows the tower's hull
+    by the scrape's reach before it tests it against the objects, the keep-out of "No
+    sparse layers" and the rod band (``prime_tower_side_scrape_margin`` in
+    ``WipeTower.cpp`` at v02.09.02.62). A spot ``tower_beside`` gives keeps that ring."""
+
+    SCRAPE = 2.2
+
+    def test_the_tower_is_judged_with_the_scrape_round_it(self) -> None:
+        h2c = plate_for("H2C")
+        objects = Rect(100.0, 100.0, 140.0, 140.0)
+        plain = tower_footprint(h2c, 20.0)
+        scraped = tower_footprint(h2c, 20.0, TowerSettings(side_scrape=self.SCRAPE))
+        corner = (140.0 + 1.0 + plain.brim, 110.0)
+        assert not _tower_on(corner, plain, objects)
+        assert _tower_on(corner, scraped, objects)
+
+    def test_the_keep_out_and_the_band_start_at_the_scrape(self) -> None:
+        h2c = plate_for("H2C")
+        no_sparse = TowerSettings(no_sparse_layers=True, side_scrape=self.SCRAPE)
+        tower = tower_footprint(h2c, 20.0, no_sparse)
+        assert tower.clearance == pytest.approx(tower.keep_out + self.SCRAPE)
+        tall = TestRodBand.HEIGHT
+        objects = Rect(30.0, 11.6, 120.0, 150.0)
+        settings = TowerSettings(filaments=4, no_sparse_layers=True, side_scrape=self.SCRAPE)
+        spot = tower_beside(objects, h2c, tall, settings)
+        assert spot is not None
+        banded = tower_footprint(h2c, tall, settings)
+        assert not _tower_on(spot, banded, objects)
+        assert spot[1] - banded.brim >= objects.max_y + banded.rod_gap + self.SCRAPE
+
+    def test_a_spot_beside_keeps_the_scrape_clear(self) -> None:
+        h2c = plate_for("H2C")
+        settings = TowerSettings(side_scrape=10.0)
+        # Only the left edge has room: 48 mm beside these objects, 50 mm beside the next.
+        tight = Rect(75.0, 20.0, 290.0, 300.0)
+        assert tower_beside(tight, h2c, 20.0) is not None
+        assert tower_beside(tight, h2c, 20.0, settings) is None
+        objects = Rect(80.0, 20.0, 290.0, 300.0)
+        spot = tower_beside(objects, h2c, 20.0, settings)
+        assert spot is not None
+        assert not _tower_on(spot, tower_footprint(h2c, 20.0, settings), objects)
+
+
 def test_the_keep_out_is_rounded_beside_a_corner() -> None:
     """``compacted_wipe_tower_zone`` and ``compacted_wipe_tower_clearance`` (Bambu Studio
     v02.08.02.61) grow both outlines round, so a tower off an object's corner keeps the

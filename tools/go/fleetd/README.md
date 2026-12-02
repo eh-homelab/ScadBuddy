@@ -68,7 +68,7 @@ journalctl --user -u fleetd -f
 ## Commands and flags
 
 ```
-fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate] [--no-tmux]
+fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate] [--no-tmux] [--pprof 127.0.0.1:6061]
 fleetd scan [--config-dir <dir>]...
 fleetd version
 ```
@@ -93,6 +93,7 @@ fleetd version
 | `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
 | `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn and send a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
+| `--pprof` | Serve Go's pprof profiles at this address (see "Profiling"). Default `$FLEETD_PPROF`; off when empty. The host must be loopback (`127.0.0.1`, `::1` or `localhost`); `run` refuses any other address and exits. |
 
 ## What `run` does
 
@@ -701,6 +702,32 @@ mv ~/.local/bin/fleetd.old ~/.local/bin/fleetd
 # Add --no-update to ExecStart, or the next check takes the newest release again.
 systemctl --user daemon-reload && systemctl --user start fleetd
 ```
+
+## Profiling
+
+`--pprof <addr>` (or `FLEETD_PPROF`) serves `net/http/pprof` under `/debug/pprof/` at a
+loopback address, on a mux of its own. It is off by default. fleetd logs the bound address
+at start (`fleetd: pprof listening`). The server stops with `run`'s loops, also before a
+re-exec into a new release, so the new binary binds the same port.
+
+To turn it on, add the flag to the unit's `ExecStart`, then restart the service:
+
+```ini
+ExecStart=%h/.local/bin/fleetd run --pprof 127.0.0.1:6061
+```
+
+Then read the profiles on the same machine:
+
+```bash
+go tool pprof http://127.0.0.1:6061/debug/pprof/heap                # live heap
+go tool pprof -sample_index=alloc_space http://127.0.0.1:6061/debug/pprof/heap   # all allocations
+go tool pprof 'http://127.0.0.1:6061/debug/pprof/profile?seconds=30'  # 30 s of CPU
+curl -s 'http://127.0.0.1:6061/debug/pprof/goroutine?debug=1' | head
+```
+
+The profiles show the process's memory and stacks, so they never listen on another
+interface. To read them from another machine, use an SSH tunnel
+(`ssh -L 6061:127.0.0.1:6061 <machine>`).
 
 ## Telemetry
 

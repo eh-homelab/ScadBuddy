@@ -33,7 +33,7 @@ type logins struct {
 	cookie string
 }
 
-func newLogins(t *testing.T) *logins {
+func newLogins(t *testing.T, options ...routerOption) *logins {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "kek")
 	if err := os.WriteFile(file, []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))+"\n"), 0o600); err != nil {
@@ -43,7 +43,7 @@ func newLogins(t *testing.T) *logins {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := newAPIWith(t, "fleet, fleet-logins, credentials", "", keys, withJWKSFetch(frontDoorJWKS(t)))
+	a := newAPIWith(t, "fleet, fleet-logins, credentials", "", keys, append([]routerOption{withJWKSFetch(frontDoorJWKS(t))}, options...)...)
 	l := &logins{api: a}
 	l.token, _ = accessToken(a, "fleet")
 	l.cookie = l.person(alice)

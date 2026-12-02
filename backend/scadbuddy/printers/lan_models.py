@@ -85,6 +85,27 @@ class LanStarted(BaseModel):
     sliced_library_file_id: int | None = None
 
 
+class HandedOver(BaseModel):
+    """A plate handed to a Bambuddy virtual printer (#9494): the virtual printer took the
+    file (its FTPS ``226``), so Bambuddy has it in its queue, archive or review list
+    (`printers/virtual_dispatch.py`). Nothing has printed yet, and the virtual printer
+    reports nothing more of it."""
+
+    #: The virtual printer's registry row, its name and its mode as Bambuddy has it.
+    printer: str
+    name: str
+    mode: str | None = None
+    #: The file's name on the virtual printer, which names Bambuddy's archive of it.
+    remote_name: str
+    handed_at: datetime
+    plate_id: int | None = None
+    #: Whether the virtual printer answered the ``project_file`` that carries the print's
+    #: options (``ams_mapping``, the calibrations). Without it a queue item takes
+    #: Bambuddy's defaults.
+    options_taken: bool = False
+    warnings: list[FilamentWarning] = Field(default_factory=list)
+
+
 class LanStopped(BaseModel):
     """Why a run started none of the plates it still had to start over the LAN (#4541):
     a start or a wait that ``failed``, or a cancel."""

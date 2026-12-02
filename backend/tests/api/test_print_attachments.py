@@ -10,7 +10,7 @@ import logging
 import shutil
 import threading
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -886,3 +886,208 @@ def test_a_print_no_link_names_any_more_loses_its_attachments(
 
     assert asyncio.run(store.for_archive(35)) == []
     assert not bambuddy.photo_delete.called and not bambuddy.library_delete.called
+
+
+# --- #9558: an attachment belongs to a run of the print ------------------------------
+
+
+def _run(run_id: int, started: datetime, completed: datetime) -> dict[str, Any]:
+    """One of archive 35's runs, its times naive UTC as Bambuddy sends them."""
+    return {
+        "id": run_id,
+        "archive_id": 35,
+        "printer_id": 1,
+        "printer_name": "3DP-31B-598",
+        "status": "completed",
+        "started_at": started.astimezone(UTC).replace(tzinfo=None).isoformat(),
+        "completed_at": completed.astimezone(UTC).replace(tzinfo=None).isoformat(),
+        "duration_seconds": int((completed - started).total_seconds()),
+        "filament_used_grams": 12.0,
+    }
+
+
+def _runs(*runs: dict[str, Any]) -> None:
+    """Archive 35's runs are ``runs`` (after `linked`, which mocks the recorded one)."""
+    respx.routes["runs-35"].mock(
+        return_value=httpx.Response(200, json={"items": list(runs), "total": len(runs)})
+    )
+
+
+def _two_runs() -> None:
+    """Runs 363 (a day ago) and 366 (an hour ago), listed newest first as Bambuddy does."""
+    now = datetime.now(UTC)
+    _runs(
+        _run(366, now - timedelta(hours=1), now - timedelta(minutes=10)),
+        _run(363, now - timedelta(days=1), now - timedelta(days=1) + timedelta(hours=1)),
+    )
+
+
+def attach_to(client: TestClient, run_id: int) -> httpx.Response:
+    response: httpx.Response = client.post(
+        URL,
+        files={"file": ("p.png", PNG, "application/octet-stream")},
+        data={"run_id": str(run_id)},
+        headers=press(),
+    )
+    return response
+
+
+@respx.mock
+def test_an_attachment_sent_with_no_run_goes_to_the_newest_run(
+    client: TestClient, model: str
+) -> None:
+    linked(client, model)
+    Bambuddy(media_exists=True)
+    now = datetime.now(UTC)
+    # Listed oldest first: the newest is the one started last, not the first listed.
+    _runs(
+        _run(363, now - timedelta(days=1), now - timedelta(days=1) + timedelta(hours=1)),
+        _run(366, now - timedelta(hours=1), now - timedelta(minutes=10)),
+    )
+
+    added = attach(client, "p.png", PNG)
+
+    assert added.status_code == 201, added.text
+    assert added.json()["run_id"] == 366
+    [shown] = client.get("/api/v1/prints/35").json()["media"]["attachments"]
+    assert shown["run_id"] == 366
+
+
+@respx.mock
+def test_an_attachment_goes_to_the_run_it_names(client: TestClient, model: str) -> None:
+    linked(client, model)
+    Bambuddy(media_exists=True)
+    _two_runs()
+
+    added = attach_to(client, 363)
+
+    assert added.status_code == 201, added.text
+    assert added.json()["run_id"] == 363
+    [shown] = client.get("/api/v1/prints/35").json()["media"]["attachments"]
+    assert shown["run_id"] == 363
+
+
+@respx.mock
+def test_a_run_that_is_not_the_print_s_is_refused_before_bambuddy(
+    client: TestClient, model: str
+) -> None:
+    linked(client, model)
+    bambuddy = Bambuddy(media_exists=True)
+    _two_runs()
+
+    refused = attach_to(client, 27)
+
+    assert refused.status_code == 422, refused.text
+    assert "has no run 27" in refused.json()["detail"]
+    assert not bambuddy.photo.called and not bambuddy.library.called
+    assert client.get("/api/v1/prints/35").json()["media"]["attachments"] == []
+
+
+@respx.mock
+def test_a_patch_moves_an_attachment_to_another_of_the_print_s_runs_only(
+    client: TestClient, model: str
+) -> None:
+    linked(client, model)
+    Bambuddy(media_exists=True)
+    _two_runs()
+    added = attach(client, "p.png", PNG, "Side view").json()
+
+    moved = client.patch(f"{URL}/{added['id']}", json={"run_id": 363})
+    assert moved.status_code == 200, moved.text
+    # Only the run changed: the caption was not sent, so it stays.
+    assert moved.json()["run_id"] == 363
+    assert moved.json()["caption"] == "Side view"
+
+    refused = client.patch(f"{URL}/{added['id']}", json={"run_id": 27})
+    assert refused.status_code == 422, refused.text
+    unassigned = client.patch(f"{URL}/{added['id']}", json={"run_id": None})
+    assert unassigned.json()["run_id"] is None
+    # A run taken off by a person is not given back by the backfill on the next read.
+    assert client.get("/api/v1/prints/35").json()["media"]["attachments"][0]["run_id"] is None
+    captioned = client.patch(f"{URL}/{added['id']}", json={"caption": "Top"})
+    assert captioned.json()["caption"] == "Top"
+    assert captioned.json()["run_id"] is None
+
+
+def _unassigned(client: TestClient) -> int:
+    """An attachment of print 35 as a row made before runs is, made now: its id."""
+    store = _state(client).components.get(PRINT_ATTACHMENTS)
+    added = asyncio.run(
+        store.add(
+            Attachment(
+                id=0,
+                archive_id=35,
+                kind="video",
+                library_file_id=900,
+                filename="old.webm",
+                size_bytes=1,
+            )
+        )
+    )
+    with store._pool.connection() as conn:
+        conn.execute("UPDATE print_attachments SET run_settled = false WHERE id = %s", (added.id,))
+    return added.id
+
+
+def _stored_run(client: TestClient, attachment_id: int) -> int | None:
+    store = _state(client).components.get(PRINT_ATTACHMENTS)
+    found = asyncio.run(store.get(35, attachment_id))
+    assert found is not None
+    return found.run_id
+
+
+@respx.mock
+def test_an_older_attachment_takes_the_one_run_whose_window_holds_it(
+    client: TestClient, model: str
+) -> None:
+    linked(client, model)
+    attachment_id = _unassigned(client)
+    now = datetime.now(UTC)
+    # 366 ended 2 h ago: a photo made now is inside its day after; 363 ended days ago.
+    _runs(
+        _run(366, now - timedelta(hours=3), now - timedelta(hours=2)),
+        _run(363, now - timedelta(days=3), now - timedelta(days=3) + timedelta(hours=1)),
+    )
+
+    [shown] = client.get("/api/v1/prints/35").json()["media"]["attachments"]
+
+    assert shown["run_id"] == 366
+    assert _stored_run(client, attachment_id) == 366, "the backfill is kept"
+    # Read again, it stays the same.
+    assert client.get("/api/v1/prints/35").json()["media"]["attachments"][0]["run_id"] == 366
+
+
+@respx.mock
+def test_an_older_attachment_no_run_window_holds_stays_unassigned(
+    client: TestClient, model: str
+) -> None:
+    linked(client, model)
+    attachment_id = _unassigned(client)
+    now = datetime.now(UTC)
+    _runs(
+        _run(366, now - timedelta(days=2), now - timedelta(days=2) + timedelta(hours=1)),
+        _run(363, now - timedelta(days=3), now - timedelta(days=3) + timedelta(hours=1)),
+    )
+
+    [shown] = client.get("/api/v1/prints/35").json()["media"]["attachments"]
+
+    assert shown["run_id"] is None
+    assert _stored_run(client, attachment_id) is None
+
+
+@respx.mock
+def test_an_older_attachment_two_run_windows_hold_stays_unassigned(
+    client: TestClient, model: str
+) -> None:
+    linked(client, model)
+    attachment_id = _unassigned(client)
+    now = datetime.now(UTC)
+    _runs(
+        _run(366, now - timedelta(hours=1), now - timedelta(minutes=10)),
+        _run(363, now - timedelta(hours=5), now - timedelta(hours=4)),
+    )
+
+    [shown] = client.get("/api/v1/prints/35").json()["media"]["attachments"]
+
+    assert shown["run_id"] is None
+    assert _stored_run(client, attachment_id) is None

@@ -77,13 +77,51 @@ public static class TagMemory
 	}
 
 	/// <summary>
-	/// The user bytes to read of an NTAG or Ultralight tag: the container's byte 2 × 8, else 48 for
-	/// an Ultralight or 144 for an Ultralight C, never more than <see cref="UltralightMax"/>.
+	/// The chip and its user memory in bytes from an NTAG or Ultralight tag's GET_VERSION reply
+	/// (command 0x60). Byte 1 is the vendor (0x04, NXP), byte 2 the product type (0x04 NTAG,
+	/// 0x03 Ultralight EV1) and byte 6 the storage size: NTAG213 0x0F, 144 bytes, NTAG215 0x11, 504,
+	/// NTAG216 0x13, 888 (NXP NTAG213/215/216 data sheet,
+	/// https://www.nxp.com/docs/en/data-sheet/NTAG213_215_216.pdf); MF0UL11 0x0B, 48 bytes, MF0UL21
+	/// 0x0E, 128 (NXP MF0ULX1 data sheet, https://www.nxp.com/docs/en/data-sheet/MF0ULX1.pdf,
+	/// "GET_VERSION"). Null for no reply, or a reply that names another chip.
 	/// </summary>
-	public static int UltralightDataBytes(byte[] cc, bool ultralightC)
+	public static (string? Chip, int? UserBytes) ChipOf(byte[]? version)
 	{
-		if (cc.Length >= 4 && cc[0] == 0xE1 && cc[2] != 0) return Math.Min(cc[2] * 8, UltralightMax);
-		return ultralightC ? 144 : 48;
+		if (version is null || version.Length < 8 || version[1] != 0x04) return (null, null);
+		return (version[2], version[6]) switch
+		{
+			(0x04, 0x0F) => ("NTAG213", 144),
+			(0x04, 0x11) => ("NTAG215", 504),
+			(0x04, 0x13) => ("NTAG216", 888),
+			(0x03, 0x0B) => ("MF0UL11", 48),
+			(0x03, 0x0E) => ("MF0UL21", 128),
+			_ => (null, null),
+		};
+	}
+
+	/// <summary>
+	/// The user bytes to read of an NTAG or Ultralight tag from page 4. <paramref name="chipBytes"/>
+	/// is the user memory that GET_VERSION names (<see cref="ChipOf"/>), null when the chip does not
+	/// answer it. With a container (magic E1, byte 2 not zero), its byte 2 × 8, but not past the
+	/// chip's user memory: a READ past the end of the chip fails, and the check then does not run.
+	/// With no container, the chip's user memory, else 48 for an Ultralight or 144 for an
+	/// Ultralight C. Never more than <see cref="UltralightMax"/>.
+	/// </summary>
+	public static int UltralightDataBytes(byte[] cc, bool ultralightC, int? chipBytes)
+	{
+		var size = cc.Length >= 4 && cc[0] == 0xE1 && cc[2] != 0 ? cc[2] * 8 : chipBytes ?? (ultralightC ? 144 : 48);
+		if (chipBytes is { } chip) size = Math.Min(size, chip);
+		return Math.Min(size, UltralightMax);
+	}
+
+	/// <summary>
+	/// The pages after page 3 that a raw read sends READ to for <paramref name="dataBytes"/> of user
+	/// memory. Each READ answers 4 pages (16 bytes). The READ of page 3 gives the container and
+	/// pages 4 to 6, so the reads go on from page 7, every fourth page, until they hold the bytes.
+	/// </summary>
+	public static IEnumerable<int> UltralightReadPages(int dataBytes)
+	{
+		for (int page = 7, read = 12; read < dataBytes; page += 4, read += 16) yield return page;
 	}
 
 	static bool Zero(byte[] bytes) => bytes.All(b => b == 0);

@@ -101,4 +101,5 @@ export const queuedResult: PrintRunResult = {
   folder_id: null,
   bambuddy_url: `${settings.bambuddy_url}/queue`,
   lan_awaiting_clear: false,
+  lan_clear_said: false,
 }

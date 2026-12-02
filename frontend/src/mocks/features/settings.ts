@@ -87,6 +87,7 @@ const NULLABLE = new Set([
   'default_plate',
   'google_fonts_api_key',
   'temporal_ui_url',
+  'trace_url_template',
   'filament_default_cost_per_kg',
   'filament_drying_temp_c',
   'filament_drying_hours',
@@ -391,6 +392,14 @@ function putSettings(body: Record<string, unknown>) {
     }
     if (name === 'temporal_ui_url' && typeof value === 'string' && !/^https?:\/\//.test(value)) {
       return refused(name, `Value error, ${envName(name)} must be an http(s) URL, not '${value}'`)
+    }
+    if (name === 'trace_url_template' && typeof value === 'string') {
+      if (!/^https?:\/\//.test(value)) {
+        return refused(name, `Value error, ${envName(name)} must be an http(s) URL, not '${value}'`)
+      }
+      if (!value.includes('{trace_id}')) {
+        return refused(name, `Value error, ${envName(name)} must contain {trace_id}, where the trace id goes`)
+      }
     }
     if (typeof value === 'number') {
       if (AT_LEAST_ONE.has(name) && value < 1) return refused(name, `Value error, ${envName(name)} must be at least 1, not ${value}`)

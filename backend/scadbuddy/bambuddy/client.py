@@ -99,6 +99,7 @@ from scadbuddy.bambuddy.models import (
     TimelapseThumbnails,
     TrashedLibraryFile,
     VirtualPrinter,
+    VirtualPrinterCa,
     VirtualPrinterDiagnostic,
     VirtualPrinterList,
 )
@@ -275,6 +276,7 @@ Operation = Literal[
     "ha.entities",
     "notifications.app_message",
     "version",
+    "virtual_printers.ca_certificate",
     "virtual_printers.create",
     "virtual_printers.delete",
     "virtual_printers.diagnostic",
@@ -567,6 +569,20 @@ class BambuddyClient:
             what=f"diagnose virtual printer {vp_id}",
         )
         return VirtualPrinterDiagnostic.model_validate(response.json())
+
+    async def virtual_printer_ca(self) -> VirtualPrinterCa:
+        """The CA that signs every virtual printer's certificate (#9494): a print to a
+        virtual printer checks the printer's certificate against it. Bambuddy makes a new
+        leaf certificate each time a virtual printer starts (``generate_certificates`` in
+        ``backend/app/services/virtual_printer/manager.py``, maziggy/bambuddy v1.3.2), so
+        a pin of the leaf would not last; the CA stays."""
+        response = await self._vp_call(
+            "GET",
+            "/virtual-printers/ca-certificate",
+            operation="virtual_printers.ca_certificate",
+            what="read the virtual printers' CA certificate",
+        )
+        return VirtualPrinterCa.model_validate(response.json())
 
     async def create_virtual_printer(self, body: dict[str, Any]) -> VirtualPrinter:
         """``body`` may carry an ``access_code``: never logged, never in a span."""

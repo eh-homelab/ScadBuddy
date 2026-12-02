@@ -90,6 +90,12 @@ container as it is or clear it), and with a fresh NTAG:
    "Write over it", and says the backup does not keep that data. "Keep the tag" ends the call
    `overwrite_not_confirmed`, and the tag keeps its pages.
 4. Do steps 1 and 2 again with an NFC-V tag (an ICODE SLIX), blank and with raw blocks.
+5. Do steps 1 and 2 again with an original MIFARE Ultralight (MF0ICU1), blank and with raw
+   pages. It does not answer GET_VERSION (#9640). The read line shows `raw=blank` or `raw=data`,
+   never `raw=none`, and the tag's `chip` is null.
+6. Write raw data to an Ultralight EV1 MF0UL21 past its first 48 user bytes only (for example
+   page 0x23), with no capability container. Tap it. The read line shows `raw=data`: the read
+   takes all of the user memory that GET_VERSION names (#9607).
 
 The settle of an NFC-V tag's kept journal at a tap that a device call turns away (#9589) is
 Android-only. Check it by hand with an OpenPrintTag tag that has a kept journal (lift the tag
@@ -253,10 +259,11 @@ That stays until a release key signs every build (the #8376 follow-up).
   A page write reads the tag back on the write's own connection (Android dispatches a tag only
   when it finds it, and a new connection just after the write failed on prod, #8362); with no
   read-back the page asks for a second tap. A failed NDEF read is a `readingerror`, never a
-  reading with no records. Each NDEF reading carries `tag`: the NTAG chip from GET_VERSION, its
-  user memory, `Ndef.getMaxSize()` and `isWritable()`. When its records read as blank (none, or
+  reading with no records. Each NDEF reading carries `tag`: the NTAG or Ultralight EV1 chip from
+  GET_VERSION (`TagMemory.ChipOf`), its user memory, `Ndef.getMaxSize()` and `isWritable()`. When its records read as blank (none, or
   only empty ones), `ReadTagFor` also reads the tag's raw memory (NFC-V blocks through
-  `NfcVTag.ReadRaw`, NTAG and Ultralight pages through `MifareUltralight`) and puts what it
+  `NfcVTag.ReadRaw`, NTAG and Ultralight pages through `MifareUltralight`, never past the user
+  memory GET_VERSION names, `TagMemory.UltralightDataBytes`) and puts what it
   holds in `tag.raw_memory` (#9566): `blank`, `ndef`, or `data` outside an NDEF message; null
   for another chip or a read that failed. The rule is `TagMemory.cs` (pure, tested): a TLV area
   of NULL, lock control, memory control and NDEF TLVs up to the terminator is valid, and the

@@ -1,8 +1,10 @@
 package fleet
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,6 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
@@ -20,27 +28,100 @@ import (
 // caller fleet to tell every live session, one machine's live sessions or one live session
 // PersonContinueText from `rotator`. The body names only the target, never text or a sender,
 // so caller fleet still posts no free text as a virtual sender (POST /virtual-messages stays
-// service-only). Each target is continued at most once per continueTargetEvery, kept in
-// fleet_continue_limits under sendLock, so every fleet server replica shares the limit. A
-// continue that told no session does not count.
+// service-only).
+//
+// Each target is one Temporal workflow, ContinueWorkflow, with the id ContinueWorkflowID
+// (#9633). The route starts it and answers at once; a start while it runs is refused. Its one
+// activity tells the target's sessions in one batched write. Then the workflow sleeps until
+// continueTargetEvery after its start, so the id stays taken: that is the once-a-minute limit,
+// shared by every core replica. A continue that told no session ends at once and holds the
+// target for no time.
 
-// continueTargetEvery is how often one target may be continued.
-const continueTargetEvery = time.Minute
+const (
+	// continueTargetEvery is how often one target may be continued.
+	continueTargetEvery = time.Minute
+	// ContinueWorkflow is the workflow of one target's continue.
+	ContinueWorkflow = "FleetContinue"
+	// ContinueActivity tells the target's live sessions.
+	ContinueActivity = "fleet.continue_target"
+	// continueRunTimeout bounds a run: the activity's tries and backoff, then the minute's hold.
+	continueRunTimeout = 15 * time.Minute
+)
 
-// ContinueTargetRoutes are caller fleet's continue route, under /api/v1/internal/crud/fleet.
-func ContinueTargetRoutes(pool *pgxpool.Pool) []crud.Route {
-	f := &Fleet{Pool: pool}
-	return []crud.Route{
-		{Method: "POST", Path: "/continue", Handle: f.continueTarget, MaxBody: smallBodyMax},
+// ContinueWorkflowID is the workflow id of target (all, machine:<id> or session:<uuid>).
+func ContinueWorkflowID(target string) string { return "fleet-continue-" + target }
+
+// ContinueInput is the workflow's and the activity's input.
+type ContinueInput struct {
+	Target string `json:"target"`
+}
+
+// ContinueRunning says that target's continue runs: it was continued less than
+// continueTargetEvery ago. RetryAt is its run's start plus continueTargetEvery.
+type ContinueRunning struct{ RetryAt time.Time }
+
+func (e *ContinueRunning) Error() string { return "this target was continued less than a minute ago" }
+
+// ContinueStarter starts a target's continue workflow and answers its id, or a
+// *ContinueRunning when one runs.
+type ContinueStarter interface {
+	Start(ctx context.Context, target string) (string, error)
+}
+
+// TemporalContinues is the ContinueStarter over a Temporal client, on Queue.
+type TemporalContinues struct {
+	Client client.Client
+	Queue  string
+}
+
+// Start starts target's workflow. The id conflict policy is FAIL, so a start while a run is
+// open is refused; the reuse policy is ALLOW_DUPLICATE, so a start after it closed runs again.
+func (s TemporalContinues) Start(ctx context.Context, target string) (string, error) {
+	id := ContinueWorkflowID(target)
+	_, err := s.Client.ExecuteWorkflow(ctx, startOptions(id, s.Queue), ContinueWorkflow, ContinueInput{Target: target})
+	var started *serviceerror.WorkflowExecutionAlreadyStarted
+	if !errors.As(err, &started) {
+		return id, err
+	}
+	d, err := s.Client.DescribeWorkflowExecution(ctx, id, "")
+	if err != nil {
+		return "", err
+	}
+	return "", &ContinueRunning{RetryAt: d.GetWorkflowExecutionInfo().GetStartTime().AsTime().Add(continueTargetEvery)}
+}
+
+func startOptions(id, queue string) client.StartWorkflowOptions {
+	return client.StartWorkflowOptions{
+		ID:                                       id,
+		TaskQueue:                                queue,
+		WorkflowIDConflictPolicy:                 enumspb.WORKFLOW_ID_CONFLICT_POLICY_FAIL,
+		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
+		WorkflowExecutionErrorWhenAlreadyStarted: true,
+		WorkflowExecutionTimeout:                 continueRunTimeout,
 	}
 }
 
-// continueTarget tells the target's live sessions that have a fleet agent PersonContinueText.
-// The body is exactly one of {"all": true}, {"machine_id": …} or {"session_id": …}; any other
-// field is a 422. An unknown machine or session is a 404; a target continued less than a
-// minute ago (by a continue that told a session) is a 429 continue-too-soon with retry_at and
-// Retry-After, and tells no one.
-func (f *Fleet) continueTarget(r *http.Request, _ crud.Params) (any, error) {
+// ContinueTargetRoutes are caller fleet's continue route, under /api/v1/internal/crud/fleet.
+// With no starter (core has no Temporal) the route answers 503.
+func ContinueTargetRoutes(pool *pgxpool.Pool, starter ContinueStarter) []crud.Route {
+	c := &continueRoute{pool: pool, starter: starter}
+	return []crud.Route{
+		{Method: "POST", Path: "/continue", Handle: c.continueTarget, MaxBody: smallBodyMax},
+	}
+}
+
+type continueRoute struct {
+	pool    *pgxpool.Pool
+	starter ContinueStarter
+}
+
+// continueTarget starts the target's continue and answers {workflow_id, sessions}: the
+// workflow's id and how many live sessions with a fleet agent the target has now, which the
+// workflow tells. The body is exactly one of {"all": true}, {"machine_id": …} or
+// {"session_id": …}; any other field is a 422. An unknown machine or session is a 404; a target
+// whose continue runs (continued less than a minute ago by a continue that told a session) is a
+// 429 continue-too-soon with retry_at and Retry-After, and tells no one.
+func (c *continueRoute) continueTarget(r *http.Request, _ crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "all", "machine_id", "session_id")
 	if err != nil {
 		return nil, err
@@ -61,59 +142,122 @@ func (f *Fleet) continueTarget(r *http.Request, _ crud.Params) (any, error) {
 		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"body"},
 			Msg: `give exactly one of "all": true, machine_id or session_id`})
 	}
-	var target, filter string
-	var arg any
+	var target string
 	switch {
 	case machine != nil:
-		target, filter, arg = "machine:"+*machine, `h.machine_id = $1`, *machine
+		target = "machine:" + *machine
 	case session != nil:
-		id := strings.ToLower(*session)
-		target, filter, arg = "session:"+id, `h.session_id = $1::uuid`, id
+		target = "session:" + strings.ToLower(*session)
 	default:
-		target, filter, arg = "all", `$1::text IS NULL`, nil
+		target = "all"
+	}
+	if c.starter == nil {
+		return nil, httpx.WithReason(http.StatusServiceUnavailable,
+			"core has no Temporal, so it cannot send the continue", "continue-unavailable")
 	}
 	ctx := r.Context()
-	told := []toldMessage{}
+	if machine != nil {
+		var known bool
+		if err := c.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_machines WHERE id = $1)`,
+			*machine).Scan(&known); err != nil {
+			return nil, err
+		}
+		if !known {
+			return nil, httpx.WithReason(http.StatusNotFound, "no fleet machine has that id", "unknown-machine")
+		}
+	}
+	if session != nil {
+		var known bool
+		if err := c.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_session_hosts WHERE session_id = $1::uuid)`,
+			strings.ToLower(*session)).Scan(&known); err != nil {
+			return nil, err
+		}
+		if !known {
+			return nil, httpx.WithReason(http.StatusNotFound, "no fleet session has that id", "unknown-session")
+		}
+	}
+	filter, arg := targetFilter(target)
+	var sessions int
+	if err := c.pool.QueryRow(ctx, `SELECT count(DISTINCT a.session_id) FROM fleet_agents a
+		JOIN fleet_session_hosts h ON h.session_id = a.session_id AND h.live
+		WHERE `+filter, arg).Scan(&sessions); err != nil {
+		return nil, err
+	}
+	id, err := c.starter.Start(ctx, target)
+	var running *ContinueRunning
+	if errors.As(err, &running) {
+		p := httpx.WithReason(http.StatusTooManyRequests,
+			"this target was continued less than a minute ago", "continue-too-soon")
+		p.Extensions = append(p.Extensions, httpx.Field{Key: "retry_at", Value: running.RetryAt.UTC().Format(time.RFC3339Nano)})
+		p.Headers = map[string]string{"Retry-After": strconv.Itoa(max(1, int(time.Until(running.RetryAt).Seconds()+0.999)))}
+		return nil, p
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"workflow_id": id, "sessions": sessions}, nil
+}
+
+// targetFilter is the WHERE clause over fleet_session_hosts h that picks target's rows, and
+// its one argument.
+func targetFilter(target string) (string, any) {
+	if id, ok := strings.CutPrefix(target, "machine:"); ok {
+		return `h.machine_id = $1`, id
+	}
+	if id, ok := strings.CutPrefix(target, "session:"); ok {
+		return `h.session_id = $1::uuid`, id
+	}
+	return `$1::text IS NULL`, nil
+}
+
+// ContinueRun is the workflow ContinueWorkflow: the activity, then, when it told a session,
+// a sleep until continueTargetEvery after the run's start. It answers how many it told.
+func ContinueRun(ctx workflow.Context, in ContinueInput) (int, error) {
+	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 2 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval:    2 * time.Second,
+			BackoffCoefficient: 2,
+			MaximumInterval:    30 * time.Second,
+			MaximumAttempts:    5,
+		},
+	})
+	var told int
+	if err := workflow.ExecuteActivity(actx, ContinueActivity, in).Get(ctx, &told); err != nil {
+		return 0, err
+	}
+	if told == 0 {
+		return 0, nil
+	}
+	if wait := workflow.GetInfo(ctx).WorkflowStartTime.Add(continueTargetEvery).Sub(workflow.Now(ctx)); wait > 0 {
+		if err := workflow.Sleep(ctx, wait); err != nil {
+			return told, err
+		}
+	}
+	return told, nil
+}
+
+// Continues tells a target's sessions, as the activity ContinueActivity.
+type Continues struct {
+	Pool *pgxpool.Pool
+}
+
+// Activity is Tell as the activity ContinueActivity, keyed by its workflow run's id.
+func (c *Continues) Activity(ctx context.Context, in ContinueInput) (int, error) {
+	return c.Tell(ctx, in.Target, activity.GetInfo(ctx).WorkflowExecution.RunID)
+}
+
+// Tell tells target's live sessions that have a fleet agent PersonContinueText, in one
+// transaction that holds sendLock only for the batched write, writes the audit row
+// fleet.continue-person, and announces the messages on the bus. Each message carries run
+// (continue_run): a try of a run that already told its sessions tells no one again and
+// announces the messages it finds. It answers how many sessions the run told.
+func (c *Continues) Tell(ctx context.Context, target, run string) (int, error) {
+	in := ContinueInput{Target: target}
+	filter, arg := targetFilter(in.Target)
+	var told []toldMessage
 	var sent []recipient
-	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, sendLock); err != nil {
-			return err
-		}
-		if machine != nil {
-			var known bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_machines WHERE id = $1)`,
-				*machine).Scan(&known); err != nil {
-				return err
-			}
-			if !known {
-				return httpx.WithReason(http.StatusNotFound, "no fleet machine has that id", "unknown-machine")
-			}
-		}
-		if session != nil {
-			var known bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_session_hosts WHERE session_id = $1::uuid)`,
-				arg).Scan(&known); err != nil {
-				return err
-			}
-			if !known {
-				return httpx.WithReason(http.StatusNotFound, "no fleet session has that id", "unknown-session")
-			}
-		}
-		var retryAt time.Time
-		var wait float64
-		err := tx.QueryRow(ctx, `SELECT told_at + $2::interval, extract(epoch FROM told_at + $2::interval - now())
-			FROM fleet_continue_limits WHERE target = $1 AND told_at + $2::interval > now()`,
-			target, fmt.Sprintf("%d seconds", int(continueTargetEvery.Seconds()))).Scan(&retryAt, &wait)
-		if err == nil {
-			p := httpx.WithReason(http.StatusTooManyRequests,
-				"this target was continued less than a minute ago", "continue-too-soon")
-			p.Extensions = append(p.Extensions, httpx.Field{Key: "retry_at", Value: retryAt.UTC().Format(time.RFC3339Nano)})
-			p.Headers = map[string]string{"Retry-After": strconv.Itoa(max(1, int(wait+0.999)))}
-			return p
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
+	err := pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) error {
 		// A live row is a running session; its fleet agent is its fleet chat inbox.
 		rows, err := tx.Query(ctx, `SELECT DISTINCT a.session_id::text FROM fleet_agents a
 			JOIN fleet_session_hosts h ON h.session_id = a.session_id AND h.live
@@ -125,34 +269,47 @@ func (f *Fleet) continueTarget(r *http.Request, _ crud.Params) (any, error) {
 		if err != nil {
 			return err
 		}
-		for _, s := range sessions {
-			m, rc, err := tellFromRotator(ctx, tx, s, PersonContinueText)
-			if err != nil {
-				return err
-			}
-			told = append(told, m)
-			sent = append(sent, rc)
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, sendLock); err != nil {
+			return err
 		}
-		// Only a continue that told a session holds the target for a minute.
-		if len(told) > 0 {
-			if _, err := tx.Exec(ctx, `INSERT INTO fleet_continue_limits (target, told_at) VALUES ($1, now())
-				ON CONFLICT (target) DO UPDATE SET told_at = now()`, target); err != nil {
-				return err
-			}
+		if told, sent, err = toldInRun(ctx, tx, run); err != nil || len(told) > 0 {
+			return err
+		}
+		if told, sent, err = tellAllFromRotator(ctx, tx, sessions, PersonContinueText, run); err != nil {
+			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 			principal_label, outcome, detail, started_at, finished_at)
 			VALUES ('credential', 'fleet.continue-person', 'http', 'service', $1, 'fleet chat server', 'ok', $2, now(), now())`,
-			Caller, fmt.Sprintf("target %s: %d session(s) told", shortTarget(target), len(told)))
+			Caller, fmt.Sprintf("target %s: %d session(s) told", shortTarget(in.Target), len(told)))
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	for i, rc := range sent {
-		f.announce(r, told[i].Seq, []recipient{rc}, "")
+	if err := announceAll(ctx, c.Pool, told, sent); err != nil {
+		return 0, err
 	}
-	return map[string]any{"told": told}, nil
+	if len(told) > 0 {
+		slog.InfoContext(ctx, "a person's continue told its sessions", "target", shortTarget(in.Target), "sessions", len(told))
+	}
+	return len(told), nil
+}
+
+// toldInRun are the messages that run already wrote, and their recipients.
+func toldInRun(ctx context.Context, tx pgx.Tx, run string) ([]toldMessage, []recipient, error) {
+	rows, err := tx.Query(ctx, `SELECT m.seq, m.to_session::text, a.handle FROM fleet_messages m
+		JOIN fleet_agents a ON a.session_id = m.to_session WHERE m.continue_run = $1 ORDER BY m.seq`, run)
+	if err != nil {
+		return nil, nil, err
+	}
+	return collectTold(rows)
+}
+
+// RegisterContinue registers the workflow and its activity on w.
+func RegisterContinue(w WorkerRegistry, c *Continues) {
+	w.RegisterWorkflowWithOptions(ContinueRun, workflow.RegisterOptions{Name: ContinueWorkflow})
+	w.RegisterActivityWithOptions(c.Activity, activity.RegisterOptions{Name: ContinueActivity})
 }
 
 // shortTarget is target as an audit row names it: a machine id cut to 12 characters, as the

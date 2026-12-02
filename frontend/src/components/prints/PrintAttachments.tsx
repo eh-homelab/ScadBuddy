@@ -2,7 +2,7 @@ import { useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { api, ApiError } from '../../api/client'
 import type { PrintAttachment, PrintDetail } from '../../api/types'
-import { formatBytes } from '../../lib/format'
+import { formatBytes, formatDuration } from '../../lib/format'
 import { MEDIA_ACCEPT, failure, mediaProblem, useUploadLimit } from '../../lib/mediaFiles'
 import { modelPath } from '../../lib/deeplink'
 import { CameraIcon, ImagePlusIcon, Trash2Icon } from 'lucide-react'
@@ -19,8 +19,10 @@ import {
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { Spinner } from '../ui/spinner'
+import { PrintStatus } from './PrintStatus'
 
 type Upload = { id: number; name: string; fraction: number }
 /** Its own id, as an upload's: two files can fail with the same words (#3114). */
@@ -30,6 +32,49 @@ type Refusal = { id: number; text: string }
 const MAX_CAPTION_CHARS = 1000
 /** Uploads sent at once, across every drop and pick; the rest wait in order. */
 const MAX_UPLOADS = 4
+/** The run picker's value for "no run". */
+const NO_RUN = 'none'
+
+type Run = PrintDetail['outcome']['runs'][number]
+/** A run with its place among the print's runs, the first started being 1. */
+type NumberedRun = { run: Run; number: number }
+type RunGroups = {
+  /** Newest first, each with the attachments that belong to it. */
+  runs: Array<NumberedRun & { attachments: PrintAttachment[] }>
+  /** Those with no run, or with a run the print does not list. */
+  unassigned: PrintAttachment[]
+}
+
+const startedAt = (run: Run) => (run.started_at ? new Date(run.started_at).getTime() : Number.NEGATIVE_INFINITY)
+
+/** #9558 — the runs in the order they started, as the backend's `newest_run` orders them. */
+function numberedRuns(runs: Run[]): NumberedRun[] {
+  return [...runs]
+    .sort((a, b) => startedAt(a) - startedAt(b) || a.id - b.id)
+    .map((run, index) => ({ run, number: index + 1 }))
+}
+
+/** #9558 — each run's attachments, newest run first, and those with no run. */
+function groupByRun(attachments: PrintAttachment[], runs: Run[]): RunGroups {
+  const known = new Set(runs.map((run) => run.id))
+  return {
+    runs: numberedRuns(runs)
+      .map((each) => ({ ...each, attachments: attachments.filter((one) => one.run_id === each.run.id) }))
+      .reverse(),
+    unassigned: attachments.filter((one) => one.run_id === null || !known.has(one.run_id)),
+  }
+}
+
+function when(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+function runName({ run, number }: NumberedRun): string {
+  const start = when(run.started_at)
+  return start ? `Run ${number}, ${start}` : `Run ${number}`
+}
 
 /**
  * #309, #311 — photos and videos of the real finished object. Dropped, chosen, or taken
@@ -38,6 +83,14 @@ const MAX_UPLOADS = 4
  * which they are and their captions.
  */
 export function PrintAttachments({ print, onChanged }: { print: PrintDetail; onChanged: () => void }) {
+  const runs = print.outcome.runs
+  // One run, or none: the section shows one list, with no run picker (#9558).
+  const byRun = runs.length > 1
+  const numbered = numberedRuns(runs)
+  const newest = numbered.at(-1)?.run
+  const [chosen, setChosen] = useState<number | null>(null)
+  // Where uploads go: the run picked, while the print still lists it, else the newest.
+  const target = byRun ? (runs.find((run) => run.id === chosen)?.id ?? newest?.id) : undefined
   const limit = useUploadLimit()
   const [uploads, setUploads] = useState<Upload[]>([])
   const nextUpload = useRef(0)
@@ -71,16 +124,20 @@ export function PrintAttachments({ print, onChanged }: { print: PrintDetail; onC
       return { id, file }
     })
     setUploads((now) => [...now, ...queued.map(({ id, file }) => ({ id, name: file.name, fraction: 0 }))])
-    await Promise.all(queued.map(({ id, file }) => send(id, file, refusal)))
+    await Promise.all(queued.map(({ id, file }) => send(id, file, refusal, target)))
   }
 
-  async function send(id: number, file: File, refusal: (text: string) => Refusal) {
+  async function send(id: number, file: File, refusal: (text: string) => Refusal, runId: number | undefined) {
     const slot = slots.current
     if (slot.sending >= MAX_UPLOADS) await new Promise<void>((start) => slot.waiting.push(start))
     else slot.sending += 1
     try {
-      await api.addPrintAttachment(print.archive_id, file, '', (fraction) =>
-        setUploads((now) => now.map((upload) => (upload.id === id ? { ...upload, fraction } : upload))),
+      await api.addPrintAttachment(
+        print.archive_id,
+        file,
+        '',
+        (fraction) => setUploads((now) => now.map((upload) => (upload.id === id ? { ...upload, fraction } : upload))),
+        runId,
       )
       // Shown as each lands, not once the last of a batch of large videos has (#3114).
       onChanged()
@@ -119,6 +176,20 @@ export function PrintAttachments({ print, onChanged }: { print: PrintDetail; onC
         )}
       >
         <span className="mr-auto">Drop photos or videos of the finished print here, or</span>
+        {target !== undefined && (
+          <Select value={String(target)} onValueChange={(next) => setChosen(Number(next))}>
+            <SelectTrigger size="sm" aria-label="Add to run" className="min-w-0 max-w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper" align="end">
+              {[...numbered].reverse().map((each) => (
+                <SelectItem key={each.run.id} value={String(each.run.id)}>
+                  {runName(each)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         <FilePick
           label="Take a photo"
           icon={<CameraIcon aria-hidden="true" />}
@@ -158,12 +229,103 @@ export function PrintAttachments({ print, onChanged }: { print: PrintDetail; onC
       )}
       {attachments.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">No photos or videos added yet.</p>
+      ) : byRun ? (
+        <ByRun print={print} onChanged={onChanged} />
       ) : (
-        <ul aria-label="Added photos and videos" className="grid gap-3 sm:grid-cols-2">
-          {attachments.map((attachment) => (
-            <AttachmentItem key={attachment.id} print={print} attachment={attachment} onChanged={onChanged} />
-          ))}
-        </ul>
+        <AttachmentList label="Added photos and videos" print={print} attachments={attachments} onChanged={onChanged} />
+      )}
+    </div>
+  )
+}
+
+function AttachmentList({
+  label,
+  print,
+  attachments,
+  runs,
+  onChanged,
+}: {
+  label: string
+  print: PrintDetail
+  attachments: PrintAttachment[]
+  runs?: NumberedRun[]
+  onChanged: () => void
+}) {
+  return (
+    <ul aria-label={label} className="grid gap-3 sm:grid-cols-2">
+      {attachments.map((attachment) => (
+        <AttachmentItem key={attachment.id} print={print} attachment={attachment} runs={runs} onChanged={onChanged} />
+      ))}
+    </ul>
+  )
+}
+
+/**
+ * #9558 — a print printed more than once: each run, newest first, on a rail that joins
+ * them in time, with its facts and its own photos; then those that belong to no run.
+ */
+function ByRun({ print, onChanged }: { print: PrintDetail; onChanged: () => void }) {
+  const runs = print.outcome.runs
+  const groups = groupByRun(print.media.attachments, runs)
+  const numbered = numberedRuns(runs)
+  return (
+    <div className="flex flex-col gap-4">
+      <ol aria-label="Runs and their photos" className="flex flex-col">
+        {groups.runs.map(({ run, number, attachments }, index) => {
+          const facts = [
+            when(run.started_at),
+            run.duration_seconds != null ? formatDuration(run.duration_seconds) : null,
+            run.filament_used_grams != null ? `${run.filament_used_grams} g` : null,
+          ].filter((fact): fact is string => fact !== null)
+          const last = index === groups.runs.length - 1
+          return (
+            <li key={run.id} aria-label={`Run ${number}`} className={cn('relative pl-5', !last && 'pb-5')}>
+              {/* The rail: it joins each run to the one before it. */}
+              {!last && <span aria-hidden="true" className="absolute top-3 bottom-0 left-[4px] w-px bg-border" />}
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'absolute top-1.5 left-0 size-2.5 rounded-full',
+                  index === 0 ? 'bg-primary' : 'border border-muted-foreground/60 bg-background',
+                )}
+              />
+              <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <h3 className="text-[13px] font-medium">{`Run ${number}`}</h3>
+                <PrintStatus status={run.status} />
+                {facts.map((fact) => (
+                  <span key={fact} className="sb-num text-xs text-muted-foreground">
+                    {fact}
+                  </span>
+                ))}
+              </div>
+              {attachments.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No photos or videos of this run yet.</p>
+              ) : (
+                <AttachmentList
+                  label={`Photos and videos of run ${number}`}
+                  print={print}
+                  attachments={attachments}
+                  runs={numbered}
+                  onChanged={onChanged}
+                />
+              )}
+            </li>
+          )
+        })}
+      </ol>
+      {groups.unassigned.length > 0 && (
+        <section aria-labelledby={`unassigned-${print.archive_id}`} className="flex flex-col gap-2">
+          <h3 id={`unassigned-${print.archive_id}`} className="text-[13px] font-medium">
+            Not assigned to a run
+          </h3>
+          <AttachmentList
+            label="Photos and videos not assigned to a run"
+            print={print}
+            attachments={groups.unassigned}
+            runs={numbered}
+            onChanged={onChanged}
+          />
+        </section>
       )}
     </div>
   )
@@ -215,25 +377,30 @@ function FilePick({
   )
 }
 
+type Action = 'caption' | 'delete' | 'promote' | 'run'
+
 function AttachmentItem({
   print,
   attachment,
+  runs,
   onChanged,
 }: {
   print: PrintDetail
   attachment: PrintAttachment
+  /** The print's runs, when it has more than one: the attachment can move between them. */
+  runs?: NumberedRun[]
   onChanged: () => void
 }) {
   const [caption, setCaption] = useState(attachment.caption ?? '')
-  const [busy, setBusy] = useState<'caption' | 'delete' | 'promote' | null>(null)
-  const [error, setError] = useState<{ what: 'caption' | 'delete' | 'promote'; text: string } | null>(null)
+  const [busy, setBusy] = useState<Action | null>(null)
+  const [error, setError] = useState<{ what: Action; text: string } | null>(null)
   // The print's own record says, once read again; `copied` until then (#3114).
   const [copied, setCopied] = useState(false)
   const promoted = copied || (print.slug !== null && attachment.promoted_to.includes(print.slug))
   const [confirming, setConfirming] = useState(false)
   const name = attachment.caption ?? attachment.filename
 
-  async function act(what: 'caption' | 'delete' | 'promote', call: () => Promise<unknown>) {
+  async function act(what: Action, call: () => Promise<unknown>) {
     setBusy(what)
     setError(null)
     try {
@@ -297,6 +464,33 @@ function AttachmentItem({
               </Button>
             )}
           </form>
+          {runs && (
+            <Select
+              value={
+                attachment.run_id !== null && runs.some(({ run }) => run.id === attachment.run_id)
+                  ? String(attachment.run_id)
+                  : NO_RUN
+              }
+              disabled={busy !== null}
+              onValueChange={(next) =>
+                void act('run', () =>
+                  api.movePrintAttachment(print.archive_id, attachment.id, next === NO_RUN ? null : Number(next)),
+                )
+              }
+            >
+              <SelectTrigger size="sm" aria-label={`Run of ${attachment.filename}`} className="h-7 min-w-0 max-w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper">
+                {[...runs].reverse().map((each) => (
+                  <SelectItem key={each.run.id} value={String(each.run.id)}>
+                    {runName(each)}
+                  </SelectItem>
+                ))}
+                <SelectItem value={NO_RUN}>Not assigned to a run</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
           <div className="flex flex-wrap items-center gap-1.5">
             {print.slug && (
               <Button

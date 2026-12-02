@@ -5829,6 +5829,77 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
   })
 })
 
+// #9494 — with Bambuddy set up, its virtual printers are printers like any other: listed by
+// their own names in the printer choice, in Simple and in Advanced, and chosen by their
+// registry row alone, with no Bambuddy id beside it.
+describe("PrintPicker · Bambuddy's virtual printers", () => {
+  const VIRTUAL: PrinterRow = {
+    ...HOT_PRINTER,
+    id: '00000000-0000-4000-8000-0000000000f1',
+    serial: 'bambuddy-vp-1',
+    kind: 'bambuddy_virtual',
+    name: 'Bambuddy',
+    bambuddy_printer_id: null,
+    bambuddy_vp_id: 1,
+    forwards_to: HOT_PRINTER.id,
+    vp_mode: 'queue',
+    lan_host: null,
+    has_access_code: false,
+  }
+  function withVirtual(reason: string | null = null) {
+    server.use(
+      http.get('/api/v1/printers', () => HttpResponse.json([HOT_PRINTER, VIRTUAL])),
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          printer_id: HOT_PRINTER.bambuddy_printer_id,
+          filaments: hotFilaments(),
+          model_choices: { printer_id: null, filament_plan: [] },
+          lan_printers: [HOT_PRINTER.id],
+          virtual_printers: [
+            { printer: VIRTUAL.id, name: 'Bambuddy', mode: 'queue', target: HOT_PRINTER.id, model: 'H2C', reason },
+          ],
+        }),
+      ),
+    )
+  }
+
+  it('lists it by its own name and sends its row alone once chosen, in Simple', async () => {
+    setHotPath(true)
+    withVirtual()
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    await loaded()
+    const printer = await screen.findByRole('combobox', { name: 'Printer' })
+    const names = await optionNames(user, printer)
+    expect(names).toContain('Bambuddy (H2C) queue')
+    expect(names.some((name) => /Bambuddy queue for/.test(name))).toBe(false)
+    await choose(user, printer, /^Bambuddy \(H2C\)/)
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ printer: VIRTUAL.id }))
+    expect(checks.bodies.at(-1)?.printer_id ?? null).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Printer' })).toHaveTextContent('Bambuddy')
+  })
+
+  it('offers it in Advanced too', async () => {
+    setHotPath(true)
+    withVirtual()
+    const { user } = renderPicker()
+    await loaded()
+    await showAdvanced()
+    const printer = await screen.findByRole('combobox', { name: 'Printer' })
+    expect(await optionNames(user, printer)).toContain('Bambuddy (H2C) queue')
+  })
+
+  it('lists one that cannot take a print as not choosable, with the reason', async () => {
+    setHotPath(true)
+    withVirtual('it is a proxy for its target')
+    const { user } = renderPicker()
+    await loaded()
+    const printer = await screen.findByRole('combobox', { name: 'Printer' })
+    expect(await optionDisabled(user, printer, /^Bambuddy \(H2C\) queue: it is a proxy/)).toBe(true)
+  })
+})
+
 describe('PrintPicker · the registry printer it names', () => {
   it("keeps the project and Bambuddy's projects for a row set to the LAN that the server routes through Bambuddy", async () => {
     // Linked both ways and set to the LAN, but no run goes over it before plan 3a Task 9:

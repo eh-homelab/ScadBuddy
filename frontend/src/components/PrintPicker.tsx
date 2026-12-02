@@ -26,6 +26,7 @@ import type {
   RackAlgorithm,
   Filament,
   SpoolOption,
+  VirtualTarget,
 } from '../api/types'
 import {
   arrangedName,
@@ -378,6 +379,7 @@ function withoutMove<T extends Record<string, unknown>>(move: TowerMove | null):
   }
 }
 const NO_IDS: string[] = []
+const NO_VIRTUAL: VirtualTarget[] = []
 
 /** Whether two JSON values are equal, whatever the order of their keys. */
 function sameJson(a: unknown, b: unknown): boolean {
@@ -557,10 +559,22 @@ export function PrintPicker({
   const registryPrinter =
     picker.registryAsked ??
     (printerId === null ? null : (registryRows.find((row) => row.bambuddy_printer_id === printerId)?.id ?? null))
-  const nativeRow = nativeRows.find((row) => row.id === registryPrinter) ?? null
+  /**
+   * #9494 — Bambuddy's virtual printers, listed among the printers by their own names while
+   * Bambuddy is set up (`ChoicesView.virtual_printers`). A run on one is planned on the printer
+   * it forwards to (its `target`, whose trays the dialog shows) and handed to it over the LAN, so
+   * it is native. One the server gives a `reason` for is listed but not choosable.
+   */
+  const virtualPrinters = choices?.virtual_printers ?? NO_VIRTUAL
+  const virtualChosen =
+    virtualPrinters.find((entry) => entry.printer === registryPrinter && !entry.reason) ?? null
+  const virtualRow = virtualChosen ? (registryRows.find((row) => row.id === virtualChosen.printer) ?? null) : null
+  const nativeRow = nativeRows.find((row) => row.id === registryPrinter) ?? virtualRow
   const native = nativeRow !== null
-  /** The printer's name, whichever link names it. */
-  const printerName = printer?.name ?? nativeRow?.name ?? null
+  /** The printer's name, whichever link names it: a virtual printer's own, never its target's. */
+  const printerName = virtualChosen?.name ?? printer?.name ?? nativeRow?.name ?? null
+  /** The registry row whose trays the dialog asks about: a virtual printer's target. */
+  const trayRow = virtualChosen?.target ?? nativeRow?.id ?? null
   // Only a row the LAN reaches and Bambuddy does not: one just created by serial reaches
   // neither, and one linked to a Bambuddy printer is that printer's entry (#4340 review M3).
   const lanOnly = registryRows.filter((row) => row.lan_host != null && row.bambuddy_printer_id == null)
@@ -583,7 +597,8 @@ export function PrintPicker({
    * printer's read the old id would ride along with the asked row, and the server refuses
    * that pair (422) rather than print on the Bambuddy printer.
    */
-  const sentPrinterId = lanOnly.some((row) => row.id === registryPrinter) ? null : printerId
+  const sentPrinterId =
+    lanOnly.some((row) => row.id === registryPrinter) || virtualChosen !== null ? null : printerId
   const { askRegistry } = picker
   /** #4601 — the registry rows a failed read's problem says a run reaches natively. */
   const offeredRows = useMemo(
@@ -1561,7 +1576,7 @@ export function PrintPicker({
     slicedNow ??
     (previewPlate !== single && check.current && lastSliced?.key === slicedFor ? lastSliced.plan : null)
   /** #2164 — filled trays Bambuddy has no spool for, and the ones answered "no". */
-  const trays = useDeclinedTrays(nativeRow?.id ?? printerId, filaments?.trays ?? [])
+  const trays = useDeclinedTrays(trayRow ?? printerId, filaments?.trays ?? [])
   /**
    * #3818 — what this answer's native questions have linked: the trays answered and the
    * shelf rows they claimed, by link identity (`linkKey`, never the positional
@@ -1605,8 +1620,8 @@ export function PrintPicker({
     picker.reload()
   }
   /** Who a tray question's answer is recorded for: the registry row natively, else Bambuddy's printer. */
-  const trayTarget = nativeRow
-    ? { native: { printer: nativeRow.id } }
+  const trayTarget = trayRow
+    ? { native: { printer: trayRow } }
     : printerId !== null
       ? { printerId }
       : null
@@ -2102,7 +2117,7 @@ export function PrintPicker({
     sections.set(id, true)
     setScrollTo(id)
   }
-  const choosePrinter = printers.length + lanChoosable.length > 1
+  const choosePrinter = printers.length + lanChoosable.length + virtualPrinters.length > 1
   const printerSelect = choosePrinter && (
     <Select
       value={
@@ -2149,6 +2164,25 @@ export function PrintPicker({
             </SelectItem>
           ),
         )}
+        {/* #9494 — a printer by its own name; Bambuddy's mode for it is only a quiet detail. */}
+        {virtualPrinters.map((entry) => (
+          <SelectItem
+            key={entry.printer}
+            value={`registry:${entry.printer}`}
+            disabled={Boolean(entry.reason)}
+            data-testid="virtual-printer-option"
+          >
+            {entry.name}
+            {entry.model ? ` (${entry.model})` : ''}
+            {entry.mode && (
+              <>
+                {' '}
+                <span className="text-muted-foreground">{entry.mode}</span>
+              </>
+            )}
+            {entry.reason ? `: ${entry.reason}` : ''}
+          </SelectItem>
+        ))}
       </SelectContent>
     </Select>
   )

@@ -22,7 +22,7 @@ function posted(action: 'stop' | 'plate-cleared', status = 202) {
 }
 
 function controls(control: Partial<LanRunControl> = {}) {
-  render(<LanRunControls control={{ run_id: RUN, waiting: 2, awaiting_clear: false, queued: false, queued_for_print: false, printer_idle: false, awaiting_spools: [], waiting_for_trays: false, ...control }} printerName="H2C" />)
+  render(<LanRunControls control={{ run_id: RUN, waiting: 2, awaiting_clear: false, queued: false, queued_for_print: false, printer_idle: false, awaiting_spools: [], waiting_for_trays: false, clear_said: false, ...control }} printerName="H2C" />)
 }
 
 describe('LanRunControls (#4942, #4939)', () => {
@@ -59,6 +59,21 @@ describe('LanRunControls (#4942, #4939)', () => {
     await user.click(screen.getByRole('button', { name: 'Plate is clear — start the next print' }))
     await waitFor(() => expect(calls).toEqual([RUN]))
     expect(await screen.findByText(/Starting the next print/)).toBeInTheDocument()
+  })
+
+  it('offers no second clear once the run recorded one, as a refresh reads it (#9155)', () => {
+    controls({ awaiting_clear: false, clear_said: true })
+    const strip = screen.getByTestId('lan-run-controls')
+    expect(strip).toHaveTextContent('The plate of H2C was said clear. 2 prints still to start.')
+    expect(strip).toHaveTextContent('Starting the next print…')
+    expect(screen.queryByRole('button', { name: /Plate is clear/ })).not.toBeInTheDocument()
+  })
+
+  it('says the next print starts, not that it is queued, for a queued run said clear (#9155)', () => {
+    controls({ waiting: 1, queued: true, clear_said: true })
+    const strip = screen.getByTestId('lan-run-controls')
+    expect(strip).toHaveTextContent('The plate of H2C was said clear. 1 print still to start.')
+    expect(strip).not.toHaveTextContent('Queued until')
   })
 
   it('says why the backend refused', async () => {

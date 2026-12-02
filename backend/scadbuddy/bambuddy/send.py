@@ -672,13 +672,13 @@ def _tower_on(corner: tuple[float, float], tower: TowerFootprint, objects: Rect)
     author's tower moves only when the slicer refuses it, so a tower 0 to
     ``TOWER_CLEARANCE`` mm from its objects stays. When the tower moves,
     :func:`tower_beside` keeps ``clearance``, ScadBuddy's own margin for a place it
-    picks."""
-    x, y = corner[0] - tower.brim, corner[1] - tower.brim
-    footprint = Rect(x, y, x + tower.size[0], y + tower.size[1])
+    picks. The tower is its :meth:`~scadbuddy.render.plate.TowerFootprint.hull`, side
+    scrape included (#8327)."""
+    hull = tower.hull(corner)
     return (
-        footprint.overlaps(objects)
-        or in_keep_out(footprint, objects, tower.keep_out)
-        or in_rod_band(footprint, objects, tower.rod_gap)
+        hull.overlaps(objects)
+        or in_keep_out(hull, objects, tower.keep_out)
+        or in_rod_band(hull, objects, tower.rod_gap)
     )
 
 

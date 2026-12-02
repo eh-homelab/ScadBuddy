@@ -415,6 +415,9 @@ class PrintActivities:
                     # Every plate and copy: the run starts each once the printer has
                     # finished the one before (#4541).
                     checked = checked.model_copy(update={"lan_start": True})
+                    if route.via is not None:
+                        # #9494: planned on the target, handed to the virtual printer.
+                        checked = checked.model_copy(update={"virtual": route.via.id})
         except ApiError as error:
             raise raised_as(error, REFUSED) from None
         return Checked(source=spec, prepared=checked)

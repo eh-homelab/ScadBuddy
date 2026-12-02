@@ -35,6 +35,7 @@ from scadbuddy.printers.progress import (
     QUEUED_BUSY,
     QUEUED_IDLE,
     QUEUED_PLATE,
+    STARTING_NEXT,
     WAITING,
     LanProgress,
     QueuePlace,
@@ -547,6 +548,7 @@ async def test_a_sequenced_run_names_its_controls() -> None:
         "awaiting_spools": [],
         "waiting_for_trays": False,
         "queue_place": None,
+        "clear_said": False,
     }
     stopped = result.model_copy(
         update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
@@ -577,6 +579,34 @@ async def test_a_run_waiting_for_a_cleared_plate_says_so() -> None:
         AWAITING_CLEAR.format(printer="H2C"),
         WAITING,
     ]
+
+
+async def test_a_run_whose_plate_was_said_clear_says_the_next_print_starts() -> None:
+    """#9155: once the plate is said clear, the next print is starting: the controls
+    offer no clear, and a queued run's next print no longer says it waits for one."""
+    done = OURS.model_copy(update={"plate_id": 1, "ended": "done"})
+    result = PrintRunResult(
+        library_file_id=41,
+        copies=3,
+        path="native",
+        lan=[done],
+        lan_waiting=[1, 1],
+        lan_clear_said=True,
+    )
+    queued = PrintRunResult(
+        library_file_id=41,
+        copies=1,
+        path="native",
+        lan_waiting=[1],
+        lan_queued=LanQueued(state="FINISH", job=None, place=1),
+        lan_clear_said=True,
+    )
+    for run in (result, queued):
+        progress = await _lan(_run(run), report(gcode_state="FINISH")).read("o" * 32)
+        assert progress is not None and progress.lan_run is not None
+        assert progress.lan_run.clear_said and not progress.lan_run.awaiting_clear
+        waiting = [copy for copy in progress.copies_detail if copy.stage == "queued"]
+        assert waiting[0].waiting_reason == STARTING_NEXT.format(printer="H2C")
 
 
 async def test_a_run_waiting_for_its_spools_names_each_and_where_it_is() -> None:
@@ -663,6 +693,7 @@ async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls(
         "awaiting_spools": [],
         "waiting_for_trays": False,
         "queue_place": 1,
+        "clear_said": False,
     }
     assert asked == [("p1", "r")]
 
