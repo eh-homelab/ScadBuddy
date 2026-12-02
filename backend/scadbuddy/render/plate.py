@@ -253,7 +253,7 @@ def _keep_out(plate: PlateGeometry, height: float | None) -> float:
 
 def _spiral_reach(z_hop: float) -> float:
     """How far the spiral lift round the tower reaches past it, mm
-    (``compacted_wipe_tower_zone``, ``Print.cpp`` L3358-3405)."""
+    (``compacted_wipe_tower_zone`` in ``Print.cpp`` at v02.08.02.61)."""
     return 2 * z_hop / (2 * math.pi * math.atan(_SLOPE_THRESHOLD))
 
 
