@@ -242,6 +242,30 @@ describe("ActivityPage", () => {
     await waitFor(() => expect(location()).toBe("/activity"));
   });
 
+  it("reads a range that does not resolve as the default range", async () => {
+    const facets = vi.spyOn(api, "activityFacets");
+    const { user } = render("/activity?from=garbage");
+    await screen.findAllByTestId(/^activity-row-/);
+    expect(screen.getByRole("button", { name: "Last 7 days" })).toBeInTheDocument();
+    expect(facets).toHaveBeenLastCalledWith({
+      since: new Date(NOW.getTime() - 7 * 86_400_000).toISOString(),
+    });
+    await user.type(box(), "boxes");
+    expect(location()).toBe("/activity?q=boxes");
+  });
+
+  it("drops the typed text on a range change once the URL came from elsewhere", async () => {
+    const { user } = render();
+    await screen.findAllByTestId(/^activity-row-/);
+    await user.type(box(), "status:failed");
+    await user.click(screen.getByRole("button", { name: "Open renders" }));
+    await waitFor(() => expect(box()).toHaveValue("kind:render"));
+    await user.click(screen.getByRole("button", { name: "Last 7 days" }));
+    await user.click(screen.getByRole("button", { name: "Last 24 hours" }));
+    await waitFor(() => expect(location()).toBe("/activity?kind=render&from=now-24h"));
+    expect(box()).toHaveValue("kind:render");
+  });
+
   it("still filters by a legacy since=24h", async () => {
     seedActivity([
       activity("recent", "2026-10-09T12:00:00Z"),

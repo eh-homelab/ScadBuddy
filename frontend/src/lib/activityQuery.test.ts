@@ -34,9 +34,12 @@ describe('activityQuery', () => {
     expect(toActivityParams(q).size).toBe(0)
     expect(isActivityFiltered(q)).toBe(false)
   })
-  it('sends no time when the range does not resolve', () => {
-    const q = parseActivityQuery(new URLSearchParams('from=bogus'))
-    expect(apiParams(q)).toEqual({})
+  it.each(['from=bogus', 'to=bogus', 'from=now&to=now-1d'])('reads %s as the default range', (search) => {
+    const q = parseActivityQuery(new URLSearchParams(search))
+    expect(q).toMatchObject({ from: 'now-7d', to: 'now' })
+    expect(toActivityParams(q).size).toBe(0)
+    const now = new Date('2026-10-10T00:00:00Z')
+    expect(apiParams(q, now)).toEqual({ since: '2026-10-03T00:00:00.000Z' })
   })
 })
 

@@ -33,7 +33,8 @@ back, forward and links keep them.
   offers quick ranges, recently used ranges, and buttons to move the range earlier or
   later and to zoom out. The default is the last 7 days (`from=now-7d`, `to=now`), which
   the URL leaves out. A relative range is resolved again at each read, so live updates
-  move the window. An old link's `since=24h`, `7d` or `30d` reads as `from=now-24h`,
+  move the window. A range that does not resolve (a bad time, or `from` not before `to`)
+  reads as the default. An old link's `since=24h`, `7d` or `30d` reads as `from=now-24h`,
   `now-7d` or `now-30d`.
 - "Clear" removes every filter and resets the range.
 

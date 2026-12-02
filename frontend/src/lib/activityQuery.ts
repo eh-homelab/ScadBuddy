@@ -42,14 +42,20 @@ export function parseActivityQuery(params: URLSearchParams): ActivityQuery {
       facets[key.slice(FACET_PREFIX.length)] = value
     }
   }
+  const range = {
+    from: params.get('from') ?? LEGACY_SINCE[params.get('since') ?? ''] ?? DEFAULT_RANGE.from,
+    to: params.get('to') ?? DEFAULT_RANGE.to,
+  }
+  // A range that does not resolve (a bad time, or `from` not before `to`) reads as the default.
+  const { from, to } = resolveRange(range, new Date()) ? range : DEFAULT_RANGE
   return {
     kind: params.get('kind') ?? '',
     status: params.get('status') ?? '',
     principal: params.get('principal') ?? '',
     tool: params.get('tool') ?? '',
     subject: params.get('subject') ?? '',
-    from: params.get('from') ?? LEGACY_SINCE[params.get('since') ?? ''] ?? DEFAULT_RANGE.from,
-    to: params.get('to') ?? DEFAULT_RANGE.to,
+    from,
+    to,
     q: params.get('q') ?? '',
     facets,
   }

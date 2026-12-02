@@ -169,14 +169,13 @@ export function ActivityPage() {
     };
   }, []);
 
-  // The box's text as typed, with the URL it produced. Until that URL is shown (the router
-  // applies a navigation as a transition, after the text) and while it stays, the box shows
-  // the text as typed: a half-typed `status:` filters nothing, and the caret stays. Another
-  // URL (a link, back to another query, Clear) shows `textFromQuery`.
-  const [typed, setTyped] = useState<{ text: string; key: string; shown: boolean } | null>(null);
-  if (typed && !typed.shown && typed.key === key) setTyped({ ...typed, shown: true });
+  // The box's text as typed, with the URL it was typed on (`from`) and the URL it produced
+  // (`key`). While the URL is either, the box shows the text as typed: a half-typed `status:`
+  // filters nothing, the caret stays, and the router applies the navigation as a transition,
+  // after the text. Any other URL (a link, back to another query, Clear) shows `textFromQuery`.
+  const [typed, setTyped] = useState<{ text: string; from: string; key: string } | null>(null);
   const boxText =
-    typed && (typed.key === key || !typed.shown) ? typed.text : textFromQuery(query);
+    typed && (typed.key === key || typed.from === key) ? typed.text : textFromQuery(query);
   // Memoized: the box re-reads an open list when its fields change identity.
   const fields = useMemo(
     () => activityFields(facets.data, splitList(query.kind)),
@@ -185,7 +184,7 @@ export function ActivityPage() {
 
   function onText(text: string, { typing }: { typing: boolean }) {
     // The facets that are keys are those of the kind the text selects; before the facets
-    // load, those the URL already holds.
+    // load, those the URL already holds (any other facet token joins `q` until then).
     const kinds = splitList(queryFromText(text, new Set(), query).kind);
     const names = new Set(
       facets.data
@@ -193,13 +192,15 @@ export function ActivityPage() {
         : Object.keys(query.facets),
     );
     const next = toActivityParams(queryFromText(text, names, query));
-    setTyped({ text, key: next.toString(), shown: false });
+    setTyped({ text, from: key, key: next.toString() });
     setParams(next, { replace: typing });
   }
 
   function onRange(range: TimeRange) {
     const next = toActivityParams({ ...query, ...range });
-    setTyped((t) => t && { text: t.text, key: next.toString(), shown: false });
+    setTyped((t) =>
+      t && (t.key === key || t.from === key) ? { text: t.text, from: key, key: next.toString() } : null,
+    );
     setParams(next);
   }
 
