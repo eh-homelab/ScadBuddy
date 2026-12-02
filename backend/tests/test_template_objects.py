@@ -15,6 +15,7 @@ from scadbuddy.render.bambu3mf import PlateParts, single_plate, write_plates_3mf
 from scadbuddy.render.jobs import template_objects
 from scadbuddy.render.split import (
     MAX_OUTLINE_CHECKS,
+    MAX_OUTLINE_POINTS,
     MAX_SHELLS,
     ColourPart,
     Paint,
@@ -190,3 +191,16 @@ def test_shells_whose_boxes_all_meet_stay_one_object_past_the_check_budget() -> 
 
     assert len(group_shells([_part(0, "#FF0000", mesh)], gap_mm=GAP_MM)) == 1
     assert time.monotonic() - started < 30
+
+
+def test_shells_whose_outlines_are_past_the_point_cap_stay_one_object() -> None:
+    """Two fine cylinders 8 mm apart, past `GAP_MM`, would be two objects; each outline
+    has more points than `MAX_OUTLINE_POINTS`, so the plate is one object and no
+    quadratic comparison runs."""
+    cylinders: list[trimesh.Trimesh] = []
+    for x in (0.0, 28.0):
+        cylinder = trimesh.creation.cylinder(radius=10, height=5, sections=MAX_OUTLINE_POINTS + 1)
+        cylinder.apply_translation((x, 0, 2.5))
+        cylinders.append(cylinder)
+
+    assert len(group_shells([_part(0, "#FF0000", *cylinders)], gap_mm=GAP_MM)) == 1

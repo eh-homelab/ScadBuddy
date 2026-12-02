@@ -244,6 +244,9 @@ MAX_SHELLS = 2000
 #: The most outline comparisons `group_shells` makes; past it the plate is one object.
 #: The bundled templates need at most a few hundred (#9622).
 MAX_OUTLINE_CHECKS = 2000
+#: The most points one shell's outline may have; past it the plate is one object, since
+#: each outline comparison is quadratic in the outlines' sizes.
+MAX_OUTLINE_POINTS = 1024
 
 
 def group_shells(parts: Sequence[ColourPart], *, gap_mm: float) -> list[list[ColourPart]]:
@@ -256,9 +259,11 @@ def group_shells(parts: Sequence[ColourPart], *, gap_mm: float) -> list[list[Col
 
     A painted part (its codes are per face of the whole part) or a negative one (it cuts
     its object) is not split: ``parts`` is then one object. So is a plate of more than
-    `MAX_SHELLS` shells, or one whose shells need more than `MAX_OUTLINE_CHECKS`
-    outline comparisons: the template is untrusted, and the pair scan grows with the
-    square of the shells whose boxes come near each other."""
+    `MAX_SHELLS` shells, one whose shells need more than `MAX_OUTLINE_CHECKS`
+    outline comparisons, or one with a shell whose outline has more than
+    `MAX_OUTLINE_POINTS` points: the template is untrusted, the pair scan grows with the
+    square of the shells whose boxes come near each other, and each comparison with the
+    product of its two outlines' sizes."""
     if not parts:
         return []
     if any(part.paint is not None or part.negative for part in parts):
@@ -274,6 +279,8 @@ def group_shells(parts: Sequence[ColourPart], *, gap_mm: float) -> list[list[Col
     if len(shells) <= 1:
         return [list(parts)]
     outlines = [_outline(shell) for _, shell in shells]
+    if any(len(outline) > MAX_OUTLINE_POINTS for outline in outlines):
+        return [list(parts)]
     root = list(range(len(shells)))
 
     def find(i: int) -> int:
