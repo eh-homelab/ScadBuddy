@@ -375,6 +375,8 @@ class SpoolFacts:
                     (type_ids,),
                 ).fetchall():
                     products.setdefault(row["type_id"], []).append(row)
+            # Inside the sync's transaction: the Pricer waits at most
+            # COST_READ_SCHEDULE_TO_CLOSE, and not at all within GO_DOWN_MEMO of Go down.
             points = newest_by_offer(prices, [r["id"] for rs in products.values() for r in rs])
             unknown = points is None
             per_kg = {

@@ -47,6 +47,7 @@ from tests.conftest import PgPool
 from tests.filament import bb_sync_scale as scale
 from tests.filament.test_bb_sync_plan import INSTANCE, _filament
 from tests.support.costing import GoRule
+from tests.support.purchasing import SqlLinkCore
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -247,7 +248,7 @@ def test_a_caller_that_goes_away_rolls_the_round_back(pg_pool: PgPool) -> None:
     made = scale.build(pg_pool, f, spools=12, archived=2, events=20)
     writes, results = _round(f, made)
     before = _committed(pg_pool)
-    sync = LocalFilamentSync(f, _Settings())  # type: ignore[arg-type]
+    sync = LocalFilamentSync(f, _Settings(), SqlLinkCore(pg_pool).core())  # type: ignore[arg-type]
     gone = threading.Event()
 
     async def call() -> Any:
@@ -361,6 +362,7 @@ async def test_the_in_process_pass_waits_out_a_busy_sync(pg_pool: PgPool) -> Non
         sync = InProcessFilamentSync(
             f,
             _Settings(),  # type: ignore[arg-type]
+            core=SqlLinkCore(pg_pool).core(),
             clock=lambda: now[0],
             sleep=frees_it,
         )
@@ -380,6 +382,7 @@ async def test_the_in_process_pass_waits_out_a_busy_sync(pg_pool: PgPool) -> Non
         sync = InProcessFilamentSync(
             f,
             _PlanSettings(),  # type: ignore[arg-type]
+            core=SqlLinkCore(pg_pool).core(),
             clock=lambda: now[0],
             sleep=frees_it_again,
         )
@@ -397,6 +400,7 @@ async def test_the_in_process_pass_waits_out_a_busy_sync(pg_pool: PgPool) -> Non
         sync = InProcessFilamentSync(
             f,
             _Settings(),  # type: ignore[arg-type]
+            core=SqlLinkCore(pg_pool).core(),
             clock=lambda: now[0],
             sleep=passes,
         )
