@@ -85,8 +85,8 @@ export function returnParts(order: Order, item: OrderItem): void {
   event(order, 'parts.returned', { item_id: item.id, currency: mockSettings().orders_currency })
 }
 
-/** `CostRows.parts` for `costs.ts`: the item's parts cost from its moves, whole minor units
- * (summed as decimal strings, rounded once), and whether it is unknown. Stock costs are in the
+/** Go's `Moved` for `costs.ts` (`partsMovedOf`): the item's parts cost from its moves, whole
+ * minor units, and whether it is unknown. Stock costs are in the
  * shop's currency: in an order in another currency they are 0 and unknown. */
 export function partsCostOf(itemId: string): { minor: number; unknown: boolean } {
   const moved = partsMovedOf(itemId)
@@ -94,8 +94,8 @@ export function partsCostOf(itemId: string): { minor: number; unknown: boolean }
   return { minor: Number(moved.minor), unknown: moved.unknown }
 }
 
-/** `Lifecycle.parts_unit_cost`: one unit of the item's parts at what the lots cost now (known
- * ones only), and whether some of it is unknown. In another currency the parts are 0, and
+/** Go's `PartsCosts` (`Lifecycle.parts_unit_costs`): one unit of the item's parts at what the
+ * lots cost now (known ones only, `estimateUnitCost`), and whether some of it is unknown. In another currency the parts are 0, and
  * unknown when the item has any (R-P2-33). */
 export function partsUnitOf(itemId: string, currency: string): { minor: number; unknown: boolean } {
   const rows = parts.items.get(itemId) ?? []

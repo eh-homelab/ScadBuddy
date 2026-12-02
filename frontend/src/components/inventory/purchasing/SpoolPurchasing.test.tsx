@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SpoolTypeSupplier } from '../../../api/purchasing'
+import type { SpoolInvoiceRef, SpoolTypeSupplier } from '../../../api/purchasing'
 import { api } from '../../../api/client'
 import { SpoolPurchasing } from './SpoolPurchasing'
 
@@ -33,6 +33,32 @@ describe('SpoolPurchasing (#9301)', () => {
     expect(await screen.findByText(/€18\.50 per kg/)).toBeInTheDocument()
     expect(screen.queryByText(/\$18\.50/)).not.toBeInTheDocument()
     expect(screen.queryByText(/did not answer/)).not.toBeInTheDocument()
+  })
+
+  it("says the invoice line's unit cost is unknown when the cost service did not answer", async () => {
+    vi.spyOn(api, 'priceBook').mockResolvedValue({ currency: 'USD', minor_exponent: 2 } as never)
+    const invoice = (unit_cost: string | null): SpoolInvoiceRef => ({
+      invoice_id: 'i-1',
+      number: 'A-7',
+      supplier_id: 's-1',
+      supplier_name: 'Shop',
+      line_id: 'l-1',
+      line_position: 2,
+      unit_cost,
+    })
+    const { rerender } = render(
+      <MemoryRouter>
+        <SpoolPurchasing invoice={invoice('12.50')} suppliers={[]} />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText(/line 2, \$12\.50 each/)).toBeInTheDocument()
+    rerender(
+      <MemoryRouter>
+        <SpoolPurchasing invoice={invoice(null)} suppliers={[]} />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText(/line 2, unit cost unknown/)).toBeInTheDocument()
+    expect(screen.queryByText(/each/)).not.toBeInTheDocument()
   })
 
   it('lists the suppliers without prices when the cost service did not answer', async () => {

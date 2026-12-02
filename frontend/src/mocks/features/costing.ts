@@ -13,7 +13,15 @@
  *   (`prices.go` `NewestFirst`).
  * - A use: the grams at a spool's cost, per 1000 g (`costing.go` `Costs`, a use query).
  * - Every cost and price rounds once to 4 places, half to even (`costing.go` `Round4`).
+ * - The stock rule (`stock.go`): an amount is qty at a unit cost and a spread unit cost is
+ *   a total over qty, each rounded once to 6 places, half away from zero (`Amount`,
+ *   `UnitCost`); a take charges its known parts' amounts over its qty (`TakeCost`); stock
+ *   is valued as each held lot's amount, summed (`StockValues`); an order item's parts are
+ *   its known moves' amounts, negated (`PartsCost`), in whole minor units half away from
+ *   zero (`Moved`).
  */
+
+import { addDecimals, divDecimal, mulDecimals, roundDecimal } from '../../lib/decimal'
 
 /** An exact fraction `n / d`, `d` above 0. */
 interface Rat {
@@ -121,6 +129,38 @@ export function typesCost(types: { number: number; cost: string | null }[], meth
 /** Go's `NewestFirst` as a sort comparator: the newest price point first. */
 export function newestFirst(a: { on_date: string; created_at: string; id: string }, b: { on_date: string; created_at: string; id: string }): number {
   return b.on_date.localeCompare(a.on_date) || Date.parse(b.created_at) - Date.parse(a.created_at) || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0)
+}
+
+/** Go's `Amount`: qty at unitCost, 6 places, half away from zero, no trailing zero. */
+export const amount = (qty: string, unitCost: string) => roundDecimal(mulDecimals(qty, unitCost), 6)
+
+/** Go's `UnitCost`: total spread over qty, 6 places, half away from zero, no trailing zero. */
+export const unitCost = (total: string, qty: string) => roundDecimal(divDecimal(total, qty, 6), 6)
+
+/** One part of a take, of stock held or of a move: qty at unitCost, or of unknown cost. */
+export interface Taken {
+  qty: string
+  unitCost: string
+  unknown: boolean
+}
+
+const knownTotal = (parts: Taken[]) => parts.filter((p) => !p.unknown).reduce((total, p) => addDecimals(total, amount(p.qty, p.unitCost)), '0')
+
+/** Go's `TakeCost`: the known parts' amounts over qty, and whether a part is unknown. */
+export function takeCost(parts: Taken[], qty: string): { cost: string; unknown: boolean } {
+  return { cost: unitCost(knownTotal(parts), qty), unknown: parts.some((p) => p.unknown) }
+}
+
+/** Go's `StockValues` for one item: each held part's amount, summed; unknown when a part's cost is. */
+export function stockValue(held: Taken[]): { value: string; unknown: boolean } {
+  return { value: roundDecimal(held.reduce((total, p) => addDecimals(total, amount(p.qty, p.unitCost)), '0'), 6), unknown: held.some((p) => p.unknown) }
+}
+
+/** Go's `PartsCost` and `Moved` for one order item: its known moves' amounts negated, that in
+ * whole minor units, unknown when an open use is of unknown cost, and whether a use is open. */
+export function partsCost(moves: (Taken & { open: boolean })[]): { cost: string; whole: string; unknown: boolean; open: boolean } {
+  const cost = roundDecimal(mulDecimals(knownTotal(moves), '-1'), 6)
+  return { cost, whole: roundDecimal(cost, 0), unknown: moves.some((m) => m.open && m.unknown), open: moves.some((m) => m.open) }
 }
 
 /** Every `.ts` under `features/` is loaded as a mock feature and must export `handlers`; this file has none. */

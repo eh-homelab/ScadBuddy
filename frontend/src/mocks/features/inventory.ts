@@ -1,6 +1,6 @@
 import { HttpResponse, http } from 'msw'
-import { addDecimals, cmpDecimals, divDecimal, mulDecimals, roundDecimal, subDecimals } from '../../lib/decimal'
-import { newestFirst, perKg, perUnit, round4 } from './costing'
+import { addDecimals, cmpDecimals, roundDecimal, subDecimals } from '../../lib/decimal'
+import { amount, newestFirst, partsCost, perKg, perUnit, round4, stockValue, takeCost, unitCost, type Taken } from './costing'
 import type { components } from '../../api/schema'
 import { mockSettings } from '../handlers'
 import { itemKeysInUse, marksOf, rowPropertiesRefusal, saveRowProperties, schemaProblem } from './entities'
@@ -380,24 +380,20 @@ function answerItem(item: MockItem): S['Item'] {
   const k = kindOf(item.kind_id)!
   const tracking = k.tracking
   let onHand = '0'
-  let value = '0'
-  let unknown = false
+  const stock: Taken[] = []
   if (tracking === 'lot') {
     for (const lot of inventoryMock.lots.filter((l) => l.item_id === item.id)) {
       const held = lotOnHand(lot.id)
       onHand = addDecimals(onHand, held)
-      if (above(held)) {
-        value = addDecimals(value, mulDecimals(held, lot.unit_cost))
-        unknown ||= lot.cost_unknown
-      }
+      if (above(held)) stock.push({ qty: held, unitCost: lot.unit_cost, unknown: lot.cost_unknown })
     }
   } else if (tracking === 'unit') {
     for (const unit of inventoryMock.units.filter((u) => u.item_id === item.id && u.status === 'in_stock')) {
       onHand = addDecimals(onHand, '1')
-      value = addDecimals(value, unit.cost)
-      unknown ||= unit.cost_unknown
+      stock.push({ qty: '1', unitCost: unit.cost, unknown: unit.cost_unknown })
     }
   }
+  const { value, unknown } = stockValue(stock)
   return {
     id: item.id,
     number: item.number,
@@ -533,7 +529,7 @@ function answerMove(m: MockMove): S['Move'] {
     kind: m.kind,
     qty: m.qty,
     unit_cost_minor: m.unit_cost,
-    amount_minor: dec(mulDecimals(m.qty, m.unit_cost)),
+    amount_minor: amount(m.qty, m.unit_cost),
     cost_unknown: m.cost_unknown,
     needs_review: m.needs_review,
     reverses_move_id: m.reverses_move_id,
@@ -769,23 +765,22 @@ function openUses(orderItemId: string, moves: MockMove[] = inventoryMock.moves):
   return moves.filter((m) => m.kind === 'use' && m.order_item_id === orderItemId && !reversed.has(m.id))
 }
 
-/** `stock.parts_moved`: the known-cost use and return moves' cost, rounded once; unknown while an open use is. */
+/** Go's `Moved` for one order item (`costing.ts` `partsCost`): its use and return moves' cost, whole minor units; unknown while an open use is. */
 export function partsMovedOf(orderItemId: string, moves: MockMove[] = inventoryMock.moves): { minor: string; unknown: boolean; open: boolean } {
   ready()
   const own = moves.filter((m) => m.order_item_id === orderItemId && (m.kind === 'use' || m.kind === 'return'))
-  const minor = roundDecimal(neg(sum(own.filter((m) => !m.cost_unknown).map((m) => dec(mulDecimals(m.qty, m.unit_cost))))), 0)
-  const open = openUses(orderItemId, moves)
-  return { minor, unknown: open.some((m) => m.cost_unknown), open: open.length > 0 }
+  const open = new Set(openUses(orderItemId, moves).map((m) => m.id))
+  const parts = partsCost(own.map((m) => ({ qty: m.qty, unitCost: m.unit_cost, unknown: m.cost_unknown, open: open.has(m.id) })))
+  return { minor: parts.whole, unknown: parts.unknown, open: parts.open }
 }
 
-/** `estimate_unit_cost`: one unit at what the lots on hand cost now (known ones only), and whether some is unknown. */
+/** Go's estimate (`costing.ts` `takeCost`): one unit at what the lots on hand cost now (known ones only), and whether some is unknown. */
 export function estimateUnitCost(itemId: string): { minor: string; unknown: boolean } {
   ready()
-  const held = fifo(itemId).map((lot) => ({ lot, qty: lotOnHand(lot.id) })).filter((x) => above(x.qty))
+  const held = fifo(itemId).map((lot) => ({ qty: lotOnHand(lot.id), unitCost: lot.unit_cost, unknown: lot.cost_unknown })).filter((x) => above(x.qty))
   if (held.length === 0) return { minor: '0', unknown: true }
-  const qty = sum(held.map((x) => x.qty))
-  const known = held.filter((x) => !x.lot.cost_unknown)
-  return { minor: dec(divDecimal(sum(known.map((x) => mulDecimals(x.qty, x.lot.unit_cost))), qty, 6)), unknown: known.length < held.length }
+  const taken = takeCost(held, sum(held.map((x) => x.qty)))
+  return { minor: taken.cost, unknown: taken.unknown }
 }
 
 /** Whether the item is one an order's parts may name: an item of a kind tracked in lots. */
@@ -799,7 +794,7 @@ function receiveLot(itemId: string, body: S['ReceiveLot']): MockLot {
   const item = counted(itemId, 'lot')
   const qty = quantity(item, body.qty, 'qty')
   if (body.unit_cost_minor != null && body.total_cost_minor != null) throw new Refused(422, 'bad_quantity', 'give unit_cost_minor or total_cost_minor, not both')
-  const each = body.unit_cost_minor != null ? dec(body.unit_cost_minor) : body.total_cost_minor != null ? dec(divDecimal(String(body.total_cost_minor), qty, 6)) : null
+  const each = body.unit_cost_minor != null ? dec(body.unit_cost_minor) : body.total_cost_minor != null ? unitCost(String(body.total_cost_minor), qty) : null
   const foreign = body.currency != null && body.currency !== shop()
   const fields: Partial<MockLot> = { note: body.note ?? '', location_id: place(body.location_id), ...(body.received_at ? { received_at: body.received_at } : {}) }
   if (each === null) return openLot(itemId, qty, '0', true, 'manual', fields)

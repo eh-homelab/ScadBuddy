@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cents, groupCost, newestFirst, normalized, perKg, perUnit, round4, spoolCost, typesCost, costOfUse } from './costing'
+import { amount, cents, groupCost, newestFirst, normalized, partsCost, perKg, perUnit, round4, spoolCost, stockValue, takeCost, typesCost, costOfUse, unitCost } from './costing'
 
 describe("the mocks' copy of Go costing", () => {
   it('rounds once to 4 places, half to even, keeping the sign', () => {
@@ -49,6 +49,42 @@ describe("the mocks' copy of Go costing", () => {
     expect(groupCost([], 'average')).toBeNull()
     expect(typesCost([{ number: 1, cost: '20' }, { number: 2, cost: '0' }], 'average', '25')).toBe('20.0000')
     expect(typesCost([{ number: 1, cost: null }], 'average', '25')).toBe('25.0000')
+  })
+
+  it('rounds a stock amount and a spread unit cost once to 6 places, half away from zero', () => {
+    expect(amount('3', '0.0000005')).toBe('0.000002')
+    expect(amount('-3', '0.0000005')).toBe('-0.000002')
+    expect(amount('2', '12.5')).toBe('25')
+    expect(unitCost('100', '3')).toBe('33.333333')
+    expect(unitCost('2', '3')).toBe('0.666667')
+  })
+
+  it('charges a take per unit from its known parts and says when a part is unknown', () => {
+    const parts = [
+      { qty: '10', unitCost: '5', unknown: false },
+      { qty: '5', unitCost: '7', unknown: false },
+    ]
+    expect(takeCost(parts, '15')).toEqual({ cost: '5.666667', unknown: false })
+    expect(takeCost([...parts, { qty: '5', unitCost: '0', unknown: true }], '20')).toEqual({ cost: '4.25', unknown: true })
+  })
+
+  it('values stock as each held lot rounded once, then summed', () => {
+    const lots = [
+      { qty: '3', unitCost: '0.0000005', unknown: false },
+      { qty: '3', unitCost: '0.0000005', unknown: false },
+    ]
+    // Each lot rounds to 0.000002 alone: 0.000004, not round(0.000003).
+    expect(stockValue(lots)).toEqual({ value: '0.000004', unknown: false })
+    expect(stockValue([{ qty: '1', unitCost: '0', unknown: true }])).toEqual({ value: '0', unknown: true })
+    expect(stockValue([])).toEqual({ value: '0', unknown: false })
+  })
+
+  it("sums an order item's parts from its known moves, whole minor units half away from zero", () => {
+    const use = { qty: '-2', unitCost: '12.25', unknown: false, open: true }
+    expect(partsCost([use])).toEqual({ cost: '24.5', whole: '25', unknown: false, open: true })
+    const back = { qty: '2', unitCost: '12.25', unknown: false, open: false }
+    expect(partsCost([{ ...use, open: false }, back])).toEqual({ cost: '0', whole: '0', unknown: false, open: false })
+    expect(partsCost([{ ...use, unknown: true }])).toEqual({ cost: '0', whole: '0', unknown: true, open: true })
   })
 
   it('orders price points by date, then when written, then id descending', () => {
