@@ -9,7 +9,7 @@ export const page = 'storefront'
 export const title = 'Storefront'
 export const order = 10
 
-/** #9591 — what the storefront's visitors may do: ask for a design, keep a cart, and render. */
+/** #9591 — how long the storefront keeps a visitor's cart, and how many renders visitors may start. */
 export function Component() {
   const form = useBackendSettings(id, (s) => fieldsOf(id, s))
   return (
@@ -17,7 +17,7 @@ export function Component() {
       form={form}
       id={id}
       title={title}
-      description="What visitors to the storefront may do, and how many renders they may start."
+      description="How long the storefront keeps an idle cart, and how many renders its visitors may start."
     >
       <RuntimeRows form={form} section={id} />
     </SavedSection>

@@ -488,12 +488,7 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'live-updates',
     kind: 'count',
   },
-  // #9591 — the storefront's visitors: design requests, idle carts and render limits.
-  {
-    name: 'storefront_requests_enabled',
-    section: 'storefront',
-    kind: 'bool',
-  },
+  // #9591 — the storefront's idle carts and its visitors' render limits.
   {
     name: 'storefront_draft_ttl_days',
     section: 'storefront',

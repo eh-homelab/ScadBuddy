@@ -35,6 +35,14 @@ describe('settings values', () => {
     expect(extraSpecs(settings).map((spec) => spec.name)).toEqual([])
     expect(fieldsOf('diagnostics', settings)).toEqual(['log_level'])
   })
+  it('keeps a field that a component saves on its own out of Diagnostics (#9591)', () => {
+    const seeded = {
+      ...settings,
+      sources: { ...settings.sources, storefront_materials: 'env', storefront_requests_enabled: 'env' },
+    } as Settings
+    expect(extraSpecs(seeded).map((spec) => spec.name)).toEqual([])
+    expect(fieldsOf('storefront', seeded)).not.toContain('storefront_requests_enabled')
+  })
   it('saves the event kinds as a JSON object of seconds, and refuses anything else (#9591)', () => {
     expect(baseline({ ...settings, event_log_retention_kinds: { job: 3600 } }, 'event_log_retention_kinds')).toBe(
       '{"job":3600}',
