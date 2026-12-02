@@ -631,7 +631,7 @@ describe('order tools (#4249)', () => {
     expect(tool('order_item_print').description).toContain('deposit_unpaid')
   })
 
-  it('sets or clears the shipping option, naming Settings → Orders (#5281)', async () => {
+  it('sets or clears the shipping option, naming Settings › Shop › Orders (#5281)', async () => {
     const sent: unknown[] = []
     server.use(
       http.put(`${BACKEND}/api/v1/orders/${ORDER}/shipping-option`, async ({ request }) => {
@@ -639,7 +639,7 @@ describe('order tools (#4249)', () => {
         return HttpResponse.json({ id: ORDER })
       }),
     )
-    expect(tool('order_shipping_option_set').description).toContain('Settings → Orders')
+    expect(tool('order_shipping_option_set').description).toContain('Settings › Shop › Orders')
     await tool('order_shipping_option_set').execute({ order_id: ORDER, option_id: 'pickup' }, ctx())
     await tool('order_shipping_option_set').execute({ order_id: ORDER, option_id: null }, ctx())
     expect(sent).toEqual([{ option_id: 'pickup' }, { option_id: null }])

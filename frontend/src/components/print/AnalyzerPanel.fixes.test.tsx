@@ -110,9 +110,9 @@ describe('AnalyzerPanel · fixes', () => {
     expect(screen.getByTestId('accepted-changes')).toHaveTextContent('1 accepted change goes with this print.')
   })
 
-  it('hands the dialog the accepted fixes by decision id (#284), and none once it unmounts', async () => {
+  it('hands the dialog the accepted fixes by decision id (#284), and null once it unmounts', async () => {
     setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
-    const reported: string[][] = []
+    const reported: (string[] | null)[] = []
     const { user, unmount } = renderPage(
       <AnalyzerPanel
         target={{ output_id: output.id }}
@@ -129,28 +129,9 @@ describe('AnalyzerPanel · fixes', () => {
 
     await waitFor(() => expect(reported.at(-1)).toHaveLength(1))
     expect(reported.at(-1)![0]).toMatch(/^[0-9a-f]{32}$/)
+    expect(reported[0]).toBeNull()
     unmount()
-    expect(reported.at(-1)).toEqual([])
-  })
-
-  // #9476 — a batch step, a quote and an item's print apply no fixes on the server.
-  it('offers no fix where the print applies none, and says an accepted one does not go with it', async () => {
-    setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
-    const { user, rerender } = renderPage(
-      <AnalyzerPanel target={{ output_id: output.id }} request={request()} />,
-    )
-    const row = await screen.findByTestId('diagnostic-SB9901')
-    await user.click(within(row).getByRole('button', { name: 'Preview fix: Record a timelapse' }))
-    const preview = await within(row).findByTestId('fix-preview-timelapse-on')
-    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Apply' })).toBeEnabled())
-    await user.click(within(preview).getByRole('button', { name: 'Apply' }))
-    await screen.findByTestId('accepted-changes')
-
-    rerender(<AnalyzerPanel target={{ output_id: output.id }} request={request()} fixesApply={false} />)
-    expect(screen.queryByRole('button', { name: /Preview fix/ })).toBeNull()
-    expect(screen.getByTestId('accepted-changes')).toHaveTextContent(
-      '1 accepted change does not go with this print: it applies no analyzer fixes.',
-    )
+    expect(reported.at(-1)).toBeNull()
   })
 
   it("applies a library file's fix (#1753) against that file", async () => {

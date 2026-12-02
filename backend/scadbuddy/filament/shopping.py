@@ -39,7 +39,7 @@ _TYPE_NAMES: Final = (
     " LEFT JOIN filament_brands b ON b.id = t.brand_id WHERE t.id = %s"
 )
 
-#: The stored setting (#6868, Settings → Filament): whether an empty spool adds its type.
+#: The stored setting (#6868, Settings > Filament): whether an empty spool adds its type.
 #: Stored only, on when it has no row; read in the emptying write's transaction.
 AUTO_ADD_SETTING: Final = "filament_shopping_auto_add_empty"
 #: What moved a spool into empty: its grams reached 0, or it was archived.

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 )
 
 // The purchasing activities and reads of K3 (#9006, plan Task 3): ports of
@@ -436,4 +438,42 @@ func TestThePurchasingAnswersMatchTheirGoldenFiles(t *testing.T) {
 	// (layer 5 of #9006), and backend/tests/inventory/test_go_answers.py reads the files
 	// of testdata/answers only.
 	matchGolden(t, filepath.Join("testdata", "answers", "purchasing"), want, all)
+}
+
+// pointAt adds a manual price point written at the time given.
+func pointAt(f *fixture, offerID, amount, on, at string) {
+	f.t.Helper()
+	if _, err := f.pool.Exec(context.Background(), `INSERT INTO offer_price_points (offer_id, price, currency, on_date, source, created_at)
+		VALUES ($1::uuid, $2::numeric, 'USD', $3::date, 'manual', $4::timestamptz)`, offerID, amount, on, at); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestAnOffersLatestPriceIsCostingsNewest(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Bambu Lab")
+	o := id(offer(f, sid, spoolType(f, "PLA-TIE", "Red", 1000), "T"))
+	for _, amount := range []string{"20", "21", "22"} {
+		pointAt(f, o, amount, "2026-11-02", "2026-11-02T10:00:00Z")
+	}
+	newest, err := costing.NewestPrices(context.Background(), f.pool, []string{o})
+	if err != nil || newest[0] == nil {
+		t.Fatalf("%v %v", newest, err)
+	}
+	if latest := f.read("/offers/"+o, 200)["latest_price"].(map[string]any); latest["id"] != newest[0].ID {
+		t.Fatalf("latest %v, costing %+v", latest, newest[0])
+	}
+	if first := listOf(f.read("/offers/"+o+"/prices", 200), "prices")[0]; first["id"] != newest[0].ID {
+		t.Fatalf("prices start %v, costing %+v", first, newest[0])
+	}
+}
+
+func TestAPricePerKgRoundsHalfToEven(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Bambu Lab")
+	twin := offer(f, sid, spoolType(f, "PLA-TWIN", "Red", 1000), "T", "pack_size", "2")
+	// 21.4001 / 2 packs / 1 kg is 10.70005: half to even is 10.7000.
+	if pp := price(f, id(twin), "21.4001", "2026-11-20"); pp["price_per_kg"] != "10.7" || pp["price_per_unit"] != "10.7" {
+		t.Fatalf("%v", pp)
+	}
 }

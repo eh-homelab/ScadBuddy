@@ -1,10 +1,11 @@
 import { useAiAvailability } from '../../../agent/chat/availability'
 import { MemorySettingsSetting } from '../../../components/MemorySettingsSetting'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'memory'
-export const area: AreaId = 'assistant'
+export const group: GroupId = 'assistant'
+export const page = 'memory'
 export const title = 'Memory'
 export const order = 100
 export const entries = [

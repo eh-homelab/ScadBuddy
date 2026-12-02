@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { SettingsRepo } from '../credentials.js'
 import { TOOL_SEARCH_MODES, type ToolSearchMode } from '../harness/toolSearch.js'
 
-// What a session turn's Claude Code is spawned with, set in Settings → Assistant → Runtime
+// What a session turn's Claude Code is spawned with, set in Settings › Assistant › Sessions & limits
 // beside the runtime settings (routes/sessionRuntime.ts) and stored in `ai_settings` under
 // these names. Unlike those, each one is read as a turn is assembled (turnRunner.ts) and is a
 // fingerprint input of the warm process (`FingerprintParts`), so a change recycles a warm

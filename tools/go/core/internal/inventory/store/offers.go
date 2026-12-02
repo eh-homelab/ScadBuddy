@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
@@ -57,7 +58,8 @@ func scanOffer(row pgx.Row, extra ...any) (wire.Offer, error) {
 	return o, nil
 }
 
-// withLatest sets each offer's latest price point.
+// withLatest sets each offer's latest price point: the one costing.NewestPrices chooses,
+// read whole.
 func withLatest(ctx context.Context, q Querier, offers []wire.Offer) error {
 	if len(offers) == 0 {
 		return nil
@@ -66,8 +68,20 @@ func withLatest(ctx context.Context, q Querier, offers []wire.Offer) error {
 	for i, o := range offers {
 		ids[i] = o.ID
 	}
-	points, err := collect(ctx, q, scanPricePoint, `SELECT DISTINCT ON (pp.offer_id) `+priceColumns+priceFrom+
-		` WHERE pp.offer_id = ANY($1::uuid[]) ORDER BY pp.offer_id, pp.on_date DESC, pp.created_at DESC, pp.id DESC`, ids)
+	newest, err := costing.NewestPrices(ctx, q, ids)
+	if err != nil {
+		return err
+	}
+	chosen := []string{}
+	for _, p := range newest {
+		if p != nil {
+			chosen = append(chosen, p.ID)
+		}
+	}
+	if len(chosen) == 0 {
+		return nil
+	}
+	points, err := collect(ctx, q, scanPricePoint, `SELECT `+priceColumns+priceFrom+` WHERE pp.id = ANY($1::uuid[])`, chosen)
 	if err != nil {
 		return err
 	}

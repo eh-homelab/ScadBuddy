@@ -65,30 +65,30 @@ describe('deadlines on a stepping wall clock (#1485)', () => {
     expect(firstText(result)).toMatchObject({ status: 'done' })
   })
 
-  const op = { id: 'op-1', kind: 'reprint', subject: 'archive:35', status: 'running', created_at: '2026-10-03T00:00:00Z' }
+  const op = { id: 'op-1', kind: 'timelapse_pull', subject: 'archive:35', status: 'running', created_at: '2026-10-03T00:00:00Z' }
 
   it('a command follows its operation though the wall clock jumps forward', async () => {
     let reads = 0
     server.use(
-      http.post(`${BACKEND}/api/v1/prints/35/reprint`, () => HttpResponse.json(op, { status: 202 })),
+      http.post(`${BACKEND}/api/v1/prints/35/timelapse/pull`, () => HttpResponse.json(op, { status: 202 })),
       http.get(`${BACKEND}/api/v1/operations/op-1`, () => {
         reads += 1
-        return HttpResponse.json(reads < 3 ? op : { ...op, status: 'succeeded', result: { queue_item_id: 51 } })
+        return HttpResponse.json(reads < 3 ? op : { ...op, status: 'succeeded', result: null })
       }),
     )
     steppingWallClock(HOUR)
-    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx({ commandFollowMs: 10_000 }))
+    const result = await runTool({ ...tool('pull_print_timelapse'), gated: false }, { archive_id: 35, filename: 'a.mp4' }, ctx({ commandFollowMs: 10_000 }))
     expect(result.isError).toBeFalsy()
-    expect(JSON.stringify(result.content)).toContain('51')
+    expect(JSON.stringify(result.content)).toContain('a.mp4')
   })
 
   it('a command stops following when its window ends though the wall clock jumps back', async () => {
     server.use(
-      http.post(`${BACKEND}/api/v1/prints/35/reprint`, () => HttpResponse.json(op, { status: 202 })),
+      http.post(`${BACKEND}/api/v1/prints/35/timelapse/pull`, () => HttpResponse.json(op, { status: 202 })),
       http.get(`${BACKEND}/api/v1/operations/op-1`, () => HttpResponse.json(op)),
     )
     steppingWallClock(-HOUR)
-    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx({ commandFollowMs: 50 }))
+    const result = await runTool({ ...tool('pull_print_timelapse'), gated: false }, { archive_id: 35, filename: 'a.mp4' }, ctx({ commandFollowMs: 50 }))
     expect(firstText(result)).toMatchObject({ status: 'running', operation_id: 'op-1' })
   }, 5_000)
 

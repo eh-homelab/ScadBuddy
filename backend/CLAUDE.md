@@ -258,14 +258,19 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   and `replate_3mf` keeps no room at send. A print that turns the tower on (its `prime_tower`
   or its `process_overrides`) gets room for one instead (`replate_3mf` `tower_on`), or a
   `PlateFitError` when it does not fit. Plate fit (`analyzers/builtin.py` SB4001) judges
-  the tower as the send does, by the file and `AnalysisRequest.prime_tower` (the run's
-  tower choice, `api/accepted_fixes.py` `analysis_request`). The tower is `render/plate.py`
+  the tower as the send does, by the file, the template's `print_settings` and
+  `AnalysisRequest`'s `prime_tower`, `print_sequence` and `process_overrides` (the run's,
+  `api/accepted_fixes.py` `analysis_request`), its "No sparse layers" by the send's own
+  `prime_tower.slice_no_sparse`. The tower is `render/plate.py`
   `tower_footprint` (#6735): Bambu Studio's own estimate from the plate's filaments, the prime
   volume and the height (a rib-wall square, 36 mm for two filaments on the H2C, 65 mm for
   eight), and with `wipe_tower_no_sparse_layers` the slicer's keep-out (about 100 mm on the
   H2C from objects taller than `nozzle_height`, `plate_profiles.py` `TOWER_KEEP_OUTS`).
   Arrange packs for that keep-out when its `prime_tower` asks for no sparse layers, and the
-  send keeps it when the file states it. The print dialog's own choice is judged before the
+  send keeps it, with the rod band (`TowerFootprint.rod_gap`), when the slice compacts the
+  tower (`send.Target.no_sparse_layers`, from `prime_tower.no_sparse_asked`: the print's
+  choice and process overrides over the template's, never the file's own value, which the
+  slice's process preset replaces). The print dialog's own choice is judged before the
   slice (#6758, `bambuddy/tower_check.py`, `print_run.check_tower`, the check's
   `PrintCheck.prime_tower`): the file laid out as the send lays it out, its towers judged by
   the tower the request chooses (`prime_tower`, `process_overrides`, the template's
@@ -529,7 +534,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   hosted-plugin create, change, publish and delete, and each `plugin-packages` write (install,
   re-pin, discard, approve, enable, delete), publishes `plugin_packages.changed`
   (`core/events.py` `PluginPackagesChanged`, the name only) on the realtime topic
-  `plugin-packages`, which Settings → Tools & plugins follows (#7460). A marketplace
+  `plugin-packages`, which Settings › Tools & plugins follows (#7460). A marketplace
   feed's packages are `ai_plugin_feed_packages` (#6933; a package's delete removes its rows),
   read by the agent through area `plugin-feeds` (`GET …/agent/plugin-feeds/{feed}`, the same
   module: each package at its current pin, whether it is approved, and a hosted one's version
@@ -760,8 +765,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   failed on the H2C, whose right nozzle reaches x 25..330, with "Found G-code in
   unprintable area" and T65535; the same file moved to x 75..255 sliced (measured
   2026-11-20, BambuStudio 02.08.02.61). It keeps its tower unless the target's extruders cannot reach it, it stands on
-  its plate's objects' box (#3770), or the file states "No sparse layers" and the tower is
-  inside that keep-out of them (#6735); the tower is judged at the size the slice builds,
+  its plate's objects' box (#3770), or the print asks for "No sparse layers" and the tower
+  is inside that keep-out or rod band of them (#6735, `send.Target.no_sparse_layers`); the tower is judged at the size the slice builds,
   `tower_footprint` with the file's filaments and rib wall (`towers_within_reach`, in
   `bambuddy/send.py` `_laid_out_for`). A sliced file, another
   slicer's, or one past the caps (`layout_of` `as_is`) prints as it is. The headless CLI
@@ -960,8 +965,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   space per catalog, a subtype's per material, filled by a trigger and `set_aliases`; every
   name lookup goes through `find_by_key` or `resolve_or_add`, the type match
   `SpoolTypeStore.match` included, #6706), `types.py`
-  (`effective()`: spool → type → subtype → material, the one resolver; a type links its
-  price-book row by identity, alpha included, and never rewrites a found row; a spool
+  (`effective()`: spool → type → subtype → material, the one resolver; a type's save
+  looks up its price-book row by identity, alpha included, and writes no book row; a spool
   overrides a type's `drying_temp_c` and `drying_hours` as any other value: a spool's
   `drying_defaults` and a `dried` event that leaves them out take the spool's, else the
   type's, else the subtype's, else the material's, #6720, R-6714-18; each type K row has a
@@ -991,7 +996,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `continued_from` and `continued_as`, 422 `continued_from_not_archived` otherwise;
   `detail()` is the spool page's read: tags, last tag and its holder, the
   grams `basis`, `in_use`, an archived spool's `closing`; `ledger()` pages every spool's events by an opaque `(at, seq)`
-  cursor; `low_stock` is computed per spool against its effective `low_stock_pct`, else the setting `filament_low_stock_pct` (20 by default, read once per call, before the store takes a pool connection, by its `defaults` reader (`FilamentDefaults`); the summary's `value_left` is Go's cost of each spool's grams left (`filament/values.py`), which falls back to `filament_default_cost_per_kg` when the spool's own cost and its type's are not above 0; Settings → Printing → Filament), `presets.py` (a spool's own presets and K values over its type's, by key; `preset_for` is exact, never a near nozzle; no key is `*`: the 0706Z migration made each `*` row one `migrated` row per model and nozzle, `drop_migrated` deletes them when a spool gets its first type; a ScadBuddy preset's row carries its mirror's Bambuddy id, `EffectivePreset.bambuddy_id`, and every path that hands a preset to Bambuddy sends `for_bambuddy()`), `sb_presets.py` (ScadBuddy's own filament presets, #7176, plan `docs/superpowers/plans/2026-11-23-scadbuddy-filament-presets.md`: `filament_presets`, each document a blob held by `filament_preset` per version, a changed document a new version of the same id; a binding names one by `sb-<id>` in `slicer_filament`, a foreign key through the generated `preset_id` column, refs in `slicing/own_presets.py`; Bambuddy's presets come in only by `import_presets` (`refresh_bambuddy` versions a `bambuddy` preset whose Bambuddy `updated_at` moved, `adopt_held` moves every binding that names a Bambuddy local preset to a ScadBuddy one, each from a `PresetSource`, `LivePresets` reading `GET /local-presets` itself; #7244, the owner's decisions of 2026-11-23: ScadBuddy owns the presets, Bambuddy is at most a mirror target or an import's source, and no copy is kept): in the spool refresh's `filament_bambuddy_pull` activity after the pull while `filament_sync.presets` is `bb_to_sb` or `two_way` (`spools/activities.py`, within the activity's deadline), by hand whatever the direction (`POST /filament/presets/bambuddy-import`, 409 `not_configured` or `instance_changed`, agent `filament_bambuddy_presets_import`), at the API's start for the bindings that still name a Bambuddy local id (`adopt_at_start`, from `slicing/component.py`, retried every `ADOPT_RETRY_S`, on one replica at a time (the session try-lock `ADOPT_LOCK`); nothing bound, or links recorded for another Bambuddy (`links_elsewhere_on`), no call); a 3DFP fetch writes ScadBuddy presets itself and adopts nothing (#7201); the native slicer reads them through `Profiles.own`, on the print worker over `…/print/own-presets`, area `own-presets`, `RemoteFilamentPresets`; Go core reads them for the Presets view (#7204), in `tools/go/core/internal/filamentpresets`, area `filament-presets`: Python has no handler for those three GET paths, and `tests/filament/test_filament_preset_vectors.py` writes `tests/fixtures/filament-preset-vectors.json` with `UPDATE_FILAMENT_PRESET_VECTORS=1` from Python's own `is_credential`, `strip_credentials` and the rule of `_changed_keys`, which the Go tests read, so a change to one of those needs the vectors rewritten and `.github/scripts/select-go.sh` names the file; its three writes (#7204, plan rulings R7, R11, R12, P16 to P18, P24) are the `library` activities of `preset_writes.py`: `filament_preset_copy`, `filament_preset_edit` and `filament_preset_mirror_again` (`PRESET_WRITE_ACTIVITIES`, listed by `main._preset_write_activities`), which Go's workflow `LibraryRun` runs, one attempt each, so Python has no route for them; each takes one JSON object and checks it in its body (`_parsed`), so a bad input is a non-retryable `invalid_input` and never a decode failure Temporal retries; a copy and an edit run their write through `idempotent_write` under the actor, the key and the preset (a repeat reads its stored reply first, `stored`; the same key with another body is `idempotency_key_reused`), take `lock_presets_on` and the row `FOR UPDATE`, refuse an edit of a preset that is not `manual` (`not_manual`) or not at `expected_version` (`version_moved`, with the current version), and keep the document as a blob first (`keep_document`; a blob kept for a refused write stays unheld and the sweep reclaims it); after the commit they send the preset (`mirror_pending`) bounded by `WRITE_MIRROR_TIMEOUT` (30 s), and `preset_mirror.mirror_again` bounded by `RESEND_TIMEOUT` (60 s) for a send again, which answers `sent`, `failed`, `busy`, `in_sync` or `pending` and refuses with `preset_not_found`, `not_mirrored`, `mirror_off`, `not_configured` or `instance_changed`; a timeout is `pending` and a mirror failure never fails the write; tests `tests/filament/test_preset_writes.py` and `test_preset_mirror.py`), `ledger.py` (`filament_spool_events`, the one source of grams left:
+  cursor; `low_stock` is computed per spool against its effective `low_stock_pct`, else the setting `filament_low_stock_pct` (20 by default, read once per call, before the store takes a pool connection, by its `defaults` reader (`FilamentDefaults`); the summary's `value_left` is Go's cost of each spool's grams left (`filament/values.py`), which falls back to `filament_default_cost_per_kg` when the spool's own cost and its type's are not above 0; Settings › Filament), `presets.py` (a spool's own presets and K values over its type's, by key; `preset_for` is exact, never a near nozzle; no key is `*`: the 0706Z migration made each `*` row one `migrated` row per model and nozzle, `drop_migrated` deletes them when a spool gets its first type; a ScadBuddy preset's row carries its mirror's Bambuddy id, `EffectivePreset.bambuddy_id`, and every path that hands a preset to Bambuddy sends `for_bambuddy()`), `sb_presets.py` (ScadBuddy's own filament presets, #7176, plan `docs/superpowers/plans/2026-11-23-scadbuddy-filament-presets.md`: `filament_presets`, each document a blob held by `filament_preset` per version, a changed document a new version of the same id; a binding names one by `sb-<id>` in `slicer_filament`, a foreign key through the generated `preset_id` column, refs in `slicing/own_presets.py`; Bambuddy's presets come in only by `import_presets` (`refresh_bambuddy` versions a `bambuddy` preset whose Bambuddy `updated_at` moved, `adopt_held` moves every binding that names a Bambuddy local preset to a ScadBuddy one, each from a `PresetSource`, `LivePresets` reading `GET /local-presets` itself; #7244, the owner's decisions of 2026-11-23: ScadBuddy owns the presets, Bambuddy is at most a mirror target or an import's source, and no copy is kept): in the spool refresh's `filament_bambuddy_pull` activity after the pull while `filament_sync.presets` is `bb_to_sb` or `two_way` (`spools/activities.py`, within the activity's deadline), by hand whatever the direction (`POST /filament/presets/bambuddy-import`, 409 `not_configured` or `instance_changed`, agent `filament_bambuddy_presets_import`), at the API's start for the bindings that still name a Bambuddy local id (`adopt_at_start`, from `slicing/component.py`, retried every `ADOPT_RETRY_S`, on one replica at a time (the session try-lock `ADOPT_LOCK`); nothing bound, or links recorded for another Bambuddy (`links_elsewhere_on`), no call); a 3DFP fetch writes ScadBuddy presets itself and adopts nothing (#7201); the native slicer reads them through `Profiles.own`, on the print worker over `…/print/own-presets`, area `own-presets`, `RemoteFilamentPresets`; Go core reads them for the Presets view (#7204), in `tools/go/core/internal/filamentpresets`, area `filament-presets`: Python has no handler for those three GET paths, and `tests/filament/test_filament_preset_vectors.py` writes `tests/fixtures/filament-preset-vectors.json` with `UPDATE_FILAMENT_PRESET_VECTORS=1` from Python's own `is_credential`, `strip_credentials` and the rule of `_changed_keys`, which the Go tests read, so a change to one of those needs the vectors rewritten and `.github/scripts/select-go.sh` names the file; its three writes (#7204, plan rulings R7, R11, R12, P16 to P18, P24) are the `library` activities of `preset_writes.py`: `filament_preset_copy`, `filament_preset_edit` and `filament_preset_mirror_again` (`PRESET_WRITE_ACTIVITIES`, listed by `main._preset_write_activities`), which Go's workflow `LibraryRun` runs, one attempt each, so Python has no route for them; each takes one JSON object and checks it in its body (`_parsed`), so a bad input is a non-retryable `invalid_input` and never a decode failure Temporal retries; a copy and an edit run their write through `idempotent_write` under the actor, the key and the preset (a repeat reads its stored reply first, `stored`; the same key with another body is `idempotency_key_reused`), take `lock_presets_on` and the row `FOR UPDATE`, refuse an edit of a preset that is not `manual` (`not_manual`) or not at `expected_version` (`version_moved`, with the current version), and keep the document as a blob first (`keep_document`; a blob kept for a refused write stays unheld and the sweep reclaims it); after the commit they send the preset (`mirror_pending`) bounded by `WRITE_MIRROR_TIMEOUT` (30 s), and `preset_mirror.mirror_again` bounded by `RESEND_TIMEOUT` (60 s) for a send again, which answers `sent`, `failed`, `busy`, `in_sync` or `pending` and refuses with `preset_not_found`, `not_mirrored`, `mirror_off`, `not_configured` or `instance_changed`; a timeout is `pending` and a mirror failure never fails the write; tests `tests/filament/test_preset_writes.py` and `test_preset_mirror.py`), `ledger.py` (`filament_spool_events`, the one source of grams left:
   the newest absolute reading, then the deltas after it (`basis()` returns that anchor and those
   deltas, and `grams_left()` is built on it); events carry their physical time,
   ordered by `(at, delta before reading, seq)` (a paired plate's `print_run` is skipped for its `bb_usage` row); a time-less event gets a clock-step guard because the WSL clock
@@ -1045,8 +1050,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   keeps it current: a `spool.changed`, `spool_type.changed` or `settings.changed` event
   past its cursor runs the `library` activity `price_book_import` once per batch, while
   the setting `price_book_auto_update` is on. Go's `inventory.Cost` (`internal/costing`)
-  gives each group's cost by `price_book_spool_cost`. A row whose `cost_source` is
-  `manual` keeps its cost (the import under `orders/` below).
+  gives each group's cost, and each priced type identity's (a type query), by
+  `price_book_spool_cost`. A row whose `cost_source` is `manual` keeps its cost (the
+  import under `orders/` below).
   The pull, widened (#6265 Task 9, plan `docs/superpowers/plans/2026-11-18-filament-bb-sync.md`
   Decisions 138-152): the pull reads `spool_rows(include_archived=True)` (on the print worker since #6772). A linked
   spool takes BB's archive and restore, K values (under `pulls(presets)`, a person's rows
@@ -1164,8 +1170,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
   API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`; for a confirm
   that answered 202, `inventory/confirm_fetches.py` on its `inventory_operation.changed`), and every
-  refusal is a 409 with Go's code and message. `invoice_money.py` (tax, shipping and cost per kg,
-  largest-remainder at four places) is read by the spool page and the metrics, and
+  refusal is a 409 with Go's code and message. `invoice_money.py` keeps `unit_cost`
+  only, for the spool page (#9301; the tax, shipping and per-kg arithmetic is Go's), and
   `shopping.py` keeps the shopping list's one Python write (R-K3-7; Go owns the list,
   `store/shopping.go`, and `/filament/shopping-list` forwards to it): #6868, an empty spool adds
   its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,
@@ -1688,7 +1694,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   dismissed row that a link names since is in no list, as an inbox row is.
   The activity repair restores `print_auto_import` rows from `print_auto_imports`
   (`activity/index.py` `_RepairSource`, keyed by `archive_id`, timed by `seen_at`). The
-  frontend: Settings → Printing's "Print watcher" (`pages/settings/sections/print-watcher.tsx`)
+  frontend: Settings › Printing › Print watcher (`pages/settings/sections/print-watcher.tsx`)
   and the Prints page's "Unsorted imports" (`components/prints/UnsortedImports.tsx`, which
   opens `ImportPrintDialog` with `start`, the watcher's recorded source chosen); mocks
   `src/mocks/features/printWatch.ts`.
@@ -2163,6 +2169,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`quote.py` `print_setup`: printer, path, `PrintChoices`, the `prime_tower`, `supports`,
   `print_sequence` and `process_overrides` (#2998) the body takes in `PrintRunRequest`'s shapes, which `operations.py`
   `preview_request` slices with) and `filament_plan`, null on a manual or archive quote.
+  Its `accepted_fixes` (#9492) are laid over that slice's request by `PreviewSlicer._fixed`
+  and over the item print's run by `accept_run`'s `amend`, both through
+  `api/accepted_fixes.py` `Fixes.of`, as a single print's run applies them; a quote recorded
+  before them reads as none (`_compared`).
   An item's print (`ItemPrintRequest`, `{}` included) takes every part of that setup and
   the spools it omits from the quote's (`printing.py` `QUOTED_SETUP`, `quoted_setup`;
   `operations.py` `filled`); one sent that differs is `requote_needed` with `reason`
@@ -2345,7 +2355,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   settings (`SettingsStore.read`, one
   query, no secret unsealed), and `_retax` writes nothing at 0 percent with no auto row.
   `PUT …/shipping-option` (`set_shipping_option`, `{option_id}`, null
-  for none) writes the order's one `shipping` charge from Settings → Orders'
+  for none) writes the order's one `shipping` charge from Settings › Shop › Orders'
   `storefront_shipping_options` while `draft` or `quoted`: an unknown id is 422 on
   `option_id`, an option that ships needs the shipping address
   (`shipping_address_required`), a pickup does not (gap 15), and `PATCH` does not clear
@@ -2393,7 +2403,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   price (`price_ready`), `open_payment_request` (`payment_requested`) and `add_shipment`
   (`shipped`) queue only when `storefront_mail_covers` (a live link and a ready
   mail config: `storefront_mail_host` and `storefront_mail_sender`), to the link's `sent_to`. The SMTP settings are env-seeded
-  `storefront_mail_*` (Settings → Storefront mail), a person's to change
+  `storefront_mail_*` (Settings › Shop › Customer mail), a person's to change
   (`api/settings.py` `MAIL_CONNECTION`, 403 `person_only`). One setting picks the TLS,
   `storefront_mail_tls`: `starttls` (the server must offer it; without it, a server
   failure, never plain), `implicit` (`SMTP_SSL`) or `none` (plain, only with no user:
@@ -2758,7 +2768,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   true); a group is the spools' effective names and `#RRGGBBAA` (#6316: an opaque and a
   translucent spool of one hue are two records), its `spool_ids` are spool numbers, and Go's
   `inventory.Cost` prices it (`InventoryCore.costs`, #9301), unless a person set the
-  record's cost (`filaments.cost_source` `manual`). `GET /filament/inventory` and
+  record's cost (`filaments.cost_source` `manual`). Its type pass (`spool_import.py`
+  `_type_pass`) links every unarchived spool type to its identity's record and makes or
+  prices a record that only priced types hold (a type's save writes no record).
+  `GET /filament/inventory` and
   `GET /filament/spools/{spool_id}/summary` (`api/filament.py`, `filament/inventory.py`
   `view`, `summary`) replace the removed `/farm/inventory` and `/farm/spools/{id}/summary`;
   they, and an item print's fill on the Bambuddy path, place a spool by the tray a
@@ -2779,7 +2792,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `alpha` 0), beside `alpha`, `extra_colours` (at most 8 stops) and `effect` (Bambuddy's
   `effect_type` set), all on `Filament` and the storefront's `PublicFilament`. The
   identity index holds `alpha` too (#6261, `20261115T0154Z_filaments_identity_alpha.sql`):
-  a spool type's book row (`filament/types.py` `_link_price_book`) is one per alpha.
+  a spool type's book row (`orders/spool_import.py` `_type_pass`) is one per alpha.
   `colour_source` is `import` or `manual`: a look sent by a person that differs from the
   record's makes it `manual`, and the import never sets a `manual` record's look;
   `colour_source: "import"` in a PATCH hands it back; the editor's "Use spool colour"
@@ -3219,7 +3232,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   removed nor added by hand (`purchase_cost_linked`), nor is one with an `invoice_line:`
   source (`invoice_line_cost_linked`), and its item's delete is
   `item_has_entries`, whose text names the decline. The handling fee is
-  `money.handling_minor`: Settings → Orders' `orders_purchase_fee_flat_minor` per
+  `money.handling_minor`: Settings › Shop › Orders' `orders_purchase_fee_flat_minor` per
   recorded purchase (only for an order in `orders_currency`) plus
   `orders_purchase_fee_percent` (0 to 100, two decimals) of their sum, rounded half up
   once, the row removed at 0; both settings are env-seeded and live, and neither the
@@ -3423,7 +3436,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `kek_missing`), `service.py` (`Payments`, what the routes call; `connect` refuses an
   account whose `Verified.currency` is not the shop's `orders_currency`,
   `CurrencyMismatchError`, 409 `currency_mismatch`, #5666, and keeps it on the row,
-  `payment_credentials.currency`, given back as `ProviderStatus.currency`; Settings →
+  `payment_credentials.currency`, given back as `ProviderStatus.currency`; Settings › Shop ›
   Payments warns when `orders_currency` moved away from it since, and the settings
   route does not refuse that move; a provider whose account takes one currency
   (`PaymentProvider.reports_currency`, Square's) with a row of no currency, connected

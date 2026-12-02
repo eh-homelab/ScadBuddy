@@ -641,6 +641,50 @@ function canonical(value: unknown): string {
   )
 }
 
+/**
+ * #9479 — each batch's Queue all still running, as core's `PrintBatch` workflow runs it:
+ * the positions it has yet to send. Each read of the batch sends the next one, so a
+ * test sees the files go out over the reads, as the dialog does.
+ */
+const queueRuns = new Map<string, number[]>()
+
+/** The batch as the API answers it: `queueing` while its Queue all runs. */
+const shown = (batch: PrintBatch): PrintBatch => ({ ...batch, queueing: queueRuns.has(batch.id) })
+
+/** One file's step of Queue all: its run started, its refusal, or that it has no choices. */
+function sendOne(batch: PrintBatch, position: number) {
+  const item = batch.items.find((row) => row.position === position)
+  if (!item || item.skipped || item.removed || item.outcome?.status === 'started') return
+  if (!item.request) {
+    item.outcome = { status: 'unchosen', run_id: null, detail: 'No choices were made for this file.', attempt: 0, stale: false }
+    return
+  }
+  const refused = libraryRefusal(item.library_file_id)
+  if (refused) refusedRequests.set(itemKey(batch.id, item.position), canonical(item.request))
+  else refusedRequests.delete(itemKey(batch.id, item.position))
+  item.outcome = refused
+    ? { status: 'refused', run_id: null, detail: `${item.filename} cannot be printed.`, attempt: 0, stale: false }
+    : { status: 'started', run_id: startLibraryRun(item.library_file_id, item.request).id, detail: null, attempt: 0, stale: false }
+}
+
+/** Open until every file kept has started, as the backend leaves it (#2718 review). */
+function settle(batch: PrintBatch) {
+  const kept = batch.items.filter((item) => !item.skipped && !item.removed)
+  if (kept.every((item) => item.outcome?.status === 'started')) batch.status = 'queued'
+}
+
+/** The next step of the batch's Queue all, if it runs; its finish after the last file. */
+function advance(batch: PrintBatch) {
+  const left = queueRuns.get(batch.id)
+  if (!left) return
+  const position = left.shift()
+  if (position !== undefined) sendOne(batch, position)
+  if (left.length === 0) {
+    queueRuns.delete(batch.id)
+    settle(batch)
+  }
+}
+
 /** Sets one file's outcome, as a Queue all the mock cannot make would (a `pending` answer). */
 export function setMockPrintBatchOutcome(batchId: string, position: number, outcome: BatchOutcome): void {
   const item = batches.get(batchId)?.items.find((row) => row.position === position)
@@ -659,6 +703,7 @@ function batchHandlers() {
         status: 'open',
         step: 0,
         created_at: new Date().toISOString(),
+        queueing: false,
         items: files.map((file, position) => ({
           position,
           library_file_id: file.library_file_id,
@@ -685,7 +730,9 @@ function batchHandlers() {
     ),
     http.get(`${base}/print/batches/:id`, ({ params }) => {
       const batch = found(params['id'])
-      return batch ? HttpResponse.json(batch) : missing()
+      if (!batch) return missing()
+      advance(batch)
+      return HttpResponse.json(shown(batch))
     }),
     http.put(`${base}/print/batches/:id/step`, async ({ params, request }) => {
       const batch = found(params['id'])
@@ -693,7 +740,7 @@ function batchHandlers() {
       const { step } = (await request.json()) as { step: number }
       if (step > batch.items.length) return problem(422, 'Unprocessable Content', 'The batch print has no such step.')
       batch.step = step
-      return HttpResponse.json(batch)
+      return HttpResponse.json(shown(batch))
     }),
     http.put(`${base}/print/batches/:id/items/:position`, async ({ params, request }) => {
       const batch = found(params['id'])
@@ -716,28 +763,24 @@ function batchHandlers() {
         problems: choice.problems ?? [],
       })
       if (choice.step != null) batch.step = choice.step
-      return HttpResponse.json(batch)
+      return HttpResponse.json(shown(batch))
     }),
     http.post(`${base}/print/batches/:id/queue`, ({ params }) => {
       const batch = found(params['id'])
       if (!batch) return missing()
-      for (const item of batch.items) {
-        if (item.skipped || item.removed || item.outcome?.status === 'started') continue
-        if (!item.request) {
-          item.outcome = { status: 'unchosen', run_id: null, detail: 'No choices were made for this file.', attempt: 0, stale: false }
-          continue
-        }
-        const refused = libraryRefusal(item.library_file_id)
-        if (refused) refusedRequests.set(itemKey(batch.id, item.position), canonical(item.request))
-        else refusedRequests.delete(itemKey(batch.id, item.position))
-        item.outcome = refused
-          ? { status: 'refused', run_id: null, detail: `${item.filename} cannot be printed.`, attempt: 0, stale: false }
-          : { status: 'started', run_id: startLibraryRun(item.library_file_id, item.request).id, detail: null, attempt: 0, stale: false }
-      }
-      // Open until every file kept has started, as the backend leaves it (#2718 review).
       const kept = batch.items.filter((item) => !item.skipped && !item.removed)
-      if (kept.every((item) => item.outcome?.status === 'started')) batch.status = 'queued'
-      return HttpResponse.json(batch)
+      if (kept.length === 0) {
+        return problem(422, 'Unprocessable Content', 'Every file is skipped or removed, so there is nothing to queue.')
+      }
+      const left = kept.filter((item) => item.outcome?.status !== 'started')
+      if (left.length === 0) {
+        // Every kept file has started: queued at once, with no workflow.
+        settle(batch)
+        return HttpResponse.json(shown(batch))
+      }
+      // Sent again while it runs, it joins that run.
+      if (!queueRuns.has(batch.id)) queueRuns.set(batch.id, left.map((item) => item.position))
+      return HttpResponse.json(shown(batch), { status: 202 })
     }),
     http.delete(`${base}/print/batches/:id`, ({ params }) => {
       const batch = found(params['id'])
@@ -830,6 +873,7 @@ export function reset(): void {
   for (const added of uploads.splice(0)) libraryFiles.splice(libraryFiles.indexOf(added), 1)
   lastQueued.clear()
   batches.clear()
+  queueRuns.clear()
   refusedRequests.clear()
   trashed.clear()
   removed.clear()

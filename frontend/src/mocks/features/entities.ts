@@ -49,6 +49,13 @@ function seededSchemas(): Record<string, Record<string, unknown>> {
           description: 'Usual unit °C. Usual test ISO 75; give the load in the method, such as ISO 75 at 0.45 MPa.',
         },
         impact_strength: { type: 'number', title: 'Impact strength', description: 'Usual unit kJ/m². Usual test ISO 179 (Charpy).' },
+        // #8071, `20261202T0832Z_material_use_keys.sql`: the use flags the material filters read.
+        fibre_reinforced: { type: 'boolean', title: 'Fibre-reinforced', description: 'Filled with carbon, glass or another fibre (CF, GF).' },
+        flame_retardant: { type: 'boolean', title: 'Flame retardant', description: 'Made to resist burning. Give the rating, such as UL 94 V-0, in a note.' },
+        esd_safe: { type: 'boolean', title: 'ESD safe', description: 'Dissipates static charge, for electronics.' },
+        soluble: { type: 'boolean', title: 'Soluble', description: 'Dissolves in water or another solvent, as support material does.' },
+        food_contact: { type: 'boolean', title: 'Food contact', description: 'The maker states the filament is safe for food contact.' },
+        uv_resistant: { type: 'boolean', title: 'UV resistant', description: 'Keeps its strength and colour in sunlight.' },
       },
     },
   }
@@ -555,11 +562,20 @@ export const handlers = [
     const kind = String(params.kind)
     if (kind === PRINT_ARCHIVE) return noProperties(request, kind)
     const found: Record<string, Record<string, PropertyValue>> = {}
+    // #8071: `?detail=true` adds each value's detail, as `api/entity_properties.py` does: a value
+    // with no detail is left out, and so is each unknown part of a detail.
+    const detailed = new URL(request.url).searchParams.get('detail') === 'true'
+    const details: Record<string, Record<string, Record<string, string>>> = {}
     for (const [entity, list] of entityMock.properties) {
       const parts = entityParts(entity)
-      if (parts.kind === kind && list.length) found[parts.ref] = Object.fromEntries(list.map((p) => [p.key, p.value]))
+      if (parts.kind !== kind || !list.length) continue
+      found[parts.ref] = Object.fromEntries(list.map((p) => [p.key, p.value]))
+      for (const p of list) {
+        const detail = Object.fromEntries(Object.entries({ unit: p.unit, method: p.method, basis: p.basis }).filter(([, v]) => v != null)) as Record<string, string>
+        if (Object.keys(detail).length) (details[parts.ref] ??= {})[p.key] = detail
+      }
     }
-    return HttpResponse.json({ properties: found })
+    return HttpResponse.json(detailed ? { properties: found, details } : { properties: found })
   }),
   http.get('/api/v1/entity-kinds/:kind/property-schema', ({ request, params }) => {
     const kind = String(params.kind)

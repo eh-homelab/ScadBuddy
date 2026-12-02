@@ -53,7 +53,7 @@ by its unique index and compares as a hash only.
   agent's CRUD areas, `/mcp` answers 503 before any token is looked at (`app.ts`).
   `FailClosedTokenStore` verifies nothing. The same store is the fallback when
   the auth settings cannot be read (`resolveAuth()` in `mcp/http.ts`).
-- **Minting, listing and revoking** are Settings → MCP access → **Tokens** (shown only
+- **Minting, listing and revoking** are Settings › Access & security › MCP access › **Tokens** (shown only
   where `useAiAvailability()` says AI is available, that is, once a Claude credential is saved)
   ([`frontend/src/components/McpTokensSection.tsx`](../../frontend/src/components/McpTokensSection.tsx))
   over `/api/v1/ai/mcp-tokens`
@@ -885,7 +885,7 @@ A turn that loads an allowed pin also gets two more things:
   a package could name them). So an MCP-origin principal that holds `write` can schedule later
   turns, or a Workflow's agents, that spend the session's budget with no human approval. A
   session keeps at most 10 background tasks. An admin who wants a person to approve each call
-  sets those items to `outward` in Settings → Tools & plugins. A session a flow run started or
+  sets those items to `outward` in Settings › Tools & plugins. A session a flow run started or
   forked and a Workflow agent's chat (and any session they start or fork, and a fork of any
   of them) get none of the background built-ins (`ai_sessions.background_tools`), and neither
   does a turn a flow run or such a session sends to another session (`ai_sessions.turn_flow`).
@@ -951,7 +951,7 @@ The user decides what the assistant may use, and the table `ai_access` holds it.
 design is [spec §4](../superpowers/specs/2026-10-18-settings-and-tool-access-design.md).
 [operating.md](operating.md#tool-access-ai_access-2171) lists the sources and rows.
 
-- **Who writes.** Only the user, in Settings → Tools & plugins. Every write is a
+- **Who writes.** Only the user, in Settings › Tools & plugins. Every write is a
   user-only settings write (`uiRequestProblem` in `agent/src/routes/guard.ts`), and the
   store audits it (`agent/src/access/store.ts`). The agent cannot change its own access
   (spec §4.1).
@@ -987,7 +987,7 @@ only as a remote plugin, Microsoft's Playwright MCP
 ([headless-browser.md](headless-browser.md)), so it gets exactly what any remote plugin
 gets:
 
-- Its tools are `outward` until an admin tiers them in Settings → Tools & plugins, so every call
+- Its tools are `outward` until an admin tiers them in Settings › Tools & plugins, so every call
   parks for a human until then. Those tiers and the tool switches are the plugin's own
   `ai_access` rows (`remote:<name>`, spec §4.2); the dropped `ai_plugins.tool_tiers` and
   `disabled_tools` decide nothing.
@@ -1203,7 +1203,7 @@ between check and connect reaches nothing new. A redirect to a private host othe
   (spec §4.2); anything but a stored `off` is on. It is set through
   `PUT /api/v1/ai/capabilities/builtin:http` (`agent/src/routes/capabilities.ts`),
   behind `uiRequestProblem` like the other AI settings writes, and the write is audited
-  as a `settings` row. The old `/api/v1/ai/settings/http-request` route is gone (#4828). Settings → Tools & plugins shows it.
+  as a `settings` row. The old `/api/v1/ai/settings/http-request` route is gone (#4828). Settings › Tools & plugins shows it.
 
 ## Workflow scripts (#2393)
 
@@ -1414,7 +1414,7 @@ its decider as the principal.
 - **Reading it.** `GET /api/v1/ai/audit` (`routes/audit.ts`) behind `uiReadProblem`,
   newest first, filtered by kind, outcome, surface, action, session, principal and time,
   paged by an id cursor (`next` → `before`). `PUT /api/v1/ai/audit/settings` behind
-  `uiRequestProblem`. The UI is Settings → Audits → **AI activity**
+  `uiRequestProblem`. The UI is Settings › Access & security › Audit log › **AI activity**
   ([`frontend/src/components/audits/AiActivityLog.tsx`](../../frontend/src/components/audits/AiActivityLog.tsx)).
 - **Recording never blocks the action.** A failed insert goes to the log
   (`onError`); refusing to act would let a database blip stop every session, and the
@@ -1531,8 +1531,8 @@ process, over `/mcp` and as a Temporal activity, all sharing one limiter):
   slot count against it as if started, and a waiting render is checked again when it
   starts, so a burst cannot queue past the cap.
 
-The numbers are a setting (`ai_settings.render_limits`, Settings → "Assistant render
-limits", `GET`/`PUT /api/v1/ai/settings/render-limits` in
+The numbers are a setting (`ai_settings.render_limits`, Settings › Assistant › Sessions & limits
+(Render limits), `GET`/`PUT /api/v1/ai/settings/render-limits` in
 [`routes/renderLimits.ts`](../../agent/src/routes/renderLimits.ts)), written only
 through the UI-origin gate (`uiRequestProblem`, audited as the browser user) and
 validated (integers in range; a stored value out of range falls back to its default).

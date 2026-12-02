@@ -24,6 +24,8 @@ export function quotedSeed(quote: Quote | undefined): PrintRunRequest | null {
     ...(setup.process_overrides ? { process_overrides: setup.process_overrides } : {}),
     // #9179: and its filament settings by key (#9230).
     ...(setup.filament_settings ? { filament_settings: setup.filament_settings } : {}),
+    // #9492: and the accepted analyzer fixes it sliced with.
+    ...(setup.accepted_fixes?.length ? { accepted_fixes: setup.accepted_fixes } : {}),
     ...(quote.part_settings ? { part_settings: quote.part_settings as PartSettingsMap } : {}),
   } as PrintRunRequest
 }
@@ -38,4 +40,5 @@ type QuotedSetup = {
   print_sequence?: PrintRunRequest['print_sequence'] | null
   process_overrides?: PrintRunRequest['process_overrides'] | null
   filament_settings?: PrintRunRequest['filament_settings'] | null
+  accepted_fixes?: string[] | null
 }

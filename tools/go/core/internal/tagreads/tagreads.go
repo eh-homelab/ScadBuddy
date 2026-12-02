@@ -3,8 +3,10 @@
 //
 // It answers POST /api/v1/filament/tags/reads, the one input path of every tag read (spec
 // 2026-11-26-bambu-tag-scan-design.md G2). A body with no mifare_blocks (an NDEF read) goes to
-// Python as it is, without its photo and position; core adds the read's history row (ndef) and,
-// when the answer is bind_or_create, the ranked candidates (#8472) to Python's answer. A body
+// Python as it is, without its photo and position; core adds the read's history row (ndef), an
+// OpenPrintTag record's decoded openprinttag and its payload as the row's dump (openprinttag.go,
+// #8067), and, when the answer is bind_or_create, the ranked candidates (#8472) and, for an
+// OpenPrintTag tag, a draft to Python's answer. A body
 // with read_id (#8244) names a paired device's
 // read in place of the read's own fields: core puts the read's dump in the body first
 // (fromDevice), then goes on as for an inline read. For a MIFARE read it:
@@ -29,7 +31,8 @@
 // is never written.
 //
 // It also answers GET /api/v1/filament/tags/{id}/dump, the tag's raw dump (raw_blob) from the
-// blob store (dump.go, #8271).
+// blob store (dump.go, #8271), and POST /api/v1/filament/tags/openprinttag/consumed-weight, the
+// plan of an OpenPrintTag tag's consumed-weight write (consumed.go, #8067).
 package tagreads
 
 import (
@@ -93,7 +96,8 @@ type Reads struct {
 	Upstream http.Handler
 }
 
-// Public are the area's public routes.
+// Public is the area's public routes: the read, a tag's raw dump, and the OpenPrintTag
+// write plan (#8067).
 func (s *Reads) Public() map[string][]auth.Public {
 	return map[string][]auth.Public{Area: {{
 		Pattern: "POST " + Path,
@@ -103,6 +107,10 @@ func (s *Reads) Public() map[string][]auth.Public {
 		Pattern: "GET " + DumpPath,
 		Route:   auth.Route{Class: "api", Template: DumpPath},
 		Handler: http.HandlerFunc(s.dumpOf),
+	}, {
+		Pattern: "POST " + ConsumedPath,
+		Route:   auth.Route{Class: "api", Template: ConsumedPath},
+		Handler: http.HandlerFunc(s.consumed),
 	}}}
 }
 
@@ -229,6 +237,12 @@ func (s *Reads) ndef(w http.ResponseWriter, r *http.Request, fields map[string]j
 	if answer == nil {
 		return
 	}
+	// An OpenPrintTag record (#8067): its decoded fields go in the answer, and its payload in
+	// the history row's dump.
+	opt := openPrintTagOf(fields)
+	if opt != nil && opt.tag != nil {
+		answer["openprinttag"], _ = json.Marshal(opt.tag)
+	}
 	var tag struct {
 		ID *string `json:"id"`
 	}
@@ -248,19 +262,49 @@ func (s *Reads) ndef(w http.ResponseWriter, r *http.Request, fields map[string]j
 		if uid != nil {
 			row.uid = CleanUID(*uid)
 		}
+		if opt != nil {
+			// The row holds the payload, decoded or not, so a later decoder can read it again.
+			if key, err := s.storeOpt(ctx, opt, row.uid, tagType); err != nil {
+				slog.WarnContext(ctx, "an OpenPrintTag read's payload could not be stored; its row holds none", "error", err)
+			} else {
+				row.dumpKey = key
+			}
+			if opt.tag != nil {
+				row.decoded, _ = json.Marshal(opt.tag)
+			}
+		}
 		if id, err := appendRead(ctx, s.Pool, row); err != nil {
 			// Python's read is committed; the answer stands without its history row.
 			slog.ErrorContext(ctx, "a tag read's history row could not be written", "error", err)
 		} else {
 			answer["tag_read_id"], _ = json.Marshal(id)
+			if row.dumpKey != "" {
+				answer["dump_key"], _ = json.Marshal(row.dumpKey)
+			}
 		}
 	}
 	if tag.ID != nil && isNull(answer["spool"]) && string(answer["next"]) == `"bind_or_create"` {
+		if opt != nil && opt.tag != nil && isNull(answer["draft"]) {
+			if draft, err := optDraftOf(ctx, s.Pool, opt.tag); err != nil {
+				slog.WarnContext(ctx, "an OpenPrintTag tag's draft could not be read; the answer has none", "error", err)
+			} else if draft != nil {
+				answer["draft"], _ = json.Marshal(draft)
+			}
+		}
 		// The spools the tag may belong to, from what its records decode to (#8472). The read
 		// stands without them.
 		subtypeID, weightG := draftFacts(ctx, answer["draft"])
 		f := tagFacts{tagID: *tag.ID, subtypeID: subtypeID, weightG: weightG}
 		f.material, f.colour = decodedFacts(ctx, answer["decoded"])
+		if opt != nil {
+			material, colour := optFacts(opt.tag)
+			if f.material == "" {
+				f.material = material
+			}
+			if f.colour == nil {
+				f.colour = colour
+			}
+		}
 		if found, err := candidatesOf(ctx, s.Pool, f); err != nil {
 			slog.WarnContext(ctx, "an NDEF tag's candidate spools could not be read; the answer has none", "error", err)
 		} else {

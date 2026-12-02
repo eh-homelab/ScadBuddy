@@ -29,7 +29,7 @@ fleetd scan                      # a dry run: print what run would send, and sen
 ```
 
 Run it as a systemd **user** service, for the user who runs Claude Code. Make a personal
-access token of scope `fleet` in ScadBuddy (Settings → System → Access tokens, #8041). Put
+access token of scope `fleet` in ScadBuddy (Settings › Access & security › Tokens, #8041). Put
 it in a file that only you can read:
 
 ```bash
@@ -180,8 +180,8 @@ sends nothing, uploads nothing and needs no token.
 
 ## Uploads are off by default
 
-fleetd uploads no file unless core's setting `fleet_session_files_upload` (Settings →
-Administration, "Upload fleet session files") is on. It reads the setting once, at start:
+fleetd uploads no file unless core's setting `fleet_session_files_upload` (Settings ›
+System › Administration, "Upload fleet session files") is on. It reads the setting once, at start:
 `GET /api/v1/internal/crud/fleet-rotator/settings`, which answers
 `{"session_files_upload": bool, "capture_logins": bool}` (core's README, "A session's files").
 A transient failure (no answer, a 5xx, a 429) is tried again, up to 5 times, from 1 s to 8 s
@@ -595,7 +595,7 @@ many commands wait. Only when that count is above zero does fleetd list them
    never run twice.
 
 The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
-read (it logs "the rotator is off"). `--no-rotate` does not stop them; `--no-tmux` does.
+read (it logs "the rotator is off", and then that tmux commands are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
 
 ## What it writes
 

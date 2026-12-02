@@ -45,7 +45,7 @@ import { Input } from '@/components/ui/input'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { FieldBadge, RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings, type BackendSettings } from '../useBackendSettings'
 import {
   FETCH_NOZZLES,
@@ -61,7 +61,8 @@ import {
 } from '../values'
 
 export const id = 'filament'
-export const area: AreaId = 'printing'
+export const group: GroupId = 'filament'
+export const page = 'filament'
 export const title = 'Filament'
 export const order = 30
 
@@ -208,7 +209,7 @@ function importProblem(cause: unknown): ReactNode {
     return (
       <>
         No Bambuddy is set up. Add its address and API key in{' '}
-        <AppLink href="/settings/general#connection" className={LINK}>
+        <AppLink href="/settings/bambuddy/connection#connection" className={LINK}>
           Connection
         </AppLink>
         , then try again.
@@ -440,7 +441,7 @@ function runProblem(cause: unknown): ReactNode {
     return (
       <>
         No Bambuddy is set up. Add its address and API key in{' '}
-        <AppLink href="/settings/general#connection" className={LINK}>
+        <AppLink href="/settings/bambuddy/connection#connection" className={LINK}>
           Connection
         </AppLink>
         , then try again.
@@ -1216,7 +1217,7 @@ export function Component() {
         <p id="filament-currency" className="text-sm">
           <span className="sb-num font-medium">{form.settings.orders_currency}</span>
           {' · '}
-          <AppLink href="/settings/printing#orders" className={LINK}>
+          <AppLink href="/settings/shop/orders#orders" className={LINK}>
             Change it in Orders
           </AppLink>
         </p>

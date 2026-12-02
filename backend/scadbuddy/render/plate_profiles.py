@@ -293,3 +293,27 @@ TOWER_KEEP_OUTS: dict[str, tuple[float, float, float]] = {
     "Bambu Lab X1E": (68.0, 4.2, 0.4),
     "Bambu Lab X2D": (60.0, 4.0, 0.4),
 }
+
+#: ``printer_model`` -> ``extruder_clearance_dist_to_rod``, mm, from each model's
+#: "0.4 nozzle" machine preset and the presets it inherits (Bambu Studio v02.08.02.61,
+#: read 2026-12-02). With ``wipe_tower_no_sparse_layers`` an object taller than
+#: ``extruder_clearance_height_to_rod`` (:data:`CLEARANCES`) must not share the prime
+#: tower's Y band: the tower's box and the object's box, each grown by half this on Y,
+#: must not overlap (``compacted_wipe_tower_clearance`` in ``Print.cpp``). An object
+#: taller than ``extruder_clearance_height_to_lid`` is refused anywhere.
+ROD_DISTANCES: dict[str, float] = {
+    "Bambu Lab A1": 56.5,
+    "Bambu Lab A1 mini": 56.5,
+    "Bambu Lab A2L": 56.5,
+    "Bambu Lab H2C": 50.0,
+    "Bambu Lab H2D": 50.0,
+    "Bambu Lab H2D Pro": 50.0,
+    "Bambu Lab H2S": 56.0,
+    "Bambu Lab P1P": 33.0,
+    "Bambu Lab P1S": 33.0,
+    "Bambu Lab P2S": 36.5,
+    "Bambu Lab X1": 33.0,
+    "Bambu Lab X1 Carbon": 33.0,
+    "Bambu Lab X1E": 33.0,
+    "Bambu Lab X2D": 33.0,
+}

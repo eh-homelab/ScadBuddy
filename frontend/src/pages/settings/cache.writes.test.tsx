@@ -10,13 +10,13 @@ import { enter, region, renderSettingsShell } from './testing'
 /**
  * #4776, #4803…#4839 — the order of saves, resets and reads, through two real sections
  * (Connection and Rendering) in the shell, which offers "Load the latest". Rendering is
- * moved into General here, so both are in the one area shown.
+ * moved onto Bambuddy › Connection here, so both are on the one page shown.
  */
 const SECTIONS: readonly SettingsSection[] = SECTION_REGISTRY.filter(
   (section) => section.id === 'connection' || section.id === 'rendering',
-).map((section) => ({ ...section, area: 'general' }))
+).map((section) => ({ ...section, group: 'bambuddy' as const, page: 'connection' }))
 
-const renderSaves = () => renderSettingsShell(SECTIONS, { route: '/settings/general' })
+const renderSaves = () => renderSettingsShell(SECTIONS, { route: '/settings/bambuddy/connection' })
 
 /** The form seeds itself from the server, so wait for the URL to arrive. */
 async function seeded() {

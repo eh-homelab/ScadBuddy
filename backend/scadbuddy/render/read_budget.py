@@ -138,7 +138,7 @@ class ReadBudget(BaseModel):
             )
         return (
             f"the 3MF {found}, past the {budget} read"
-            f" budget; raise it under Settings → Projects & files ({env_name(budget)}, at"
+            f" budget; raise it under Settings > Library > Projects & files ({env_name(budget)}, at"
             f" most {CEILINGS[budget]:,}) or for one request (its read_budget.{budget},"
             f" or ?{budget}= on a GET)"
         )

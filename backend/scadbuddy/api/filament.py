@@ -213,11 +213,11 @@ from scadbuddy.filament.types import (
     names_preset,
 )
 from scadbuddy.inventory.component import InventoryComponent, InventoryDep
+from scadbuddy.inventory.pricer import Pricer, spool_pricer
 from scadbuddy.library.settings_store import SettingsStore, StoredSettings
 from scadbuddy.operations.component import OperationsDep
 from scadbuddy.operations.kinds import waiting_on_bambuddy
 from scadbuddy.orders.actor import current_actor
-from scadbuddy.orders.costs import Pricer, spool_pricer
 from scadbuddy.orders.store import FilamentExistsError
 from scadbuddy.printers.component import PrintersDep
 from scadbuddy.profile_fetch.wire import (
@@ -706,10 +706,11 @@ async def list_types(filament: FilamentDep, include_archived: bool = False) -> l
         "row of that name or alias, else a new row of that name (a subtype of the type's "
         "material), added unchecked in the type's transaction (docs/superpowers/specs/"
         "2026-11-21-inventory-and-purchasing-design.md §6.3b): a refused type "
-        "adds no row (#8228). An effect is never added. With a "
-        "`cost_per_kg` it also writes the price book row of its material, subtype, brand, "
-        "colour and alpha (`filament_id`), which takes its stops and effect when it is new "
-        "(#6209). A type made has no preset, so nothing is filled yet: it is filled from its "
+        "adds no row (#8228). An effect is never added. `filament_id` names the price book "
+        "row of the type's identity (material, subtype and brand names, colour and alpha), "
+        "`null` when the book has none; the type writes no book row. The price book import "
+        "adds a priced type's row, with the type's stops and effect, and prices it "
+        "(#9301). A type made has no preset, so nothing is filled yet: it is filled from its "
         "slicer profile when its first presets arrive (`PUT /filament/types/{type_id}/presets`, "
         "or a 3DFP preset fetch's import, #6714). 409 when an "
         "unarchived type has the code, 422 for a bad field, a row it "
@@ -842,8 +843,10 @@ async def get_type(filament: FilamentDep, type_id: UUID) -> m.SpoolTypeDetail:
         "required properties are not all filled after the save (a patch that sends only "
         "`archived` is not checked); nothing is written (#7703). "
         "Only the fields sent change; `null` clears a nullable one. `archived: true` takes "
-        "the type off the lists and frees its code, `false` puts it back. A priced type "
-        "keeps its price book row in step. 404 for no such type, 409 when another "
+        "the type off the lists and frees its code, `false` puts it back. A change of cost, "
+        "material, subtype, brand or `rgba` sets `filament_id` to the price book row of the "
+        "type's identity (`null` for none) and writes no book row: the price book import "
+        "adds and prices it (#9301). 404 for no such type, 409 when another "
         "unarchived type has the code, 422 for a bad field."
     ),
 )
@@ -873,10 +876,10 @@ async def patch_type(
     response_model=m.SpoolType,
     summary="Set a spool type's cost",
     description=(
-        "Only `cost_per_kg` (`null` clears it), written as `PATCH` writes it, price book "
-        "row included. Not checked for required properties (#7703): a one-field action, so "
-        "a type its required keys leave incomplete can still take a price. 404 for no such "
-        "type, 422 for a bad cost."
+        "Only `cost_per_kg` (`null` clears it), written as `PATCH` writes it: the price "
+        "book import prices the type's book row (#9301). Not checked for required "
+        "properties (#7703): a one-field action, so a type its required keys leave "
+        "incomplete can still take a price. 404 for no such type, 422 for a bad cost."
     ),
 )
 async def put_type_cost(
@@ -1601,11 +1604,18 @@ async def sync_ams_weights(filament: FilamentDep, caller: CallerDep) -> m.AmsSyn
         "shows: the `tag` bound now, the `last_tag` it had before and the number of the "
         "spool that holds that one (`held_by`), its effective `presets` and `k_values`, the "
         "`basis` of its `grams_left` (the anchor reading and the deltas taken off it), and "
-        "`in_use` (it has printed, so it is archived rather than deleted). 404 for none."
+        "`in_use` (it has printed, so it is archived rather than deleted). Its "
+        "`type_suppliers` carry each product's newest price point, its `price_per_kg` and "
+        "its `currency`, from ScadBuddy's costing service; when that service does not answer "
+        "the read still succeeds, the three are null and `prices_unknown` is true. 404 for "
+        "none."
     ),
 )
-async def get_spool(filament: FilamentDep, spool_id: UUID) -> m.SpoolDetail:
-    found = await asyncio.to_thread(filament.spools.detail, spool_id)
+async def get_spool(
+    filament: FilamentDep, inventory: InventoryDep, spool_id: UUID
+) -> m.SpoolDetail:
+    prices = spool_pricer(inventory.core, "the suppliers' prices are unknown")
+    found = await asyncio.to_thread(filament.spools.detail, spool_id, prices.newest)
     if found is None:
         raise _no_spool(spool_id)
     return found
@@ -2891,9 +2901,10 @@ async def get_material_number_stats(
         "0) come to per kg of filament when each spool holds `net_weight_g` grams: "
         "`cost_per_kg` with all three in (what an invoice line gives its spools), and "
         "`price_per_kg` with shipping out (a price point's basis). Money is a decimal string "
-        "of at most four places, the results rounded half up to four, in `currency`, the "
-        "shop's (`orders_currency`). It writes nothing. 422 for an unknown parameter, an "
-        "amount out of bounds or a cost per kg of 10^8 or more (`cost_too_high`). Go's "
+        "of at most four places, the results rounded once to four places, half to even, in "
+        "`currency`, the shop's (`orders_currency`). It writes nothing. 422 for an unknown "
+        "parameter, an amount out of bounds or a cost per kg of 10^8 or more "
+        "(`cost_too_high`). Go's "
         "`/inventory/cost-per-unit` with `uom=g` works it out."
     ),
 )

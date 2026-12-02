@@ -180,10 +180,10 @@ func nonNil(v []int) []int {
 }
 
 // setTypeCost gives the spool type of itemID the cost per kg a person chose for a $0 line,
-// as types.py update does for a cost_per_kg patch: the type's price book row takes it
-// (linkPriceBook), and each unarchived spool of the type with no cost of its own gets one
-// edited event (types.py _fan_out) by the person (by). A cost the type has already writes
-// nothing.
+// as types.py update does for a cost_per_kg patch: the type takes the cost and names the
+// price book row of its identity, else none (linkBook; the price book import prices that
+// row), and each unarchived spool of the type with no cost of its own gets one edited event
+// (types.py _fan_out) by the person (by). A cost the type has already writes nothing.
 func setTypeCost(ctx context.Context, tx pgx.Tx, by Actor, itemID, cost string) error {
 	typeID, _, err := Stock{}.SpoolTypeOf(ctx, tx, itemID)
 	if err != nil {
@@ -202,7 +202,7 @@ func setTypeCost(ctx context.Context, tx pgx.Tx, by Actor, itemID, cost string) 
 		WHERE id = $1::uuid RETURNING cost_per_kg::text`, typeID, cost).Scan(&after); err != nil {
 		return err
 	}
-	if err := linkPriceBook(ctx, tx, typeID); err != nil {
+	if err := linkBook(ctx, tx, typeID); err != nil {
 		return err
 	}
 	spools, err := collect(ctx, tx, func(r pgx.Row) (string, error) {

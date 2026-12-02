@@ -23,7 +23,9 @@ and do not use `InventoryCore.write`.
 
 `InventoryCore.costs` (#9301, costing design §2) starts Go's read-only ``inventory.Cost``
 with an id of its own per call, so it never attaches to another call's run, and waits for
-its answers. The price-book import reads each group's cost per kg through it."""
+its answers. The price-book import reads each group's cost per kg through it.
+`InventoryCore.newest_prices` asks the same activity for offers' newest price points
+(Go's ``costing.NewestPrices``): the spool page and the Bambuddy sync read them through it."""
 
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, Protocol
 from urllib.parse import urlencode
@@ -39,7 +41,13 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import status
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_serializer,
+    model_serializer,
+)
 from temporalio.client import ActivityFailureError, Client
 from temporalio.common import ActivityIDConflictPolicy, ActivityIDReusePolicy, RetryPolicy
 from temporalio.exceptions import ActivityAlreadyStartedError, ApplicationError
@@ -93,9 +101,12 @@ class CostQuery(BaseModel):
     from it. Sent as a string, and left out when ``None``. ``grams`` makes it a use query:
     the grams one spool gave to a print, which Go prices as ``CostAnswer.cost``; it names
     one spool and no ``keep``. Both are sent as plain decimals (no exponent, no sign), the
-    only form Go reads."""
+    only form Go reads. ``type_ids`` with no ``spool_ids`` makes it a type query: the cost
+    per kg of a price book row that only those spool types hold; it takes a ``keep`` and no
+    ``grams``, and is left out when empty."""
 
-    spool_ids: list[UUID]
+    spool_ids: list[UUID] = Field(default_factory=list)
+    type_ids: list[UUID] = Field(default_factory=list)
     method: Literal["average", "newest"] | None = None
     keep: Decimal | None = Field(default=None, ge=0)
     grams: Decimal | None = Field(default=None, ge=0)
@@ -104,6 +115,13 @@ class CostQuery(BaseModel):
     def _plain(self, value: Decimal | None) -> str | None:
         # ``ge=0`` lets ``-0`` through; ``abs`` drops its sign.
         return None if value is None else format(abs(value), "f")
+
+    @model_serializer(mode="wrap")
+    def _no_empty_types(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        if not self.type_ids:
+            out.pop("type_ids", None)
+        return out
 
 
 class CostRefusedError(ApiError):
@@ -121,6 +139,21 @@ class CostAnswer(BaseModel):
     source: str
     priced: int
     cost: Decimal | None = None
+
+
+class NewestPrice(BaseModel):
+    """Go's ``costing.PricePoint``: an offer's newest price point (by date, then by when it
+    was written, then by id, in any currency), its price per unit and, for an item with a
+    spool type, per kg, both rounded once to 4 places, half to even."""
+
+    offer_id: UUID
+    id: UUID
+    price: Decimal
+    currency: str
+    on_date: date
+    source: str
+    price_per_unit: Decimal
+    price_per_kg: Decimal | None
 
 
 @dataclass(frozen=True)
@@ -144,8 +177,14 @@ def activity_id(name: str, key: str) -> str:
     return f"inventory.{name}:{key}"
 
 
-def unavailable(detail: str) -> ApiError:
-    return ApiError(
+class GoUnreachableError(ApiError):
+    """503 ``inventory_unavailable`` where Go or Temporal could not be reached (the start or
+    the wait failed to connect), not where a started run did not answer in time. The
+    `Pricer` remembers only this for every request of the process."""
+
+
+def unavailable(detail: str, *, unreachable: bool = False) -> ApiError:
+    return (GoUnreachableError if unreachable else ApiError)(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         detail,
         type_=PROBLEMS + "inventory_unavailable",
@@ -302,10 +341,35 @@ class InventoryCore:
     ) -> list[CostAnswer]:
         """Go's answer for each of ``queries``, in their order. Go or Temporal out of reach,
         or no start and answer within ``schedule_to_close`` (``COST_SCHEDULE_TO_CLOSE`` by
-        default), is 503 ``inventory_unavailable``. Go's refusal of the queries is
+        default), is 503 ``inventory_unavailable``; `GoUnreachableError` when it could not
+        be reached, a plain `ApiError` when a started run timed out. Go's refusal of the queries is
         `CostRefusedError`."""
-        deadline = schedule_to_close or COST_SCHEDULE_TO_CLOSE
         arg = {"queries": [q.model_dump(mode="json", exclude_none=True) for q in queries]}
+        answer = await self._cost(arg, f"cost {len(queries)} groups", schedule_to_close)
+        answers = [CostAnswer.model_validate(a) for a in answer["answers"]]
+        _same_length(answers, queries, "queries")
+        return answers
+
+    async def newest_prices(
+        self, offer_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
+    ) -> list[NewestPrice | None]:
+        """Each offer's newest price point, in the order of ``offer_ids``: ``None`` for an
+        offer with none, or no such offer. No ids ask nothing. Go or Temporal out of reach
+        and Go's refusal are as `costs`'s."""
+        if not offer_ids:
+            return []
+        arg = {"queries": [], "offers": [str(i) for i in offer_ids]}
+        summary = f"newest prices of {len(offer_ids)} offers"
+        answer = await self._cost(arg, summary, schedule_to_close)
+        prices = [
+            None if p is None else NewestPrice.model_validate(p) for p in answer.get("prices") or []
+        ]
+        _same_length(prices, offer_ids, "offers")
+        return prices
+
+    async def _cost(self, arg: Any, summary: str, schedule_to_close: timedelta | None) -> Any:
+        """``inventory.Cost``'s answer to ``arg``, from a run with an id of its own."""
+        deadline = schedule_to_close or COST_SCHEDULE_TO_CLOSE
 
         async def run() -> Any:
             handle = await self._temporal.start_activity(
@@ -316,15 +380,18 @@ class InventoryCore:
                 schedule_to_close_timeout=deadline,
                 start_to_close_timeout=min(COST_START_TO_CLOSE, deadline),
                 id_reuse_policy=ActivityIDReusePolicy.ALLOW_DUPLICATE,
-                summary=f"cost {len(queries)} groups",
+                summary=summary,
             )
             return await handle.result()
 
         try:
-            answer = await asyncio.wait_for(run(), deadline.total_seconds())
+            return await asyncio.wait_for(run(), deadline.total_seconds())
         except (RPCError, RuntimeError, OSError, TimeoutError) as error:
             logger.warning("%s did not answer: %s", COST_ACTIVITY, error)
-            raise unavailable("ScadBuddy's costing service did not answer. Try again.") from None
+            raise unavailable(
+                "ScadBuddy's costing service did not answer. Try again.",
+                unreachable=not isinstance(error, TimeoutError),
+            ) from None
         except ActivityFailureError as failed:
             if isinstance(failed.__cause__, ActivityTimeout):
                 logger.warning("%s timed out: %s", COST_ACTIVITY, failed.__cause__)
@@ -339,12 +406,14 @@ class InventoryCore:
                 type_=PROBLEMS + "inventory_activity_failed",
                 code="inventory_activity_failed",
             ) from None
-        answers = [CostAnswer.model_validate(a) for a in answer["answers"]]
-        if len(answers) != len(queries):
-            raise ApiError(
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-                f"{COST_ACTIVITY} gave {len(answers)} answers for {len(queries)} queries",
-                type_=PROBLEMS + "inventory_activity_failed",
-                code="inventory_activity_failed",
-            )
-        return answers
+
+
+def _same_length(answers: Sequence[Any], asked: Sequence[Any], what: str) -> None:
+    """Go answers once for each of ``asked``; any other count is a failed activity."""
+    if len(answers) != len(asked):
+        raise ApiError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"{COST_ACTIVITY} gave {len(answers)} answers for {len(asked)} {what}",
+            type_=PROBLEMS + "inventory_activity_failed",
+            code="inventory_activity_failed",
+        )

@@ -73,7 +73,7 @@ describe('useLeaveGuard (#322)', () => {
       const navigate = useNavigate()
       return (
         <>
-          <Link to="/settings/library">Library</Link>
+          <Link to="/settings/library/projects">Library</Link>
           <Link to="/settings#fonts">Fonts</Link>
           <Link to="/">Home</Link>
           <button onClick={() => void navigate('/settings#fonts')}>Go fonts</button>
@@ -84,7 +84,7 @@ describe('useLeaveGuard (#322)', () => {
       )
     }
     const mount = () => {
-      window.history.replaceState(null, '', '/settings/general')
+      window.history.replaceState(null, '', '/settings/bambuddy/connection')
       render(
         <BrowserRouter>
           <Settings />
@@ -95,7 +95,7 @@ describe('useLeaveGuard (#322)', () => {
     it('lets a link to another path under it through while dirty', async () => {
       mount()
       await userEvent.setup().click(screen.getByRole('link', { name: 'Library' }))
-      expect(screen.getByTestId('where')).toHaveTextContent('/settings/library')
+      expect(screen.getByTestId('where')).toHaveTextContent('/settings/library/projects')
       expect(screen.getByTestId('pending')).toHaveTextContent('none')
     })
 
@@ -109,14 +109,14 @@ describe('useLeaveGuard (#322)', () => {
     it('still holds a link out of it', async () => {
       mount()
       await userEvent.setup().click(screen.getByRole('link', { name: 'Home' }))
-      expect(screen.getByTestId('where')).toHaveTextContent('/settings/general')
+      expect(screen.getByTestId('where')).toHaveTextContent('/settings/bambuddy/connection')
       expect(screen.getByTestId('pending')).toHaveTextContent('/')
     })
 
     it('still holds a programmatic navigation out of it', () => {
       mount()
       press('Go home')
-      expect(screen.getByTestId('where')).toHaveTextContent('/settings/general')
+      expect(screen.getByTestId('where')).toHaveTextContent('/settings/bambuddy/connection')
       expect(screen.getByTestId('pending')).toHaveTextContent('/')
     })
 
@@ -126,7 +126,7 @@ describe('useLeaveGuard (#322)', () => {
       const back = popped()
       window.history.back()
       await act(() => back)
-      await waitFor(() => expect(window.location.pathname).toBe('/settings/general'))
+      await waitFor(() => expect(window.location.pathname).toBe('/settings/bambuddy/connection'))
       expect(screen.getByTestId('pending')).toHaveTextContent('none')
     })
 
@@ -138,14 +138,14 @@ describe('useLeaveGuard (#322)', () => {
         const location = useLocation()
         return (
           <>
-            <Link to="/settings/library">Library</Link>
+            <Link to="/settings/library/projects">Library</Link>
             <button onClick={() => setDirty(true)}>Type</button>
             <p data-testid="where">{location.pathname}</p>
             <p data-testid="pending">{guard.pending === null ? 'none' : String(guard.pending)}</p>
           </>
         )
       }
-      window.history.replaceState(null, '', '/settings/general')
+      window.history.replaceState(null, '', '/settings/bambuddy/connection')
       render(
         <BrowserRouter>
           <Later />
@@ -156,8 +156,8 @@ describe('useLeaveGuard (#322)', () => {
       expect(onSentinel()).toBe(true)
 
       window.history.back()
-      await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/general'))
-      expect(window.location.pathname).toBe('/settings/general')
+      await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/bambuddy/connection'))
+      expect(window.location.pathname).toBe('/settings/bambuddy/connection')
       expect(screen.getByTestId('pending')).toHaveTextContent('none')
       // Re-armed where it landed: Back from here would leave Settings, so it is held.
       await waitFor(() => expect(onSentinel()).toBe(true))
@@ -166,7 +166,7 @@ describe('useLeaveGuard (#322)', () => {
       window.history.back()
       await act(() => out)
       await waitFor(() => expect(screen.getByTestId('pending')).toHaveTextContent('Symbol(back)'))
-      expect(screen.getByTestId('where')).toHaveTextContent('/settings/general')
+      expect(screen.getByTestId('where')).toHaveTextContent('/settings/bambuddy/connection')
     })
 
     /**
@@ -181,13 +181,13 @@ describe('useLeaveGuard (#322)', () => {
         const navigate = useNavigate()
         return (
           <>
-            <Link to="/settings/library">Library</Link>
+            <Link to="/settings/library/projects">Library</Link>
             <Link to="/settings/printers">Printers</Link>
             <button
               onClick={() => {
-                // An old section link, and the shell's redirect from it to its area.
+                // An old section link, and the shell's redirect from it to its page.
                 void navigate('/settings#plugins')
-                void navigate('/settings/tools#packages', { replace: true })
+                void navigate('/settings/tools/packages#packages', { replace: true })
               }}
             >
               Old link
@@ -200,7 +200,7 @@ describe('useLeaveGuard (#322)', () => {
       }
       const start = () => {
         window.history.replaceState(null, '', '/')
-        window.history.pushState(null, '', '/settings/general')
+        window.history.pushState(null, '', '/settings/bambuddy/connection')
         render(
           <BrowserRouter>
             <Areas />
@@ -230,7 +230,7 @@ describe('useLeaveGuard (#322)', () => {
         expect(onSentinel()).toBe(false)
         expect(window.location.pathname).toBe('/settings/printers')
         await traverse(() => window.history.back())
-        expect(window.location.pathname).toBe('/settings/library')
+        expect(window.location.pathname).toBe('/settings/library/projects')
         await traverse(() => window.history.back())
         await traverse(() => window.history.back())
         expect(window.location.pathname).toBe('/')
@@ -240,12 +240,12 @@ describe('useLeaveGuard (#322)', () => {
         start()
         const length = window.history.length
         press('Old link')
-        expect(screen.getByTestId('where')).toHaveTextContent('/settings/tools')
+        expect(screen.getByTestId('where')).toHaveTextContent('/settings/tools/packages')
         expect(onSentinel()).toBe(true)
         expect(window.history.length).toBe(length + 1)
         // Back from the redirect's entry passes, on through the old link's, to General.
         window.history.back()
-        await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/general'))
+        await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/bambuddy/connection'))
         await waitFor(() => expect(onSentinel()).toBe(true))
         expect(screen.getByTestId('pending')).toHaveTextContent('none')
       })
@@ -255,7 +255,7 @@ describe('useLeaveGuard (#322)', () => {
         await userEvent.setup().click(screen.getByRole('link', { name: 'Library' }))
         for (let round = 0; round < 2; round++) {
           window.history.back()
-          await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/general'))
+          await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/bambuddy/connection'))
           await waitFor(() => expect(onSentinel()).toBe(true))
           // Re-armed where it landed: there is no Forward entry left to land on and bounce.
           const length = window.history.length
@@ -263,14 +263,14 @@ describe('useLeaveGuard (#322)', () => {
           // A Forward with no entry fires no event to wait on: one task is when its popstate
           // would have come, as jsdom traverses history a task later.
           await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
-          expect(window.location.pathname).toBe('/settings/general')
+          expect(window.location.pathname).toBe('/settings/bambuddy/connection')
           expect(window.history.length).toBe(length)
           expect(screen.getByTestId('pending')).toHaveTextContent('none')
           await userEvent.setup().click(screen.getByRole('link', { name: 'Library' }))
         }
         // Back out of Settings is still held.
         window.history.back()
-        await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/general'))
+        await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/bambuddy/connection'))
         await waitFor(() => expect(onSentinel()).toBe(true))
         await traverse(() => window.history.back())
         await waitFor(() => expect(screen.getByTestId('pending')).toHaveTextContent('Symbol(back)'))
@@ -328,18 +328,18 @@ describe('useLeaveGuard (#322)', () => {
       const guard = useLeaveGuard(true)
       return (
         <>
-          <Link to="/settings/library">Library</Link>
+          <Link to="/settings/library/projects">Library</Link>
           <p data-testid="pending">{guard.pending === null ? 'none' : String(guard.pending)}</p>
         </>
       )
     }
-    window.history.replaceState(null, '', '/settings/general')
+    window.history.replaceState(null, '', '/settings/bambuddy/connection')
     render(
       <BrowserRouter>
         <Plain />
       </BrowserRouter>,
     )
     await userEvent.setup().click(screen.getByRole('link', { name: 'Library' }))
-    expect(screen.getByTestId('pending')).toHaveTextContent('/settings/library')
+    expect(screen.getByTestId('pending')).toHaveTextContent('/settings/library/projects')
   })
 })

@@ -54,7 +54,7 @@ import { PackageFiles } from './PackageFiles'
 import { announcePackagesChanged, PACKAGES_TOPIC, usePackagesChanged } from './packagesChanged'
 
 /**
- * Settings → Plugin packages (#297): Claude plugins (skills, subagents, hooks,
+ * Settings › Tools & plugins › Packages (#297): Claude plugins (skills, subagents, hooks,
  * `.mcp.json`) the agent service fetches from git or a marketplace entry, pinned to a
  * commit (agent/src/routes/pluginPackages.ts).
  *

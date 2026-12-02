@@ -70,6 +70,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pendingtasks"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/plugins"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pricebook"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/printbatch"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/publish"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/questions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime"
@@ -187,9 +188,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// The device calls' retention (#8251) is a Temporal activity: with the area devices and
 	// Temporal's address, core runs the devices worker and keeps its Schedule.
 	devicesArea := namesArea(areas, devices.Area)
+	// The clearing of expired tmux sends' texts (#9527) is a Temporal activity too: with the
+	// area fleet-logins and Temporal's address, core runs the fleet worker and keeps its Schedule.
+	fleetLoginsArea := namesArea(areas, secrets.FleetLoginsArea)
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
-		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea) && env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
+		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea) &&
+			env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
 			return err
@@ -328,10 +333,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if libraryRuns {
 		// The workflow of each preset write and each unknown tray's resolve (plan ruling P21,
 		// #8489 U2). Its one activity runs on the Python library queue, which the API process
-		// serves.
+		// serves. A batch print's Queue all (#9479) runs here too: the API starts it, and its
+		// activities run on the same library queue.
 		stopWorkers = append(stopWorkers, startWorker(ctx, "library-run", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FilamentPresetsQueue, worker.Options{})
 			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
+			printbatch.Register(w)
 			return w
 		}))
 	}
@@ -359,6 +366,31 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	} else if devicesArea {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the device calls' retention does not run, " +
 			"so their uploads stay held")
+	}
+	if fleetLoginsArea && temporal != nil {
+		expiry := &fleet.TextExpiry{Pool: pool}
+		slog.Info("the expired tmux sends' texts are cleared on a Schedule",
+			"every", fleet.TextExpiryEvery.String(), "queue", temporal.FleetQueue)
+		stopWorkers = append(stopWorkers, startWorker(ctx, "fleet", health, func() worker.Worker {
+			w := worker.New(temporalClient, temporal.FleetQueue, worker.Options{})
+			fleet.RegisterTextExpiry(w, expiry)
+			return w
+		}))
+		// As the devices Schedule's keeper: the drain waits for it.
+		scheduled := make(chan struct{})
+		go func() {
+			defer close(scheduled)
+			fleet.KeepTextExpirySchedule(ctx, temporalClient, temporal.FleetQueue, 30*time.Second)
+		}()
+		stopWorkers = append(stopWorkers, func(drain context.Context) {
+			select {
+			case <-scheduled:
+			case <-drain.Done():
+			}
+		})
+	} else if fleetLoginsArea {
+		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: an expired tmux send's text is cleared only " +
+			"at a command write or list, a fleetd rescan poll or a Fleet page read")
 	}
 	return serve(ctx, servers, func(drain context.Context) {
 		for _, stop := range stopWorkers {

@@ -24,7 +24,7 @@ import { Tip } from '../assistant/Tip'
 import { Spinner } from '../ui/spinner'
 
 /**
- * Settings → Audits → AI activity (#258): the agent service's audit log of AI actions
+ * Settings › Access & security › Audit log → AI activity (#258): the agent service's audit log of AI actions
  * (`GET /api/v1/ai/audit`), newest first, filterable by kind and outcome, with the
  * retention setting. Hidden when AI is off, like the rest of the assistant.
  */

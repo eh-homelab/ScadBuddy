@@ -689,6 +689,10 @@ class Settings(BaseSettings):
     # inventory's writes as activities (#6949 K1, design §6.1a); the API starts each write
     # of a person or the agent on it (`inventory/core_client.py`).
     temporal_task_queue_inventory: str = "inventory"
+    # SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS: the queue of scadbuddy-core's
+    # library-run worker, core's own variable of the same name. The API starts a batch
+    # print's Queue all there, as core's workflow `PrintBatch` (#9479).
+    temporal_task_queue_filament_presets: str = "filament-presets"
     # The nozzle diameters one profile fetch exports for each printer model (#6625), each
     # one of the resolver's sizes. A JSON list: SCADBUDDY_PROFILE_FETCH_NOZZLES='["0.4"]'.
     profile_fetch_nozzles: list[NozzleSize] = Field(
@@ -744,7 +748,7 @@ class Settings(BaseSettings):
     # SCADBUDDY_SLICER_PROFILES_DIR: Bambu Studio's BBL vendor profiles and the image's
     # BAMBU_STUDIO_VERSION, which the native slicer's preset files are built from (#3822).
     slicer_profiles_dir: Path = Path("/opt/slicer-profiles")
-    # SCADBUDDY_TEMPORAL_UI_URL: the Temporal web UI, which Settings → Administration
+    # SCADBUDDY_TEMPORAL_UI_URL: the Temporal web UI, which Settings > System > Administration
     # links to (#668). Empty (the default) shows no link.
     temporal_ui_url: str | None = None
     # SCADBUDDY_TRACE_URL_TEMPLATE: a link to one trace, with {trace_id} where the trace
@@ -875,6 +879,7 @@ class Settings(BaseSettings):
         "temporal_task_queue_customer_files",
         "temporal_task_queue_profile_fetch",
         "temporal_task_queue_inventory",
+        "temporal_task_queue_filament_presets",
     )
     @classmethod
     def _temporal_without_whitespace(cls, value: str, info: ValidationInfo) -> str:
@@ -1220,6 +1225,10 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
         "temporal_task_queue_inventory": (
             "Paired with the Temporal address: the API starts the inventory's writes on it,"
             " and scadbuddy-core's worker must name the same queue."
+        ),
+        "temporal_task_queue_filament_presets": (
+            "Paired with the Temporal address: the API starts a batch print's Queue all on"
+            " it, and scadbuddy-core's library-run worker must name the same queue."
         ),
         "core_crud_url": (
             "Where the API reaches scadbuddy-core's CRUD port in its own pod, which the"

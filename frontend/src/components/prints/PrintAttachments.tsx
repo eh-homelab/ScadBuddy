@@ -28,6 +28,8 @@ type Refusal = { id: number; text: string }
 
 /** The server's caption limit (`MAX_CAPTION_CHARS`, `library/media.py`). */
 const MAX_CAPTION_CHARS = 1000
+/** Uploads sent at once, across every drop and pick; the rest wait in order. */
+const MAX_UPLOADS = 4
 
 /**
  * #309, #311 — photos and videos of the real finished object. Dropped, chosen, or taken
@@ -41,6 +43,8 @@ export function PrintAttachments({ print, onChanged }: { print: PrintDetail; onC
   const nextUpload = useRef(0)
   /** Uploads not yet finished, from every drop and pick. */
   const running = useRef(0)
+  /** The uploads sending now, and the starts of those that wait for a slot. */
+  const slots = useRef<{ sending: number; waiting: Array<() => void> }>({ sending: 0, waiting: [] })
   const [errors, setErrors] = useState<Refusal[]>([])
   const nextError = useRef(0)
   const [over, setOver] = useState(false)
@@ -60,22 +64,35 @@ export function PrintAttachments({ print, onChanged }: { print: PrintDetail; onC
     const earlier = running.current > 0
     setErrors((now) => (earlier ? [...now, ...problems] : problems))
     running.current += fine.length
-    for (const file of fine) {
+    // Each is listed at once; at most MAX_UPLOADS send together, the rest in order.
+    const queued = fine.map((file) => {
       // Its own id: a phone's camera names every capture alike (image.jpg).
       const id = (nextUpload.current += 1)
-      setUploads((now) => [...now, { id, name: file.name, fraction: 0 }])
-      try {
-        await api.addPrintAttachment(print.archive_id, file, '', (fraction) =>
-          setUploads((now) => now.map((upload) => (upload.id === id ? { ...upload, fraction } : upload))),
-        )
-        // Shown as each lands, not once the last of a batch of large videos has (#3114).
-        onChanged()
-      } catch (caught) {
-        setErrors((now) => [...now, refusal(`${file.name}: ${failure(caught)}`)])
-      } finally {
-        running.current -= 1
-        setUploads((now) => now.filter((upload) => upload.id !== id))
-      }
+      return { id, file }
+    })
+    setUploads((now) => [...now, ...queued.map(({ id, file }) => ({ id, name: file.name, fraction: 0 }))])
+    await Promise.all(queued.map(({ id, file }) => send(id, file, refusal)))
+  }
+
+  async function send(id: number, file: File, refusal: (text: string) => Refusal) {
+    const slot = slots.current
+    if (slot.sending >= MAX_UPLOADS) await new Promise<void>((start) => slot.waiting.push(start))
+    else slot.sending += 1
+    try {
+      await api.addPrintAttachment(print.archive_id, file, '', (fraction) =>
+        setUploads((now) => now.map((upload) => (upload.id === id ? { ...upload, fraction } : upload))),
+      )
+      // Shown as each lands, not once the last of a batch of large videos has (#3114).
+      onChanged()
+    } catch (caught) {
+      setErrors((now) => [...now, refusal(`${file.name}: ${failure(caught)}`)])
+    } finally {
+      running.current -= 1
+      setUploads((now) => now.filter((upload) => upload.id !== id))
+      // The slot passes to the next waiting upload, or is freed.
+      const next = slot.waiting.shift()
+      if (next) next()
+      else slot.sending -= 1
     }
   }
 

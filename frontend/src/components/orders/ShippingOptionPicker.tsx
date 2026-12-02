@@ -9,7 +9,7 @@ import { refusalText } from './refusal'
 const NONE = '__none__'
 
 /**
- * #5281 (storefront spec §8) — the order's shipping option, from Settings → Orders'
+ * #5281 (storefront spec §8) — the order's shipping option, from Settings › Shop › Orders'
  * `storefront_shipping_options`: its one `shipping` charge at the option's label and price.
  * Chosen while draft or quoted; an option that ships needs the order's shipping address, and
  * the backend's refusal (`shipping_address_required`) is shown as it says it. A pickup needs

@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { bridgeCall } from './bridge'
 
 /**
- * #2171 — Settings → Tools & plugins, against the msw capabilities tree
+ * #2171 — Settings › Tools & plugins, against the msw capabilities tree
  * (`src/mocks/features/capabilities.ts`): one access select per tool, a lowering asks one
  * line, Reset returns the default, and a tool's details show its parameters and raw JSON.
  * A source switch (the browser tab's, a package's) and a skill or subagent item are set the same way
@@ -12,7 +12,7 @@ import { bridgeCall } from './bridge'
 const DEFAULT = 'outward (asks first) (default)'
 
 async function scadbuddyTools(page: Page) {
-  await page.goto('/settings/tools')
+  await page.goto('/settings/tools/builtin')
   const source = page.getByRole('region', { name: 'Source ScadBuddy tools' })
   await source.getByRole('button', { name: 'ScadBuddy tools', exact: true }).click()
   return source
@@ -83,7 +83,7 @@ test.describe('Tools & plugins (#2171)', () => {
   })
 
   test("the agent's bridge may set an access too (#4208)", async ({ page }) => {
-    await page.goto('/settings/tools')
+    await page.goto('/settings/tools/builtin')
     await page.waitForFunction(() => Boolean((globalThis as { __scadbuddyBridge?: unknown }).__scadbuddyBridge))
     const source = page.getByRole('region', { name: 'Source ScadBuddy tools' })
     await expect(source).toBeVisible()
@@ -107,7 +107,7 @@ test.describe('Tools & plugins (#2171)', () => {
   })
 
   test('switches the browser tab off and on', async ({ page }) => {
-    await page.goto('/settings/tools')
+    await page.goto('/settings/tools/builtin')
     const source = page.getByRole('region', { name: 'Source Your browser tab' })
     const enabled = source.getByRole('switch', { name: 'Enabled (Your browser tab)' })
     await expect(enabled).toBeChecked()
@@ -138,7 +138,7 @@ test.describe('Tools & plugins (#2171)', () => {
   })
 
   test('turns a ScadBuddy subagent off and resets it', async ({ page }) => {
-    await page.goto('/settings/tools')
+    await page.goto('/settings/tools/builtin')
     const source = page.getByRole('region', { name: 'Source ScadBuddy skills and subagents' })
     await source.getByRole('button', { name: 'ScadBuddy skills and subagents', exact: true }).click()
     const select = source.getByRole('combobox', { name: 'Access of model-author' })
@@ -161,7 +161,7 @@ test.describe('Tools & plugins (#2171)', () => {
   })
 
   test("the agent's bridge may set a package skill's access (#4208)", async ({ page }) => {
-    await page.goto('/settings/tools')
+    await page.goto('/settings/tools/packages')
     await page.waitForFunction(() => Boolean((globalThis as { __scadbuddyBridge?: unknown }).__scadbuddyBridge))
 
     // Install and approve stay the user's: they decide which code is trusted.

@@ -2,8 +2,10 @@ import { CheckIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { listTags, spoolTagRecords, spoolTagWritten, type Spool, type TagReadResult, type TagRecords, type TagRow } from '../../../api/filament'
 import { clearTag, headlineOf, restoreBackup, writeWithBackup, type WriteMode, type WriteOutcome, type WriteStep } from '../../../lib/tagWrite'
+import { askOverwrite, type OverwriteAsk, type TagHolds } from '../../../lib/tagGuard'
 import { cleanTagUid } from '../../../lib/tagUid'
 import type { NfcSession, Reading, WireRecord } from '../../../lib/webNfc'
+import { OverwriteQuestion } from './OverwriteQuestion'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -16,13 +18,16 @@ export interface RunHooks {
   onRecords: (records: TagRecords) => void
   /** Pass to `writeWithBackup`: the flow says it runs only once its run holds the session's claim. */
   onClaimed: () => void
+  /** Pass to `writeWithBackup` (#8068): the flow asks the person whether to write over what the tag holds. */
+  confirmOverwrite: (holds: TagHolds) => Promise<boolean>
   signal: AbortSignal
 }
 
 /** Where the run is: 0 to 2 for the step under way, 3 when every step is done. */
 function stepIndexOf(step: WriteStep | null, outcome: WriteOutcome | null): number {
   if (outcome?.status === 'checked') return 3
-  if (step === 'writing') return 1
+  // #8068: after a yes to the guard's question, the write waits for the same tag.
+  if (step === 'writing' || step === 'checking_tag' || step === 'tap_to_write') return 1
   if (step === 'reading_back' || step === 'tap_again') return 2
   return 0
 }
@@ -59,6 +64,8 @@ export function WriteFlow({
   const [step, setStep] = useState<WriteStep | null>(null)
   const [records, setRecords] = useState<TagRecords | null>(null)
   const [outcome, setOutcome] = useState<WriteOutcome | null>(null)
+  /** #8068: the write guard's open question. */
+  const [question, setQuestion] = useState<OverwriteAsk | null>(null)
   /** The run waits for the first tap: set just before `run`, which starts listening at once. */
   const [ready, setReady] = useState(false)
   const latest = useRef({ run, onSettled, onRunning })
@@ -74,6 +81,7 @@ export function WriteFlow({
     setStep(null)
     setRecords(null)
     setOutcome(null)
+    setQuestion(null)
     setReady(false)
     // The parent hears of a run only while it holds the session's claim: a run another one
     // refused must not tell the parent that runs ended while the other still goes on.
@@ -99,6 +107,7 @@ export function WriteFlow({
               held = true
               latest.current.onRunning?.(true)
             },
+            confirmOverwrite: (holds) => askOverwrite(holds, controller.signal, (ask) => live() && setQuestion(ask)),
           })
         } catch (cause) {
           // The run may have stopped after its write: only the tag can say what it holds.
@@ -123,6 +132,8 @@ export function WriteFlow({
 
   function detailOf(index: number) {
     if (index === 0 && at === 0 && !outcome && step === null) return ready ? 'Hold the tag still. If asked, lift it and tap again.' : 'Starting NFC…'
+    if (index === 1 && at === 1 && !outcome && step === 'checking_tag') return 'Keep the tag on the phone: ScadBuddy checks that it is the same tag.'
+    if (index === 1 && at === 1 && !outcome && step === 'tap_to_write') return 'Lift the tag and tap it again to write it.'
     if (index === 1 && records && mode === 'write') {
       const format = records.format ? FORMAT_NAMES[records.format] : null
       const warnings = records.warnings ?? []
@@ -176,12 +187,15 @@ export function WriteFlow({
 
       {outcome ? (
         <Outcome outcome={outcome} mode={mode} onRestore={onRestore} />
+      ) : question ? (
+        <OverwriteQuestion holds={question.holds} onAnswer={question.answer} />
       ) : (
         <p className="text-muted-foreground">The tag's current contents are saved before anything is written. If the backup fails, nothing is written. Tags are never locked.</p>
       )}
 
+      {/* While the question is open, its two buttons are the run's only way on or out. */}
       <div className="grid grid-cols-2 gap-3">
-        {outcome ? (
+        {question && !outcome ? null : outcome ? (
           <>
             <Button type="button" className="h-11" onClick={onClose}>
               Done
@@ -306,10 +320,12 @@ export function WriteTag({
         key="write"
         session={session}
         label="Write tag"
-        run={({ onStep, onRecords, onClaimed, signal }) =>
+        run={({ onStep, onRecords, onClaimed, confirmOverwrite, signal }) =>
           writeWithBackup({
             session,
             reason: 'spool_write',
+            target: { kind: 'spool', id: spool.id },
+            confirmOverwrite,
             onStep,
             onClaimed,
             signal,

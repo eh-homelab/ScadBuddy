@@ -110,13 +110,17 @@ func ownsUnlocked(ctx context.Context, pool *pgxpool.Pool, r *http.Request, id s
 }
 
 // read answers fleetd its machine's rescan: {machine_id, hostname, seq, done_seq, requested_at,
-// ran_at, pending, commands}. It writes nothing.
+// ran_at, pending, commands}. Its one write clears the text of every expired send
+// (clearExpiredTexts), so fleetd's poll, and the Schedule of text_expiry.go, bound how long one stays.
 func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.Match("machine_id", machinePattern)
 	if err != nil {
 		return nil, err
 	}
 	if err := ownsUnlocked(r.Context(), s.Pool, r, id); err != nil {
+		return nil, err
+	}
+	if err := clearExpiredTexts(r.Context(), s.Pool); err != nil {
 		return nil, err
 	}
 	out, err := scanRescan(s.Pool.QueryRow(r.Context(), `SELECT `+rescanColumns+` FROM fleet_machines m WHERE m.id = $1`, id))

@@ -457,7 +457,7 @@ const tools: Tool[] = [
     description:
       'The spool types, by code. A type is a product: what a maker sells under one code (brand, material, ' +
       'subtype, colour `#RRGGBBAA`, label weight, print values a spool inherits, `cost_per_kg`, `filament_id` of ' +
-      'its price book row). Archived types only with `include_archived`. `q` keeps the types whose code, brand, ' +
+      'the price book row of its identity, `null` until the price book has one). Archived types only with `include_archived`. `q` keeps the types whose code, brand, ' +
       'material, subtype, colour name, hex, supplier SKU or a property value (a GTIN, an MPN) match it. ' +
       'A `key:value` token (such as `gtin:06975337041234`) also matches a property of that key whose whole value equals it; ' +
       'two values of 8 to 14 digits are equal when they are equal padded to 14 digits.',
@@ -510,8 +510,9 @@ const tools: Tool[] = [
       '`subtype_name` (#8228) are the other way to give `brand_id`, `material_id` and `subtype_id` (one or the other, ' +
       'not both): the catalog row of that name or alias, else a new row added unchecked with the type (a subtype of ' +
       "the type's material), which a refused type does not add. An effect is never added. " +
-      'With a `cost_per_kg` it also keeps the price ' +
-      'book row of its material, subtype, brand, colour and alpha in step; a new row takes its stops and effect. ' +
+      'A type writes no price book row: a save that sets its cost or identity names the row of its material, ' +
+      'subtype, brand, colour and alpha in `filament_id` (`null` for none), and the price book import adds and ' +
+      "prices a priced type's row, with its stops and effect. " +
       '`lead_time_days` and `safety_margin_days` (days, `null` clears) set the type\'s own reorder timing. ' +
       '`archived: true` takes a type off the lists and frees its code. `tdfp_id` (a positive integer below 2^31, `null` ' +
       "clears it) is the type's filament id on 3dfilamentprofiles.com, which filament_type_fetch_profiles " +
@@ -1048,7 +1049,8 @@ const tools: Tool[] = [
       '`basis` of `grams_left` (the anchor reading and the deltas taken off it), and `in_use` (it has printed, so ' +
       'it can be archived but not deleted), the `invoice` it was bought on (number, date, supplier, line and ' +
       '`unit_cost`; `null` if none), `type_suppliers` (the unarchived products of its type from unarchived suppliers, each with its ' +
-      'newest price and price per kg), and `drying_defaults`: the `temp_c` and `hours` a drying records when it leaves them out ' +
+      "newest price, price per kg and that price's `currency`; `prices_unknown` is true when the cost service did not " +
+      'answer and those prices are `null`), and `drying_defaults`: the `temp_c` and `hours` a drying records when it leaves them out ' +
       "(filament_spool_add_event), each from the spool's own `drying_temp_c`/`drying_hours`, else its type's, else its " +
       "subtype's, else its material's, else the Settings default (`filament_drying_temp_c`, `filament_drying_hours`), " +
       'with `temp_from` and `hours_from` naming the level (`spool`, `type`, `subtype`, `material`, `setting`; `null` when ' +
@@ -1506,8 +1508,8 @@ const tools: Tool[] = [
       "A tag's scans (#8271): each time a phone, the ScadBuddy app or an agent read the tag. Give `tag_id` for the tag's " +
       'reads, newest first: up to `limit` (default 20, at most 200); pass the last `id` as `before` for the next page. ' +
       "Give `read_id` (an `id` from that list, or a tag read's `tag_read_id`) for one read with `decoded`, the fields " +
-      "the server decoded from a Bambu tag's MIFARE blocks. Each read has `at`, `source` (`phone`, `app`, `agent`, " +
-      "`ams`), `actor`, `uid`, `tray_uuid`, `records` (NDEF), `dump_key` (a MIFARE read's raw dump), `image` (the " +
+      "the server decoded from a Bambu tag's MIFARE blocks or an OpenPrintTag record (`format` `openprinttag`). Each read has `at`, `source` (`phone`, `app`, `agent`, " +
+      "`ams`), `actor`, `uid`, `tray_uuid`, `records` (NDEF), `dump_key` (a MIFARE read's raw dump, or an OpenPrintTag read's record payload), `image` (the " +
       'photo taken with the read, `{key, media_type}`) and `location` (`{lat, lon, accuracy_m, at}`). This tool never ' +
       'sees a photo or a place: `withheld` true means the read has one, which only the person who made it sees. 404 `tag_not_found`, ' +
       '`tag_read_not_found`. Reads ScadBuddy only.',

@@ -48,7 +48,6 @@ from scadbuddy.api.media import THUMBNAIL_VERSION
 from scadbuddy.api.operations import (
     OPERATION_RESPONSES,
     IdempotencyKey,
-    operation_answer,
     run_operation,
 )
 from scadbuddy.api.params import schema_of
@@ -60,6 +59,7 @@ from scadbuddy.bambuddy.attachments import Attachment, AttachmentStore
 from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.component import ArchiveCacheDep
 from scadbuddy.bambuddy.costs import archive_cost, run_cost
+from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.lan_files import lan_subtask, start_by_file, starts_by_files
 from scadbuddy.bambuddy.linking import link_library_prints, scan_library_by_hash
 from scadbuddy.bambuddy.models import (
@@ -70,21 +70,25 @@ from scadbuddy.bambuddy.models import (
     ProcessValue,
     TimelapseInfo,
 )
+from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.part_settings import PartSettingsMap, parts_set_only
+from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice
 from scadbuddy.bambuddy.print_links import (
     LinkedPrint,
     PrintImport,
     PrintLinkStore,
 )
-from scadbuddy.bambuddy.print_run import PrintRunResult
 from scadbuddy.bambuddy.print_source import is_sliced, printable
+from scadbuddy.bambuddy.resolver import PrintChoices
 from scadbuddy.bambuddy.runs import LanPending, PrintRun, PrintRunStore
 from scadbuddy.bambuddy.subject import PrintSubject
+from scadbuddy.bambuddy.supports import SupportsChoice
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.core.config import Config
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import span
+from scadbuddy.library.catalogue import PrintSequence
 from scadbuddy.library.deeplink import edit_path
 from scadbuddy.library.history import ModelHistory
 from scadbuddy.library.libraries import CheckoutFetcher
@@ -117,8 +121,6 @@ DELETED_STATUS = "deleted_in_bambuddy"
 UNKNOWN_STATUS = "unknown"
 #: Bambuddy's archives page. It has no per-archive route (``App.tsx`` at 14da007).
 ARCHIVES_PAGE = "/archives"
-#: Bambuddy's print queue page, where "Print again" lands.
-QUEUE_PAGE = "/queue"
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 50
 #: How many linked prints one list request examines at most, each an archive read
@@ -483,6 +485,54 @@ class PrintLinks(_Response):
     customize_url: str | None
 
 
+class PrintAgainSeed(_Response):
+    """#9480 — the choices Print again opens the print dialog on, in the shape of a run
+    request (`PrintRunRequest`): this print's printer and plate, one copy, and what the
+    run that queued or started it recorded. A null field was not recorded, and the dialog
+    keeps its own choice for it."""
+
+    printer_id: int | None = None
+    #: The registry printer the run printed on (`PrintRun.printer`).
+    printer: str | None = None
+    #: The plate this print printed: an archive is one plate's print.
+    plate_id: int = 1
+    copies: int = 1
+    project_id: int | None = None
+    folder_id: int | None = None
+    #: From `PrintRunResult.request` (`RecordedChoices`): null for a run recorded before it.
+    filament_plan: FilamentPlan | None = None
+    choices: PrintChoices | None = None
+    options: PrintOptions | None = None
+    print_sequence: PrintSequence | None = None
+    filament_profiles: list[str] | None = None
+    supports: SupportsChoice | None = None
+    prime_tower: PrimeTowerChoice | None = None
+    part_settings: PartSettingsMap | None = None
+    process_overrides: dict[str, ProcessValue] | None = None
+    filament_settings: dict[int, dict[str, ProcessValue]] | None = None
+
+    _parts_set_only = model_serializer(mode="wrap")(
+        lambda self, handler: parts_set_only(handler(self), maps=("part_settings",))
+    )
+
+
+class PrintAgain(_Response):
+    """#9480 — what Print again opens the print dialog on: one file, and the choices
+    (`seed`). It runs a print run like every other print, so it takes the LAN path where
+    the printer has one, and needs nothing of Bambuddy's archive."""
+
+    #: The output it opens on; null when it opens on a library file.
+    output_id: str | None = None
+    #: The library file it opens on: the print's own sliced file while the library still
+    #: holds it, else the library file the print was made from; null for an output.
+    library_file_id: int | None = None
+    library_file_name: str | None = None
+    #: The file is sliced already (#2671): the dialog queues it as it was sliced, so the
+    #: seed's slicer choices and settings do not apply to it.
+    sliced: bool = False
+    seed: PrintAgainSeed
+
+
 class PrintDetail(PrintSummary):
     #: The output the print came from; None for a library file's print and for an
     #: imported one.
@@ -516,6 +566,9 @@ class PrintDetail(PrintSummary):
     #: ``PrintRunResult.filament_settings``), which a reprint sends again as
     #: ``filament_settings``. None as ``part_settings`` is.
     filament_settings: dict[int, dict[str, ProcessValue]] | None = None
+    #: What Print again opens the print dialog on (#9480); null when nothing of the print
+    #: is left to print: no sliced file, output or library file.
+    print_again: PrintAgain | None = None
 
     _parts_set_only = model_serializer(mode="wrap")(
         lambda self, handler: parts_set_only(handler(self), maps=("part_settings",))
@@ -530,16 +583,16 @@ class _ByFile:
 _BY_FILE = _ByFile()
 
 
-async def _part_settings(
+async def _recorded_run(
     cache: ArchiveCache,
     client: BambuddyClient,
     links: PrintLinkStore,
     runs: PrintRunStore,
     link: LinkedPrint,
-) -> tuple[ArchiveDetail | None, PrintRunResult | None]:
-    """The archive, and the result of the run that queued or started ``link``'s print,
-    which records its settings per slot (#5627), process settings (#2998) and filament
-    settings (#9179): the run that queued or started it recorded them in its result. A
+) -> tuple[ArchiveDetail | None, PrintRun | None]:
+    """The archive, and the run that queued or started ``link``'s print, whose result
+    records its settings per slot (#5627), process settings (#2998), filament settings
+    (#9179) and other choices (#9480). A
     print on Bambuddy's queue names that run through its queue item's send. A LAN print
     names it through the start it became (#5661): a recorded start, else the archive's
     file name (`_run_by_file`). The send
@@ -563,7 +616,7 @@ async def _part_settings(
         if isinstance(named, _ByFile)
         else named
     )
-    return archive, run.result if run is not None else None
+    return archive, run
 
 
 async def _guarded[T](read: Awaitable[T], link: LinkedPrint) -> T | None:
@@ -633,6 +686,108 @@ async def _run_by_file(
             "could not record a LAN print's start", extra={"archive_id": link.archive_id}
         )
     return run
+
+
+async def _sliced_file_id(links: PrintLinkStore, link: LinkedPrint, run: PrintRun) -> int | None:
+    """The sliced file ``link``'s print printed (#9480), as the run recorded it. A LAN
+    print's start names its own (`LanStarted.sliced_library_file_id`, #8618), else a start
+    of the run's first plate takes the run's (`PrintRunResult.sliced_library_file_id` is
+    that plate's). A print on Bambuddy's queue takes the run's when its send is of the
+    run's first plate. None when nothing names the file exactly: another plate's file is
+    never this print's."""
+    result = run.result
+    if result is None:
+        return None
+    if link.queue_item_id is not None:
+        send = await links.send(link.queue_item_id)
+        if send is None or send.run_id != run.id or send.plate_id is None:
+            return None
+        sends = await links.run_sends(PrintSubject.parse(link.subject), run.id)
+        first = sends[0].plate_id if sends else None
+        return result.sliced_library_file_id if send.plate_id == first else None
+    recorded = await links.lan_start(link.archive_id)
+    if recorded is None or recorded.run_id != run.id:
+        return None
+    start = next((each for each in result.lan if each.subtask_name == recorded.subtask_name), None)
+    if start is None:
+        return None
+    if start.sliced_library_file_id is not None:
+        return start.sliced_library_file_id
+    first_plate = result.lan[0].plate_id
+    if start.plate_id is None or start.plate_id != first_plate:
+        return None
+    return result.sliced_library_file_id
+
+
+def _again_seed(
+    link: LinkedPrint, archive: ArchiveDetail | None, printer_id: int | None, run: PrintRun | None
+) -> PrintAgainSeed:
+    """`PrintAgainSeed`: this print's printer and plate, one copy, and what its run
+    recorded (#9480)."""
+    plate = archive.plate_id if archive is not None and archive.plate_id else link.plate_id
+    seed = PrintAgainSeed(
+        printer_id=printer_id,
+        printer=run.printer if run is not None else None,
+        plate_id=plate or 1,
+    )
+    result = run.result if run is not None else None
+    if result is None:
+        return seed
+    seed = seed.model_copy(
+        update={
+            "project_id": result.project_id,
+            "folder_id": result.folder_id,
+            "part_settings": result.part_settings,
+            "process_overrides": result.process_overrides,
+            "filament_settings": result.filament_settings,
+        }
+    )
+    chosen = result.request
+    if chosen is None:
+        return seed
+    return seed.model_copy(
+        update={
+            # A plan of Bambuddy spool ids (an older client's) names no SB spool: the
+            # dialog seeds its own spools then.
+            "filament_plan": chosen.filament_plan if chosen.filament_plan.ids == "sb" else None,
+            "choices": chosen.choices,
+            "options": chosen.options,
+            "print_sequence": chosen.print_sequence,
+            "filament_profiles": chosen.filament_profiles,
+            "supports": chosen.supports,
+            "prime_tower": chosen.prime_tower,
+        }
+    )
+
+
+async def _print_again(
+    links: PrintLinkStore,
+    files: _LibraryFiles,
+    link: LinkedPrint,
+    meta: OutputMeta | None,
+    file: LibraryFile | None,
+    seed: PrintAgainSeed,
+    run: PrintRun | None,
+) -> PrintAgain | None:
+    """What Print again opens the dialog on (#9480): the print's own sliced file while
+    the library holds it, else the output it came from, else the library file it was
+    made from (``file``); None when none of them is left."""
+    sliced_id = await _sliced_file_id(links, link, run) if run is not None else None
+    sliced = await files.file(sliced_id) if sliced_id is not None else None
+    if sliced_id is not None and sliced is not None and is_sliced(sliced.file_type):
+        return PrintAgain(
+            library_file_id=sliced_id, library_file_name=sliced.filename, sliced=True, seed=seed
+        )
+    if meta is not None:
+        return PrintAgain(output_id=meta.id, seed=seed)
+    if link.library_file_id is not None and file is not None:
+        return PrintAgain(
+            library_file_id=link.library_file_id,
+            library_file_name=file.filename,
+            sliced=is_sliced(file.file_type),
+            seed=seed,
+        )
+    return None
 
 
 async def _link_lan_prints(
@@ -1449,10 +1604,12 @@ async def get_print(
     imported = await links.import_of(archive_id) if link.matched_by == "import" else None
 
     async with client_for(store.load()) as client:
-        archive, result = await _part_settings(cache, client, links, print_runs.store, link)
+        archive, run = await _recorded_run(cache, client, links, print_runs.store, link)
+        result = run.result if run is not None else None
         diff = await defaults.diff(output) if output is not None else None
         native = await library.serving_native()
-        file = await _LibraryFiles(cache, client, native).file(link.library_file_id)
+        library_files = _LibraryFiles(cache, client, native)
+        file = await library_files.file(link.library_file_id)
         summary = _summary(link, meta, archive, diff, file.filename if file else None)
         media = PrintMedia()
         runs: list[ArchiveRun] = []
@@ -1476,6 +1633,15 @@ async def get_print(
         printer_name = printers.get(summary.printer_id) if summary.printer_id is not None else None
         summary = summary.model_copy(update={"printer_name": printer_name or _printer_name(runs)})
         own_files = _library_files(link, archive, file) if meta is None else []
+        again = await _print_again(
+            links,
+            library_files,
+            link,
+            meta,
+            file,
+            _again_seed(link, archive, summary.printer_id, run),
+            run,
+        )
         files = await asyncio.to_thread(_files, outputs, meta, archive, own_files)
         bambuddy_url = client.config.web_url(ARCHIVES_PAGE) if archive is not None else None
 
@@ -1501,6 +1667,7 @@ async def get_print(
         part_settings=result.part_settings if result is not None else None,
         process_overrides=result.process_overrides if result is not None else None,
         filament_settings=result.filament_settings if result is not None else None,
+        print_again=again,
         imported=imported,
         links=PrintLinks(
             bambuddy_url=bambuddy_url,
@@ -1611,51 +1778,6 @@ async def _forget(store: SettingsStore, cache: ArchiveCache, archive_id: int) ->
         cache.forget(client, archive_id)
 
 
-class PrintAgain(_Response):
-    queue_item_id: int
-    printer_id: int
-    #: Bambuddy's queue page.
-    bambuddy_url: str
-
-
-@router.post(
-    "/{archive_id}/reprint",
-    response_model=PrintAgain,
-    status_code=status.HTTP_201_CREATED,
-    responses=OPERATION_RESPONSES,
-    summary="Print again: queue the archive on its printer",
-    description=(
-        "Adds the archive to Bambuddy's print queue (`POST /queue/` with `archive_id`; "
-        "Bambuddy's own reprint route is gone), on the printer and plate it printed "
-        "on, with the remembered print options (global, then the printer's, then the "
-        "model's, as a print run applies them; one copy, no project). The key needs Read "
-        "Status (the archive is "
-        "read first) and Manage Queue. "
-        "409 when Bambuddy no longer has the archive or no printer is known for it."
-    ),
-)
-async def reprint(
-    archive_id: ArchiveIdPath,
-    response: Response,
-    links: PrintLinksDep,
-    ops: OperationsDep,
-    store: SettingsStoreDep,
-    cache: ArchiveCacheDep,
-    idempotency_key: IdempotencyKey = None,
-) -> PrintAgain | JSONResponse:
-    await _require_print(links, archive_id)
-    result = await run_operation(
-        ops,
-        response,
-        kind=ops.kinds["reprint"],
-        subject=f"archive:{archive_id}",
-        request={"archive_id": archive_id},
-        idempotency_key=idempotency_key,
-    )
-    await _forget(store, cache, archive_id)
-    return operation_answer(result, PrintAgain)
-
-
 class TimelapsePull(BaseModel):
     #: A ``remote_files[].name`` of the detail's ``printer_media`` (a bare file name).
     filename: str = Field(min_length=1, max_length=255, pattern=r"^[^/\\]+$")
@@ -1673,7 +1795,7 @@ class TimelapsePull(BaseModel):
         "an explicit request. The name is one of the detail's "
         "`printer_media.remote_files` (read with `printer_media=1`); Bambuddy answers "
         "404 for a name the printer does not have, and ScadBuddy 409 for an archive "
-        "deleted in Bambuddy, as for a reprint. The key needs Read Status (the archive is "
+        "deleted in Bambuddy. The key needs Read Status (the archive is "
         "read first) and Manage Archives; a refusal names the one that was missing."
     ),
 )

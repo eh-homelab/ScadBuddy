@@ -22,7 +22,7 @@ each MCP session's context built from the `X-ScadBuddy-Browser` header,
 `playwright-mcp` job publishes it, and the deploy PR pins it to the build's digest like
 the other images (`deploy.reusable.yml`, `PLAYWRIGHT_MCP_IMAGE`, #7546). A build that
 published no playwright-mcp image keeps the pin and warns (the job is
-`continue-on-error`). Then, as an admin, in **Settings → Tools & plugins →
+`continue-on-error`). Then, as an admin, in **Settings › Tools & plugins →
 Add endpoint**:
 
 - **Name** `playwright`. Its tools reach a session's turn as `mcp__playwright__browser_*`
@@ -44,7 +44,7 @@ exactly as any plugin's (`agent/src/plugins/registry.ts`).
 
 A plugin tool with no tier of its own is **`outward`**: every call parks for a human's
 approval until it is tiered. So once the plugin is added, press **Test connection** and
-set each tool's access (its select on the plugin's card) in Settings → Tools & plugins
+set each tool's access (its select on the plugin's card) in Settings › Tools & plugins
 → Remote MCP plugins ([user guide, "Tool access"](../user-guide.md#tool-access);
 [operating.md, "The capabilities API"](operating.md#the-capabilities-api)). A starting
 point:
@@ -66,7 +66,7 @@ section). `browser_tabs` both lists and opens tabs, so it cannot be `read` as a 
 ## Where it may go: the allow and deny lists (#982)
 
 Every navigation a session's browser is asked to make is judged by two lists the user
-keeps in **Settings → Tools & plugins → AI headless browser** (`ai_settings` key
+keeps in **Settings › Tools & plugins → AI headless browser** (`ai_settings` key
 `browser_origins`, routes `agent/src/routes/browserOrigins.ts`, the rules
 `agent/src/browser/origins.ts`). It applies to any remote plugin's `browser_*` call that
 names a `url` (Playwright MCP's `browser_navigate`), in every turn and flow run

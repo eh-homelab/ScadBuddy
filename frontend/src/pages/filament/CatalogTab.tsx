@@ -1,11 +1,14 @@
 import { Link, useSearchParams } from 'react-router'
 import { CatalogList } from '../../components/filament/CatalogList'
 import { CATALOGS } from '../../components/filament/catalogs'
+import { ColourCollection } from '../../components/filament/ColourCollection'
+import { MaterialFinder } from '../../components/filament/MaterialFinder'
 import { cn } from '@/lib/utils'
 
 /**
  * #6262 — the Catalog tab: the lists a type or a spool picks from, one at a time
- * (`?kind=`, materials by default), each as a `CatalogList`.
+ * (`?kind=`, materials by default), each as a `CatalogList`. Materials has the finder above
+ * its list, and Colours my collection (#8071, `MaterialFinder`, `ColourCollection`).
  */
 export function CatalogTab() {
   const [params] = useSearchParams()
@@ -35,6 +38,8 @@ export function CatalogTab() {
           </Link>
         ))}
       </nav>
+      {current.kind === 'materials' && <MaterialFinder />}
+      {current.kind === 'colours' && <ColourCollection />}
       <CatalogList key={current.kind} kind={current.kind} />
     </div>
   )

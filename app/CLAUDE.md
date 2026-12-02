@@ -44,6 +44,7 @@ With the app installed and paired, and the app behind:
 ```bash
 adb -P 5039 shell dumpsys activity services com.ehhomelab.scadbuddy   # TaskService, isForeground=true
 adb -P 5039 shell dumpsys notification --noredact | grep -A3 questions  # a posted task
+adb -P 5039 logcat -d -s ScadBuddyTasks | grep task_service.stop       # why TaskService stopped
 ```
 
 Then open a flow task the phone's owner may answer (a confirm, an enum, a scan by tag and by
@@ -131,10 +132,20 @@ That stays until a release key signs every build (the #8376 follow-up).
     `AndroidMessageHandler`'s read and connect timeouts are 24 h
     ([source](https://github.com/dotnet/android/blob/main/src/Mono.Android/Xamarin.Android.Net/AndroidMessageHandler.cs)), so a read parked after the
     network went away would otherwise hold the gate and stop every later reload (#9077).
-  - `Platforms/Android/TaskService.cs`: the `dataSync` foreground service that keeps the socket
-    with the app behind, from pairing (or the next resume) until the app is swiped away or the
-    pairing ends. Android 15 stops it after 6 hours a day (`OnTimeout`); the next resume starts
-    it again.
+  - `Platforms/Android/TaskService.cs`: the foreground service that keeps the socket with the
+    app behind, from pairing (or the next resume) until the app is swiped away or the pairing
+    ends. Its type is `connectedDevice` (#9551, `ServiceLife.ForegroundType`): "interactions with
+    external devices that require a Bluetooth, NFC, IR, USB, or network connection", with the
+    manifest's `NFC` permission as its prerequisite
+    ([service types](https://developer.android.com/develop/background-work/services/fgs/service-types#connected-device)).
+    Android 15's 6-hours-a-day limit (`OnTimeout`) applies to `dataSync` and `mediaProcessing`
+    only ([timeout](https://developer.android.com/develop/background-work/services/fgs/timeout));
+    `OnTimeout` still stops it at once. It is sticky: after Android kills the process it starts
+    it again where it allows, and a refused start stops it until the next resume. Each stop,
+    and each refused start, is a `task_service.stop` span (`task_service.reason`:
+    `ServiceLife.NameOf`, pure and tested; `task_service.ran_s`, `error.type`), an OTLP log
+    line (`ScadBuddy.Tasks`) and a logcat line under `ScadBuddyTasks`. Find them in Tempo with
+    `{ resource.service.name = "scadbuddy-app" && name = "task_service.stop" }`.
   - `Platforms/Android/TaskNotifications.cs`: channel `questions` ("Questions for you", high),
     one notification per task tagged with its id, private on the lock screen with the public
     text "ScadBuddy: Question for you", cancelled when the task leaves the list; channel
@@ -170,7 +181,22 @@ That stays until a release key signs every build (the #8376 follow-up).
     code (`TaskForm.ProblemCode`: core's `reason`, else the last part of Python's `type`;
     `TaskForm.PhotoRefusal`).
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
-  `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.
+  `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view. An `nfc.write` backs the
+  tag up, then, when the tag holds data (`DeviceProtocol.WriteGuard`, #8068), asks on the call
+  screen (`CallScreen.Ask`: "Keep the tag", "Write over it"). Only after "Write over it" does a
+  later tap of the same tag, with the same records, write (`OverwriteConsent`); every other tag
+  is refused. "Keep the tag", or the deadline with the question open, fails the call
+  `overwrite_not_confirmed`. The deadline after "Write over it" with no later tap of the tag fails
+  it `overwrite_not_tapped` (`DeviceProtocol.LastWriteTap`). It reads every write back and fails `read_back_mismatch` on a difference.
+- `Platforms/Android/TagLaunchActivity.cs` and `TagLaunch.cs` (pure, tested; #9550): a tag
+  tapped while the app is closed or behind opens the app through the activity's
+  `TECH_DISCOVERED` filter (`Platforms/Android/Resources/xml/nfc_tech_filter.xml`: MIFARE
+  Classic, NFC-A, NDEF). The activity only brings `MainActivity` forward with the launcher's
+  own intent and finishes; reader mode then takes the person's next tap. The intent's tag is
+  never read: the activity is exported, so any app can send it with a forged `EXTRA_TAG`, and
+  neither the extras nor the Tag parcel can be authenticated. None of its extras or data reach
+  `MainActivity` (`TagLaunch.Forwarded`, `TagLaunch.ForwardedData`), so no device call, task
+  scan or page scan gets a launch tag.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the
   [RFID Tag Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide)'s HKDF), NDEF
   reads and writes, and the bridge to `Resources/Raw/nfc-polyfill.js` (Web NFC's `NDEFReader`).
@@ -188,6 +214,24 @@ That stays until a release key signs every build (the #8376 follow-up).
   read-back the page asks for a second tap. A failed NDEF read is a `readingerror`, never a
   reading with no records. Each NDEF reading carries `tag`: the NTAG chip from GET_VERSION, its
   user memory, `Ndef.getMaxSize()` and `isWritable()`.
+- `NfcVMemory.cs` (pure, tested) and `Platforms/Android/NfcVTag.cs`: ISO 15693 (NFC-V) tags
+  (#8067). `NfcVMemory` builds the addressed request frames (flags `0x22`, the UID in
+  `Tag.getId()` order), reads a reply's data, finds the NDEF message after the capability
+  container, checks a write plan (`Refusal`) and decides what a journal finds (`Resolve`,
+  `Rollback`). `NfcVTag` does the I/O: each command is tried `NfcVMemory.Tries` times, and a
+  READ MULTIPLE BLOCKS chunk that fails is read block by block. The capability container's
+  size (`NfcVMemory.MemorySize`) is the whole memory, the container included. `NfcBridge`
+  settles the tag's journal once on each tap, before the tap reads or writes the tag: a page
+  write's tap as it arrives, a device call's or a scan's tap in `ReadTagFor`
+  (`NfcVMemory.SettlesAtTap`). A read then takes the tag's cached NDEF message, else
+  its raw read; after a rollback, or a settle that failed, it reads the tag again and never
+  takes the cache. The page's `nfcvRead` and `nfcvWrite` (`nfc-polyfill.js`) read the tag's memory and
+  write core's OpenPrintTag consumed-weight plan. A write checks the lock status (GET MULTIPLE
+  BLOCK SECURITY STATUS) and each block's old bytes before it writes, keeps the journal in
+  `Preferences` (`scadbuddy.nfcv.journal.<UID>`) when more than one block changes, and reads
+  every block back. A torn write goes back to the old bytes at the next tap of that UID. When a
+  journal block does not read at a tap, nothing goes back and the journal stays (`Unread`). This
+  path is Android-only and is checked by hand on the phone with an OpenPrintTag tag.
 - `Platforms/Android/ScanChromeClient.cs`: the camera and the location, for the set origin only.
 - `Telemetry.cs`: OTLP/HTTP traces, metrics and logs (`scadbuddy-app`). Every device request
   (`DeviceLink.NewClient`'s handler, `Traced`) is a client span named by its method and route
@@ -204,7 +248,22 @@ That stays until a release key signs every build (the #8376 follow-up).
 ## Rules
 
 - A Bambu tag is never written. `nfc.write` refuses every MIFARE Classic tag
-  (`bambu_tag`), and core never sends a raw block, sector or key.
+  (`bambu_tag`), and core never sends a MIFARE block, sector or key.
+- An `nfc.write` replaces a tag's data only after the person presses "Write over it" on the
+  call screen and then taps that same tag again (#8068, `DeviceProtocolTests` holds `WriteGuard`
+  and `OverwriteConsent` to it): a tag that holds any record but an empty one, other than the
+  records to write. A second tap alone is never consent. Core's
+  approval does not show what the tag holds, so it is not that confirmation. The page's own
+  writes go through `frontend/src/lib/tagWrite.ts` `writeWithBackup`, which asks on screen.
+- An OpenPrintTag consumed weight (#8067) is written as raw blocks, through the page's
+  `nfcvWrite`. Core sends only aux-region blocks, each with the old bytes it planned from. The
+  app reads the tag's memory first, then refuses a plan for another UID or block size, a tag
+  with no OpenPrintTag record, a block before the block that holds the record's payload start
+  (the capability container and the NDEF headers are never written), a block outside the
+  plan's aux range, a block that is not one block long, a locked block, or old bytes the tag
+  does not hold (`NfcVMemory.Refusal`, `NfcVTag.Write`). While the app keeps a journal of an
+  earlier write to the tag, it refuses both `nfcvRead` and `nfcvWrite`, and the next tap
+  settles the journal first (`NfcVMemory.KeptJournalRefusal`).
 - The app announces only `nfc.read`, `nfc.write`, `code.scan` and `camera.capture`. ScadBuddy
   is not a device platform: add no other method.
 - Only the set origin's page gets the NFC bridge, the camera and the location. A pairing

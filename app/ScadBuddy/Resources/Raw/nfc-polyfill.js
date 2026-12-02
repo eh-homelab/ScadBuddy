@@ -145,5 +145,16 @@
 
   window.NDEFReader = NDEFReader
   // `close()` sends the app to the back, so the page that opened it comes back.
-  window.ScadBuddyNfc = { native: true, lastMifare: null, close: () => call('close') }
+  // `nfcvRead()` and `nfcvWrite(plan)` act on the ISO 15693 tag on the phone (#8067): the first
+  // answers `{uid, blockSize, memoryHex}`, its whole memory; the second writes core's plan of an
+  // OpenPrintTag consumed weight (`{uid, blockSize, auxFirstBlock, auxLastBlock, writes}`) and
+  // answers `{written}`.
+  window.ScadBuddyNfc = {
+    native: true,
+    nfcv: true,
+    lastMifare: null,
+    close: () => call('close'),
+    nfcvRead: () => call('nfcvRead'),
+    nfcvWrite: (plan) => call('nfcvWrite', { plan }),
+  }
 })()

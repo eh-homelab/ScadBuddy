@@ -133,7 +133,7 @@ describe('describeApiFailure names the credential when told which (#3710)', () =
   it('puts the label after "the Claude credential", and leaves other wordings as they are', () => {
     const label = 'credential 1 "Work" (API key …JwAA)'
     expect(describeApiFailure({ status: 401, message: 'no' }, { probe: 'refused' }, label)).toBe(
-      'the Claude credential (credential 1 "Work" (API key …JwAA)) was rejected (HTTP 401); check it under Settings → AI: no',
+      'the Claude credential (credential 1 "Work" (API key …JwAA)) was rejected (HTTP 401); check it under Settings › Assistant › Status & model: no',
     )
     expect(describeApiFailure({ status: 429, message: 'slow' }, {}, label)).toBe(
       'the Claude credential (credential 1 "Work" (API key …JwAA)) is rate limited (HTTP 429); try again later: slow',

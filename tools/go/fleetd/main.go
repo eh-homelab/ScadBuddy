@@ -151,7 +151,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 	set.Var(dirs, "config-dir", "a Claude Code config dir to watch; repeat for more (default $CLAUDE_CONFIG_DIR, else ~/.claude)")
 	if cmd == "run" {
 		set.StringVar(&cfg.API, "api", defaultAPI(), "ScadBuddy's API root, like https://host/api/v1 (default $FLEETD_API, else "+DefaultAPI+")")
-		set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("FLEETD_TOKEN_FILE"), "a file holding a personal access token of scope fleet from ScadBuddy's Settings → Access tokens, read again for each request (default $FLEETD_TOKEN_FILE)")
+		set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("FLEETD_TOKEN_FILE"), "a file holding a personal access token of scope fleet from ScadBuddy's Settings › Access & security › Tokens, read again for each request (default $FLEETD_TOKEN_FILE)")
 		set.DurationVar(&cfg.Interval, "interval", defaultInterval, "how often to scan")
 		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every live row again, changed or not, except a row core refused with 422, which waits until it changes")
 		set.Int64Var(&cfg.BackfillRate, "backfill-rate", upload.DefaultRate, "bytes a second for uploading ended sessions' files; 0 is no cap (live sessions are never capped)")
@@ -455,6 +455,10 @@ func run(cfg config, stderr io.Writer) int {
 	return 0
 }
 
+// tmuxCommandsOff is startRotator's log line when the rotator is off: the tmux command queue
+// runs only from the rotator's watch of the rescans (#9413).
+const tmuxCommandsOff = "fleetd: tmux commands are off because the rotator is off: every spawn and send on this machine waits until core marks it expired"
+
 // startRotator makes the rotator, starts the read of core's settings, and starts the rotator's
 // loop on rows and its watch of the machine's rescans (#9297), which end with ctx. It does not wait for the read, so a core that does not
 // answer never holds up the rotator (#8612, #9063): its login capture stays off until the read
@@ -466,6 +470,9 @@ func startRotator(ctx context.Context, o rotator.Options, read func(context.Cont
 	if err != nil {
 		slog.Error("fleetd: the rotator is off: reading its state failed", "err", err)
 		rot = nil
+		if o.Commands != nil {
+			slog.Warn(tmuxCommandsOff)
+		}
 	}
 	settings := readSettings(ctx, read, func(on bool) {
 		if rot != nil && !rot.SetCaptureLogins(on) {

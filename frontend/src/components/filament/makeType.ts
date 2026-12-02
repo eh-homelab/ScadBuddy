@@ -44,8 +44,8 @@ export function typeCodeOf(row: Pick<Filament, 'brand' | 'material' | 'subtype' 
 /**
  * #6262 — "Make a type": a price book row's material, subtype, brand, colour (with its
  * alpha, as `#RRGGBBAA`), effect and cost become a spool type, the identity the row
- * already has. The server links the new type to that row (`filament_id`), since the type
- * has the row's identity. The material, brand and subtype go as names: the server finds
+ * already has. The server names that row in the new type's `filament_id`, since the type
+ * has the row's identity; a type save writes no book row (#9301). The material, brand and subtype go as names: the server finds
  * each row by key and alias, else adds it, unchecked, in the type's own transaction, so a
  * refused type adds no row (#8228, spec 2026-11-21-inventory-and-purchasing-design.md §6.3b).
  */
@@ -116,7 +116,7 @@ export function rankCandidates(row: Pick<Filament, 'colour' | 'alpha'>, ids: Boo
 /**
  * #7159 — whether setting `type`'s cost links `row`: the server finds the type's book row
  * by its material, subtype and brand names (upper-cased, no aliases), its RGB and its
- * alpha, and not its effect (`types.py` `_link_price_book`, `orders/store.py`
+ * alpha, and not its effect (`types.py` `_link_book`, `orders/store.py`
  * `existing_filament`). `names` holds the catalog names by id; an id it lacks never links.
  * It is the dialog's forecast; the PATCH answer's `filament_id` says what the server linked (#7344).
  */
@@ -154,9 +154,9 @@ export async function bookRowIds(row: Pick<Filament, 'brand' | 'material' | 'sub
 
 /**
  * #7159 R-7159-4 — link an existing type instead of making one: only its `cost_per_kg` is
- * set, from the row. The server then links the book row of the type's own identity, and
- * gives that row this cost (`linksBookRow` forecasts whether it is this row). When it is another
- * row, the server adds it if the book has none. The answer's `filament_id` says which.
+ * set, from the row. The server then names the book row of the type's own identity in
+ * `filament_id` (`linksBookRow` forecasts whether it is this row), `null` when the book has
+ * none; the price book import adds and prices that row at its next update (#9301).
  */
 export function linkTypeToBook(type: SpoolType, row: Pick<Filament, 'cost_per_kg'>): Promise<SpoolType> {
   // The cost route (#7703): a type its required keys leave incomplete still takes a price.

@@ -40,6 +40,7 @@ from scadbuddy.library.settings_store import SettingsStore
 from scadbuddy.main import create_app
 from scadbuddy.printers.reports import PrinterReportStore
 from tests.api.test_send import API, configure
+from tests.support import purchasing
 from tests.support.costing import install_go_rule
 from tests.support.printers import bambuddy_printer
 from tests.support.sb_rows import seed_app_sb_spools
@@ -130,7 +131,8 @@ def _type(client: TestClient, **over: object) -> dict[str, object]:
 def test_a_type_is_made_read_changed_and_archived(client: TestClient) -> None:
     made = _type(client, cost_per_kg="20")
     assert made["rgba"] == "#FF0000FF"
-    assert made["filament_id"] is not None
+    # No book row has its identity: the price book import adds it (#9301).
+    assert made["filament_id"] is None
     assert client.get(TYPES).json() == [made]
     one = client.get(f"{TYPES}/{made['id']}").json()
     assert one["presets"] == []
@@ -1164,6 +1166,54 @@ def test_go_out_of_reach_leaves_the_values_unknown(client: TestClient) -> None:
     assert summary.status_code == 200, summary.text
     assert (summary.json()["value_left"], summary.json()["value_unknown"]) == (None, True)
     assert len(go.calls) == 1
+
+
+def _offered_spool(client: TestClient) -> tuple[dict[str, object], UUID]:
+    """A spool of a 1 kg type that one supplier sells in packs of two, and the offer."""
+    pool = _state(client).settings_store.pool
+    kind = _type(client)
+    made = _spool(client, type_id=kind["id"])
+    offer_id = purchasing.offer(
+        pool, purchasing.supplier(pool, "Acme"), UUID(str(kind["id"])), "A-1", pack_size=2
+    )
+    purchasing.price(pool, offer_id, "21.4001", currency="EUR")
+    return made, offer_id
+
+
+def test_a_spools_suppliers_are_priced_by_go(client: TestClient) -> None:
+    """#9301: the newest price point and its per kg are Go's, in the point's currency."""
+    go = install_go_rule(client)
+    made, offer_id = _offered_spool(client)
+
+    response = client.get(f"{SPOOLS}/{made['id']}")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    [seller] = body["type_suppliers"]
+    assert (seller["newest_price"], seller["price_per_kg"], seller["currency"]) == (
+        "21.4001",
+        "10.7000",
+        "EUR",
+    )
+    assert body["prices_unknown"] is False
+    assert go.offer_calls == [[offer_id]]
+
+
+def test_a_spool_reads_with_go_out_of_reach(client: TestClient) -> None:
+    """#9301: the read answers 200, the supplier stays with no price, ``prices_unknown`` is
+    set, and the read asks Go once."""
+    go = install_go_rule(client)
+    go.down = True
+    made, _ = _offered_spool(client)
+
+    response = client.get(f"{SPOOLS}/{made['id']}")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    [seller] = body["type_suppliers"]
+    assert (seller["sku"], seller["newest_price"], seller["price_per_kg"]) == ("A-1", None, None)
+    assert body["prices_unknown"] is True
+    assert len(go.offer_calls) == 1
 
 
 def test_an_archived_spool_is_summarised_but_not_counted_as_stock(client: TestClient) -> None:

@@ -16,7 +16,7 @@ import { printerCardPath } from '../printers/printerCardPath'
 import { StillWorking } from '../../pages/inventory/StillWorking'
 
 /**
- * Settings → Printers (#3823, plan 2026-10-16, Task 10): the printer registry, one row per
+ * Settings › Printers (#3823, plan 2026-10-16, Task 10): the printer registry, one row per
  * physical printer, keyed by its serial (`backend/scadbuddy/api/printers.py`). A row links
  * a Bambuddy printer (picked from `/printers/discover`; one whose serial Bambuddy
  * withholds can only be linked from a row created by serial) and a LAN connection (host

@@ -1999,6 +1999,31 @@ function printOf(
     part_settings: null,
     // #4698: a print a person imported onto a model; none here.
     imported: null,
+    // #9480: Print again opens the dialog on the output, on this print's printer and plate.
+    print_again: {
+      output_id: output.id,
+      library_file_id: null,
+      library_file_name: null,
+      sliced: false,
+      seed: {
+        printer_id: summary.printer_id,
+        printer: null,
+        plate_id: 1,
+        copies: 1,
+        project_id: null,
+        folder_id: null,
+        filament_plan: null,
+        choices: null,
+        options: null,
+        print_sequence: null,
+        filament_profiles: null,
+        supports: null,
+        prime_tower: null,
+        part_settings: null,
+        process_overrides: null,
+        filament_settings: null,
+      },
+    },
     // The summary's own fields went in above; these are the detail's, a disjoint set.
     ...detail,
     // #2998: the run's process settings; none here.

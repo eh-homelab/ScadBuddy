@@ -164,7 +164,7 @@ per-token grant (§6), and never for its own calls or sessions."
   (`backend/scadbuddy/migrations_agent/20260929T0249Z_mcp_token_approval_grant.sql`), off for
   every token. Mint a token with it through `POST /api/v1/ai/mcp-tokens`
   (`{"name":…, "tier":"outward", "approval_grant":true}`,
-  [operating.md §4.1](operating.md#41-mcp-access-tokens)), or in Settings → MCP access →
+  [operating.md §4.1](operating.md#41-mcp-access-tokens)), or in Settings › Access & security › MCP access ›
   **Tokens**, whose checkbox shows only for Outward and is labelled with the grant's whole
   scope, "This token can approve or deny any agent's outward action, in any session"
   (#804); a token holding it carries an "Approves for any session" badge. Only an `outward` token can
@@ -264,7 +264,7 @@ the session's status moves or one of its tool calls finishes, so a running turn'
 changes show as they land. Each entry links to its page: a model to `/m/{slug}`, a
 revision to `/m/{slug}?version={commit}`, a preset, asset or render to its model's
 page, an output to `/edit/{id}`, a print run or print to `/prints`, a print archive to
-`/prints/{id}`, a library to its model's page (the shared checkout to Settings' Libraries, `/settings/library#libraries`; one entry per model it is pinned on) and a
+`/prints/{id}`, a library to its model's page (the shared checkout to Settings › Library › Libraries, `/settings/library/libraries#libraries`; one entry per model it is pinned on) and a
 setting to `/settings`; fonts and Bambuddy's projects and files have no page here. A deleted
 resource, anything of a model the session deleted after last touching it (even if it
 made one of that slug again), and an `unclassified` row (shown by its tool) link

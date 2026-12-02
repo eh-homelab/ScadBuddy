@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { USER_ONLY } from '../agent/dom'
-import { api, ApiError, printRunPoll } from '../api/client'
+import { api, ApiError, batchQueuePoll, printRunPoll } from '../api/client'
 import type { BatchItem, PrintBatch, PrintRun } from '../api/types'
 import { formatDuration } from '../lib/format'
 import { PrintPicker } from './PrintPicker'
@@ -61,18 +61,23 @@ const STATE_MARK = { chosen: '✓ ', skipped: '', flagged: '⚠ ', warned: '! ',
  * any file and flags one whose check found something the run would refuse. The last step
  * is the review, where Queue all starts each chosen file's own print and reports each.
  * The batch and the step in view are saved as they change, so a reload resumes here.
+ * Queue all runs on the server (#9479): the dialog reads the batch again while it runs,
+ * and closing the dialog does not stop it.
  */
 export function BatchPrintDialog({ batchId, onClose }: Props) {
   const [batch, setBatch] = useState<PrintBatch | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [queueing, setQueueing] = useState(false)
+  /** Queue all's POST is in flight. */
+  const [starting, setStarting] = useState(false)
   /** Each started run as it stands, by id: the per-file result after Queue all. */
   const [runs, setRuns] = useState<Record<string, PrintRun>>({})
 
-  /** The Queue all in flight, stopped when the dialog goes (#2718 review). */
+  /** The Queue all POST in flight, dropped when the dialog goes (#2718 review). */
   const queueRun = useRef<AbortController | null>(null)
   useEffect(() => () => queueRun.current?.abort(), [])
+  /** Whether a Queue all was seen running, so its end remembers the plates once. */
+  const followedQueue = useRef(false)
 
   useEffect(() => {
     let live = true
@@ -86,6 +91,33 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
       live = false
     }
   }, [batchId])
+
+  // #9479 — while Queue all's workflow runs, the batch is read again until it ends, and
+  // its end remembers each printer's plate, as a print does.
+  const serverQueueing = batch?.queueing ?? false
+  useEffect(() => {
+    if (!serverQueueing) return
+    followedQueue.current = true
+    let live = true
+    const timer = window.setTimeout(() => {
+      api
+        .getPrintBatch(batchId)
+        .then((next) => {
+          if (!live) return
+          setBatch(next)
+          if (!next.queueing && followedQueue.current) {
+            followedQueue.current = false
+            rememberBedTypes(next)
+          }
+        })
+        // A failed read is read again: the effect runs anew once the batch changes.
+        .catch(() => live && setBatch((now) => (now ? { ...now } : now)))
+    }, batchQueuePoll.intervalMs)
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+    }
+  }, [batchId, serverQueueing, batch])
 
   // Each started run, followed until it is queued or refused.
   const started = (batch?.items ?? []).flatMap((item) =>
@@ -144,7 +176,8 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
     // A file still being checked may yet print: the batch is kept, so Queue all can
     // follow that run rather than a new batch queueing the file twice (#2718 review).
     // A removed one is not followed, as the backend's own check leaves it out (#3932 review).
-    if (!batch?.items.some((item) => !item.removed && item.outcome?.status === 'pending')) {
+    // A batch whose Queue all still runs is kept too: the server goes on sending it (#9479).
+    if (!batch?.queueing && !batch?.items.some((item) => !item.removed && item.outcome?.status === 'pending')) {
       void api.deletePrintBatch(batchId).catch(() => undefined)
     }
     onClose()
@@ -178,6 +211,8 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
 
   const items = kept(batch)
   const total = batch.items.length
+  /** Queue all is starting, or runs on the server: the batch does not change meanwhile. */
+  const queueing = starting || batch.queueing
   /** The review is the step after the last file. */
   const reviewing = batch.step >= total || batch.status === 'queued'
   const current = reviewing ? undefined : batch.items.find((item) => item.position === batch.step)
@@ -199,7 +234,7 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
             aria-label={`File ${at + 1}: ${item.filename}, ${STATE_LABEL[state]}`}
             data-testid={`batch-step-${item.position}`}
             data-state={state}
-            disabled={busy || batch.status === 'queued'}
+            disabled={busy || queueing || batch.status === 'queued'}
             onClick={() => go(item.position)}
             className={`max-w-48 truncate rounded border px-2 py-0.5 text-[12px] ${
               here ? 'border-primary text-ink' : 'border-line text-subtle'
@@ -214,7 +249,7 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
         type="button"
         aria-current={reviewing ? 'step' : undefined}
         data-testid="batch-step-review"
-        disabled={busy || batch.status === 'queued'}
+        disabled={busy || queueing || batch.status === 'queued'}
         onClick={() => go(total)}
         className={`rounded border px-2 py-0.5 text-[12px] ${reviewing ? 'border-primary text-ink' : 'border-line text-subtle'}`}
       >
@@ -295,17 +330,19 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
   async function queueAll() {
     const run = new AbortController()
     queueRun.current = run
-    setQueueing(true)
+    setStarting(true)
     setError(null)
     try {
-      const queuedBatch = await api.queuePrintBatch(batchId, setBatch, run.signal)
-      setBatch(queuedBatch)
-      rememberBedTypes(queuedBatch)
+      const started = await api.queuePrintBatch(batchId, run.signal)
+      if (run.signal.aborted) return
+      setBatch(started)
+      // Every kept file had started already: nothing runs, so nothing is followed.
+      if (!started.queueing) rememberBedTypes(started)
     } catch (cause) {
       if (run.signal.aborted) return
       setError(cause instanceof ApiError ? cause.detail : 'Could not queue the batch print.')
     } finally {
-      if (!run.signal.aborted) setQueueing(false)
+      if (!run.signal.aborted) setStarting(false)
     }
   }
 
@@ -314,7 +351,9 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
     <Dialog
       open
       onOpenChange={(next) => {
-        if (!next && !queueing) close()
+        // While Queue all starts, its answer says whether the batch is kept; once it runs,
+        // closing keeps it (`close`).
+        if (!next && !starting) close()
       }}
     >
       <DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 p-0 sm:max-w-3xl">
@@ -323,7 +362,9 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
           <DialogDescription>
             {queued
               ? 'Each file went to its own print. One that was refused did not stop the rest.'
-              : sentBefore
+              : batch.queueing
+                ? 'Queue all is sending each file to its own print, in turn. It goes on if you close this.'
+                : sentBefore
                 ? 'Some files are not queued yet. Edit a refused one, then Queue all again: a file still being checked is followed, never queued twice.'
                 : 'Check each file, then Queue all. A file that is refused does not stop the rest.'}
           </DialogDescription>
@@ -342,6 +383,7 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
                 item={item}
                 run={item.outcome?.run_id ? runs[item.outcome.run_id] : undefined}
                 queued={queued}
+                sending={batch.queueing}
                 busy={busy || queueing}
                 onEdit={() => goTo(item.position)}
                 onRemove={() =>
@@ -366,8 +408,8 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
             </Button>
           ) : (
             <>
-              <Button type="button" variant="outline" onClick={close} disabled={queueing}>
-                Cancel
+              <Button type="button" variant="outline" onClick={close} disabled={starting}>
+                {batch.queueing ? 'Close' : 'Cancel'}
               </Button>
               {before(total) !== undefined && (
                 <Button
@@ -387,7 +429,7 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
                 {...USER_ONLY}
               >
                 {queueing && <Spinner />}
-                Queue all ({toQueue.length})
+                {batch.queueing ? 'Queueing…' : `Queue all (${toQueue.length})`}
               </Button>
             </>
           )}
@@ -401,6 +443,7 @@ function ReviewRow({
   item,
   run,
   queued,
+  sending,
   busy,
   onEdit,
   onRemove,
@@ -408,6 +451,8 @@ function ReviewRow({
   item: BatchItem
   run: PrintRun | undefined
   queued: boolean
+  /** Queue all runs on the server (#9479). */
+  sending: boolean
   busy: boolean
   onEdit: () => void
   onRemove: () => void
@@ -453,7 +498,7 @@ function ReviewRow({
               ! {warning}
             </p>
           ))}
-        <Outcome item={item} run={run} />
+        <Outcome item={item} run={run} sending={sending} />
       </div>
       {!queued && !locked(item) && (
         <div className="flex gap-1.5">
@@ -504,7 +549,7 @@ function overridesOf(request: NonNullable<BatchItem['request']>): string[] {
 /**
  * #9476 — the plate each printer has on it once Queue all started its files, as a print
  * remembers it (`useRunPrint` `rememberBedType`): the last started file's, per printer.
- * Best effort.
+ * Called when the dialog sees Queue all end (#9479). Best effort.
  */
 function rememberBedTypes(batch: PrintBatch) {
   const last = new Map<number | string, string>()
@@ -524,9 +569,17 @@ function locked(item: BatchItem): boolean {
 }
 
 /** What Queue all did with one file, and how its run ended once it has. */
-function Outcome({ item, run }: { item: BatchItem; run: PrintRun | undefined }) {
+function Outcome({ item, run, sending }: { item: BatchItem; run: PrintRun | undefined; sending: boolean }) {
   const outcome = item.outcome
   if (!outcome) return null
+  if (outcome.status === 'pending' && sending && !outcome.detail) {
+    // #9479 — the file Queue all is sending now.
+    return (
+      <p role="status" className="text-[12px] text-subtle" data-testid={`batch-outcome-${item.position}`}>
+        Starting its print…
+      </p>
+    )
+  }
   if (outcome.status === 'pending') {
     return (
       <p role="status" className="text-[12px] text-subtle" data-testid={`batch-outcome-${item.position}`}>

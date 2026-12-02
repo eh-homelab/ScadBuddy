@@ -78,7 +78,7 @@ INPUTS_SCHEMA: dict[str, Any] = {
             "default": False,
             "description": (
                 "With notify: send that message through the messaging plugin bound in "
-                "Settings → Orders (#5660). The trigger's grant must allow "
+                "Settings > Shop > Orders (#5660). The trigger's grant must allow "
                 "order_notify_customer_send; a refusal is reported, never the run's end"
             ),
         },

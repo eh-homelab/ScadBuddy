@@ -2,14 +2,20 @@
  * #7273 G7 — one tap writes a tag: read it, back it up, write, read it back. Nothing is
  * written before ScadBuddy confirms the backup, and nothing to a tag with no serial number.
  * The first reading may come from any tag: the server ties the write to the backup's UID,
- * and writing a spool onto a new tag is a rebind.
+ * and writing a spool onto a new tag is a rebind. #8068: before a write of new data, the guard
+ * asks the person when the tag holds data the write would replace (`tagGuard.ts`).
  */
 import { ApiError } from '../api/client'
 import { createTagBackup, postTagRead, restoreTagBackup, unbindTag, type TagReadResult, type TagRow } from '../api/filament'
+import { holdsData, holdsText, isOpenPrintTag, tagHolds, type TagHolds, type WriteTarget } from './tagGuard'
 import { cleanTagUid } from './tagUid'
 import { ndefMessageBytes, notWritable, sameRecords, type NfcSession, type Reading, type WireRecord } from './webNfc'
 
-export type WriteStep = 'backing_up' | 'writing' | 'reading_back' | 'tap_again'
+/**
+ * `checking_tag` and `tap_to_write` (#8068): after a yes to the guard's question, the run waits
+ * for the same tag to answer again before it writes; nothing is written in them.
+ */
+export type WriteStep = 'backing_up' | 'checking_tag' | 'tap_to_write' | 'writing' | 'reading_back' | 'tap_again'
 
 export type WriteOutcome =
   | { status: 'checked'; result: TagReadResult | null }
@@ -37,13 +43,15 @@ export function headlineOf(outcome: WriteOutcome, mode: WriteMode): string {
   }
 }
 
-/** How long the read-back waits for the tag to answer before it asks for a second tap. */
+/** How long the read-back, or the check after the guard's question, waits for the tag to answer before it asks for a second tap. */
 export const TAP_AGAIN_MS = 3_000
 
 const NO_UID = 'This tag gives no serial number, so it cannot be backed up. Nothing was written.'
 const BACKUP_MISMATCH = 'The tag changed after it was backed up, or the backup is too old. Nothing was written. Hold the tag to the phone again.'
 const BACKUP_STALE = 'The backup no longer covers this write, so the tag was not bound. Write the tag again.'
 const SENT_MISMATCH = 'The spool changed while the tag was written, so the tag was not bound. Write the tag again.'
+const OTHER_TAG_AFTER_ASK = 'A different tag answered after the question. Nothing was written. Keep the same tag on the phone.'
+const CHANGED_AFTER_ASK = 'The tag changed after the question. Nothing was written. Write the tag again.'
 
 const EMPTY_RECORD: WireRecord = { record_type: 'empty', data_hex: '' }
 
@@ -65,8 +73,12 @@ export interface WriteOptions {
   session: NfcSession
   reason: 'spool_write' | 'agent_write' | 'restore' | 'place_write' | 'clear'
   jobId?: string
-  /** Runs after the UID check and before the backup; throws `WriteRefusedError` to stop with nothing backed up. */
-  precheck?: (now: Reading) => Promise<void>
+  /**
+   * Runs after the UID check and before the backup; throws `WriteRefusedError` to stop with nothing
+   * backed up. A precheck that read the tag (`postTagRead` with `tap: false`) answers that read, and
+   * the write guard then uses it and sends no second read.
+   */
+  precheck?: (now: Reading) => Promise<TagReadResult | void>
   /** The records to write, for the tag as just read and its backup. */
   prepare: (now: Reading, backupId: string) => Promise<WireRecord[]>
   /** Checks the write with the server once the read-back equals what was sent. */
@@ -75,9 +87,42 @@ export interface WriteOptions {
   /** Called once the run holds the session's claim; a run refused by another's claim never calls it. */
   onClaimed?: () => void
   signal?: AbortSignal
+  /** #8068: what the write puts on the tag. A tag that holds this thing's own record needs no question. */
+  target?: WriteTarget
+  /** #8068: asks the person whether to write over what the tag holds. With none, a guarded tag is refused. */
+  confirmOverwrite?: (holds: TagHolds) => Promise<boolean>
 }
 
-export async function writeWithBackup({ session, reason, jobId, precheck, prepare, confirm, onStep, onClaimed, signal }: WriteOptions): Promise<WriteOutcome> {
+/**
+ * #8068: the writes the guard covers, those that put new data on a tag. A restore and a clear
+ * are the person's own choice to replace that tag's contents, so they are not asked again.
+ */
+const GUARDED: ReadonlySet<WriteOptions['reason']> = new Set(['spool_write', 'place_write', 'agent_write'])
+
+/**
+ * Whether the write goes on: `kept` is why it stops before it replaces what the tag holds, and
+ * `asked` says the person was asked and said yes. A blank tag, or one that holds the records to
+ * write, costs no request; otherwise the tag is looked up (no tap, no scan history row) and the
+ * person is asked. `known` is the precheck's read of the same reading: with it, no request goes.
+ */
+async function guard(now: Reading, written: WireRecord[], target: WriteTarget | undefined, ask: WriteOptions['confirmOverwrite'], known: TagReadResult | undefined): Promise<{ kept: string } | { asked: boolean }> {
+  if (!holdsData(now.records, written)) return { asked: false }
+  let read: TagReadResult | null = null
+  if (!now.records.some(isOpenPrintTag)) {
+    try {
+      read = known ?? (await postTagRead({ uid: now.uid, records: now.records, tap: false }))
+    } catch (cause) {
+      return { kept: `ScadBuddy could not read what the tag holds, so nothing was written: ${detailOf(cause)}` }
+    }
+  }
+  const holds = tagHolds(now.records, written, read, target)
+  if (!holds) return { asked: false }
+  const text = holdsText(holds)
+  if (!ask) return { kept: `${text} Nothing was written.` }
+  return (await ask(holds)) ? { asked: true } : { kept: `${text} The tag keeps it. Nothing was written.` }
+}
+
+export async function writeWithBackup({ session, reason, jobId, precheck, prepare, confirm, onStep, onClaimed, signal, target, confirmOverwrite }: WriteOptions): Promise<WriteOutcome> {
   const release = session.claim()
   if (!release) return { status: 'failed', message: 'Another write is running. Nothing was written.', backupId: null }
   onClaimed?.()
@@ -93,9 +138,10 @@ export async function writeWithBackup({ session, reason, jobId, precheck, prepar
     if (signal?.aborted) return stopped('Stopped. Nothing was written.')
     if (!now.uid) return { status: 'failed', message: NO_UID, backupId: null }
 
+    let known: TagReadResult | undefined
     if (precheck) {
       try {
-        await precheck(now)
+        known = (await precheck(now)) ?? undefined
       } catch (cause) {
         if (isAbort(cause, signal)) return stopped('Stopped. Nothing was written.')
         if (cause instanceof WriteRefusedError) return { status: 'failed', message: cause.message, backupId: null }
@@ -128,6 +174,24 @@ export async function writeWithBackup({ session, reason, jobId, precheck, prepar
     if (signal?.aborted) return stopped('Stopped. Nothing was written.')
     const refused = notWritable(written)
     if (refused) return { status: 'failed', message: `This record cannot be written from this page: ${refused}. Nothing was written.`, backupId }
+    if (GUARDED.has(reason)) {
+      const answer = await guard(now, written, target, confirmOverwrite, known)
+      if (signal?.aborted) return stopped('Stopped. Nothing was written.')
+      if ('kept' in answer) return { status: 'failed', message: answer.kept, backupId }
+      // Web NFC and the app's bridge write to whichever tag is in range next. After a question,
+      // which may stay open for a long time, the write goes on only when the tag asked about
+      // answers again and still holds what the person saw.
+      if (answer.asked) {
+        let again: Reading
+        try {
+          again = await nextTap(session, onStep, 'checking_tag', 'tap_to_write', signal)
+        } catch {
+          return stopped('Stopped. Nothing was written.')
+        }
+        if (again.uid !== now.uid) return stopped(OTHER_TAG_AFTER_ASK)
+        if (!sameRecords(again.records, now.records)) return stopped(CHANGED_AFTER_ASK)
+      }
+    }
     // The ScadBuddy app says how much the tag holds (#8362); Web NFC does not, and the write then finds out.
     const holds = now.tag?.max_ndef_bytes
     const needs = ndefMessageBytes(written, document.documentElement.lang || 'en')
@@ -147,7 +211,7 @@ export async function writeWithBackup({ session, reason, jobId, precheck, prepar
 
     let back: Reading
     try {
-      back = await readBack(session, onStep, signal)
+      back = await nextTap(session, onStep, 'reading_back', 'tap_again', signal)
     } catch {
       return stopped('Stopped before the check. Nothing was bound.')
     }
@@ -170,11 +234,11 @@ export async function writeWithBackup({ session, reason, jobId, precheck, prepar
   }
 }
 
-/** The tag after the write; after `TAP_AGAIN_MS` with no answer, asks for a second tap and keeps waiting. */
-async function readBack(session: NfcSession, onStep: (step: WriteStep) => void, signal?: AbortSignal): Promise<Reading> {
+/** The tag's next reading, in step `first`; after `TAP_AGAIN_MS` with no answer, step `again` asks for a second tap and the wait goes on. */
+async function nextTap(session: NfcSession, onStep: (step: WriteStep) => void, first: WriteStep, again: WriteStep, signal?: AbortSignal): Promise<Reading> {
   const next = session.nextReading(signal)
-  onStep('reading_back')
-  const timer = setTimeout(() => onStep('tap_again'), TAP_AGAIN_MS)
+  onStep(first)
+  const timer = setTimeout(() => onStep(again), TAP_AGAIN_MS)
   try {
     return await next
   } finally {

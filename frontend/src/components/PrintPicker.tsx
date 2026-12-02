@@ -327,6 +327,12 @@ interface Props {
     seed?: PrintRunRequest | null
     start: (body: OrderItemPrintRequest) => Promise<void>
   }
+  /**
+   * #9480 — Print again: the dialog opens on a past print's file, seeded with what that
+   * print chose (`PrintDetail.print_again.seed`, its nulls left out). A choice the print
+   * did not record keeps the dialog's own.
+   */
+  again?: { seed: Partial<PrintRunRequest> }
 }
 
 /** No registry rows: one constant, so a render without them keeps its dependencies. */
@@ -424,6 +430,7 @@ export function PrintPicker({
   content,
   quote,
   itemPrint,
+  again,
 }: Props) {
   /** §7 — the output a Re-arrange made of the one passed in, printed in its place. */
   const [arranged, setArranged] = useState<Output | null>(null)
@@ -522,7 +529,7 @@ export function PrintPicker({
    * the backend reads `printer` from Task 8, and ignores it before). A row no Bambuddy
    * printer backs, and the LAN reaches, is listed but not choosable until the run can print over the LAN
    * (Tasks 8 and 9). Unreadable when the dialog opens, it has no rows, and the dialog
-   * works as before, on Bambuddy ids alone. Followed while open, as Settings → Printers
+   * works as before, on Bambuddy ids alone. Followed while open, as Settings › Printers
    * follows it, so a link made in another tab is the `printer` sent (#4376); a re-read
    * that fails keeps the rows shown (`useAsync`), so it never drops `printer`.
    */
@@ -622,8 +629,12 @@ export function PrintPicker({
    * and only the plates it holds G-code for are offered.
    */
   const sliced = choices?.sliced ?? null
-  /** #284 — the accepted analyzer fixes the checks panel holds, which Print sends. */
-  const [acceptedFixes, setAcceptedFixes] = useState<string[]>(NO_IDS)
+  /**
+   * #284 — the accepted analyzer fixes the checks panel holds, which Print sends; null
+   * while it holds no report (loading, failed, or not shown).
+   */
+  const [checksFixes, setChecksFixes] = useState<string[] | null>(null)
+  const acceptedFixes = checksFixes ?? NO_IDS
   const slicedPlates = useMemo(() => (sliced?.plates ?? []).map((entry) => entry.index), [sliced])
   const plates = useMemo(
     () =>
@@ -1430,6 +1441,9 @@ export function PrintPicker({
           copies: effectiveCopies,
           options: sentOptions,
           ...(analysisPrimeTower === null ? {} : { prime_tower: analysisPrimeTower }),
+          // Plate fit reads "No sparse layers" from these as the send does (#9463).
+          ...(printSequence === null ? {} : { print_sequence: printSequence }),
+          ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
         }
       : null
 
@@ -1682,9 +1696,18 @@ export function PrintPicker({
   // #9476: and a new quote opens on the last one's.
   const itemSeed = itemPrint?.seed ?? null
   const handSeed = itemSeed ?? quote?.seed ?? null
+  // #9480: Print again's seed is the print's own, whatever its slots, but `partial`: a
+  // field it leaves out keeps the dialog's choice rather than its default.
+  const againSeed = again?.seed
   const seeded = useMemo(
-    () => batch ?? (handSeed ? { seed: handSeed, seedIsOwn: true, seedSlots: NO_IDS } : undefined),
-    [batch, handSeed],
+    () =>
+      batch ??
+      (handSeed
+        ? { seed: handSeed, seedIsOwn: true, seedSlots: NO_IDS, partial: false }
+        : againSeed
+          ? { seed: againSeed as PrintRunRequest, seedIsOwn: true, seedSlots: NO_IDS, partial: true }
+          : undefined),
+    [batch, handSeed, againSeed],
   )
   const { askPrinter, changeNozzles, changeQuality, setBedType, setPlate, setPartSettings, setSeededParts } = picker
   const restoreProfiles = filamentProfiles.restore
@@ -1747,18 +1770,22 @@ export function PrintPicker({
       changeQuality({ tier: seedChoices.tier ?? null, processName: seedChoices.process_name ?? null })
       if (handSeed && seedChoices.bed_type) setBedType(seedChoices.bed_type)
     }
-    setOptions(seed.options ?? {})
+    // #9480: a partial seed (Print again's) sets only what it names; the rest keeps the
+    // dialog's own choice, as another step's seed does.
+    const partial = 'partial' in seeded && seeded.partial
+    const whole = seeded.seedIsOwn && !partial
+    if (!partial || seed.options) setOptions(seed.options ?? {})
     if (seed.copies !== undefined && seed.copies !== null) setCopies(seed.copies)
     // A step's own seed is its sequence, Default included; another step's names one only
     // when it has one, and otherwise leaves the subject's remembered one (#4970).
-    if (seeded.seedIsOwn) setPrintSequence(seed.print_sequence ?? null)
+    if (whole) setPrintSequence(seed.print_sequence ?? null)
     else if (seed.print_sequence) setPrintSequence(seed.print_sequence)
     // #2998: the slicer settings follow the sequence's rule.
     const seedOverrides = sentOverrides(seed.process_overrides)
-    if (!sliced && (seeded.seedIsOwn || seedOverrides !== null)) setProcessOverrides(seedOverrides ?? {})
+    if (!sliced && (whole || seedOverrides !== null)) setProcessOverrides(seedOverrides ?? {})
     // #9179: and so do the filament settings, which Simple then sends and names.
     const seedFilament = sentFilamentSettings(seed.filament_settings)
-    if (!sliced && (seeded.seedIsOwn || seedFilament !== null)) {
+    if (!sliced && (whole || seedFilament !== null)) {
       setFilamentSettings(seedFilament ?? {})
       setSeededFilament(seedFilament ?? {})
     }
@@ -1767,10 +1794,10 @@ export function PrintPicker({
       // the step again without them would queue it without the supports, tower or
       // profiles the user chose.
       setPlate(seed.all_plates ? 'all' : seed.plate_ids?.length ? seed.plate_ids : [seed.plate_id ?? 1])
-      setSupports(seed.supports ?? null)
-      setPrimeTower(seed.prime_tower ?? null)
-      restoreProfiles(seed.filament_profiles ?? [])
-      if (!sliced) {
+      if (!partial || seed.supports) setSupports(seed.supports ?? null)
+      if (!partial || seed.prime_tower) setPrimeTower(seed.prime_tower ?? null)
+      if (!partial || seed.filament_profiles) restoreProfiles(seed.filament_profiles ?? [])
+      if (!sliced && (!partial || seed.part_settings)) {
         setPartSettings(seed.part_settings ?? {})
         setSeededParts(seed.part_settings ?? {})
       }
@@ -1839,11 +1866,22 @@ export function PrintPicker({
     if (!sameJson(slicedSupports(itemSeed.supports ?? null), slicedSupports(supports))) unquotedSetup.push('supports')
     if ((itemSeed.print_sequence ?? null) !== printSequence) unquotedSetup.push('print sequence')
   }
+  /**
+   * #9492 — the accepted analyzer fixes this item's print sends are not its quote's, so
+   * the server refuses the print (`requote_needed`). It sends Checks' list once Checks
+   * holds a report, an empty one included; before that it sends none, which prints the
+   * quote's. "Use the quote's" cannot change them: a fix is accepted or removed in Checks.
+   */
+  const fixesUnquoted =
+    itemSeed !== null &&
+    !sliced &&
+    checksFixes !== null &&
+    [...checksFixes].sort().join(',') !== [...(itemSeed.accepted_fixes ?? [])].sort().join(',')
 
   /** #2672 — this step's run request, what the review lists, and what the check refuses. */
   function stepChoice(): BatchStepChoice | null {
     if (!batch || !printChoices) return null
-    const request = printRunBody({
+    const body = printRunBody({
       printerId: sentPrinterId,
       registryPrinter,
       plan,
@@ -1866,6 +1904,9 @@ export function PrintPicker({
       rackPosition,
       rackAlgorithm: chosenAlgorithm,
     })
+    // #9479: the step's accepted analyzer fixes go with its run, as Print sends them.
+    const fixes = sliced ? NO_IDS : acceptedFixes
+    const request = fixes.length > 0 ? { ...body, accepted_fixes: [...fixes] } : body
     const spools = filaments?.spools ?? []
     const estimate = sliced ? slicedEstimate(sliced, first, filaments, single ?? 'all') : previewSlice.result
     const summary: BatchSummary = {
@@ -1936,6 +1977,8 @@ export function PrintPicker({
         ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
         // #9179: and any filament setting by key, per slot.
         ...(sentFilament === null ? {} : { filament_settings: sentFilament }),
+        // #9492: the accepted analyzer fixes, which the quote slices with and records.
+        ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
         ...(designInputs === null ? {} : { inputs: designInputs }),
       })
       close()
@@ -1972,6 +2015,10 @@ export function PrintPicker({
         // #9179: the filament settings follow the same rule. Simple sends the quote's,
         // never the remembered ones (#9230).
         ...(sliced ? {} : { filament_settings: sentFilament }),
+        // #9492: the accepted analyzer fixes Checks holds, none included; none sent (no
+        // report yet) applies the quote's. Others than the quote's are refused
+        // `requote_needed`, which `fixesUnquoted` says.
+        ...(!sliced && checksFixes !== null ? { accepted_fixes: [...checksFixes] } : {}),
       })
       // #9476: the plate the printer now has on it, as a print remembers it. Not the
       // model's choices: an item's spools and setup are the customer's.
@@ -2209,7 +2256,7 @@ export function PrintPicker({
    * #9476 — what a quote or an item's print sends, as one key: a 422 for these choices
    * holds the button until one of them changes, as `refused` holds Print.
    */
-  const handingKey = JSON.stringify([checkRequest, sentPriced, support, designInputs])
+  const handingKey = JSON.stringify([checkRequest, sentPriced, support, designInputs, acceptedFixes])
   const handingHeld = refusedFor !== null && refusedFor === handingKey
   /** The footer's estimate: the plate the preview shows, as the preview pane says it. */
   const footerEstimate = sliced ? slicedEstimate(sliced, previewPlate, filaments, single ?? 'all') : previewSlice.result
@@ -2244,7 +2291,12 @@ export function PrintPicker({
           ? itemSeed
             ? "It opens on the accepted quote's setup. Choose the spools; every plate prints, as many as the item still needs, and the item then follows the print."
             : 'Choose the spools; every plate prints, as many as the item still needs, and the item then follows the print.'
-          : sliced
+          : again
+            ? // #9480 — the dialog opens on what the past print chose.
+              sliced
+              ? "It opens on this print's own sliced file, with the printer, plate and spools it printed with. Change any of them, then print it as it was sliced."
+              : 'It opens on what this print chose: its printer, plate, spools and settings. Change any of them, then print.'
+            : sliced
         ? 'This file is sliced already. Choose the spools, and Bambuddy queues it as it is.'
         : native
           ? // #3818 — the hot path: ScadBuddy's own slicer, and the printer over the LAN.
@@ -2397,7 +2449,9 @@ export function PrintPicker({
         className={cn('flex max-h-[calc(100dvh-2rem)] flex-col gap-0 p-0', split ? 'sm:max-w-[1120px]' : 'sm:max-w-lg')}
       >
         <DialogHeader className="shrink-0 border-b px-5 py-4">
-          <DialogTitle>{quoting ? 'Quote from a slice' : itemPrint ? 'Print the line item' : batch ? batch.title : queue ? 'Queue' : 'Print'}</DialogTitle>
+          <DialogTitle>
+            {quoting ? 'Quote from a slice' : itemPrint ? 'Print the line item' : batch ? batch.title : queue ? 'Queue' : again ? 'Print again' : 'Print'}
+          </DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4" data-testid="print-body">
@@ -2642,6 +2696,11 @@ export function PrintPicker({
                         use the quote&rsquo;s
                       </Button>
                       .
+                    </p>
+                  )}
+                  {fixesUnquoted && (
+                    <p className="text-sm text-muted-foreground" role="status" data-testid="fixes-unquoted">
+                      The accepted changes in Checks are not the accepted quote&rsquo;s, so the print would be refused. Quote again with them, or change them in Checks.
                     </p>
                   )}
                   {quoting && filaments && (
@@ -3026,10 +3085,9 @@ export function PrintPicker({
                       target={analysisTarget}
                       request={analysisRequest}
                       allPlates={single === null}
-                      onAcceptedFixes={setAcceptedFixes}
-                      // #9476 — only the run sends `accepted_fixes`. Queue all applies
-                      // none (#9479); a quote's and an item print's routes refuse them.
-                      fixesApply={!batch && !handing}
+                      onAcceptedFixes={setChecksFixes}
+                      // A single print, a batch step's Queue all (#9479), a quote and an
+                      // item's print (#9492) all send `accepted_fixes`.
                     >
                       {verdict}
                     </AnalyzerPanel>

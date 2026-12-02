@@ -62,6 +62,7 @@ from scadbuddy.api.runtime import apply_runtime
 from scadbuddy.bambuddy.print_source import printable
 from scadbuddy.core.problems import DATABASE_ERRORS, ApiError
 from scadbuddy.inventory.component import InventoryDep
+from scadbuddy.inventory.pricer import Pricer, spool_pricer
 from scadbuddy.library.outputs import OutputStore, require_output
 from scadbuddy.library.settings_store import SettingsPatch, SettingsStore
 from scadbuddy.operations.component import OperationsDep
@@ -74,10 +75,8 @@ from scadbuddy.orders.costs import (
     MarginState,
     OrderCosts,
     OrderMargin,
-    Pricer,
     order_costs,
     order_margins,
-    spool_pricer,
 )
 from scadbuddy.orders.density import ProfileDensity, used_density
 from scadbuddy.orders.estimate import EstimatedPart, OrderEstimate, filament_estimate
@@ -1077,7 +1076,10 @@ async def unarchive_filament(filament_id: str, orders: OrdersDep) -> Filament:
         " `max_cost_per_kg` show the spread when its spools' own prices differ, and its"
         " `spool_ids` are SB spool numbers. A filament known only by its colour's name, or"
         " with no cost from its spools, their types or the default cost per kg, is `skipped`"
-        " with its `reason`. No quote reads the spools"
+        " with its `reason`. Then every unarchived spool type is linked to its identity's record"
+        " (`filament_id`); a record that only priced types hold is made or priced at core's"
+        " answer for those types, and reported with `type_ids` and no `spool_ids`."
+        " No quote reads the spools"
         " (Ruling 3). A record with no density gets"
         " the newest spool's own density, else the one its slicer preset gives, else the"
         " one its tray's reported preset gives (#6136, `orders/density.py`); a density a"
@@ -2818,6 +2820,11 @@ async def quote_item(
     ``order_not_open`` and ``item_not_open``, 422 ``filaments`` (a slot with no
     filament, or one archived) and ``price_book`` (a book that prices nothing).
 
+    ``accepted_fixes`` (#9492) are checked again and laid over the slice as
+    ``POST /print/outputs/{id}/run`` lays them, and recorded with the quote's setup: one
+    that no longer applies fails the operation (409 ``analyzer-fix-stale``,
+    ``analyzer-fix-unverified`` or ``analyzer-fix-unapplicable``).
+
     With ``inputs`` or ``commit`` that differ from the item's (#4673, order operations
     spec §5.1) it first makes a revision of them, as ``POST …/revisions`` does, or as
     ``…/revisions/after-acceptance`` does for an item with an accepted quote on an
@@ -2836,10 +2843,12 @@ async def quote_item(
     check_path(order_id, item_id)
     kind = ops.kinds[ORDER_ITEM_QUOTE]
     subject = subject_of(item_id)
+    # No accepted fixes named is left out (#9492), so the request keys as one without them.
+    left_out = {"inputs", "commit"} | (set() if body.accepted_fixes else {"accepted_fixes"})
     request: dict[str, Any] = {
         "order_id": order_id,
         "item_id": item_id,
-        "request": body.model_dump(mode="json", exclude={"inputs", "commit"}),
+        "request": body.model_dump(mode="json", exclude=left_out),
         # Ruling 12: who it is for comes from the author header, never the body.
         "by": current_actor().model_dump(mode="json"),
         "revision_id": None,
@@ -3024,8 +3033,10 @@ async def print_item(
 ) -> Fulfilment | JSONResponse:
     """The ``order_item_print`` operation (#4719, §5.4): a print run of the item's output
     with the accepted quote's print setup (#4673: its printer, path, choices, tower,
-    supports, sequence and spools; each the body leaves out is the quote's, so ``{}``
-    prints what was quoted), started as ``POST /print/outputs/{id}/run`` starts one,
+    supports, sequence, accepted analyzer fixes and spools; each the body leaves out is
+    the quote's, so ``{}`` prints what was quoted), started as
+    ``POST /print/outputs/{id}/run`` starts one, its accepted fixes checked and applied as
+    there,
     for every plate and the quantity still to print (the body's ``copies``, plates and
     ``request_id`` are the item's, not the caller's). Answers with the attempt it
     recorded, the item `queued`; the item then follows the run (`printing`, `printed` or
@@ -3041,9 +3052,9 @@ async def print_item(
     test print), and ``requote_needed`` (no accepted quote, its output gone,
     or a slice quote whose sliced file is gone or no longer the file it priced, or a
     ``part_settings``, ``printer_id``, ``printer``, ``choices``, ``prime_tower``,
-    ``supports``, ``print_sequence`` or ``process_overrides`` sent that the quote was not
-    sliced with; each one omitted, and an omitted ``path``, is the quote's, #5571, #4673,
-    #2998; another ``path``
+    ``supports``, ``print_sequence``, ``process_overrides`` or ``accepted_fixes`` sent
+    that the quote was not sliced with; each one omitted, and an omitted ``path``, is the
+    quote's, #5571, #4673, #2998, #9492; another ``path``
     slices again on its route, #5352); 422 ``print_setup_missing`` when the quote records
     no setup (manual, archive) and the body sends no ``choices`` or ``filament_plan``;
     and the print run's own refusals, as the print route answers them."""
@@ -3097,9 +3108,9 @@ async def test_print_item(
     print), and ``requote_needed`` (no slice quote of the revision,
     its sliced file gone or no longer the file it priced, the output gone, or a
     ``part_settings``, ``printer_id``, ``printer``, ``choices``, ``prime_tower``,
-    ``supports``, ``print_sequence`` or ``process_overrides`` sent that the quote was not
-    sliced with; each one omitted, and an omitted ``path``, is the quote's, #5571, #4673,
-    #2998; another ``path``
+    ``supports``, ``print_sequence``, ``process_overrides`` or ``accepted_fixes`` sent
+    that the quote was not sliced with; each one omitted, and an omitted ``path``, is the
+    quote's, #5571, #4673, #2998, #9492; another ``path``
     slices again on its route, #5352); 422 ``print_setup_missing`` as ``POST …/print``
     answers it; and the print run's own refusals, as the print route answers them."""
     check_path(order_id, item_id, revision_id)

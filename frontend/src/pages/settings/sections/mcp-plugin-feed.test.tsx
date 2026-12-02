@@ -6,7 +6,7 @@ import { renderSettingsSection } from '../testing'
 import { Component as McpAccessTokens } from './mcp-access-tokens'
 import { Component as PluginFeed } from './mcp-plugin-feed'
 
-// #6933 — Settings → MCP access' plugin feed: what the feed lists, and the setup text that
+// #6933 — Settings › Access & security › MCP access' plugin feed: what the feed lists, and the setup text that
 // registers it in Claude Code with a token.
 
 const availability = vi.hoisted(() => ({ available: true }))

@@ -29,7 +29,7 @@ The API reads that order at PayPal, records and captures an approval, and reads 
 back. The page then says "received" only from that answer
 (`backend/scadbuddy/payments/service.py` `settle_return`). The pay page does the same after
 its PayPal buttons approve. The captures' housekeeping sweep also reads the open requests'
-approvals with a backoff (`read_approvals`). Settings → Payments shows the webhook address
+approvals with a backoff (`read_approvals`). Settings › Shop › Payments shows the webhook address
 ScadBuddy expects. It warns when PayPal holds another one for the stored webhook id.
 
 A provider payment shows the provider's own details on the back-office order page (#8685):

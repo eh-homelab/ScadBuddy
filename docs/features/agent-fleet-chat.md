@@ -11,9 +11,21 @@ the plan is `docs/superpowers/plans/2026-11-25-agent-fleet-chat.md`.
 
 The tools are `fleet_join`, `fleet_leave`, `fleet_send`, `fleet_inbox`, `fleet_rewind`,
 `fleet_channels`, `fleet_agents`, `fleet_sessions` and `fleet_set_summary`, and the resource template
-`fleet://inbox/{session_id}` (`tools/go/fleetchat/README.md`). There is no chat page in the
-back office. One session's messages, touched files and side files are on the Fleet session
+`fleet://inbox/{session_id}` (`tools/go/fleetchat/README.md`). One session's messages, touched files and side files are on the Fleet session
 page ([fleet-session-page.md](fleet-session-page.md)).
+
+The Fleet page's Chat (`frontend/src/pages/FleetPage.tsx`, `components/fleet/FleetChat.tsx`,
+#9465) shows the channels and their messages to a person: the fleet server's
+`GET /api/channels` (each channel's name, members' handles, and newest message's seq and time)
+and `GET /api/messages` (`channel`, the name itself in the query; paged back by seq with
+`before` and `limit`, the newest page first). They read core's
+`GET …/fleet/channels` and `GET …/fleet/channels/{name}/messages` with the `crud.fleet`
+credential, as no agent: no cursor moves and no agent is touched. Each message is drawn as
+text; a sender the registry knows links to its session page, and an `owner/repo#N` reference
+and a reference channel's name link to GitHub. The page reads them again when it reads the
+fleet (Refresh and its poll) and when the window gets the focus: no stream that reaches the
+browser carries fleet chat. Direct messages have no read here: the `Store` reads them only as
+one agent's inbox, which moves that agent's cursor.
 
 `fleet_sessions` and the fleet server's `GET /api/sessions` (#7991, spec
 `2026-11-26-fleet-session-registry-and-rotator-design` §6.8) show the session registry: who
@@ -207,6 +219,10 @@ token that registered it, and each row names exactly one of the two) and `servic
   `/api/sessions`, `/api/rotations`, `/api/continue` and
   `fleet_sessions`, with a check that no response holds a field named like a secret or a
   token-shaped value, even when core sends one.
+- `tools/go/core/fleet_chat_test.go`, `tools/go/fleetchat/chat_test.go`,
+  `tools/go/fleet/sbfleet/chat_test.go`, `tools/go/fleet/chat_api_test.go`: a person's read
+  of the channels and their messages (#9465), and `frontend/src/components/fleet/FleetChat.test.tsx`
+  the Chat.
 - `tools/go/core/fleet_rotations_test.go`: core's rotations read: caller `fleet` only, no
   secret, pages, and a stale pending session's read (`no-answer` when told, `unreachable` when
   not; `tools/go/core/internal/fleet/continue_test.go` too).

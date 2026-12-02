@@ -368,7 +368,7 @@ export function useRunPrint({
           rackPosition,
           rackAlgorithm,
         }),
-        // Not in `printRunBody`: Queue all's batch run applies no fixes (#284).
+        // Not in `printRunBody`: the run and a batch step add them (#284, #9479).
         ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
         // One per press: the same choices printed again are a new print, while
         // runPrint's own retries of this press re-attach to its run (#470).

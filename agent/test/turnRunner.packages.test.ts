@@ -15,7 +15,7 @@ import { TurnAssemblyError } from '../src/sessions/turnRunner.js'
 import { readdir } from 'node:fs/promises'
 
 // A classic turn's packages and own plugin (#4757): each loaded as its derived copy, without
-// what Settings → Tools & plugins switched off; the allowed built-ins by their access.
+// what Settings › Tools & plugins switched off; the allowed built-ins by their access.
 
 const BY = 'browser:b'
 const row = (source: string, item: string, access: string): AccessRow => ({ source, item, access, updated_by: BY })
@@ -121,7 +121,7 @@ describe("a classic turn's packages and own plugin (#4757)", () => {
     expect(existsSync(path.join(own, 'skills', 'authoring', 'SKILL.md'))).toBe(true)
     // A call naming it is refused too, mid-turn as at its start.
     expect(await turn.run.live!.access('Agent', { subagent_type: 'scadbuddy:print-analyst' })).toEqual({
-      off: `subagent "print-analyst" of ScadBuddy's own plugin is switched off in Settings → Tools & plugins; the user can turn it back on there`,
+      off: `subagent "print-analyst" of ScadBuddy's own plugin is switched off in Settings › Tools & plugins; the user can turn it back on there`,
     })
     expect(await turn.run.live!.access('Agent', { subagent_type: 'scadbuddy:model-author' })).toBeUndefined()
     // Fingerprinted by what was loaded, so a warm process is not reused across the change.

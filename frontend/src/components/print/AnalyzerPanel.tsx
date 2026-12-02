@@ -94,12 +94,10 @@ interface ItemProps {
   decisions: { available: boolean; reason: string | null }
   target: AnalysisTarget | undefined
   request: AnalysisRequest | null
-  /** #9476 — false where the print applies no fixes: none is offered. */
-  fixesApply: boolean
   onChanged: () => void
 }
 
-function DiagnosticItem({ diagnostic, scopes, decisions, target, request, fixesApply, onChanged }: ItemProps) {
+function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChanged }: ItemProps) {
   const [suppressing, setSuppressing] = useState(false)
   const [previewing, setPreviewing] = useState<string | null>(null)
   const applied = diagnostic.decision
@@ -107,7 +105,7 @@ function DiagnosticItem({ diagnostic, scopes, decisions, target, request, fixesA
     applied?.decision.kind === 'accept'
       ? diagnostic.fixes?.find((row) => row.id === applied.decision.fix_id)
       : undefined
-  const fixes = !fixesApply || diagnostic.status === 'accepted' ? [] : (diagnostic.fixes ?? [])
+  const fixes = diagnostic.status === 'accepted' ? [] : (diagnostic.fixes ?? [])
   const previewed = fixes.find((row) => row.id === previewing)
   /** A preview changes nothing, so it needs no decisions store; only Apply does. */
   const canPreview = target !== undefined && request !== null && fixes.length > 0
@@ -299,15 +297,9 @@ interface Props {
   /**
    * #284 — the accepted fixes the report holds for this print, by decision id: what the
    * dialog's Print sends as `accepted_fixes`. Called again whenever they change, and with
-   * none once the panel unmounts.
+   * null while there is no report (loading or failed) and once the panel unmounts.
    */
-  onAcceptedFixes?: (decisionIds: string[]) => void
-  /**
-   * #9476 — false for a print whose server route applies no accepted fixes (a batch
-   * step's Queue all, a quote, an order item's print): no fix is offered, and the
-   * accepted ones are said not to go with it.
-   */
-  fixesApply?: boolean
+  onAcceptedFixes?: (decisionIds: string[] | null) => void
 }
 
 /**
@@ -321,16 +313,15 @@ export function AnalyzerPanel({
   allPlates = false,
   children,
   onAcceptedFixes,
-  fixesApply = true,
 }: Props) {
   const { report, error, checking, reload } = useAnalysis(target, request)
-  const acceptedKey = [...new Set((report?.accepted_changes ?? []).map((row) => row.decision_id))]
-    .sort()
-    .join(',')
+  const acceptedKey = report
+    ? [...new Set((report.accepted_changes ?? []).map((row) => row.decision_id))].sort().join(',')
+    : null
   useEffect(() => {
-    onAcceptedFixes?.(acceptedKey ? acceptedKey.split(',') : [])
+    onAcceptedFixes?.(acceptedKey === null ? null : acceptedKey ? acceptedKey.split(',') : [])
   }, [acceptedKey, onAcceptedFixes])
-  useEffect(() => () => onAcceptedFixes?.([]), [onAcceptedFixes])
+  useEffect(() => () => onAcceptedFixes?.(null), [onAcceptedFixes])
   const { shown, setAside } = partition(report?.diagnostics ?? [])
   const skipped = report?.skipped ?? []
   /** Decisions are stored in Postgres; without it the run says why (`decisions_reason`). */
@@ -385,7 +376,6 @@ export function AnalyzerPanel({
                 decisions={{ available: decidable, reason: report?.decisions_reason ?? null }}
                 target={target}
                 request={request}
-                fixesApply={fixesApply}
                 onChanged={reload}
               />
             ))}
@@ -397,9 +387,7 @@ export function AnalyzerPanel({
         // backend/scadbuddy/analyzers/apply.py: a print that names its accepted fixes is
         // checked against them again and sends them with it.
         <p data-testid="accepted-changes" className="mt-1.5 text-[12px] text-faint">
-          {fixesApply
-            ? `${accepted} accepted ${accepted === 1 ? 'change goes' : 'changes go'} with this print.`
-            : `${accepted} accepted ${accepted === 1 ? 'change does' : 'changes do'} not go with this print: it applies no analyzer fixes.`}
+          {`${accepted} accepted ${accepted === 1 ? 'change goes' : 'changes go'} with this print.`}
         </p>
       )}
 

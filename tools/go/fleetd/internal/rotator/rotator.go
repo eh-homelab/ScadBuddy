@@ -957,16 +957,22 @@ func reason(ev claudecreds.Event) string {
 
 func (r *Rotator) enqueue(what string, send func(context.Context) error) {
 	now := r.now()
-	if len(r.outbox) >= outboxMax {
-		slog.Warn("fleetd: too many calls to core wait; the oldest is dropped", "what", r.outbox[0].what)
-		r.outbox = r.outbox[1:]
-	}
 	it := &item{what: what, send: send, first: now, next: now}
 	if r.flushing {
+		// flushOnce replaces the outbox when it ends, so the cap is applied then (trimOutbox).
 		r.deferred = append(r.deferred, it)
 		return
 	}
 	r.outbox = append(r.outbox, it)
+	r.trimOutbox()
+}
+
+// trimOutbox drops the oldest queued calls past outboxMax, and names each one it drops.
+func (r *Rotator) trimOutbox() {
+	for len(r.outbox) > outboxMax {
+		slog.Warn("fleetd: too many calls to core wait; the oldest is dropped", "what", r.outbox[0].what)
+		r.outbox = r.outbox[1:]
+	}
 }
 
 // flush sends each queued call that is due. A transient failure is sent again with
@@ -986,6 +992,7 @@ func (r *Rotator) flushOnce(ctx context.Context) (more bool) {
 		more = len(r.deferred) > 0
 		r.outbox = append(r.outbox, r.deferred...)
 		r.deferred = nil
+		r.trimOutbox()
 	}()
 	var keep []*item
 	for _, it := range r.outbox {

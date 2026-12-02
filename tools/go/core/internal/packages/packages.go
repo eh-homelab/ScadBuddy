@@ -462,7 +462,7 @@ func written(ctx context.Context, tx pgx.Tx) error {
 	return wire.NotifyWarmEvict(ctx, tx)
 }
 
-// announced tells Settings → Tools & plugins of the committed write (#7460). As Python's
+// announced tells Settings › Tools & plugins of the committed write (#7460). As Python's
 // outbox, it does not stop when the request ends.
 func (s *Packages) announced(r *http.Request, name string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), announceTimeout)

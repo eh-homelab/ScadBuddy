@@ -488,7 +488,7 @@ describe('ListingEditor materials and colours on offer (#6258)', () => {
     const seen: ListingDraft[] = []
     const { user } = renderPage(<Editor seen={seen} start={{ colours: [RED.id] }} />)
     expect(allowed()).toHaveTextContent('Shop default (PETG, PLA)')
-    expect(within(allowed()).getByRole('link', { name: 'Change the shop default' })).toHaveAttribute('href', '/settings/printing#storefront-pricing')
+    expect(within(allowed()).getByRole('link', { name: 'Change the shop default' })).toHaveAttribute('href', '/settings/shop/pricing#storefront-pricing')
     await user.click(within(allowed()).getByRole('button', { name: 'Choose for this listing' }))
     expect(last(seen).materials).toEqual(['PETG', 'PLA'])
     expect(order()).toEqual(['PETG', 'PLA'])

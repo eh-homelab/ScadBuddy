@@ -68,6 +68,23 @@ print dialog's remembered choices starts none.
   `PATCH /api/v1/orders/price-book/filaments/{id}`, or call the assistant's `price_book_set`
   tool with `filament` holding the row's `filament_id` and `cost_source: "import"`. The
   import report says "cost kept ..., as set by hand" for each row it held (`kept_manual`).
+- **Spool types** (#9301). A type's `filament_id` names the price book row of its
+  identity: its material, subtype and brand names, its colour and its alpha. Saving a type
+  writes no row; a save that sets its cost or identity looks the row up, and `filament_id`
+  is null when the book has none. The import links every unarchived type, with a cost or
+  not, to its identity's row. A type with a cost above 0 whose identity has no row gets one
+  from the import, with the type's colour name, colour, alpha, stops and effect (its colour
+  stays the type's: `colour_source` `manual`). A row that only such types hold (no spools
+  matched it in the import) takes Go's cost for them: the plain average of their costs
+  (`average`) or the highest-numbered type's (`newest`), else `filament_default_cost_per_kg`
+  (`tools/go/core/internal/costing`, a type query). A row that spools matched is priced by
+  its spools. A type with no cost gets no row. The import report lists a row it made or
+  priced for types with their `type_ids` and no `spool_ids`
+  (`backend/scadbuddy/orders/spool_import.py` `_type_pass`).
+- **What waits for the next import.** A type's insert, and a change of its cost, material,
+  subtype, brand or colour, start an import. Archiving or restoring a type, or changing only
+  its colour name, stops or effect, start none: the book follows at the next import. An
+  archived type keeps the row it names.
 - **Rows from before the import was automatic.** The migration that added `cost_source`
   marks a row `manual` when no import ever linked it to spools (no `spool_colour` and no
   `spool_ids`). It marks every other row `import`.
@@ -185,7 +202,7 @@ fill read none. Bambuddy's presets come in three ways only, each reading `GET
 while `filament_sync.presets` is `bb_to_sb` or `two_way` (a binding that names a Bambuddy
 local preset is moved to a ScadBuddy preset made from it, and a preset made in Bambuddy
 takes a new version when Bambuddy edits it); the one-time import, whatever the direction
-(`POST /filament/presets/bambuddy-import`, Settings → Printing → Filament's "Import presets
+(`POST /filament/presets/bambuddy-import`, Settings › Filament's "Import presets
 from Bambuddy now", agent `filament_bambuddy_presets_import`); and the API's start, which
 adopts every binding that still names a Bambuddy local id (`adopt_at_start`), unless the
 links are another Bambuddy's. A binding left naming one is an error the print dialog shows
@@ -298,7 +315,7 @@ and written to the printer over ScadBuddy's own LAN link: MQTT `extrusion_cali_*
 (`backend/scadbuddy/printers/lan_commands.py`) run by the `LanCommand` workflow
 (`backend/scadbuddy/workflows/lan_command.py`), routes
 `backend/scadbuddy/api/printer_kprofiles.py`. They are shown on the printer's card in
-Settings → Printers (closed until opened: each read asks the printer). The printer must be
+Settings › Printers (closed until opened: each read asks the printer). The printer must be
 linked over the LAN (409 `not_lan_linked`) and heard from lately (409 `printer_offline`).
 Set, batch set and delete take an `Idempotency-Key`: a key sent again joins the run it
 started or reads its outcome, so the command reaches the printer once; a write the printer
@@ -311,8 +328,8 @@ A printer's AMS slots (#7153, moved off Bambuddy by #7276, same plan, Task 8) ar
 the printer's latest LAN report, and shown on the Printers page (`/printers`,
 `frontend/src/pages/PrintersPage.tsx`, #8948): one card per printer
 (`frontend/src/components/printers/PrinterCard.tsx`), with its nozzles and a swatch per slot.
-Settings → Printers keeps the K-profiles and links to the printer's card. A printer with no LAN
-link shows no slots, only a line that says why and a link to Settings → Printers: its slots
+Settings › Printers keeps the K-profiles and links to the printer's card. A printer with no LAN
+link shows no slots, only a line that says why and a link to Settings › Printers: its slots
 come only from a LAN report, and ScadBuddy reads no new data from Bambuddy. This is a ruled
 change from the spec (`docs/superpowers/specs/2026-11-30-printers-page-slots-design.md`), which
 showed such slots read-only.
@@ -677,7 +694,7 @@ ledger expected). The effective empty weight is the spool's insert type's, else 
 (`filament/empty_weight.py`); a reading sent alone on a spool with none is refused, 422
 `no_empty_weight`, and one under the empty weight 422 `reading_below_empty`. The ledger's rules do not change: the weighing's filament anchors as
 before. The spool carries the newest weighing's drift as `last_drift_g` and `drift_notice`
-when it is at or over Settings → Filament → "Drift notice at, grams" (10 by default). The
+when it is at or over Settings › Filament › "Drift notice at, grams" (10 by default). The
 spool page's Weight section says it in a sentence ("Weighed 1180 g on 25 Nov 2026: filament
 980 g + spool 200 g (Plastic, placeholder). The ledger expected 992 g. The scale found 12 g
 less than the prints accounted for."), the timeline says "reading 1180 g, spool 200 g, 12 g
@@ -891,6 +908,29 @@ opens `/x/<code>`, which shows the task first; this does not need the switch (#8
 `frontend/src/lib/waitingTask.ts`). When no task waits, or the read of the tasks fails, the page
 acts as it did before.
 
+While the "Scan code" camera is on, each tap also takes a photo and the phone's place (#8271,
+`frontend/src/components/filament/scan/scanCamera.ts` `scanOfRead`). Both depend on the camera:
+with the camera off, or with no camera, the page asks for no place and takes no photo, and the
+read goes with neither. The camera stays as the person set it. With the camera on, the page asks
+for one GPS fix and takes a still of the preview (`capture('nfc')`), which uses that same fix. It
+stores the photo, reads any code in it and lists it under "Codes scanned". Then it posts the read
+with `image` (the stored photo's `{key, media_type}`, never its bytes) and `location`. The fix
+waits at most `LOCATION_WAIT_MS`. `READ_PHOTO_WAIT_MS` bounds how long a tap waits for its photo.
+With "Open what I scan at once" on and the camera on, the page opens the result only after that
+wait.
+A photo or a fix that is refused, fails or comes late is left out, and the read goes without it.
+A photo that comes after that wait is not on the read, but it is still stored and listed under
+"Codes scanned". Core checks the photo and the place before it records anything
+(`tools/go/core/internal/tagreads/tagreads.go` `serve`). So when it refuses either (422
+`image_not_found`, a shape error on `image` or `location`, or the 500 "the photo could not be
+checked"), the page posts the read again without them, and the tap's later reads (a MIFARE read's
+plain read) go without them too. Any other 5xx can come after core recorded the read, so the page
+does not post again. While a tap waits, "This session's reads" says "Reading the tag…". Each read's row shows its photo, or the NFC mark
+when it has none. Core keeps the photo and the place on the read's `filament_tag_reads` row. The
+read history shows them only to the person who made the read
+(`tools/go/core/internal/tagreads/history.go` `mayView`). The mock route checks both as core does
+(`frontend/src/mocks/features/filament/tags.ts` `scanRefusal`).
+
 A new spool label's QR code holds the address of its code, `<label base>/x/S-<n>`, as a place
 label does, so a phone camera opens it (#8550, `labelSheet.ts` `spoolPayload`). The label base
 is the setting `filament_label_base_url`, else the https origin of `public_url`. With no label
@@ -904,18 +944,73 @@ base and the same fallback (#8648, `labels.py` `spool_payload`).
 `test-fixtures/filament/spool-payload-vectors.json` holds the cases that both copies must pass. "Write tag" on a spool backs the tag up first, writes the spool's
 records in the tag's own format (else the `filament_tag_format` setting), reads the tag back,
 and binds it only when the read-back equals what was sent. Every write keeps a backup, which
-the page can write back. An agent reads or writes a tag (`nfc_read`, `nfc_write`) through the
+the page can write back.
+
+Every tag write is read back; a write of new data is also guarded (#8068; plan
+`docs/superpowers/plans/2026-12-02-tag-write-guard.md`). Before a write of new data (a spool's
+"Write tag", a place's tag, an agent's write), the write guard looks at what the tag holds. A
+blank tag (no record, or only empty records), and a tag that holds exactly the records to
+write, are written at once. Otherwise the page reads the tag as it is (`POST
+/filament/tags/reads` with `tap: false`, so no scan history row; a tag with an OpenPrintTag record is not read) and asks the person when the
+tag holds OpenPrintTag data, another spool's record (a spool record of another spool, or of
+no spool), or data in another format (a code of another thing, or any other record). On a tag
+that a spool holds, the server resolves no code, so the page reads the code from the records
+(`tagGuard.ts` `codeIn`). "Keep the tag" writes nothing and keeps the backup. After "Write over
+it", the page writes only when the tag it asked about answers again with the same records, so the
+person keeps the tag on the phone (or taps it again when asked); another tag, or a tag that
+changed, stops the write with nothing written (`frontend/src/lib/tagGuard.ts`, `tagWrite.ts`
+`writeWithBackup`). A spool's own record, and a place's own label address, need no question. A restore and a clear are not guarded: the
+person chose to replace that tag's contents. After every write, the page reads the tag back
+and compares it with what was sent; a difference is a failed write ("The tag does not hold
+what was sent."), and the tag is not bound. An agent reads or writes a tag (`nfc_read`, `nfc_write`) through the
 person's paired phone when its app is in front and lists `nfc.read` or `nfc.write` (#9076): the
 tool makes a device call (core's `/api/v1/devices` routes), records the read as the page records
 its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`. A
 write there waits for a person's approval of core's pending action first, and the app backs the
-tag up and reads it back. With no such phone, the tool queues an NFC job: the page shows the job
+tag up and reads it back. The approval does not show what the tag holds, so the app guards the
+write too: core sends records only, so a tag that holds any record but an empty one, other than
+the records to write, is written only after the person presses "Write over it" on the phone's
+call screen and then taps that same tag again while it holds the same records. A second tap
+alone is not consent, and the screen refuses every other tag; it names OpenPrintTag data apart.
+"Keep the tag", or a call that ends with no "Write over it", fails `overwrite_not_confirmed`,
+and nothing is written (`DeviceProtocol.cs` `OverwriteConsent`). A call that ends after "Write
+over it" with no later tap of that tag fails `overwrite_not_tapped`, and nothing is written. On the page, an agent's job asks
+the same question as "Write tag", and a "Keep the tag" ends the job with that sentence as its
+error. While the question is open, the job's records are hidden, so the agent's text cannot sit
+beside it, and the job is not yet written: at 0:00 the page ends it with nothing written. With
+no such phone, the tool queues an NFC job: the page shows the job
 and its records, and nothing runs until a person arms it and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
 (`ARM_SECONDS`) for the tap. Once the page has backed the tag up for a write (`write_begun`), the
 job is never cancelled or expired: it ends with the write's result (its read-back, or the
 page's error), or, when none comes within 10 minutes of the backup, `failed` with `result.code`
 `no_read_back` (the tag may hold the new records, and its backup can restore it). The agent
 waits for either.
+
+OpenPrintTag tags (#8067; plan `docs/superpowers/plans/2026-12-02-openprinttag.md`) are ISO
+15693 (NFC-V) tags in the
+[OpenPrintTag format @ 9794821](https://github.com/OpenPrintTag/openprinttag-specification/tree/979482192cd38f98066d4e64377c224d47810b14):
+an NDEF record of type `application/vnd.openprinttag` that holds CBOR maps. A read of one goes
+through `POST /filament/tags/reads` as any NDEF read does. Core decodes the record and adds
+`openprinttag` to the answer, keeps the record's bytes as a blob with the read's history row,
+and, for a tag no spool holds, makes the draft from the tag's fields
+(`tools/go/core/README.md`, area `filament-tag-reads`). The scan page shows the decoded fields
+in an "On the OpenPrintTag tag" card, as it shows a Bambu read, with the filament left by the
+tag (its full weight less its `consumed_weight`). The ScadBuddy app reads an NFC-V tag's NDEF
+message from Android's cache, else from the raw blocks (READ MULTIPLE BLOCKS, else READ SINGLE
+BLOCK, each tried again); after it puts a stopped write's old bytes back, it reads the tag
+again and does not take the cache. In the app, the card of a spool that holds an OpenPrintTag tag has
+"Write the used weight to the tag". The app reads the tag's memory, core plans the aux blocks
+that change (`POST /filament/tags/openprinttag/consumed-weight`, from the spool's
+`grams_left`), and the app writes only those blocks. Before the write, the app reads the tag
+again and checks that each block comes after the tag's headers (the capability container and
+the NDEF headers before the OpenPrintTag payload), is in the aux region, is not locked, and
+holds the old bytes core planned from.
+After the write, it reads every block back. A write of more than one block keeps an undo
+journal on the phone; when it stops part way, the next tap of that tag puts the old bytes back.
+When they do not all read back, the phone says so and keeps the journal for the tap after.
+When a block of the journal does not read at a tap, the phone puts nothing back, says so and
+keeps the journal for the tap after.
+The write is not in the tag's history.
 
 ### A spool draft from a photo of its label (#8069)
 
@@ -1021,7 +1116,10 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   its brand, material and subtype (`brand_name`, `material_name`, `subtype_name`) in place
   of their ids; a name the catalog lacks is added, unchecked, in the type's transaction, so
   a refused type adds no row (#8228). The price book's "Make a type" sends the names
-  (`frontend/src/components/filament/makeType.ts`). Reads carry
+  (`frontend/src/components/filament/makeType.ts`); the new type has the row's identity, so
+  its `filament_id` names that row. Linking an existing type sets only its cost: when the
+  type's identity is not the row's, the answer's `filament_id` names the type's own row, or
+  is null until the price book import adds it (#9301). Reads carry
   `missing_properties` and `invalid_properties` (keys only); an archived row is never
   marked. `PATCH /entities/{ref}/properties` refuses removing or emptying a required key
   that has a value (`backend/scadbuddy/entities/required.py`). Items and item kinds follow
@@ -1130,6 +1228,53 @@ A catalog value and a catalog colour say where they come from and how exact they
   (`frontend/src/components/entities/ValueSources.tsx`).
 - Agent: `entity_property_set` takes `detail` (`agent/src/tools/entities.ts`).
 
+### Material filters, compare and my collection (#8071)
+
+Plan: [2026-12-02-material-filters.md](../superpowers/plans/2026-12-02-material-filters.md).
+The finder reads the materials catalog and `GET /entity-kinds/material/properties?detail=true`:
+each material's values, and each value's unit, method and basis by ref and key (`details`; a
+value with no detail is left out, and the read without `detail` answers as before;
+`backend/scadbuddy/api/entity_properties.py` `list_kind_properties`). The compare reads the
+two materials' own properties. My collection reads the spools, the brands and the colours
+catalog. Each view reads when it opens and again on "Read again"; an edit in the list below
+does not reach it on its own.
+
+- The use flags are boolean keys of the `material` schema: `fibre_reinforced`,
+  `flame_retardant`, `esd_safe`, `soluble`, `food_contact` and `uv_resistant`. The migration
+  merges them as #8070 merged its keys; a key that the schema has already keeps its own
+  definition (`backend/scadbuddy/migrations/20261202T0832Z_material_use_keys.sql`). Set them
+  in a material's properties.
+- **Find a material** (Filament → Catalog → Materials, above the list): a use preset sets
+  the filters, and the person can change them after (outdoor: UV resistant and heat
+  deflection at least 60 °C; car interior: heat deflection at least 90 °C; strong: tensile
+  strength at least 60 MPa; flexible; food contact). These numbers are ScadBuddy's own
+  starting points, not a standard. The filters are the use flags, the catalog column
+  `flexible`, and a lowest heat deflection and tensile strength. A missing value never
+  passes a filter, nor does a value whose unit is not the key's usual unit (a value with no
+  unit is read in it); the view says how many materials were left out only for such a value.
+  Archived materials are not listed (`frontend/src/components/filament/materialFilters.ts`,
+  `MaterialFinder.tsx`).
+- **Compare**: each match has a Compare toggle; two picks show a table, and a third pick
+  drops the oldest. A pick that the filters hide stays in the compare and is listed under
+  the matches with its toggle, to unpick it. Each row shows both values with the unit and
+  the source of each (#8070). The better value has a check mark: the higher number for
+  strength, stiffness, elongation, heat deflection, impact and the hours outside dry
+  storage; `true` for flame retardant, ESD safe, UV resistant and food contact; `false` for
+  needs an enclosure, abrasive, hygroscopic and needs a hardened nozzle. Density, the
+  temperatures, drying, fibre-reinforced, soluble and flexible get no mark. Equal values, a
+  missing value and two units that differ get no mark; a value with no unit is read in the
+  key's usual unit (`materialCompare.ts` `COMPARED`).
+- **My collection** (Filament → Catalog → Colours, above the list): a line is a brand, a
+  material and a subtype of the unarchived spools; the view opens on the line with the most
+  spools. A catalog colour is in the line when its maker matches the brand's name or an
+  alias, and its material name matches "material subtype" or "subtype material" (Bambu names
+  "PLA Silk", filamentcolors.xyz "Silk PLA"), all by `catalog_key`. A colour with no
+  material name is in the material's line with no subtype only. Each spool owns at most one
+  colour: the one with its colour name, else, for a spool no name matches, the one with its
+  hex, alpha ignored. The view lists the owned colours with their spool numbers, the missing
+  colours as dashed slots, and the line's spools whose colour the catalog lacks
+  (`colourCollection.ts`, `ColourCollection.tsx`).
+
 ## Code
 
 - Routes:
@@ -1143,9 +1288,9 @@ A catalog value and a catalog colour say where they come from and how exact they
   - its routes (`frontend/src/App.tsx:121-138`);
   - `frontend/src/pages/filament/FilamentPage.tsx:45`, `SpoolPage.tsx:418`;
   - `frontend/src/components/filament/`;
-  - Settings → Printing → Filament (`frontend/src/pages/settings/sections/filament.tsx:911`);
+  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx`);
   - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:477`) and its tray question (`frontend/src/components/print/TrayQuestion.tsx`);
-  - a printer's K-profiles on its card in Settings → Printers (`frontend/src/components/settings/PrinterKProfiles.tsx:83`);
+  - a printer's K-profiles on its card in Settings › Printers (`frontend/src/components/settings/PrinterKProfiles.tsx`);
   - a printer's AMS slots on the Printers page (`frontend/src/pages/PrintersPage.tsx`, `frontend/src/components/printers/`).
 - Core: `backend/scadbuddy/filament/`:
   - the SB spools a print reads: `inventory.py` (`read_sb_spools` at `:957`, `reconcile_trays` at `:453`);
@@ -1166,6 +1311,11 @@ A catalog value and a catalog colour say where they come from and how exact they
 - Workflows:
   - `backend/scadbuddy/workflows/spool_refresh.py:104`;
   - `filament_sync.py:68`, `filament_pull.py:43`, `sensor_notify.py:58`.
+- OpenPrintTag tags (#8067): `tools/go/core/internal/openprinttag` (the decoder and the
+  consumed-weight plan), `tools/go/core/internal/tagreads` `openprinttag.go` and `consumed.go`;
+  the UI `frontend/src/components/filament/scan/OpenPrintTagFields.tsx` and
+  `WriteConsumedWeight.tsx`, over `frontend/src/lib/nfcv.ts`; the app's
+  `app/ScadBuddy/NfcVMemory.cs` and `Platforms/Android/NfcVTag.cs`.
 - A spool draft from a label photo (#8069): `tools/go/core/internal/labeldraft` and
   `tools/go/core/internal/scan/label.go`; the agent tool `filament_label_draft` in
   `agent/src/tools/filament.ts`, over `agent/src/api/labelDrafts.ts`.

@@ -3,10 +3,11 @@ import { Card } from '@/components/ui/card'
 import { useBambuddyResources } from '../bambuddyResources'
 import { useLoadedSettings } from '../cache'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'about'
-export const area: AreaId = 'system'
+export const group: GroupId = 'system'
+export const page = 'about'
 export const title = 'About'
 export const order = 30
 

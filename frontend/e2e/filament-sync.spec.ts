@@ -1,12 +1,12 @@
 import { expect, test } from '@playwright/test'
 
-// #6265 — the Bambuddy sync's directions in Settings → Filament against the msw API
+// #6265 — the Bambuddy sync's directions in Settings › Filament against the msw API
 // (`src/mocks/features/settings.ts` keeps the saved `filament_sync` across a reload, as the
 // server's row would; `src/mocks/features/filament/sync.ts` is the status).
 test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack is covered by real-backend.spec.ts')
 
 test('a saved sync direction is remembered after a reload', async ({ page }) => {
-  await page.goto('/settings/printing')
+  await page.goto('/settings/filament/filament')
   const filament = page.getByRole('region', { name: 'Filament' })
   const suppliers = filament.getByRole('combobox', { name: 'Suppliers and prices' })
   await expect(suppliers).toHaveText('Off')
@@ -23,7 +23,7 @@ test('a saved sync direction is remembered after a reload', async ({ page }) => 
 })
 
 test('sync now starts a pass and lists the item Bambuddy refused', async ({ page }) => {
-  await page.goto('/settings/printing')
+  await page.goto('/settings/filament/filament')
   const filament = page.getByRole('region', { name: 'Filament' })
   const failed = filament.getByRole('list', { name: 'Items not synced' })
   await expect(failed.getByRole('listitem').first()).toContainText('Bambuddy refused it (HTTP 422).')
@@ -46,7 +46,7 @@ test('the reset dialog says why there is no keep when every comparable linked sp
   await page.addInitScript(() => {
     sessionStorage.setItem('scadbuddy.mock.filament-sync-link-other', JSON.stringify({ changed: true }))
   })
-  await page.goto('/settings/printing')
+  await page.goto('/settings/filament/filament')
   const filament = page.getByRole('region', { name: 'Filament' })
   await filament.getByRole('button', { name: 'Reset Bambuddy links' }).click()
   const dialog = page.getByRole('alertdialog', { name: 'Reset the Bambuddy links?' })

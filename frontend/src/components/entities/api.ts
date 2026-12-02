@@ -98,6 +98,11 @@ export const entityApi = {
     request<{ properties: Record<string, Record<string, PropertyValue>> }>(`/entity-kinds/${encodeURIComponent(kind)}/properties`).then(
       (body) => body.properties,
     ),
+  /** #8071 — `kindProperties` and each value's detail by ref and key (`?detail=true`); a value with no detail has none. */
+  kindPropertiesDetailed: (kind: string) =>
+    request<{ properties: Record<string, Record<string, PropertyValue>>; details?: Record<string, Record<string, PropertyDetail>> | null }>(
+      `/entity-kinds/${encodeURIComponent(kind)}/properties?detail=true`,
+    ).then((body) => ({ values: body.properties, details: body.details ?? {} })),
   /** #6949 — each set and remove of the entity's keys (only `key`'s when given), newest first. */
   propertyHistory: (entity: string, key?: string) =>
     request<{ changes: PropertyChange[] }>(`${base(entity)}/properties/history${key === undefined ? '' : `?key=${encodeURIComponent(key)}`}`).then(

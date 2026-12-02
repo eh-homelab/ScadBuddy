@@ -11,8 +11,13 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 
-/** The most characters a send types: core's `sendTextMax`. */
+/** The most characters a send types: core's `sendTextMax`, in code points (`sendTextLength`). */
 export const SEND_TEXT_MAX = 8000
+
+/** A send's length as core counts it: code points (Go runes), not UTF-16 units, so an emoji is one. */
+export function sendTextLength(text: string): number {
+  return [...text].length
+}
 
 /** Why a command did not run, by the reason code fleetd reported (`tools/go/fleetd/internal/tmuxcmd`) or core's claim wrote (`tools/go/core/internal/fleet/tmux.go` `claim`). */
 const REASON_TEXT: Record<string, string> = {
@@ -26,6 +31,9 @@ const REASON_TEXT: Record<string, string> = {
   'no-claude': 'Claude Code is not installed on the machine',
   'tmux-off': 'tmux commands are off on the machine or in Settings',
   'tmux-not-allowed': 'the person who asked may no longer give this machine tmux commands',
+  'no-text': 'the send reached fleetd with no text or no session',
+  'no-dir': 'the session reached fleetd with no directory or no name',
+  'unknown-kind': 'this fleetd does not know that kind of command',
 }
 
 /** A command's state as a short sentence, and the tone it shows in. */
@@ -178,7 +186,7 @@ export function NewSessionControl({
 /** Why a text cannot be sent, as core's `SendTextProblem` says, or undefined. */
 export function sendTextProblem(text: string): string | undefined {
   if (text.trim() === '') return undefined
-  if (text.length > SEND_TEXT_MAX) return `The text is longer than ${SEND_TEXT_MAX} characters.`
+  if (sendTextLength(text) > SEND_TEXT_MAX) return `The text is longer than ${SEND_TEXT_MAX} characters.`
   for (const char of text) {
     if (char === '\n' || char === '\t') continue
     const code = char.codePointAt(0) ?? 0
@@ -271,7 +279,7 @@ export function SendControl({
               aria-describedby={`${id}-hint`}
             />
             <p id={`${id}-hint`} className={cn('text-xs', problem ? 'text-warn' : 'text-muted-foreground')}>
-              {problem ?? `${text.length} of ${SEND_TEXT_MAX} characters. A slash command such as /remote-control works too.`}
+              {problem ?? `${sendTextLength(text)} of ${SEND_TEXT_MAX} characters. A slash command such as /remote-control works too.`}
             </p>
           </form>
           {error && (
