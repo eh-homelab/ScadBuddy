@@ -30,7 +30,7 @@ func fleetSession(t *testing.T, who caller, fleet FleetSessions) *session {
 	go func() { _, _ = io.Copy(io.Discard, client) }()
 	c := &conn{net: server, rw: bufio.NewReadWriter(bufio.NewReader(server), bufio.NewWriter(server)),
 		pong: make(chan struct{}, 1)}
-	return &session{s: &Socket{Hub: bus.NewHub(nil, nil), FleetSessions: fleet}, c: c, who: who,
+	return &session{s: &Socket{Hub: bus.NewHub(nil, nil), FleetSessions: fleet}, c: c, who: who, reader: who.reader,
 		topics: map[string]bool{}, knownTasks: map[string]bool{}}
 }
 

@@ -191,7 +191,7 @@ func (f *Files) Public() []auth.Public {
 	read := func(pattern string, h http.Handler) auth.Public {
 		path := strings.TrimPrefix(pattern, "GET ")
 		return auth.Public{Pattern: pattern, Handler: h,
-			Route: auth.Route{Class: auth.TranscriptsClass, Template: path, Scriptless: true}}
+			Route: auth.Route{Class: auth.TranscriptsClass, Template: path, Scriptless: true, PersonAlso: true}}
 	}
 	person := func(method, path string, handle func(*http.Request) (any, error)) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, filesBodyMax),
@@ -755,15 +755,15 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 // --- The reads ---------------------------------------------------------------------------
 
 // readers are the persons whose machines' files the caller may read: a person signed in
-// themselves, or their `transcripts` token, reads their own; a service reads those of the
-// persons that granted its caller. Anyone else is a 403 not_granted.
+// themselves, their `transcripts` token, or an anonymous caller acting as the principal the
+// setting auth.PersonAnonymousAsSetting names (auth.FleetReader) reads that person's; a
+// service reads those of the persons that granted its caller. Anyone else is a 403 not_granted.
 func (f *Files) readers(ctx context.Context) ([]string, error) {
 	c := auth.CallerOf(ctx)
+	if reader := auth.FleetReader(c); reader != "" {
+		return []string{reader}, nil
+	}
 	switch {
-	case c.SignedIn() && c.Principal != "":
-		return []string{c.Principal}, nil
-	case c.Kind == auth.KindToken && c.TokenScope == auth.TranscriptsScope && c.Principal != "":
-		return []string{c.Principal}, nil
 	case c.Kind == auth.KindService && c.Service != nil:
 		rows, err := f.Pool.Query(ctx, `SELECT principal FROM fleet_transcript_grants WHERE caller = $1`, c.Service.Caller)
 		if err != nil {

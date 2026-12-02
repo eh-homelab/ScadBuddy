@@ -15,6 +15,7 @@ import { ACTIVITY_REPAIR, ACTIVITY_TTL, CREDENTIAL_RETENTION, fieldsOf, personAl
 const PERSON_ALSO = [
   { entry: 'delegated', label: "The assistant's browser, for its person" },
   { entry: 'write_token', label: 'A write access token, for its person' },
+  { entry: 'anonymous', label: 'A browser that is not signed in, acting as you' },
 ] as const
 
 /** #9444 — the front door's text settings, each with an example of its value. */
@@ -233,6 +234,18 @@ export function Component() {
           onChange={(event) => setField('front_door_people', event.target.value)}
         />
       </FieldRow>
+      <FieldRow id="setting-person_routes_anonymous_as" {...docOf(form.settings, 'person_routes_anonymous_as')}>
+        <output id="setting-person_routes_anonymous_as" className="font-mono text-sm">
+          {form.settings.person_routes_anonymous_as ?? 'No one'}
+        </output>
+      </FieldRow>
+      {personAlso.includes('anonymous') && (
+        <p role="alert" className="text-sm text-destructive">
+          Anyone who reaches ScadBuddy past the front door gets your fleet powers: fleet logins, your
+          machines, your sessions’ transcripts and files. Saving needs you signed in yourself; the
+          browser that is not signed in then acts as you.
+        </p>
+      )}
       <RuntimeRows form={form} section="administration" />
       {temporalUi && (
         // Not ScadBuddy's page: a new tab, which also escapes Bambuddy's sandbox.

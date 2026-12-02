@@ -6,7 +6,8 @@
  * browser reaches them on its own origin under `/fleet/api/`. The LAN host routes that path
  * to the fleet server (eh-homelab/clusters#4657); any other host serves it only when core has
  * `SCADBUDDY_CORE_FLEET_URL` set (`tools/go/core/fleet_proxy.go`), which forwards it for a
- * person signed in themselves. Elsewhere the path is
+ * caller of the class `person` (a person signed in themselves, or one the setting
+ * `person_routes_also_allow` names). Elsewhere the path is
  * absent: a 404 that is not JSON, the page's own HTML, or a redirect to a sign-in page.
  * That is {@link FleetAbsentError}, not a failure. A JSON 404 is the fleet server's own.
  *
