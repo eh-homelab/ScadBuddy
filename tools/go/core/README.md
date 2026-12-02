@@ -238,6 +238,10 @@ The cursor's row lock lets one replica apply at a time.
   the import is on.
 - `inventory.Cost` (`internal/costing`) prices each group. With no `price_book_spool_cost`
   row, `SCADBUDDY_PRICE_BOOK_SPOOL_COST` (`average` or `newest`) decides, else `average`.
+  A query with `grams` (a plain decimal) is a use: it names one spool and no `keep`, an
+  archived spool counts, and its answer's `cost` is those grams at its `cost_per_kg`, 4
+  places, half to even. The order costs read prices the spools that printed an attempt
+  this way (`backend/scadbuddy/orders/costs.py`, "Prints").
 - `SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG` takes a plain decimal of 0 or more.
 - A bad value in any of these variables refuses core's start.
 
@@ -291,7 +295,7 @@ back after a drop, every subscriber gets a gap. Two areas read it; each is off u
 | Area | What |
 |---|---|
 | `changes` | `GET /api/v1/internal/crud/<caller>/changes` for the callers `agent`, `fleet`, `camera` and `camera-relay`, as `agent_changes/hub.py` serves them: the same frames (`change`, `ready`, `reconnected`, the keepalive every 15 s), the `Last-Event-ID` replay (at most 1000 events, else `resync`), the gap's replay, and the filters (`fleet.*` kinds only to `fleet`; `printer.changed` and `camera.reconnect` only to the camera callers; the other channels only to `agent`). At most 4 streams per credential and peer address (the TCP peer, never `X-Forwarded-For`, as uvicorn `--no-proxy-headers` gives it to Python) and 64 in all (429); `fleet` and the two camera callers have budgets of their own, 8 each |
-| `ws` | `WS /api/v1/ws`, the browser's realtime socket, as `api/realtime.py` serves it, and `WS /api/v1/devices/ws`, the same socket for a paired device's token only (see the devices area): the topic protocol (`subscribe`, `unsubscribe`, `check`; `subscribed` with `last`, `changed`, `event`, `resync`, `ping` every 25 s, `error`), the origin check, `SCADBUDDY_AUTH_MODE=enforce`'s refusal before the handshake, a revoked session's close (4401), and the socket cap. The person's path's handshake goes through `internal/auth`'s gate as an `api` route (the device path never does) (the caller from a session cookie, an `sbpat_` access token or an `sbsvc_` credential), so `observe` counts a socket that `enforce` would refuse in the gate's `scadbuddy.auth.would_refuse`, as `auth/check.py` counts it |
+| `ws` | `WS /api/v1/ws`, the browser's realtime socket, as `api/realtime.py` serves it, and `WS /api/v1/devices/ws`, the same socket for a paired device's token only (see the devices area): the topic protocol (`subscribe`, `unsubscribe`, `check`; `subscribed` with `last`, `changed`, `event`, `resync`, `ping` every 25 s, `error`), the origin check, `SCADBUDDY_AUTH_MODE=enforce`'s refusal before the handshake, a revoked session's close (4401), a front-door caller's close (4401) at its JWT's `exp` and when its header no longer verifies as the same person after a `settings.changed` or a resync (#9444, `frontDoorLive`, in every mode), and the socket cap. The person's path's handshake goes through `internal/auth`'s gate as an `api` route (the device path never does) (the caller from a session cookie, an `sbpat_` access token, an `sbsvc_` credential or Pomerium's signed identity, #9444), so `observe` counts a socket that `enforce` would refuse in the gate's `scadbuddy.auth.would_refuse`, as `auth/check.py` counts it |
 
 `ws` reads `SCADBUDDY_PUBLIC_URL` (the setting `public_url`'s stored value comes first, read
 at each handshake), `SCADBUDDY_ALLOWED_ORIGINS` and `SCADBUDDY_REALTIME_SOCKETS` (default 256;
@@ -762,10 +766,55 @@ sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessi
 `fleet-rotator` is 422 `write-only`). fleetd never sends the mark, and nothing it does depends on it.
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
 
+#### The session page's reads (#9414)
+
+The same readers (class `fleet.transcripts`) read a session as the Fleet session page shows it
+(`internal/fleet/session.go`, `sessionlog.go`, `touches.go`). Another person's session is 404
+`unknown-session` (or `unknown-file`).
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end` |
+| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, live, last_seen}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran |
+| `GET /api/v1/fleet/sessions/{session_id}/touches/edits?file=` | `{session_id, file, edits: [{path, tool, old, new, truncated, at, source, cursor, tool_use_id}], complete}`: the changes the Edit, MultiEdit, Write and NotebookEdit calls asked for of `file`, oldest first, from their input (a Write's `old` is empty), read from the transcripts that edited it. At most 200 changes and 64 MiB of transcript; `complete` is false when it stopped early |
+
+An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
+the session was busy), `assistant` (`text`; thinking is left out), `tool_call` (`tool_use_id`,
+`name`, `summary`: the command's first line, the file, the pattern or the description; `edits`
+for an editing call), `tool_result` (`tool_use_id`, `text` capped at 2 KiB, `is_error`, and
+`subagent: {agent_id, path}` when the call started a subagent, matched by the result's
+`toolUseResult.agentId`) and `notice` (a compaction). Every other line is left out. Texts are
+capped (`truncated`) and redacted: core holds no list of a session's secrets, so `redact.go`
+`shapes` replaces the shapes credentials have (provider keys and tokens by their prefixes,
+ScadBuddy's own token prefixes, JSON Web Tokens, private key blocks, an Authorization header's
+value, and a value whose key names a secret) with `[redacted]`. A secret of another shape is not
+found; the raw bytes of `files/content` and `files/urls` are not redacted.
+
+The touches index (migration `20261201T1602Z_fleet_session_touches`) keeps, per session, each
+path a Read, Edit, Write, MultiEdit or NotebookEdit named and each file operand of a Bash
+command beyond doubt (`sessionlog.go` `bashPaths`: a command of `fileCommands`, a word with no
+quote, glob, variable or redirection, and a slash or a dot), with the tool, a count and the
+first and last time
+(`fleet_session_touches`, no file bytes), and each `owner/repo#N` or GitHub issue or pull
+request URL a person's message, the assistant's text, a Bash command or a pull-request link
+entry named (`fleet_session_refs`). Each transcript chunk is counted once, by its blob key
+(`fleet_session_indexed_chunks`): its commit counts it after it answers, off the request, and
+the touches read first counts up to 4 chunks of the session that no count reached and answers
+how many remain (`pending_chunks`). That read is the backfill of the chunks stored before the
+migration, one session at a time as it is opened. A transcript rewritten as a new generation is
+counted again.
+
+Each commit (a transcript chunk or a file) publishes the bus event `fleet.session_files`
+`{session_id, path, generation, uploaded_bytes}` on the topic `fleet:session:<session_id>`,
+after the commit. The realtime socket (`internal/realtime/fleet.go`) lets a person signed in
+themselves follow that topic for a session of theirs only, read at each subscribe; a token's or
+a device's socket follows none. It counts against the same per-frame cap as a device call's
+topic (`MaxCallTopics`).
+
 ### The person class
 
-A `person` route takes a person signed in themselves (a `login` or `break_glass` session cookie
-with `X-ScadBuddy-Request: 1`). On a route whose `auth.Route` sets `PersonAlso` (the fleet
+A `person` route takes a person signed in themselves (`auth.Caller.SignedIn`: a `login` or
+`break_glass` session cookie, or a front-door caller, #9444, with `X-ScadBuddy-Request: 1`). On a route whose `auth.Route` sets `PersonAlso` (the fleet
 routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, `fleet`
 `RescanPublic` and `Files.Public`), the stored setting `person_routes_also_allow` (#9412,
 Settings → Administration; empty by default) may also name `delegated` (a delegated session: the
@@ -1368,7 +1417,14 @@ A setting telemetry cannot use (such as a malformed endpoint URL) is logged once
   `transport` and `reason`: `place`, `gap` or `overflow`) and
   `scadbuddy.events.listener.reconnects`. `scadbuddy.auth.would_refuse` (by `class` and
   `reason`) counts the requests and sockets `observe` serves that `enforce` would refuse
-  (the gate's one instrument). Always cumulative.
+  (the gate's one instrument). With a Temporal address, the Temporal Go SDK's own metrics,
+  named with the prefix `temporal_` (`temporal_request`, `temporal_request_latency`,
+  `temporal_activity_execution_latency`, …), in the scope `go.temporal.io/sdk`
+  (`internal/temporalx` `options`, through the SDK's
+  [OpenTelemetry handler](https://pkg.go.dev/go.temporal.io/sdk/contrib/opentelemetry#NewMetricsHandler)).
+  Its counters are monotonic sums. Its latencies are histograms in seconds (unit `s`), with
+  bounds up to 120 s (`latencyBuckets`), since a poll waits up to about a minute. Always
+  cumulative.
 - **Streams.** A change stream or a socket ends its server span when it starts
   (`telemetry.Streaming`), so no span stays open for the hours a stream lasts; its
   `http.server.request.duration` is the time to its start. A socket's span has status 101.

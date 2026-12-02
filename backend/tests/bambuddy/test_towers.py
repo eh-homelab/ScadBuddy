@@ -11,6 +11,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 import trimesh
+from opentelemetry import trace
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from scadbuddy.bambuddy.send import (
     Target,
@@ -19,7 +21,9 @@ from scadbuddy.bambuddy.send import (
     objects_within_reach,
     towers_within_reach,
 )
+from scadbuddy.bambuddy.tower_check import tower_check
 from scadbuddy.core.problems import ApiError
+from scadbuddy.render import objects3mf
 from scadbuddy.render.bambu3mf import (
     MAX_SETTINGS_BYTES,
     MODEL_SETTINGS_NAME,
@@ -600,3 +604,40 @@ def test_the_send_lays_out_with_the_prints_no_sparse_layers(tmp_path: Path) -> N
         _laid_out_for(payload, Target(H2C, no_sparse_layers=True))
     assert refused.value.status == 409
     assert Target(H2C).key != Target(H2C, no_sparse_layers=True).key
+
+
+def test_a_files_plate_boxes_are_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#9455: a print check reads one file's boxes in the send's layout and again in its
+    tower check, and the dialog checks on every setting change. The answer is kept by the
+    payload's digest, read-only, so only new bytes parse the meshes again."""
+    payload = _one_plate_on_the_h2c(tmp_path, 20.0, ("160", "140"))
+    real = objects3mf._plate_boxes
+    calls: list[object] = []
+
+    def counted(archive: object) -> objects3mf.PlateBoxes:
+        calls.append(archive)
+        return real(archive)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(objects3mf, "_plate_boxes", counted)
+
+    first = plate_boxes(payload)
+    again = plate_boxes(payload)
+    assert again is first and len(calls) == 1
+    assert not first.boxes[1].flags.writeable
+    plate_boxes(towers_within_reach(payload, H2C))
+    assert len(calls) == 2
+
+
+def test_the_tower_check_says_its_layout_and_boxes_as_spans(
+    tmp_path: Path, spans: InMemorySpanExporter
+) -> None:
+    """#9455: the check's layout and its read of the boxes are spans, the layout saying
+    whether it was kept, so a slow check's trace names the step."""
+    payload = _one_plate_on_the_h2c(tmp_path, 20.0, ("160", "140"))
+    spans.clear()
+    with trace.get_tracer("t").start_as_current_span("check"):
+        for _ in range(2):
+            tower_check(payload, H2C, choice=None, overrides={}, template={}, plates=None)
+    layouts = [s for s in spans.get_finished_spans() if s.name == "tower_check.layout"]
+    assert [(s.attributes or {}).get("scadbuddy.cache.hit") for s in layouts] == [False, True]
+    assert sum(s.name == "tower_check.plate_boxes" for s in spans.get_finished_spans()) == 2

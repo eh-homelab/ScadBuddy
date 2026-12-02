@@ -74,6 +74,21 @@ offers a copy only for what is still missing ([orders spec §8.2](../superpowers
 
 ## Parts and job cost
 
+An attempt's filament cost comes first from the spools that printed it (#9301). The order
+page, the orders list's margins, the profit report and the unit-cost history ask Go
+(`inventory.Cost`, one use query per spool and grams of each attempt's LAN run, at the
+short deadline `COST_READ_SCHEDULE_TO_CLOSE` in `backend/scadbuddy/inventory/core_client.py`).
+The order page and the history make one call. The profit report makes one call a batch,
+and the list's `margin_state` scan one call a page. After Go is out of reach the read makes
+no more calls: it waits on Go at most once. After Go refuses a call's queries, it asks each
+attempt alone. Only orders in the shop's currency
+are asked for. An attempt qualifies when every ledger use of its run has ended and the
+uses' grams are its `actual_grams`; a use of 0 g costs nothing and is not asked for. Its
+`filament_basis` is then `spools`. Else the quote's price per gram prices its grams
+(`quote`), else the price book (`book`). Go out of reach falls back and marks the filament
+estimated; the read does not fail. A print through Bambuddy's queue books no ledger use,
+so it takes the fallback. The rule is in `backend/scadbuddy/orders/costs.py`, "Prints".
+
 Since #7067 a part is an inventory item (kind `hardware` for every migrated part), not a
 `parts` row (`backend/scadbuddy/migrations/20261124T0918Z_parts_to_items.sql:1-10`). An order
 item's parts are rows of `order_item_parts` by `item_id`. A model's rule copies them to a new

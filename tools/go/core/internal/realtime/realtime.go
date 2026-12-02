@@ -78,6 +78,9 @@ type Socket struct {
 	// Devices is the devices area, nil when SCADBUDDY_CORE_AREAS does not name it: then every
 	// handshake on DevicePath is refused (device.go).
 	Devices DeviceTokens
+	// FleetSessions is the fleet-files area, nil when SCADBUDDY_CORE_AREAS does not name it:
+	// then every fleet session topic is refused (fleet.go).
+	FleetSessions FleetSessions
 	// slots are the sockets that may be open at once (SCADBUDDY_REALTIME_SOCKETS).
 	slots chan struct{}
 	// gated is open behind Gate.
@@ -152,12 +155,31 @@ func (s *Socket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // open serves a handshake the gate let through.
 func (s *Socket) open(w http.ResponseWriter, r *http.Request) {
 	c := auth.CallerOf(r.Context())
-	who := caller{viewer: c.Principal}
-	if c.Kind == auth.KindPerson {
-		// Only a session's socket closes on its revocation (realtime.py _serve).
-		who.session, who.principal = c.SessionID, c.Principal
+	who := callerFor(c)
+	if c.SessionKind == auth.SessionFrontDoor {
+		// Kept to verify again on a settings change or a resync (frontDoorLive); never logged.
+		who.assertion = r.Header.Get(auth.FrontDoorHeader)
 	}
 	s.accepted(w, r, who)
+}
+
+// callerFor is the socket's caller for c. Only a session's socket closes on its revocation
+// (realtime.py _serve); a front-door caller (#9444) has no session row, so its SessionID is
+// empty and no revocation or read of auth_sessions ends its socket. Its socket closes at its
+// JWT's exp (expire) and when its header no longer verifies as the same person after a
+// settings change or a resync (frontDoorLive), in every mode.
+func callerFor(c auth.Caller) caller {
+	who := caller{viewer: c.Principal}
+	if c.Kind == auth.KindPerson {
+		who.session, who.principal = c.SessionID, c.Principal
+	}
+	if c.SignedIn() {
+		who.reader = c.Principal
+	}
+	if c.SessionKind == auth.SessionFrontDoor {
+		who.expires = c.Expires
+	}
+	return who
 }
 
 // accepted serves a handshake whose caller is who: the origin check, the socket cap, the
@@ -186,10 +208,14 @@ func (s *Socket) accepted(w http.ResponseWriter, r *http.Request, who caller) {
 // caller is a session's socket, as realtime.py _serve keeps it: session is the hex SHA-256
 // of the session's token, principal its person. Any other caller's is empty. viewer is the
 // person any person's socket is for (a session's or an access token's), "" when signed out.
-// A device's socket has its device id and the Authorization header it opened with.
+// A device's socket has its device id and the Authorization header it opened with. reader is
+// the person of a socket signed in themselves, who may follow their fleet sessions (fleet.go).
 type caller struct {
-	session, principal, viewer string
-	device, authorization      string
+	session, principal, viewer, reader string
+	device, authorization              string
+	// assertion is a front-door caller's header and expires its JWT's exp (#9444).
+	assertion string
+	expires   time.Time
 }
 
 // person is who a person's socket follows a device call for: "anonymous" when signed out,
@@ -321,7 +347,7 @@ func (s *Socket) serve(ctx context.Context, c *conn, who caller) {
 	defer cancel()
 	parts := []func(context.Context) string{
 		func(ctx context.Context) string { return x.read(ctx, limit) },
-		x.work, x.pump, x.ping,
+		x.work, x.pump, x.ping, x.expire,
 		func(ctx context.Context) string { c.keepAlive(ctx.Done()); return "" },
 	}
 	ended := make(chan string, len(parts))
@@ -422,6 +448,10 @@ func (x *session) pump(ctx context.Context) string {
 		}
 		d := x.sub.Dropped()
 		resync := d != dropped || it.Gap || e != nil && e.Kind == "bus.resync"
+		// The front door's settings may have changed (in the lost events too).
+		if (resync || e != nil && e.Kind == "settings.changed") && !x.frontDoorLive(ctx) {
+			return "signed out"
+		}
 		// Events were lost, a revocation among them maybe: the session is read again.
 		if revocable && resync && !x.live(ctx) {
 			return "signed out"
@@ -462,6 +492,43 @@ func (x *session) pump(ctx context.Context) string {
 			}
 			x.s.Hub.Sent(via, "event")
 		}
+	}
+}
+
+// frontDoorLive says whether a front-door caller's header (#9444) still verifies as the same
+// person, under the settings as they are now; true for any other socket. A failed read keeps
+// the socket: the next change or resync reads again.
+func (x *session) frontDoorLive(ctx context.Context) bool {
+	if x.who.assertion == "" {
+		return true
+	}
+	if x.s.Gate == nil || x.s.Gate.Resolver == nil || x.s.Gate.Resolver.FrontDoor == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	c, err := x.s.Gate.Resolver.FrontDoor.Resolve(ctx, x.who.assertion, "realtime")
+	if err != nil {
+		slog.WarnContext(ctx, "could not read the front door's settings again for a realtime socket",
+			"error", err.Error())
+		return true
+	}
+	return c != nil && c.Principal == x.who.principal
+}
+
+// expire ends a front-door caller's socket (#9444) at its JWT's exp; any other socket's never.
+func (x *session) expire(ctx context.Context) string {
+	if x.who.expires.IsZero() {
+		<-ctx.Done()
+		return ""
+	}
+	timer := time.NewTimer(time.Until(x.who.expires))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ""
+	case <-timer.C:
+		return "signed out"
 	}
 }
 
@@ -565,9 +632,11 @@ func (x *session) frame(ctx context.Context, m message) error {
 	for _, t := range requested.Items {
 		// A device follows its own topic and, while it may answer tasks, the task topics
 		// (device.go); a person a device call's only when it
-		// owns the device or made the call (device.go). Each call topic is one read of the
+		// owns the device or made the call (device.go), and a fleet session's only when the
+		// session is theirs (fleet.go). Each call or fleet session topic is one read of the
 		// database, so one frame may name at most MaxCallTopics distinct ones.
-		if kind == "subscribe" && t.Kind == 's' && (callTopic.MatchString(t.Str) || x.who.device != "" && taskTopic(t)) {
+		if kind == "subscribe" && t.Kind == 's' && (callTopic.MatchString(t.Str) || fleetTopic(t) ||
+			x.who.device != "" && taskTopic(t)) {
 			ok, seen := allowed[t.Str]
 			if !seen && len(allowed) < MaxCallTopics {
 				// Past the cap a topic is refused unread, and the map stays at the cap.

@@ -206,6 +206,28 @@ describe('Administration activity settings', () => {
     await waitFor(async () => expect((await api.getSettings()).fleet_rescan_any_machine).toBe(true))
   })
 
+  it('saves the front door settings, one person a line; off and empty by default (#9444)', async () => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    const on = within(region()).getByRole('switch', { name: /front door signed in/ })
+    expect(on).not.toBeChecked()
+    const people = screen.getByLabelText('Who the front door signs in')
+    expect(people).toHaveValue('')
+
+    await user.click(on)
+    await user.type(screen.getByLabelText('Front door issuer'), 'scadbuddy.sso.example.com')
+    await user.type(people, 'me@example.com=user:break-glass#break-glass{enter}  {enter}you@example.com')
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({
+      front_door_identity: true,
+      front_door_issuer: 'scadbuddy.sso.example.com',
+      front_door_people: ['me@example.com=user:break-glass#break-glass', 'you@example.com'],
+    })
+    await waitFor(async () => expect((await api.getSettings()).front_door_identity).toBe(true))
+  })
+
   it('lets a write token or the assistant\'s browser pass the person routes only when switched on (#9412)', async () => {
     const put = vi.spyOn(api, 'putSettings')
     const { user } = renderSettingsSection(<Administration />)

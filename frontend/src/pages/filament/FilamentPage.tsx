@@ -42,7 +42,7 @@ const INTRO: Partial<Record<TabId, string>> = {
 export function FilamentPage({ tab }: { tab: TabId }) {
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-6xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
           <div>
             <h1 className="text-lg font-semibold tracking-tight">Filament</h1>

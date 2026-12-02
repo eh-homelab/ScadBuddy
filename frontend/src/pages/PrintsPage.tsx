@@ -59,7 +59,7 @@ export function PrintsPage() {
   const filtered = isFiltered(parsePrintsQuery(params))
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-5xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <div className="mb-5 flex items-start justify-between gap-3">
           <div>
             <h1 className="text-lg font-semibold tracking-tight">Prints</h1>
@@ -109,7 +109,7 @@ function WorkingOnly({ jobs }: { jobs: LiveJob[] }) {
       aria-label="Prints"
       data-view={view}
       className={
-        view === 'cards' ? 'mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3' : 'mb-4 flex flex-col gap-2'
+        view === 'cards' ? 'mb-4 grid grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-3' : 'mb-4 flex flex-col gap-2'
       }
     >
       {jobs.map((job) => (
@@ -125,7 +125,7 @@ export function TemplatePrintsPage() {
   const model = useAsync(() => api.getModel(slug), [slug])
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-5xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <div className="mb-5 flex items-baseline gap-2">
           <Link to="/" className="text-[12px] text-subtle hover:text-ink">
             Models

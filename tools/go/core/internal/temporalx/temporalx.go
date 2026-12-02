@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -83,10 +84,28 @@ func FromEnv(env func(string) string) (Config, error) {
 
 // Client is a lazy client of c: it connects on its first call, so core starts, and serves
 // its HTTP routes, while Temporal is out of reach. With tracer (nil for none), each
-// activity a worker of it runs is a span that continues the caller's trace. Payloads use the
-// SDK's default JSON converter, which reads Python's pydantic_data_converter's json/plain
+// activity a worker of it runs is a span that continues the caller's trace. With meter (nil
+// for none), the SDK's own metrics (the temporal_ ones) go to it. Payloads use the SDK's
+// default JSON converter, which reads Python's pydantic_data_converter's json/plain
 // payloads.
-func Client(c Config, tracer trace.TracerProvider) (client.Client, error) {
+func Client(c Config, tracer trace.TracerProvider, meter metric.MeterProvider) (client.Client, error) {
+	opts, err := options(c, tracer, meter)
+	if err != nil {
+		return nil, err
+	}
+	return client.NewLazyClient(opts)
+}
+
+// MeterScope is the instrumentation scope of the SDK's metrics.
+const MeterScope = "go.temporal.io/sdk"
+
+// latencyBuckets are the bounds, in seconds, of the SDK's latency histograms. The SDK's
+// default bounds (0, 5, 10 … 10000) suit milliseconds; a poll waits up to about a minute.
+var latencyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120}
+
+// options is the client.Options of Client. With no meter, MetricsHandler stays nil and the
+// SDK records nothing.
+func options(c Config, tracer trace.TracerProvider, meter metric.MeterProvider) (client.Options, error) {
 	opts := client.Options{
 		HostPort:  c.Address,
 		Namespace: c.Namespace,
@@ -94,15 +113,33 @@ func Client(c Config, tracer trace.TracerProvider) (client.Client, error) {
 	}
 	if tracer != nil {
 		tracing, err := temporalotel.NewTracingInterceptor(temporalotel.TracerOptions{
-			Tracer:            tracer.Tracer("go.temporal.io/sdk"),
+			Tracer:            tracer.Tracer(MeterScope),
 			TextMapPropagator: propagation.TraceContext{},
 		})
 		if err != nil {
-			return nil, err
+			return client.Options{}, err
 		}
 		opts.Interceptors = []interceptor.ClientInterceptor{tracing}
 	}
-	return client.NewLazyClient(opts)
+	if meter != nil {
+		// The handler's timers are histograms with unit "s" that record the duration's
+		// seconds; bucketed adds bounds in seconds to them.
+		opts.MetricsHandler = temporalotel.NewMetricsHandler(temporalotel.MetricsHandlerOptions{
+			Meter:                bucketed{meter.Meter(MeterScope)},
+			UseMonotonicCounters: true,
+			OnError: func(err error) {
+				slog.Warn("a Temporal SDK metric could not be made", "error", err)
+			},
+		})
+	}
+	return opts, nil
+}
+
+// bucketed is a meter whose histograms get latencyBuckets as their bounds.
+type bucketed struct{ metric.Meter }
+
+func (b bucketed) Float64Histogram(name string, opts ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
+	return b.Meter.Float64Histogram(name, append(opts, metric.WithExplicitBucketBoundaries(latencyBuckets...))...)
 }
 
 // Checker answers the operations read's question (store.Temporal) with a client. Kinds are the

@@ -1,0 +1,216 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useParams } from 'react-router'
+import { ArrowLeftIcon } from 'lucide-react'
+import { ApiError } from '../api/client'
+import { fleetSessionTopic, readSessionFiles, readSessionTouches, type SessionFile, type SessionHost, type TouchesPage } from '../api/fleetSession'
+import { SessionFiles } from '../components/fleet/session/SessionFiles'
+import { SessionMessages } from '../components/fleet/session/SessionMessages'
+import { SessionTouched } from '../components/fleet/session/SessionTouched'
+import { PageProblem } from '../components/PageState'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
+import { formatFullTime, timeAgo } from '../lib/format'
+import { useSubscription } from '../lib/realtime'
+
+/** How soon the touches are read again while core still counts stored chunks. */
+export const TOUCHES_RECOUNT_MS = 1_500
+
+/**
+ * The page's tabs. #9414 part 4 adds a "Context" tab (machine, directory, login, rotations and
+ * the Send and `/rc` controls) after the fleet tmux sessions land: one entry here and its panel.
+ */
+const TABS = [
+  { value: 'messages', label: 'Messages' },
+  { value: 'touched', label: 'Touched' },
+  { value: 'files', label: 'Files' },
+] as const
+
+type Tab = (typeof TABS)[number]['value']
+
+/**
+ * #9414 — one fleet session at `/fleet/sessions/:id`: its messages (paged, and read on as new
+ * transcript chunks come), what it touched with each edited file's changes, and its files. It
+ * reads core's session routes (`api/fleetSession.ts`), which only the session's person may read,
+ * and follows `fleet:session:<id>` on the realtime socket for new bytes.
+ */
+export function FleetSessionPage() {
+  const { id = '' } = useParams()
+  const [tab, setTab] = useState<Tab>('messages')
+  // Each change on the session's topic, and each resync, bumps this; every panel reads on from it.
+  const [signal, setSignal] = useState(0)
+  useSubscription(
+    id ? fleetSessionTopic(id) : undefined,
+    useCallback(() => setSignal((n) => n + 1), []),
+  )
+  const touches = useTouches(id, signal)
+  const files = useFiles(id, signal)
+  const missing = [touches.error, files.error].some((error) => error instanceof ApiError && error.status === 404)
+
+  if (missing) {
+    return (
+      <PageProblem title="Session not found" message="No session you may read has that id. A session is shown only to the person whose machine ran it.">
+        <Link to="/fleet" className="underline underline-offset-4">
+          Back to the fleet
+        </Link>
+      </PageProblem>
+    )
+  }
+
+  return (
+    <div className="h-full overflow-y-auto" data-testid="fleet-session-page">
+      <div className="mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-6 px-4 py-6">
+        <header className="flex flex-col gap-3">
+          <Link to="/fleet" className="flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+            <ArrowLeftIcon aria-hidden="true" className="size-4" />
+            Fleet
+          </Link>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+            <h1 className="text-lg font-semibold tracking-tight">Session {id.slice(0, 8)}</h1>
+            <span className="truncate font-mono text-xs text-muted-foreground">{id}</span>
+          </div>
+          {touches.page?.hosts.map((host) => <HostLine key={host.machine_id} host={host} />)}
+          {touches.page && touches.page.refs.length > 0 && (
+            <ul aria-label="Issues and pull requests it named" className="flex flex-wrap gap-1.5 text-sm">
+              {touches.page.refs.map((ref) => (
+                <li key={`${ref.repo}#${ref.number}`}>
+                  <a
+                    href={`https://github.com/${ref.repo}/issues/${ref.number}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-sb border border-line px-1.5 py-0.5 font-mono text-[0.8125rem] hover:bg-surface-2"
+                    title={`Named ${ref.count === 1 ? 'once' : `${ref.count} times`}, last ${formatFullTime(Date.parse(ref.last_at))}`}
+                  >
+                    {ref.repo}#{ref.number}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </header>
+
+        <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)}>
+          <TabsList aria-label="Session views">
+            {TABS.map((t) => (
+              <TabsTrigger key={t.value} value={t.value}>
+                {t.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <TabsContent value="messages" className="pt-4">
+            <SessionMessages key={id} sessionId={id} signal={signal} />
+          </TabsContent>
+          <TabsContent value="touched" className="pt-4">
+            {touches.error ? (
+              <p role="alert" className="text-warn">
+                Could not read what the session touched: {touches.error.message}
+              </p>
+            ) : touches.page ? (
+              <SessionTouched sessionId={id} touches={touches.page} />
+            ) : (
+              <p role="status" className="text-muted-foreground">
+                Reading what the session touched
+              </p>
+            )}
+          </TabsContent>
+          <TabsContent value="files" className="pt-4">
+            {files.error ? (
+              <p role="alert" className="text-warn">
+                Could not read the session’s files: {files.error.message}
+              </p>
+            ) : files.list ? (
+              <SessionFiles sessionId={id} files={files.list} />
+            ) : (
+              <p role="status" className="text-muted-foreground">
+                Reading the session’s files
+              </p>
+            )}
+          </TabsContent>
+        </Tabs>
+      </div>
+    </div>
+  )
+}
+
+/** Where the session ran: the machine, its directory, branch and head. */
+function HostLine({ host }: { host: SessionHost }) {
+  return (
+    <dl aria-label={`On ${host.hostname}`} className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+      <div className="flex gap-1.5">
+        <dt className="text-muted-foreground">Machine</dt>
+        <dd>
+          {host.hostname}
+          <span className="text-muted-foreground" title={formatFullTime(Date.parse(host.last_seen))}>
+            {host.live ? ', live' : `, seen ${timeAgo(host.last_seen)}`}
+          </span>
+        </dd>
+      </div>
+      {host.cwd && (
+        <div className="flex min-w-0 gap-1.5">
+          <dt className="text-muted-foreground">Path</dt>
+          <dd className="font-mono text-[0.8125rem] break-all">{host.cwd}</dd>
+        </div>
+      )}
+      {host.git_branch && (
+        <div className="flex min-w-0 gap-1.5">
+          <dt className="text-muted-foreground">Branch</dt>
+          <dd className="font-mono text-[0.8125rem] break-all">{host.git_branch}</dd>
+        </div>
+      )}
+      {host.git_head && (
+        <div className="flex gap-1.5">
+          <dt className="text-muted-foreground">Head</dt>
+          <dd className="font-mono text-[0.8125rem]" title={host.git_head}>
+            {host.git_head.slice(0, 9)}
+          </dd>
+        </div>
+      )}
+    </dl>
+  )
+}
+
+/** The touches, read at start, on each signal, and again soon while core still counts stored chunks. */
+function useTouches(sessionId: string, signal: number) {
+  const [page, setPage] = useState<TouchesPage>()
+  const [error, setError] = useState<Error>()
+  const [recount, setRecount] = useState(0)
+  const latest = useRef(0)
+  useEffect(() => {
+    const read = ++latest.current
+    readSessionTouches(sessionId).then(
+      (answer) => {
+        if (read !== latest.current) return
+        setPage(answer)
+        setError(undefined)
+      },
+      (caught: unknown) => {
+        if (read === latest.current) setError(caught instanceof Error ? caught : new Error(String(caught)))
+      },
+    )
+  }, [sessionId, signal, recount])
+  const counting = (page?.pending_chunks ?? 0) > 0
+  useEffect(() => {
+    if (!counting) return
+    const timer = setTimeout(() => setRecount((n) => n + 1), TOUCHES_RECOUNT_MS)
+    return () => clearTimeout(timer)
+  }, [counting, page])
+  return { page, error }
+}
+
+/** The session's files, read at start and on each signal. */
+function useFiles(sessionId: string, signal: number) {
+  const [list, setList] = useState<SessionFile[]>()
+  const [error, setError] = useState<Error>()
+  useEffect(() => {
+    const controller = new AbortController()
+    readSessionFiles(sessionId, controller.signal).then(
+      (answer) => {
+        setList(answer)
+        setError(undefined)
+      },
+      (caught: unknown) => {
+        if (!controller.signal.aborted) setError(caught instanceof Error ? caught : new Error(String(caught)))
+      },
+    )
+    return () => controller.abort()
+  }, [sessionId, signal])
+  return { list, error }
+}

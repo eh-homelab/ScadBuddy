@@ -252,13 +252,19 @@ function putSettings(body: Record<string, unknown>) {
     // #8612 — stored only, off by default; a null puts the default back.
     // #9063 — the same for fleetd's login capture.
     // #8450 — and for who may forget a fleet machine; #9297 — and who may ask one for a rescan.
+    // #9444 — and the front door's switch, and its list of people (empty by default).
     if (
       name === 'fleet_session_files_upload' ||
       name === 'fleet_capture_logins' ||
       name === 'fleet_forget_any_machine' ||
-      name === 'fleet_rescan_any_machine'
+      name === 'fleet_rescan_any_machine' ||
+      name === 'front_door_identity'
     ) {
       next[name] = value ?? false
+      continue
+    }
+    if (name === 'front_door_people') {
+      next[name] = value ?? []
       continue
     }
     // #9412 — stored only, sorted and once each; a null puts back the default (nobody).

@@ -69,16 +69,34 @@ func TestCostTakesTheEnvironmentsMethod(t *testing.T) {
 
 func TestCostRefusesBadInputWithoutRetry(t *testing.T) {
 	f := newFixture(t)
+	bad, some := "-1", "1"
 	for name, in := range map[string]CostInput{
 		"no queries": {},
 		"no ids":     {Queries: []costing.Query{{}}},
 		"bad id":     {Queries: []costing.Query{{SpoolIDs: []string{"nope"}}}},
 		"bad method": {Queries: []costing.Query{{SpoolIDs: []string{"6f1d1c0e-5b7a-4a52-9c1e-0d3c7a9b2e11"}, Method: "bogus"}}},
+		"bad grams":  {Queries: []costing.Query{{SpoolIDs: []string{"6f1d1c0e-5b7a-4a52-9c1e-0d3c7a9b2e11"}, Grams: &bad}}},
+		"two spools of a use": {Queries: []costing.Query{{SpoolIDs: []string{"6f1d1c0e-5b7a-4a52-9c1e-0d3c7a9b2e11",
+			"7f1d1c0e-5b7a-4a52-9c1e-0d3c7a9b2e11"}, Grams: &some}}},
+		"keep with grams": {Queries: []costing.Query{{SpoolIDs: []string{"6f1d1c0e-5b7a-4a52-9c1e-0d3c7a9b2e11"}, Grams: &some,
+			Keep: &some}}},
 	} {
 		_, err := f.runCost(in)
 		var app *temporal.ApplicationError
 		if !errors.As(err, &app) || app.Type() != "invalid_input" || !app.NonRetryable() {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestCostAnswersAUsesCost(t *testing.T) {
+	f := newFixture(t)
+	grams := "250"
+	out, err := f.runCost(CostInput{Queries: []costing.Query{{SpoolIDs: []string{f.costSpool("20")}, Grams: &grams}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := out.Answers[0]; a.Cost == nil || *a.Cost != "5.0000" {
+		t.Fatalf("answer %+v", a)
 	}
 }

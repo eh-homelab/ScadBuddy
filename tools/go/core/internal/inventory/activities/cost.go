@@ -19,9 +19,10 @@ type CostOutput struct {
 	Answers []costing.Answer `json:"answers"`
 }
 
-// Cost answers each query's cost per kg (package costing). It only reads. An empty list,
-// a query with no id, a bad id, an unknown method or a bad keep is the caller's fault and is not
-// retried; a database error is retried.
+// Cost answers each query's cost per kg, and a use query's cost (package costing). It only
+// reads. An empty list, a query with no id, a bad id, an unknown method, a bad keep, bad
+// grams, or a use query of more than one spool or with a keep is the caller's fault and is
+// not retried; a database error is retried.
 func (a *Activities) Cost(ctx context.Context, in CostInput) (CostOutput, error) {
 	if len(in.Queries) == 0 {
 		return CostOutput{}, temporal.NewNonRetryableApplicationError("no queries", "invalid_input", nil)
@@ -29,7 +30,7 @@ func (a *Activities) Cost(ctx context.Context, in CostInput) (CostOutput, error)
 	answers, err := costing.Costs(ctx, a.Flow.Pool, costing.Defaults{Shop: a.Shop, DefaultCostPerKg: a.DefaultCostPerKg,
 		Method: a.SpoolCostMethod}, in.Queries)
 	if errors.Is(err, costing.ErrNoSpools) || errors.Is(err, costing.ErrBadSpoolID) || errors.Is(err, costing.ErrMethod) ||
-		errors.Is(err, costing.ErrBadKeep) {
+		errors.Is(err, costing.ErrBadKeep) || errors.Is(err, costing.ErrBadGrams) || errors.Is(err, costing.ErrUseQuery) {
 		return CostOutput{}, temporal.NewNonRetryableApplicationError(err.Error(), "invalid_input", err)
 	}
 	if err != nil {

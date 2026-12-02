@@ -255,6 +255,12 @@
   --color-series-4: var(--sb-series-4);
   --color-series-other: var(--sb-series-other);
 
+  /*
+   * The width of a page's content (#9469): list and detail pages fill the main area up
+   * to this, so a wide screen is used. A form page keeps its own narrower width.
+   */
+  --container-page: 120rem;
+
   --font-sans:
     'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
     sans-serif;
