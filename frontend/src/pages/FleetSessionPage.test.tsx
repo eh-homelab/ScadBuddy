@@ -99,6 +99,33 @@ it('lists the side files and shows a text file as text and a picture as a pictur
   expect(screen.getByRole('img', { name: 'uploads/0deb3e38-image.png' })).toHaveAttribute('src', expect.stringContaining('/files/content?path=uploads%2F0deb3e38-image.png'))
 })
 
+it('shows the session’s context: machine, directory, branch, login and the config dir’s rotations', async () => {
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Context' }))
+  const facts = await screen.findByLabelText('Context on newoldboy')
+  expect(facts).toHaveTextContent('/home/elan/repos/eh-homelab/ScadBuddy')
+  expect(facts).toHaveTextContent('/home/elan/.claude')
+  expect(facts).toHaveTextContent('Home Max …7d1e')
+  expect(within(facts).getByRole('link', { name: 'feat/9414-fleet-session-page' })).toHaveAttribute(
+    'href',
+    'https://github.com/eh-homelab/ScadBuddy/tree/feat%2F9414-fleet-session-page',
+  )
+  expect(within(facts).getByRole('link', { name: '8ce854ae8' })).toHaveAttribute('href', 'https://github.com/eh-homelab/ScadBuddy/commit/8ce854ae8d2a3f1b0c9e7d6a5b4c3d2e1f0a9b8c')
+  expect(screen.getByRole('link', { name: 'newoldboy' })).toHaveAttribute('href', '/fleet')
+
+  const rotations = within(screen.getByRole('list', { name: 'Rotations on newoldboy' })).getAllByRole('listitem')
+  expect(rotations).toHaveLength(2)
+  expect(rotations[0]).toHaveTextContent('Work Team …42ab')
+  expect(rotations[0]).toHaveTextContent('to')
+  expect(rotations[0]).toHaveTextContent('Home Max …7d1e')
+  expect(rotations[0]).toHaveTextContent('rate_limit')
+  expect(rotations[0]).toHaveTextContent('This session: Passed')
+  expect(rotations[1]).toHaveTextContent('No login')
+  expect(rotations[1]).toHaveTextContent('Not verified')
+  expect(rotations[1]).toHaveTextContent('This session was not told')
+  expect(screen.getByText(/Remote Control \(\/rc\) results after a rotation: not yet recorded/)).toBeInTheDocument()
+})
+
 it('says the session is not found when it is not the reader’s', async () => {
   open('00000000-0000-4000-8000-000000000000')
   expect(await screen.findByRole('heading', { name: 'Session not found' })).toBeInTheDocument()

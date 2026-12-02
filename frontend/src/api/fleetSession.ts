@@ -8,6 +8,7 @@
  * as HTML. Core redacts credential shapes from events and edits, not from a file's bytes.
  */
 import { API_BASE, request, requestRaw } from './client'
+import type { FleetCredential } from './fleet'
 
 /** The topic of a session's new transcript and file bytes (core `fleet.SessionTopicPrefix`). */
 export const fleetSessionTopic = (sessionId: string) => `fleet:session:${sessionId}`
@@ -78,6 +79,25 @@ export interface SessionRef {
   last_at: string
 }
 
+/** This session's result of a rotation's continue check (core `fleet.CloseStale`). */
+export interface SessionCheck {
+  session_id: string
+  result: 'pending' | 'passed' | 'failed' | 'no-answer' | 'unreachable'
+  at: string | null
+}
+
+/** A rotation of the host's config dir. A login is null for none, a removed one or an agent-only one. */
+export interface SessionRotation {
+  id: string
+  rotated_at: string
+  reason: string
+  from_credential: FleetCredential | null
+  to_credential: FleetCredential | null
+  verified_at: string | null
+  /** Null when the rotation did not tell this session. */
+  check: SessionCheck | null
+}
+
 export interface SessionHost {
   machine_id: string
   hostname: string
@@ -86,8 +106,17 @@ export interface SessionHost {
   git_remote: string | null
   git_branch: string | null
   git_head: string | null
+  config_dir: string
+  credential_id: string | null
+  /** The login by its non-secret columns; null for none, a removed one or an agent-only one. */
+  credential: FleetCredential | null
   live: boolean
+  first_seen: string
   last_seen: string
+  /** The latest rotations of `config_dir` on this machine, the latest first. */
+  rotations: SessionRotation[]
+  /** Older rotations wait past the ones listed. */
+  rotations_more: boolean
 }
 
 export interface TouchesPage {

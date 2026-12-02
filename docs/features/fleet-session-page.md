@@ -5,7 +5,7 @@
 The Fleet session page (`/fleet/sessions/<session_id>`,
 [#9414](https://github.com/eh-homelab/ScadBuddy/issues/9414)) shows one Claude Code session of
 the fleet to the person who owns it. Each session row on the Fleet page links to it. It has
-three tabs:
+four tabs:
 
 - **Messages**: what the person and the assistant wrote, and each tool call as one line. The
   call's result, its changes (for an edit) and its subagent's messages fold under it. The page
@@ -15,9 +15,15 @@ three tabs:
   Write and NotebookEdit changes of a file as a line diff, built from the calls' input.
 - **Files**: the session's side files (scratchpad, task output, uploads). A text file shows as
   text and a picture as a picture; every file has a download link.
-
-The page leaves room for a "Context" tab (`FleetSessionPage.tsx` `TABS`), which part 4 of
-#9414 adds.
+- **Context** ([#9518](https://github.com/eh-homelab/ScadBuddy/issues/9518)): for each machine
+  the session ran on, the machine (a link to the Fleet page), the directory, the repository,
+  branch and head (links to GitHub when the remote is a GitHub one), the config dir, the login
+  in it, and when the machine first and last saw the session. Under it, the rotations of that
+  config dir on that machine, the latest first: when, from which login to which, why, whether
+  the rotation was verified, and this session's result of the continue check. The Remote
+  Control (`/rc`) results after a rotation show as "not yet recorded": core does not record
+  them yet. The Send and `/rc` controls ([#9427](https://github.com/eh-homelab/ScadBuddy/pull/9427))
+  go at the top of this tab.
 
 ## How it works
 
@@ -34,7 +40,13 @@ The page leaves room for a "Context" tab (`FleetSessionPage.tsx` `TABS`), which 
    (`touches.go` `afterCommit`). A touches read first counts a few chunks that no count reached
    and answers `pending_chunks`; the page reads it again while that is above 0. That is the
    backfill.
-4. After each commit core publishes `fleet.session_files` on the topic
+4. The touches read also answers each host's context (`session.go` `touches`): the registry's
+   row (`fleet_session_hosts`, with the machine's hostname), the login by a fleet credential's
+   name, kind and last 4 characters only (never a secret; an agent-only credential is named by
+   its id alone), and the latest rotations of the host's config dir (`fleet_rotations`, through
+   `fleet.CloseStale`), each with this session's entry of the rotation's check. The Context tab
+   draws it (`components/fleet/session/SessionContext.tsx`).
+5. After each commit core publishes `fleet.session_files` on the topic
    `fleet:session:<session_id>`. The page follows that topic on the realtime socket
    (`useSubscription`) and reads on from its last cursor.
 
@@ -54,6 +66,8 @@ The page leaves room for a "Context" tab (`FleetSessionPage.tsx` `TABS`), which 
 
 ## Open
 
-- Part 4 of #9414 (the session's context and controls).
+- The Send and `/rc` controls, and the `/rc` results (#9427).
+- The machine link opens the Fleet page unfiltered: the Fleet page keeps its machine filter in
+  its state, not in the address.
 - A transcript rewritten as a new generation is counted again in the touches.
 - Bash paths are counted only when the command names them beyond doubt.

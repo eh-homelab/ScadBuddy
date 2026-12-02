@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ApiError } from '../api/client'
 import { fleetSessionTopic, readSessionFiles, readSessionTouches, type SessionFile, type SessionHost, type TouchesPage } from '../api/fleetSession'
+import { SessionContext } from '../components/fleet/session/SessionContext'
 import { SessionFiles } from '../components/fleet/session/SessionFiles'
 import { SessionMessages } from '../components/fleet/session/SessionMessages'
 import { SessionTouched } from '../components/fleet/session/SessionTouched'
@@ -14,21 +15,20 @@ import { useSubscription } from '../lib/realtime'
 /** How soon the touches are read again while core still counts stored chunks. */
 export const TOUCHES_RECOUNT_MS = 1_500
 
-/**
- * The page's tabs. #9414 part 4 adds a "Context" tab (machine, directory, login, rotations and
- * the Send and `/rc` controls) after the fleet tmux sessions land: one entry here and its panel.
- */
+/** The page's tabs. */
 const TABS = [
   { value: 'messages', label: 'Messages' },
   { value: 'touched', label: 'Touched' },
   { value: 'files', label: 'Files' },
+  { value: 'context', label: 'Context' },
 ] as const
 
 type Tab = (typeof TABS)[number]['value']
 
 /**
  * #9414 — one fleet session at `/fleet/sessions/:id`: its messages (paged, and read on as new
- * transcript chunks come), what it touched with each edited file's changes, and its files. It
+ * transcript chunks come), what it touched with each edited file's changes, its files, and its
+ * context (each machine's directory, login and that login's rotations, from the touches read). It
  * reads core's session routes (`api/fleetSession.ts`), which only the session's person may read,
  * and follows `fleet:session:<id>` on the realtime socket for new bytes.
  */
@@ -121,6 +121,20 @@ export function FleetSessionPage() {
             ) : (
               <p role="status" className="text-muted-foreground">
                 Reading the session’s files
+              </p>
+            )}
+          </TabsContent>
+          <TabsContent value="context" className="flex flex-col gap-6 pt-4">
+            {/* The Send and /rc controls (#9427) go here, above the context they act on. */}
+            {touches.error ? (
+              <p role="alert" className="text-warn">
+                Could not read where the session runs: {touches.error.message}
+              </p>
+            ) : touches.page ? (
+              <SessionContext hosts={touches.page.hosts} />
+            ) : (
+              <p role="status" className="text-muted-foreground">
+                Reading where the session runs
               </p>
             )}
           </TabsContent>

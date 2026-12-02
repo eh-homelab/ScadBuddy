@@ -333,8 +333,8 @@ same way, `vite.config.ts`).
   (`setFleetAbsent`, `setRotationsAbsent`; a continue refuses the same target again within
   `CONTINUE_EVERY_MS`; `OTHERS_SESSIONS` answers the summary write 404).
   Each session's handle links to the session page (#9414), `pages/FleetSessionPage.tsx` at
-  `/fleet/sessions/:id`: the tabs Messages, Touched and Files (`TABS`; part 4's Context goes
-  there), in `components/fleet/session/`. It reads core's routes, not the fleet server's
+  `/fleet/sessions/:id`: the tabs Messages, Touched, Files and Context (`TABS`), in
+  `components/fleet/session/`. It reads core's routes, not the fleet server's
   (`api/fleetSession.ts`, types by hand from `tools/go/core/internal/fleet/session.go`): the
   transcript's events by cursor (`useTranscript.ts`, read on from the last cursor on each signal
   of the realtime topic `fleet:session:<id>`, which `lib/realtime.ts` resubscribes in the capped
