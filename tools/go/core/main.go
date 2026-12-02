@@ -70,6 +70,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pendingtasks"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/plugins"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pricebook"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/printbatch"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/publish"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/questions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime"
@@ -332,10 +333,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if libraryRuns {
 		// The workflow of each preset write and each unknown tray's resolve (plan ruling P21,
 		// #8489 U2). Its one activity runs on the Python library queue, which the API process
-		// serves.
+		// serves. A batch print's Queue all (#9479) runs here too: the API starts it, and its
+		// activities run on the same library queue.
 		stopWorkers = append(stopWorkers, startWorker(ctx, "library-run", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FilamentPresetsQueue, worker.Options{})
 			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
+			printbatch.Register(w)
 			return w
 		}))
 	}

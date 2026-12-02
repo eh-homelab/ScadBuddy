@@ -1084,6 +1084,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Inventory task queue",
             _TEMPORAL_QUEUE.format(what="the inventory's writes (scadbuddy-core's worker)"),
         ),
+        "temporal_task_queue_filament_presets": SettingDoc(
+            "Core library-run task queue",
+            _TEMPORAL_QUEUE.format(
+                what="the batch prints' Queue all workflows (scadbuddy-core's library-run worker)"
+            ),
+        ),
         "profile_fetch_nozzles": SettingDoc(
             "Nozzles to fetch from 3DFP",
             "The nozzle diameters that Fetch from 3DFP exports for each printer model: any"

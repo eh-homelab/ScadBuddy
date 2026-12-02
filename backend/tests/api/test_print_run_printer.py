@@ -17,7 +17,7 @@ from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.printers.component import PRINTERS
 from scadbuddy.printers.models import PrinterCreate
 from scadbuddy.printers.store import PrinterStore
-from tests.api.test_print_batches import BATCHES, choose, new_batch
+from tests.api.test_print_batches import choose, new_batch, queue_all
 from tests.api.test_print_filaments import prepared, queue_route, slice_routes
 from tests.api.test_print_library import SLICED_RUN, sliced_file
 from tests.api.test_print_run_choices import body, follow_run, run_routes
@@ -180,10 +180,9 @@ def test_a_stored_batch_step_naming_a_merged_printer_still_queues(client: TestCl
         == mine.id
     )
 
-    done = client.post(f"{BATCHES}/{batch['id']}/queue")
+    done = queue_all(client, batch["id"])
 
-    assert done.status_code == 200, done.text
-    [item] = done.json()["items"]
+    [item] = done["items"]
     assert item["outcome"]["status"] == "started", item
     ended = follow_run(client, item["outcome"]["run_id"])
     assert ended["status"] == "succeeded", ended
