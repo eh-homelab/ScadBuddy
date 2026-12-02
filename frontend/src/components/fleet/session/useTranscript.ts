@@ -20,7 +20,8 @@ interface Transcript {
 export function useTranscript(sessionId: string, path: string | undefined, signal: number) {
   const [transcript, setTranscript] = useState<Transcript>({ events: [], next: undefined, more: true })
   const [error, setError] = useState<Error>()
-  const [busy, setBusy] = useState(false)
+  // Busy from the start: the first read runs in an effect, after the first render.
+  const [busy, setBusy] = useState(true)
   const held = useRef(transcript)
   const reading = useRef(false)
   const again = useRef(false)
