@@ -263,6 +263,30 @@ class PreviewSlicer:
             held=held,
         )
 
+    async def _fixed(
+        self,
+        body: PrintRunRequest,
+        fixes: Sequence[str],
+        output_id: str | None,
+        file_id: int | None,
+    ) -> PrintRunRequest:
+        """``body`` with the accepted analyzer ``fixes`` laid over it as a print's run lays
+        them (``api/accepted_fixes.py``, #9492): judged over every plate, which the quote
+        slices and the item's print prints; one that no longer holds refuses the quote."""
+        # Here, not at the top: the orders package imports nothing of `api/` as it loads.
+        from scadbuddy.api.accepted_fixes import Fixes
+
+        fixed = Fixes.of(self.core, self.components)
+        if file_id is not None:
+            amend = fixed.for_library(file_id)
+        else:
+            assert output_id is not None
+            amend = fixed.for_output(output_id)
+        judged = body.model_copy(
+            update={"accepted_fixes": list(fixes), "all_plates": True, "plate_ids": None}
+        )
+        return await amend(judged)
+
     async def _start(
         self,
         request: SliceQuoteRequest,
@@ -278,6 +302,8 @@ class PreviewSlicer:
         core = self.core
         settings = await asyncio.to_thread(core.settings_store.load)
         body = preview_request(request)
+        if request.accepted_fixes:
+            body = await self._fixed(body, request.accepted_fixes, output_id, file_id)
         registry = self.components.get(PRINTERS)
         # The run's own decision (plan 2026-10-18 D2), as the dialog's background slice
         # makes it (`slice_route`): a quote for a printer a run reaches over the LAN
@@ -960,6 +986,7 @@ def order_kinds(core: Core, components: Components) -> list[OperationKind]:
         # Here, not at the top: the orders package imports nothing of `api/` as it loads
         # (`orders/__init__.py`); this run is the one place it reaches the print route.
         from scadbuddy.activity.component import ACTIVITY
+        from scadbuddy.api.accepted_fixes import Fixes
         from scadbuddy.api.library_print import start_library_run
         from scadbuddy.api.printing import accept_run
         from scadbuddy.workflows.print_models import SourceSpec
@@ -973,11 +1000,16 @@ def order_kinds(core: Core, components: Components) -> list[OperationKind]:
             # all take the new id. A retry reuses this `checked` and finds the item moved
             # or the file in "Storefront", uploading nothing.
             file_id = await restored_file(request, file_id)
+        # The accepted analyzer fixes it names, or its quote took, applied as the print
+        # route applies them (#9492).
+        fixes = Fixes.of(core, components)
         if file_id is not None:
             subject = PrintSubject.library(file_id)
+            amend = fixes.for_library(file_id)
         else:
             assert output_id is not None
             subject = PrintSubject.output(output_id)
+            amend = fixes.for_output(output_id)
         # The check's filled plan (§5.4 "Spools"); one checked before it has none.
         plan = checked.get("filament_plan")
         # The quote's settings per slot (#5571); one checked before #5571 has none.
@@ -1034,6 +1066,7 @@ def order_kinds(core: Core, components: Components) -> list[OperationKind]:
                     budget=budget_of(core.settings),
                     downloads=core.store.downloads,
                     native=await components.get(PRINT_LIBRARY).serving_native(),
+                    amend=amend,
                 )
                 assert isinstance(library_run, PrintRun)
                 return library_run
@@ -1045,6 +1078,7 @@ def order_kinds(core: Core, components: Components) -> list[OperationKind]:
                 request=print_body(request, copies, projects[0], plan, quoted_settings, setup),
                 source=SourceSpec(kind="output", output_id=output_id),
                 activity=components.get(ACTIVITY),
+                amend=amend,
             )
             # A follow URL (a `JSONResponse`) answers only a request that asked for one.
             assert isinstance(run, PrintRun)

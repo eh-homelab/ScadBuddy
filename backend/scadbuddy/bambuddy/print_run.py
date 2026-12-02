@@ -316,6 +316,10 @@ SPOOL_PRESET_READS = 4
 #: How a run reaches its printer (#3823, plan Task 8).
 RunPath = Literal["bambuddy", "native"]
 
+#: An accepted analyzer fix, by the decision id ``POST /analyzers/fixes/apply`` answered
+#: (#284). A slice quote takes them too (``orders/quote.py`` ``SliceQuoteRequest``).
+FixId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
 
 class PrintRunRequest(BaseModel):
     """The print dialog's choices (spec 2026-09-27 §2, §4): spools, nozzles, quality and
@@ -391,9 +395,7 @@ class PrintRunRequest(BaseModel):
     #: longer accepted for it, or whose diff changed, refuses the print (409
     #: ``analyzer-fix-stale``). Only verified targets land (``analyzers/apply.py``): the
     #: options overlay and the request's own choices, over what the request sent.
-    accepted_fixes: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(
-        default_factory=list, max_length=32
-    )
+    accepted_fixes: list[FixId] = Field(default_factory=list, max_length=32)
     #: How this print reaches its printer (#5352), over the row's own choice. Omitted is
     #: today's choice: the stored backends and the printer row decide (`run_route`).
     #: ``bambuddy`` queues it through Bambuddy, with its project and every option, even

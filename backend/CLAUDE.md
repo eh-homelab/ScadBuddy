@@ -2154,6 +2154,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`quote.py` `print_setup`: printer, path, `PrintChoices`, the `prime_tower`, `supports`,
   `print_sequence` and `process_overrides` (#2998) the body takes in `PrintRunRequest`'s shapes, which `operations.py`
   `preview_request` slices with) and `filament_plan`, null on a manual or archive quote.
+  Its `accepted_fixes` (#9492) are laid over that slice's request by `PreviewSlicer._fixed`
+  and over the item print's run by `accept_run`'s `amend`, both through
+  `api/accepted_fixes.py` `Fixes.of`, as a single print's run applies them; a quote recorded
+  before them reads as none (`_compared`).
   An item's print (`ItemPrintRequest`, `{}` included) takes every part of that setup and
   the spools it omits from the quote's (`printing.py` `QUOTED_SETUP`, `quoted_setup`;
   `operations.py` `filled`); one sent that differs is `requote_needed` with `reason`

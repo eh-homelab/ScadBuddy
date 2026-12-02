@@ -36,7 +36,7 @@ from scadbuddy.bambuddy.runs import (
 )
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
-from scadbuddy.core.components import Components, discover_components
+from scadbuddy.core.components import Components, Core, discover_components
 from scadbuddy.core.config import INSTALL_CONCURRENCY, Config
 from scadbuddy.core.events import (
     Event,
@@ -577,7 +577,7 @@ def get_config(state: StateDep) -> Config:
     return state.config
 
 
-def downloads_of(state: AppState) -> DownloadCache | None:
+def downloads_of(state: Core) -> DownloadCache | None:
     """The shared cache of Bambuddy downloads (#2788); None before the store is built,
     or when this process keeps none."""
     bundle: StoreBundle | None = getattr(state, "store", None)

@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 import scadbuddy.orders.projects as projects_module
 from scadbuddy.activity.component import ACTIVITY
+from scadbuddy.analyzers import builtin
 from scadbuddy.api import printing as printing_api
 from scadbuddy.api.printing import accept_run
 from scadbuddy.bambuddy.part_settings import dumped
@@ -40,6 +41,7 @@ from scadbuddy.printers.component import PRINTERS, Printers
 from scadbuddy.printers.models import PrinterPatch
 from scadbuddy.workflows.print_models import SourceSpec
 from tests.api.conftest import follow_operation
+from tests.api.test_analyzers import VERIFIED
 from tests.api.test_customers import create as create_customer
 from tests.api.test_order_quote import COPY, BambuddySlices, sliced_plate, two_colours
 from tests.api.test_order_quote import Shop as QuoteShop
@@ -47,6 +49,7 @@ from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import add_item, problem, quote_and_accept
 from tests.api.test_print_filaments import queue_route, slice_routes
 from tests.api.test_print_preview_native import kek_file  # noqa: F401
+from tests.api.test_print_run_accepted_fixes import _accept as accept_fix
 from tests.api.test_print_run_choices import body, follow_run, run_routes
 from tests.api.test_print_run_native import (
     FakeLibrary,
@@ -1045,6 +1048,71 @@ def test_a_test_print_with_no_choices_prints_its_quotes_setup(
     assert attempt["purpose"] == "test"
     [request] = sent
     assert request.choices.model_dump(mode="json") == quote["choices"]["choices"]
+
+
+# -- accepted analyzer fixes (#9492) ----------------------------------------------------------
+
+
+def test_a_quotes_accepted_fixes_are_recorded_and_its_print_applies_them(
+    bambuddy: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A quote's slice applies the accepted fixes it names, as a print's run does, and
+    records them with its setup. The item's print that sends none applies the quote's:
+    SB9001's timelapse (`tests/api/test_analyzers.py` `VERIFIED`) reaches the queue item.
+    One that sends other fixes wants a new quote."""
+    monkeypatch.setattr(builtin, "BUILTIN", (*builtin.BUILTIN, VERIFIED))
+    sent: list[PrintRunRequest] = []
+
+    async def recorded(*args: Any, request: PrintRunRequest, **kwargs: Any) -> Any:
+        sent.append(request)
+        return await accept_run(*args, request=request, **kwargs)
+
+    monkeypatch.setattr(printing_api, "accept_run", recorded)
+    shop = QuoteShop(bambuddy)
+    BambuddySlices({1: sliced_plate(1, 3600, [12.5, 3.0])})
+    decision = accept_fix(bambuddy, shop.item["output_id"], body())
+
+    started = shop.post(accepted_fixes=[decision, decision])
+    assert started.status_code == 202, started.text
+    op = follow_operation(bambuddy, started.json(), timeout=120, poll=0.2)
+    assert op["status"] == "succeeded", op.get("error")
+    quote = op["result"]
+    assert quote["choices"]["accepted_fixes"] == [decision]
+    _accepted(bambuddy, shop, quote)
+
+    refusal = problem(
+        bambuddy.post(f"{shop.path}/print", json={**body(), "accepted_fixes": []}, headers=press()),
+        "requote_needed",
+    )
+    assert refusal["differs"] == ["accepted_fixes"]
+    assert not sent
+
+    queued = queue_route()
+    attempt = answered(bambuddy, bambuddy.post(f"{shop.path}/print", json=body(), headers=press()))
+    assert attempt["sliced_sha256"] == quote["sliced_sha256"]
+    [request] = sent
+    assert request.accepted_fixes == [decision]
+    assert json.loads(queued.calls.last.request.content)["timelapse"] is True
+
+
+def test_a_quote_naming_a_fix_that_no_longer_holds_fails(
+    bambuddy: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As a print's run refuses it (409 `analyzer-fix-stale`), before any quote is
+    recorded."""
+    monkeypatch.setattr(builtin, "BUILTIN", (*builtin.BUILTIN, VERIFIED))
+    shop = QuoteShop(bambuddy)
+    BambuddySlices({1: sliced_plate(1, 3600, [12.5, 3.0])})
+    decision = accept_fix(bambuddy, shop.item["output_id"], body())
+    removed = bambuddy.delete(f"/api/v1/analyzers/decisions/{decision}")
+    assert removed.status_code == 204, removed.text
+
+    started = shop.post(accepted_fixes=[decision])
+    assert started.status_code == 202, started.text
+    op = follow_operation(bambuddy, started.json(), timeout=120, poll=0.2)
+    assert op["status"] == "failed", op
+    assert op["error"]["type"].endswith("/analyzer-fix-stale")
+    assert shop.get_item()["quotes"] == []
 
 
 def test_a_manual_quote_prints_with_the_requests_choices_and_needs_some(
