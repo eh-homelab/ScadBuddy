@@ -2127,7 +2127,12 @@ export function PrintPicker({
           >
             {entry.name}
             {entry.model ? ` (${entry.model})` : ''}
-            {entry.mode && <span className="text-muted-foreground"> {entry.mode}</span>}
+            {entry.mode && (
+              <>
+                {' '}
+                <span className="text-muted-foreground">{entry.mode}</span>
+              </>
+            )}
             {entry.reason ? `: ${entry.reason}` : ''}
           </SelectItem>
         ))}
