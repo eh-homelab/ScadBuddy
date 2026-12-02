@@ -1143,9 +1143,9 @@ A catalog value and a catalog colour say where they come from and how exact they
   - its routes (`frontend/src/App.tsx:121-138`);
   - `frontend/src/pages/filament/FilamentPage.tsx:45`, `SpoolPage.tsx:418`;
   - `frontend/src/components/filament/`;
-  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx:911`);
+  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx`);
   - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:477`) and its tray question (`frontend/src/components/print/TrayQuestion.tsx`);
-  - a printer's K-profiles on its card in Settings › Printers (`frontend/src/components/settings/PrinterKProfiles.tsx:83`);
+  - a printer's K-profiles on its card in Settings › Printers (`frontend/src/components/settings/PrinterKProfiles.tsx`);
   - a printer's AMS slots on the Printers page (`frontend/src/pages/PrintersPage.tsx`, `frontend/src/components/printers/`).
 - Core: `backend/scadbuddy/filament/`:
   - the SB spools a print reads: `inventory.py` (`read_sb_spools` at `:957`, `reconcile_trays` at `:453`);

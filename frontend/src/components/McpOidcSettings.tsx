@@ -194,7 +194,7 @@ export function McpOidcSettings() {
       <p className="text-xs text-muted-foreground">
         ScadBuddy&rsquo;s own sign-in, and its client ID, are set in{' '}
         <Link to="/settings/access/sign-in#sign-in" className="underline">
-          Settings › Access & security › Sign-in
+          Settings › Access &amp; security › Sign-in
         </Link>
         .
       </p>

@@ -164,7 +164,7 @@ class WaiveBody(BaseModel):
 class ShippingOptionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    #: An id from Settings → Orders' shipping options, or null for none.
+    #: An id from Settings > Shop > Orders' shipping options, or null for none.
     option_id: str | None
 
 

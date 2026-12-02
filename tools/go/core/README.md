@@ -548,8 +548,8 @@ machine leases, writes back, records and rotates only for its own machines:
 - `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid, organization_uuid?}` (#9063):
   a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
   adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
-  own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings →
-  Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
+  own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings ›
+  System › Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
   capture. A machine's token may name any account, so captures are capped: at most
   `CaptureMachineMax` bound rows per machine and `CapturePoolMax` in the pool (`secrets`
   package, counting only bindings whose credential exists), so captures never fill the
@@ -612,7 +612,7 @@ row): the agent's credential body (`kind`, `secret`, `name`, `scope`, `email`, `
 `claude_login` (scope `fleet`) or another kind whose scope is `fleet` or `both` (422 otherwise).
 It answers `{credential}`, never the secret, and writes an `ai_audit` row `fleet.add`. It takes
 the class `person` (see "The person class" below) in every `SCADBUDDY_AUTH_MODE`, not only in
-`enforce`: anyone else is refused with the gate's problem. Settings → Assistant offers it as "Add a Claude login for
+`enforce`: anyone else is refused with the gate's problem. Settings › Assistant › Status & model offers it as "Add a Claude login for
 the fleet" (`frontend/src/components/assistant/FleetLoginForm.tsx`). The agent's reveal still
 opens no `claude_login` and no `fleet` row (`agentsOwn`).
 
@@ -621,8 +621,8 @@ A person forgets a fleet machine with `DELETE /api/v1/fleet/machines/{machine_id
 new token. It is guarded as `POST /api/v1/fleet/logins` is: the class `person`, in every
 `SCADBUDDY_AUTH_MODE`. The person whose token registered the machine (its
 `personal_access_tokens.principal`, live or dead) may forget it. A proof's machine, or one whose
-token row is gone, has no person, so only the setting `fleet_forget_any_machine` (Settings →
-Administration; off by default) lets a person forget it; while it is on, every person may forget
+token row is gone, has no person, so only the setting `fleet_forget_any_machine` (Settings ›
+System › Administration; off by default) lets a person forget it; while it is on, every person may forget
 any machine. Anyone else is 403 `forget-not-allowed`, an unknown id 404 `unknown-machine`. It
 answers 204 and writes the audit `fleet.forget-machine`. What goes with the row:
 
@@ -642,8 +642,8 @@ A person asks a fleet machine's fleetd to check its config dirs' logins again, w
 with `POST /api/v1/fleet/machines/{machine_id}/rescan` (class `person`,
 `internal/fleet/rescan.go`, #9297; migration `20261201T0658Z_fleet_machine_rescans.sql`). It is
 guarded as the forget is: the class `person`, and the person whose token registered
-the machine, or every person while the setting `fleet_rescan_any_machine` (Settings →
-Administration; off by default) is on. Anyone else is 403 `rescan-not-allowed`, an unknown id
+the machine, or every person while the setting `fleet_rescan_any_machine` (Settings ›
+System › Administration; off by default) is on. Anyone else is 403 `rescan-not-allowed`, an unknown id
 404 `unknown-machine`. A request moves the row's `rescan_seq` on and writes the audit
 `fleet.rescan-machine`; a request while one is pending (`rescan_seq` > `rescan_done_seq`) joins
 it and writes nothing. It answers the machine's rescan: `{machine_id, hostname, seq, done_seq,
@@ -760,7 +760,7 @@ row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
 | `POST /sessions/{session_id}/files/uploads` | a transcript's `{path, generation, offset, size, sha256}`; a file's `{path, media_type, size, sha256}` | `{recorded: true, file}` when core holds those bytes there already, else `{recorded: false, upload}`: the blob store's presigned PUT (`Blobs.BeginUpload`, kinds `blobstore.FleetKinds`), named for this machine, session and path only |
 | `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs`. A file's commit replaces its object and records its bytes and the upload's `media_type` in one transaction that holds the file's row, so two commits to one path end as one of them; core runs one file commit at a time per process. A commit takes the file's row without waiting, so it never holds its turn while it waits for a row: a commit whose row another commit holds is 409 `file-busy` at once, and one that waits past 5 s for its turn is 409 `file-busy` too. The same bytes begun again with another `media_type` take that type |
 
-Uploads are off by default. The setting `fleet_session_files_upload` (Settings → Administration,
+Uploads are off by default. The setting `fleet_session_files_upload` (Settings › System › Administration,
 "Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on
 every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
 not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
@@ -779,7 +779,7 @@ replaces its object, and its generation counts the changes.
 The readers (class `fleet.transcripts`, `auth.TranscriptsClass`) read the files of a session that
 is theirs (`fleet_session_owners.principal`), whichever machine wrote a file last. A reader is the person,
 signed in themselves; an access token of theirs of scope `transcripts` (`auth.TranscriptsScope`,
-Settings → Access tokens), which reaches these routes and nothing else, in every mode; or a service
+Settings › Access & security › Tokens), which reaches these routes and nothing else, in every mode; or a service
 credential whose caller the person granted. A grant is a row of `fleet_transcript_grants`; there is
 none by default. Everyone else is 403 `not_granted`: the agent and the fleet chat server unless
 granted, a `read` or `write` token, and anyone signed out. A `fleet` token is 403 `out_of_scope`
@@ -862,7 +862,7 @@ A `person` route takes a person signed in themselves (`auth.Caller.SignedIn`: a 
 `break_glass` session cookie, or a front-door caller, #9444, with `X-ScadBuddy-Request: 1`). On a route whose `auth.Route` sets `PersonAlso` (the fleet
 routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, `fleet`
 `RescanPublic` and `Files.Public`, and the Fleet page's forward `fleetProxy`), the stored setting
-`person_routes_also_allow` (#9412, Settings → Administration; empty by default) may also name
+`person_routes_also_allow` (#9412, Settings › System › Administration; empty by default) may also name
 `delegated` (a delegated session: the browser the assistant drives for its person),
 `write_token` (a person's access token of scope `write`) and `anonymous` (#9453: a caller with
 no credential). Every other `person` route, Python's among them, ignores the setting.

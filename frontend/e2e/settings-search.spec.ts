@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { SETTLE_MS } from '../src/pages/settings/sectionNav'
 
 // Settings search against the msw API: a result opens its page and focuses the control,
 // and the field leaves no sideways scroll on a phone, where it sits in the sheet.
@@ -54,7 +55,7 @@ test.describe('settings search', () => {
       await expect(control).toBeFocused()
       // The mark outlives the sheet, which unmounts the search as it closes.
       await expect(control).toHaveAttribute('data-search-hit', '')
-      await page.waitForTimeout(4600)
+      await page.waitForTimeout(SETTLE_MS + 600)
       await expect(control).toBeInViewport()
     })
   }

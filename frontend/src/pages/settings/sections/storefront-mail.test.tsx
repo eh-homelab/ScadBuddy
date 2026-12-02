@@ -13,7 +13,7 @@ function connected() {
   setMockSettings({ ...mockSettings(), storefront_mail_host: 'smtp.example.com', storefront_mail_user: 'shop' })
 }
 
-describe('Settings → Storefront mail (#5283)', () => {
+describe('Settings › Shop › Customer mail (#5283)', () => {
   beforeEach(() => resetMockState())
 
   it('saves the SMTP host, port, user and sender', async () => {

@@ -910,8 +910,8 @@ export const AGENT_ROUTES: readonly { route: string; tool?: string; reason?: str
   ].map((route) => ({
     route,
     reason:
-      "Where the assistant's notifications go (ntfy, Home Assistant), set by the person in Settings › Assistant → " +
-      "Notifications; an agent must not choose where the service sends, or read the channels' tokens.",
+      "Where the assistant's notifications go (ntfy, Home Assistant), set by the person in Settings › Assistant › " +
+      "Memory & notifications; an agent must not choose where the service sends, or read the channels' tokens.",
   })),
   // Settings › Tools & plugins (#2171).
   ...['GET /api/v1/ai/capabilities', 'GET /api/v1/ai/capabilities/{source}', 'GET /api/v1/ai/capabilities/{source}/items/{item}'].map(

@@ -97,6 +97,20 @@ const fakes: readonly SettingsSection[] = [
   { id: 'ghost', group: 'tools', page: 'packages', title: 'Ghost', order: 20, Component: empty('ghost', 'Ghost'), hideWhenEmpty: true },
 ]
 
+function Timeout() {
+  return (
+    <Section id="rendering" title="Rendering">
+      <label htmlFor="setting-render_timeout">Render timeout</label>
+      <input id="setting-render_timeout" type="number" />
+    </Section>
+  )
+}
+
+const timeoutSections: readonly SettingsSection[] = [
+  ...fakes,
+  { id: 'rendering', group: 'library', page: 'rendering', title: 'Rendering', order: 10, Component: Timeout },
+]
+
 /** A section holding an element whose id is an old anchor's: a stale hash must not reach it. */
 function Decoy() {
   return (
@@ -431,7 +445,7 @@ describe('SettingsShell (#2171, #9493)', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: 'Library › Uploads' })).toHaveFocus())
     })
 
-    it('closes the sheet when a search result opens, and leaves the focus on its control', async () => {
+    it('closes the sheet when a section result opens, and returns the focus to the page button', async () => {
       const { user } = renderSettingsShell(fakes, { route: '/settings/library/fonts' })
       await screen.findByLabelText('Gamma')
       await user.click(screen.getByRole('button', { name: 'Library › Fonts' }))
@@ -440,7 +454,21 @@ describe('SettingsShell (#2171, #9493)', () => {
       await user.keyboard('{Enter}')
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
       await waitFor(() => expect(where()).toBe('/settings/library/projects#beta'))
-      expect(screen.getByRole('button', { name: 'Library › Projects & files' })).not.toHaveFocus()
+      // No control is there to take the focus, so it goes back to the button, not to the body.
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Library › Projects & files' })).toHaveFocus())
+    })
+
+    it('closes the sheet when a setting result opens, and leaves the focus on its control', async () => {
+      const { user } = renderSettingsShell(timeoutSections, { route: '/settings/library/fonts' })
+      await screen.findByLabelText('Gamma')
+      await user.click(screen.getByRole('button', { name: 'Library › Fonts' }))
+      const sheet = await screen.findByRole('dialog', { name: 'Settings' })
+      await user.type(within(sheet).getByRole('combobox', { name: 'Search settings' }), 'render timeout')
+      await user.keyboard('{Enter}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      const control = await screen.findByLabelText('Render timeout')
+      await waitFor(() => expect(control).toHaveFocus())
+      expect(screen.getByRole('button', { name: 'Library › Rendering & preview' })).not.toHaveFocus()
     })
   })
 

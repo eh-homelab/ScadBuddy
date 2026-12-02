@@ -181,6 +181,51 @@ describe('SettingsSearch', () => {
     expect(control).toHaveAttribute('data-search-hit')
   })
 
+  it('stops a highlight under way when Settings unmounts', async () => {
+    const user = userEvent.setup()
+    const { unmount } = renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
+    await user.type(await field(), 'render timeout')
+    await screen.findByRole('listbox')
+    await user.keyboard('{Enter}')
+    await screen.findByLabelText('Render timeout')
+    unmount()
+    const late = document.createElement('input')
+    late.id = 'setting-render_timeout'
+    document.body.append(late)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(late).not.toHaveFocus()
+    late.remove()
+  })
+
+  it('focuses a heading that names the control, so the focus is not lost', async () => {
+    const user = userEvent.setup()
+    function Headed() {
+      return (
+        <Section id="rendering" title="Rendering">
+          <h4 id="render-timeout-heading">Render timeout</h4>
+          <p>No field here.</p>
+        </Section>
+      )
+    }
+    const headed: readonly SettingsSection[] = [
+      {
+        id: 'rendering',
+        group: 'library',
+        page: 'rendering',
+        title: 'Rendering',
+        order: 10,
+        Component: Headed,
+        fieldIds: { render_timeout: 'render-timeout-heading' },
+      },
+    ]
+    renderSettingsShell(headed, { route: '/settings/library/rendering' })
+    await user.type(await field(), 'render timeout')
+    await screen.findByRole('listbox')
+    await user.keyboard('{Enter}')
+    const heading = await screen.findByRole('heading', { name: 'Render timeout' })
+    await waitFor(() => expect(heading).toHaveFocus())
+  })
+
   it('keeps the active row inside the list when the index shrinks under the same query', async () => {
     const user = userEvent.setup()
     const two: readonly SettingsSection[] = [

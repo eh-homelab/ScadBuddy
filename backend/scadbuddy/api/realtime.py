@@ -214,7 +214,7 @@ COLLECTION_TOPICS = frozenset(
         "orders",
         # Tasks (#7364): the list of every task a flow asks.
         "tasks",
-        # Plugin packages and hosted plugins (#7460): Settings → Tools & plugins.
+        # Plugin packages and hosted plugins (#7460): Settings > Tools & plugins.
         "plugin-packages",
         # The "Needs you" lists (#9258, `core/events.py` `NeedsYouChanged`).
         *(f"needs-you:{source}" for source in get_args(NeedsYouSource)),

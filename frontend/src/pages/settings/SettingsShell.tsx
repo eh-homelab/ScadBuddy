@@ -37,7 +37,7 @@ import {
   type SettingsPage,
   type SettingsSection,
 } from './registry'
-import { SettingsSearch } from './search/SettingsSearch'
+import { highlightNext, SettingsSearch } from './search/SettingsSearch'
 import { SettingsTree } from './SettingsTree'
 import { useSectionNav } from './sectionNav'
 
@@ -163,11 +163,11 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
   const targetPage = pageOf(target)!
   const breadcrumb = `${groupOf(target.group).title} › ${targetPage.title}`
   const [sheetOpen, setSheetOpen] = useState(false)
-  /** Set when a search result closes the sheet: its control takes the focus, not the page button. */
+  /** Set when a search result closes the sheet and a control will take the focus, not the page button. */
   const [sheetSearched, setSheetSearched] = useState(false)
   const closeSheet = useCallback(() => setSheetOpen(false), [])
-  const closeSheetForHit = useCallback(() => {
-    setSheetSearched(true)
+  const closeSheetForHit = useCallback((focusing: boolean) => {
+    setSheetSearched(focusing)
     setSheetOpen(false)
   }, [])
 
@@ -180,6 +180,9 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
     reveal(sectionId(hash))
   }, [ready, hash, reveal])
   useSectionNav(pane, ready)
+
+  // A result's highlight outlives the search field, so leaving Settings is what stops it.
+  useEffect(() => () => highlightNext(), [])
 
   // Another page opens at its top, unless the address names a section in it.
   const shownPage = useRef(targetKey)
@@ -232,7 +235,7 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
   }
 
   /** Search above the tree; its results take the tree's place while it holds text. */
-  const column = (onPage?: () => void, onHit?: () => void) => (
+  const column = (onPage?: () => void, onHit?: (focusing: boolean) => void) => (
     <SettingsSearch sections={searchable} onOpen={onHit}>
       <SettingsTree location={target} sections={sections} dirtyIds={dirtyIds} hidden={pageHidden} onNavigate={onPage} />
     </SettingsSearch>

@@ -47,8 +47,13 @@ function highlightWhenThere(id: string, sectionId: string, reveal: (id: string) 
     }
     const pane = element.closest<HTMLElement>('.sb-settings')
     if (pane) scrollPaneTo(pane, null, element)
-    const focusable = element.matches(FOCUSABLE) ? element : element.querySelector<HTMLElement>(FOCUSABLE)
-    focusable?.focus({ preventScroll: true })
+    let focusable = element.matches(FOCUSABLE) ? element : element.querySelector<HTMLElement>(FOCUSABLE)
+    if (!focusable) {
+      // A heading names a group of controls: it takes the focus itself.
+      element.tabIndex = -1
+      focusable = element
+    }
+    focusable.focus({ preventScroll: true })
     element.setAttribute('data-search-hit', '')
     marked = element
     clear = window.setTimeout(() => marked?.removeAttribute('data-search-hit'), HIT_MS)
@@ -69,7 +74,7 @@ let stopHighlight: (() => void) | null = null
  * result opened stops a highlight, never its field unmounting: on a phone the field is in a
  * sheet that unmounts as it closes, before the result's page may have mounted the control.
  */
-function highlightNext(next?: { id: string; sectionId: string; reveal: (id: string) => void }): void {
+export function highlightNext(next?: { id: string; sectionId: string; reveal: (id: string) => void }): void {
   stopHighlight?.()
   stopHighlight = next ? highlightWhenThere(next.id, next.sectionId, next.reveal) : null
 }
@@ -85,7 +90,8 @@ export function SettingsSearch({
   children,
 }: {
   sections: readonly SettingsSection[]
-  onOpen?: () => void
+  /** Called as a result opens; `focusing` is true when a control of the page will take the focus. */
+  onOpen?: (focusing: boolean) => void
   children?: ReactNode
 }) {
   const navigate = useNavigate()
@@ -109,24 +115,24 @@ export function SettingsSearch({
   const open = (entry: SearchEntry) => {
     setQuery('')
     setActive(0)
-    onOpen?.()
-    const hashBefore = window.location.hash
-    void navigate(entry.href)
     const section = sections.find((s) => s.id === entry.sectionId)
-    highlightNext(
+    const target =
       entry.kind === 'setting' && section && entry.key
         ? { id: controlId(section, entry.key), sectionId: section.id, reveal }
-        : undefined,
-    )
+        : undefined
+    onOpen?.(target !== undefined)
+    const hashBefore = window.location.hash
+    void navigate(entry.href)
+    highlightNext(target)
     // A folded section keeps its address, so no hash change unfolds or scrolls to it: do both here.
     if (entry.kind !== 'setting' && entry.sectionId) {
       reveal(entry.sectionId)
       const at = entry.href.indexOf('#')
-      const target = document.getElementById(entry.sectionId)
-      if (at >= 0 && entry.href.slice(at) === hashBefore && target) {
-        const pane = target.closest<HTMLElement>('.sb-settings')
+      const element = document.getElementById(entry.sectionId)
+      if (at >= 0 && entry.href.slice(at) === hashBefore && element) {
+        const pane = element.closest<HTMLElement>('.sb-settings')
         const nav = pane?.querySelector<HTMLElement>('nav[aria-label="Settings sections"]') ?? null
-        if (pane) scrollPaneTo(pane, nav, target)
+        if (pane) scrollPaneTo(pane, nav, element)
       }
     }
   }

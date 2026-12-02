@@ -18,7 +18,7 @@ import (
 // routes and nothing else; a `read` or `write` token reaches none of them; one token is one
 // machine.
 
-// accessToken is a live personal access token of scope, as Settings → Access tokens mints
+// accessToken is a live personal access token of scope, as Settings › Access & security › Tokens mints
 // one (auth/personal_tokens.py mint), and its id.
 func accessToken(a *api, scope string) (token, id string) {
 	a.t.Helper()

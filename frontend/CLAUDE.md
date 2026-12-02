@@ -209,8 +209,8 @@ same way, `vite.config.ts`).
   Materials (#6258): the editor's "Materials allowed" is the listing's `materials`, first
   preferred (`components/storefront/MaterialOrder.tsx`: up, down and remove buttons, the
   moved row's button keeps the focus; "Add a material" offers the price book's customer
-  materials); empty shows "Shop default (…)" from `storefront_materials`, which Settings →
-  Storefront pricing's `components/settings/StorefrontMaterials.tsx` edits with the same
+  materials); empty shows "Shop default (…)" from `storefront_materials`, which Settings › Shop
+  › Pricing's `components/settings/StorefrontMaterials.tsx` edits with the same
   list. "Colours on offer" groups the price book's filaments by allowed material, in that
   order, with "Offer all" and "Offer none", support filaments last; a ticked filament of a
   material not allowed is named apart. A publish refused `listing_material_not_allowed` or

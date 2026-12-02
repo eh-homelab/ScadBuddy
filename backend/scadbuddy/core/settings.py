@@ -744,7 +744,7 @@ class Settings(BaseSettings):
     # SCADBUDDY_SLICER_PROFILES_DIR: Bambu Studio's BBL vendor profiles and the image's
     # BAMBU_STUDIO_VERSION, which the native slicer's preset files are built from (#3822).
     slicer_profiles_dir: Path = Path("/opt/slicer-profiles")
-    # SCADBUDDY_TEMPORAL_UI_URL: the Temporal web UI, which Settings → Administration
+    # SCADBUDDY_TEMPORAL_UI_URL: the Temporal web UI, which Settings > System > Administration
     # links to (#668). Empty (the default) shows no link.
     temporal_ui_url: str | None = None
 

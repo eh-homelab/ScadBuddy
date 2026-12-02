@@ -38,7 +38,10 @@ async def login_problems(auth: AuthComponent, public_url: str | None) -> list[st
                 "the public URL is not set (the identity provider sends the browser back to it)",
                 public_url,
             ),
-            ("sign-in is not switched on in Settings → Sign-in", config.enabled),
+            (
+                "sign-in is not switched on in Settings > Access & security > Sign-in",
+                config.enabled,
+            ),
             (
                 "no client secret is saved for this issuer and client id",
                 envelope is not None,
