@@ -857,6 +857,7 @@ class Settings(BaseSettings):
         "temporal_task_queue_customer_files",
         "temporal_task_queue_profile_fetch",
         "temporal_task_queue_inventory",
+        "temporal_task_queue_filament_presets",
     )
     @classmethod
     def _temporal_without_whitespace(cls, value: str, info: ValidationInfo) -> str:
@@ -1201,6 +1202,10 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
         "temporal_task_queue_inventory": (
             "Paired with the Temporal address: the API starts the inventory's writes on it,"
             " and scadbuddy-core's worker must name the same queue."
+        ),
+        "temporal_task_queue_filament_presets": (
+            "Paired with the Temporal address: the API starts a batch print's Queue all on"
+            " it, and scadbuddy-core's library-run worker must name the same queue."
         ),
         "core_crud_url": (
             "Where the API reaches scadbuddy-core's CRUD port in its own pod, which the"
