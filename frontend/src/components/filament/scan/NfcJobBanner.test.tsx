@@ -616,12 +616,17 @@ describe('NfcJobBanner (#7273)', () => {
     await user.click(await armButton())
     await screen.findByText('Hold a tag to the phone')
     stub.tap({ serialNumber: UID, records: [OLD] })
-    const question = await screen.findByRole('group', { name: 'Write over the tag?' })
+    const question = await screen.findByRole('region', { name: 'Write over the tag?' })
     expect(within(question).getByText('This tag holds data in another format.')).toBeInTheDocument()
+    expect(within(question).getByText(/Keep the tag on the phone/)).toBeInTheDocument()
     expect(stub.writes).toHaveLength(0)
     await user.click(within(question).getByRole('button', { name: 'Write over it' }))
+    // The write waits for the tag asked about to answer again.
+    expect(await screen.findByText('Keep the tag on the phone: ScadBuddy checks that it is the same tag.')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Write over the tag?' })).toBeNull()
+    expect(stub.writes).toHaveLength(0)
+    stub.tap({ serialNumber: UID, records: [OLD] })
     await waitFor(() => expect(stub.writes).toHaveLength(1))
-    expect(screen.queryByRole('group', { name: 'Write over the tag?' })).toBeNull()
     stub.tap(tapOf(UID, RECORDS))
     await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/result`)).toMatchObject({ uid: UID, backup_id: expect.any(String) }))
     expect(onAnnounce).toHaveBeenLastCalledWith('Agent job done: Written and checked.')
@@ -633,13 +638,56 @@ describe('NfcJobBanner (#7273)', () => {
     await user.click(await armButton())
     await screen.findByText('Hold a tag to the phone')
     stub.tap({ serialNumber: UID, records: [OLD] })
-    const question = await screen.findByRole('group', { name: 'Write over the tag?' })
+    const question = await screen.findByRole('region', { name: 'Write over the tag?' })
     await user.click(within(question).getByRole('button', { name: 'Keep the tag' }))
     const kept = 'This tag holds data in another format. The tag keeps it. Nothing was written.'
     await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/result`)).toEqual({ error: kept }))
     expect(await screen.findByText(kept)).toBeInTheDocument()
     expect(stub.writes).toHaveLength(0)
   })
+
+  it('sets the question apart from the agent’s records while it is open (#8068)', async () => {
+    seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user } = render()
+    await user.click(await armButton())
+    await screen.findByText('Hold a tag to the phone')
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    const question = await screen.findByRole('region', { name: 'Write over the tag?' })
+    expect(within(question).getByRole('heading', { name: 'Write over the tag?' })).toBeInTheDocument()
+    // The agent's text cannot sit next to the question and tell the person what to press.
+    expect(screen.queryByRole('list', { name: 'Records to write' })).toBeNull()
+    expect(screen.queryByText('Shelf B3, bin 2')).toBeNull()
+    expect(screen.getByText('The agent’s records are hidden while ScadBuddy asks.')).toBeInTheDocument()
+  })
+
+  it('counts down while the question is open and ends the job at 0:00 with nothing written (#8068)', async () => {
+    const job = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user, onAnnounce } = render()
+    await user.click(await armButton())
+    await screen.findByText('Hold a tag to the phone')
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    await screen.findByRole('region', { name: 'Write over the tag?' })
+    job.expires_at = new Date(Date.now() - 1000).toISOString()
+    const text = 'Expired before the write. Nothing was written.'
+    await waitFor(() => expect(onAnnounce).toHaveBeenLastCalledWith(text), { timeout: 3500 })
+    expect(screen.queryByText('Finishing the write')).toBeNull()
+    // The server keeps a job whose backup exists open: the page ends it, so the agent does not wait.
+    await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/result`)).toEqual({ error: 'the job expired before the write; nothing was written' }))
+    expect(stub.writes).toHaveLength(0)
+  }, 10_000)
+
+  it('says nothing was written when the server ends the job no_read_back while the question is open (#8068)', async () => {
+    const job = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user, onAnnounce } = render()
+    await user.click(await armButton())
+    await screen.findByText('Hold a tag to the phone')
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    await screen.findByRole('region', { name: 'Write over the tag?' })
+    Object.assign(job, { state: 'failed', result: { error: 'no read-back', code: 'no_read_back' } })
+    const text = 'The job ran out of time before the write. Nothing was written.'
+    await waitFor(() => expect(onAnnounce).toHaveBeenLastCalledWith(text), { timeout: 3500 })
+    expect(stub.writes).toHaveLength(0)
+  }, 10_000)
 
   it('says Expired at 0:00', async () => {
     seedNfcJob({ kind: 'read', ttl_s: 1 })

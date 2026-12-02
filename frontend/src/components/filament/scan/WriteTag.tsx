@@ -26,7 +26,8 @@ export interface RunHooks {
 /** Where the run is: 0 to 2 for the step under way, 3 when every step is done. */
 function stepIndexOf(step: WriteStep | null, outcome: WriteOutcome | null): number {
   if (outcome?.status === 'checked') return 3
-  if (step === 'writing') return 1
+  // #8068: after a yes to the guard's question, the write waits for the same tag.
+  if (step === 'writing' || step === 'checking_tag' || step === 'tap_to_write') return 1
   if (step === 'reading_back' || step === 'tap_again') return 2
   return 0
 }
@@ -131,6 +132,8 @@ export function WriteFlow({
 
   function detailOf(index: number) {
     if (index === 0 && at === 0 && !outcome && step === null) return ready ? 'Hold the tag still. If asked, lift it and tap again.' : 'Starting NFC…'
+    if (index === 1 && at === 1 && !outcome && step === 'checking_tag') return 'Keep the tag on the phone: ScadBuddy checks that it is the same tag.'
+    if (index === 1 && at === 1 && !outcome && step === 'tap_to_write') return 'Lift the tag and tap it again to write it.'
     if (index === 1 && records && mode === 'write') {
       const format = records.format ? FORMAT_NAMES[records.format] : null
       const warnings = records.warnings ?? []

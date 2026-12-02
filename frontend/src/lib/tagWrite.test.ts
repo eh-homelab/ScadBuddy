@@ -6,7 +6,7 @@ import { spoolId, TAG } from '../mocks/features/filament/seed'
 import { server } from '../mocks/server'
 import { installNdefStub, type NdefStub, type StubReading } from '../test/ndefStub'
 import type { TagHolds } from './tagGuard'
-import { clearTag, writeWithBackup, type WriteStep } from './tagWrite'
+import { clearTag, TAP_AGAIN_MS, writeWithBackup, type WriteStep } from './tagWrite'
 import { ndefMessageBytes, NfcSession, type WireRecord } from './webNfc'
 
 const SPOOL = spoolId(3)
@@ -313,17 +313,58 @@ describe('the write guard (#8068)', () => {
     }
   })
 
-  it('writes over the data once the person says yes', async () => {
+  it('writes over the data once the person says yes and the same tag answers again', async () => {
     const asked: TagHolds[] = []
     const { outcome, steps } = writeSpool(SPOOL, async (holds) => {
       asked.push(holds)
       return true
     })
     stub.tap(tapOf(UID, [openPrintTag]))
-    await waitFor(() => expect(steps).toContain('reading_back'))
+    // After the yes, nothing is written until the tag asked about answers again.
+    await waitFor(() => expect(steps).toContain('checking_tag'))
     expect(asked).toEqual([{ kind: 'openprinttag' }])
+    expect(stub.writes).toEqual([])
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('reading_back'))
     stub.tap(tapOf(UID, lastWrite(stub)))
     expect((await outcome).status).toBe('checked')
+  })
+
+  it('writes nothing when a different tag answers after the yes', async () => {
+    const { outcome, steps } = writeSpool(SPOOL, async () => true)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('checking_tag'))
+    stub.tap(tapOf('04:99:88:77:66:55:44', []))
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'A different tag answered after the question. Nothing was written. Keep the same tag on the phone.', backupId: expect.any(String) })
+    expect(stub.writes).toEqual([])
+  })
+
+  it('writes nothing when the tag holds other records after the yes', async () => {
+    const { outcome, steps } = writeSpool(SPOOL, async () => true)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('checking_tag'))
+    stub.tap(tapOf(UID, [openSpool]))
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'The tag changed after the question. Nothing was written. Write the tag again.', backupId: expect.any(String) })
+    expect(stub.writes).toEqual([])
+  })
+
+  it('asks for a second tap when the tag does not answer again after the yes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { outcome, steps } = writeSpool(SPOOL, async () => true)
+      stub.tap(tapOf(UID, [openPrintTag]))
+      await vi.waitFor(() => expect(steps).toContain('checking_tag'))
+      await vi.advanceTimersByTimeAsync(TAP_AGAIN_MS + 100)
+      expect(steps.at(-1)).toBe('tap_to_write')
+      stub.tap(tapOf(UID, [openPrintTag]))
+      await vi.waitFor(() => expect(steps).toContain('reading_back'))
+      stub.tap(tapOf(UID, lastWrite(stub)))
+      expect((await outcome).status).toBe('checked')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the tag as it is when the person says no', async () => {
