@@ -17,10 +17,19 @@ import { Tip } from './Tip'
  * it has the composer's remove button, as an attached image has.
  */
 export function TagScanChip({ scan, view, onRemove }: { scan: TagScanRef; view?: TagReadView; onRemove?: () => void }) {
-  const read = useAsync(() => (view ? Promise.resolve(view) : getTagRead(scan.id)), [scan.id, view === undefined])
-  const shown = view ?? read.data
-  const label = shown ? tagScanLabel(shown) : null
-  const failure = !shown && read.error ? (read.error instanceof ApiError && read.error.status === 404 ? 'This scan is not kept any more' : 'Could not read this scan') : null
+  return view ? <ChipBody view={view} onRemove={onRemove} /> : <ReadChip id={scan.id} onRemove={onRemove} />
+}
+
+/** A scan the chip has only by id: read once per mount (and again only for another id). */
+function ReadChip({ id, onRemove }: { id: string; onRemove: (() => void) | undefined }) {
+  const read = useAsync(() => getTagRead(id), [id])
+  const failure = read.error ? (read.error instanceof ApiError && read.error.status === 404 ? 'This scan is not kept any more' : 'Could not read this scan') : undefined
+  return <ChipBody view={read.data} failure={failure} onRemove={onRemove} />
+}
+
+/** The pill: the read's label, or, with none, why not (`failure`) or that it is being read. */
+function ChipBody({ view, failure, onRemove }: { view: TagReadView | undefined; failure?: string | undefined; onRemove: (() => void) | undefined }) {
+  const label = view ? tagScanLabel(view) : null
   const removeName = label ? `Remove the scan of ${label.title}` : 'Remove this scan'
 
   return (

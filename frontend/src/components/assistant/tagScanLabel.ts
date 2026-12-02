@@ -26,11 +26,14 @@ export function tagScanLabel(
   const decoded = view.decoded
   if (isAmsReport(decoded)) {
     const tray = view.tray_id === null ? '?' : String(view.tray_id + 1)
+    // `timeAgo` throws on a date that does not parse, so a bad report time says no time.
+    const reportedAt = text(decoded.reported_at)
+    const reported = reportedAt !== undefined && Number.isFinite(Date.parse(reportedAt)) ? `, reported ${timeAgo(reportedAt, now)}` : ''
     return {
       title: text(decoded.tray_sub_brands) ?? text(decoded.tray_type) ?? 'AMS tag',
       colour: swatchColour(text(decoded.tray_color) && `#${decoded.tray_color}`),
       spool,
-      origin: `From AMS ${view.ams_id ?? '?'}, slot ${tray}, reported ${timeAgo(decoded.reported_at, now)}`,
+      origin: `From AMS ${view.ams_id ?? '?'}, slot ${tray}${reported}`,
     }
   }
   if (view.bambu) {

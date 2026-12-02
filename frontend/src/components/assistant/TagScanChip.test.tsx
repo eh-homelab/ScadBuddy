@@ -75,4 +75,36 @@ describe('TagScanChip (#7905)', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
     expect(reads).not.toHaveBeenCalled()
   })
+
+  it("says how long ago an old slot report was made, not when the scan was attached", () => {
+    const now = Date.now()
+    const view = {
+      id: SEED_READ.BLACK,
+      at: new Date(now).toISOString(),
+      uid: 'A1B2C3D4',
+      bambu: true,
+      ams_id: 0,
+      tray_id: 0,
+      spool: { id: 's', number: 4 },
+      decoded: { format: 'ams_report', decoder_version: 1, bambu: true, tray_type: 'PLA', reported_at: new Date(now - 3 * 3600_000).toISOString() },
+    } as unknown as TagReadView
+    render(<TagScanChip scan={ref(SEED_READ.BLACK)} view={view} />)
+    expect(screen.getByText('From AMS 0, slot 1, reported 3 hours ago')).toBeInTheDocument()
+  })
+
+  it('reads a scan once per mount, when its parent renders again with an equal ref', async () => {
+    const reads = vi.fn()
+    server.use(
+      http.get('/api/v1/filament/tag-reads/:id', () => {
+        reads()
+        return HttpResponse.json({}, { status: 500 })
+      }),
+    )
+    const { rerender } = render(<TagScanChip scan={ref(SEED_READ.BLACK)} />)
+    expect(await screen.findByText('Could not read this scan')).toBeInTheDocument()
+    rerender(<TagScanChip scan={ref(SEED_READ.BLACK)} />)
+    rerender(<TagScanChip scan={ref(SEED_READ.BLACK)} onRemove={vi.fn()} />)
+    await screen.findByRole('button', { name: 'Remove this scan' })
+    expect(reads).toHaveBeenCalledOnce()
+  })
 })

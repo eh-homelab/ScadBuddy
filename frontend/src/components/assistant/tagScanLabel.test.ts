@@ -78,6 +78,13 @@ describe('tagScanLabel (#7905)', () => {
     expect(ams({ tray_color: 'red;background:url(x)' }).colour).toBeNull()
   })
 
+  it('leaves out when the slot reported, for a missing or invalid report time', () => {
+    const ams = (reported: Record<string, unknown>) =>
+      tagScanLabel(view({ source: 'ams', ams_id: 0, tray_id: 1, decoded: { format: 'ams_report', decoder_version: 1, bambu: true, tray_type: 'PLA', ...reported } as never }), NOW)
+    expect(ams({}).origin).toBe('From AMS 0, slot 2')
+    expect(ams({ reported_at: 'not a date' }).origin).toBe('From AMS 0, slot 2')
+  })
+
   it('names an NDEF read with no decode by its UID, with no colour', () => {
     expect(tagScanLabel(view({ uid: '04A1B2C3D4E5F6', tag_type: 'ntag215', records: [], spool: { id: 's', number: 3 } }))).toEqual({
       title: 'Tag 04A1B2C3D4E5F6',
