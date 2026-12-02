@@ -256,7 +256,9 @@ function useChat(readAt: number | undefined) {
   const channelsSeq = useRef(0)
   // The reads of this mount: aborted when it unmounts. A read keeps the signal it started with,
   // so a StrictMode remount gives new reads a new controller and the old answers stay dropped.
-  const life = useRef(new AbortController())
+  // Made on the first read that comes before the effect, never on each render.
+  const life = useRef<AbortController | null>(null)
+  const lifeSignal = () => (life.current ??= new AbortController()).signal
   useEffect(() => {
     const controller = new AbortController()
     life.current = controller
@@ -269,7 +271,7 @@ function useChat(readAt: number | undefined) {
 
   const readNewest = useCallback(
     async (name: string) => {
-      const { signal } = life.current
+      const signal = lifeSignal()
       patch(name, (view) => ({ ...view, loading: true }))
       try {
         const page = await readChannelMessages(name, {}, signal)
@@ -295,7 +297,7 @@ function useChat(readAt: number | undefined) {
 
   const refresh = useCallback(async () => {
     const mine = ++channelsSeq.current
-    const { signal } = life.current
+    const signal = lifeSignal()
     try {
       const { channels: list } = await readChannels(signal)
       if (signal.aborted || mine !== channelsSeq.current) return
@@ -338,7 +340,7 @@ function useChat(readAt: number | undefined) {
     const name = selectedRef.current
     const oldest = name ? viewsRef.current.get(name)?.messages?.[0] : undefined
     if (!name || !oldest) return
-    const { signal } = life.current
+    const signal = lifeSignal()
     patch(name, (view) => ({ ...view, loading: true }))
     readChannelMessages(name, { before: oldest.seq }, signal)
       .then((page) => {
