@@ -35,7 +35,8 @@ setting is read through the settings store.
   `access_tokens.py:25`, `service_credentials.py:27`, `service_token.py:38`,
   `git_remote.py:13`, `store.py:31`.
 - Auth: `backend/scadbuddy/auth/` (`gate.py`, `check.py`, `routes.py:22-40`, `oidc.py`,
-  `personal_tokens.py`, `service_credentials.py:99-106`, `break_glass.py`).
+  `personal_tokens.py`, `service_credentials.py:99-106`, `break_glass.py`, `front_door.py`:
+  Pomerium's signed identity as a person signed in, #9444).
 - Settings store: `backend/scadbuddy/library/settings_store.py`, `backend/scadbuddy/core/settings.py`.
 
 ## Data

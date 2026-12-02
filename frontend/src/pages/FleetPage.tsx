@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 import { ArrowRightIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
 import {
   FLEET_MAX_PAGE,
@@ -64,7 +65,7 @@ export function FleetPage() {
 
   return (
     <div className="h-full overflow-y-auto" data-testid="fleet-page">
-      <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 px-4 py-6">
+      <div className="mx-auto flex w-full max-w-page min-w-0 flex-col gap-8 px-4 py-6">
         <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div className="flex min-w-0 flex-col gap-1">
             <h1 className="text-lg font-semibold tracking-tight">Fleet</h1>
@@ -315,7 +316,10 @@ function SessionRow({ session, onContinue, onSummary }: { session: FleetSession;
     <li className="flex flex-col gap-3 p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h3 className="flex min-w-0 items-baseline gap-2">
-          <span className="font-mono font-medium">{sessionLabel(session)}</span>
+          {/* #9414 — the session's page: its messages, what it touched and its files. */}
+          <Link to={`/fleet/sessions/${session.session_id}`} className="font-mono font-medium underline-offset-4 hover:underline">
+            {sessionLabel(session)}
+          </Link>
           {named && <span className="truncate text-muted-foreground">{named}</span>}
         </h3>
         <span className="flex items-center gap-1.5 text-xs">

@@ -206,7 +206,7 @@ export function OrderPage() {
 
   if (sweptId === id) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <h1 className="text-xl font-semibold tracking-tight">Order</h1>
         <p role="alert" className="mt-2 text-[13px] text-warn">
           This order was not found. It was deleted.
@@ -216,7 +216,7 @@ export function OrderPage() {
   }
   if (view.error) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <h1 className="text-xl font-semibold tracking-tight">Order</h1>
         <p role="alert" className="mt-2 text-[13px] text-warn">
           Could not load this order: {view.error.message}
@@ -226,7 +226,7 @@ export function OrderPage() {
   }
   if (!detail) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-6" role="status" aria-label="Loading order">
+      <div className="mx-auto max-w-page px-4 py-6" role="status" aria-label="Loading order">
         <h1 className="text-xl font-semibold tracking-tight">Order</h1>
         <Skeleton className="mt-3 h-6 w-1/3" />
         <Skeleton className="mt-2 h-24 w-full" />
@@ -251,7 +251,7 @@ export function OrderPage() {
   const pendingPurchases = (detail.sources ?? []).filter((s) => s.purpose === 'purchase' && s.status === 'pending').length
   return (
     <div className="h-full overflow-y-auto" data-testid="order-page">
-      <div className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-6">
+      <div className="mx-auto flex max-w-page flex-col gap-4 px-4 py-6">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-xl font-semibold tracking-tight">{order.number ?? 'Cart'}</h1>
           <OrderStatusBadge status={order.status} onHold={order.on_hold} />

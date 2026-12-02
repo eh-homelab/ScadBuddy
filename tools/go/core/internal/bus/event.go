@@ -247,7 +247,7 @@ func (e *Event) Topics() []string {
 
 // OwnTopics is an opaque event's own topics field (the envelope's topics), nil for a typed
 // event or one with none. Python's socket sends no opaque event; core's sends one only of a
-// namespace it opts in (realtime, device.*).
+// namespace it opts in (realtime, device.*, fleet.session_files).
 func (e *Event) OwnTopics() []string {
 	if !e.Opaque {
 		return nil

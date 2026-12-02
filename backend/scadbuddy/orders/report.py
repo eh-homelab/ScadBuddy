@@ -21,7 +21,8 @@ Margins are not stored (§9). The report reads the period's orders in batches of
 ``MAX_REPORT_ORDERS`` orders. Then ``complete`` is false and ``read_from`` is the oldest
 ``accepted_at`` read: the report covers the orders accepted from then.
 
-Postgres only (§8): no Bambuddy call.
+Postgres (§8), with one Go call a batch for the spools that printed its attempts, and one
+per attempt more when Go refuses the call (``costs.py`` "Prints"), and no Bambuddy call.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from scadbuddy.orders.costs import (
     Margin,
     MarginState,
     OrderCosts,
+    Pricer,
     _margin,
     _order_costs,
     _Rows,
@@ -289,8 +291,11 @@ def profit_report(
     until: datetime,
     max_orders: int = MAX_REPORT_ORDERS,
     batch: int = REPORT_BATCH,
+    prices: Pricer | None = None,
 ) -> ProfitReport:
-    """The report for the orders accepted in ``[since, until)``. Blocking: run it off the
+    """The report for the orders accepted in ``[since, until)``. With ``prices``, one Go
+    call a batch prices the spools that printed its attempts, and one per attempt more when
+    Go refuses the call. Blocking: run it off the
     event loop."""
     thin = Decimal(rates.thin_margin_percent)
     currencies: dict[str, _Currency] = {}
@@ -302,7 +307,7 @@ def profit_report(
         want = min(batch, max_orders - read)
         orders = store.accepted_orders(since, until, after, want)
         if orders:
-            rows = _Rows(store, orders)
+            rows = _Rows(store, orders, prices, rates.shop_currency)
             for order in orders:
                 costs = _order_costs(rows, order, rates)
                 items = {item.id: item for item in rows.of.items.get(order.id, [])}

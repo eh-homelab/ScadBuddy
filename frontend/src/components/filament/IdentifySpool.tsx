@@ -101,7 +101,9 @@ async function spoolFromText(text: string, { search = false, allowArchived = fal
   if (!code) return 'Type a spool code, such as S-142.'
   try {
     const resolved = await resolveCode(code)
-    if (resolved.kind !== 'spool') return `${resolved.code} is a place, not a spool.`
+    // A spool type a code names (by its property value, #8470) is no spool: its spools are a search.
+    if (resolved.kind === 'spool_type' && search && searchesSpools(text)) return { search: scanSearchQuery(text) }
+    if (resolved.kind !== 'spool') return `${resolved.code} is ${resolved.kind === 'spool_type' ? 'a spool type' : 'a place'}, not a spool.`
     if (resolved.archived && !allowArchived) return `${resolved.code} is archived.`
     return usable(await getSpool(resolved.id), allowArchived)
   } catch (cause) {

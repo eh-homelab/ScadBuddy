@@ -32,4 +32,5 @@ the [user guide](../user-guide.md).
 | The AI assistant | [ai-assistant.md](ai-assistant.md) | `agent/src/routes/chat.ts:76`, `frontend/src/components/assistant/AssistantChat.tsx:155` |
 | Claude plugin and MCP | [claude-plugin-and-mcp.md](claude-plugin-and-mcp.md) | `agent/src/mcp/http.ts:451`, `plugins/scadbuddy/` |
 | Agent fleet chat (MCP messages between Claude Code sessions) | [agent-fleet-chat.md](agent-fleet-chat.md) | `tools/go/fleet/main.go`, `tools/go/core/internal/fleet/fleet.go` |
+| Fleet session page (a session's messages, touched files and side files) | [fleet-session-page.md](fleet-session-page.md) | `frontend/src/pages/FleetSessionPage.tsx`, `tools/go/core/internal/fleet/session.go` |
 | Settings, sign-in and access tokens | [settings-and-sign-in.md](settings-and-sign-in.md) | `frontend/src/pages/SettingsPage.tsx`, `backend/scadbuddy/api/auth.py:50` |

@@ -39,10 +39,10 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer
 from temporalio.client import ActivityFailureError, Client
 from temporalio.common import ActivityIDConflictPolicy, ActivityIDReusePolicy, RetryPolicy
-from temporalio.exceptions import ActivityAlreadyStartedError
+from temporalio.exceptions import ActivityAlreadyStartedError, ApplicationError
 from temporalio.exceptions import TimeoutError as ActivityTimeout
 from temporalio.service import RPCError
 
@@ -67,6 +67,9 @@ RETRY_MAX_INTERVAL = timedelta(seconds=30)
 COST_ACTIVITY = "inventory.Cost"
 COST_START_TO_CLOSE = timedelta(seconds=10)
 COST_SCHEDULE_TO_CLOSE = timedelta(seconds=30)
+#: The deadline of an ``inventory.Cost`` call that an order read makes: the read falls back
+#: without Go's answer after it, and a person waits on that read.
+COST_READ_SCHEDULE_TO_CLOSE = timedelta(seconds=5)
 #: The members of a problem that `ApiError` holds itself; Go's others are its extensions.
 _OWN = frozenset({"type", "title", "status", "detail", "instance"})
 
@@ -87,22 +90,37 @@ class CostQuery(BaseModel):
     """One group of spools to cost (Go's ``costing.Query``). With no ``method``, Go uses
     the setting ``price_book_spool_cost``. ``keep`` is the book's cost for the group: Go
     answers it unchanged when its own answer is less than ``costing.KeepTolerance`` per kg
-    from it. Sent as a string, and left out when ``None``."""
+    from it. Sent as a string, and left out when ``None``. ``grams`` makes it a use query:
+    the grams one spool gave to a print, which Go prices as ``CostAnswer.cost``; it names
+    one spool and no ``keep``. Both are sent as plain decimals (no exponent, no sign), the
+    only form Go reads."""
 
     spool_ids: list[UUID]
     method: Literal["average", "newest"] | None = None
     keep: Decimal | None = Field(default=None, ge=0)
+    grams: Decimal | None = Field(default=None, ge=0)
+
+    @field_serializer("keep", "grams")
+    def _plain(self, value: Decimal | None) -> str | None:
+        # ``ge=0`` lets ``-0`` through; ``abs`` drops its sign.
+        return None if value is None else format(abs(value), "f")
+
+
+class CostRefusedError(ApiError):
+    """Go refused the queries as the caller's fault (``invalid_input``, not retried)."""
 
 
 class CostAnswer(BaseModel):
     """Go's ``costing.Answer``: ``cost_per_kg`` is ``None`` when no spool, type or default
-    gives a cost."""
+    gives a cost. ``cost`` answers a use query (``CostQuery.grams``), in ``currency``;
+    ``None`` for any other query and when ``cost_per_kg`` is ``None``."""
 
     cost_per_kg: Decimal | None
     currency: str
     method: str
     source: str
     priced: int
+    cost: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -279,22 +297,31 @@ class InventoryCore:
             raise passed_through(code, answer["body"] or {})
         return Done(answer["body"], code)
 
-    async def costs(self, queries: Sequence[CostQuery]) -> list[CostAnswer]:
+    async def costs(
+        self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[CostAnswer]:
         """Go's answer for each of ``queries``, in their order. Go or Temporal out of reach,
-        or no answer within ``COST_SCHEDULE_TO_CLOSE``, is 503 ``inventory_unavailable``."""
+        or no start and answer within ``schedule_to_close`` (``COST_SCHEDULE_TO_CLOSE`` by
+        default), is 503 ``inventory_unavailable``. Go's refusal of the queries is
+        `CostRefusedError`."""
+        deadline = schedule_to_close or COST_SCHEDULE_TO_CLOSE
         arg = {"queries": [q.model_dump(mode="json", exclude_none=True) for q in queries]}
-        try:
+
+        async def run() -> Any:
             handle = await self._temporal.start_activity(
                 COST_ACTIVITY,
                 arg,
                 id=f"{COST_ACTIVITY}:{uuid4()}",
                 task_queue=self._queue,
-                schedule_to_close_timeout=COST_SCHEDULE_TO_CLOSE,
-                start_to_close_timeout=COST_START_TO_CLOSE,
+                schedule_to_close_timeout=deadline,
+                start_to_close_timeout=min(COST_START_TO_CLOSE, deadline),
                 id_reuse_policy=ActivityIDReusePolicy.ALLOW_DUPLICATE,
                 summary=f"cost {len(queries)} groups",
             )
-            answer = await asyncio.wait_for(handle.result(), COST_SCHEDULE_TO_CLOSE.total_seconds())
+            return await handle.result()
+
+        try:
+            answer = await asyncio.wait_for(run(), deadline.total_seconds())
         except (RPCError, RuntimeError, OSError, TimeoutError) as error:
             logger.warning("%s did not answer: %s", COST_ACTIVITY, error)
             raise unavailable("ScadBuddy's costing service did not answer. Try again.") from None
@@ -304,9 +331,11 @@ class InventoryCore:
                 raise unavailable(
                     "ScadBuddy's costing service did not answer. Try again."
                 ) from None
-            raise ApiError(
+            cause = failed.__cause__
+            refused = isinstance(cause, ApplicationError) and cause.type == "invalid_input"
+            raise (CostRefusedError if refused else ApiError)(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
-                f"the inventory activity failed: {failed.__cause__ or failed}",
+                f"the inventory activity failed: {cause or failed}",
                 type_=PROBLEMS + "inventory_activity_failed",
                 code="inventory_activity_failed",
             ) from None

@@ -169,6 +169,9 @@ class ProfileFetchSettings(BaseSettings):
     #: ASCII), from the Secret ``scadbuddy-profile-fetch-browser-rpc``.
     profile_fetch_browser_token_file: Path
     log_level: str = "INFO"
+    #: The build, for the worker's spans, as the API's `Settings` reads them.
+    version: str = "dev"
+    revision: str = "unknown"
     _browser_token: str = PrivateAttr(default="")
 
     @property

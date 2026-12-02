@@ -863,9 +863,9 @@ async def run(settings: RelaySettings, stop: asyncio.Event | None = None) -> Non
 
 def main(argv: Sequence[str] | None = None) -> int:
     return main_with(
+        "scadbuddy-camera-relay",
         RelaySettings.check_environment,
         lambda: RelaySettings(),  # type: ignore[call-arg]  # read from the environment
-        lambda settings: settings.log_level,
         run,
     )
 

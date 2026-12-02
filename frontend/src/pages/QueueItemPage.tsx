@@ -108,7 +108,7 @@ export function QueueItemPage() {
 
   if (state.loading) {
     return (
-      <div role="status" aria-label="Loading the queue item" className="mx-auto max-w-6xl px-4 py-6">
+      <div role="status" aria-label="Loading the queue item" className="mx-auto max-w-page px-4 py-6">
         <span className="sr-only">Loading the queue item</span>
         <Skeleton className="h-3 w-40" />
         <Skeleton className="mt-3 mb-5 h-6 w-64" />
@@ -176,7 +176,7 @@ function ItemView({ item }: { item: QueueItem }) {
   ).data
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-6xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <nav aria-label="Breadcrumb" className="mb-2 flex items-baseline gap-1.5 text-xs text-muted-foreground">
           <Link to="/prints" className="hover:text-foreground">
             Prints

@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { SwitchField } from '../../../components/settings/form'
 import { NEW_TAB } from '../../../lib/embed'
 import { safeHttpUrl } from '../../../lib/safeUrl'
@@ -14,6 +15,17 @@ import { ACTIVITY_REPAIR, ACTIVITY_TTL, CREDENTIAL_RETENTION, fieldsOf, personAl
 const PERSON_ALSO = [
   { entry: 'delegated', label: "The assistant's browser, for its person" },
   { entry: 'write_token', label: 'A write access token, for its person' },
+  { entry: 'anonymous', label: 'A browser that is not signed in, acting as you' },
+] as const
+
+/** #9444 — the front door's text settings, each with an example of its value. */
+const FRONT_DOOR_TEXT = [
+  { name: 'front_door_issuer', placeholder: 'scadbuddy.sso.example.com' },
+  { name: 'front_door_audience', placeholder: 'scadbuddy.sso.example.com' },
+  {
+    name: 'front_door_jwks_url',
+    placeholder: 'https://authenticate.sso.example.com/.well-known/pomerium/jwks.json',
+  },
 ] as const
 
 export const id = 'administration'
@@ -24,7 +36,7 @@ export const order = 20
 /**
  * Who the activity bell follows, how long activity and ended service credentials are kept
  * (#8539), whether fleetd uploads session files (#8612), who else passes the fleet person routes
- * (#9412), and the Temporal UI (#668).
+ * (#9412), whom the front door signs in (#9444), and the Temporal UI (#668).
  */
 export function Component() {
   const form = useBackendSettings(id, (s) => fieldsOf(id, s))
@@ -185,6 +197,55 @@ export function Component() {
           ))}
         </div>
       </FieldRow>
+      <FieldRow
+        id="setting-front_door_identity"
+        {...docOf(form.settings, 'front_door_identity')}
+        error={errors.front_door_identity}
+      >
+        <SwitchField
+          id="setting-front_door_identity"
+          label="Sign in people the front door signed in"
+          userOnly={false}
+          checked={value('front_door_identity') === 'true'}
+          onCheckedChange={(checked) => setField('front_door_identity', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      {FRONT_DOOR_TEXT.map(({ name, placeholder }) => (
+        <FieldRow key={name} id={`setting-${name}`} {...docOf(form.settings, name)} error={errors[name]}>
+          <Input
+            id={`setting-${name}`}
+            type={name === 'front_door_jwks_url' ? 'url' : 'text'}
+            placeholder={placeholder}
+            value={value(name)}
+            onChange={(event) => setField(name, event.target.value)}
+          />
+        </FieldRow>
+      ))}
+      <FieldRow
+        id="setting-front_door_people"
+        {...docOf(form.settings, 'front_door_people')}
+        error={errors.front_door_people}
+      >
+        <Textarea
+          id="setting-front_door_people"
+          rows={3}
+          placeholder="you@example.com=user:break-glass#break-glass"
+          value={value('front_door_people')}
+          onChange={(event) => setField('front_door_people', event.target.value)}
+        />
+      </FieldRow>
+      <FieldRow id="setting-person_routes_anonymous_as" {...docOf(form.settings, 'person_routes_anonymous_as')}>
+        <output id="setting-person_routes_anonymous_as" className="font-mono text-sm">
+          {form.settings.person_routes_anonymous_as ?? 'No one'}
+        </output>
+      </FieldRow>
+      {personAlso.includes('anonymous') && (
+        <p role="alert" className="text-sm text-destructive">
+          Anyone who reaches ScadBuddy past the front door gets your fleet powers: fleet logins, your
+          machines, your sessions’ transcripts and files. Saving needs you signed in yourself; the
+          browser that is not signed in then acts as you.
+        </p>
+      )}
       <RuntimeRows form={form} section="administration" />
       {temporalUi && (
         // Not ScadBuddy's page: a new tab, which also escapes Bambuddy's sandbox.
