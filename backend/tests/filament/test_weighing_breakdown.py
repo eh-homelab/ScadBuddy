@@ -334,7 +334,7 @@ def test_a_resolution_the_check_does_not_offer_is_refused(pg_pool: PgPool) -> No
 
 
 def _get(pool: PgPool, spool: UUID, **defaults: Any) -> m.Spool:
-    reader = lambda: FilamentDefaults(low_stock_pct=20, cost_per_kg=None, **defaults)  # noqa: E731
+    reader = lambda: FilamentDefaults(low_stock_pct=20, **defaults)  # noqa: E731
     found = FilamentSpoolStore(pool, reader).get(spool)
     assert found is not None
     return found
@@ -381,7 +381,7 @@ def test_drift_notice_follows_the_setting(pg_pool: PgPool) -> None:
 
 
 def _store(pool: PgPool, **defaults: Any) -> FilamentSpoolStore:
-    reader = lambda: FilamentDefaults(low_stock_pct=20, cost_per_kg=None, **defaults)  # noqa: E731
+    reader = lambda: FilamentDefaults(low_stock_pct=20, **defaults)  # noqa: E731
     return FilamentSpoolStore(pool, reader)
 
 

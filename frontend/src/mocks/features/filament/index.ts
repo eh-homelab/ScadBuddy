@@ -134,6 +134,9 @@ const MOCK_SYNC_COLOURS = {
   ],
 } as const
 
+/** #8070 — `colour_catalog.py` `BASIS_OF_SOURCE`: how each sync's hex is known. */
+const BASIS_OF_SOURCE = { bambu: 'official', filamentcolors: 'measured' } as const
+
 /** #7025 — the one filament the mock's 3DFP holds, and the ids the mock's creates give from. */
 const TDFP_JADE: components['schemas']['Candidate'] = {
   tdfp_id: 4411,
@@ -489,6 +492,18 @@ function typeView(type: S['SpoolType']): S['SpoolType'] {
   return { ...type, ...marksOf(`spool_type:${type.id}`, type.archived_at != null) }
 }
 
+/**
+ * Go's cost per kg of one spool (#9301, `tools/go/core/internal/costing`), which values a
+ * spool's grams left: its own above 0, else its type's above 0, else
+ * `filament_default_cost_per_kg` above 0, else none. The mock's test data copies Go's rule;
+ * the backend asks Go.
+ */
+export function goCostPerKg(spool: { cost_per_kg?: string | null; type_id?: string | null }): string | null {
+  const positive = (cost: string | null | undefined) => (cost != null && Number(cost) > 0 ? cost : null)
+  const type = spool.type_id ? state.types.find((one) => one.id === spool.type_id) : undefined
+  return positive(spool.cost_per_kg) ?? positive(type?.cost_per_kg) ?? positive(mockSettings().filament_default_cost_per_kg)
+}
+
 function view(row: SpoolRow): FilamentSpool {
   const type = state.types.find((one) => one.id === row.type_id)
   const effective: S['EffectiveValues'] = {}
@@ -833,7 +848,8 @@ function inventoryTrays(): S['PrinterTrays'][] {
 function summary(): S['InventorySummary'] {
   const rows = listed(false).map(view)
   const grams = (spool: FilamentSpool) => spool.grams_left ?? 0
-  const priced = rows.filter((spool) => spool.effective?.cost_per_kg != null)
+  // A spool with none left is worth 0 (`filament/values.py`); one with grams left needs Go's cost.
+  const priced = rows.filter((spool) => spool.grams_left != null && (spool.grams_left <= 0 || goCostPerKg(spool) != null))
   const byMaterial = new Map<string | null, { spools: number; grams_left: number }>()
   for (const spool of rows) {
     const name = spool.names?.material ?? null
@@ -844,8 +860,9 @@ function summary(): S['InventorySummary'] {
     spools: rows.length,
     grams_left: rows.reduce((sum, spool) => sum + grams(spool), 0),
     value_left: priced.length
-      ? priced.reduce((sum, spool) => sum + (grams(spool) / 1000) * Number(spool.effective?.cost_per_kg), 0).toFixed(2)
+      ? priced.reduce((sum, spool) => sum + (grams(spool) <= 0 ? 0 : (grams(spool) / 1000) * Number(goCostPerKg(spool))), 0).toFixed(2)
       : null,
+    value_unknown: false,
     by_material: [...byMaterial.entries()]
       .map(([material, total]) => ({ material, ...total }))
       .sort((a, b) => b.grams_left - a.grams_left),
@@ -1720,7 +1737,7 @@ function spoolHistory(row: SpoolRow): S['SpoolHistory'] {
   const left = row.grams_left
   const opened = events.find((event) => event.kind === 'loaded')?.at ?? plates[0]?.at ?? null
   const effective = view(row).effective
-  const perKg = effective?.cost_per_kg ?? mockSettings().filament_default_cost_per_kg ?? null
+  const perKg = goCostPerKg(row)
   const labelWeight = effective?.label_weight_g
   // #7685 (`metrics.spool_metrics`): the metres of the plates with a length over 0 m (a failed
   // plate's 0 m counts for nothing), and the density their grams imply over the spool's
@@ -1754,8 +1771,9 @@ function spoolHistory(row: SpoolRow): S['SpoolHistory'] {
       grams_per_print: plates.length > 0 ? used / plates.length : null,
       wasted_g: wasted,
       non_print_waste_g: events.filter((event) => event.kind === 'non_print_waste').reduce((sum, event) => sum + nonPrintWaste(event), 0),
-      cost_used: perKg != null ? costOf(perKg, used) : null,
-      value_left: perKg != null && left != null ? costOf(perKg, left) : null,
+      // Go's cost of the plates' grams and of the grams left; none of either costs 0 (`metrics_store._history_costs`).
+      cost_used: used <= 0 ? '0.00' : perKg != null ? costOf(perKg, used) : null,
+      value_left: left == null ? null : left <= 0 ? '0.00' : perKg != null ? costOf(perKg, left) : null,
       burn_g_per_day: burn,
       empty_on: emptyOn(left, burn, nowMs),
       opened_at: opened,
@@ -1773,6 +1791,7 @@ function spoolHistory(row: SpoolRow): S['SpoolHistory'] {
       : null,
     currency: mockSettings().orders_currency ?? 'USD',
     window_days: windowDays,
+    value_unknown: false,
   }
 }
 
@@ -2512,7 +2531,7 @@ export const handlers = [
         .filter((one) => same(one.manufacturer, colour.manufacturer) && same(one.name, colour.name) && same(one.material_name, colour.material_name))
         .sort((a, b) => Number(a.archived_at !== null) - Number(b.archived_at !== null) || a.created_at.localeCompare(b.created_at))[0]
       if (!row) {
-        state.catalogs.colours.push({ ...colour, id: newId(), sort_order: 0, material_id: null, effect_id: null, extra_colours: null, bb_colour_id: null, source, archived_at: null, created_at: now(), updated_at: now(), synced_at: now() })
+        state.catalogs.colours.push({ ...colour, rgba_basis: BASIS_OF_SOURCE[source], vendor_rgba: null, id: newId(), sort_order: 0, material_id: null, effect_id: null, extra_colours: null, bb_colour_id: null, source, archived_at: null, created_at: now(), updated_at: now(), synced_at: now() })
         counts.added += 1
       } else if (row.synced_at === null || row.archived_at !== null || row.source !== source) {
         counts.kept += 1
@@ -2549,7 +2568,8 @@ export const handlers = [
     const blank = Object.fromEntries([...CATALOG_FIELDS[kind]].map((field) => [field, null]))
     // #6907: a person's colour has no source, no sync time and no Bambuddy link.
     const own = kind === 'colours' ? { source: null, synced_at: null, bb_colour_id: null } : kind === 'insert-types' ? { empty_weight_basis: insertBasis(body) } : {}
-    const made = { ...blank, sort_order: 0, ...body, ...own, ...(isAliased(kind) ? { aliases: [] } : {}), id: newId(), archived_at: null, created_at: now(), updated_at: now() }
+    // #8070: a colour sent with no basis is approximate.
+    const made = { ...blank, sort_order: 0, ...(kind === 'colours' ? { rgba_basis: 'approximate' } : {}), ...body, ...own, ...(isAliased(kind) ? { aliases: [] } : {}), id: newId(), archived_at: null, created_at: now(), updated_at: now() }
     ;(state.catalogs[kind] as unknown[]).push(made)
     const entity = `${catalogEntity(kind)}:${made.id}`
     saveRowProperties(entity, properties)
@@ -2579,8 +2599,15 @@ export const handlers = [
     }
     // #6907 Decision 217: a person's write of a value a sync writes makes the colour theirs.
     // A copy of the backend's `_SYNCED_VALUES` (`backend/scadbuddy/filament/catalog.py`).
-    const values = ['name', 'manufacturer', 'rgba', 'material_name', 'material_id', 'extra_colours', 'effect_id']
+    const values = ['name', 'manufacturer', 'rgba', 'rgba_basis', 'material_name', 'material_id', 'extra_colours', 'effect_id']
     if (kind === 'colours' && values.some((field) => field in body)) (next as unknown as { synced_at: string | null }).synced_at = null
+    // #8070 `catalog.py` `update`: a new hex with no basis is approximate; a correction keeps the maker's hex.
+    if (kind === 'colours' && 'rgba' in body) {
+      const was = rows[at] as unknown as S['Colour']
+      const colour = next as unknown as S['Colour']
+      if (!('rgba_basis' in body)) colour.rgba_basis = 'approximate'
+      else if (body.rgba_basis === 'corrected' && !('vendor_rgba' in body) && !was.vendor_rgba && was.rgba !== colour.rgba) colour.vendor_rgba = was.rgba
+    }
     // #7280 D6: a person's weight is `person` unless it says `placeholder`.
     if (kind === 'insert-types' && body.empty_weight_g != null) (next as unknown as S['InsertType']).empty_weight_basis = insertBasis(body)
     rows[at] = next
@@ -3615,15 +3642,16 @@ function spoolSummary(row: SpoolRow): S['FilamentSpoolSummary'] {
   const same = inventoryRows(false).filter(({ spool: other }) =>
     (['material_id', 'subtype_id', 'brand_id', 'rgba'] as const).every((field) => (other.effective?.[field] ?? null) === (effective[field] ?? null)),
   )
-  const cost = effective.cost_per_kg ?? null
+  const cost = goCostPerKg(row)
   const pricePerG = cost === null ? null : Number((Number(cost) / 1000).toFixed(6))
   return {
     spool: spool!,
     cost_per_kg: cost,
     price_per_g: pricePerG,
-    value_left: pricePerG === null ? null : Number(((row.grams_left ?? 0) * pricePerG).toFixed(4)),
+    value_left: pricePerG === null || row.grams_left == null ? null : Number((Math.max(row.grams_left, 0) * pricePerG).toFixed(4)),
     grams: null,
     grams_cost: null,
+    value_unknown: false,
     filament: {
       material: spool!.spool.names?.material ?? null,
       subtype: spool!.spool.names?.subtype ?? null,

@@ -424,11 +424,20 @@ class InsertWeightAccepted(BaseModel):
     filament_g: float
 
 
+#: How a colour's hex is known (#8070): the maker's own (``official``), read with an
+#: instrument (``measured``), a maker's wrong hex fixed (``corrected``), or a guess
+#: (``approximate``). The first three are exact.
+ColourBasis = Literal["official", "measured", "corrected", "approximate"]
+
+
 class ColourCreate(_In):
     name: Name
     sort_order: SortOrder = 0
     manufacturer: Text | None = None
     rgba: Rgba
+    rgba_basis: ColourBasis = "approximate"
+    #: The maker's own hex, kept beside a corrected ``rgba``.
+    vendor_rgba: Rgba | None = None
     material_id: UUID | None = None
     #: The material as the source names it ("PLA Basic"); with the maker and the name it
     #: is the row's identity (#6907).
@@ -438,11 +447,16 @@ class ColourCreate(_In):
 
 
 class ColourPatch(_Patch):
-    not_null = frozenset({"name", "sort_order", "rgba"})
+    not_null = frozenset({"name", "sort_order", "rgba", "rgba_basis"})
     name: Name | None = None
     sort_order: SortOrder | None = None
     manufacturer: Text | None = None
+    #: A new ``rgba`` sent without ``rgba_basis`` is ``approximate``. With ``corrected``
+    #: and no ``vendor_rgba``, the old ``rgba`` becomes ``vendor_rgba`` when the row has
+    #: none (`catalog.CatalogStore.update`).
     rgba: Rgba | None = None
+    rgba_basis: ColourBasis | None = None
+    vendor_rgba: Rgba | None = None
     material_id: UUID | None = None
     material_name: Text | None = None
     extra_colours: Colours | None = None
@@ -457,6 +471,8 @@ ColourSource = Literal["bambuddy", "filamentcolors", "bambu"]
 class Colour(_Checked):
     manufacturer: str | None
     rgba: Rgba
+    rgba_basis: ColourBasis = "approximate"
+    vendor_rgba: Rgba | None = None
     material_id: UUID | None
     material_name: str | None = None
     extra_colours: list[Rgba] | None
@@ -1627,19 +1643,23 @@ class SameFilamentStock(BaseModel):
 
 class FilamentSpoolSummary(BaseModel):
     """What a filament hover card shows for one SB spool (#785, #6262 Task 9): its stock,
-    tray and price, and the stock of every spool of the same filament. Prices are the
-    spool's effective ``cost_per_kg``; every price and cost is ``None`` without one,
-    never a guess."""
+    tray and price, and the stock of every spool of the same filament. Prices are Go's
+    (`filament/values.py`): its own cost per kg above 0, else its type's, else
+    ``filament_default_cost_per_kg``; every price and cost is ``None`` without one, or
+    when ``value_unknown``, never a guess."""
 
     spool: FilamentInventorySpool
     cost_per_kg: Decimal | None = None
     #: ``cost_per_kg`` / 1000, to six places.
     price_per_g: float | None = None
-    #: What the grams left on this spool are worth, to four places.
+    #: What the grams left on this spool are worth, to four places (0 with none left, when
+    #: the spool has a cost per kg).
     value_left: float | None = None
-    #: ``grams`` x ``price_per_g``, when the caller asked about ``grams`` (a plate's use).
+    #: What ``grams`` cost, when the caller asked about ``grams`` (a plate's use).
     grams: float | None = None
     grams_cost: float | None = None
+    #: True when Go's costing did not answer, so no price or cost here is known.
+    value_unknown: bool = False
     filament: SameFilamentStock
 
 
@@ -2669,8 +2689,11 @@ class InventorySummary(BaseModel):
 
     spools: int
     grams_left: float
-    #: Grams left at each spool's effective cost per kg; ``None`` when none has a cost.
+    #: The sum of Go's cost of each spool's grams left (`filament/values.py`), to the cent;
+    #: ``None`` when none has a cost, or when ``value_unknown``.
     value_left: Decimal | None
+    #: True when Go's costing did not answer, so ``value_left`` is not known.
+    value_unknown: bool = False
     by_material: list[MaterialStock]
     #: Spools whose place is a printer's tray (a location with ``printer_id`` set).
     loaded: int

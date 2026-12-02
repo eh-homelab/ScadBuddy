@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { listTags, postTagRead } from '../../api/filament'
 import { entityMock } from '../../mocks/features/entities'
-import { L, spoolId } from '../../mocks/features/filament/seed'
+import { L, M, spoolId } from '../../mocks/features/filament/seed'
 import { seedNfcJob } from '../../mocks/features/filament/tags'
 import { queueScanCodes } from '../../mocks/features/scan'
 import { server } from '../../mocks/server'
@@ -178,6 +178,45 @@ describe('the scan page (#7273)', () => {
     }
   })
 
+  // #8271: the mock refuses these as core does, with no server.use here.
+  it.each([
+    {
+      code: 'mifare_invalid',
+      mifare: { uid: '04A1B2C3D4E5F6', blocks: [{ index: 1, dataHex: '4131372d503100004746413137000000' }] },
+      serial: '04:a1:b2:c3:d4:e5:f6',
+      shows: async () => expect(await screen.findByRole('region', { name: 'Spool #3' })).toBeInTheDocument(),
+    },
+    {
+      code: 'mifare_unreadable',
+      mifare: { uid: '1A2B3C4D', blocks: [{ index: 0, dataHex: 'deadbeef880400c80000000000000000' }] },
+      serial: '1a:2b:3c:4d',
+      shows: async () => expect(await screen.findByText('No spool holds this tag.')).toBeInTheDocument(),
+    },
+  ])("shows the tag its UID names after the mock's 422 $code (#8271)", async ({ code, mifare, serial, shows }) => {
+    const log = sent()
+    const refused: string[] = []
+    const answered = async ({ request, response }: { request: Request; response: Response }) => {
+      if (new URL(request.url).pathname === '/api/v1/filament/tags/reads' && response.status === 422) refused.push(((await response.clone().json()) as { code: string }).code)
+    }
+    server.events.on('response:mocked', answered)
+    window.ScadBuddyNfc = { native: true, lastMifare: mifare }
+    try {
+      const { user } = open()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      stub.tap({ serialNumber: serial, records: [] })
+      await shows()
+      expect(screen.queryByText(/could not look up the tag/)).toBeNull()
+      await waitFor(() => expect(refused).toEqual([code]))
+      const reads = log.requests.filter((one) => one.line === 'POST /api/v1/filament/tags/reads').map((one) => one.body as { mifare_blocks?: unknown })
+      expect(reads.map((one) => 'mifare_blocks' in one)).toEqual([true, false])
+    } finally {
+      server.events.removeListener('response:mocked', answered)
+      log.off()
+      delete window.ScadBuddyNfc
+    }
+  })
+
   it("shows another refusal of the app's blocks and does not post again (#8148)", async () => {
     const log = sent()
     server.use(
@@ -229,6 +268,37 @@ describe('the scan page (#7273)', () => {
       const tag = (await listTags()).find((one) => one.tag_uid === '04776655443322')!
       expect(tag.kind).toBe('ntag_openspool')
       expect(tag.binding).not.toBeNull()
+    } finally {
+      log.off()
+    }
+  })
+
+  it("keeps the draft's Bambu colour code when it makes the spool (#8271)", async () => {
+    const log = sent()
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+        const body = (await request.clone().json()) as { bind_spool_id?: string }
+        if (body.bind_spool_id) return
+        return HttpResponse.json({
+          tag: null,
+          spool: null,
+          decoded: null,
+          resolved: null,
+          next: 'bind_or_create',
+          draft: { material_id: M.PLA, colour_name: 'Jade White', rgba: '#FFFFFFFF', properties: { colour_code: '10102' } },
+        })
+      }),
+    )
+    try {
+      const { user } = open()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      stub.tap({ serialNumber: '04:12:34:56:78:9a:bc', records: [] })
+      await user.click(await screen.findByRole('button', { name: 'Create a spool from this tag' }))
+      await waitFor(() => {
+        const made = log.requests.find((one) => one.line === 'POST /api/v1/filament/spools')
+        expect(made?.body).toMatchObject({ colour_name: 'Jade White', properties: { colour_code: '10102' } })
+      })
     } finally {
       log.off()
     }

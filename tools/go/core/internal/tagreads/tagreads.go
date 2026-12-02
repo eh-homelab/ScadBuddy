@@ -21,11 +21,15 @@
 //   - hands the read to Python as a UID-only read (no blocks, no records), which marks the tag
 //     seen, binds it when bind_spool_id is set, and answers TagReadResult;
 //   - adds bambu (the decoder's JSON), tag_read_id, dump_key and, when no spool holds the tag,
-//     a draft from the decoded fields and the ranked candidates (candidates.go, #8633, #8472)
-//     to Python's answer. The answer is a superset of TagReadResult.
+//     a draft from the decoded fields with the tag's Bambu colour code (draft.go
+//     withColourCode, #8271) and the ranked candidates (candidates.go, #8633, #8472) to
+//     Python's answer. The answer is a superset of TagReadResult.
 //
 // It writes no spool: Python writes the binding, the ledger and the last-seen mark. A Bambu tag
 // is never written.
+//
+// It also answers GET /api/v1/filament/tags/{id}/dump, the tag's raw dump (raw_blob) from the
+// blob store (dump.go, #8271).
 package tagreads
 
 import (
@@ -80,21 +84,26 @@ type BlobStore interface {
 // Reads serves the area.
 type Reads struct {
 	Pool *pgxpool.Pool
-	// Blobs stores the dumps, and reads a device read's dump.
+	// Blobs stores the dumps, and reads a device read's dump and a tag's raw dump.
 	Blobs BlobStore
 	// Devices loads a body's read_id, a paired device's read (#8244).
 	Devices *devices.Store
-	// Upstream is the Python API: every body without mifare_blocks, and each MIFARE read's
-	// UID-only read, go there.
+	// Upstream is the Python API: every body without mifare_blocks, each MIFARE read's
+	// UID-only read, and the draft's colour code lookup go there.
 	Upstream http.Handler
 }
 
-// Public is the area's public routes: the read, and the OpenPrintTag write plan (#8067).
+// Public is the area's public routes: the read, a tag's raw dump, and the OpenPrintTag
+// write plan (#8067).
 func (s *Reads) Public() map[string][]auth.Public {
 	return map[string][]auth.Public{Area: {{
 		Pattern: "POST " + Path,
 		Route:   auth.Route{Class: "api", Template: Path},
 		Handler: http.HandlerFunc(s.serve),
+	}, {
+		Pattern: "GET " + DumpPath,
+		Route:   auth.Route{Class: "api", Template: DumpPath},
+		Handler: http.HandlerFunc(s.dumpOf),
 	}, {
 		Pattern: "POST " + ConsumedPath,
 		Route:   auth.Route{Class: "api", Template: ConsumedPath},
@@ -422,6 +431,7 @@ func (s *Reads) mifare(w http.ResponseWriter, r *http.Request, fields map[string
 		if draft, err := draftOf(ctx, s.Pool, tag); err != nil {
 			slog.WarnContext(ctx, "a Bambu tag's draft could not be read; the answer has none", "error", err)
 		} else if draft != nil {
+			s.withColourCode(r, draft, tag)
 			answer["draft"], _ = json.Marshal(draft)
 		}
 	}
@@ -527,7 +537,8 @@ func cleanTray(s string) string {
 	return key(digits)
 }
 
-// recorder keeps Python's answer to a MIFARE read's UID-only read.
+// recorder keeps one answer of Python's: to a MIFARE read's UID-only read, or to the colour
+// code lookup (withColourCode).
 type recorder struct {
 	header http.Header
 	code   int

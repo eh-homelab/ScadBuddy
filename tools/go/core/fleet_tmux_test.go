@@ -165,9 +165,16 @@ func TestOnlyTheMachinesPersonGivesTmuxCommandsUnlessTheSettingIsOn(t *testing.T
 	s := uuid()
 	l.inTmux(s)
 	other := l.person(bob)
+	// The read names the machines each person may command, so a page shows no control that 403s.
+	commandable := func(cookie string) []any {
+		return l.do("GET", tmuxRead, "", personCookie(cookie)).body["commandable"].([]any)
+	}
+	expect(t, commandable(l.cookie), []any{machineID})
+	expect(t, commandable(other), []any{})
 	expect(t, l.sendText(other, s, "hi").body["reason"], "tmux-not-allowed")
 	expect(t, l.spawn(other, knownDir).body["reason"], "tmux-not-allowed")
 	l.settingOn("fleet_tmux_any_person")
+	expect(t, commandable(other), []any{machineID})
 	expect(t, l.sendText(other, s, "hi").status, 200)
 }
 

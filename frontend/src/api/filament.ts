@@ -659,6 +659,21 @@ export const listTags = (options: { includeUnbound?: boolean } = {}) =>
 
 export const getTag = (id: string) => request<TagDetail>(`${BASE}/tags/${seg(id)}`)
 
+/**
+ * #8271 — a tag's raw dump: the `tag_dump` blob its `raw_blob` names, as the blob store holds it.
+ * The route is core's (Go, `internal/tagreads/dump.go`), so its shape is written here by hand.
+ * Key trailers (blocks 3, 7, … 63) are never stored; `missing_blocks` are data blocks not read.
+ */
+export interface TagDump {
+  format: string
+  uid: string
+  tag_type: string | null
+  blocks: { index: number; data_hex: string }[]
+  missing_blocks: number[]
+}
+
+export const getTagDump = (id: string) => request<TagDump>(`${BASE}/tags/${seg(id)}/dump`)
+
 /** A page of the ledger, newest first; pass `next_cursor` back as `cursor`. */
 export const listEvents = (filters: EventQuery = {}) => request<EventPage>(`${BASE}/events${query(filters)}`)
 

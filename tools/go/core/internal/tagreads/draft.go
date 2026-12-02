@@ -2,8 +2,12 @@ package tagreads
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
+	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -21,12 +25,25 @@ const nilScope = "00000000-0000-0000-0000-000000000000"
 // keySQL is filament/catalog.py `key_sql` of $1.
 const keySQL = `upper(regexp_replace(replace($1, '+', 'PLUS'), '[^[:alnum:]]', '', 'g'))`
 
+// colourCodesPath is Python's lookup in Bambu Studio's colour table
+// (api/filament_purchasing.py `bambu_colour_code`). The table is a file of the API's image,
+// so core asks Python for it.
+const colourCodesPath = "/api/v1/filament/bambu-colour-codes"
+
+// colourCodeKey is the spool property that holds a Bambu colour code. It is the key the
+// invoice candidates read on an item (internal/inventory/store/candidates.go).
+const colourCodeKey = "colour_code"
+
+// colourAnswerMax bounds Python's answer to a colour code lookup.
+const colourAnswerMax = 64 << 10
+
 // draft is a spool as a Bambu tag describes it, in SpoolCreate's shape: filament/tags.py
 // `draft_of` for a Bambu read. A value SpoolCreate would refuse is left out.
 type draft struct {
 	MaterialID    string   `json:"material_id"`
 	BrandID       *string  `json:"brand_id"`
 	SubtypeID     *string  `json:"subtype_id"`
+	ColourName    *string  `json:"colour_name,omitempty"`
 	Rgba          *string  `json:"rgba,omitempty"`
 	DiameterMM    *float64 `json:"diameter_mm,omitempty"`
 	NozzleTempMin *int     `json:"nozzle_temp_min,omitempty"`
@@ -34,6 +51,59 @@ type draft struct {
 	DryingTempC   *int     `json:"drying_temp_c,omitempty"`
 	DryingHours   *int     `json:"drying_hours,omitempty"`
 	LabelWeightG  *int     `json:"label_weight_g,omitempty"`
+	// Properties holds the tag's Bambu colour code under colourCodeKey.
+	Properties map[string]string `json:"properties,omitempty"`
+}
+
+// colourCode is one entry of Bambu Studio's colour table, as Python's ColourCode gives it.
+type colourCode struct {
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+// withColourCode adds the tag's Bambu colour code to d: the spool property colourCodeKey,
+// and the table's name of the colour as colour_name. Python finds the one code of the tag's
+// material ID whose colours begin with the tag's colours. A tag with no material ID or no
+// colour, or an answer that is not a 200 with a code, adds nothing: the draft stands
+// without the code.
+func (s *Reads) withColourCode(r *http.Request, d *draft, tag bambutag.Tag) {
+	if s.Upstream == nil || tag.MaterialID == nil || strings.TrimSpace(*tag.MaterialID) == "" || tag.Color == nil {
+		return
+	}
+	q := url.Values{"fila_id": {strings.TrimSpace(*tag.MaterialID)}, "rgba": {*tag.Color}}
+	if tag.SecondColor != nil {
+		q.Add("rgba", *tag.SecondColor)
+	}
+	out := r.Clone(r.Context())
+	out.Method = http.MethodGet
+	out.URL = &url.URL{Path: colourCodesPath, RawQuery: q.Encode()}
+	out.RequestURI = ""
+	out.Header = r.Header.Clone()
+	for _, h := range []string{"Content-Type", "Content-Length", "Idempotency-Key"} {
+		out.Header.Del(h)
+	}
+	out.Body = http.NoBody
+	out.ContentLength = 0
+	rec := &recorder{header: http.Header{}}
+	s.Upstream.ServeHTTP(rec, out)
+	ctx := r.Context()
+	if rec.status() != http.StatusOK {
+		slog.DebugContext(ctx, "no Bambu colour code for the tag; the draft has none", "status", rec.status())
+		return
+	}
+	var found colourCode
+	if rec.body.Len() > colourAnswerMax {
+		slog.WarnContext(ctx, "the Bambu colour code answer is too large; the draft has no code", "bytes", rec.body.Len())
+		return
+	}
+	if err := json.Unmarshal(rec.body.Bytes(), &found); err != nil || strings.TrimSpace(found.Code) == "" {
+		slog.WarnContext(ctx, "the Bambu colour code answer has no code; the draft has none", "error", err)
+		return
+	}
+	d.Properties = map[string]string{colourCodeKey: found.Code}
+	if name := strings.TrimSpace(found.Name); name != "" {
+		d.ColourName = &name
+	}
 }
 
 // draftOf is the draft of tag, its material, brand and subtype found in the catalog by key;

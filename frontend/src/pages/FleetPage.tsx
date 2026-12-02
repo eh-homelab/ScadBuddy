@@ -30,8 +30,9 @@ import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDi
 import { SessionSummary } from '../components/fleet/SessionSummary'
 import { RescanControl } from '../components/fleet/RescanControl'
 import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
-import { readFleetTmux, type FleetTmux, type RemoteControlResult, type TmuxCommand } from '../api/fleetTmux'
-import { NewSessionControl, RemoteControlChips, SendControl, isOpen } from '../components/fleet/TmuxControls'
+import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTmux'
+import { NewSessionControl, RemoteControlChips, SendControl } from '../components/fleet/TmuxControls'
+import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
 import { formatFullTime, timeAgo } from '../lib/format'
@@ -44,8 +45,6 @@ export const SESSIONS_PAGE = 50
 export const ROTATIONS_PAGE = 20
 /** How often the page reads the fleet again while the tab is shown. */
 export const FLEET_POLL_MS = 30_000
-/** How often the page reads core's tmux commands again while one waits for fleetd. */
-export const TMUX_POLL_MS = 3_000
 
 /**
  * #7994 — the Fleet page: the fleet server's sessions, the machines they run on, and the
@@ -571,14 +570,11 @@ function useFleet() {
   const [rotationsBusy, setRotationsBusy] = useState(false)
   // #9297 — each machine's rescan, by machine id, from core (not the fleet server).
   const [rescans, setRescans] = useState<ReadonlyMap<string, FleetRescan>>(new Map())
-  // #9413 — the tmux settings, panes, known folders and commands, from core.
-  const [tmux, setTmux] = useState<FleetTmux>()
   const limitRef = useRef(SESSIONS_PAGE)
   // The last limit a sessions read answered for: a failed read puts `limitRef` back to it.
   const readLimitRef = useRef(SESSIONS_PAGE)
   const sessionsSeq = useRef(0)
   const rotationsSeq = useRef(0)
-  const tmuxSeq = useRef(0)
   // Summaries saved on this page, each with its number in `savesSeq`: a sessions read that began
   // before a save keeps its rows and limit, and takes the saved summary over its own.
   const savesSeq = useRef(0)
@@ -641,31 +637,7 @@ function useFleet() {
   }, [])
 
   // A failed read keeps the tmux state on screen, as the rescans; a 404 (core does not serve it) shows no control.
-  // Only the newest read lands, and a command the person just gave supersedes every read begun before it.
-  const loadTmux = useCallback(async () => {
-    const mine = ++tmuxSeq.current
-    try {
-      const read = await readFleetTmux()
-      if (mine === tmuxSeq.current) setTmux(read)
-    } catch {
-      // Kept as it was.
-    }
-  }, [])
-
-  const addCommand = useCallback((command: TmuxCommand) => {
-    tmuxSeq.current++
-    setTmux((shown) => shown && { ...shown, commands: [command, ...shown.commands.filter((known) => known.id !== command.id)] })
-  }, [])
-
-  // While a command waits for fleetd, its state is read again sooner than the page's poll.
-  const waiting = tmux?.commands.some(isOpen) ?? false
-  useEffect(() => {
-    if (!waiting) return
-    const timer = setInterval(() => {
-      if (!document.hidden) void loadTmux()
-    }, TMUX_POLL_MS)
-    return () => clearInterval(timer)
-  }, [waiting, loadTmux])
+  const { tmux, load: loadTmux, addCommand } = useFleetTmux()
 
   const setRescan = useCallback((rescan: FleetRescan) => setRescans((shown) => new Map(shown).set(rescan.machine_id, rescan)), [])
 
