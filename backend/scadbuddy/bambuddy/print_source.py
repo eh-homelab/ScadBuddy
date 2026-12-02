@@ -211,6 +211,7 @@ class PrintSource(Protocol):
         part_settings: PartOverrides | None = None,
         tower_on: bool = False,
         plate_settings: PlateOverrides | None = None,
+        no_sparse_layers: bool = False,
     ) -> PrintFile:
         """The library file the run slices: laid out for the printer and copied into
         Bambuddy's library, or with ``native_copy`` into ScadBuddy's own (#3818 tier A
@@ -222,7 +223,9 @@ class PrintSource(Protocol):
         ``tower_on``: the print turns the prime tower on over a file that states it off,
         so the copy keeps room for it (``send.Target.tower_on``, #3770).
         ``plate_settings`` are the print's overrides a plate can state, written over the
-        plates' own values (``send.Target.plate_settings``, #6820)."""
+        plates' own values (``send.Target.plate_settings``, #6820). ``no_sparse_layers``:
+        the slice prints with "No sparse layers", so the copy keeps its keep-out
+        (``send.Target.no_sparse_layers``)."""
         ...
 
     async def record(
@@ -594,6 +597,7 @@ class PrintPipeline:
         part_settings: PartOverrides | None = None,
         tower_on: bool = False,
         plate_settings: PlateOverrides | None = None,
+        no_sparse_layers: bool = False,
     ) -> PrintFile:
         uploads, settings = PrintPipeline._stores(self)
         if native_copy:
@@ -614,6 +618,7 @@ class PrintPipeline:
                 part_settings=part_settings,
                 tower_on=tower_on,
                 plate_settings=plate_settings,
+                no_sparse_layers=no_sparse_layers,
             )
         if client is None:
             raise _misuse("a copy in Bambuddy's library needs a Bambuddy client")
@@ -633,6 +638,7 @@ class PrintPipeline:
             self.origin_id is not None
             and part_settings is None
             and not tower_on
+            and not no_sparse_layers
             and not plate_settings
             and (fetched.payload is None or (not fetched.stated and folder_id is None))
         ):
@@ -653,6 +659,7 @@ class PrintPipeline:
             part_settings=part_settings,
             tower_on=tower_on,
             plate_settings=plate_settings,
+            no_sparse_layers=no_sparse_layers,
         )
         file_id = await ensure_uploaded(
             client,
@@ -683,6 +690,7 @@ class PrintPipeline:
         part_settings: PartOverrides | None = None,
         tower_on: bool = False,
         plate_settings: PlateOverrides | None = None,
+        no_sparse_layers: bool = False,
     ) -> PrintFile:
         """:meth:`file_to_print` on a native run (#3818 tier A Task 4): the copy is laid
         out as Bambuddy's is, for ``printer_model`` with no printer list read, and goes
@@ -720,6 +728,7 @@ class PrintPipeline:
             part_settings=part_settings,
             tower_on=tower_on,
             plate_settings=plate_settings,
+            no_sparse_layers=no_sparse_layers,
         )
         file_id = await ensure_native_copy(
             native,

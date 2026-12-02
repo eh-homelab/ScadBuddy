@@ -1441,6 +1441,9 @@ export function PrintPicker({
           copies: effectiveCopies,
           options: sentOptions,
           ...(analysisPrimeTower === null ? {} : { prime_tower: analysisPrimeTower }),
+          // Plate fit reads "No sparse layers" from these as the send does (#9463).
+          ...(printSequence === null ? {} : { print_sequence: printSequence }),
+          ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
         }
       : null
 

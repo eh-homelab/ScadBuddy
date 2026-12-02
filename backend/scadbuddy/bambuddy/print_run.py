@@ -120,9 +120,11 @@ from scadbuddy.bambuddy.prime_tower import (
     not_resliced,
     prime_tower_overrides,
     prime_tower_warnings,
+    slice_no_sparse,
     template_keys_dropped,
     tower_asked,
     tower_dropped,
+    tower_overrides,
 )
 from scadbuddy.bambuddy.print_source import (
     FilamentReader,
@@ -1622,7 +1624,7 @@ async def check_tower(
             payload,
             plate_for(printer_model),
             choice=request.prime_tower,
-            overrides=request.overrides(),
+            overrides=tower_overrides(request),
             template=source.print_settings,
             plates=request.asked_plates(),
         ),
@@ -4065,6 +4067,9 @@ async def plan_run(
         # the template's own under the request's (#5626).
         part_settings=overrides_of(await run_part_settings(source, request, client)),
         tower_on=stated_off and asked is True,
+        # As the print check judges it (`check_tower`): the slice's "No sparse layers",
+        # never the file's own value.
+        no_sparse_layers=slice_no_sparse(request, source.print_settings),
         # #6820: the slicer applies a plate's own settings over the process file, so
         # the request's choices a plate can state are written over the plates' too, the
         # explicit override over the `print_sequence` shorthand, as in the plan below.

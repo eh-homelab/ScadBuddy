@@ -14,8 +14,8 @@
   `tower_reaches` judges a tower by the reach less `BRIM_OVERRUN`, as the slicer does. `bambuddy/send.py` `towers_within_reach`
   moves an author layout's tower (`print_settings_id` = a real process name such as
   `0.20mm Standard @BBL H2C`) only if a nozzle cannot reach it, it stands on its plate's
-  objects' box (#3770), or the file states "No sparse layers" and the tower is inside
-  that keep-out (#6735); otherwise it leaves the layout alone.
+  objects' box (#3770), or the print asks for "No sparse layers" and the tower is inside
+  that keep-out or rod band (#6735); otherwise it leaves the layout alone.
 
 ## The "no sparse layers" rule (Bambu Studio `Print.cpp`)
 

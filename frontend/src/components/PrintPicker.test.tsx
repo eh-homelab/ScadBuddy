@@ -2847,6 +2847,17 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     expect(bodies[0]).toMatchObject({ print_sequence: 'by layer' })
   })
 
+  // #9463 review: plate fit reads "No sparse layers" with the sequence, as the send does.
+  it('sends the chosen sequence with the plate fit analysis', async () => {
+    const analyses = watch('POST', '/run', '/api/v1/analyzers/')
+    const { user } = renderPicker()
+    await loaded()
+    await showAdvanced()
+
+    await pick(user, screen.getByLabelText('Print sequence'), 'by object')
+    await waitFor(() => expect(analyses.bodies.at(-1)).toMatchObject({ request: { print_sequence: 'by object' } }))
+  })
+
   it('checks and reslices for the chosen sequence, as the run will slice it (#2367)', async () => {
     const checks = watch('POST', '/check')
     const previews = watch('POST', '/preview-slice')
