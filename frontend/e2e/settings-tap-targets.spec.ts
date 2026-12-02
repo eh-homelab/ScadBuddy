@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { PAGES } from '../src/pages/settings/areas'
+import { GROUPS, pagesOf } from '../src/pages/settings/areas'
 
 // #1035 — Settings at a phone's and a tablet's width: every control a finger has to hit is
 // at least 24 px each way (WCAG 2.2 target size). Inline text links are exempt, as there.
@@ -31,56 +31,75 @@ async function smallTargets(page: Page): Promise<string[]> {
   })()`)) as string[]
 }
 
-const PAGE_PATHS = PAGES.map((page) => `${page.group}/${page.id}`)
+/** Readies the page at `path` once it shows: waits for what loads late, and opens what only a click shows. */
+async function prepare(page: Page, path: string): Promise<void> {
+  if (path === 'system/about') await expect(page.getByRole('table', { name: 'Deployment values' })).toBeAttached()
+  if (path === 'tools/builtin') {
+    await expect(page.getByRole('region', { name: 'Source ScadBuddy skills and subagents' })).toBeAttached({ timeout: 20_000 })
+  }
+  if (path === 'tools/packages') {
+    // An installed package, so its card, its files and its rows (#4757) are measured too.
+    const packages = page.getByRole('region', { name: 'Plugin packages' })
+    await expect(packages.getByLabel('Repository URL')).toBeVisible({ timeout: 20_000 })
+    await packages.getByLabel('Repository URL').fill('https://git.example/greeter.git')
+    await packages.getByRole('button', { name: 'Fetch and review' }).click()
+    await expect(packages.getByRole('region', { name: 'Source greeter' })).toBeAttached()
+  }
+  if (path === 'tools/hosted') {
+    // A hosted plugin open in its editor (#6937), a draft file open in it, so the file
+    // list, the file's actions, the Executable box, Publish and Offer are measured too.
+    const hosted = page.getByRole('region', { name: 'Your plugins' })
+    await hosted.getByRole('button', { name: 'Edit print-notes' }).click()
+    const editor = hosted.getByRole('region', { name: 'Hosted plugin print-notes' })
+    await editor.getByRole('button', { name: 'skills/print-notes/SKILL.md' }).click()
+    await expect(editor.getByRole('checkbox', { name: 'Executable' })).toBeVisible()
+    await expect(editor.getByRole('button', { name: 'Offer version 1' })).toBeVisible()
+  }
+  // A page whose sections all hid themselves says why, in place of a region.
+  await expect(page.locator('main').getByRole('region').or(page.locator('main [role="status"]')).locator('visible=true').first()).toBeVisible()
+  // The shell keeps other pages mounted but hidden, so only the visible folds open.
+  // Open every fold, a plugin package's files (#1029) included, so what is inside one is
+  // measured too: each in document order, once, so a fold that opens more (nested ones
+  // follow it) is counted again, and one that closes another (a credential's Replace
+  // key, one at a time) does not loop.
+  const folds = page.locator('main [data-slot="collapsible-trigger"]:visible')
+  for (let i = 0; i < (await folds.count()); i++) {
+    const fold = folds.nth(i)
+    if ((await fold.getAttribute('aria-expanded')) === 'false') await fold.click()
+  }
+  if (path === 'tools/packages') {
+    await expect(page.getByRole('list', { name: 'Files to read in greeter' })).toBeVisible()
+    await expect(page.getByRole('combobox', { name: 'Access of hello' })).toBeVisible()
+  }
+}
 
+// One load per group and width: the test opens the group's first page, then goes to each of
+// its other pages through the tree (in the sheet below md), as a person would.
 for (const [width, height] of [
   [390, 844],
   [768, 1024],
 ] as const) {
-  for (const path of PAGE_PATHS) {
-    test(`Settings ${path} controls are at least 24 px at ${width} px`, async ({ page }) => {
+  for (const group of GROUPS) {
+    test(`Settings ${group.id} pages' controls are at least 24 px at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height })
-      await page.goto(`/settings/${path}`)
-      await expect(page).toHaveURL(new RegExp(`/settings/${path}$`))
-      if (path === 'system/about') await expect(page.getByRole('table', { name: 'Deployment values' })).toBeAttached()
-      if (path === 'tools/builtin') {
-        await expect(page.getByRole('region', { name: 'Source ScadBuddy skills and subagents' })).toBeAttached({ timeout: 20_000 })
+      for (const [i, settingsPage] of pagesOf(group.id).entries()) {
+        const path = `${group.id}/${settingsPage.id}`
+        if (i === 0) {
+          await page.goto(`/settings/${path}`)
+        } else {
+          let tree = page.getByRole('navigation', { name: 'Settings pages' })
+          const sheet = page.getByRole('dialog', { name: 'Settings' })
+          if (width < 768) {
+            await page.getByRole('button', { name: /›/ }).click()
+            tree = sheet.getByRole('navigation', { name: 'Settings pages' })
+          }
+          await tree.getByRole('link', { name: settingsPage.title, exact: true }).click()
+          await expect(sheet).toHaveCount(0)
+        }
+        await expect(page).toHaveURL(new RegExp(`/settings/${path}$`))
+        await prepare(page, path)
+        expect(await smallTargets(page), path).toEqual([])
       }
-      if (path === 'tools/packages') {
-        // An installed package, so its card, its files and its rows (#4757) are measured too.
-        const packages = page.getByRole('region', { name: 'Plugin packages' })
-        await expect(packages.getByLabel('Repository URL')).toBeVisible({ timeout: 20_000 })
-        await packages.getByLabel('Repository URL').fill('https://git.example/greeter.git')
-        await packages.getByRole('button', { name: 'Fetch and review' }).click()
-        await expect(packages.getByRole('region', { name: 'Source greeter' })).toBeAttached()
-      }
-      if (path === 'tools/hosted') {
-        // A hosted plugin open in its editor (#6937), a draft file open in it, so the file
-        // list, the file's actions, the Executable box, Publish and Offer are measured too.
-        const hosted = page.getByRole('region', { name: 'Your plugins' })
-        await hosted.getByRole('button', { name: 'Edit print-notes' }).click()
-        const editor = hosted.getByRole('region', { name: 'Hosted plugin print-notes' })
-        await editor.getByRole('button', { name: 'skills/print-notes/SKILL.md' }).click()
-        await expect(editor.getByRole('checkbox', { name: 'Executable' })).toBeVisible()
-        await expect(editor.getByRole('button', { name: 'Offer version 1' })).toBeVisible()
-      }
-      // A page whose sections all hid themselves says why, in place of a region.
-      await expect(page.locator('main').getByRole('region').or(page.locator('main [role="status"]')).locator('visible=true').first()).toBeVisible()
-      // The shell keeps other pages mounted but hidden, so only the visible folds open.
-      // Open every fold, a plugin package's files (#1029) included, so what is inside one is
-      // measured too: each in document order, once, so a fold that opens more (nested ones
-      // follow it) is counted again, and one that closes another (a credential's Replace
-      // key, one at a time) does not loop.
-      const folds = page.locator('main [data-slot="collapsible-trigger"]:visible')
-      for (let i = 0; i < (await folds.count()); i++) {
-        const fold = folds.nth(i)
-        if ((await fold.getAttribute('aria-expanded')) === 'false') await fold.click()
-      }
-      if (path === 'tools/packages') {
-        await expect(page.getByRole('list', { name: 'Files to read in greeter' })).toBeVisible()
-        await expect(page.getByRole('combobox', { name: 'Access of hello' })).toBeVisible()
-      }
-      expect(await smallTargets(page)).toEqual([])
     })
   }
 }
