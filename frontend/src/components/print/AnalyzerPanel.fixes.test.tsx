@@ -93,9 +93,9 @@ describe('AnalyzerPanel · fixes', () => {
     expect(screen.getByTestId('accepted-changes')).toHaveTextContent('1 accepted change goes with this print.')
   })
 
-  it('hands the dialog the accepted fixes by decision id (#284), and none once it unmounts', async () => {
+  it('hands the dialog the accepted fixes by decision id (#284), and null once it unmounts', async () => {
     setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
-    const reported: string[][] = []
+    const reported: (string[] | null)[] = []
     const { user, unmount } = renderPage(
       <AnalyzerPanel
         target={{ output_id: output.id }}
@@ -112,8 +112,9 @@ describe('AnalyzerPanel · fixes', () => {
 
     await waitFor(() => expect(reported.at(-1)).toHaveLength(1))
     expect(reported.at(-1)![0]).toMatch(/^[0-9a-f]{32}$/)
+    expect(reported[0]).toBeNull()
     unmount()
-    expect(reported.at(-1)).toEqual([])
+    expect(reported.at(-1)).toBeNull()
   })
 
   // #9476 — a batch step's Queue all applies no fixes on the server (#9479).
