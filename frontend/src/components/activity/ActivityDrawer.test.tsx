@@ -151,6 +151,16 @@ describe('ActivityDrawer', () => {
     expect(await screen.findByText('Succeeded')).toBeInTheDocument()
   })
 
+  it('shows only the generic view for a kind with no renderer', async () => {
+    seedActivity([failedImport({ id: 'agent:a1', kind: 'agent.plugin_package_install' })])
+    renderPage(<ActivityDrawer id="agent:a1" onClose={() => {}} />)
+    expect(await screen.findByText('Fetch')).toBeInTheDocument()
+    expect(screen.getByText('could not fetch')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'How it was made' })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('img')).toBeNull()
+  })
+
   it('treats an /api path as a same-origin anchor and drops an unsafe link', async () => {
     server.use(
       http.get('/api/v1/activity/:id', () =>

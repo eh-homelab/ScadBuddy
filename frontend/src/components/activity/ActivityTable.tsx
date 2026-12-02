@@ -3,6 +3,8 @@ import { formatDuration, timeAgo } from '../../lib/format'
 import { Button } from '@/components/ui/button'
 import { DataTable, type Column } from '../records/DataTable'
 import { principalLabel } from './labels'
+import { rendererFor } from './renderers'
+import { AssetThumb } from './renderers/Lineage'
 import { StatusBadge } from './StatusBadge'
 
 interface Props {
@@ -34,6 +36,15 @@ function duration(item: Activity): string {
 /** The Activity list: a `DataTable` (#4249) of the rows, children nested under their parents. */
 export function ActivityTable({ items, facets, onOpen }: Props) {
   const columns: Column<Row>[] = [
+    {
+      key: 'thumb',
+      header: <span className="sr-only">Picture</span>,
+      className: 'w-10',
+      cell: ({ item }) => {
+        const src = rendererFor(item.kind)?.thumbnail?.(item)
+        return src ? <AssetThumb src={src} alt="" size="sm" /> : null
+      },
+    },
     { key: 'status', header: 'Status', cell: ({ item }) => <StatusBadge status={item.status} /> },
     {
       key: 'what',

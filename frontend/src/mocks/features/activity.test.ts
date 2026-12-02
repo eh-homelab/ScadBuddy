@@ -29,7 +29,7 @@ describe('activity mock', () => {
     expect(first.items).toHaveLength(2)
     expect(first.next_cursor).not.toBeNull()
     const second = await api.listActivity(query(''), { cursor: first.next_cursor, limit: 2 })
-    expect(second.items).toHaveLength(1)
+    expect(second.items).toHaveLength(2)
     expect(second.next_cursor).toBeNull()
     const error = await api.listActivity(query(''), { cursor: '5' }).catch((e: unknown) => e)
     expect((error as ApiError).status).toBe(400)

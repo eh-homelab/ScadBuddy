@@ -365,6 +365,9 @@ export type ThumbnailKeyed = Pick<
   'slug' | 'version' | 'thumbnail_source' | 'thumbnail_output_id' | 'thumbnail_preview_id'
 >
 
+/** `backend/scadbuddy/render/thumbnail.py` `ViewName`: the views `GET /jobs/{id}/views/{view}.png` draws. */
+export type JobView = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom'
+
 /** #1289 — `GET /jobs/{id}/colours.png`: tile `i` shows where `colours[i]` goes. */
 export interface ColourBreakdown {
   image: Blob
@@ -1974,6 +1977,13 @@ export const api = {
   withdrawJob: (jobId: string) => command<Job>(`/jobs/${seg(jobId)}/withdraw`, { method: 'POST' }),
 
   previewUrl: (jobId: string) => `${API_BASE}/jobs/${seg(jobId)}/preview.glb`,
+
+  /**
+   * The job's preview drawn from a named view (`GET /jobs/{id}/views/{view}.png`), `size`
+   * pixels on a side (the route's own default when left out).
+   */
+  jobViewUrl: (jobId: string, view: JobView = 'iso', size?: number) =>
+    `${API_BASE}/jobs/${seg(jobId)}/views/${view}.png${size === undefined ? '' : `?size=${size}`}`,
 
   /**
    * #1289 — the job drawn once per colour (`GET /jobs/{id}/colours.png`): the grid, and

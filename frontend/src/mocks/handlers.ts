@@ -163,7 +163,7 @@ const state = {
   presets: structuredClone(fixtures.presets) as Record<string, ParamPreset[]>,
   settings: structuredClone(fixtures.settings) as Settings,
   printOptions: structuredClone(fixtures.printOptions) as PrintOptionsState,
-  jobs: new Map<string, Job>(),
+  jobs: new Map<string, Job>([[fixtures.renderedJob.id, structuredClone(fixtures.renderedJob)]]),
   /** spec 2026-09-27 §7 — what each arrange job was built from, read when it is saved. */
   arranged: new Map<string, { sources: string[]; manifest: ManifestObject[] }>(),
   /** #902 — finished re-renders a read has seen once: the next read attaches them. */
@@ -341,6 +341,7 @@ export function resetMockState(): void {
   state.settings = structuredClone(fixtures.settings)
   state.printOptions = structuredClone(fixtures.printOptions)
   state.jobs.clear()
+  state.jobs.set(fixtures.renderedJob.id, structuredClone(fixtures.renderedJob))
   state.arranged.clear()
   state.backfillsSeen.clear()
   state.lastArrange = null
@@ -3030,6 +3031,15 @@ export const handlers = [
     const glb = keychainGlb(job.colors ?? ['#9AA4B2'], { x, y, z })
     return HttpResponse.arrayBuffer(glb.buffer.slice(0) as ArrayBuffer, {
       headers: { 'Content-Type': 'model/gltf-binary' },
+    })
+  }),
+
+  // A job's preview from a named view: a placeholder image once the job has geometry.
+  http.get(`${base}/jobs/:id/views/:view`, ({ params }) => {
+    const job = state.jobs.get(String(params['id']))
+    if (!job || !job.bbox_mm) return problem(404, 'Preview not ready')
+    return HttpResponse.arrayBuffer(bytesOf(PLACEHOLDER_PNG).buffer as ArrayBuffer, {
+      headers: { 'Content-Type': 'image/png' },
     })
   }),
 

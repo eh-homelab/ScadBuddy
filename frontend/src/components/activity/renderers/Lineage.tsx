@@ -1,0 +1,96 @@
+import { useState } from 'react'
+import { ChevronRightIcon } from 'lucide-react'
+import { Link } from 'react-router'
+
+export interface LineageStep {
+  label: string
+  caption?: string
+  thumb?: string | null
+  /** An app path, or an `/api/` path (a plain anchor: the router has no such page). */
+  to: string
+  /** The row's own asset, marked with the accent ring. */
+  current?: boolean
+}
+
+const SIZES = { sm: 'size-8 rounded', md: 'size-14 rounded-md', lg: 'w-full aspect-square rounded-lg' } as const
+
+function To({ to, className, children, ...rest }: { to: string; className?: string; children: React.ReactNode; 'aria-current'?: 'step' }) {
+  if (to.startsWith('/api/')) {
+    return (
+      <a href={to} className={className} {...rest}>
+        {children}
+      </a>
+    )
+  }
+  return (
+    <Link to={to} className={className} {...rest}>
+      {children}
+    </Link>
+  )
+}
+
+/** An image of an asset, or a blank tile where there is none or it fails to load. */
+function Thumb({ src, alt, size, className = '' }: { src?: string | null; alt: string; size: keyof typeof SIZES; className?: string }) {
+  const [broken, setBroken] = useState<string | null>(null)
+  const box = `${SIZES[size]} shrink-0 border border-line bg-surface ${className}`
+  if (!src || broken === src) {
+    return alt ? <span role="img" aria-label={alt} className={`block ${box}`} /> : <span aria-hidden="true" className={`block ${box}`} />
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setBroken(src)}
+      className={`${box} object-contain`}
+    />
+  )
+}
+
+/** An asset's image, in a link to it when `to` is given. */
+export function AssetThumb({ src, alt, to, size }: { src: string; alt: string; to?: string; size: 'sm' | 'lg' }) {
+  const thumb = <Thumb src={src} alt={alt} size={size} />
+  if (!to) return thumb
+  return (
+    <To to={to} className="block rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+      {thumb}
+    </To>
+  )
+}
+
+/** How the asset came to be: a row of thumbnails, each a link to its asset, oldest first. */
+export function Lineage({ steps }: { steps: LineageStep[] }) {
+  return (
+    <section>
+      <h3 id="activity-lineage" className="mb-2 text-xs text-muted-foreground">
+        How it was made
+      </h3>
+      <ol aria-labelledby="activity-lineage" className="flex flex-wrap items-start gap-x-1 gap-y-3">
+        {steps.map((step, i) => (
+          <li key={`${i}:${step.to}`} className="flex items-start gap-1">
+            {i > 0 && <ChevronRightIcon aria-hidden="true" className="mt-5 size-4 shrink-0 text-muted-foreground" />}
+            <To
+              to={step.to}
+              aria-current={step.current ? 'step' : undefined}
+              className="group flex w-16 flex-col items-center gap-1 rounded-md text-center outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <Thumb
+                src={step.thumb}
+                alt=""
+                size="md"
+                className={step.current ? 'ring-2 ring-[var(--sb-accent)] ring-offset-2 ring-offset-background' : 'group-hover:border-line-strong'}
+              />
+              <span className="text-xs font-medium">{step.label}</span>
+              {step.caption && (
+                <>
+                  {' '}
+                  <span className="w-full truncate text-[11px] text-muted-foreground">{step.caption}</span>
+                </>
+              )}
+            </To>
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}

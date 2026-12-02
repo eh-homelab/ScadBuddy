@@ -11,6 +11,7 @@ import type {
   CustomizerSchema,
   FontFamily,
   CatalogueLibrary,
+  Job,
   ManifestObject,
   MediaView,
   ModelSummary,
@@ -1044,6 +1045,28 @@ export const outputs: Output[] = outputsSeed.map((entry) => ({
   failed_before_queueing: false,
   ...entry,
 }))
+
+/**
+ * The finished render that output `a…a` (Reagan) was saved from: `GET /jobs/:id` answers
+ * it from the start, and the Activity mocks list its row (`features/activity.ts`).
+ */
+export const renderedJob: Job = {
+  id: 'b'.repeat(32),
+  slug: 'name-keychain',
+  status: 'done',
+  model_version: versionIds.raised,
+  created_at: '2026-10-09T09:58:00Z',
+  started_at: '2026-10-09T09:58:01Z',
+  finished_at: '2026-10-09T09:58:12Z',
+  params: outputsSeed[0]!.params ?? {},
+  inputs: { params: outputsSeed[0]!.params ?? {} },
+  log_tail: [],
+  bbox_mm: bbox(95.7, 34.6, 6.8),
+  colors: ['#1B6CA8', '#E8532F'],
+  outputs: [{ index: 0, name: 'Reagan', bom: [], files: [] }],
+  preview_url: `/api/v1/jobs/${'b'.repeat(32)}/preview.glb`,
+  workflow_id: `render-${'b'.repeat(32)}`,
+}
 
 /**
  * #322 — the runtime settings' built-in defaults, as `core/config.py` has them, and what

@@ -1,0 +1,41 @@
+import { fireEvent, screen, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { renderPage } from '../../../test/utils'
+import { AssetThumb, Lineage } from './Lineage'
+
+describe('Lineage', () => {
+  it('links each step, in order, with the current one marked', () => {
+    renderPage(
+      <Lineage
+        steps={[
+          { label: 'Model', caption: 'box', thumb: '/m.png', to: '/m/box' },
+          { label: 'Render', thumb: '/r.png', to: '/api/v1/jobs/1/views/iso.png', current: true },
+          { label: 'Output', caption: 'Box 1', thumb: null, to: '/edit/1' },
+        ]}
+      />,
+    )
+    const list = screen.getByRole('list', { name: 'How it was made' })
+    const links = within(list).getAllByRole('link')
+    expect(links.map((l) => l.getAttribute('href'))).toEqual(['/m/box', '/api/v1/jobs/1/views/iso.png', '/edit/1'])
+    expect(links[0]).toHaveAccessibleName('Model box')
+    expect(links[1]).toHaveAttribute('aria-current', 'step')
+    expect(links[0]).not.toHaveAttribute('aria-current')
+  })
+})
+
+describe('AssetThumb', () => {
+  it('is a lazy image in a link, replaced by a blank tile when it fails to load', () => {
+    renderPage(<AssetThumb src="/x.png" alt="The box" to="/m/box" size="lg" />)
+    const img = screen.getByRole('img', { name: 'The box' })
+    expect(img).toHaveAttribute('loading', 'lazy')
+    expect(screen.getByRole('link')).toHaveAttribute('href', '/m/box')
+    fireEvent.error(img)
+    expect(screen.queryByRole('img', { name: 'The box' })?.tagName).not.toBe('IMG')
+  })
+
+  it('is a plain image without a link', () => {
+    renderPage(<AssetThumb src="/x.png" alt="" size="sm" />)
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(document.querySelector('img')).toHaveAttribute('src', '/x.png')
+  })
+})

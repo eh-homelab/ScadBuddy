@@ -1,6 +1,7 @@
 import { HttpResponse, http } from 'msw'
 import type { Activity, ActivityFacets } from '../../api/types'
 import { CURSOR_HEADER } from '../../lib/readCursor'
+import { renderedJob } from '../fixtures'
 
 /**
  * The activity list, its facets and one row (backend/scadbuddy/api/activity.py), over an
@@ -72,6 +73,20 @@ function defaultRows(): Activity[] {
       created_at: '2026-10-09T10:00:00Z',
       updated_at: '2026-10-09T10:00:20Z',
       finished_at: '2026-10-09T10:00:20Z',
+    }),
+    // A finished render with its job in the job mocks, so its detail shows the preview.
+    row(`render:${renderedJob.id}`, {
+      kind: 'render',
+      status: 'succeeded',
+      title: `Render ${renderedJob.slug}`,
+      subject: renderedJob.slug,
+      source: 'render_jobs',
+      source_id: renderedJob.id,
+      facets: { slug: renderedJob.slug, model_version: renderedJob.model_version },
+      workflow_id: renderedJob.workflow_id,
+      created_at: renderedJob.created_at,
+      updated_at: renderedJob.finished_at ?? renderedJob.created_at,
+      finished_at: renderedJob.finished_at ?? null,
     }),
   ]
 }
