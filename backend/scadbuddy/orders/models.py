@@ -1304,7 +1304,9 @@ SpoolImportAction = Literal["created", "updated", "unchanged", "skipped"]
 
 
 class SpoolImportRow(BaseModel):
-    """One filament of the spool inventory and what the import did with it (§8.3)."""
+    """One filament of the spool inventory and what the import did with it (§8.3), or one
+    row that only priced spool types hold (#9301): its ``spool_ids`` are empty and its
+    ``type_ids`` name those types."""
 
     action: SpoolImportAction
     #: Why a group was skipped: ``no_colour`` (its spools carry only a colour's name,
@@ -1346,6 +1348,8 @@ class SpoolImportRow(BaseModel):
     min_cost_per_kg: str | None = None
     max_cost_per_kg: str | None = None
     spool_ids: list[int]
+    #: The priced spool types whose cost from Go priced a row no group of spools matched.
+    type_ids: list[UUID] = Field(default_factory=list)
     #: The record's density after the import (#6136): its own, or the one the import
     #: read through Bambuddy when it had none.
     density_g_cm3: str | None = None

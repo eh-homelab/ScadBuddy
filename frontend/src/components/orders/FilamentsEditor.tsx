@@ -72,7 +72,7 @@ export function filamentLabel(filament: { material: string; subtype?: string | n
 const ACTIONS: Record<SpoolImportRow['action'], string> = { created: 'added', updated: 'updated', unchanged: 'unchanged', skipped: 'skipped' }
 const REASONS: Record<NonNullable<SpoolImportRow['reason']>, string> = {
   no_colour: 'its spools have only a colour name, no colour',
-  no_price: 'none of its spools, their type or the default cost gives a price',
+  no_price: 'neither its spools, its types nor the default cost gives a price',
   too_long: 'a name is longer than a filament record takes (100 characters)',
   colour_taken: 'another filament of it already has this colour',
 }
@@ -248,8 +248,9 @@ export function FilamentsEditor({
   }
 
   /**
-   * R-7159-4: only the type's cost; the server links the book row of the type's own identity.
-   * R-7344-2: the answer's `filament_id` says which row that is, whatever the dialog forecast.
+   * R-7159-4: only the type's cost; the server names the book row of the type's own identity.
+   * R-7344-2: the answer's `filament_id` says which row that is, whatever the dialog forecast;
+   * `null` when the book has none yet, which the price book import adds (#9301).
    */
   async function linkType(filament: Filament, candidate: TypeCandidate) {
     setBusy(true)
@@ -260,7 +261,9 @@ export function FilamentsEditor({
       setLinked(
         type.filament_id === filament.id
           ? `Linked ${type.code} to ${filamentLabel(filament)}.`
-          : `${type.code} now costs ${filament.cost_per_kg} per kg. It is linked to its own price book row, so ${filamentLabel(filament)} still has no type.`,
+          : type.filament_id === null
+            ? `${type.code} now costs ${filament.cost_per_kg} per kg. The price book adds its own row at its next update, so ${filamentLabel(filament)} still has no type.`
+            : `${type.code} now costs ${filament.cost_per_kg} per kg. It is linked to its own price book row, so ${filamentLabel(filament)} still has no type.`,
       )
       onTypesChanged?.()
       book.refresh()
@@ -491,7 +494,7 @@ export function FilamentsEditor({
               {imported.method && <p>Costs by the {imported.method === 'newest' ? 'newest spool' : 'average of the spools left'} (the spool cost setting).</p>}
               <ul className="list-disc pl-4">
                 {imported.rows.map((row) => (
-                  <li key={row.spool_ids.join(',')}>{importLine(row)}</li>
+                  <li key={row.filament_id ?? `${row.spool_ids.join(',')}|${(row.type_ids ?? []).join(',')}`}>{importLine(row)}</li>
                 ))}
               </ul>
             </>

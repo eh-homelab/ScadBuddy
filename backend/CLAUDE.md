@@ -965,8 +965,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   space per catalog, a subtype's per material, filled by a trigger and `set_aliases`; every
   name lookup goes through `find_by_key` or `resolve_or_add`, the type match
   `SpoolTypeStore.match` included, #6706), `types.py`
-  (`effective()`: spool → type → subtype → material, the one resolver; a type links its
-  price-book row by identity, alpha included, and never rewrites a found row; a spool
+  (`effective()`: spool → type → subtype → material, the one resolver; a type's save
+  looks up its price-book row by identity, alpha included, and writes no book row; a spool
   overrides a type's `drying_temp_c` and `drying_hours` as any other value: a spool's
   `drying_defaults` and a `dried` event that leaves them out take the spool's, else the
   type's, else the subtype's, else the material's, #6720, R-6714-18; each type K row has a
@@ -1050,8 +1050,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   keeps it current: a `spool.changed`, `spool_type.changed` or `settings.changed` event
   past its cursor runs the `library` activity `price_book_import` once per batch, while
   the setting `price_book_auto_update` is on. Go's `inventory.Cost` (`internal/costing`)
-  gives each group's cost by `price_book_spool_cost`. A row whose `cost_source` is
-  `manual` keeps its cost (the import under `orders/` below).
+  gives each group's cost, and each priced type identity's (a type query), by
+  `price_book_spool_cost`. A row whose `cost_source` is `manual` keeps its cost (the
+  import under `orders/` below).
   The pull, widened (#6265 Task 9, plan `docs/superpowers/plans/2026-11-18-filament-bb-sync.md`
   Decisions 138-152): the pull reads `spool_rows(include_archived=True)` (on the print worker since #6772). A linked
   spool takes BB's archive and restore, K values (under `pulls(presets)`, a person's rows
@@ -2767,7 +2768,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   true); a group is the spools' effective names and `#RRGGBBAA` (#6316: an opaque and a
   translucent spool of one hue are two records), its `spool_ids` are spool numbers, and Go's
   `inventory.Cost` prices it (`InventoryCore.costs`, #9301), unless a person set the
-  record's cost (`filaments.cost_source` `manual`). `GET /filament/inventory` and
+  record's cost (`filaments.cost_source` `manual`). Its type pass (`spool_import.py`
+  `_type_pass`) links every unarchived spool type to its identity's record and makes or
+  prices a record that only priced types hold (a type's save writes no record).
+  `GET /filament/inventory` and
   `GET /filament/spools/{spool_id}/summary` (`api/filament.py`, `filament/inventory.py`
   `view`, `summary`) replace the removed `/farm/inventory` and `/farm/spools/{id}/summary`;
   they, and an item print's fill on the Bambuddy path, place a spool by the tray a
@@ -2788,7 +2792,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `alpha` 0), beside `alpha`, `extra_colours` (at most 8 stops) and `effect` (Bambuddy's
   `effect_type` set), all on `Filament` and the storefront's `PublicFilament`. The
   identity index holds `alpha` too (#6261, `20261115T0154Z_filaments_identity_alpha.sql`):
-  a spool type's book row (`filament/types.py` `_link_price_book`) is one per alpha.
+  a spool type's book row (`orders/spool_import.py` `_type_pass`) is one per alpha.
   `colour_source` is `import` or `manual`: a look sent by a person that differs from the
   record's makes it `manual`, and the import never sets a `manual` record's look;
   `colour_source: "import"` in a PATCH hands it back; the editor's "Use spool colour"

@@ -41,7 +41,13 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import status
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_serializer,
+    model_serializer,
+)
 from temporalio.client import ActivityFailureError, Client
 from temporalio.common import ActivityIDConflictPolicy, ActivityIDReusePolicy, RetryPolicy
 from temporalio.exceptions import ActivityAlreadyStartedError, ApplicationError
@@ -95,9 +101,12 @@ class CostQuery(BaseModel):
     from it. Sent as a string, and left out when ``None``. ``grams`` makes it a use query:
     the grams one spool gave to a print, which Go prices as ``CostAnswer.cost``; it names
     one spool and no ``keep``. Both are sent as plain decimals (no exponent, no sign), the
-    only form Go reads."""
+    only form Go reads. ``type_ids`` with no ``spool_ids`` makes it a type query: the cost
+    per kg of a price book row that only those spool types hold; it takes a ``keep`` and no
+    ``grams``, and is left out when empty."""
 
-    spool_ids: list[UUID]
+    spool_ids: list[UUID] = Field(default_factory=list)
+    type_ids: list[UUID] = Field(default_factory=list)
     method: Literal["average", "newest"] | None = None
     keep: Decimal | None = Field(default=None, ge=0)
     grams: Decimal | None = Field(default=None, ge=0)
@@ -106,6 +115,13 @@ class CostQuery(BaseModel):
     def _plain(self, value: Decimal | None) -> str | None:
         # ``ge=0`` lets ``-0`` through; ``abs`` drops its sign.
         return None if value is None else format(abs(value), "f")
+
+    @model_serializer(mode="wrap")
+    def _no_empty_types(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        if not self.type_ids:
+            out.pop("type_ids", None)
+        return out
 
 
 class CostRefusedError(ApiError):

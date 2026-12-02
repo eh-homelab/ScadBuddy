@@ -8,7 +8,7 @@ import { cleanTagUid } from '../../../lib/tagUid'
 // Also a cycle (`handlers.ts` loads every feature): only inside functions.
 import { mockSettings } from '../../handlers'
 // A module cycle (`orders/priceBook.ts` imports `inventoryRows` from here): use it only inside functions.
-import { linkTypeFilament } from '../orders/priceBook'
+import { typeFilament } from '../orders/priceBook'
 // Also a cycle (`purchasing.ts` calls `addInvoicedSpools`): only inside functions.
 import { invoiceRefOf, typeSuppliersOf } from '../purchasing'
 import { printersState } from '../printers'
@@ -28,8 +28,9 @@ type S = components['schemas']
  * spool's effective values (its own override, else its type's), `overridden`, `names`,
  * `low_stock`, the tray a spool is in (its place's printer tray), the tag history, the
  * ledger's pages and the summary. It refuses what the routes refuse, with the same
- * status and text (`REFUSED`), and a priced type writes its price book row
- * (`orders/priceBook.ts` `linkTypeFilament`). `GET /filament/inventory` (Task 9) is
+ * status and text (`REFUSED`), and a type names the price book row of its identity
+ * (`orders/priceBook.ts` `typeFilament`), which the mock's price book import adds and
+ * prices (`importSpools`'s type pass). `GET /filament/inventory` (Task 9) is
  * served here too, from the same spools: one route, one module.
  */
 
@@ -1071,13 +1072,33 @@ function typeRefusal(values: Record<string, unknown>, self?: string): Response |
   return taken ? problem(409, REFUSED.catalogExists) : null
 }
 
-/** The fields whose change rewrites a type's price book row (`types.py` `_PRICED`). */
+/** The fields whose change makes a save look up a type's price book row (`types.py` `_PRICED`). */
 const PRICED = ['cost_per_kg', 'material_id', 'subtype_id', 'brand_id', 'rgba']
 
-/** `_link_price_book`: a priced type's book row, and its id as `filament_id`. */
-function linkPriceBook(type: S['SpoolType']): S['SpoolType'] {
-  if (type.cost_per_kg == null) return type
-  const filamentId = linkTypeFilament({
+/** `types.py` `_link_book`: the book row of the type's identity as `filament_id`, `null` for none; no book write. */
+function linkBook(type: S['SpoolType']): S['SpoolType'] {
+  return { ...type, filament_id: typeFilament(bookType(type)) }
+}
+
+/** A type as the price book import reads it (`orders/store.py` `ImportType`). */
+export interface BookType {
+  id: string
+  number: number
+  material: string
+  subtype: string | null
+  brand: string | null
+  effect: string | null
+  colour_name: string | null
+  rgba: string
+  extra_colours: string[] | null
+  cost_per_kg: string | null
+  filament_id: string | null
+}
+
+function bookType(type: S['SpoolType']): BookType {
+  return {
+    id: type.id,
+    number: type.number,
     material: nameOf('materials', type.material_id) ?? '',
     subtype: nameOf('subtypes', type.subtype_id),
     brand: nameOf('brands', type.brand_id),
@@ -1086,8 +1107,19 @@ function linkPriceBook(type: S['SpoolType']): S['SpoolType'] {
     rgba: type.rgba,
     extra_colours: type.extra_colours,
     cost_per_kg: type.cost_per_kg,
-  })
-  return { ...type, filament_id: filamentId }
+    filament_id: type.filament_id,
+  }
+}
+
+/** #9301 — every unarchived type, by number, for the price book import's type pass. */
+export function bookTypes(): BookType[] {
+  return state.types.filter((type) => !type.archived_at).sort((a, b) => a.number - b.number).map(bookType)
+}
+
+/** #9301 — the price book import names a type's book row. */
+export function linkBookType(id: string, filamentId: string | null): void {
+  const type = state.types.find((one) => one.id === id)
+  if (type) type.filament_id = filamentId
 }
 
 /** What a spool would refuse once `values` are its own columns, or `null`. */
@@ -1394,7 +1426,7 @@ export function createType(raw: unknown): S['SpoolType'] | Response {
     named.undo()
     return refused
   }
-  const made = linkPriceBook({
+  const made = linkBook({
     brand_id: null,
     subtype_id: null,
     category_id: null,
@@ -1880,7 +1912,7 @@ export function adoptableSpools(typeId: string): { id: string; costed: boolean; 
 export const spoolLabelWeight = (id: string) => state.spools.find((one) => one.id === id)?.label_weight_g ?? null
 
 /**
- * A $0 invoice line's type takes the cost per kg the person gave, with its price book row, and each
+ * A $0 invoice line's type takes the cost per kg the person gave (no price book write), and each
  * unarchived spool of the type with no cost of its own gets one `edited` event by the person
  * (Go's `store/zero_cost.go` `setTypeCost`, #9301). A cost the type has already writes nothing.
  */
@@ -1889,7 +1921,7 @@ export function setInvoicedTypeCost(id: string, costPerKg: string): void {
   if (at < 0) return
   const before = state.types[at]!.cost_per_kg ?? null
   if (before !== null && cmpDecimals(before, costPerKg) === 0) return
-  state.types[at] = linkPriceBook({ ...state.types[at]!, cost_per_kg: costPerKg })
+  state.types[at] = { ...state.types[at]!, cost_per_kg: costPerKg }
   for (const spool of state.spools) {
     if (spool.type_id !== id || spool.archived_at || spool.cost_per_kg != null) continue
     addEvent(spool.id, 'edited', { actor: 'mock@example.com', data: { changes: { cost_per_kg: [before, fromScaled(toScaled(costPerKg, 4), 4)] }, type_id: id } })
@@ -2687,7 +2719,7 @@ export const handlers = [
     const refused = typeRefusal(next, next.id) ?? rowPropertiesRefusal(request, `spool_type:${next.id}`, properties, checksSave(sent))
     if (refused) return refused
     saveRowProperties(`spool_type:${next.id}`, properties)
-    state.types[at] = PRICED.some((field) => field in body) ? linkPriceBook(next) : next
+    state.types[at] = PRICED.some((field) => field in body) ? linkBook(next) : next
     return HttpResponse.json(typeView(state.types[at]))
   }),
   // #7703 — only the cost, not checked for required properties.
@@ -2699,7 +2731,7 @@ export const handlers = [
     if (extra) return extra
     if (!('cost_per_kg' in body)) return problem(422, 'cost_per_kg: Field required')
     const next = patched(state.types[at]!, { cost_per_kg: body.cost_per_kg })
-    state.types[at] = linkPriceBook(next)
+    state.types[at] = linkBook(next)
     return HttpResponse.json(typeView(state.types[at]))
   }),
   // #6714: the fill from a type's slicer profile, over `PROFILES` (`fillType`).

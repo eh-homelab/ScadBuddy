@@ -12,6 +12,7 @@ import respx
 from fastapi.testclient import TestClient
 
 from tests.api.test_send import API, configure
+from tests.support.costing import install_newest_costs
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -145,10 +146,13 @@ def test_the_price_book_effect_resolves_through_an_alias(
         },
     )
     assert kind.status_code == 201, kind.text
+    # The price book import makes the priced type's row (#9301).
+    install_newest_costs(client)
+    done = client.post("/api/v1/orders/price-book/import-spools")
+    assert done.status_code == 200, done.text
+    linked = client.get(f"{TYPES}/{kind.json()['id']}").json()["filament_id"]
     with psycopg.connect(pg_conninfo) as conn:
-        row = conn.execute(
-            "SELECT effect FROM filaments WHERE id = %s", (kind.json()["filament_id"],)
-        ).fetchone()
+        row = conn.execute("SELECT effect FROM filaments WHERE id = %s", (linked,)).fetchone()
     assert row is not None and row[0] == "dual-color"
 
 
