@@ -22,6 +22,13 @@ vi.mock('../components/Preview', () => ({
   ),
 }))
 
+// #8639 — the print as printed: a stand-in that says which mesh and which colours it was given.
+vi.mock('../components/print/PlateScene', () => ({
+  PlateScene: ({ url, colors }: { url: string; colors: Map<string, string> }) => (
+    <div data-testid="plate-scene" data-url={url} data-colors={JSON.stringify([...colors])} />
+  ),
+}))
+
 vi.mock('../lib/embed', async (original) => ({
   ...(await original<typeof embed>()),
   downloadBlob: vi.fn(async (load: () => Promise<Blob>) => {
@@ -435,10 +442,58 @@ describe('PrintDetailPage (#311)', () => {
     expect(within(gallery).getByText('1 of 4')).toBeInTheDocument()
   })
 
-  it('shows the ScadBuddy render beside the print, for comparison', async () => {
+  it('shows the print in the colours it printed in, not the design colours (#8639)', async () => {
+    // The output's design colours are #1B6CA8 and #E8532F; the sliced file printed its
+    // slots 1 and 2 in #00629B and #FF9425 (`mocks/fixtures.ts` print 35).
     render(35)
-    const render3d = await screen.findByTestId('preview')
-    expect(render3d).toHaveAttribute('data-url', `/api/v1/outputs/${REAGAN}/preview.glb`)
+    const printed = await section('As printed')
+    const scene = await within(printed).findByTestId('plate-scene')
+    expect(scene).toHaveAttribute('data-url', `/api/v1/outputs/${REAGAN}/preview.glb`)
+    expect(JSON.parse(scene.getAttribute('data-colors')!)).toEqual([
+      ['#1B6CA8', '#00629B'],
+      ['#E8532F', '#FF9425'],
+    ])
+    expect(screen.queryByTestId('preview')).not.toBeInTheDocument()
+    const remap = within(printed).getByRole('list', { name: 'Design colour to printed colour' })
+    const rows = within(remap).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual(['Slot 1', 'Slot 2'])
+    expect(printed).toHaveTextContent('in the colours the sliced file printed it in')
+    expect(within(rows[0]!).getByRole('img', { name: 'Design #1B6CA8' })).toBeInTheDocument()
+    expect(within(rows[0]!).getByRole('img', { name: 'Printed #00629B' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'ScadBuddy render' })).not.toBeInTheDocument()
+  })
+
+  it('shows a slot the sliced file does not list in its design colour, and says so (#8639)', async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({ ...done, slicing: { ...done.slicing!, filament_slots: [done.slicing!.filament_slots[0]!] } }),
+      ),
+    )
+    render(35)
+    const printed = await section('As printed')
+    const scene = await within(printed).findByTestId('plate-scene')
+    expect(JSON.parse(scene.getAttribute('data-colors')!)).toEqual([['#1B6CA8', '#00629B']])
+    const rows = within(within(printed).getByRole('list', { name: 'Design colour to printed colour' })).getAllByRole('listitem')
+    expect(rows[1]).toHaveTextContent('Slot 2')
+    expect(rows[1]).toHaveTextContent('not in the sliced file')
+  })
+
+  it.each([
+    ['the print has no slicing record', { slicing: null }],
+    ['its sliced file lists no slots', { slicing: { filament_slots: [] } }],
+  ])('labels the design render as such when %s (#8639)', async (_, change) => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    const slicing = change.slicing === null ? null : { ...done.slicing!, ...change.slicing }
+    server.use(http.get('/api/v1/prints/35', () => HttpResponse.json({ ...done, slicing })))
+    render(35)
+    const design = await section('Design render')
+    expect(await within(design).findByTestId('preview')).toHaveAttribute(
+      'data-url',
+      `/api/v1/outputs/${REAGAN}/preview.glb`,
+    )
+    expect(design).toHaveTextContent("In the design's colours: the colours it printed in are not known.")
+    expect(screen.queryByTestId('plate-scene')).not.toBeInTheDocument()
   })
 
   it('plays the timelapse in a native video from the proxy, and its frames seek it', async () => {
