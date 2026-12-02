@@ -4,7 +4,7 @@ import { type AccessRow, BUILTIN_SOURCES } from '../src/access/model.js'
 import { managerAgents } from '../src/background/workflowAgents.js'
 
 // #4757 Task 6 review I3: a Workflow agent() whose agentType is a subagent switched off in
-// Settings → Tools & plugins is refused before its chat starts, in the call rule's words, in
+// Settings › Tools & plugins is refused before its chat starts, in the call rule's words, in
 // either mode (the child chat's turns leave the definition out too: turnRunner.packages.test.ts,
 // agent-durable test_session_runner.py).
 
@@ -47,7 +47,7 @@ describe("a Workflow agent()'s subagent type by its access", () => {
     const { run, started } = agentsOver(async () => {
       throw new Error('down')
     })
-    expect((await run('model-author')).error).toBe("Agent type 'model-author' is refused: its Settings → Tools & plugins entry cannot be read")
+    expect((await run('model-author')).error).toBe("Agent type 'model-author' is refused: its Settings › Tools & plugins entry cannot be read")
     expect(started).toEqual([])
   })
 })

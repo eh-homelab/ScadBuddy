@@ -1,9 +1,10 @@
 import { WorkspaceSettingsSetting } from '../../../components/WorkspaceSettingsSetting'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'workspace'
-export const area: AreaId = 'assistant'
+export const group: GroupId = 'assistant'
+export const page = 'sessions'
 export const title = 'Workspace'
 export const order = 70
 export const entries = [

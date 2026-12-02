@@ -2927,7 +2927,7 @@ export const api = {
   /** #5281 — "Ship without full payment", for `reason`, once accepted. */
   waiveBalance: (orderId: string, reason: string) =>
     request<Order>(`/orders/${seg(orderId)}/balance/waive`, { method: 'POST', body: JSON.stringify({ reason }) }),
-  /** #5281 — the order's one shipping charge from Settings → Orders' options (null removes it). */
+  /** #5281 — the order's one shipping charge from Settings › Shop › Orders' options (null removes it). */
   setShippingOption: (orderId: string, option_id: string | null) =>
     request<Order>(`/orders/${seg(orderId)}/shipping-option`, { method: 'PUT', body: JSON.stringify({ option_id }) }),
   cancelPaymentRequest: (orderId: string, requestId: string) =>

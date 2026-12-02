@@ -4,7 +4,7 @@ import { useBambuddyResources } from '../bambuddyResources'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { api } from '../../../api/client'
 import { useAsync } from '../../../lib/useAsync'
@@ -18,7 +18,8 @@ import {
 } from '../values'
 
 export const id = 'print-watcher'
-export const area: AreaId = 'printing'
+export const group: GroupId = 'printing'
+export const page = 'print-watcher'
 export const title = 'Print watcher'
 export const order = 15
 export const fieldIds = {

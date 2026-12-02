@@ -28,7 +28,7 @@ import { PACKAGES_TOPIC, usePackagesChanged } from './packagesChanged'
 const NAMED_FILES_MAX = 3
 
 /**
- * Settings → Tools & plugins → Hosted plugins (#6937, spec 2026-11-21 §6.2 and §6.3): Claude
+ * Settings › Tools & plugins › Hosted plugins (#6937, spec 2026-11-21 §6.2 and §6.3): Claude
  * plugins written here as a draft of files and published as numbered versions that never
  * change. The backend keeps the drafts and versions (`/api/v1/hosted-plugins`); the agent's
  * package install takes a version on an Offer, and Packages approves it as any package.

@@ -320,7 +320,7 @@ def _written(conn: psycopg.Connection[Any]) -> None:
 
 
 def _announced(state: Any, row: PackageRow) -> PackageRow:
-    """``row``, once its write committed, told to Settings → Tools & plugins (#7460)."""
+    """``row``, once its write committed, told to Settings > Tools & plugins (#7460)."""
     emit(state.events, PluginPackagesChanged(name=row.name))
     return row
 

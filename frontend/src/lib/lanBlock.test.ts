@@ -3,8 +3,8 @@ import { lanBlockReason } from './lanBlock'
 
 describe('lanBlockReason', () => {
   it('links a backend reason to the backends and a row reason to the printers', () => {
-    expect(lanBlockReason('store_backend').href).toBe('/settings/library#projects')
-    expect(lanBlockReason('no_report').href).toBe('/settings/printing#printers')
+    expect(lanBlockReason('store_backend').href).toBe('/settings/library/projects#projects')
+    expect(lanBlockReason('no_report').href).toBe('/settings/printers/printers#printers')
   })
 
   it('says when a stale report was last seen', () => {

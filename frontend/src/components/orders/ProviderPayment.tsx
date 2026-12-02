@@ -144,7 +144,7 @@ function RawPayloads({ payment, onClose }: { payment: Payment; onClose: () => vo
             </p>
           )}
           {!error && payloads === null && <p className="text-[13px] text-muted-foreground">Reading the payloads…</p>}
-          {payloads?.length === 0 && <p className="text-[13px] text-muted-foreground">Nothing is kept for this payment. Payloads are kept for the days set in Settings → Payments.</p>}
+          {payloads?.length === 0 && <p className="text-[13px] text-muted-foreground">Nothing is kept for this payment. Payloads are kept for the days set in Settings › Shop › Payments.</p>}
           {payloads?.map((p) => (
             <section key={`${p.source}:${p.id}`} aria-label={`${SOURCE[p.source]} ${p.id}`} className="flex flex-col gap-1.5">
               <h3 className="text-[13px] font-medium">

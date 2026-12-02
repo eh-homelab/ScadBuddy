@@ -54,16 +54,16 @@ describe('describeApiFailure (#1101)', () => {
   it.each<[FailureEvidence, string]>([
     [
       { status: 403, message: 'API Error: 403 forbidden' },
-      'the Claude credential was rejected (HTTP 403); check it under Settings → AI: API Error: 403 forbidden',
+      'the Claude credential was rejected (HTTP 403); check it under Settings › Assistant › Status & model: API Error: 403 forbidden',
     ],
     [
       { status: 400, message: 'Your credit balance is too low' },
-      'the Claude credential was rejected (HTTP 400); check it under Settings → AI: Your credit balance is too low',
+      'the Claude credential was rejected (HTTP 400); check it under Settings › Assistant › Status & model: Your credit balance is too low',
     ],
     // The category decides over a status that would say otherwise.
     [
       { status: 400, category: 'billing_error', message: 'API Error' },
-      'the Claude credential was rejected (HTTP 400); check it under Settings → AI: API Error',
+      'the Claude credential was rejected (HTTP 400); check it under Settings › Assistant › Status & model: API Error',
     ],
     [{ status: 429, message: 'slow down' }, 'the Claude credential is rate limited (HTTP 429); try again later: slow down'],
     [{ status: 529, message: 'Overloaded' }, 'the model endpoint failed (HTTP 529); try again: Overloaded'],
@@ -80,13 +80,13 @@ describe('describeApiFailure (#1101)', () => {
     ['rate_limited', 'the Claude credential is rate limited (HTTP 403); try again later: blocked'],
     [
       'unknown',
-      'the model endpoint refused this request (HTTP 403), and the credential could not be checked; try again, then check it under Settings → AI: blocked',
+      'the model endpoint refused this request (HTTP 403), and the credential could not be checked; try again, then check it under Settings › Assistant › Status & model: blocked',
     ],
-    ['refused', 'the Claude credential was rejected (HTTP 403); check it under Settings → AI: blocked'],
+    ['refused', 'the Claude credential was rejected (HTTP 403); check it under Settings › Assistant › Status & model: blocked'],
     // No probe confirmed it: not blamed on the key.
     [
       undefined,
-      'the model endpoint refused this request (HTTP 403), and the credential could not be checked; try again, then check it under Settings → AI: blocked',
+      'the model endpoint refused this request (HTTP 403), and the credential could not be checked; try again, then check it under Settings › Assistant › Status & model: blocked',
     ],
   ])('words a refused credential by what the probe said of it: %s', (probe, said) => {
     expect(describeApiFailure({ status: 403, message: 'blocked' }, probe === undefined ? {} : { probe })).toBe(said)

@@ -14,7 +14,7 @@ import { ChoiceSelect, LoadingLines } from './form'
 import { Spinner } from '../ui/spinner'
 
 /**
- * Settings → Libraries (#169): move a library to another ref across the models that pin
+ * Settings › Library › Libraries (#169): move a library to another ref across the models that pin
  * it. Pick a library and a candidate ref; the models pinning it are listed
  * (`GET /libraries/{name}/users`). Each can be checked against the candidate
  * (`POST /models/{slug}/libraries/{name}/check`), and the ticked ones are re-pinned from

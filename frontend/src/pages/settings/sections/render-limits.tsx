@@ -1,9 +1,10 @@
 import { RenderLimitsSetting } from '../../../components/RenderLimitsSetting'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'render-limits'
-export const area: AreaId = 'assistant'
+export const group: GroupId = 'assistant'
+export const page = 'sessions'
 export const title = 'Render limits'
 export const order = 50
 export const entries = [

@@ -211,7 +211,7 @@ export function ActivityDrawer({ id, onClose }: Props) {
                     {/* Every tool's tier and disable settings, a remote plugin's (`<server>__<tool>`)
                         and ScadBuddy's own, are in Remote MCP plugins for now: ScadBuddy's own
                         tools' tables are in that section (`RemotePlugins.tsx`) until they move. */}
-                    <Link to="/settings/tools#remote" className={LINK}>
+                    <Link to="/settings/tools/remote#remote" className={LINK}>
                       {row.via_tool}
                     </Link>
                   </Row>

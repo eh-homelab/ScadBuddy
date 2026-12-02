@@ -55,7 +55,7 @@ describe('the Shopping list tab', () => {
     expect(within(pink).getByRole('link', { name: 'Spool #3 ran out on 2026-11-14 18:42 UTC.' })).toHaveAttribute('href', expect.stringContaining(`/filament/spools/${spoolId(3)}`))
     expect(within(rowOf(ITEM.ORANGE)).queryByText('Auto')).not.toBeInTheDocument()
     expect(screen.getByText(/A spool that runs out adds its spool type here/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', expect.stringContaining('/settings/printing#filament'))
+    expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', expect.stringContaining('/settings/filament/filament#filament'))
   })
 
   /** Picks the item whose name matches `name` in the add form's item picker. */

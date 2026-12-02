@@ -121,14 +121,14 @@ export type FingerprintParts = {
   tiers: string[] | null
   owner: string
   systemAppend: string
-  /** Settings → Assistant → Runtime `system_prompt_base` (#5222): the preset or the SDK's minimal default. */
+  /** Settings › Assistant › Sessions & limits `system_prompt_base` (#5222): the preset or the SDK's minimal default. */
   systemPromptBase: string
-  /** Settings → Assistant → Runtime `tool_search` (#5221): ENABLE_TOOL_SEARCH and ToolSearch, in the process's env and tools. */
+  /** Settings › Assistant › Sessions & limits `tool_search` (#5221): ENABLE_TOOL_SEARCH and ToolSearch, in the process's env and tools. */
   toolSearch: string
-  /** Settings → Tools & plugins' stored loadings (#838, harness/toolSearch.ts), `<tool>=<loading>`: what the in-process server sends upfront. */
+  /** Settings › Tools & plugins' stored loadings (#838, harness/toolSearch.ts), `<tool>=<loading>`: what the in-process server sends upfront. */
   toolLoadings: string[]
   disabledTools: string[]
-  /** Settings → Tools & plugins' raised tiers (#1953), `<harness name>=<tier>`, sorted. */
+  /** Settings › Tools & plugins' raised tiers (#1953), `<harness name>=<tier>`, sorted. */
   raisedTiers: string[]
   /** Whether the run has the http_request tool (#827). */
   httpRequest: boolean
@@ -142,7 +142,7 @@ export type FingerprintParts = {
   /** http_request's stored access in ai_access (#2171), its tier when one is set; null when none is stored. */
   httpTier: ToolAccess | null
   builtinTools: string[]
-  /** Claude Code's own built-ins the turn offers and their tiers (Step 9.6, `<name>=<tier>`): Settings → Tools & plugins' `builtin:claude-code`. */
+  /** Claude Code's own built-ins the turn offers and their tiers (Step 9.6, `<name>=<tier>`): Settings › Tools & plugins' `builtin:claude-code`. */
   nativeTools: string[]
   /**
    * The built-ins the session serves in place of Claude Code's, every turn (`builtin:claude-code`'s
@@ -178,7 +178,7 @@ export type AssembledTurn = {
    * plugins' header values (and their bare tokens).
    */
   secrets: string[]
-  /** Each tool's tier as the permission seam applies it, plugins' and Settings → Tools & plugins' raised tiers included. */
+  /** Each tool's tier as the permission seam applies it, plugins' and Settings › Tools & plugins' raised tiers included. */
   eventTierOf: TierResolver
   /** As `eventTierOf`, but AskUserQuestion and ask_user are `read` where the user is asked (#940): what the panel shows and audits. */
   shownTierOf: TierResolver
@@ -267,7 +267,7 @@ export class TurnRunner {
     maxBudgetUsd: 'spawn', // what is left of the budget at spawn: its own reuse check (budget rule)
     maxRetries: 'transientRetries', // the fallback's bound on Claude Code's retries, set per attempt (warmTurn.ts)
     tierOf: 'plugins', // the registry's tiers, widened by each plugin's `toolTiers` (http_request's: `httpTier`)
-    builtInPolicy: 'raisedTiers', // Settings → Tools & plugins' raised tiers and disabled built-ins (`disabledTools`)
+    builtInPolicy: 'raisedTiers', // Settings › Tools & plugins' raised tiers and disabled built-ins (`disabledTools`)
     live: 'plugins', // reads each call's access as it runs; the sources it reads are the plugins' (its ledger is the slot's turn's)
     approvalGate: 'slot',
     prepareApproval: 'tiers', // bound to the principal, as `mcpServers` is (#4442)
@@ -324,7 +324,7 @@ export class TurnRunner {
     const tierOf: TierResolver = (name, input) => httpTier(name, input) ?? servedTier(name, input) ?? registryTierOf(name, input)
     // Replaced by the gate's own resolver once the run is built below, so the
     // panel shows every tool at the tier the permission seam applies.
-    // Settings → Tools & plugins' raised tiers (#1953), once read below, over every tier shown.
+    // Settings › Tools & plugins' raised tiers (#1953), once read below, over every tier shown.
     let builtIn: BuiltInPolicy | undefined
     const raised = (name: string, tier: RiskTier | undefined) => (tier === undefined || !builtIn ? tier : builtIn.tierOf(name, tier))
     let eventTierOf: TierResolver = (name, input) => raised(name, tierOf(name, input))
@@ -369,7 +369,7 @@ export class TurnRunner {
       // Sets the memory hooks up only: the recall and retain they run later are
       // inside the run, not under this span.
       const memory = hindsight ? await phase('memory', () => this.memoryHooks(hindsight, secrets, session)) : undefined
-      // Settings → plugin packages may switch it off: its source in ai_access (plugins/packages/builtins.ts).
+      // Settings › Tools & plugins › Packages may switch it off: its source in ai_access (plugins/packages/builtins.ts).
       let ownPlugin =
         this.deps.ownPlugin !== undefined && (await access.enabled(BUILTIN_SOURCES.ownPlugin))
           ? this.deps.ownPlugin
@@ -740,7 +740,7 @@ export class TurnRunner {
             }
           : {}),
         // ScadBuddy's fixed part (the untrusted-data notice and the tool notes), then the user's own
-        // text from Settings → Assistant → Runtime (#5222), on the base the user chose.
+        // text from Settings › Assistant › Sessions & limits (#5222), on the base the user chose.
         systemPromptAppend: [systemAppend(), ...(served.length ? [sessionBuiltinNote(servedTools, shellTier)] : []), turnSettings.system_prompt_append.trim()]
           .filter((part) => part !== '')
           .join('\n\n'),
@@ -878,7 +878,7 @@ export class TurnRunner {
         // `unset`: ENABLE_TOOL_SEARCH left out and no ToolSearch (a run that names no mode).
         toolSearch: run.toolSearch ?? 'unset',
         toolLoadings: Object.entries(loadings).map(([tool, loading]) => `${tool}=${loading}`),
-        // Settings → Tools & plugins' disabled built-ins; each plugin's own are in its `plugins` entry.
+        // Settings › Tools & plugins' disabled built-ins; each plugin's own are in its `plugins` entry.
         // And each local package server's tools set off (#4757).
         disabledTools: [...(builtIn?.disallowed ?? []), ...localOff],
         raisedTiers: [...(builtIn?.raised ?? [])],

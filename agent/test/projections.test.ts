@@ -48,7 +48,7 @@ describe('registry projections', () => {
       const { 'anthropic/alwaysLoad': _load, ...meta } = _meta ?? {}
       return { ...rest, _meta: Object.keys(meta).length ? meta : undefined }
     }
-    // Settings → Tools & plugins' loadings (#838) move a tool in or out of the upfront set.
+    // Settings › Tools & plugins' loadings (#838) move a tool in or out of the upfront set.
     const loaded = await listVia(
       createHarnessServer(ALL_TOOLS, svc, { id: 'browser', kind: 'browser', tiers: tiersUpTo('outward') }, undefined, undefined, undefined, undefined, {
         list_models: 'searchable',

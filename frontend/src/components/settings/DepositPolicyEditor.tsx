@@ -50,7 +50,7 @@ function ruleOf(row: Row, n: number, exponent: number): DepositRule | string {
 }
 
 /**
- * #5281 (storefront spec §8) — Settings → Orders' deposit policy (`orders_deposit_policy`):
+ * #5281 (storefront spec §8) — Settings › Shop › Orders' deposit policy (`orders_deposit_policy`):
  * rules of a criterion (a design request, a total above a threshold, the customer's first
  * order) and a percent of the order's total or a fixed amount in the shop's currency. The
  * largest amount of the rules that apply is the deposit. Saved on its own.

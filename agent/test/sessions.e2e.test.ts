@@ -229,7 +229,7 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`sessions ag
       // The probe confirms it: refused again.
       confirmed: true,
       code: 'api_error',
-      says: /the Claude credential was rejected \(HTTP 400\); check it under Settings → AI: .*credit balance is too low/i,
+      says: /the Claude credential was rejected \(HTTP 400\); check it under Settings › Assistant › Status & model: .*credit balance is too low/i,
     },
     // A guard for the #1093 path: fallback.ts stops a 401 at its first retry and throws.
     {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { settingDocs } from '../../../mocks/fixtures'
-import { AREAS, SECTION_REGISTRY } from '../registry'
+import { pageOf, SECTION_REGISTRY } from '../registry'
 import { DEPLOYMENT_ONLY, EDITED_ELSEWHERE, NO_CONTROL } from './coverage'
 import { keysOf } from './index'
 
@@ -45,9 +45,8 @@ describe('settings search coverage', () => {
   })
 
   it('lists controls for each agent-served section that claims no keys', () => {
-    const served = AREAS.filter((a) => a.servedByAgent).map((a) => a.id)
     for (const section of SECTION_REGISTRY) {
-      if (!served.includes(section.area) || keysOf(section).length > 0) continue
+      if (!pageOf(section)?.servedByAgent || keysOf(section).length > 0) continue
       expect(section.entries?.length ?? 0, `${section.id} has no keys and no entries`).toBeGreaterThan(0)
     }
   })

@@ -1,10 +1,11 @@
 import { useBambuddyResources } from '../bambuddyResources'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { RememberedChoicesPanel } from '../RememberedChoicesPanel'
 
 export const id = 'remembered'
-export const area: AreaId = 'printing'
+export const group: GroupId = 'printing'
+export const page = 'remembered'
 export const title = 'Remembered choices'
 export const order = 50
 

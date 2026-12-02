@@ -99,7 +99,7 @@ const WAITING: Message = { text: 'Sent to the printer. Waiting for it to answer.
 /** Why the answer lists no presets; `null` when it can. */
 function listReason(choices: SlotPresetChoices): string | null {
   if (!choices.available) return 'ScadBuddy has no slicer profiles, so it cannot list presets.'
-  if (!choices.printer_model) return 'This printer has no model in Settings → Printers, so ScadBuddy cannot list its presets.'
+  if (!choices.printer_model) return 'This printer has no model in Settings › Printers, so ScadBuddy cannot list its presets.'
   if (!choices.nozzle_diameter) return 'The printer reports no nozzle for this slot, so ScadBuddy cannot list its presets.'
   return null
 }

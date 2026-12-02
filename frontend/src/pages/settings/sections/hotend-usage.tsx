@@ -1,10 +1,11 @@
 import { useBambuddyResources } from '../bambuddyResources'
 import { Section } from '../controls'
 import { HotendUsagePanel } from '../HotendUsagePanel'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'hotend-usage'
-export const area: AreaId = 'printing'
+export const group: GroupId = 'printers'
+export const page = 'hotend-usage'
 export const title = 'Hotend usage'
 export const order = 60
 export const hideWhenEmpty = true

@@ -612,7 +612,7 @@ opens every one and seals it again byte for byte).
     A template the storefront mails to the order itself (the check's `storefront_mail`) is
     refused `storefront_mail` before it parks unless `also_when_storefront_mails` is set (the
     approval line then says so), and a claim that comes back `skipped` sends nothing.
-    `routes/messagingBinding.ts` checks a binding for Settings → Orders and sends a test
+    `routes/messagingBinding.ts` checks a binding for Settings › Shop › Orders and sends a test
     message (a person's session only, kept in the audit log as `messaging.test_send`).
     `routes/orderMessages.ts` is the order page's "Send again": a preview answers the message
     composed now and its digest, and the send takes only the template, `resend_of`,

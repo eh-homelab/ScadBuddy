@@ -123,13 +123,13 @@ async function connectStdio(config: McpConfig, root: string): Promise<Client> {
 }
 
 /**
- * A package server known but switched off in Settings → Tools & plugins (#4757 final review
+ * A package server known but switched off in Settings › Tools & plugins (#4757 final review
  * M2): not listed, never connected to, each call refused in a session turn's words.
  */
 export function switchedOffServer(name: string): TurnServer {
   return {
     name,
-    connect: () => Promise.reject(new Error(`${name} is switched off in Settings → Tools & plugins`)),
+    connect: () => Promise.reject(new Error(`${name} is switched off in Settings › Tools & plugins`)),
     tierOf: () => 'write',
     refusal: async (harnessName) => toolOffReason(harnessName),
     unlisted: true,

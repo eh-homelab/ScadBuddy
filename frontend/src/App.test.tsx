@@ -45,7 +45,7 @@ describe('App routes (#2356)', () => {
     renderPage(<App />, { route: '/settings' })
     // While the chunk loads, a screen reader is told so.
     expect(screen.getByRole('status')).toHaveTextContent('Loading')
-    expect(await screen.findByRole('heading', { name: 'Settings', level: 1 })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Printers › Printers', level: 1 })).toBeInTheDocument()
     expect(three.loaded).toBe(false)
     await done()
   })

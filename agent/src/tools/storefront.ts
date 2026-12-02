@@ -243,7 +243,7 @@ export const storefrontTools: Tool[] = [
             // #6258, #6302 review: the materials of the filaments it offers, so a design of a material
             // the shop's default (`storefront_materials`) leaves out still publishes. The listing
             // editor's "Materials allowed" changes them later, and an empty list means the shop's
-            // default (Settings → Storefront pricing → Storefront materials).
+            // default (Settings › Shop › Pricing → Storefront materials).
             materials: draftMaterials(listing.colours, filaments),
             ...sold.design,
           },

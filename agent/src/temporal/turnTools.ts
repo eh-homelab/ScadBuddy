@@ -100,7 +100,7 @@ export type TurnServer = {
   guard?(harnessName: string, input: unknown): Promise<GuardVerdict | undefined>
   /**
    * Why a call of the tool (its harness name) is refused now, read at each tier check and
-   * each call (#4757: a package server or a served built-in switched off in Settings → Tools
+   * each call (#4757: a package server or a served built-in switched off in Settings › Tools
    * & plugins), or undefined. A read that fails refuses the call, at the tier check (so it
    * never parks) and at the call.
    */
@@ -111,7 +111,7 @@ export type TurnServer = {
    */
   unlisted?: true
   /**
-   * Its tools set off in Settings → Tools & plugins, by their own (bare) names (#4757: a
+   * Its tools set off in Settings › Tools & plugins, by their own (bare) names (#4757: a
    * local package server's): left out of the listing and refused on call, as the
    * forwarder does for an http server's disabled tools.
    */

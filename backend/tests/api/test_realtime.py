@@ -422,7 +422,7 @@ def test_allowed_origins_env_is_split_on_commas() -> None:
             ["preview-slice:native:12"],
         ),
         (FlowChanged(name="swap"), ["flows"]),
-        # #7460: Settings → Tools & plugins.
+        # #7460: Settings > Tools & plugins.
         (PluginPackagesChanged(name="greeter"), ["plugin-packages"]),
     ],
 )
