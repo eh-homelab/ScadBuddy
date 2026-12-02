@@ -260,7 +260,7 @@ async def test_a_404_with_no_area_is_invoice_files_unserved(
     ("status", "reason", "kind"),
     [
         (409, "file_changed", "file_changed"),
-        (503, "store_not_s3", "store_not_s3"),
+        (409, "store_not_s3", "store_not_s3"),
         (404, "invoice_file_not_found", "unreadable"),
         (422, "anything_else", "unreadable"),
     ],

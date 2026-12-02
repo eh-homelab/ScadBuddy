@@ -154,7 +154,7 @@ def test_the_wire_vectors_load_into_their_models() -> None:
 
 - [ ] **Step 4: A `kind` per check.** `child.py` takes a third argument, `model` (the default, today's `check`) or `pdf_text`. For `pdf_text` it writes `{"outcome": "text", "pages": [...]}` or `{"outcome": "refused", "reason": …}` and no preview, with `json.dumps(..., ensure_ascii=False)`, so non-ASCII text is not escaped to `\uXXXX`. `runner.py` `parse_request` takes an optional `kind` in the request JSON (`model` or `pdf_text`, nothing else; no `kind` is `model`, so an old four-key request still parses during a roll). `parse_verdict` takes the text verdict. For `pdf_text`, `runner.py` and `sandbox.py` both read the verdict with their own cap `MAX_TEXT_VERDICT_BYTES` (the text cap plus room for the JSON), not `MAX_VERDICT_BYTES`. The sandbox passes `kind` to the child, and the launcher in `confine.py` passes it on with the child's other arguments. Update the runner's docstring (the RPC section) for `kind`.
 
-- [ ] **Step 5: The activity.** `invoice_wire.py` holds `INVOICE_TEXT_ACTIVITY = "invoice_text_read"`, `INVOICE_FILES_AREA = "invoice-files"`, and the models `InvoiceTextAsk`, `InvoiceFileRead`, `InvoiceText` (`extra="forbid"`). `IntakeActivities.invoice_text` asks for the read, then downloads the file and counts and hashes its bytes as `_download` does (a different sha256 is `file_changed`), runs `run_check(..., kind="pdf_text")`, and maps a refusal to its `ApplicationError` type. It heartbeats as `check` does. `worker.py` registers it. Do not add `invoice-files` to `INTAKE_AREAS`: the worker must start against a core that lacks the area. The read passes a short `budget` to the CRUD client; a `CrudUnavailableError` whose failure is `route_missing` is `invoice_files_unserved`. Task 2's refusals 409 `file_changed` and 503 `store_not_s3` keep their codes as the type; any other refusal is `unreadable`.
+- [ ] **Step 5: The activity.** `invoice_wire.py` holds `INVOICE_TEXT_ACTIVITY = "invoice_text_read"`, `INVOICE_FILES_AREA = "invoice-files"`, and the models `InvoiceTextAsk`, `InvoiceFileRead`, `InvoiceText` (`extra="forbid"`). `IntakeActivities.invoice_text` asks for the read, then downloads the file and counts and hashes its bytes as `_download` does (a different sha256 is `file_changed`), runs `run_check(..., kind="pdf_text")`, and maps a refusal to its `ApplicationError` type. It heartbeats as `check` does. `worker.py` registers it. Do not add `invoice-files` to `INTAKE_AREAS`: the worker must start against a core that lacks the area. The read passes a short `budget` to the CRUD client; a `CrudUnavailableError` whose failure is `route_missing` is `invoice_files_unserved`. Task 2's refusals 409 `file_changed` and 409 `store_not_s3` (Ruling T1-1) keep their codes as the type; any other refusal is `unreadable`.
 
 - [ ] **Step 6: The wire vectors.** Write `test-fixtures/inventory/invoice-text-wire.json`: one ask, one file read, one text result, one failure per type, and the table from each failure type (and `temporal_timeout`) to Task 4's `reason` (Ruling I1). A Python test loads each body into its model; Task 2 and Task 4 load the same file in Go. Add the path to the Go pattern in `.github/scripts/select-go.sh` and a case to `select-go.test.sh`, so a change to the file alone runs the `go` job.
 
@@ -172,7 +172,7 @@ def test_the_wire_vectors_load_into_their_models() -> None:
 **Interfaces:**
 
 - Consumes: `store.InvoiceFileGet`; `blobstore.Blobs.PresignGet`; a new exported `blobstore.Blobs.Ref(ctx, key) (Ref, bool, error)`, which answers the `store_blobs` row of a key (the row that `b.row` reads) and which Task 4 also uses.
-- Produces: `POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read`, body `{sha256}`, answer `InvoiceFileRead` as in the wire vectors. Refusals: 404 `invoice_not_found`, 404 `invoice_file_not_found` (the store's code), 409 `file_changed` (the invoice's file is not that sha256), 503 `store_not_s3`.
+- Produces: `POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read`, body `{sha256}`, answer `InvoiceFileRead` as in the wire vectors. Refusals: 404 `invoice_not_found`, 404 `invoice_file_not_found` (the store's code), 409 `file_changed` (the invoice's file is not that sha256), 409 `store_not_s3` (Ruling T1-1: a local store is a fixed state, so the worker maps it at once). Each code is in the problem's `reason`.
 
 - [ ] **Step 1: Write the failing tests** (`invoicefiles_test.go`, over `internal/testdb`):
 
@@ -180,7 +180,7 @@ def test_the_wire_vectors_load_into_their_models() -> None:
 func TestAReadPresignsTheInvoicesFile(t *testing.T)        // 200, url on the bucket, size and sha256 of the row, a 5-minute expiry
 func TestAnInvoiceWithNoFileIsInvoiceFileNotFound(t *testing.T) // 404 invoice_file_not_found
 func TestAnotherSha256IsFileChanged(t *testing.T)          // 409 file_changed
-func TestANonS3StoreIsStoreNotS3(t *testing.T)             // 503 store_not_s3
+func TestANonS3StoreIsStoreNotS3(t *testing.T)             // 409 store_not_s3
 func TestOnlyTheIntakeCallerReadsIt(t *testing.T)          // a person, the agent: 403
 func TestTheAnswerMatchesTheWireVectors(t *testing.T)      // test-fixtures/inventory/invoice-text-wire.json
 ```

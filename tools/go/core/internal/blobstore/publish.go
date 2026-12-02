@@ -414,6 +414,9 @@ func (b *Blobs) removeUnnamed(ctx context.Context, s3 *S3, ref Ref) error {
 	return nil
 }
 
+// Ref is the store_blobs row of key, on any backend: found is false when key has no row.
+func (b *Blobs) Ref(ctx context.Context, key string) (Ref, bool, error) { return b.row(ctx, key) }
+
 // row is key's row.
 func (b *Blobs) row(ctx context.Context, key string) (Ref, bool, error) {
 	var ref Ref

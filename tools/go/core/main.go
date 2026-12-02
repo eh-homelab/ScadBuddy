@@ -60,6 +60,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/activities"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/invoicefiles"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/labelprint"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/libraryrun"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/mcprelay"
@@ -661,7 +662,7 @@ func (e storeClass) Unwrap() error { return e.error }
 // sealed are the areas that seal or open with the KEK: without one they refuse to start.
 var sealed = map[string]bool{
 	"credentials": true, "payload-keys": true, "keys": true, "notify": true, "transcripts": true,
-	"remote-plugins": true, "workspace": true,
+	"remote-plugins": true, "workspace": true, "invoice-files": true,
 }
 
 // streams are what the event stream's areas (changes, ws) share: the process's one hub and
@@ -876,6 +877,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
 			}
 			router.AddShared(blobstore.Area, blobstore.Routes(pool, keys, lookupEnv, tel)...)
+		case invoicefiles.Area:
+			// The intake worker's read of an invoice's file (#8774), over the blob store in
+			// process, whose S3 secret is sealed under the KEK. Its caller is intake, whose other
+			// routes are Python's (api/crud_intake.py).
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			router.Add(invoicefiles.Caller, invoicefiles.Routes(pool, blobstore.New(pool, keys, lookupEnv, tel))...)
 		case tagreads.Area:
 			// The store's secret key is sealed: the dumps need the KEK, as area blobs does.
 			if keys == nil {
