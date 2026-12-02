@@ -495,9 +495,11 @@ func average(priced []spool) *big.Rat {
 	return sum.Quo(sum, new(big.Rat).SetInt64(int64(len(priced))))
 }
 
-// Round4 writes a cost or price of 0 or more with 4 places, rounding half to even.
+// Round4 writes r with 4 places, rounding half to even. A negative r rounds as its absolute
+// value and gets a "-"; one that rounds to zero prints "0.0000".
 func Round4(r *big.Rat) string {
-	scaled := new(big.Rat).Mul(r, big.NewRat(10000, 1))
+	scaled := new(big.Rat).Abs(r)
+	scaled.Mul(scaled, big.NewRat(10000, 1))
 	q, rem := new(big.Int).DivMod(scaled.Num(), scaled.Denom(), new(big.Int))
 	switch new(big.Int).Lsh(rem, 1).Cmp(scaled.Denom()) {
 	case 1:
@@ -507,6 +509,10 @@ func Round4(r *big.Rat) string {
 			q.Add(q, big.NewInt(1))
 		}
 	}
+	sign := ""
+	if r.Sign() < 0 && q.Sign() > 0 {
+		sign = "-"
+	}
 	whole, frac := new(big.Int).DivMod(q, big.NewInt(10000), new(big.Int))
-	return fmt.Sprintf("%s.%04d", whole.String(), frac.Int64())
+	return fmt.Sprintf("%s%s.%04d", sign, whole.String(), frac.Int64())
 }

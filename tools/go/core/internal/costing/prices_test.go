@@ -183,3 +183,18 @@ func TestTheOrdersAreEachOthersReverse(t *testing.T) {
 		t.Fatalf("%q %q", NewestFirst, OldestFirst)
 	}
 }
+
+func TestRound4KeepsTheSign(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"-0.00005", "0.0000"},
+		{"-0.00015", "-0.0002"},
+		{"-1.23455", "-1.2346"},
+		{"-1.23445", "-1.2344"},
+		{"-2", "-2.0000"},
+		{"1.23455", "1.2346"},
+	} {
+		if got := Round4(rat(c.in)); got != c.want {
+			t.Errorf("Round4(%s) = %s, want %s", c.in, got, c.want)
+		}
+	}
+}
