@@ -238,6 +238,10 @@ The cursor's row lock lets one replica apply at a time.
   the import is on.
 - `inventory.Cost` (`internal/costing`) prices each group. With no `price_book_spool_cost`
   row, `SCADBUDDY_PRICE_BOOK_SPOOL_COST` (`average` or `newest`) decides, else `average`.
+  A query with `grams` (a plain decimal) is a use: it names one spool and no `keep`, an
+  archived spool counts, and its answer's `cost` is those grams at its `cost_per_kg`, 4
+  places, half to even. The order costs read prices the spools that printed an attempt
+  this way (`backend/scadbuddy/orders/costs.py`, "Prints").
 - `SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG` takes a plain decimal of 0 or more.
 - A bad value in any of these variables refuses core's start.
 
