@@ -1181,9 +1181,23 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   inventory list of the kind's items). A code
   opens at `/x/<code>` (`frontend/src/pages/CodePage.tsx`; route `GET /api/v1/codes/{code}`,
   `backend/scadbuddy/api/codes.py`). Any case works, with or without the dash. A number is
-  never reused, and an archived thing still resolves. A `/x/<text>` that names nothing and has
-  no code shape (a maker's barcode), and the scan page's "Search spools for" link, go to the
-  Spools tab's search with `from=scan`, which opens the spool when only one matches (#8372).
+  never reused, and an archived thing still resolves. A text with no code shape (a lot, a
+  maker's barcode) names the one spool, spool type, place, item or item kind whose property
+  value equals it (#8470): a text value, or one text of a list, in any case, and 8 to 14
+  digits as a GTIN-14. At least 4 characters; a number or yes/no value never matches. One live
+  match wins over archived ones. Two or more live matches, or no live match and two or more
+  archived ones, name nothing. The route and core's code scans (`tools/go/core/internal/codes/resolve.go`
+  `resolveValue`) both do this. A `/x/<text>` that names nothing and has no code shape, and
+  the scan page's "Search spools for" link, go to the Spools tab's search with `from=scan`,
+  which opens the spool when only one matches (#8372). That search lists the highest spool
+  number first, which is the newest spool, since a lot is often on many spools.
+- Saving a scanned code (#8470, `frontend/src/components/filament/scan/SaveCode.tsx`): on the
+  scan page, a scanned code that names nothing and has no code shape offers "Add `<code>` to
+  Spool #N as …" for the spool the page opened last: by a tag read, by a code in a photo, or
+  by a pick ("Choose a spool"). The keys are the spool's text and list keys, then `gtin` and
+  `mpn`, then "Another key". A list key gets the code once; a text key takes the code, and
+  its button names the value it replaces. A code of 8 to 14 digits can go onto the spool's
+  type as a GTIN too. The write is `PATCH /api/v1/entities/{entity}/properties`.
 - Printer places: a printer has its own place (`filament_locations.printer_root`, kind
   "Printer"). Its AMS units and external holder hang under it
   (`LocationStore.ensure_printer_on`, `backend/scadbuddy/filament/locations.py`). A printer

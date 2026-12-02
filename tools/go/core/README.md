@@ -1149,7 +1149,13 @@ decoded_at}`. Each of `codes` is `{format, text, resolved}`: `format` as the bro
 in `GET /api/v1/codes/{code}`'s shape, or null: a spool label's `scadbuddy:spool:<id>` names its
 spool, a place label's `http(s)://<any host>/x/<code>` or a bare typed code (`L-12`, `S-142`) what
 the code names (`resolve.go` keeps `codes/resolve.py` `PREFIXES`: a new prefix there is one here
-too). Each read resolves again, so an archive since the scan shows. `error` is `image_unreadable`
+too). Any other text of at least 4 characters names the one spool, spool type, place, item or
+item kind whose property value equals it (#8470, `resolveValue`, as `codes/resolve.py`
+`resolve_value`): a text value, or one text of a list, in any case, with 8 to 14 digits compared
+as a GTIN-14. One live match wins over archived ones; several live matches, or no live match and
+several archived ones, name nothing. A text with a typed code's shape that names no row, and a
+`scadbuddy:` text, are never compared. Each read resolves again, so an archive since the scan
+shows. `error` is `image_unreadable`
 or `image_too_large`, else null: the photo's header is read first, and one past 24 MP or 12,000
 pixels on a side is never decoded (a decompression bomb). At most 2 photos decode at once (a 24 MP
 photo is 96 MiB of RGBA); a scan that waits 10 s for a slot is 503 `scan_busy`.

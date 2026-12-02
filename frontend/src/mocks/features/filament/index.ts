@@ -15,7 +15,7 @@ import { printersState } from '../printers'
 import { H2C, L, LK, seed, spoolId, type Catalogs, type Seed, type SpoolRow } from './seed'
 import { jobOf } from '../../../components/filament/eventText'
 import { CATALOGS } from '../../../components/filament/catalogs'
-import { checksSave, marksOf, rowPropertiesRefusal, saveRowProperties } from '../entities'
+import { checksSave, entityMock, marksOf, rowPropertiesRefusal, saveRowProperties } from '../entities'
 import { itemByNumber, kindByNumber, nextItemNumber } from '../inventory'
 import { nextNumber } from '../../nextNumber'
 import { announceNeedsYou } from '../../realtime'
@@ -2241,6 +2241,35 @@ export function resolveCodeText(text: string): S['Resolved'] | null {
   return null
 }
 
+/** Two property texts in the form equal texts share: 8 to 14 digits as GTIN-14, else lower case. */
+const sameForm = (text: string) => (/^\d{8,14}$/.test(text) ? text.padStart(14, '0') : text.toLowerCase())
+
+/**
+ * #8470 — `codes/resolve.py` `resolve_value` for the spools and spool types: the one thing whose
+ * property value (a text, or one text of a list) equals the text. A live match wins over archived
+ * ones; none, or several, is null. A typed code's shape and a `scadbuddy:` text never match.
+ */
+export function resolveValueText(text: string): S['Resolved'] | null {
+  const wanted = text.trim()
+  if (wanted.length < 4 || /^[a-z]-?\d+$/i.test(wanted) || /^scadbuddy:/i.test(wanted)) return null
+  const equal = (value: unknown) => typeof value === 'string' && sameForm(value) === sameForm(wanted)
+  const found: S['Resolved'][] = []
+  for (const [entity, list] of entityMock.properties) {
+    if (!list.some((one) => (Array.isArray(one.value) ? one.value.some(equal) : equal(one.value)))) continue
+    const [kind, ref] = [entity.slice(0, entity.indexOf(':')), entity.slice(entity.indexOf(':') + 1)]
+    if (kind === 'spool') {
+      const row = state.spools.find((one) => one.id === ref)
+      if (row) found.push(resolvedSpool(row))
+    } else if (kind === 'spool_type') {
+      const type = state.types.find((one) => one.id === ref)
+      if (type) found.push({ kind: 'spool_type', id: type.id, code: `T-${type.number}`, name: [type.code, type.colour_name].filter(Boolean).join(' '), archived: !!type.archived_at })
+    }
+  }
+  const live = found.filter((one) => !one.archived)
+  if (live.length === 1) return live[0]!
+  return live.length === 0 && found.length === 1 ? found[0]! : null
+}
+
 /** A spool in the `/codes/{code}` shape; also what a `scadbuddy:spool:<id>` text resolves to. */
 export function resolvedSpool(row: { id: string; number: number; archived_at?: string | null }): S['Resolved'] {
   return { kind: 'spool', id: row.id, code: `S-${row.number}`, name: null, archived: !!row.archived_at }
@@ -3357,7 +3386,7 @@ export const handlers = [
   // -- places --
   http.get('/api/v1/codes/:code', ({ params }) => {
     const code = String(params.code)
-    const resolved = resolveCodeText(code)
+    const resolved = parseCode(code) ? resolveCodeText(code) : resolveValueText(code)
     return resolved ? HttpResponse.json(resolved) : problem(404, `no thing has the code '${code}'`, { code: 'code_unknown' })
   }),
   http.get(`${BASE}/locations/:id`, ({ params }) => {
