@@ -71,6 +71,7 @@ from pydantic import (
     model_validator,
 )
 
+from scadbuddy.auth.routes import PersonAlso
 from scadbuddy.bambuddy.models import (
     DEFAULT_ALGORITHM,
     NozzleChoice,
@@ -565,6 +566,12 @@ class StoredSettings(BambuddyIds):
     #: reads the row on every request (`tools/go/core/internal/fleet/rescan.go` `request`, 403
     #: `rescan-not-allowed` while off).
     fleet_rescan_any_machine: bool = False
+    #: #9412: the callers besides a person signed in themselves that pass core's fleet
+    #: ``person`` routes (`auth/routes.py` ``PERSON_ALSO``). Empty by default: a person signed
+    #: in themselves only. Read by core only, for a route that sets ``auth.Route.PersonAlso``
+    #: (`tools/go/core/internal/auth/person.go` ``PersonAlsoSetting``). A person's to change
+    #: (`api/settings.py`).
+    person_routes_also_allow: list[PersonAlso] | None = None
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -950,6 +957,9 @@ class SettingsPatch(BaseModel):
     fleet_forget_any_machine: bool | None = None
     #: #9297: whether every person may ask any fleet machine for a rescan; ``null``: the default.
     fleet_rescan_any_machine: bool | None = None
+    #: #9412: the callers besides a person signed in themselves that pass core's fleet
+    #: ``person`` routes; ``null`` or ``[]`` puts back the default (none). A person's to change.
+    person_routes_also_allow: list[PersonAlso] | None = Field(default=None, max_length=4)
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )
@@ -1183,6 +1193,11 @@ class SettingsPatch(BaseModel):
     def _answerers_once(cls, rules: list[str] | None) -> list[str] | None:
         return None if rules is None else list(dict.fromkeys(rules))
 
+    @field_validator("person_routes_also_allow")
+    @classmethod
+    def _person_also_once(cls, also: list[PersonAlso] | None) -> list[PersonAlso] | None:
+        return None if also is None else sorted(set(also))
+
     @field_validator("profile_fetch_nozzles")
     @classmethod
     def _unique_nozzles(cls, nozzles: list[NozzleSize] | None) -> list[NozzleSize] | None:
@@ -1263,6 +1278,7 @@ PUBLIC_URL: Setting[str | None] = Setting("public_url")
 DEFAULT_PLATE: Setting[str | None] = Setting("default_plate")
 LAN_REQUIRE_PLATE_CLEAR: Setting[bool] = Setting("lan_require_plate_clear")
 LAN_QUEUE_WHEN_BUSY: Setting[bool] = Setting("lan_queue_when_busy")
+PERSON_ROUTES_ALSO_ALLOW: Setting[list[PersonAlso] | None] = Setting("person_routes_also_allow")
 
 
 @dataclass(frozen=True)

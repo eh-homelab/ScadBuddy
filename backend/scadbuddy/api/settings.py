@@ -31,6 +31,7 @@ from scadbuddy.api.operations import (
 from scadbuddy.api.printing import printer_keys
 from scadbuddy.api.runtime import apply_runtime, restart_required
 from scadbuddy.api.storefront_slice import check_profile
+from scadbuddy.auth.routes import PersonAlso
 from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.errors import SCOPE_PROBLEM, Scope, UpstreamAnswer
 from scadbuddy.bambuddy.models import Folder, NozzleSize, Printer, RackAlgorithm
@@ -263,6 +264,9 @@ class SettingsView(BaseModel):
     fleet_forget_any_machine: bool = False
     #: #9297: whether every person may ask any fleet machine for a rescan; off by default.
     fleet_rescan_any_machine: bool = False
+    #: #9412: the callers besides a person signed in themselves that pass core's fleet
+    #: ``person`` routes; empty by default.
+    person_routes_also_allow: list[PersonAlso] = Field(default_factory=list)
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     last_project_id: int | None = None
@@ -582,6 +586,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         fleet_capture_logins=stored.fleet_capture_logins,
         fleet_forget_any_machine=stored.fleet_forget_any_machine,
         fleet_rescan_any_machine=stored.fleet_rescan_any_machine,
+        person_routes_also_allow=stored.person_routes_also_allow or [],
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
         last_project_id=stored.last_project_id,
@@ -697,6 +702,7 @@ async def put_settings(
     _print_watch_by_a_person(patch)
     _flow_access_by_a_person(patch)
     _label_printer_by_a_person(patch)
+    _person_routes_by_a_person(patch)
     patch = await asyncio.to_thread(_default_printer, patch, registry)
     if patch.storefront_slice_profile is not None:
         await check_profile(patch.storefront_slice_profile, registry, filament)
@@ -853,6 +859,23 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "Only a person changes who answers a flow's question: " + ", ".join(sorted(touched)),
+            type_=PERSON_ONLY,
+        )
+
+
+#: Who besides a person signed in themselves passes core's fleet `person` routes (#9412). A person's
+#: to change, so that no token, agent or delegated session lets itself through.
+PERSON_ROUTES = frozenset({"person_routes_also_allow"})
+
+
+def _person_routes_by_a_person(patch: SettingsPatch) -> None:
+    """403 ``person_only`` for a change (or reset) of ``person_routes_also_allow`` by
+    anyone but a person's own session (`core.authorship.by_a_person`)."""
+    touched = (patch.model_fields_set | set(patch.reset)) & PERSON_ROUTES
+    if touched and not by_a_person():
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "Only a person changes who passes the person routes: " + ", ".join(sorted(touched)),
             type_=PERSON_ONLY,
         )
 

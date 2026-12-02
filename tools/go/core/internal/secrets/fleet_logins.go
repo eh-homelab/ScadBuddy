@@ -123,7 +123,7 @@ func FleetLoginRoutes(pool *pgxpool.Pool, keys *seal.Keys) []auth.Public {
 	s := &Store{Pool: pool, Keys: keys}
 	return []auth.Public{{
 		Pattern: "POST /api/v1/fleet/logins",
-		Route:   auth.Route{Class: "person", Template: "/api/v1/fleet/logins"},
+		Route:   auth.Route{Class: "person", Template: "/api/v1/fleet/logins", PersonAlso: true},
 		Handler: crud.Serve(s.addFleetLogin, rotatorBodyMax),
 	}}
 }
@@ -1538,12 +1538,14 @@ func nameOf(id, name, kind, last4 *string) *credentialName {
 }
 
 // addFleetLogin is a person's create of a fleet credential (the issue's agent=False path): a
-// claude_login (scope fleet), or another kind whose scope is fleet or both. Only a person signed
-// in themselves may call it, in every SCADBUDDY_AUTH_MODE: a token, a service or no one is
-// refused here, not only in enforce. It answers the stored row, never the secret.
+// claude_login (scope fleet), or another kind whose scope is fleet or both. It checks the class
+// "person" itself, in every SCADBUDDY_AUTH_MODE (a person signed in themselves, or a caller the
+// setting auth.PersonAlsoSetting names): anyone else is refused here, not only in enforce. It
+// answers the stored row, never the secret.
 func (s *Store) addFleetLogin(r *http.Request) (any, error) {
 	c := auth.CallerOf(r.Context())
-	if reason := auth.WouldRefuse("person", c, r.Header.Get(auth.RequestHeader) == "1", true, r.Method); reason != "" {
+	if reason := auth.WouldRefuse("person", c, r.Header.Get(auth.RequestHeader) == "1", true, r.Method,
+		auth.PersonAlsoOf(r.Context())); reason != "" {
 		_, bearer := r.Header["Authorization"]
 		return nil, auth.Refusal("person", reason, bearer)
 	}
@@ -1574,8 +1576,8 @@ func (s *Store) addFleetLogin(r *http.Request) (any, error) {
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 			principal_label, outcome, detail, started_at, finished_at)
-			VALUES ('credential', 'fleet.add', 'http', 'person', $1, $1, 'ok', $2, now(), now())`,
-			c.Principal, out.label()+" added for the fleet")
+			VALUES ('credential', 'fleet.add', 'http', 'person', $1, $2, 'ok', $3, now(), now())`,
+			c.Principal, auth.PersonLabel(c), out.label()+" added for the fleet")
 		return err
 	})
 	if err != nil {
