@@ -89,7 +89,7 @@ describe('UnsortedImports', () => {
     expect(done).toHaveTextContent('cube is now a print of name-keychain')
     expect(within(done).getByRole('link', { name: 'See it in Activity' })).toHaveAttribute(
       'href',
-      '/activity?kind=print_auto_import&subject=model%3Aname-keychain',
+      '/activity?kind=print_auto_import&subject=model%3Aname-keychain&from=now-5y',
     )
     expect(link).toHaveBeenCalledWith(7, 'name-keychain')
     // No source step, and Bambuddy is never asked.
