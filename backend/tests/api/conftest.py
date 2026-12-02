@@ -7,6 +7,7 @@ import uuid
 import zipfile
 from collections.abc import Callable, Container, Coroutine, Iterator
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -29,6 +30,7 @@ from scadbuddy.core.settings import Settings
 from scadbuddy.filament.bb_sync_nudge import FilamentSyncNudger
 from scadbuddy.flows.agent_tools import AgentTools, AgentToolsUnavailableError
 from scadbuddy.main import create_app
+from scadbuddy.orders import costs as order_costs
 from scadbuddy.render import submit as submit_module
 from scadbuddy.render.bambu3mf import PLATE_THUMBNAIL
 from scadbuddy.workflows.client import DEPLOYMENT_NAME, LIBRARY_DEPLOYMENT_NAME
@@ -314,6 +316,15 @@ def filament_nudges(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     monkeypatch.setattr(FilamentSyncNudger, "nudge_soon", soon)
     monkeypatch.setattr(FilamentSyncNudger, "nudge", nudge)
     return nudges
+
+
+@pytest.fixture(autouse=True)
+def _short_cost_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#9301: no Go worker serves the inventory queue here, so a read that asks Go's
+    costing through a `Pricer` (a value read, a job cost) waits out its deadline; it is
+    short here. A test that checks the values installs a stand-in
+    (`tests/support/costing.py` `install_go_rule`), which answers at once."""
+    monkeypatch.setattr(order_costs, "COST_READ_SCHEDULE_TO_CLOSE", timedelta(seconds=0.2))
 
 
 @pytest.fixture(autouse=True)

@@ -144,10 +144,14 @@ class Pricer:
     per request. After a call fails for any reason but Go refusing its queries
     (`CostRefusedError`), each later call raises 503 ``inventory_unavailable`` at once, so
     a request waits on Go out of reach once. The first failure `InventoryCore.costs` does
-    not log itself (it logs Go out of reach) is logged here, by its type, once."""
+    not log itself (it logs Go out of reach) is logged here, by its type, once, after
+    ``unpriced``, what the failure leaves unpriced."""
 
-    def __init__(self, core: SpoolCosts) -> None:
+    def __init__(
+        self, core: SpoolCosts, unpriced: str = "the spools that printed are unpriced"
+    ) -> None:
         self._core = core
+        self._unpriced = unpriced
         self._loop = asyncio.get_running_loop()
         self._down = False
         self._logged = False
@@ -177,14 +181,14 @@ class Pricer:
     def _log(self, error: Exception) -> None:
         if not self._logged:
             self._logged = True
-            logger.warning(
-                "the spools that printed are unpriced: %s: %s", type(error).__name__, error
-            )
+            logger.warning("%s: %s: %s", self._unpriced, type(error).__name__, error)
 
 
-def spool_pricer(core: SpoolCosts) -> Pricer:
+def spool_pricer(
+    core: SpoolCosts, unpriced: str = "the spools that printed are unpriced"
+) -> Pricer:
     """A `Pricer` over ``core``, for one request. Made on the event loop."""
-    return Pricer(core)
+    return Pricer(core, unpriced)
 
 
 def _ask(prices: Pricer, queries: Sequence[CostQuery]) -> list[CostAnswer | None]:

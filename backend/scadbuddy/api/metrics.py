@@ -12,6 +12,8 @@ from scadbuddy.api.deps import AppState, StateDep
 from scadbuddy.core.metrics import CONTENT_TYPE_LATEST
 from scadbuddy.filament import metrics_export
 from scadbuddy.filament.component import FILAMENT
+from scadbuddy.inventory.component import INVENTORY
+from scadbuddy.orders.costs import spool_pricer
 from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.factory import store_usage
 
@@ -97,7 +99,10 @@ async def refresh_filament_metrics(
     seconds, swapped in whole (`FilamentCollector`, #6785). A try counts as a read,
     failed or not, so a database that does not answer is asked once a minute, not on
     every scrape. A failure is logged and sets
-    ``scadbuddy_filament_metrics_up`` 0; the series keep the whole last good snapshot."""
+    ``scadbuddy_filament_metrics_up`` 0; the series keep the whole last good snapshot. The
+    stock values are Go's (`filament/values.py`, one call per snapshot); when Go does not
+    answer, the snapshot has no stock value and ``scadbuddy_filament_stock_value`` has no
+    series, never a wrong 0."""
     metrics = state.metrics
     at = now()
     last = metrics.filament_snapshot_at
@@ -107,7 +112,8 @@ async def refresh_filament_metrics(
     metrics.filament_snapshot_at = at
     try:
         store = state.components.get(FILAMENT).metrics
-        snapshot = await asyncio.to_thread(store.snapshot)
+        prices = spool_pricer(state.components.get(INVENTORY).core, "the stock values are unknown")
+        snapshot = await asyncio.to_thread(store.snapshot, prices)
         metrics_export.export(metrics, snapshot)
     except Exception:
         logger.exception("could not read the filament metrics")

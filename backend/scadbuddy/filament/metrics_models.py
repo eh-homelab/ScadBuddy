@@ -113,6 +113,9 @@ class SpoolHistory(BaseModel):
     currency: str
     #: The burn rate's window, ``filament_burn_window_days`` (F24).
     window_days: int
+    #: True when Go's costing did not answer, so neither the cost used nor the value left
+    #: is known (`filament/values.py`).
+    value_unknown: bool = False
 
 
 #: What the inventory metrics group by. ``location`` is the spool's place (by name).
@@ -124,7 +127,8 @@ WasteDimension = Literal["material", "type", "printer"]
 
 class StockRow(BaseModel):
     """The unarchived spools of one value of the dimension. ``key`` is the id (``None``:
-    none set); ``value`` is the grams left at cost, ``None`` when no spool has a cost."""
+    none set); ``value`` is the sum of Go's cost of each spool's grams left
+    (`filament/values.py`), ``None`` when no spool has a cost or Go did not answer."""
 
     key: str | None
     label: str
@@ -182,6 +186,9 @@ class InventoryMetrics(BaseModel):
     #: from ``waste``, whose rates count the plates only.
     non_print_waste_g: float
     non_print_waste: list[NonPrintWasteRow]
+    #: True when Go's costing did not answer, so no value here is known
+    #: (`filament/values.py`).
+    value_unknown: bool = False
 
 
 class MaterialNumberType(BaseModel):
@@ -195,8 +202,8 @@ class MaterialNumberType(BaseModel):
 class MaterialNumberRow(BaseModel):
     """One material number (a type code, case folded; ``None``: untyped spools). On hand
     is the unarchived spools (R-7152-7); ``used_g`` and ``wasted_g`` are the plates of the
-    range, as `ConsumptionRow`'s (R-7152-6). ``value`` is ``None`` when no spool has a
-    cost."""
+    range, as `ConsumptionRow`'s (R-7152-6). ``value`` is the sum of Go's cost of each
+    spool's grams left, ``None`` when no spool has a cost or Go did not answer."""
 
     key: str | None
     label: str
@@ -217,6 +224,9 @@ class MaterialNumberStats(BaseModel):
     since: date
     until: date
     rows: list[MaterialNumberRow]
+    #: True when Go's costing did not answer, so no value here is known
+    #: (`filament/values.py`).
+    value_unknown: bool = False
 
 
 class SpoolForecast(BaseModel):
