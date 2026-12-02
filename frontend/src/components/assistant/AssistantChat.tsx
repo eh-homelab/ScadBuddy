@@ -126,11 +126,15 @@ interface Attached {
   id: string
 }
 
-/** #7905 — a tag scan waiting in the composer: core's read id, and the read when its source answered it. */
+/**
+ * #7905 — a tag scan waiting in the composer: core's read id, the read when its source answered
+ * it, and its tag's id when core named one.
+ */
 interface AttachedScan {
   key: number
   ref: TagScanRef
   view?: TagReadView
+  tagId?: string
 }
 
 /**
@@ -361,20 +365,32 @@ export function AssistantChat({
     composer.current?.focus()
   }
 
-  // #7905 — tag scans attached to the next message, by core's read id. A read already attached
-  // is not added again (ids compared case-insensitively), and no more than TAG_SCANS_MAX.
+  // #7905 — tag scans attached to the next message, by core's read id, no more than
+  // TAG_SCANS_MAX. The first scan of a tag stays: a later one of the same read, or of the same
+  // tag (each scan records a new read), is dropped with a note. Ids compare case-insensitively.
   const [scans, setScans] = useState<AttachedScan[]>([])
+  const scansNow = useRef<AttachedScan[]>([])
+  const writeScans = useCallback((next: AttachedScan[]) => {
+    scansNow.current = next
+    setScans(next)
+  }, [])
+  const [scanNote, setScanNote] = useState<string | null>(null)
   const nextScanKey = useRef(0)
-  const addScan = ({ ref, view }: PickedScan) => {
-    setScans((now) => {
-      const id = ref.id.toLowerCase()
-      if (now.length >= TAG_SCANS_MAX || now.some((one) => one.ref.id.toLowerCase() === id)) return now
-      return [...now, { key: nextScanKey.current++, ref, ...(view ? { view } : {}) }]
-    })
+  const addScan = ({ ref, view, tagId }: PickedScan) => {
+    const now = scansNow.current
+    const readId = ref.id.toLowerCase()
+    const tag = tagId?.toLowerCase()
+    const attached = now.some((one) => one.ref.id.toLowerCase() === readId || (tag !== undefined && one.tagId?.toLowerCase() === tag))
+    if (attached) setScanNote('This tag is already attached.')
+    else if (now.length < TAG_SCANS_MAX) {
+      writeScans([...now, { key: nextScanKey.current++, ref, ...(view ? { view } : {}), ...(tagId ? { tagId } : {}) }])
+      setScanNote(null)
+    }
     composer.current?.focus()
   }
   const removeScan = (key: number) => {
-    setScans((now) => now.filter((one) => one.key !== key))
+    writeScans(scansNow.current.filter((one) => one.key !== key))
+    setScanNote(null)
     composer.current?.focus()
   }
   // Only while the composer has focus: a paste elsewhere is the page's (a model's media, #722).
@@ -492,7 +508,7 @@ export function AssistantChat({
     speech.arm()
     const { tools, dialogs, page } = bridge.snapshot()
     const images = attachedNow.current.map((a) => ({ kind: 'attachment' as const, id: a.id }))
-    const tagScans = scans.map((one) => one.ref)
+    const tagScans = scansNow.current.map((one) => one.ref)
     chat.send(
       text,
       pageContext(pathname, { tools, dialogs, page }),
@@ -502,7 +518,8 @@ export function AssistantChat({
     writeDraft('')
     writeAttached([])
     setImageErrors([])
-    setScans([])
+    writeScans([])
+    setScanNote(null)
   }
 
   const onSubmit = (event: FormEvent) => {
@@ -1083,6 +1100,11 @@ export function AssistantChat({
               </li>
             ))}
           </ul>
+        )}
+        {scanNote && (
+          <p role="status" className="mb-1.5 text-[11.5px] text-muted-foreground">
+            {scanNote}
+          </p>
         )}
         {active && archived && (
           <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

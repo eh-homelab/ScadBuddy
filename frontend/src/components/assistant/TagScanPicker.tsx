@@ -4,6 +4,7 @@ import { USER_ONLY } from '../../agent/dom'
 import { TAG_SCANS_MAX, TagScanRefSchema, type TagScanRef } from '../../agent/chat/protocol'
 import { api } from '../../api/client'
 import type { Device } from '../../api/devices'
+import type { TagReadResult } from '../../api/filament'
 import { recordSlotRead, type TagReadView } from '../../api/tagReads'
 import type { PrinterRow, SlotView } from '../../api/types'
 import { useAsync } from '../../lib/useAsync'
@@ -20,10 +21,14 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 
-/** A scan for the composer: core's read id, and the read itself when the source answered it. */
+/**
+ * A scan for the composer: core's read id, the read itself when the source answered it, and the
+ * id of the tag read, when core named one (the composer keeps one scan per tag).
+ */
 export interface PickedScan {
   ref: TagScanRef
   view?: TagReadView
+  tagId?: string
 }
 
 const NO_RECORD = 'ScadBuddy read the tag but kept no record of the scan. Try again.'
@@ -34,6 +39,13 @@ const NFC_READ = ['nfc.read'] as const
 function refOf(id: string | null | undefined): TagScanRef | null {
   const parsed = TagScanRefSchema.safeParse({ kind: 'tag_read', id })
   return parsed.success ? parsed.data : null
+}
+
+/** The tag decoder's answer as a scan: its `tag_read_id` and its tag's id, or null with no read id. */
+function scanOf(result: TagReadResult): PickedScan | null {
+  const ref = refOf(result.tag_read_id)
+  if (!ref) return null
+  return result.tag?.id ? { ref, tagId: result.tag.id } : { ref }
 }
 
 /**
@@ -47,6 +59,8 @@ function refOf(id: string | null | undefined): TagScanRef | null {
  */
 export function TagScanPicker({ disabled, onScan }: { disabled: boolean; onScan: (scan: PickedScan) => void }) {
   const [open, setOpen] = useState(false)
+  // A scan closes the popover and the composer takes the focus: Radix must not move it back to "Scan".
+  const picked = useRef(false)
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <Tip wrap={disabled} content={`Attach a tag scan from a phone or an AMS slot (up to ${TAG_SCANS_MAX}).`}>
@@ -57,10 +71,23 @@ export function TagScanPicker({ disabled, onScan }: { disabled: boolean; onScan:
           </Button>
         </PopoverTrigger>
       </Tip>
-      <PopoverContent side="top" align="end" aria-label="Attach a tag scan" className="w-80 max-w-[calc(100vw-2rem)] gap-2 p-2" {...USER_ONLY}>
+      <PopoverContent
+        side="top"
+        align="end"
+        aria-label="Attach a tag scan"
+        className="w-80 max-w-[calc(100vw-2rem)] gap-2 p-2"
+        onCloseAutoFocus={(event) => {
+          if (picked.current) {
+            picked.current = false
+            event.preventDefault()
+          }
+        }}
+        {...USER_ONLY}
+      >
         {open && (
           <Sources
             onScan={(scan) => {
+              picked.current = true
               setOpen(false)
               onScan(scan)
             }}
@@ -87,6 +114,8 @@ function Sources({ onScan }: { onScan: (scan: PickedScan) => void }) {
 
   const phoneRows = phones.hidden ? [] : phones.usable
   const noReader = phoneRows.length === 0 && !tap
+  // The phones are known, or cannot be: core serves no devices routes (404), or the list read failed.
+  const phonesSettled = !phones.hidden || phones.missing || phones.failed
   return (
     <div className="flex flex-col gap-1">
       <p className="px-1.5 pt-0.5 pb-1 font-medium">Attach a tag scan</p>
@@ -97,17 +126,16 @@ function Sources({ onScan }: { onScan: (scan: PickedScan) => void }) {
         {tap && <SourceRow icon={NfcIcon} label="Read with this phone" onClick={() => setRun({ kind: 'tap' })} />}
         {(printers.data?.length ?? 0) > 0 && <SourceRow icon={PrinterIcon} label="From an AMS slot" onClick={() => setRun({ kind: 'slots' })} />}
       </ul>
-      {noReader && !phones.hidden && (
+      {noReader && phonesSettled && (
         <div className="mt-1 flex flex-col gap-2 border-t border-border px-1.5 pt-2 text-[13px]">
           {phones.away.length > 0 && (
             <p className="text-muted-foreground">{awayText(phones.away, phones.behind)}. Open the ScadBuddy app on the phone to use it here.</p>
           )}
           <p>{NO_SOURCE}</p>
-          <AddDevice compact devices={phones.devices} onPairing={phones.setPairingOpen} />
+          {!phones.missing && <AddDevice compact devices={phones.devices} onPairing={phones.setPairingOpen} />}
         </div>
       )}
-      {noReader && phones.missing && <p className="mt-1 border-t border-border px-1.5 pt-2 text-[13px]">{NO_SOURCE}</p>}
-      {(phones.hidden && !phones.missing) || printers.loading ? (
+      {!phonesSettled || printers.loading ? (
         <p role="status" className="flex items-center gap-2 px-1.5 py-1 text-[13px] text-muted-foreground">
           <Spinner /> Looking for sources…
         </p>
@@ -173,9 +201,10 @@ function PhoneRead({ device, onScan, onBack }: { device: Device; onScan: (scan: 
     setRecording(false)
     if (!decoded) return
     if (decoded.kind === 'failed') return setSaid(decoded.message)
-    const ref = decoded.kind === 'tag' ? refOf(decoded.result.tag_read_id) : null
-    if (!ref) return setSaid(NO_RECORD)
-    onScan({ ref })
+    if (decoded.kind !== 'tag') return setSaid(NO_RECORD)
+    const scan = scanOf(decoded.result)
+    if (!scan) return setSaid(NO_RECORD)
+    onScan(scan)
   }
 
   function again() {
@@ -226,9 +255,9 @@ function TapRead({ onScan, onBack }: { onScan: (scan: PickedScan) => void; onBac
         ({ result }) => {
           if (!newest()) return
           setRecording(false)
-          const ref = refOf(result.tag_read_id)
-          if (!ref) return setSaid(NO_RECORD)
-          latest.current({ ref })
+          const scan = scanOf(result)
+          if (!scan) return setSaid(NO_RECORD)
+          latest.current(scan)
         },
         (cause: unknown) => {
           if (!newest()) return
@@ -282,7 +311,7 @@ function SlotPick({ printers, onScan, onBack }: { printers: PrinterRow[]; onScan
       if (!alive.current) return
       const ref = refOf(view.id)
       if (!ref) return setSaid(NO_RECORD)
-      onScan({ ref, view })
+      onScan({ ref, view, tagId: view.tag_id })
     } catch (cause) {
       if (alive.current) setSaid(withDetail("ScadBuddy could not record the slot's tag", reasonOf(cause, 'try again')))
     } finally {

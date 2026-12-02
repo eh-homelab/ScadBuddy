@@ -969,12 +969,13 @@ describe('tag scans in the composer (#7905)', () => {
   })
 
   it('a second scan of the same read is not added', async () => {
-    // Core answers the same read twice, the second time with its id in upper case.
+    // Core answers the same read twice, the second time with its id in upper case and, so that
+    // only the read id matches, another tag id.
     const read = await recordSlotRead({ printer_id: H2C, ams_id: 0, tray_id: 0 })
     let answers = 0
     server.use(
       http.post('*/api/v1/filament/tags/reads/slot', () =>
-        HttpResponse.json({ ...read, id: (answers += 1) === 1 ? read.id : read.id.toUpperCase() }, { status: 201 }),
+        HttpResponse.json((answers += 1) === 1 ? read : { ...read, id: read.id.toUpperCase(), tag_id: crypto.randomUUID() }, { status: 201 }),
       ),
     )
     const { view } = await openComposer()
@@ -984,7 +985,31 @@ describe('tag scans in the composer (#7905)', () => {
     expect(within(toSend()!).getAllByTestId('tag-scan-chip')).toHaveLength(1)
   })
 
+  it('the same AMS slot scanned twice gives one chip and a note, and the composer keeps the focus (T8-1)', async () => {
+    const { view, box } = await openComposer()
+    await scanSlot(view.user)
+    expect(document.activeElement).toBe(box)
+    expect(screen.queryByText('This tag is already attached.')).not.toBeInTheDocument()
+    // Each scan records a new read of the slot's tag: the second is dropped by its tag.
+    await scanSlot(view.user)
+    expect(within(toSend()!).getAllByTestId('tag-scan-chip')).toHaveLength(1)
+    expect(screen.getByText('This tag is already attached.')).toBeInTheDocument()
+    expect(document.activeElement).toBe(box)
+  })
+
+  it('Escape in the open Scan popover closes it and leaves the panel open', async () => {
+    const { view } = await openComposer()
+    await view.user.click(within(panel()).getByRole('button', { name: 'Scan' }))
+    await screen.findByRole('dialog', { name: 'Attach a tag scan' })
+    await view.user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Attach a tag scan' })).not.toBeInTheDocument())
+    expect(panel()).toBeInTheDocument()
+  })
+
   it(`at ${TAG_SCANS_MAX} scans the "Scan" button is off, with its tip`, async () => {
+    // Each answer is a read of another tag, so none is dropped as already attached.
+    const read = await recordSlotRead({ printer_id: H2C, ams_id: 0, tray_id: 0 })
+    server.use(http.post('*/api/v1/filament/tags/reads/slot', () => HttpResponse.json({ ...read, id: crypto.randomUUID(), tag_id: crypto.randomUUID() }, { status: 201 })))
     const { view } = await openComposer()
     for (let at = 0; at < TAG_SCANS_MAX; at += 1) await scanSlot(view.user)
     expect(within(toSend()!).getAllByTestId('tag-scan-chip')).toHaveLength(TAG_SCANS_MAX)

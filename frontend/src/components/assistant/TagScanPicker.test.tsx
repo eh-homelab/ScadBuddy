@@ -33,6 +33,14 @@ describe('TagScanPicker (#7905)', () => {
     expect(within(popover).queryByRole('button', { name: /^Read with/ })).not.toBeInTheDocument()
   })
 
+  it('says how to get a source when the devices read fails (500), instead of looking for sources', async () => {
+    server.use(http.get('*/api/v1/devices', () => HttpResponse.json({ title: 'Internal Server Error', status: 500, detail: 'boom' }, { status: 500 })))
+    const { popover } = await openPicker()
+    expect(await within(popover).findByText('Pair a phone with the ScadBuddy app, or open this page on a phone with NFC.')).toBeInTheDocument()
+    expect(within(popover).getByRole('button', { name: 'Pair a phone' })).toBeInTheDocument()
+    await waitFor(() => expect(within(popover).queryByText('Looking for sources…')).not.toBeInTheDocument())
+  })
+
   it('offers "Read with this phone" where Web NFC is, and a callable phone by its name', async () => {
     const stub = installNdefStub()
     onTestFinished(() => stub.restore())
@@ -46,18 +54,20 @@ describe('TagScanPicker (#7905)', () => {
 
   it(`"Read with ${PHONE.name}" runs a call on the phone and gives the read's tag_read_id`, async () => {
     setStepMs(10)
-    let answered: string | undefined
+    let answered: { tag_read_id?: string; tag?: { id: string } | null } | undefined
     server.events.on('response:mocked', async ({ request, response }) => {
       if (request.method === 'POST' && new URL(request.url).pathname === '/api/v1/filament/tags/reads') {
-        answered = ((await response.clone().json()) as { tag_read_id?: string }).tag_read_id
+        answered = (await response.clone().json()) as typeof answered
       }
     })
     onTestFinished(() => server.events.removeAllListeners())
     const { user, popover, onScan } = await openPicker()
     await user.click(await within(popover).findByRole('button', { name: `Read with ${PHONE.name}` }))
     await waitFor(() => expect(onScan).toHaveBeenCalledTimes(1))
-    expect(answered).toMatch(UUID)
-    expect(onScan).toHaveBeenCalledWith({ ref: { kind: 'tag_read', id: answered } })
+    expect(answered?.tag_read_id).toMatch(UUID)
+    expect(answered?.tag?.id).toBeTruthy()
+    // The decoder's tag id goes with the ref, so the composer keeps one scan per tag.
+    expect(onScan).toHaveBeenCalledWith({ ref: { kind: 'tag_read', id: answered?.tag_read_id }, tagId: answered?.tag?.id })
     // The popover closes with the scan.
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Attach a tag scan' })).not.toBeInTheDocument())
   })
@@ -72,7 +82,7 @@ describe('TagScanPicker (#7905)', () => {
     const text = new TextEncoder().encode(JSON.stringify({ protocol: 'openspool', version: '1.0', type: 'PLA', color_hex: 'FF0000', brand: 'Generic' }))
     stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [{ recordType: 'mime', mediaType: 'application/json', data: text }] })
     await waitFor(() => expect(onScan).toHaveBeenCalledTimes(1))
-    expect(onScan.mock.calls[0]![0]).toEqual({ ref: { kind: 'tag_read', id: expect.stringMatching(UUID) } })
+    expect(onScan.mock.calls[0]![0]).toEqual({ ref: { kind: 'tag_read', id: expect.stringMatching(UUID) }, tagId: expect.any(String) })
     // Closing the popover stopped the scan.
     await waitFor(() => expect(stub.scanning).toBe(false))
   })
@@ -90,9 +100,10 @@ describe('TagScanPicker (#7905)', () => {
 
     await user.click(slots[0]!)
     await waitFor(() => expect(onScan).toHaveBeenCalledTimes(1))
-    const scan = onScan.mock.calls[0]![0] as { ref: { kind: string; id: string }; view: { id: string; source: string; ams_id: number; tray_id: number } }
+    const scan = onScan.mock.calls[0]![0] as { ref: { kind: string; id: string }; view: { id: string; tag_id: string; source: string; ams_id: number; tray_id: number }; tagId: string }
     expect(scan.ref).toEqual({ kind: 'tag_read', id: expect.stringMatching(UUID) })
     expect(scan.view).toMatchObject({ id: scan.ref.id, source: 'ams', ams_id: 0, tray_id: 0 })
+    expect(scan.tagId).toBe(scan.view.tag_id)
   })
 
   it("shows core's detail when the slot reports no tag (409 no_tag), and gives nothing", async () => {

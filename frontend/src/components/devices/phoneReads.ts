@@ -68,6 +68,8 @@ export function usePhones(methods: readonly DeviceMethod[]) {
     hidden: missing || !devices.data,
     /** Core serves no devices routes (404): there is no phone to call. */
     missing,
+    /** The list read failed with no list read before it (not a 404): no phone is known. */
+    failed: !missing && !!devices.error && !devices.data,
     devices: devices.data,
     usable,
     device: usable.find((one) => one.id === chosen) ?? usable[0],
