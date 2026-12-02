@@ -104,7 +104,7 @@ export type ToolServices = {
   maxInlineBytes?: number
   /**
    * The inline limit for an image a tool shows the model (#7745), read at each call
-   * (Settings → Assistant → Images); over it the image goes to the workspace
+   * (Settings › Assistant › Sessions & limits); over it the image goes to the workspace
    * (tools/imageResult.ts). Undefined: the default.
    */
   toolImageInlineMaxBytes?: (() => Promise<number>) | undefined
@@ -146,7 +146,7 @@ export type ToolServices = {
    */
   toolCallResults?: ((session: string, toolUseId: string) => Promise<CallToolResult | undefined>) | undefined
   /**
-   * Settings → Tools & plugins' overrides of these tools (#1953, plugins/builtInTools.ts):
+   * Settings › Tools & plugins' overrides of these tools (#1953, plugins/builtInTools.ts):
    * a raised or lowered tier or a disabled tool, from `ai_access` (#2171), read at each call. Every tool runs at its
    * own tier without it.
    */
@@ -310,7 +310,7 @@ export type RunReport = {
 export type ToolSpec<S extends z.ZodRawShape> = {
   name: string
   /**
-   * What a person calls the tool, for Settings → Tools & plugins and as the MCP `title`:
+   * What a person calls the tool, for Settings › Tools & plugins and as the MCP `title`:
    * short, sentence case, the action in plain words, proper names as written. Unique.
    */
   label: string
@@ -767,10 +767,10 @@ async function runJudgedByResult(
     effective = ctx.effective ?? (await effectiveTool(tool, ctx, args))
   } catch {
     // Fails closed: a database blip never runs a tool Settings disabled.
-    return refused(`${tool.name} is refused: its Settings → Tools & plugins entry cannot be read`)
+    return refused(`${tool.name} is refused: its Settings › Tools & plugins entry cannot be read`)
   }
   if (effective.disabled) {
-    return refused(`${tool.name} is disabled in Settings → Tools & plugins; the user can turn it back on there`)
+    return refused(`${tool.name} is disabled in Settings › Tools & plugins; the user can turn it back on there`)
   }
   if (!hasTier(ctx.principal, effective.risk)) {
     return refused(

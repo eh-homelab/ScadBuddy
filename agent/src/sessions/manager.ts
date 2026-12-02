@@ -731,7 +731,7 @@ export type SessionManagerDeps = {
       ledger?: Pick<SeamLedger, 'tierOf'>
       /** The turn's calls as activities (plan 2026-10-13 Step 9.2): how each starts, and the entry it was approved on. */
       activities?: { start: ToolCallStarter; approvalOf: (toolUseId: string) => CallApproval | undefined }
-      /** Settings → Tools & plugins' stored loadings (#838, harness/toolSearch.ts): which tools are sent upfront. */
+      /** Settings › Tools & plugins' stored loadings (#838, harness/toolSearch.ts): which tools are sent upfront. */
       loadings?: ToolLoadings
     },
   ) => Record<string, McpSdkServerConfigWithInstance>
@@ -752,7 +752,7 @@ export type SessionManagerDeps = {
    */
   prepareApproval?: (session: SessionRecord, turn: TurnPrincipal) => ApprovalPreparer
   /**
-   * Settings → Tools & plugins' overrides of the built-in tools (#1953,
+   * Settings › Tools & plugins' overrides of the built-in tools (#1953,
    * plugins/builtInTools.ts `BuiltInTools.policy`): read once per turn, as the
    * remote plugins are.
    */

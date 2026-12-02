@@ -93,9 +93,9 @@ it('says why a printer with no LAN link shows no slots', async () => {
   expect(
     await within(h2c).findByText('ScadBuddy has no LAN link to this printer, so it cannot read its slots.'),
   ).toBeInTheDocument()
-  expect(within(h2c).getByRole('link', { name: 'Link it in Settings → Printers' })).toHaveAttribute(
+  expect(within(h2c).getByRole('link', { name: 'Link it in Settings › Printers' })).toHaveAttribute(
     'href',
-    '/settings/printing#printers',
+    '/settings/printers/printers#printers',
   )
   expect(within(h2c).queryAllByRole('button', { name: /slot/ })).toHaveLength(0)
   expect(within(h2c).queryByRole('alert')).toBeNull()
@@ -179,9 +179,9 @@ it('says when there are no printers, and where to add one', async () => {
   renderPage(<PrintersPage />)
 
   expect(await screen.findByText('ScadBuddy knows no printers yet.')).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'Add one in Settings → Printers' })).toHaveAttribute(
+  expect(screen.getByRole('link', { name: 'Add one in Settings › Printers' })).toHaveAttribute(
     'href',
-    '/settings/printing#printers',
+    '/settings/printers/printers#printers',
   )
 })
 

@@ -82,7 +82,7 @@ export function AccountMenu() {
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
-          <Link to="/settings/system#signed-in-sessions">Signed-in sessions</Link>
+          <Link to="/settings/access/sessions#signed-in-sessions">Signed-in sessions</Link>
         </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => {

@@ -384,7 +384,7 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   // answer links it there.
   storefront_listing_draft: () => [],
   storefront_listing_publish: () => [],
-  // A hosted plugin (#6938) is a record of its own, in Settings → Tools & plugins → Hosted
+  // A hosted plugin (#6938) is a record of its own, in Settings › Tools & plugins › Hosted
   // plugins; its package's pin is reviewed there too.
   hosted_plugin_create: () => [],
   hosted_plugin_update: () => [],

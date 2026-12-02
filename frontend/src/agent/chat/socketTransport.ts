@@ -44,7 +44,7 @@ export const SIGNED_OUT_MESSAGE = 'Signed out of ScadBuddy. Sign in to reconnect
 
 export const REFUSED_MESSAGE =
   'The assistant keeps refusing the connection. It only accepts ScadBuddy opened at its public ' +
-  'HTTPS address (not a LAN IP or plain http); open it there, or see Settings → Assistant. Retrying…'
+  'HTTPS address (not a LAN IP or plain http); open it there, or see Settings › Assistant. Retrying…'
 
 /** Frames that stop something: queued apart from, and sent before, the rest. */
 const CONTROL: ReadonlySet<ClientMessage['type']> = new Set(['session.interrupt'])

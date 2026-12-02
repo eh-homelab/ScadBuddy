@@ -85,8 +85,8 @@ describe('the browser_* tools match the tab catalogue (frontend catalog.ts)', ()
     return out
   }
 
-  it('name every Settings area in navigate, as the tab does', async () => {
-    const AREAS = ['general', 'printing', 'library', 'assistant', 'tools', 'mcp', 'audits', 'system']
+  it('name every Settings group in navigate, as the tab does', async () => {
+    const AREAS = ['printers', 'printing', 'bambuddy', 'filament', 'shop', 'library', 'assistant', 'tools', 'access', 'system']
     const { TOOLS } = await frontendBridgeCatalog()
     for (const a of AREAS) {
       expect(tool('browser_navigate').description).toContain(`"/settings/${a}"`)

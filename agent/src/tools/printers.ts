@@ -47,7 +47,7 @@ const ROW_FIELDS =
 /** Where a LAN link is made: by the user in Settings, or by the sync from Bambuddy's code (#4798). */
 const LAN_IN_SETTINGS =
   ' A user links a printer over the LAN in Settings > Printers, where they type its access code: ask the ' +
-  'user to do it there (open the page with browser_navigate to /settings#printers), and never ask for the ' +
+  'user to do it there (open the page with browser_navigate to /settings/printers/printers#printers), and never ask for the ' +
   'code in chat. The one tool that makes a LAN link is sync_printers_from_bambuddy (outward, approved), which ' +
   "fills an empty link from Bambuddy's address and access code when Bambuddy gives the code, and moves a " +
   "link that follows Bambuddy's address when that address changes."

@@ -343,11 +343,11 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     ] as const
   ).map((operation) => ({
     operation,
-    reason: "Settings → Payments (#4957): a person connects, disconnects and chooses a provider; its credentials are never an agent's.",
+    reason: "Settings › Shop › Payments (#4957): a person connects, disconnects and chooses a provider; its credentials are never an agent's.",
   })),
   {
     operation: 'GET /api/v1/payments/providers/{provider}/webhook',
-    reason: 'Settings → Payments (#8676): the webhook address the provider holds, beside the one ScadBuddy expects, for the person who fixes it at the provider.',
+    reason: 'Settings › Shop › Payments (#8676): the webhook address the provider holds, beside the one ScadBuddy expects, for the person who fixes it at the provider.',
   },
   ...(
     [
@@ -358,7 +358,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     ] as const
   ).map((operation) => ({
     operation,
-    reason: "Settings → Storefront mail (#5283): a person sets the shop's SMTP password and reads the server's state; the password is sealed and never an agent's.",
+    reason: "Settings › Shop › Customer mail (#5283): a person sets the shop's SMTP password and reads the server's state; the password is sealed and never an agent's.",
   })),
   ...(
     [
@@ -372,7 +372,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     ] as const
   ).map((operation) => ({
     operation,
-    reason: "Settings → Payments' bank account (#4961): a person links it in Plaid Link in their own browser; the Plaid keys and the link are never an agent's.",
+    reason: "Settings › Shop › Payments' bank account (#4961): a person links it in Plaid Link in their own browser; the Plaid keys and the link are never an agent's.",
   })),
   ...(
     [
@@ -820,7 +820,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     operation: 'DELETE /api/v1/hosted-plugins/{name}',
     reason:
       "Deleting a hosted plugin deletes its versions and its package, so it leaves every feed and the assistant (spec " +
-      "2026-11-21 §6.3). The spec gives the assistant no tool for it (§6.2): it is a person's, in Settings → Tools & " +
+      "2026-11-21 §6.3). The spec gives the assistant no tool for it (§6.2): it is a person's, in Settings › Tools & " +
       'plugins → Hosted plugins.',
   },
   {
@@ -832,7 +832,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   {
     operation: 'GET /api/v1/hosted-plugins/{name}/versions',
     reason:
-      "A hosted plugin's published versions, newest first, for the Versions list in Settings → Tools & plugins → " +
+      "A hosted plugin's published versions, newest first, for the Versions list in Settings › Tools & plugins › " +
       'Hosted plugins (#6937). The spec gives the assistant no versions tool (2026-11-21 §6.2): an offer always ' +
       "takes the plugin's latest_version (§6.3), which the plugin's own read answers.",
   },
@@ -850,9 +850,9 @@ export const PENDING_ROUTES: readonly { operation: string; pr: number; tool: str
 ]
 
 const CAPABILITIES_READ =
-  "Settings → Tools & plugins' view for the user; an agent learns its own tools from the tool list it is offered"
+  "Settings › Tools & plugins' view for the user; an agent learns its own tools from the tool list it is offered"
 const CAPABILITIES_WRITE =
-  "A settings write the user makes from the UI in Settings → Tools & plugins; the page's own assistant reaches it only through the browser bridge (#4208)"
+  "A settings write the user makes from the UI in Settings › Tools & plugins; the page's own assistant reaches it only through the browser bridge (#4208)"
 
 /**
  * The agent service's own routes that an agent needs a tool for (spec 2026-10-01 §6.6,
@@ -897,7 +897,7 @@ export const AGENT_ROUTES: readonly { route: string; tool?: string; reason?: str
   ...['GET /api/v1/ai/settings/push-services', 'PUT /api/v1/ai/settings/push-services'].map((route) => ({
     route,
     reason:
-      'Which push services the agent may POST to, a person\'s setting in Settings → Assistant → Notifications; ' +
+      'Which push services the agent may POST to, a person\'s setting in Settings › Assistant › Memory & notifications; ' +
       'an agent must not widen where the service sends requests.',
   })),
   // Notification channels (#815 §3, routes/notifyChannels.ts).
@@ -910,10 +910,10 @@ export const AGENT_ROUTES: readonly { route: string; tool?: string; reason?: str
   ].map((route) => ({
     route,
     reason:
-      "Where the assistant's notifications go (ntfy, Home Assistant), set by the person in Settings → Assistant → " +
+      "Where the assistant's notifications go (ntfy, Home Assistant), set by the person in Settings › Assistant → " +
       "Notifications; an agent must not choose where the service sends, or read the channels' tokens.",
   })),
-  // Settings → Tools & plugins (#2171).
+  // Settings › Tools & plugins (#2171).
   ...['GET /api/v1/ai/capabilities', 'GET /api/v1/ai/capabilities/{source}', 'GET /api/v1/ai/capabilities/{source}/items/{item}'].map(
     (route) => ({ route, reason: CAPABILITIES_READ }),
   ),
@@ -940,12 +940,12 @@ export const AGENT_ROUTES: readonly { route: string; tool?: string; reason?: str
   ),
   {
     route: 'GET /api/v1/ai/plugin-feeds/{feed}',
-    reason: "Settings → MCP access' view of the feed and its setup snippet, for the person to copy into Claude Code.",
+    reason: "Settings › Access & security › MCP access' view of the feed and its setup snippet, for the person to copy into Claude Code.",
   },
   ...['PUT /api/v1/ai/plugin-feeds/{feed}/packages/{name}', 'DELETE /api/v1/ai/plugin-feeds/{feed}/packages/{name}'].map((route) => ({
     route,
     reason:
-      "Settings → MCP access' choice of which packages the feed lists to every outside client (#6936): a settings write from the " +
+      "Settings › Access & security › MCP access' choice of which packages the feed lists to every outside client (#6936): a settings write from the " +
       'ScadBuddy UI only, as installing and approving a package are.',
   })),
   {

@@ -185,7 +185,7 @@ fill read none. Bambuddy's presets come in three ways only, each reading `GET
 while `filament_sync.presets` is `bb_to_sb` or `two_way` (a binding that names a Bambuddy
 local preset is moved to a ScadBuddy preset made from it, and a preset made in Bambuddy
 takes a new version when Bambuddy edits it); the one-time import, whatever the direction
-(`POST /filament/presets/bambuddy-import`, Settings → Printing → Filament's "Import presets
+(`POST /filament/presets/bambuddy-import`, Settings › Filament's "Import presets
 from Bambuddy now", agent `filament_bambuddy_presets_import`); and the API's start, which
 adopts every binding that still names a Bambuddy local id (`adopt_at_start`), unless the
 links are another Bambuddy's. A binding left naming one is an error the print dialog shows
@@ -298,7 +298,7 @@ and written to the printer over ScadBuddy's own LAN link: MQTT `extrusion_cali_*
 (`backend/scadbuddy/printers/lan_commands.py`) run by the `LanCommand` workflow
 (`backend/scadbuddy/workflows/lan_command.py`), routes
 `backend/scadbuddy/api/printer_kprofiles.py`. They are shown on the printer's card in
-Settings → Printers (closed until opened: each read asks the printer). The printer must be
+Settings › Printers (closed until opened: each read asks the printer). The printer must be
 linked over the LAN (409 `not_lan_linked`) and heard from lately (409 `printer_offline`).
 Set, batch set and delete take an `Idempotency-Key`: a key sent again joins the run it
 started or reads its outcome, so the command reaches the printer once; a write the printer
@@ -311,8 +311,8 @@ A printer's AMS slots (#7153, moved off Bambuddy by #7276, same plan, Task 8) ar
 the printer's latest LAN report, and shown on the Printers page (`/printers`,
 `frontend/src/pages/PrintersPage.tsx`, #8948): one card per printer
 (`frontend/src/components/printers/PrinterCard.tsx`), with its nozzles and a swatch per slot.
-Settings → Printers keeps the K-profiles and links to the printer's card. A printer with no LAN
-link shows no slots, only a line that says why and a link to Settings → Printers: its slots
+Settings › Printers keeps the K-profiles and links to the printer's card. A printer with no LAN
+link shows no slots, only a line that says why and a link to Settings › Printers: its slots
 come only from a LAN report, and ScadBuddy reads no new data from Bambuddy. This is a ruled
 change from the spec (`docs/superpowers/specs/2026-11-30-printers-page-slots-design.md`), which
 showed such slots read-only.
@@ -677,7 +677,7 @@ ledger expected). The effective empty weight is the spool's insert type's, else 
 (`filament/empty_weight.py`); a reading sent alone on a spool with none is refused, 422
 `no_empty_weight`, and one under the empty weight 422 `reading_below_empty`. The ledger's rules do not change: the weighing's filament anchors as
 before. The spool carries the newest weighing's drift as `last_drift_g` and `drift_notice`
-when it is at or over Settings → Filament → "Drift notice at, grams" (10 by default). The
+when it is at or over Settings › Filament › "Drift notice at, grams" (10 by default). The
 spool page's Weight section says it in a sentence ("Weighed 1180 g on 25 Nov 2026: filament
 980 g + spool 200 g (Plastic, placeholder). The ledger expected 992 g. The scale found 12 g
 less than the prints accounted for."), the timeline says "reading 1180 g, spool 200 g, 12 g
@@ -1143,9 +1143,9 @@ A catalog value and a catalog colour say where they come from and how exact they
   - its routes (`frontend/src/App.tsx:121-138`);
   - `frontend/src/pages/filament/FilamentPage.tsx:45`, `SpoolPage.tsx:418`;
   - `frontend/src/components/filament/`;
-  - Settings → Printing → Filament (`frontend/src/pages/settings/sections/filament.tsx:911`);
+  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx:911`);
   - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:477`) and its tray question (`frontend/src/components/print/TrayQuestion.tsx`);
-  - a printer's K-profiles on its card in Settings → Printers (`frontend/src/components/settings/PrinterKProfiles.tsx:83`);
+  - a printer's K-profiles on its card in Settings › Printers (`frontend/src/components/settings/PrinterKProfiles.tsx:83`);
   - a printer's AMS slots on the Printers page (`frontend/src/pages/PrintersPage.tsx`, `frontend/src/components/printers/`).
 - Core: `backend/scadbuddy/filament/`:
   - the SB spools a print reads: `inventory.py` (`read_sb_spools` at `:957`, `reconcile_trays` at `:453`);

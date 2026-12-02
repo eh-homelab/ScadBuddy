@@ -40,7 +40,7 @@ describe('filamentLinks (#6869)', () => {
     expect(filamentLinks.scan).toBe('/scan')
     expect(filamentLinks.copySpool('a b')).toBe('/filament/spools/new?copy=a+b')
     expect(filamentLinks.newType).toBe('/filament/types/new')
-    expect(filamentLinks.printers).toBe('/settings/printing#printers')
+    expect(filamentLinks.printers).toBe('/settings/printers/printers#printers')
   })
 
   it('names each list', () => {

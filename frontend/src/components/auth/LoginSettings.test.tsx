@@ -8,7 +8,7 @@ import { renderPage } from '../../test/utils'
 import { LoginSettings } from './LoginSettings'
 import { SignedInSessions } from './SignedInSessions'
 
-// #4975 — Settings → System → Sign-in and Signed-in sessions, against src/mocks/features/auth.ts.
+// #4975 — Settings › Access & security › Sign-in and Signed-in sessions, against src/mocks/features/auth.ts.
 
 describe('LoginSettings', () => {
   it('shows the deployment’s issuer and client id, read-only', async () => {

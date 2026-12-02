@@ -110,7 +110,7 @@ describe('the location page', () => {
     open(L.H2C)
     expect(await screen.findByRole('heading', { level: 1, name: '3DP-31B-598' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'H2C AMS-A' })).toHaveAttribute('href', `/filament/locations/${L.AMS_A}`)
-    expect(screen.getByRole('link', { name: 'Printer settings' })).toHaveAttribute('href', '/settings/printing#printers')
+    expect(screen.getByRole('link', { name: 'Printer settings' })).toHaveAttribute('href', '/settings/printers/printers#printers')
     expect(screen.getByRole('link', { name: "Print this printer's labels" })).toHaveAttribute('href', `/filament/labels?printers=${H2C.printer_id}`)
   })
 

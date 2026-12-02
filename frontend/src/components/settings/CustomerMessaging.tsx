@@ -80,7 +80,7 @@ const FIELDS: { id: keyof Form; label: string; hint: string }[] = [
 ]
 
 /**
- * #5660 (spec 2026-11-08-order-notify-customer-design.md §4) — Settings → Orders' customer
+ * #5660 (spec 2026-11-08-order-notify-customer-design.md §4) — Settings › Shop › Orders' customer
  * messages: the one messaging plugin tool the assistant sends an order's messages through
  * (`orders_customer_messaging`). Save checks the binding against the plugin's tool first
  * (the agent's check route) and saves only one that fits; "Send a test" sends one real message

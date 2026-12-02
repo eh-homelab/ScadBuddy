@@ -24,7 +24,7 @@ import { LoadingLines, SettingBody, SettingCard } from './form'
 import { Spinner } from '../ui/spinner'
 
 /**
- * Settings → Tools & plugins → Remote MCP plugins (#297, #464, #2171): remote MCP servers the
+ * Settings › Tools & plugins › Remote MCP plugins (#297, #464, #2171): remote MCP servers the
  * assistant reaches through the agent's loopback forwarder (agent/src/routes/plugins.ts). The
  * secret is write-only: the server shows the header name and the value's last four characters.
  *

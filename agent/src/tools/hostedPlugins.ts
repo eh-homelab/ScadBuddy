@@ -6,7 +6,7 @@ import { ok } from './call.js'
 import { defineTool, json, type Tool, type ToolContext, ToolError } from './registry.js'
 
 // #6938 (spec 2026-11-21 §6.2, §6.3): the assistant writes and publishes a hosted plugin, a
-// Claude plugin kept in ScadBuddy as a draft of files (Settings → Tools & plugins → Hosted
+// Claude plugin kept in ScadBuddy as a draft of files (Settings › Tools & plugins › Hosted
 // plugins). The tools call the API's `api` routes `/api/v1/hosted-plugins` with the agent's
 // service credential, as every tool calls the API (`ctx.backend`); those routes take it
 // (backend auth/routes.py `would_refuse`: a Service with scope `api`).
@@ -151,7 +151,7 @@ export const hostedPluginTools: readonly Tool[] = [
     name: 'hosted_plugin_list',
     label: 'List hosted plugins',
     description:
-      'List the hosted plugins (Claude plugins written in ScadBuddy, Settings → Tools & plugins → Hosted plugins), or, ' +
+      'List the hosted plugins (Claude plugins written in ScadBuddy, Settings › Tools & plugins › Hosted plugins), or, ' +
       "with `name`, read one: its details, its draft's files (path, size, sha256, executable) with the caps, and its " +
       'draft against its latest published version (`draft_diff`). A plugin holds only skills/, agents/ and commands/; ' +
       'its .claude-plugin/plugin.json is generated at publish. Read a file with hosted_plugin_file_read.',
@@ -317,7 +317,7 @@ export const hostedPluginTools: readonly Tool[] = [
     description:
       "Publish a hosted plugin's draft as its next numbered version, then offer that version to the assistant: an " +
       'install when no package has its name, else a re-pin into the pending pin. A person approves this call first, and ' +
-      'nothing loads until a person also approves the version in Settings → Tools & plugins. The draft is checked: 422 ' +
+      'nothing loads until a person also approves the version in Settings › Tools & plugins. The draft is checked: 422 ' +
       '`draft-invalid` lists every problem. A draft equal to the latest version publishes nothing, and that version is ' +
       'offered when no pin names it yet (so a call again after a failed offer offers it).',
     input: z.object({ name, draft: draftDigest.optional() }),
@@ -389,7 +389,7 @@ export const hostedPluginTools: readonly Tool[] = [
         const advice = refusal
           ? 'the package was refused, so a call again fails the same way: fix the draft (or, for a name another package has, ' +
             'tell the person) before you publish again'
-          : 'call hosted_plugin_publish again, or use Offer in Settings → Tools & plugins → Hosted plugins'
+          : 'call hosted_plugin_publish again, or use Offer in Settings › Tools & plugins › Hosted plugins'
         throw new ToolError(`${what} offering it to the assistant failed; ${advice}`, status, (err as Error).message)
       }
       return json({
@@ -397,7 +397,7 @@ export const hostedPluginTools: readonly Tool[] = [
         published,
         offered: current ? 're-pinned' : 'installed',
         package: packageState(offered),
-        next: 'A person approves the version in Settings → Tools & plugins before it loads.',
+        next: 'A person approves the version in Settings › Tools & plugins before it loads.',
       })
     },
   }),

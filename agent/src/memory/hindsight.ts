@@ -126,7 +126,7 @@ export const DEFAULT_RECALL_TAGS_MATCH: TagsMatch = 'any'
  * The longest recall query sent, in characters (code points): the start of the redacted
  * query is kept, as the Claude Code Hindsight plugin does (`recallMaxQueryChars`, env
  * `HINDSIGHT_RECALL_MAX_QUERY_CHARS`, `query[:max]`), with the same default of 800 and
- * `0` for no cut. Settings → Assistant plugins sets it (`ai_settings`
+ * `0` for no cut. Settings › Assistant › Memory & notifications sets it (`ai_settings`
  * `memory_recall_max_query_chars`, routes/memorySettings.ts), read at each turn.
  *
  * The bank has its own limit in tokens, `HINDSIGHT_API_RECALL_MAX_QUERY_TOKENS` (default

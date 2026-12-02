@@ -10,7 +10,7 @@ import { refreshAuthSession } from '../../lib/signIn'
 import { LoadingLines, SwitchField } from '../settings/form'
 import { Spinner } from '../ui/spinner'
 
-// #4975 — Settings → System → Sign-in (spec 2026-11-01 §9.2; D1, D3, D7): ScadBuddy's own
+// #4975 — Settings › Access & security › Sign-in (spec 2026-11-01 §9.2; D1, D3, D7): ScadBuddy's own
 // login through an OIDC issuer. While SCADBUDDY_AUTH_MODE is off nobody is refused for not
 // signing in; a signed-in person is shown in the header.
 

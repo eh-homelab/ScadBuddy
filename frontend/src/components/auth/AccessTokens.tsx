@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { timeAgo } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
 
-// #4975 phase 6 — Settings → System → Access tokens (spec 2026-11-01 §7.5; D6): a signed-in
+// #4975 phase 6 — Settings › Access & security › Tokens (spec 2026-11-01 §7.5; D6): a signed-in
 // person's personal access tokens, for bambuddy-fs and the Go client. A new token is shown
 // once, here; ScadBuddy keeps only its SHA-256. `read` reaches every read, `write` every
 // change; neither reaches what only a person does in the browser. `fleet` (#8041) is fleetd's:

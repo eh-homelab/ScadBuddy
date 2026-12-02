@@ -9,7 +9,7 @@ import { LoadingLines, SwitchField } from './settings/form'
 import { Spinner } from './ui/spinner'
 import { fetchNotingSignedOut } from '../lib/signedOut'
 
-// Settings → MCP access → OIDC sign-in (#262). Talks to the agent service's
+// Settings › Access & security › MCP access › OIDC sign-in (#262). Talks to the agent service's
 // /api/v1/ai/mcp/oidc (agent/src/routes/mcpAuth.ts), which the ingress routes to
 // the agent (AI spec §4.2). That API is not in the backend's OpenAPI document, so
 // the shapes are declared here. Nothing in it is secret.
@@ -193,8 +193,8 @@ export function McpOidcSettings() {
       {/* #4975 D1: ScadBuddy's own login keeps its client ID with the backend's sign-in. */}
       <p className="text-xs text-muted-foreground">
         ScadBuddy&rsquo;s own sign-in, and its client ID, are set in{' '}
-        <Link to="/settings/system#sign-in" className="underline">
-          Settings → System → Sign-in
+        <Link to="/settings/access/sign-in#sign-in" className="underline">
+          Settings › Access & security › Sign-in
         </Link>
         .
       </p>

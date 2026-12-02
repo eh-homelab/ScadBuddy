@@ -267,7 +267,7 @@ describe('Skill, Agent and the built-ins by access per call (#4757)', () => {
     expect(await ask('Skill', 't', { skill: 'pa:jot' })).toMatchObject({ behavior: 'allow' })
     await access.setItem(PA, 'skill:jot', 'off')
     // One sentence naming the item, not the Skill tool (#4757 review I1).
-    const said = 'skill "jot" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there'
+    const said = 'skill "jot" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there'
     expect(await ask('Skill', 't', { skill: 'pa:jot' })).toMatchObject({ behavior: 'deny', message: said })
     expect(await ask('Skill', 't', { skill: 'jot' })).toMatchObject({ behavior: 'deny', message: said })
     expect(await hook('Skill', 'toolu_s', { skill: 'pa:jot' })).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: said } })
@@ -281,7 +281,7 @@ describe('Skill, Agent and the built-ins by access per call (#4757)', () => {
     for (const name of ['scadbuddy:model-author', 'model-author']) {
       expect(await ask('Agent', 't', { subagent_type: name, prompt: 'p' })).toMatchObject({
         behavior: 'deny',
-        message: `subagent "model-author" of ScadBuddy's own plugin is switched off in Settings → Tools & plugins; the user can turn it back on there`,
+        message: `subagent "model-author" of ScadBuddy's own plugin is switched off in Settings › Tools & plugins; the user can turn it back on there`,
       })
       expect(await ask('Task', 't', { subagent_type: name, prompt: 'p' })).toMatchObject({ behavior: 'deny' })
     }
@@ -309,7 +309,7 @@ describe('Skill, Agent and the built-ins by access per call (#4757)', () => {
     await access.setEnabled(BUILTIN_SOURCES.ownPlugin, false)
     expect(await ask('Agent', 't', { subagent_type: 'scadbuddy:printer', prompt: 'p' })).toMatchObject({
       behavior: 'deny',
-      message: "ScadBuddy's own plugin is switched off in Settings → Tools & plugins; the user can turn it back on there",
+      message: "ScadBuddy's own plugin is switched off in Settings › Tools & plugins; the user can turn it back on there",
     })
     expect(await ask('Skill', 't', { skill: 'pa:wave' })).toMatchObject({ behavior: 'allow' })
     await access.setEnabled(PA, false)

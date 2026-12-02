@@ -16,7 +16,7 @@ import { memoryPackages, packageView } from './support/memoryPackages.js'
 import { MemoryCredentials } from './support/memoryCredentials.js'
 
 // /api/v1/ai/capabilities (#2171, Task 5): the tree over the built-in sources and the
-// remote plugins, read and set from Settings → Tools & plugins.
+// remote plugins, read and set from Settings › Tools & plugins.
 
 const UI = { host: 'scadbuddy.example', origin: 'https://scadbuddy.example', 'x-forwarded-proto': 'https', 'content-type': 'application/json' }
 const READ = { host: 'scadbuddy.example', 'x-forwarded-proto': 'https', 'sec-fetch-site': 'same-origin' }

@@ -12,7 +12,7 @@ for (const [width, height] of [
 ] as const) {
   test(`a logged replacement moves the actual and its confidence at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height })
-    await page.goto('/settings/printing#orders')
+    await page.goto('/settings/shop/orders#orders')
     await page.getByRole('button', { name: 'Machine rate of Garage' }).click()
     const panel = page.getByRole('region', { name: 'Machine rate of Garage' })
     const inputs = panel.getByRole('form', { name: 'Machine rate inputs of Garage' })
@@ -85,7 +85,7 @@ for (const [width, height] of [
   // #6665 (spec §5, §9): "Read from Bambuddy" on a linked printer, its refusal in plain words.
   test(`reads the maintenance log from Bambuddy at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height })
-    await page.goto('/settings/printing#orders')
+    await page.goto('/settings/shop/orders#orders')
     await page.getByRole('button', { name: 'Machine rate of 3DP-31B-598' }).click()
     const panel = page.getByRole('region', { name: 'Machine rate of 3DP-31B-598' })
     const inputs = panel.getByRole('form', { name: 'Machine rate inputs of 3DP-31B-598' })
