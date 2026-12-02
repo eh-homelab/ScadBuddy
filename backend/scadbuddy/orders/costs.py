@@ -16,15 +16,18 @@ Go's ``cost`` for each use's spool and grams (`InventoryCore.costs`, one call fo
 attempt of the rows read; a use of 0 g costs 0 and is not asked). Only an order in the
 shop's currency, which Go prices in, is asked; any other keeps the quote or the book.
 When Go refuses a call's queries, each attempt is asked alone, so the others keep their
-answers. Else its grams are priced at the quote's own price per gram (its
-filament lines over its grams, ``quote``), else at the price book's ``cost_per_kg`` of the
+answers; the first call and these share one ``COST_READ_SCHEDULE_TO_CLOSE``, each later
+call gets only what is left of it, and an attempt with none left is unpriced. Else its
+grams are priced at the quote's own price per gram (its filament lines over its grams,
+``quote``), else at the price book's ``cost_per_kg`` of the
 item's colour slots' filaments, weighted by the quote's grams per slot when known and
 equally otherwise (``book``), marked ``estimated``. A ``quote`` filament is ``estimated`` too
 when its grams are, or when the attempt had spools to price and Go did not price them all
 (Go out of reach, a refused query, a spool with no cost, or an answer in another currency
-than the order's). A request's `Pricer` waits on Go out of reach once, then stops asking;
-Go out of reach is logged once per request (by `InventoryCore.costs`), and any other
-failure once (by the `Pricer`). The read does not fail. Its seconds
+than the order's). A request's `Pricer` waits on Go out of reach once, then stops asking,
+and every `Pricer` of the process stops asking for ``GO_DOWN_MEMO`` after it; Go out of
+reach is logged by `InventoryCore.costs` each time it is asked, and any other failure once
+a request (by the `Pricer`). The read does not fail. Its seconds
 (``actual_seconds``, else the quote's seconds times the units, ``estimated``) are priced at
 the quote's ``machine_time`` line over its seconds, else at today's machine rate of the
 printer it printed on (#4625; a printer merged away since by the serial it kept; a
@@ -63,13 +66,16 @@ beside the sums and never added to them (``bambuddy/costs.py``).
 
 The orders list's margins (§6.2, #5327) are ``order_margins``: the same ``_order_costs`` as
 the order's own read, over rows read once for every order of the page, one Go call for
-the page's spools (one per attempt more when Go refuses it), and no Bambuddy call.
+the page's spools (one per attempt more when Go refuses it, within the first call's
+deadline), and no Bambuddy call.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 from collections.abc import Sequence
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -129,6 +135,44 @@ MarginState = Literal["ok", "thin", "loss", "unknown"]
 FilamentBasis = Literal["spools", "quote", "book"]
 
 
+#: How long every `Pricer` of the process answers 503 at once, without asking Go, after a
+#: call found Go out of reach; a call that Go answers ends it sooner.
+GO_DOWN_MEMO = timedelta(seconds=30)
+
+#: The clock the read's deadline and ``GO_DOWN_MEMO`` are measured on, in seconds.
+_clock = time.monotonic
+
+
+class _GoDown:
+    """When Go was last found out of reach, for every `Pricer` of the process."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._until: float | None = None
+
+    def down(self) -> bool:
+        with self._lock:
+            if self._until is not None and _clock() >= self._until:
+                self._until = None
+            return self._until is not None
+
+    def mark(self) -> None:
+        with self._lock:
+            self._until = _clock() + GO_DOWN_MEMO.total_seconds()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._until = None
+
+
+_go_down = _GoDown()
+
+
+def forget_go_down() -> None:
+    """Forget that Go was found out of reach (for tests)."""
+    _go_down.clear()
+
+
 class SpoolCosts(Protocol):
     """What the read asks of Go (`InventoryCore.costs`)."""
 
@@ -143,9 +187,10 @@ class Pricer:
     runs on the loop this is made on, and the thread waits for it. Made on that loop, once
     per request. After a call fails for any reason but Go refusing its queries
     (`CostRefusedError`), each later call raises 503 ``inventory_unavailable`` at once, so
-    a request waits on Go out of reach once. The first failure `InventoryCore.costs` does
-    not log itself (it logs Go out of reach) is logged here, by its type, once, after
-    ``unpriced``, what the failure leaves unpriced."""
+    a request waits on Go out of reach once. After Go out of reach (503), every `Pricer` of
+    the process does the same for ``GO_DOWN_MEMO``, or until a call Go answers. The first
+    failure `InventoryCore.costs` does not log itself (it logs Go out of reach) is logged
+    here, by its type, once, after ``unpriced``, what the failure leaves unpriced."""
 
     def __init__(
         self, core: SpoolCosts, unpriced: str = "the spools that printed are unpriced"
@@ -156,8 +201,12 @@ class Pricer:
         self._down = False
         self._logged = False
 
-    def __call__(self, queries: Sequence[CostQuery]) -> list[CostAnswer]:
-        if self._down:
+    def __call__(
+        self,
+        queries: Sequence[CostQuery],
+        schedule_to_close: timedelta = COST_READ_SCHEDULE_TO_CLOSE,
+    ) -> list[CostAnswer]:
+        if self._down or _go_down.down():
             raise unavailable("ScadBuddy's costing service did not answer. Try again.")
         try:
             asyncio.get_running_loop()
@@ -166,17 +215,21 @@ class Pricer:
         else:
             # Waiting here would block the loop the call needs.
             raise RuntimeError("a spool pricer is called on the event loop")
-        call = self._core.costs(list(queries), schedule_to_close=COST_READ_SCHEDULE_TO_CLOSE)
+        call = self._core.costs(list(queries), schedule_to_close=schedule_to_close)
         try:
-            return asyncio.run_coroutine_threadsafe(call, self._loop).result()
+            answers = asyncio.run_coroutine_threadsafe(call, self._loop).result()
         except CostRefusedError as error:
             self._log(error)
             raise
         except Exception as error:
             self._down = True
-            if not (isinstance(error, ApiError) and error.status == 503):
+            if isinstance(error, ApiError) and error.status == 503:
+                _go_down.mark()
+            else:
                 self._log(error)
             raise
+        _go_down.clear()
+        return answers
 
     def _log(self, error: Exception) -> None:
         if not self._logged:
@@ -191,12 +244,15 @@ def spool_pricer(
     return Pricer(core, unpriced)
 
 
-def _ask(prices: Pricer, queries: Sequence[CostQuery]) -> list[CostAnswer | None]:
-    """``prices(queries)``, or ``None`` for each query when the call fails."""
+def _ask(
+    prices: Pricer, queries: Sequence[CostQuery], schedule_to_close: timedelta
+) -> list[CostAnswer | None]:
+    """``prices(queries)`` within ``schedule_to_close``, or ``None`` for each query when the
+    call fails."""
     if not queries:
         return []
     try:
-        return list(prices(queries))
+        return list(prices(queries, schedule_to_close))
     except Exception:
         return [None] * len(queries)
 
@@ -409,7 +465,8 @@ class _Rows:
     """The orders' rows (``OrderStore.cost_rows``), each table read once for every order,
     and the price book, read only when an item needs it and then once for them all. With
     ``prices``, the spools that printed the attempts of the orders in ``shop_currency``
-    (the currency Go prices in), priced by Go in one call."""
+    (the currency Go prices in), priced by Go in one call (one per attempt more when Go
+    refuses it, all within ``COST_READ_SCHEDULE_TO_CLOSE``)."""
 
     def __init__(
         self,
@@ -461,6 +518,7 @@ class _Rows:
             spans.append((order, attempt, start, len(queries)))
         answers: list[CostAnswer | None] = []
         if queries:
+            deadline = _clock() + COST_READ_SCHEDULE_TO_CLOSE.total_seconds()
             try:
                 answers = list(prices(queries))
             except CostRefusedError:
@@ -470,7 +528,12 @@ class _Rows:
                 else:
                     # Ask each attempt alone: one that Go refuses leaves the others priced.
                     for _, _, start, end in spans:
-                        answers.extend(_ask(prices, queries[start:end]))
+                        left = deadline - _clock()
+                        if left <= 0:
+                            answers.extend([None] * (end - start))
+                        else:
+                            asked = queries[start:end]
+                            answers.extend(_ask(prices, asked, timedelta(seconds=left)))
             except Exception:
                 # The pricer logged it; the read falls back and does not fail.
                 answers = [None] * len(queries)
