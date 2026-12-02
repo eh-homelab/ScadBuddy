@@ -663,7 +663,7 @@ A person starts Claude Code in a tmux session on a fleet machine, or types into 
 pane, through a queue of commands that the machine's fleetd runs (#9413, `internal/fleet/tmux.go`,
 migration `20261201T1540Z_fleet_tmux_commands.sql`, spec
 `docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`). Four stored settings gate it,
-each off by default and changed only by a person (Settings → Administration):
+each off by default and changed only by a person (Settings › System › Administration):
 `fleet_tmux_spawn`, `fleet_tmux_send`, `fleet_tmux_any_person` (any person may command any
 machine; else only the person whose token registered it, 403 `tmux-not-allowed`) and
 `fleet_remote_control_after_rotation`. A command while its setting is off is 409 `tmux-off`.
