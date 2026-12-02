@@ -287,6 +287,17 @@ public static class NfcVMemory
 			? null
 			: "The tag's last weight write did not end. Tap the tag again so the app can settle it, then try again. Nothing was written.";
 
+	/// <summary>
+	/// True when a tap settles an NFC-V tag's kept journal (<c>NfcVTag.Settle</c>) as it arrives, so
+	/// one tap settles once. A device call takes a tap before the page's pending write. A tap that
+	/// goes to a device call (<paramref name="toCall"/>) or to the page's scan settles in
+	/// <c>NfcBridge.ReadTagFor</c>: <c>DeviceMethods</c> <c>NfcRead</c> and <c>NfcWrite</c> and
+	/// <c>TaskReads.ReadTag</c> read the tag through it before they use it. A tap that goes to the
+	/// page's pending write (<paramref name="toPendingWrite"/>) reads nothing first, so it settles
+	/// as it arrives.
+	/// </summary>
+	public static bool SettlesAtTap(bool toCall, bool toPendingWrite) => !toCall && toPendingWrite;
+
 	/// <summary>The Preferences key of a UID's journal.</summary>
 	public static string JournalKey(string uidHex) => "scadbuddy.nfcv.journal." + Hex(uidHex).ToUpperInvariant();
 }

@@ -212,6 +212,18 @@ public class NfcVMemoryTests
 	}
 
 	[Fact]
+	public void OneTapSettlesAJournalOnce()
+	{
+		// The page's pending write reads nothing first, so its tap settles as it arrives.
+		Assert.True(NfcVMemory.SettlesAtTap(toCall: false, toPendingWrite: true));
+		// A device call's tap settles in ReadTagFor, also while a pending write waits.
+		Assert.False(NfcVMemory.SettlesAtTap(toCall: true, toPendingWrite: false));
+		Assert.False(NfcVMemory.SettlesAtTap(toCall: true, toPendingWrite: true));
+		// A scan's tap settles in ReadTagFor.
+		Assert.False(NfcVMemory.SettlesAtTap(toCall: false, toPendingWrite: false));
+	}
+
+	[Fact]
 	public void AJournalIsKeptByItsUID() =>
 		Assert.Equal("scadbuddy.nfcv.journal.BC6F2F66080104E0", NfcVMemory.JournalKey("bc:6f:2f:66:08:01:04:e0"));
 }
