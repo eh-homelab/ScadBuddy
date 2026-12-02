@@ -41,7 +41,7 @@ func (f *fakeChat) ChannelMessages(_ context.Context, channel string, before int
 func chatMux(svc *Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/api/channels", NewChannelsHandler(svc))
-	mux.Handle("/api/channels/{channel}/messages", NewChannelMessagesHandler(svc))
+	mux.Handle("/api/messages", NewChannelMessagesHandler(svc))
 	return mux
 }
 
@@ -104,16 +104,15 @@ func TestTheMessagesHandlerPagesAChannel(t *testing.T) {
 	chat := &fakeChat{messages: []Message{{Seq: 9, From: "aaaaaaaa", Channel: "ops", Text: "<b>hi</b>"}}, more: true}
 	h := chatMux(NewService(newFakeStore(), newFakeBus(), Config{PageSize: 50, MaxPageSize: 200}).WithChatReader(chat))
 
-	code, body := chatGetJSON(t, h, "GET", "/api/channels/ops/messages")
+	code, body := chatGetJSON(t, h, "GET", "/api/messages?channel=ops")
 	if code != 200 || body["more"] != true {
 		t.Fatalf("%d %v", code, body)
 	}
 	if m := body["messages"].([]any)[0].(map[string]any); m["text"] != "<b>hi</b>" || m["from"] != "aaaaaaaa" {
 		t.Fatalf("message: %v", m)
 	}
-	// A reference is "~" and its base64url.
-	seg := ChannelSegment("eh-homelab/scadbuddy#12")
-	if code, _ := chatGetJSON(t, h, "GET", "/api/channels/"+seg+"/messages?before=9&limit=20"); code != 200 {
+	// A reference is percent-encoded in the query.
+	if code, _ := chatGetJSON(t, h, "GET", "/api/messages?channel=eh-homelab%2Fscadbuddy%2312&before=9&limit=20"); code != 200 {
 		t.Fatalf("a reference: %d", code)
 	}
 	want := []chatCall{{"ops", 0, 50}, {"eh-homelab/scadbuddy#12", 9, 20}}
@@ -122,30 +121,32 @@ func TestTheMessagesHandlerPagesAChannel(t *testing.T) {
 	}
 
 	for _, target := range []string{
-		"/api/channels/ops/messages?before=0",
-		"/api/channels/ops/messages?before=x",
-		"/api/channels/ops/messages?limit=0",
-		"/api/channels/ops/messages?limit=201",
-		"/api/channels/ops/messages?limit=1&limit=2",
-		"/api/channels/ops/messages?after=1",
-		"/api/channels/Bad_Name/messages",
-		"/api/channels/~not%20base64/messages",
+		"/api/messages?channel=ops&before=0",
+		"/api/messages?channel=ops&before=x",
+		"/api/messages?channel=ops&limit=0",
+		"/api/messages?channel=ops&limit=201",
+		"/api/messages?channel=ops&limit=1&limit=2",
+		"/api/messages?channel=ops&channel=ops",
+		"/api/messages?channel=ops&after=1",
+		"/api/messages?channel=Bad_Name",
+		"/api/messages?channel=",
+		"/api/messages",
 	} {
 		if code, _ := chatGetJSON(t, h, "GET", target); code != 400 {
 			t.Errorf("%s: %d, want 400", target, code)
 		}
 	}
-	if code, _ := chatGetJSON(t, h, "GET", "/api/channels/nobody/messages"); code != 404 {
+	if code, _ := chatGetJSON(t, h, "GET", "/api/messages?channel=nobody"); code != 404 {
 		t.Fatalf("an unknown channel: %d", code)
 	}
-	if code, _ := chatGetJSON(t, h, "DELETE", "/api/channels/ops/messages"); code != 405 {
+	if code, _ := chatGetJSON(t, h, "DELETE", "/api/messages?channel=ops"); code != 405 {
 		t.Fatalf("DELETE: %d", code)
 	}
 }
 
 func TestWithoutAChatReaderTheHandlersAre503(t *testing.T) {
 	h := chatMux(NewService(newFakeStore(), newFakeBus(), DefaultConfig()))
-	for _, target := range []string{"/api/channels", "/api/channels/ops/messages"} {
+	for _, target := range []string{"/api/channels", "/api/messages?channel=ops"} {
 		if code, _ := chatGetJSON(t, h, "GET", target); code != 503 {
 			t.Errorf("%s: %d, want 503", target, code)
 		}

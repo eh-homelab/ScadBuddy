@@ -53,7 +53,7 @@ func TestChatRoutes(t *testing.T) {
 		t.Fatalf("GET /api/channels: %d %s", code, body)
 	}
 	seg := fleetchat.ChannelSegment("eh-homelab/scadbuddy#12")
-	if code, body := get("/api/channels/" + seg + "/messages?before=9&limit=20"); code != 200 ||
+	if code, body := get("/api/messages?channel=eh-homelab%2Fscadbuddy%2312&before=9&limit=20"); code != 200 ||
 		!strings.Contains(body, "u003cscript") {
 		t.Fatalf("GET messages: %d %s", code, body)
 	}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { channelSegment, type FleetMessage } from '../../api/fleet'
+import type { FleetMessage } from '../../api/fleet'
 import { channelUrl, mergeMessages, startsRun, textParts } from './chatText'
 
 describe('textParts', () => {
@@ -24,15 +24,6 @@ it('links a reference channel to its issue or run, and a plain name to nothing',
   expect(channelUrl('eh-homelab/clusters#1234')).toBe('https://github.com/eh-homelab/clusters/issues/1234')
   expect(channelUrl('eh-homelab/scadbuddy/runs/77')).toBe('https://github.com/eh-homelab/scadbuddy/actions/runs/77')
   expect(channelUrl('agent-fleet')).toBeNull()
-})
-
-// tools/go/fleetchat/testdata/channel-vectors.json `segments`, and plain names.
-it('writes a channel segment as fleetchat does', () => {
-  expect(channelSegment('agent-fleet')).toBe('agent-fleet')
-  expect(channelSegment('fleet.ops')).toBe('fleet.ops')
-  expect(channelSegment('eh-homelab/clusters#1234')).toBe('~ZWgtaG9tZWxhYi9jbHVzdGVycyMxMjM0')
-  expect(channelSegment('eh-homelab/scadbuddy#1')).toBe('~ZWgtaG9tZWxhYi9zY2FkYnVkZHkjMQ')
-  expect(channelSegment('a/b#1')).toBe('~YS9iIzE')
 })
 
 const message = (seq: number, from: string, minute: number, text = `m${seq}`): FleetMessage => ({ seq, from, text, sent_at: new Date(Date.UTC(2026, 11, 1, 12, minute)).toISOString() })

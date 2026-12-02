@@ -169,9 +169,9 @@ answer 503.
   and takes a `limit` of 0 or less as the page size, capped at the largest page.
 - `NewChannelsHandler(svc)` serves `GET` and `HEAD` of `{"channels"}`, with no query parameter
   (400). `NewChannelMessagesHandler(svc)` serves `GET` and `HEAD` of `{"messages", "more"}` for
-  the path value `channel`, a `ChannelSegment` (a bad one is 400, an unknown channel 404), with
-  `before` (a seq of 1 or more) and `limit` (1 to the largest page), each at most once; any
-  other parameter is 400. Any other method is 405, and a reader error a 502 with no detail
+  the query parameters `channel` (required, the name itself, percent-encoded by the client; a
+  bad one is 400, an unknown channel 404), `before` (a seq of 1 or more) and `limit` (1 to the
+  largest page), each at most once; any other parameter is 400. Any other method is 405, and a reader error a 502 with no detail
   (the error is logged).
 - Direct messages have no read here: the `Store` reads them only as an agent's inbox, which
   moves that agent's cursor (or peeks as that agent).

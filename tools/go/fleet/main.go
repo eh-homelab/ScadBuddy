@@ -1,7 +1,7 @@
 // Command fleet is ScadBuddy's agent fleet chat server: fleetchat's MCP server over
 // sbfleet's Store and Bus, served at /mcp, with the session registry's view at /api/sessions
 // (#7991), the rotations at /api/rotations, a person's continue at /api/continue (#8693), a
-// person's read of the channels at /api/channels and /api/channels/{channel}/messages (#9465),
+// person's read of the channels at /api/channels and /api/messages (#9465),
 // and /healthz (spec
 // 2026-11-25-agent-fleet-messaging-design §6.5, §6.6), and, with a webhook secret, the
 // GitHub App's webhook receiver at /github/webhook (#8014). Its settings are in README.md.
@@ -298,7 +298,7 @@ func githubWriter(c config, wrap func(http.RoundTripper) http.RoundTripper) (*gh
 }
 
 // newMux serves /mcp, /api/sessions, /api/rotations, /api/continue, /api/channels,
-// /api/channels/{channel}/messages and /healthz, and /github/webhook when webhook is not nil. The /api routes have /mcp's auth, which is none
+// /api/messages and /healthz, and /github/webhook when webhook is not nil. The /api routes have /mcp's auth, which is none
 // (README, "Binary"), so they show only what is safe on the LAN: no secret, token or email.
 // /api/continue takes a target only; core writes the text.
 func newMux(ctx context.Context, svc *fleetchat.Service, webhook http.Handler) http.Handler {
@@ -308,7 +308,7 @@ func newMux(ctx context.Context, svc *fleetchat.Service, webhook http.Handler) h
 	mux.Handle("/api/rotations", fleetchat.NewRotationsHandler(svc))
 	mux.Handle("/api/continue", fleetchat.NewContinueHandler(svc))
 	mux.Handle("/api/channels", fleetchat.NewChannelsHandler(svc))
-	mux.Handle("/api/channels/{channel}/messages", fleetchat.NewChannelMessagesHandler(svc))
+	mux.Handle("/api/messages", fleetchat.NewChannelMessagesHandler(svc))
 	if webhook != nil {
 		mux.Handle("/github/webhook", webhook)
 	}

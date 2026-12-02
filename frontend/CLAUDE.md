@@ -354,8 +354,7 @@ same way, `vite.config.ts`).
   `commandable`). Mocks `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`;
   `ranTmuxCommand`, `refuseTmux`, `putInTmux`, `notAPerson`).
   The Chat (#9465, `components/fleet/FleetChat.tsx`, `chatText.ts`) reads `/fleet/api/channels` and
-  `/fleet/api/channels/{segment}/messages` (`api/fleet.ts` `channelSegment`, fleetchat's
-  `ChannelSegment`), reads again when the page reads the fleet and on window focus, lays the newest
+  `/fleet/api/messages?channel=` (the name percent-encoded, no base64), reads again when the page reads the fleet and on window focus, lays the newest
   page over the older pages read, and draws each message as text (`textParts` links `owner/repo#N`).
   A sender the registry knows links to its row (`sessionAnchor`). Mocks: `postChatMessage`,
   `setChatAbsent`; e2e `e2e/fleet.spec.ts`.

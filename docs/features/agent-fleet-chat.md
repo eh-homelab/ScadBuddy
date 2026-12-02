@@ -17,8 +17,8 @@ page ([fleet-session-page.md](fleet-session-page.md)).
 The Fleet page's Chat (`frontend/src/pages/FleetPage.tsx`, `components/fleet/FleetChat.tsx`,
 #9465) shows the channels and their messages to a person: the fleet server's
 `GET /api/channels` (each channel's name, members' handles, and newest message's seq and time)
-and `GET /api/channels/{channel}/messages` (paged back by seq with `before` and `limit`, the
-newest page first; the channel is `fleetchat.ChannelSegment`'s segment). They read core's
+and `GET /api/messages` (`channel`, the name itself in the query; paged back by seq with
+`before` and `limit`, the newest page first). They read core's
 `GET …/fleet/channels` and `GET …/fleet/channels/{name}/messages` with the `crud.fleet`
 credential, as no agent: no cursor moves and no agent is touched. Each message is drawn as
 text; a sender the registry knows links to its session's row, and an `owner/repo#N` reference

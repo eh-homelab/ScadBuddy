@@ -19,7 +19,7 @@ import (
 
 // fleetProxyVariable names the fleet server's URL. Set, core serves the Fleet page's
 // `/fleet/api/sessions`, `/fleet/api/rotations`, `/fleet/api/continue`, `/fleet/api/channels`
-// and `/fleet/api/channels/{channel}/messages` itself, for a caller
+// and `/fleet/api/messages` itself, for a caller
 // of the class "person" (fleetProxy), by forwarding each to the fleet server's `/api/…` route. The page then
 // works on every host that reaches core, not only on the LAN host whose route goes to the fleet
 // server directly (eh-homelab/clusters#4657). Every such person sees and may continue every
@@ -116,6 +116,6 @@ func fleetProxy(raw string, tel *telemetry.Telemetry) ([]auth.Public, error) {
 		person("GET", "/fleet/api/rotations"),
 		person("POST", "/fleet/api/continue"),
 		person("GET", "/fleet/api/channels"),
-		person("GET", "/fleet/api/channels/{channel}/messages"),
+		person("GET", "/fleet/api/messages"),
 	}, nil
 }

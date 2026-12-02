@@ -298,24 +298,12 @@ export interface MessagesPage {
 /** How many messages a page asks for. */
 export const MESSAGES_PAGE = 50
 
-/**
- * A channel's path segment, as `fleetchat` `ChannelSegment` writes it: the name itself when
- * every character is `[a-z0-9.-]`, else `~` and the unpadded base64url of its UTF-8 bytes (a
- * reference's `/` and `#` would need escapes).
- */
-export function channelSegment(name: string): string {
-  if (/^[a-z0-9.-]+$/.test(name)) return name
-  let binary = ''
-  for (const byte of new TextEncoder().encode(name)) binary += String.fromCharCode(byte)
-  return `~${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`
-}
-
 /** `GET /api/channels`: every channel, the one with the newest message first. */
 export const readChannels = (signal?: AbortSignal) => readFleet<{ channels: FleetChannel[] }>('channels', signal)
 
-/** `GET /api/channels/{channel}/messages`: the newest page, or the page below `before`. */
+/** `GET /api/messages?channel=`: the newest page, or the page below `before`. */
 export function readChannelMessages(channel: string, options: { before?: number; limit?: number } = {}, signal?: AbortSignal) {
-  const query = new URLSearchParams({ limit: String(options.limit ?? MESSAGES_PAGE) })
+  const query = new URLSearchParams({ channel, limit: String(options.limit ?? MESSAGES_PAGE) })
   if (options.before) query.set('before', String(options.before))
-  return readFleet<MessagesPage>(`channels/${channelSegment(channel)}/messages?${query.toString()}`, signal)
+  return readFleet<MessagesPage>(`messages?${query.toString()}`, signal)
 }

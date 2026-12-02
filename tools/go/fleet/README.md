@@ -136,7 +136,7 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   `CredentialInfo` with that id alone.
 
   `ChatReader(r)` is `r` as a `fleetchat.ChatReader`, the reads of `GET /api/channels` and
-  `GET /api/channels/{channel}/messages` (#9465): core's `GET …/fleet/channels` and
+  `GET /api/messages` (#9465): core's `GET …/fleet/channels` and
   `GET …/fleet/channels/{name}/messages` (`limit`, and `before` when set; the channel as
   `fleetchat.ChannelSegment`). A 404 `unknown-channel` is `fleetchat.ErrUnknownChannel`.
 
@@ -244,7 +244,7 @@ each credential's id, name, kind and last 4 characters, never a secret, a token 
 the login rotations and their checks, with the same credential names; #8693), `POST
 /api/continue` (fleetchat's `NewContinueHandler` over `sbfleet.ChatContinue`: a person's
 continue of every live session, one machine's or one session, from `rotator`; #8693),
-`GET /api/channels` and `GET /api/channels/{channel}/messages` (fleetchat's
+`GET /api/channels` and `GET /api/messages` (fleetchat's
 `NewChannelsHandler` and `NewChannelMessagesHandler` over `sbfleet.ChatReader`: a person's read
 of every channel and a channel's messages, read as no agent; #9465) and
 `GET /healthz`
@@ -255,7 +255,7 @@ webhook's signature check, the server has no auth of its own. Anything on the LA
 internet reaches it directly only at `/github/webhook`, through the SSO host's one public Exact route
 (eh-homelab/clusters#4432). With core's `SCADBUDDY_CORE_FLEET_URL` set, every person signed in
 themselves to ScadBuddy, on any host, also reaches `/api/sessions`, `/api/rotations`,
-`/api/continue`, `/api/channels` and `/api/channels/{channel}/messages` through core
+`/api/continue`, `/api/channels` and `/api/messages` through core
 ("Deploying"): every machine's sessions and rotations, and a continue
 of any of them, as anything on the LAN may (the owner's decision of 2026-12-01). Core does not
 scope these to the person's own machines, as it scopes its rescan and forget routes. Unset, these
@@ -330,7 +330,7 @@ build that published a fleet image, and keeps it otherwise. Before a deploy, the
   The hostname's DNS record is DNS-only, so `/mcp` is never on the internet.
   `/api/sessions`, `/api/rotations` and `/api/continue` have no route on that hostname yet (#8693).
   On any other host, core forwards the Fleet page's `/fleet/api/sessions`, `/fleet/api/rotations`,
-  `/fleet/api/continue`, `/fleet/api/channels` and `/fleet/api/channels/{channel}/messages` here for a person signed in themselves when its
+  `/fleet/api/continue`, `/fleet/api/channels` and `/fleet/api/messages` here for a person signed in themselves when its
   `SCADBUDDY_CORE_FLEET_URL` names this server (core's README); the NetworkPolicy already admits
   ScadBuddy's pods.
 - A NetworkPolicy that admits, on 8080, ScadBuddy's pods and that Gateway's proxy pods (apart

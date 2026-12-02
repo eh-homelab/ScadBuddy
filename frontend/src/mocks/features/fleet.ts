@@ -26,7 +26,7 @@ import {
  * `OTHERS_SESSIONS` (another person's) or unknown is a 404.
  *
  * Fleet chat's reads (#9465, `chat.go`): `GET /api/channels` and
- * `GET /api/channels/{segment}/messages` (`before`, `limit`; the newest first). `agent-fleet`
+ * `GET /api/messages` (`channel`, `before`, `limit`; the newest first). `agent-fleet`
  * holds more than one page, a reference channel holds a post from the virtual sender `github`,
  * and `quiet` holds none. `postChatMessage` adds a message, as a session's send would;
  * `setChatAbsent()` answers as a fleet server with no chat routes yet.
@@ -37,7 +37,7 @@ const ROTATIONS = '/fleet/api/rotations'
 const CONTINUE = '/fleet/api/continue'
 const SUMMARY = '/api/v1/fleet/sessions/:sessionId/summary'
 const CHANNELS = '/fleet/api/channels'
-const MESSAGES = '/fleet/api/channels/:segment/messages'
+const MESSAGES = '/fleet/api/messages'
 
 /** The fleet server takes one continue per target in this window. */
 export const CONTINUE_EVERY_MS = 60_000
@@ -220,17 +220,6 @@ export function postChatMessage(channel: string, from: string, text: string): Fl
   return message
 }
 
-/** The channel a path segment names, as `fleetchat` `ParseChannelSegment` reads it, or null. */
-function channelOfSegment(segment: string): string | null {
-  if (!segment.startsWith('~')) return /^[a-z0-9.-]+$/.test(segment) ? segment : null
-  try {
-    const bytes = Uint8Array.from(atob(segment.slice(1).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  } catch {
-    return null
-  }
-}
-
 function channelList(): FleetChannel[] {
   return CHAT_CHANNELS.map((channel) => {
     const last = chat.filter((message) => message.channel === channel.name).at(-1)
@@ -318,12 +307,12 @@ export const handlers = [
     return HttpResponse.json({ channels: channelList() }, { headers: { 'Cache-Control': 'no-store' } })
   }),
 
-  http.get(MESSAGES, ({ request, params }) => {
+  http.get(MESSAGES, ({ request }) => {
     if (absent || chatAbsent) return notFound()
-    const name = channelOfSegment(String(params.segment))
-    if (name === null) return problem(400, 'channel must be a channel name')
-    if (!CHAT_CHANNELS.some((channel) => channel.name === name)) return problem(404, 'no channel has that name')
     const url = new URL(request.url)
+    const name = url.searchParams.get('channel')
+    if (!name) return problem(400, 'give the channel')
+    if (!CHAT_CHANNELS.some((channel) => channel.name === name)) return problem(404, 'no channel has that name')
     const limit = limitOf(url)
     if (limit instanceof Response) return limit
     const beforeText = url.searchParams.get('before')

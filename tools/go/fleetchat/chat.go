@@ -111,21 +111,17 @@ func NewChannelsHandler(svc *Service) http.Handler {
 	})
 }
 
-// NewChannelMessagesHandler serves GET (and HEAD) of ChannelMessages as JSON, for the channel
-// in the path value "channel": a ChannelSegment, so a reference such as owner/repo#123 is "~"
-// and its base64url. It takes the query parameters before (a seq of 1 or more) and limit (1
-// to the largest page), each at most once; any other is a 400. A bad channel is a 400, an
-// unknown one a 404.
+// NewChannelMessagesHandler serves GET (and HEAD) of ChannelMessages as JSON. It takes the
+// query parameters channel (required: the name itself, so a browser percent-encodes a
+// reference's "/" and "#" with no base64), before (a seq of 1 or more) and limit (1 to the
+// largest page), each at most once; any other is a 400. A bad channel is a 400, an unknown one
+// a 404.
 func NewChannelMessagesHandler(svc *Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !chatGet(w, r, "a channel's messages") {
 			return
 		}
-		channel, err := ParseChannelSegment(r.PathValue("channel"))
-		if err != nil {
-			problem(w, http.StatusBadRequest, err.Error())
-			return
-		}
+		var channel string
 		var before int64
 		limit := 0
 		for k, v := range r.URL.Query() {
@@ -134,6 +130,12 @@ func NewChannelMessagesHandler(svc *Service) http.Handler {
 				return
 			}
 			switch k {
+			case "channel":
+				if err := checkChannel(v[0]); err != nil {
+					problem(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				channel = v[0]
 			case "before":
 				n, err := strconv.ParseInt(v[0], 10, 64)
 				if err != nil || n < 1 {
@@ -149,9 +151,13 @@ func NewChannelMessagesHandler(svc *Service) http.Handler {
 				}
 				limit = n
 			default:
-				problem(w, http.StatusBadRequest, "the only query parameters are before and limit")
+				problem(w, http.StatusBadRequest, "the only query parameters are channel, before and limit")
 				return
 			}
+		}
+		if channel == "" {
+			problem(w, http.StatusBadRequest, "give the channel")
+			return
 		}
 		page, err := svc.ChannelMessages(r.Context(), channel, before, limit)
 		if errors.Is(err, ErrUnknownChannel) {
