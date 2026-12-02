@@ -83,7 +83,7 @@ fn serve() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        let code = match worker().await {
+        let code = match worker(&telemetry).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 tracing::error!(error = format!("{e:#}"), "the slicer worker failed");
@@ -98,7 +98,7 @@ fn serve() -> ExitCode {
     })
 }
 
-async fn worker() -> anyhow::Result<()> {
+async fn worker(telemetry: &sb_temporal::Telemetry) -> anyhow::Result<()> {
     let env = WorkerEnv::from_env(
         "SCADBUDDY_TEMPORAL_TASK_QUEUE_SLICER",
         "slicer",
@@ -118,7 +118,7 @@ async fn worker() -> anyhow::Result<()> {
     let stages = Stages::register(&registry);
     let ready = Arc::new(AtomicBool::new(false));
     sb_temporal::serve_health(env.metrics_port, ready.clone(), registry);
-    let runtime = temporalio_sdk::Runtime::from_current_tokio(Default::default())?;
+    let runtime = temporalio_sdk::Runtime::from_current_tokio(telemetry.runtime_options())?;
     let client = sb_temporal::connect(&env, &runtime).await?;
     tracing::info!(
         task_queue = env.task_queue,

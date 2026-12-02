@@ -2247,7 +2247,11 @@ a newer stable release (#8325); it is never auto-merged.
   protocol is `http/protobuf` unless `OTEL_EXPORTER_OTLP_PROTOCOL` (or the signal's own
   variable) says `grpc`. The metrics are cumulative and include the process's own:
   `process.cpu.time`, `process.memory.usage`, `process.unix.file_descriptor.count` and
-  `process.uptime`. Every `tracing` event at `info` or above is also a log record, except
+  `process.uptime`, and the Temporal SDK's own `temporal_*` metrics (polls, task
+  latencies, slots, requests; `telemetry/temporal.rs`), whose latencies are histograms
+  in seconds (unit `s`) with the SDK's default bounds. Every resource has `service.name`
+  (`OTEL_SERVICE_NAME`, default `scadbuddy-slicer`) and a `service.instance.id` of the
+  host name unless `OTEL_RESOURCE_ATTRIBUTES` sets one. Every `tracing` event at `info` or above is also a log record, except
   an event with a field the spans drop (`error`, a URL, a path), which stays on stdout
   only; a record or a stdout JSON line logged inside a span carries its `trace_id` and
   `span_id`. On exit it flushes the three providers within 5 s, after the shutdown grace
