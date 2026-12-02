@@ -24,6 +24,9 @@ const OldestFirst = "pp.on_date, pp.created_at, pp.id"
 // ErrBadOfferID is an offer id that is no UUID.
 var ErrBadOfferID = errors.New("costing: an offer id is no UUID")
 
+// ErrBadItemID is an item id that is no UUID.
+var ErrBadItemID = errors.New("costing: an item id is no UUID")
+
 // PerUnit is price over pack: the price of one unit of a pack of that many units.
 func PerUnit(price, pack *big.Rat) string {
 	return Round4(new(big.Rat).Quo(price, pack))
@@ -99,4 +102,62 @@ func NewestPrices(ctx context.Context, db Querier, offerIDs []string) ([]*PriceP
 		out[i] = by[id]
 	}
 	return out, nil
+}
+
+// ItemPrice is an item's newest price point, from one of its offers.
+type ItemPrice struct {
+	ItemID string `json:"item_id"`
+	PricePoint
+}
+
+// NewestItemPrices is each item's newest offer price: each unarchived offer of the item at
+// an unarchived supplier gives its newest point (NewestFirst), and the newest of those
+// (NewestFirst) is the item's. With currency set, an offer whose newest point is in another
+// currency gives none. With no itemIDs it answers every item that has such a point, else
+// only the items named; by item id, an item with no point left out. Every id is checked
+// before the read, as NewestPrices checks an offer id: one that is no UUID is ErrBadItemID.
+func NewestItemPrices(ctx context.Context, db Querier, itemIDs []string, currency string) ([]ItemPrice, error) {
+	var ids []string
+	for i, raw := range itemIDs {
+		id, ok := crud.PyUUID(raw)
+		if !ok {
+			return nil, fmt.Errorf("item %d: %w: %q", i, ErrBadItemID, truncate(raw))
+		}
+		ids = append(ids, id)
+	}
+	rows, err := db.Query(ctx, `WITH pp AS (
+		SELECT DISTINCT ON (pp.offer_id) pp.id, pp.offer_id, pp.price, pp.currency, pp.on_date, pp.created_at, pp.source,
+			o.item_id, o.pack_size
+		FROM offer_price_points pp
+		JOIN supplier_offers o ON o.id = pp.offer_id
+		JOIN suppliers s ON s.id = o.supplier_id
+		WHERE o.archived_at IS NULL AND s.archived_at IS NULL AND ($1::uuid[] IS NULL OR o.item_id = ANY($1::uuid[]))
+		ORDER BY pp.offer_id, `+NewestFirst+`)
+		SELECT DISTINCT ON (pp.item_id) pp.item_id::text, pp.offer_id::text, pp.id::text, pp.price::text, pp.currency,
+			to_char(pp.on_date, 'YYYY-MM-DD'), pp.source, pp.pack_size::text, t.label_weight_g
+		FROM pp LEFT JOIN filament_spool_types t ON t.item_id = pp.item_id
+		WHERE $2 = '' OR pp.currency = $2
+		ORDER BY pp.item_id, `+NewestFirst, ids, currency)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ItemPrice{}
+	for rows.Next() {
+		var p ItemPrice
+		var pack string
+		var labelG *int64
+		if err := rows.Scan(&p.ItemID, &p.OfferID, &p.ID, &p.Price, &p.Currency, &p.OnDate, &p.Source, &pack, &labelG); err != nil {
+			return nil, err
+		}
+		price, _ := new(big.Rat).SetString(p.Price)
+		size, _ := new(big.Rat).SetString(pack)
+		p.PricePerUnit = PerUnit(price, size)
+		if labelG != nil {
+			kg := PerKg(price, size, *labelG)
+			p.PricePerKg = &kg
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

@@ -121,8 +121,11 @@ func TestAQueryOrAPathOutOfShapeIsA422WithItsLoc(t *testing.T) {
 		"/invoice-lines/invoices":              "query.ids",
 		"/invoice-lines/invoices?ids=nope":     "query.ids.0",
 		"/invoice-lines/invoices?" + strings.Repeat("ids=0b7f6a4e-5d3c-4b2a-9e1f-123456789abc&", LineInvoicesMax+1): "query.ids",
-		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/estimate":                                                      "query.qty",
-		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/units?status=lost":                                             "query.status",
+		"/newest-prices?item_id=nope": "query.item_id.0",
+		"/newest-prices?currency=usd": "query.currency",
+		"/newest-prices?" + strings.Repeat("item_id=0b7f6a4e-5d3c-4b2a-9e1f-123456789abc&", NewestPricesMax+1): "query.item_id",
+		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/estimate":                                                 "query.qty",
+		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/units?status=lost":                                        "query.status",
 	} {
 		status, body := get(t, pool, path)
 		if status != 422 {
@@ -132,6 +135,38 @@ func TestAQueryOrAPathOutOfShapeIsA422WithItsLoc(t *testing.T) {
 		if got := loc(t, body); got != want {
 			t.Errorf("%s: loc %s, want %s", path, got, want)
 		}
+	}
+}
+
+func TestNewestPricesAnswersEachItemsNewestOfferPrice(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	var item, offer, point string
+	if err := pool.QueryRow(ctx, `INSERT INTO items (kind_id, name) VALUES ('filament', 'I') RETURNING id::text`).Scan(&item); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `WITH s AS (INSERT INTO suppliers (name) VALUES ('S') RETURNING id)
+		INSERT INTO supplier_offers (supplier_id, item_id, sku, pack_size) SELECT id, $1::uuid, 'SKU', 4 FROM s
+		RETURNING id::text`, item).Scan(&offer); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO offer_price_points (offer_id, price, currency, on_date, source)
+		VALUES ($1::uuid, 10, 'USD', '2026-11-02', 'manual') RETURNING id::text`, offer).Scan(&point); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/newest-prices", "/newest-prices?currency=USD&item_id=" + item} {
+		status, body := get(t, pool, path)
+		prices, _ := body["prices"].([]any)
+		if status != 200 || len(prices) != 1 {
+			t.Fatalf("%s: %d %v", path, status, body)
+		}
+		got := prices[0].(map[string]any)
+		if got["item_id"] != item || got["offer_id"] != offer || got["id"] != point || got["price_per_unit"] != "2.5000" {
+			t.Errorf("%s: %v", path, got)
+		}
+	}
+	if status, body := get(t, pool, "/newest-prices?currency=EUR"); status != 200 || len(body["prices"].([]any)) != 0 {
+		t.Errorf("EUR: %d %v", status, body)
 	}
 }
 

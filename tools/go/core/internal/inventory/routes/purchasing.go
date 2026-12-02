@@ -1,13 +1,19 @@
 package routes
 
 import (
+	"fmt"
 	"net/http"
+	"regexp"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
+	corewire "github.com/eh-homelab/ScadBuddy/tools/go/core/internal/wire"
 )
 
 // The purchasing reads of K3 (#9006, plan Task 3): suppliers, their offers, price points
@@ -25,6 +31,7 @@ func purchasingRoutes(r *reads) []crud.Route {
 		{Method: "GET", Path: "/items/{item_id}/prices", Handle: wrap(r.itemPrices)},
 		{Method: "GET", Path: "/offers/{offer_id}", Handle: wrap(r.offer)},
 		{Method: "GET", Path: "/offers/{offer_id}/prices", Handle: wrap(r.offerPrices)},
+		{Method: "GET", Path: "/newest-prices", Handle: wrap(r.newestPrices)},
 	}
 }
 
@@ -46,6 +53,9 @@ type (
 	}
 	priceSheet struct {
 		Rows []wire.PriceSheetRow `json:"rows"`
+	}
+	newestPriceList struct {
+		Prices []costing.ItemPrice `json:"prices"`
 	}
 )
 
@@ -163,4 +173,41 @@ func (s *reads) offerPrices(r *http.Request, p crud.Params) (any, error) {
 		return err
 	})
 	return priceList{out}, err
+}
+
+// NewestPricesMax bounds the item ids of one newestPrices read.
+const NewestPricesMax = 200
+
+var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
+
+// newestPrices is GET /newest-prices?item_id=&currency=: costing.NewestItemPrices. item_id
+// is a repeated query parameter of 0 to NewestPricesMax UUIDs (none: every item); currency,
+// when sent, is three capital letters.
+func (s *reads) newestPrices(r *http.Request, _ crud.Params) (any, error) {
+	q := r.URL.Query()
+	values := q["item_id"]
+	if len(values) > NewestPricesMax {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "item_id"},
+			Msg: fmt.Sprintf("List should have at most %d items after validation, not %d", NewestPricesMax, len(values))})
+	}
+	ids := make([]string, 0, len(values))
+	for i, v := range values {
+		id, ok := corewire.PyUUID(v)
+		if !ok {
+			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "item_id", strconv.Itoa(i)},
+				Msg: "Input should be a valid UUID, invalid character: expected an optional prefix of `urn:uuid:` followed by [0-9a-fA-F-]"})
+		}
+		ids = append(ids, id)
+	}
+	currency := q.Get("currency")
+	if currency != "" && !currencyCode.MatchString(currency) {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "currency"}, Msg: "String should match pattern '^[A-Z]{3}$'"})
+	}
+	var out []costing.ItemPrice
+	err := s.within(r, func(tx pgx.Tx) error {
+		var err error
+		out, err = costing.NewestItemPrices(r.Context(), tx, ids, currency)
+		return err
+	})
+	return newestPriceList{out}, err
 }

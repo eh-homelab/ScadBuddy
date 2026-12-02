@@ -991,8 +991,10 @@ the purchasing writes of K3 (#9006): `…SupplierCreate`, `…SupplierUpdate` (a
 restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…OfferCreate`,
 `…OfferUpdate` (with `archived`, an archive or a restore in the same write, R-K3-16), `…OfferArchive`, `…OfferRestore`, `…PriceAdd` and `…PriceDelete`. Their reads
 are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/offers`,
-`/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
-`/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
+`/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}`,
+`/offers/{id}/prices` and `/newest-prices` (`?item_id=…&currency=`: each item's newest offer
+price, `costing.NewestItemPrices`; no `item_id` is every item, more than
+`routes/purchasing.go` `NewestPricesMax` is 422). The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
 `…InvoiceLinesReplace`, `…InvoiceDelete`, `…InvoiceSetFile` (the blob key the API stored,
 R-K3-9), `…InvoiceConfirm` (every line's stock, offer and price point in one transaction,
 `store/confirm.go`) and `…InvoiceAmend` (a confirmed invoice's new lines and full header,

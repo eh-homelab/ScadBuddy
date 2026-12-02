@@ -198,3 +198,132 @@ func TestRound4KeepsTheSign(t *testing.T) {
 		}
 	}
 }
+
+// itemOf is the item the offer sells.
+func (f *fixture) itemOf(offer string) string {
+	f.t.Helper()
+	var item string
+	if err := f.pool.QueryRow(context.Background(), `SELECT item_id::text FROM supplier_offers WHERE id = $1::uuid`, offer).Scan(&item); err != nil {
+		f.t.Fatal(err)
+	}
+	return item
+}
+
+// alsoOffer makes another supplier's offer of the item the offer sells, with the pack size given.
+func (f *fixture) alsoOffer(offer, pack string) string {
+	f.t.Helper()
+	var id string
+	if err := f.pool.QueryRow(context.Background(), `WITH s AS (INSERT INTO suppliers (name) VALUES ('S ' || gen_random_uuid()) RETURNING id)
+		INSERT INTO supplier_offers (supplier_id, item_id, sku, pack_size) SELECT id, $1::uuid, 'SKU', $2::numeric FROM s
+		RETURNING id::text`, f.itemOf(offer), pack).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func (f *fixture) itemNewest(currency string, items ...string) map[string]ItemPrice {
+	f.t.Helper()
+	got, err := NewestItemPrices(context.Background(), f.pool, items, currency)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out := map[string]ItemPrice{}
+	for _, p := range got {
+		out[p.ItemID] = p
+	}
+	return out
+}
+
+func TestAnItemsNewestPriceIsTheNewestOfItsOffersNewestPoints(t *testing.T) {
+	f := newFixture(t)
+	a := f.offer("1", 1000)
+	b := f.alsoOffer(a, "2")
+	item := f.itemOf(a)
+	f.point(a, "30", "USD", "2026-11-01", "2026-11-01T00:00:00Z")
+	want := f.point(b, "41", "USD", "2026-11-03", "2026-11-03T00:00:00Z")
+	got, ok := f.itemNewest("", item)[item]
+	if !ok || got.ID != want || got.OfferID != b || got.PricePerUnit != "20.5000" || got.PricePerKg == nil || *got.PricePerKg != "20.5000" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestOffersNewestPointsOfOneDateAreChosenByWhenWrittenThenByID(t *testing.T) {
+	f := newFixture(t)
+	a := f.offer("1", 1000)
+	b := f.alsoOffer(a, "1")
+	item := f.itemOf(a)
+	f.point(a, "30", "USD", "2026-11-02", "2026-11-01T00:00:00Z")
+	later := f.point(b, "20", "USD", "2026-11-02", "2026-11-03T00:00:00Z")
+	if got := f.itemNewest("", item)[item]; got.ID != later {
+		t.Fatalf("by created_at: %+v", got)
+	}
+	twin := f.point(a, "25", "USD", "2026-11-02", "2026-11-03T00:00:00Z")
+	high := max(later, twin)
+	if got := f.itemNewest("", item)[item]; got.ID != high {
+		t.Fatalf("by id descending: %+v, want %s", got, high)
+	}
+}
+
+func TestAnArchivedOfferOrSupplierGivesNoItemPrice(t *testing.T) {
+	f := newFixture(t)
+	a := f.offer("1", 1000)
+	b := f.alsoOffer(a, "1")
+	c := f.alsoOffer(a, "1")
+	item := f.itemOf(a)
+	live := f.point(a, "30", "USD", "2026-11-01", "2026-11-01T00:00:00Z")
+	f.point(b, "20", "USD", "2026-11-02", "2026-11-02T00:00:00Z")
+	f.point(c, "10", "USD", "2026-11-03", "2026-11-03T00:00:00Z")
+	ctx := context.Background()
+	if _, err := f.pool.Exec(ctx, `UPDATE supplier_offers SET archived_at = now() WHERE id = $1::uuid`, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE suppliers SET archived_at = now() WHERE id = (SELECT supplier_id FROM supplier_offers WHERE id = $1::uuid)`, c); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.itemNewest("", item)[item]; got.ID != live {
+		t.Fatalf("%+v, want %s", got, live)
+	}
+}
+
+func TestACurrencyLeavesOutAnOfferWhoseNewestPointIsInAnother(t *testing.T) {
+	f := newFixture(t)
+	a := f.offer("1", 1000)
+	b := f.alsoOffer(a, "1")
+	item := f.itemOf(a)
+	f.point(a, "19", "USD", "2026-11-03", "2026-11-03T00:00:00Z")
+	f.point(a, "18", "EUR", "2026-11-04", "2026-11-04T00:00:00Z")
+	usd := f.point(b, "21", "USD", "2026-11-02", "2026-11-02T00:00:00Z")
+	if got := f.itemNewest("", item)[item]; got.Currency != "EUR" {
+		t.Fatalf("any currency: %+v", got)
+	}
+	if got := f.itemNewest("USD", item)[item]; got.ID != usd {
+		t.Fatalf("USD: %+v, want %s", got, usd)
+	}
+}
+
+func TestOnlyTheNamedItemsAreAnsweredAndNoIDsIsEvery(t *testing.T) {
+	f := newFixture(t)
+	a := f.offer("1", 1000)
+	b := f.offer("1", 0)
+	bare := f.offer("1", 1000)
+	f.point(a, "30", "USD", "2026-11-01", "2026-11-01T00:00:00Z")
+	f.point(b, "5", "USD", "2026-11-01", "2026-11-01T00:00:00Z")
+	got := f.itemNewest("", f.itemOf(a), f.itemOf(bare))
+	if len(got) != 1 || got[f.itemOf(a)].OfferID != a {
+		t.Fatalf("named: %+v", got)
+	}
+	every := f.itemNewest("")
+	if every[f.itemOf(a)].OfferID != a || every[f.itemOf(b)].OfferID != b || every[f.itemOf(b)].PricePerKg != nil {
+		t.Fatalf("every: %+v", every)
+	}
+	if _, ok := every[f.itemOf(bare)]; ok {
+		t.Fatalf("an item with no point: %+v", every)
+	}
+}
+
+func TestABadItemIDFailsBeforeAnyRead(t *testing.T) {
+	_, err := NewestItemPrices(context.Background(), noReads{t}, []string{"nope"}, "")
+	if !errors.Is(err, ErrBadItemID) {
+		t.Fatalf("err = %v", err)
+	}
+}

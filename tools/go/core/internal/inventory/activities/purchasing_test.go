@@ -133,6 +133,7 @@ func TestAFilamentItemTakesAnOffer(t *testing.T) {
 	f.keep("OfferList", mustJSON(t, f.read("/items/"+item+"/offers", 200)))
 	f.keep("PriceList", mustJSON(t, f.read("/offers/"+id(made)+"/prices", 200)))
 	f.keep("ItemPriceList", mustJSON(t, f.read("/items/"+item+"/prices", 200)))
+	f.keep("NewestPriceList", mustJSON(t, f.read("/newest-prices?item_id="+item, 200)))
 	if got := f.read("/suppliers/"+sid, 200); got["product_count"] != float64(1) {
 		t.Fatalf("%v", got)
 	}
@@ -430,7 +431,7 @@ func TestThePurchasingAnswersMatchTheirGoldenFiles(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"Supplier", "SupplierList", "SupplierStatsList", "Offer", "OfferList", "PriceList", "ItemPriceList", "PriceSheet"}
+	want := []string{"Supplier", "SupplierList", "SupplierStatsList", "Offer", "OfferList", "PriceList", "ItemPriceList", "NewestPriceList", "PriceSheet"}
 	for _, n := range purchasingNames {
 		want = append(want, strings.TrimPrefix(n, "inventory."))
 	}

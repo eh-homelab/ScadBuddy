@@ -1,7 +1,8 @@
 // Package costing answers the cost per kg of a filament: the spools of one group, one
 // spool, or the spool types of one price book row, priced by one rule (design 2026-12-01-costing-plumbing-design.md §1). It also
 // holds the price rule (prices.go): which price point of an offer is the newest
-// (NewestFirst, NewestPrices), and a pack's price per unit and per kg (PerUnit, PerKg),
+// (NewestFirst, NewestPrices), which offer price of an item is the newest
+// (NewestItemPrices), and a pack's price per unit and per kg (PerUnit, PerKg),
 // which Go's reads use in process and Python reaches through the activity inventory.Cost.
 //
 // Each spool's cost is its own cost_per_kg when above 0, else its type's when above 0, else
