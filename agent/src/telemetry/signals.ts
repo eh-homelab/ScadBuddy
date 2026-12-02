@@ -24,7 +24,7 @@ export type Env = Readonly<Record<string, string | undefined>>
 const warned = new Set<string>()
 
 /** setup.ts and main.ts both read the rules: each warning is logged once per process. */
-function warnOnce(message: string): void {
+export function warnOnce(message: string): void {
   if (warned.has(message)) return
   warned.add(message)
   console.warn(message)

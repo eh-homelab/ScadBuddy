@@ -11,7 +11,7 @@ import { BatchSpanProcessor, NoopSpanProcessor, type SpanExporter, type SpanProc
 import { setRunning, tracedListener } from './runtime.js'
 import { DEFAULT_SAMPLER } from './sampler.js'
 import { ScrubbingSpanExporter } from './scrub.js'
-import { type Env, exporterNamesOtlp, metricExportIntervalMs, metricsEndpoint, present, SERVICE_NAME, tracingDisabled } from './signals.js'
+import { type Env, exporterNamesOtlp, metricExportIntervalMs, metricsEndpoint, present, SERVICE_NAME, tracingDisabled, warnOnce } from './signals.js'
 
 export { type Env, SERVICE_NAME, tracingDisabled }
 
@@ -62,7 +62,7 @@ export function agentResource(env: Env = process.env): Resource {
 export function spanProcessors(
   env: Env = process.env,
   exporter?: SpanExporter,
-  warn: (message: string) => void = console.warn,
+  warn: (message: string) => void = warnOnce,
 ): SpanProcessor[] {
   if (!exporterNamesOtlp(env, 'OTEL_TRACES_EXPORTER', warn)) return [new NoopSpanProcessor()]
   if (!present(env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) && !present(env.OTEL_EXPORTER_OTLP_ENDPOINT)) return [new NoopSpanProcessor()]
@@ -79,7 +79,7 @@ export function spanProcessors(
 export function metricReaders(
   env: Env = process.env,
   exporter?: PushMetricExporter,
-  warn: (message: string) => void = console.warn,
+  warn: (message: string) => void = warnOnce,
 ): IMetricReader[] {
   if (!metricsEndpoint(env, warn)) return []
   return [
