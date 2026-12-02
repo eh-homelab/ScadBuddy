@@ -56,6 +56,7 @@ from scadbuddy.library.history import GIT, git_env
 from scadbuddy.render import confinement
 from scadbuddy.render.job_models import Job, JobResult, now
 from scadbuddy.render.jobs import render_job
+from scadbuddy.render.objects3mf import forget_plate_boxes
 from scadbuddy.render.pg_store import migrate
 from scadbuddy.render.schema import ParamValue
 from scadbuddy.workflows.commands import start_command
@@ -171,10 +172,13 @@ def _forget_catalogues() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _forget_laid_out() -> Iterator[None]:
     """The tower check keeps laid-out files by payload digest and printer (#6796); a
-    test's stubbed layout must not answer another test's check of the same bytes (#6833)."""
+    test's stubbed layout must not answer another test's check of the same bytes (#6833).
+    The plates' boxes are kept by payload digest too (`objects3mf.plate_boxes`)."""
     forget_laid_out()
+    forget_plate_boxes()
     yield
     forget_laid_out()
+    forget_plate_boxes()
 
 
 @pytest.fixture(autouse=True)

@@ -40,6 +40,7 @@ from scadbuddy.bambuddy.send import (
     file_tower,
 )
 from scadbuddy.core.problems import ApiError
+from scadbuddy.core.tracing import span
 from scadbuddy.render.bambu3mf import (
     layout_of,
     plate_origin,
@@ -101,15 +102,18 @@ def forget_laid_out() -> None:
 def _laid_out(payload: bytes, plate: PlateGeometry, tower_on: bool) -> bytes:
     """``send._laid_out_for`` for the check, kept by :data:`_LAID_OUT`. The check sets
     only ``plate`` and ``tower_on`` of the target."""
-    key = (hashlib.sha256(payload).hexdigest(), plate, tower_on)
-    with _LAID_OUT_LOCK:
-        kept = _LAID_OUT.get(key)
+    with span("tower_check.layout") as current:
+        key = (hashlib.sha256(payload).hexdigest(), plate, tower_on)
+        with _LAID_OUT_LOCK:
+            kept = _LAID_OUT.get(key)
+            if kept is not None:
+                _LAID_OUT.move_to_end(key)
+        current.set_attribute("scadbuddy.cache.hit", kept is not None)
         if kept is not None:
-            _LAID_OUT.move_to_end(key)
             return kept
-    laid = _laid_out_for(payload, Target(plate, tower_on=tower_on))
-    _keep_laid_out(key, laid)
-    return laid
+        laid = _laid_out_for(payload, Target(plate, tower_on=tower_on))
+        _keep_laid_out(key, laid)
+        return laid
 
 
 class TowerConflict(BaseModel):
@@ -278,7 +282,8 @@ def judge_towers(
         return TowerCheck()
     tower = asked or file_tower(settings)
     try:
-        read = plate_boxes(laid_out)
+        with span("tower_check.plate_boxes"):
+            read = plate_boxes(laid_out)
     except UnreadableObjectsError:
         return TowerCheck()
     source = PlateGeometry(
