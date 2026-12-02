@@ -722,3 +722,28 @@ async def test_an_import_onto_a_file_that_does_not_stand_writes_nothing(
 
     assert await links.linked(193) is None and await links.linked(194) is None
     assert await links.import_of(193) is None
+
+
+async def test_grouping_rows_name_each_owner_once_with_its_outputs_slug(
+    links: PrintLinkStore, jobs: JobProjection
+) -> None:
+    with jobs.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO outputs (output_id, slug, meta, created_at)"
+            " VALUES (%s, 'sign', '{}', clock_timestamp())",
+            (OUTPUT,),
+        )
+    await links.record(OUT, link(41))
+    await links.record(OTH, link(41))
+    await links.record(LIBRARY, link(42))
+    await links.record(PrintSubject.model("vase"), link(43))
+    rows = await links.grouping_rows(None)
+    assert [(r.archive_id, r.output_id, r.slug, r.library_file_id) for r in rows] == [
+        (43, None, "vase", None),
+        (42, None, None, 89),
+        (41, OUTPUT, "sign", None),
+    ]
+    assert rows[2].subject == OUT.key
+    only = await links.grouping_rows([LIBRARY])
+    assert [r.archive_id for r in only] == [42]
+    assert await links.grouping_rows([]) == []

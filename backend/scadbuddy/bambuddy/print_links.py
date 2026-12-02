@@ -73,6 +73,7 @@ from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from scadbuddy.bambuddy.print_groups import GroupingRow
 from scadbuddy.bambuddy.subject import PrintSubject
 
 MatchedBy = Literal["queue_item", "content_hash", "import"]
@@ -662,6 +663,11 @@ class PrintLinkStore:
         higher id is a later print."""
         return await asyncio.to_thread(self._page, limit, before, subjects)
 
+    async def grouping_rows(self, subjects: Sequence[PrintSubject] | None) -> list[GroupingRow]:
+        """Every linked archive's owner, newest archive first, with what it is a print of;
+        only those ``subjects`` own when it is given."""
+        return await asyncio.to_thread(self._grouping_rows, subjects)
+
     async def linked_queue_items(self, subject: PrintSubject) -> set[int]:
         """The queue items whose archive is already recorded, so a poll can skip them."""
         return {
@@ -868,6 +874,26 @@ class PrintLinkStore:
                 {"before": before, "subjects": subjects, "limit": limit},
             ).fetchall()
         return [_linked_print(dict(row)) for row in rows]
+
+    def _grouping_rows(self, only: Sequence[PrintSubject] | None) -> list[GroupingRow]:
+        subjects = [subject.key for subject in only] if only is not None else None
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                # Owners are chosen over all rows first, as `_page` does.
+                "SELECT owners.archive_id, owners.subject, owners.output_id,"
+                " COALESCE(outputs.slug,"
+                "  CASE WHEN owners.subject LIKE 'model:%%' THEN substr(owners.subject, 7) END)"
+                "  AS slug,"
+                " CASE WHEN owners.subject ~ '^library:[0-9]+$'"
+                "  THEN substr(owners.subject, 9)::bigint END AS library_file_id"
+                f" FROM (SELECT *, {_output_id_of('subject')} AS output_id FROM ({_LINKED}"
+                f" ORDER BY archive_id DESC, {_OWNER_ORDER}) AS picked) AS owners"
+                " LEFT JOIN outputs USING (output_id)"
+                " WHERE (%(subjects)s::text[] IS NULL OR owners.subject = ANY(%(subjects)s))"
+                " ORDER BY owners.archive_id DESC",
+                {"subjects": subjects},
+            ).fetchall()
+        return [GroupingRow(**dict(row)) for row in rows]
 
     def _delete_subjects(self, keys: list[str]) -> None:
         with self._pool.connection() as conn, conn.transaction():
