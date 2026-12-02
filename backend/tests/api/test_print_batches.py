@@ -672,8 +672,7 @@ def test_a_queued_batchs_step_no_longer_moves(client: TestClient) -> None:
     queue_route()
     batch = new_batch(client, 104)
     choose(client, batch["id"], 0, request=SLICED_RUN)
-    queued = client.post(f"{BATCHES}/{batch['id']}/queue").json()
-    assert queued["status"] == "queued"
+    assert queue_all(client, batch["id"])["status"] == "queued"
 
     moved = client.put(f"{BATCHES}/{batch['id']}/step", json={"step": 0})
 

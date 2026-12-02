@@ -54,6 +54,7 @@ const BOOTSTRAP = [
   'temporal_task_queue_agent_tools',
   'temporal_task_queue_bambuddy',
   'temporal_task_queue_customer_files',
+  'temporal_task_queue_filament_presets',
   'temporal_task_queue_inventory',
   'temporal_task_queue_library',
   'temporal_task_queue_profile_fetch',
