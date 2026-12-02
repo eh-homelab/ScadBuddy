@@ -53,8 +53,8 @@ func (s *Reads) History() []auth.Public {
 }
 
 // tagRead is one row of filament_tag_reads as the routes answer it. A read's photo and place
-// show only to its own actor and to a service (mayView); for any other caller both are null
-// and withheld is true. The list leaves decoded out.
+// show only to its own actor (mayView); for any other caller both are null and withheld is
+// true. The list leaves decoded out.
 type tagRead struct {
 	ID           string          `json:"id"`
 	TagID        string          `json:"tag_id"`
@@ -132,13 +132,14 @@ func rawOrNull(s *string) json.RawMessage {
 	return json.RawMessage(*s)
 }
 
-// mayView says whether caller sees the photo and the place of a read by actor: a service
-// does, as it sees every code scan (internal/scan whose); any other caller only for its own
-// read, by the actor core wrote on the row (actorOf). While auth is off every caller is
-// anonymous, so each sees the reads that every anonymous caller made.
+// mayView says whether caller sees the photo and the place of a read by actor: only for its
+// own read, by the actor core wrote on the row (actorOf). A service never does: the agent's
+// one credential serves every person who chats with it, so core cannot tell whose read it
+// may show. While auth is off every caller is anonymous, so each sees the reads that every
+// anonymous caller made.
 func mayView(caller auth.Caller, actor *string) bool {
 	if caller.Kind == auth.KindService {
-		return true
+		return false
 	}
 	return actor != nil && *actor == actorOf(caller)
 }

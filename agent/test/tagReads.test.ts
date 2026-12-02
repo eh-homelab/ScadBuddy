@@ -26,9 +26,10 @@ const ROW = {
   tag_type: null,
   records: [],
   dump_key: null,
-  image: { key: `scan_image-${'a'.repeat(64)}`, media_type: 'image/jpeg' },
-  location: { lat: 51.5, lon: -0.12, accuracy_m: 8, at: '2026-12-02T10:00:00Z' },
-  withheld: false,
+  // Core never shows a service a read's photo or place (history.go mayView).
+  image: null,
+  location: null,
+  withheld: true,
   device_read_id: null,
   printer_id: null,
   ams_id: null,

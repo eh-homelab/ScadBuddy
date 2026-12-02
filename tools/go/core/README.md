@@ -1115,9 +1115,9 @@ only: `/api/v1/filament/tags/{id}/reads` (a tag's `filament_tag_reads` rows, new
 `tag_read_not_found`), `/api/v1/filament/tag-reads/{id}/image` (its photo, the `scan_image` blob
 `image_key` names, with its media type; scriptless, for an `<img>`; 404 `no_image`) and
 `/api/v1/filament/tag-reads/{id}/dump` (its `tag_dump` blob, as stored; 404 `no_dump`). A
-read's `image` and `location` go only to a service and to the caller whose actor
-(`actorOf`) is the row's `actor`; for any other caller both are null and `withheld` is true,
-and the photo is a 404. Each route opens only the key its row names, and only a blob of that
+read's `image` and `location` go only to the caller whose actor (`actorOf`) is the row's
+`actor`, never to a service (one agent credential serves every person); for any other caller
+both are null and `withheld` is true, and the photo is a 404. Each route opens only the key its row names, and only a blob of that
 kind. With the area off, Python has none of these routes.
 
 A request that reaches Python carries one `X-Forwarded-For` value: its client, as the trusted

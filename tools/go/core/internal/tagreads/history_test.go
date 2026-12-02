@@ -15,9 +15,10 @@ import (
 
 // #8271: the read history routes.
 
-func TestOnlyAReadsOwnActorOrAServiceSeesItsPhotoAndPlace(t *testing.T) {
+func TestOnlyAReadsOwnActorSeesItsPhotoAndPlace(t *testing.T) {
 	ann := "ann"
 	anonymous := "anonymous"
+	agent := "service:agent"
 	for name, c := range map[string]struct {
 		caller auth.Caller
 		actor  *string
@@ -26,7 +27,8 @@ func TestOnlyAReadsOwnActorOrAServiceSeesItsPhotoAndPlace(t *testing.T) {
 		"the actor":              {auth.Caller{Kind: auth.KindPerson, Principal: "ann"}, &ann, true},
 		"the actor's token":      {auth.Caller{Kind: auth.KindToken, Principal: "ann"}, &ann, true},
 		"another person":         {auth.Caller{Kind: auth.KindPerson, Principal: "bob"}, &ann, false},
-		"a service":              {auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "agent"}}, &ann, true},
+		"a service":              {auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "agent"}}, &ann, false},
+		"a service's own read":   {auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "agent"}}, &agent, false},
 		"auth off, an anonymous": {auth.Caller{}, &anonymous, true},
 		"auth off, a person's":   {auth.Caller{}, &ann, false},
 		"no actor":               {auth.Caller{Kind: auth.KindPerson, Principal: "ann"}, nil, false},
@@ -202,8 +204,11 @@ func TestAnotherPersonSeesNoPhotoOrPlaceOfARead(t *testing.T) {
 	}
 	h.who = auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "agent"}}
 	_, raw, _ = get("/api/v1/filament/tag-reads/" + read["id"].(string))
-	if seen := decodeJSON(t, raw); seen["location"] == nil || seen["withheld"] != false {
+	if seen := decodeJSON(t, raw); seen["location"] != nil || seen["image"] != nil || seen["withheld"] != true {
 		t.Errorf("a service sees %v", seen)
+	}
+	if status, _, _ := get("/api/v1/filament/tag-reads/" + read["id"].(string) + "/image"); status != http.StatusNotFound {
+		t.Errorf("a service's image: %d", status)
 	}
 }
 

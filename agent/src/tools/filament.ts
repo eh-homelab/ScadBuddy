@@ -1508,8 +1508,8 @@ const tools: Tool[] = [
       "Give `read_id` (an `id` from that list, or a tag read's `tag_read_id`) for one read with `decoded`, the fields " +
       "the server decoded from a Bambu tag's MIFARE blocks. Each read has `at`, `source` (`phone`, `app`, `agent`, " +
       "`ams`), `actor`, `uid`, `tray_uuid`, `records` (NDEF), `dump_key` (a MIFARE read's raw dump), `image` (the " +
-      'photo taken with the read, `{key, media_type}`) and `location` (`{lat, lon, accuracy_m, at}`). `withheld` true: ' +
-      'the read has a photo or a place that only the person who made it sees. 404 `tag_not_found`, ' +
+      'photo taken with the read, `{key, media_type}`) and `location` (`{lat, lon, accuracy_m, at}`). This tool never ' +
+      'sees a photo or a place: `withheld` true means the read has one, which only the person who made it sees. 404 `tag_not_found`, ' +
       '`tag_read_not_found`. Reads ScadBuddy only.',
     input: z.object({
       tag_id: z.string().uuid().optional().describe("A tag's `id` from filament_tag_list: list its reads"),
