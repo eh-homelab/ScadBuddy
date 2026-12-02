@@ -89,12 +89,16 @@ type Reads struct {
 	Upstream http.Handler
 }
 
-// Public is the area's public route.
+// Public is the area's public routes: the read, and the OpenPrintTag write plan (#8067).
 func (s *Reads) Public() map[string][]auth.Public {
 	return map[string][]auth.Public{Area: {{
 		Pattern: "POST " + Path,
 		Route:   auth.Route{Class: "api", Template: Path},
 		Handler: http.HandlerFunc(s.serve),
+	}, {
+		Pattern: "POST " + ConsumedPath,
+		Route:   auth.Route{Class: "api", Template: ConsumedPath},
+		Handler: http.HandlerFunc(s.consumed),
 	}}}
 }
 

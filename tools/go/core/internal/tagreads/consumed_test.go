@@ -1,0 +1,146 @@
+package tagreads
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/openprinttag"
+)
+
+func TestConsumedIsTheFullWeightLessWhatIsLeftInWholeGrams(t *testing.T) {
+	for _, c := range []struct {
+		full, left float64
+		want       int64
+	}{
+		{1012, 762.4, 250},
+		{1000, 1000, 0},
+		{1000, 1100, 0},  // more left than the full weight: none consumed
+		{1000, -5, 1000}, // a scale's drift below zero: all of it
+		{999.6, 0, 1000},
+	} {
+		if got := consumedOf(c.full, c.left); got != c.want {
+			t.Errorf("consumedOf(%v, %v) = %d, want %d", c.full, c.left, got, c.want)
+		}
+	}
+}
+
+func TestAConsumedBodyIsChecked(t *testing.T) {
+	good := `{"uid":"bc:6f:2f:66:08:01:04:e0","spool_id":"00000000-0000-0000-0000-000000000001","memory_hex":"e1400201","block_size":4}`
+	if in, p := parseConsumed([]byte(good)); p != nil || in.uid != "BC6F2F66080104E0" || len(in.memory) != 4 || in.blockSize != 4 {
+		t.Errorf("%+v %v", in, p)
+	}
+	for name, body := range map[string]string{
+		"no uid":         `{"spool_id":"00000000-0000-0000-0000-000000000001","memory_hex":"e1400201","block_size":4}`,
+		"short uid":      `{"uid":"0102","spool_id":"00000000-0000-0000-0000-000000000001","memory_hex":"e1400201","block_size":4}`,
+		"no spool":       `{"uid":"bc6f2f66080104e0","memory_hex":"e1400201","block_size":4}`,
+		"odd hex":        `{"uid":"bc6f2f66080104e0","spool_id":"00000000-0000-0000-0000-000000000001","memory_hex":"e140020","block_size":4}`,
+		"too big":        `{"uid":"bc6f2f66080104e0","spool_id":"00000000-0000-0000-0000-000000000001","memory_hex":"` + strings.Repeat("00", memoryMax+4) + `","block_size":4}`,
+		"block size 0":   `{"uid":"bc6f2f66080104e0","spool_id":"00000000-0000-0000-0000-000000000001","memory_hex":"e1400201","block_size":0}`,
+		"block size 64":  `{"uid":"bc6f2f66080104e0","spool_id":"00000000-0000-0000-0000-000000000001","memory_hex":"e1400201","block_size":64}`,
+		"not an object":  `[]`,
+		"spool not uuid": `{"uid":"bc6f2f66080104e0","spool_id":"S-12","memory_hex":"e1400201","block_size":4}`,
+	} {
+		if _, p := parseConsumed([]byte(body)); p == nil || p.Status != http.StatusUnprocessableEntity {
+			t.Errorf("%s: %v", name, p)
+		}
+	}
+}
+
+func optImage(t *testing.T) []byte {
+	t.Helper()
+	image, err := os.ReadFile(filepath.Join("..", "openprinttag", "testdata", "encode_decode_01_data.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return image
+}
+
+// consumedPost posts a write plan request for spool to the harness's route.
+func (h *harness) consumedPost(spool string, image []byte) (int, map[string]any) {
+	h.t.Helper()
+	raw, _ := json.Marshal(map[string]any{"uid": optUID, "spool_id": spool, "memory_hex": hex.EncodeToString(image), "block_size": 4})
+	res, err := http.Post(strings.TrimSuffix(h.url, Path)+ConsumedPath, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(res.Body).Decode(&out)
+	return res.StatusCode, out
+}
+
+// boundOptSpool makes vector 01's tag, a spool with gramsLeft (nil for none), and binds them.
+func (h *harness) boundOptSpool(gramsLeft any) string {
+	h.t.Helper()
+	tag := h.one("INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', 'BC6F2F66080104E0') RETURNING id::text")
+	spool := h.spool(gramsLeft)
+	h.exec("INSERT INTO filament_tag_bindings (tag_id, spool_id) VALUES ($1::uuid, $2::uuid)", tag, spool)
+	return spool
+}
+
+// spool makes a spool of a material of its own with gramsLeft.
+func (h *harness) spool(gramsLeft any) string {
+	h.t.Helper()
+	material := h.one("INSERT INTO filament_materials (name) VALUES ('OPT ' || gen_random_uuid()) RETURNING id::text")
+	return h.one("INSERT INTO filament_spools (material_id, grams_left) VALUES ($1::uuid, $2) RETURNING id::text",
+		material, gramsLeft).(string)
+}
+
+func TestTheWritePlanSetsTheBoundSpoolsConsumedWeight(t *testing.T) {
+	h := newHarness(t)
+	spool := h.boundOptSpool(762.0)
+	image := optImage(t)
+	status, answer := h.consumedPost(spool, image)
+	if status != http.StatusOK {
+		t.Fatalf("%d %v", status, answer)
+	}
+	// Vector 01's net weight is 1012 g: 1012 - 762 = 250 g consumed.
+	if answer["consumed_weight_g"] != float64(250) || answer["previous_consumed_weight_g"] != nil ||
+		answer["aux_first_block"] != float64(69) || answer["aux_last_block"] != float64(77) {
+		t.Errorf("answer = %v", answer)
+	}
+	writes, _ := answer["writes"].([]any)
+	if len(writes) == 0 {
+		t.Fatalf("writes = %v", answer["writes"])
+	}
+	for _, one := range writes {
+		w := one.(map[string]any)
+		block := int(w["block"].(float64))
+		old, _ := hex.DecodeString(w["old_hex"].(string))
+		next, _ := hex.DecodeString(w["new_hex"].(string))
+		if !bytes.Equal(old, image[block*4:block*4+4]) {
+			t.Errorf("block %d old %x", block, old)
+		}
+		copy(image[block*4:], next)
+	}
+	tag, err := openprinttag.Decode(image, nil)
+	if err != nil || tag.ConsumedWeight() == nil || *tag.ConsumedWeight() != 250 {
+		t.Errorf("after: %v %v", tag.Aux, err)
+	}
+}
+
+func TestTheWritePlanIsOnlyForTheTagsSpool(t *testing.T) {
+	h := newHarness(t)
+	h.boundOptSpool(762.0)
+	other := h.spool(500.0)
+	if status, answer := h.consumedPost(other, optImage(t)); status != http.StatusConflict || answer["code"] != "tag_not_on_spool" {
+		t.Errorf("%d %v", status, answer)
+	}
+}
+
+func TestTheWritePlanNeedsAKnownTagAndWeight(t *testing.T) {
+	h := newHarness(t)
+	if status, answer := h.consumedPost("00000000-0000-0000-0000-000000000001", optImage(t)); status != http.StatusNotFound || answer["code"] != "tag_not_found" {
+		t.Errorf("unknown tag: %d %v", status, answer)
+	}
+	spool := h.boundOptSpool(nil)
+	if status, answer := h.consumedPost(spool, optImage(t)); status != http.StatusConflict || answer["code"] != "spool_weight_unknown" {
+		t.Errorf("no grams_left: %d %v", status, answer)
+	}
+}
