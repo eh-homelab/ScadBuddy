@@ -72,7 +72,7 @@ export function filamentLabel(filament: { material: string; subtype?: string | n
 const ACTIONS: Record<SpoolImportRow['action'], string> = { created: 'added', updated: 'updated', unchanged: 'unchanged', skipped: 'skipped' }
 const REASONS: Record<NonNullable<SpoolImportRow['reason']>, string> = {
   no_colour: 'its spools have only a colour name, no colour',
-  no_price: 'none of its spools, their type or the default cost gives a price',
+  no_price: 'neither its spools, its types nor the default cost gives a price',
   too_long: 'a name is longer than a filament record takes (100 characters)',
   colour_taken: 'another filament of it already has this colour',
 }
@@ -494,7 +494,7 @@ export function FilamentsEditor({
               {imported.method && <p>Costs by the {imported.method === 'newest' ? 'newest spool' : 'average of the spools left'} (the spool cost setting).</p>}
               <ul className="list-disc pl-4">
                 {imported.rows.map((row) => (
-                  <li key={row.spool_ids.join(',')}>{importLine(row)}</li>
+                  <li key={row.filament_id ?? `${row.spool_ids.join(',')}|${(row.type_ids ?? []).join(',')}`}>{importLine(row)}</li>
                 ))}
               </ul>
             </>

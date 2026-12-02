@@ -77,7 +77,7 @@ from scadbuddy.orders.store import ImportRecord, ImportType, OrderStore
 from scadbuddy.slicing.own_presets import OwnPresets, sb_id, sb_ref
 
 SkipReason = Literal["no_colour", "too_long"]
-#: A spool type's identity: material, subtype and brand (upper-cased, `_names`) and
+#: A spool type's identity: material, subtype and brand (upper-cased, not trimmed) and
 #: ``#RRGGBBAA``.
 TypeKey = tuple[str, str, str, str]
 Conn = Connection[DictRow]
@@ -413,7 +413,14 @@ class BookCosts:
 
 
 def _type_key(kind: ImportType) -> TypeKey:
-    return (*_names(kind.material, kind.subtype, kind.brand), kind.rgba.upper())
+    """The identity `OrderStore.existing_filament` matches on: names upper-cased, never
+    trimmed."""
+    return (
+        kind.material.upper(),
+        (kind.subtype or "").upper(),
+        (kind.brand or "").upper(),
+        kind.rgba.upper(),
+    )
 
 
 def _identities(kinds: Iterable[ImportType]) -> dict[TypeKey, list[ImportType]]:
@@ -443,17 +450,21 @@ def _existing(store: OrderStore, conn: Conn, kind: ImportType) -> str | None:
 def book_costs(store: OrderStore, groups: list[SpoolGroup]) -> BookCosts:
     """Each group's matched record's ``cost_per_kg`` (:func:`_matches`), ``None`` for a
     group no record matches: the ``keep`` each group's `CostQuery` sends Go (#9301). And
-    one `TypeQuery` per identity of the unarchived types with a ``cost_per_kg`` above 0.
-    Blocking: call it in a thread."""
+    one `TypeQuery` per identity of the unarchived types with a ``cost_per_kg`` above 0,
+    except an identity whose record a group matches (the type pass leaves it to the
+    group). Blocking: call it in a thread."""
     with store.transaction() as conn:
         records = store.import_records(conn)
         matched = _matches(groups, records)
         costs = {r.id: r.cost_per_kg for r in records}
+        held = {r.id for r in matched.values()}
         types = []
         for key, kinds in _identities(store.import_types(conn)).items():
             priced = _priced(kinds)
             if priced:
                 found = _existing(store, conn, kinds[-1])
+                if found in held:
+                    continue
                 keep = None if found is None else costs.get(found)
                 types.append(TypeQuery(key, [k.id for k in priced], keep))
     keeps = [None if (r := matched.get(i)) is None else r.cost_per_kg for i in range(len(groups))]

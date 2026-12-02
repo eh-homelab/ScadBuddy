@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -18,8 +19,14 @@ from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.inventory.core_client import CostAnswer
 from scadbuddy.orders.integrations import SpoolGroup
 from scadbuddy.orders.models import FilamentPatch, SpoolImport, SpoolImportRow
-from scadbuddy.orders.spool_import import TypeQuery, book_costs, import_spools, spool_groups
-from scadbuddy.orders.store import OrderStore, SpoolLink
+from scadbuddy.orders.spool_import import (
+    TypeQuery,
+    _identities,
+    book_costs,
+    import_spools,
+    spool_groups,
+)
+from scadbuddy.orders.store import ImportType, OrderStore, SpoolLink
 from tests.conftest import PgPool
 from tests.orders.test_spools import book_row, priced
 
@@ -365,3 +372,37 @@ def test_types_of_one_identity_are_one_query_and_one_row(rows: OrderStore, pool:
     assert [sorted(q.type_ids) for q in asked] == [sorted([one.id, two.id])]
     assert sorted(row.type_ids) == sorted([one.id, two.id])
     assert _linked(pool, one) == _linked(pool, two) == _linked(pool, three) == row.filament_id
+
+
+def test_a_type_of_a_record_a_group_matches_sends_no_type_query(
+    rows: OrderStore, pool: PgPool
+) -> None:
+    spool_type(pool, "PLA-WHT")
+    groups = white("24")
+    _with_types(rows, groups, ["24"], lambda q: "20")
+
+    _, asked = _with_types(rows, groups, ["24"], lambda q: "20")
+
+    assert asked == []
+
+
+def test_types_whose_names_differ_by_surrounding_spaces_are_two_identities() -> None:
+    """`OrderStore.existing_filament` does not trim, so the identity does not either."""
+
+    def kind(material: str) -> ImportType:
+        return ImportType(
+            id=uuid4(),
+            number=1,
+            material=material,
+            subtype=None,
+            brand=None,
+            colour_name=None,
+            rgba="#ffffffff",
+            extra_colours=[],
+            effect_keys=[],
+            cost_per_kg=None,
+            filament_id=None,
+        )
+
+    assert len(_identities([kind("PLA"), kind("PLA ")])) == 2
+    assert len(_identities([kind("PLA"), kind("pla")])) == 1
