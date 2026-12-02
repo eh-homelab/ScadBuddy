@@ -2,11 +2,11 @@ import { Fragment, Suspense, lazy, useMemo, useRef, useState, type ReactNode } f
 import { ChevronRightIcon, ExternalLinkIcon, PackageIcon, PrinterIcon, SlidersHorizontalIcon, TriangleAlertIcon } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 import { api, ApiError } from '../api/client'
-import type { Job, PrintDetail, PrinterMedia } from '../api/types'
+import type { Job, PrintAgain, PrintDetail, PrinterMedia, PrintRunRequest } from '../api/types'
 import { MediaCarousel } from '../components/media/MediaCarousel'
 import { MediaLightbox } from '../components/media/MediaLightbox'
 import type { Slide } from '../components/media/slides'
-import { PrintAgainDialog } from '../components/PrintAgainDialog'
+import { PrintPicker } from '../components/PrintPicker'
 import { PrintAttachments } from '../components/prints/PrintAttachments'
 import { ParamsTable, PrintFiles } from '../components/prints/PrintFiles'
 import { libraryPrintsPath, printerLabel } from '../components/prints/prints'
@@ -26,6 +26,7 @@ import { AttachToOrderItem } from '../components/orders/AttachToOrderItem'
 import { bambuddyLink } from '../lib/bambuddyLinks'
 import { isEmbedded, openExternal } from '../lib/embed'
 import { formatBytes, formatDuration } from '../lib/format'
+import type { PrintSource } from '../lib/printSource'
 import { useAsync } from '../lib/useAsync'
 import { fineLength, useDisplayUnit } from '../lib/units'
 
@@ -33,6 +34,19 @@ import { fineLength, useDisplayUnit } from '../lib/units'
 const Preview = lazy(async () => ({ default: (await import('../components/Preview')).Preview }))
 
 type Run = PrintDetail['outcome']['runs'][number]
+
+/** #9480 — the file Print again opens the print dialog on. */
+function againSource(print: PrintDetail, again: PrintAgain): PrintSource | undefined {
+  if (again.library_file_id !== null)
+    return { kind: 'library', file: { id: again.library_file_id, filename: again.library_file_name ?? `File ${again.library_file_id}` } }
+  if (again.output_id !== null) return { kind: 'output', output: { id: again.output_id, slug: print.slug ?? '' } }
+  return undefined
+}
+
+/** #9480 — what Print again seeds the dialog with: a null field was not recorded, so it is left out. */
+function againSeed(again: PrintAgain): Partial<PrintRunRequest> {
+  return Object.fromEntries(Object.entries(again.seed).filter(([, value]) => value !== null)) as Partial<PrintRunRequest>
+}
 
 function formatWhen(iso: string | null | undefined): string | null {
   if (!iso) return null
@@ -147,6 +161,11 @@ export function PrintDetailPage() {
 function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }) {
   const deleted = print.status === DELETED_STATUS
   const [reprinting, setReprinting] = useState(false)
+  // #9480: a print run on the print's own file; it needs nothing of Bambuddy's archive,
+  // so a print deleted in Bambuddy is printed again too.
+  const again = print.print_again
+  const againFrom = useMemo(() => (again ? againSource(print, again) : undefined), [print, again])
+  const seed = useMemo(() => (again ? { seed: againSeed(again) } : undefined), [again])
   const [attaching, setAttaching] = useState(false)
   const title = print.output_name ?? `Print ${print.archive_id}`
 
@@ -185,7 +204,7 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
               </Button>
             )}
             {/* #2736 — not while it is still going: its outcome is not known yet. */}
-            {!deleted && !isUnfinished(print.status) && (
+            {againFrom && !isUnfinished(print.status) && (
               <Button onClick={() => setReprinting(true)}>
                 <PrinterIcon aria-hidden="true" />
                 Print again
@@ -247,8 +266,15 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
           <FilesSection print={print} />
         </div>
       </div>
-      {!deleted && (
-        <PrintAgainDialog open={reprinting} print={print} onClose={() => setReprinting(false)} />
+      {againFrom && (
+        <PrintPicker
+          open={reprinting}
+          source={againFrom}
+          again={seed}
+          onClose={() => setReprinting(false)}
+          // The run is a new print: this one's record does not change.
+          onRan={() => undefined}
+        />
       )}
       {!deleted && (
         <AttachToOrderItem open={attaching} archiveId={print.archive_id} printStatus={print.status} onClose={() => setAttaching(false)} />

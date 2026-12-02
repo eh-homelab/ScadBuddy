@@ -113,7 +113,6 @@ import type {
   PrinterRackAlgorithm,
   PrinterRackUsage,
   RackAlgorithm,
-  PrintAgain,
   PrintAttachment,
   PrintDetail,
   LibraryFileSuggestion,
@@ -2226,9 +2225,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ slug }),
     }),
-
-  /** #311 — "Print again": queues the archive on its printer (Bambuddy's reprint is gone). */
-  reprint: (archiveId: number) => command<PrintAgain>(`/prints/${archiveId}/reprint`, { method: 'POST' }),
 
   /** #311 — attaches a timelapse still on the printer to the print. */
   pullTimelapse: (archiveId: number, filename: string) =>
