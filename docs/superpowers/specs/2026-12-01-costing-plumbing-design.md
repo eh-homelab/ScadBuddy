@@ -218,7 +218,7 @@ A new migration:
   `filament_id`, or nulls it. After the groups, in the same transaction, the import's type
   pass links every unarchived type to its identity's row, makes a row for a priced type
   the book lacks, and prices a row that only priced types hold by a `costing` type query
-  (`TypeIDs`) in the same `costs` call as the groups. A row spools matched is priced by its
+  (`TypeIDs`) in a second `costs` call after the groups' call; a core that refuses it leaves the types linked and not priced. A row spools matched is priced by its
   spools.
 
 ### 6. Settings
