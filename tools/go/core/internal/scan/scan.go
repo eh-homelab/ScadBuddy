@@ -58,6 +58,9 @@ const (
 	// listMax is the most scans a list answers.
 	listMax = 100
 	bodyMax = 4 << 10
+	// reuseWindow is how long a scan of a photo answers its actor's next scan of that
+	// photo from the same source, when that scan asks for it (Input.Reuse).
+	reuseWindow = 5 * time.Minute
 )
 
 // Sources are where a scan's photo came from: the page's shutter, a frame taken at an NFC
@@ -152,12 +155,15 @@ type Scan struct {
 }
 
 // Input is one scan to record: its source, who made it, and where. DeviceRead is the paired
-// device's photo read it came from (#8244), "" for a photo by key.
+// device's photo read it came from (#8244), "" for a photo by key. With Reuse, a scan of the
+// same photo by the same actor from the same source in the last reuseWindow is the answer,
+// and no new row is written: a retried label draft records one scan (#9511).
 type Input struct {
 	Source     string
 	Actor      *string
 	Location   *Location
 	DeviceRead string
+	Reuse      bool
 }
 
 func refused(status int, reason, detail string) error {
@@ -270,8 +276,37 @@ func (s *Scans) decoded(ctx context.Context, body []byte) (photo, []Code, string
 	return p, codes, failure, nil
 }
 
-// scan decodes body, the photo key, and writes its row with the photo's hold.
+// rowQuerier is what recent reads with: the pool or a transaction.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// recent is the id of the scan that in.Reuse answers: of the photo key, by in.Actor, from
+// in.Source, in the last reuseWindow. It is "" when there is none.
+func recent(ctx context.Context, q rowQuerier, key string, in Input) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `SELECT id::text FROM code_scans WHERE image_key = $1 AND actor IS NOT DISTINCT FROM $2
+		AND source = $3 AND at > now() - make_interval(secs => $4) ORDER BY at DESC, id DESC LIMIT 1`,
+		key, in.Actor, in.Source, reuseWindow.Seconds()).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// scan decodes body, the photo key, and writes its row with the photo's hold. With in.Reuse,
+// a recent scan of the photo is the answer. It is read before the decode, and again under a
+// lock on the photo, source and actor, so two calls at the same time write one row.
 func (s *Scans) scan(ctx context.Context, key string, body []byte, in Input) (Scan, error) {
+	if in.Reuse {
+		id, err := recent(ctx, s.Pool, key, in)
+		if err != nil {
+			return Scan{}, err
+		}
+		if id != "" {
+			return s.find(ctx, id, true, nil)
+		}
+	}
 	p, codes, failure, err := s.decoded(ctx, body)
 	if err != nil {
 		return Scan{}, err
@@ -279,6 +314,21 @@ func (s *Scans) scan(ctx context.Context, key string, body []byte, in Input) (Sc
 	raw, _ := json.Marshal(nonNil(codes))
 	var id string
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if in.Reuse {
+			actor := ""
+			if in.Actor != nil {
+				actor = *in.Actor
+			}
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+				"code_scan:"+key+":"+in.Source+":"+actor); err != nil {
+				return err
+			}
+			found, err := recent(ctx, tx, key, in)
+			if err != nil || found != "" {
+				id = found
+				return err
+			}
+		}
 		if in.DeviceRead != "" {
 			// A share lock on the device read, as a tag read takes (#8251): the retention
 			// sweep's delete of its call waits for this transaction, so the scan's hold below

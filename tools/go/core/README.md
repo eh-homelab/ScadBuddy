@@ -1268,7 +1268,7 @@ CORS rule and the app's CSP admit only the storefront), so core takes the photo'
 | `GET /api/v1/scan/scans/{id}/image` | | the photo's bytes with its media type, `nosniff` (scriptless, for an `<img>`) |
 | `POST /api/v1/scan/scans/{id}/decode` | | the scan, decoded again |
 | `DELETE /api/v1/scan/scans/{id}` | | 204: the row and its photo's hold go; the sweep takes the photo after its grace |
-| `POST /api/v1/scan/label-drafts` | `{label?, codes?, key?}`: `label` what a spool's label says (`brand`, `material`, `variant`, `colour_name`, `rgba`, `weight_g`, `diameter_mm`, `nozzle_temp_min`, `nozzle_temp_max`, `bed_temp_min`, `bed_temp_max`, `drying_temp_c`, `drying_hours`), `codes` at most 16 code texts, `key` a `scan_image` blob of the label's photo | a spool draft (#8069, below). With `key`, the photo is decoded and recorded as a scan (source `file`), as `POST /api/v1/scan/codes` does, with its 404 and 503 |
+| `POST /api/v1/scan/label-drafts` | `{label?, codes?, key?}`: `label` what a spool's label says (`brand`, `material`, `variant`, `colour_name`, `rgba`, `weight_g`, `diameter_mm`, `nozzle_temp_min`, `nozzle_temp_max`, `bed_temp_min`, `bed_temp_max`, `drying_temp_c`, `drying_hours`), `codes` at most 16 code texts, `key` a `scan_image` blob of the label's photo | a spool draft (#8069, below). With `key`, the photo is decoded and recorded as a scan (source `file`), as `POST /api/v1/scan/codes` does, with its 404 and 503. A draft of the same `key` by the same caller within `reuseWindow` (`scan/scan.go`) answers that scan again and records no new one (#9511). The body limit is `labelBodyMax` (`scan/label.go`): a body whose codes pass the checks gets their 422, never a 413 |
 
 A scan is `{id, at, source, actor, image: {key, media_type}, width, height, codes, error, location,
 decoded_at}`. Each of `codes` is `{format, text, resolved}`: `format` as the browser's
@@ -1306,7 +1306,10 @@ same key scores 1, another 1 minus the edit distance over the longer key, and a 
 of the text's words 0.95 of that. A score of 0.8 is a match, and up to three other rows of 0.5 or
 more are `others`. A spool type of the matched material, brand and subtype whose colour name
 matches, or whose colour is within a CIEDE2000 distance of 5, is the draft's `type_id`, and the
-draft then keeps only the values that differ from the type's. The answer is `{draft, existing,
+draft then keeps only the values that differ from the type's. The label's weight, then the closer
+name, then the closer colour choose among the types. Types that still tie go by their name, the
+others are the type match's `others`, and the match is not `exact` (`labeldraft/draft.go`
+`pickType`, #9511). The answer is `{draft, existing,
 label, matches, codes, unmatched, scan_id, image_error}`; `draft` is null when no material or
 type matched.
 

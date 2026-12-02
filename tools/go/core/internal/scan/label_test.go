@@ -2,6 +2,9 @@ package scan
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -96,6 +99,47 @@ func TestALabelDraftMatchesTheCatalogAndReadsTheQRCode(t *testing.T) {
 	}
 }
 
+// A retried draft of the same photo, by the same person, answers the scan it recorded the
+// first time: the scan list shows the photo once. Another person's draft of it is a scan of
+// their own, and so is a scan from the scan route.
+func TestARetriedLabelDraftRecordsOneScan(t *testing.T) {
+	h := newHarness(t)
+	stored := h.upload(encodePNG(t, qr(t, "L-404", 300)))
+	body := map[string]any{"label": map[string]any{"material": "PLA"}, "key": stored["key"]}
+	count := func() int {
+		var n int
+		if err := h.pool.QueryRow(context.Background(), `SELECT count(*) FROM code_scans WHERE image_key = $1`, stored["key"]).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	status, first := h.json("POST", "/api/v1/scan/label-drafts", body)
+	if status != 200 {
+		t.Fatalf("draft: %d %v", status, first)
+	}
+	status, again := h.json("POST", "/api/v1/scan/label-drafts", body)
+	if status != 200 || again["scan_id"] != first["scan_id"] || count() != 1 {
+		t.Fatalf("the retry answers the first scan: %v %v, %d scans", first["scan_id"], again["scan_id"], count())
+	}
+	if codes := again["codes"].([]any); len(codes) != 1 || codes[0].(map[string]any)["text"] != "L-404" {
+		t.Fatalf("the retry reads the scan's codes: %v", again["codes"])
+	}
+
+	// An older scan is not reused: the window has passed.
+	h.exec(`UPDATE code_scans SET at = now() - interval '1 hour' WHERE id = $1`, first["scan_id"])
+	if _, later := h.json("POST", "/api/v1/scan/label-drafts", body); later["scan_id"] == first["scan_id"] || count() != 2 {
+		t.Fatalf("a draft after the window is a new scan: %v, %d scans", later["scan_id"], count())
+	}
+
+	h.who.Principal = "user:test#grace"
+	if _, other := h.json("POST", "/api/v1/scan/label-drafts", body); other["scan_id"] == first["scan_id"] || count() != 3 {
+		t.Fatalf("another person's draft is their own scan: %v, %d scans", other["scan_id"], count())
+	}
+	if status, sc := h.json("POST", "/api/v1/scan/codes", map[string]any{"key": stored["key"]}); status != 200 || count() != 4 {
+		t.Fatalf("the scan route records each post: %d %v, %d scans", status, sc, count())
+	}
+}
+
 func TestALabelDraftRefusesABadBody(t *testing.T) {
 	h := newHarness(t)
 	for _, body := range []map[string]any{
@@ -110,6 +154,50 @@ func TestALabelDraftRefusesABadBody(t *testing.T) {
 	}
 	if status, out := h.json("POST", "/api/v1/scan/label-drafts", map[string]any{"key": "scan_image-" + string(make64('a'))}); status != 404 {
 		t.Fatalf("an unknown photo: %d %v", status, out)
+	}
+}
+
+// A body whose codes are each as long as the route takes, and as long as JSON can write
+// them, still reaches the validator: its answer is the 422 that names the field, never a
+// 413. The label's weight is out of range, so the validator refuses the body before the
+// route reads the database.
+func TestALabelDraftOfLegalEscapedCodesIsNotTooLarge(t *testing.T) {
+	var handler http.Handler
+	for _, p := range (&Scans{}).Public() {
+		if p.Pattern == "POST /api/v1/scan/label-drafts" {
+			handler = p.Handler
+		}
+	}
+	if handler == nil {
+		t.Fatal("no label draft route")
+	}
+	for name, char := range map[string]string{
+		"quotes":     `\"`,
+		"controls":   `\u0001`,
+		"escaped":    `A`,
+		"surrogates": `😀`,
+	} {
+		var b strings.Builder
+		b.WriteString(`{"label":{"weight_g":-1,"brand":"`)
+		b.WriteString(strings.Repeat(char, 128))
+		b.WriteString(`"},"key":"scan_image-`)
+		b.WriteString(strings.Repeat(`a`, 64))
+		b.WriteString(`","codes":[`)
+		for i := range labelCodesMax {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			b.WriteString(`"` + strings.Repeat(char, maxText) + `"`)
+		}
+		b.WriteString("]}")
+		req := httptest.NewRequest("POST", "/api/v1/scan/label-drafts", strings.NewReader(b.String()))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "weight_g") ||
+			strings.Contains(rec.Body.String(), `"codes"`) {
+			t.Fatalf("%s (%d bytes): %d %s", name, b.Len(), rec.Code, rec.Body.String())
+		}
 	}
 }
 
