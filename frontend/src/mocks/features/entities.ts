@@ -49,6 +49,13 @@ function seededSchemas(): Record<string, Record<string, unknown>> {
           description: 'Usual unit °C. Usual test ISO 75; give the load in the method, such as ISO 75 at 0.45 MPa.',
         },
         impact_strength: { type: 'number', title: 'Impact strength', description: 'Usual unit kJ/m². Usual test ISO 179 (Charpy).' },
+        // #8071, `20261202T0832Z_material_use_keys.sql`: the use flags the material filters read.
+        fibre_reinforced: { type: 'boolean', title: 'Fibre-reinforced', description: 'Filled with carbon, glass or another fibre (CF, GF).' },
+        flame_retardant: { type: 'boolean', title: 'Flame retardant', description: 'Made to resist burning. Give the rating, such as UL 94 V-0, in a note.' },
+        esd_safe: { type: 'boolean', title: 'ESD safe', description: 'Dissipates static charge, for electronics.' },
+        soluble: { type: 'boolean', title: 'Soluble', description: 'Dissolves in water or another solvent, as support material does.' },
+        food_contact: { type: 'boolean', title: 'Food contact', description: 'The maker states the filament is safe for food contact.' },
+        uv_resistant: { type: 'boolean', title: 'UV resistant', description: 'Keeps its strength and colour in sunlight.' },
       },
     },
   }

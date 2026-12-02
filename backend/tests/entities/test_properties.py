@@ -480,7 +480,8 @@ def test_the_seeded_schemas(props: EntityPropertyStore) -> None:
 
 
 def test_the_seeded_material_keys(props: EntityPropertyStore) -> None:
-    """#8070: the usual datasheet values, each a number."""
+    """#8070: the usual datasheet values, each a number. #8071: the use flags, each a
+    boolean, which the material filters read."""
     schema = props.schema("material")
     check_schema(schema, allow_required=True)
     assert {key: sub["type"] for key, sub in schema["properties"].items()} == {
@@ -490,7 +491,14 @@ def test_the_seeded_material_keys(props: EntityPropertyStore) -> None:
         "flexural_modulus": "number",
         "heat_deflection_temp": "number",
         "impact_strength": "number",
+        "fibre_reinforced": "boolean",
+        "flame_retardant": "boolean",
+        "esd_safe": "boolean",
+        "soluble": "boolean",
+        "food_contact": "boolean",
+        "uv_resistant": "boolean",
     }
+    assert all(sub.get("title") for sub in schema["properties"].values())
 
 
 def _material(pool: PgPool) -> EntityRef:
