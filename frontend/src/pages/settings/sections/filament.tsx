@@ -4,7 +4,7 @@ import { SwitchField } from '../../../components/settings/form'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { pageHref } from '../areas'
-import { FieldRow } from '../controls'
+import { FieldRow, LINK } from '../controls'
 import { docOf } from '../fields'
 import { FieldBadge, RuntimeRows, SavedSection } from '../formParts'
 import type { GroupId } from '../registry'
@@ -16,8 +16,6 @@ export const group: GroupId = 'filament'
 export const page = 'filament'
 export const title = 'Filament'
 export const order = 30
-
-const LINK = 'underline underline-offset-2 hover:text-foreground'
 
 /**
  * #7170 — the CUPS server the Labels page prints to. A stored choice with no env seed, so no
