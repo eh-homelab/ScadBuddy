@@ -43,12 +43,14 @@ rotation is over, a session still `pending` shows as `no-answer` when it was tol
 `unreachable` (core's README, area `fleet-logins`). It reads
 core's `GET …/fleet/rotations` (area `fleet-logins`) with the same credential, and takes
 `limit`, `after` and `machine_id`. The fleet server's `POST /api/continue` (#8693) tells every
-live session, one machine's live sessions or one live session a message from `rotator`: the
-person's own `text`, or "The Claude login may have changed. Continue the task you were doing."
-when the body has none. The body names the target (`{"all": true}`, `{"machine_id"}` or
-`{"session_id"}`), and may add `text` and `seen_since` (only the sessions last seen at or after
-it are told). The Fleet page's dialog fills the text with that default and the time with an
-hour ago. Core allows each
+live session, one machine's live sessions or one live session "The Claude login may have
+changed. Continue the task you were doing." from `rotator`: the body names the target
+(`{"all": true}`, `{"machine_id"}` or `{"session_id"}`) and may add `seen_since` (only the
+sessions last seen at or after it are told), never text. The Fleet page sends its continue to
+core's `POST /api/v1/fleet/continue` instead, as the signed-in person: it may carry the person's
+own `text` (the dialog fills it with that default, and the time with an hour ago). Each continue,
+from either route, is an `ai_operations` row of kind `fleet_continue`, so Activity shows who sent
+what to which target and how many were told. Core allows each
 target once a minute (429 `continue-too-soon` with `retry_at` otherwise; a continue that told
 no session does not count). It calls core's
 `POST …/fleet/continue` with the same credential, which starts one Temporal workflow per target

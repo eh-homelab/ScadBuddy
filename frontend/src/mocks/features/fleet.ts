@@ -11,9 +11,9 @@ import {
 } from '../../api/fleet'
 
 /**
- * #7994 — the fleet server's `GET /api/sessions`, `GET /api/rotations` and
- * `POST /api/continue` (`tools/go/fleetchat` `registry.go`, `rotations.go`, `continue.go`),
- * as the LAN host serves them under `/fleet/api/`. A continue answers how many of the target's
+ * #7994 — the fleet server's `GET /api/sessions` and `GET /api/rotations` (`tools/go/fleetchat`
+ * `registry.go`, `rotations.go`), as the LAN host serves them under `/fleet/api/`, and core's
+ * `POST /api/v1/fleet/continue` (`continue_target.go` `ContinuePublic`). A continue answers how many of the target's
  * sessions have a host that is not stale, and, when that is not 0, refuses the same target again
  * within `CONTINUE_EVERY_MS` with a 429. Machines `LAPTOP` and `BUILDER`, sessions on one or both of them (one stale),
  * and rotations newest first. `setFleetAbsent()` answers as a host that does not route the path (a plain
@@ -33,7 +33,7 @@ import {
 
 const SESSIONS = '/fleet/api/sessions'
 const ROTATIONS = '/fleet/api/rotations'
-const CONTINUE = '/fleet/api/continue'
+const CONTINUE = '/api/v1/fleet/continue'
 const SUMMARY = '/api/v1/fleet/sessions/:sessionId/summary'
 const CHANNELS = '/fleet/api/channels'
 const MESSAGES = '/fleet/api/messages'

@@ -13,7 +13,7 @@ import (
 // ChatContinue is r as fleetchat's Continuer: core's POST …/crud/fleet/continue (#8693),
 // which writes the fixed text itself, starts the target's workflow that tells its live
 // sessions from `rotator` (#9633), and answers at once. The body is the target, with
-// seen_since and text when it has them.
+// seen_since when it has one.
 func ChatContinue(r *Registry) fleetchat.Continuer { return chatContinue{r} }
 
 type chatContinue struct{ r *Registry }
@@ -27,9 +27,6 @@ func (c chatContinue) Continue(ctx context.Context, t fleetchat.ContinueTarget) 
 		body["session_id"] = t.SessionID
 	default:
 		body["all"] = t.All
-	}
-	if t.Text != "" {
-		body["text"] = t.Text
 	}
 	if !t.SeenSince.IsZero() {
 		body["seen_since"] = t.SeenSince.UTC().Format(time.RFC3339Nano)
