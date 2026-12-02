@@ -587,7 +587,10 @@ same way, `vite.config.ts`).
   camera: `capture(source)` takes a still of the preview as a JPEG (canvas `toBlob`), stores it
   (`POST /scan/images`, the bytes as the body) and decodes it on the server (`POST /scan/codes`
   with the key, the source and a GPS fix that waits at most 3 s), and answers `{key, mediaType,
-  scan}`. These routes are core's (Go), so `api/scan.ts` writes their shapes by hand; mocks
+  scan}`; a caller that already asked for a fix passes it (`capture(source, place)`). While the
+  camera is on, a tag read sends its photo and one fix with it, and with the camera off neither
+  (`scanOfRead`, #8271; the mock route refuses them as core does, `tags.ts` `scanRefusal`). These
+  routes are core's (Go), so `api/scan.ts` writes their shapes by hand; mocks
   `src/mocks/features/scan.ts` (`queueScanCodes`: the mock reads no image). e2e: `e2e/filament.spec.ts`, `e2e/filament-rfid.spec.ts`,
   `e2e/filament-sensors.spec.ts` (a place's sensor, its limit and history, #6268) and
   `e2e/purchasing.spec.ts` (a supplier, a price and an invoice confirmed into spools, and into a

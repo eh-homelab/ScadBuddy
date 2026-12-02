@@ -29,6 +29,9 @@ export function reset(): void {
   state.queued = []
 }
 
+/** Whether a photo with this key was stored (`POST /scan/images`), as core's `store_blobs` lookup of a `scan_image` key answers (#8271). */
+export const hasScanImage = (key: string): boolean => state.photos.has(key)
+
 /** The codes the next scan reads, one list per scan, in order. */
 export function queueScanCodes(...scans: { format: string; text: string }[][]): void {
   state.queued.push(...scans)
