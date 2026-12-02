@@ -52,4 +52,25 @@ describe('queryFromText', () => {
     const base = { ...DEFAULT_ACTIVITY_QUERY, from: 'now-1h', to: 'now' }
     expect(queryFromText('lid', NO_FACETS, base)).toMatchObject({ from: 'now-1h', to: 'now' })
   })
+  it('does not read an inherited name as a key', () => {
+    const query = queryFromText('constructor:x', NO_FACETS, DEFAULT_ACTIVITY_QUERY)
+    expect(query.q).toBe('constructor:x')
+    expect(Object.hasOwn(query, 'constructor')).toBe(false)
+  })
+  it('drops a key with no value yet', () => {
+    const query = queryFromText('kind:', NO_FACETS, DEFAULT_ACTIVITY_QUERY)
+    expect(query.kind).toBe('')
+    expect(query.q).toBe('')
+  })
+  it.each([['subject', 'a"b'], ['subject', 'a b\\'], ['tool', 'x\\y']])('round-trips %s %s', (field, value) => {
+    const query = { ...DEFAULT_ACTIVITY_QUERY, [field]: value }
+    const again = queryFromText(textFromQuery(query), NO_FACETS, DEFAULT_ACTIVITY_QUERY)
+    expect(again).toEqual(query)
+  })
+  it('keeps free text that looks like a key as free text', () => {
+    const query = { ...DEFAULT_ACTIVITY_QUERY, q: 'kind:print lid' }
+    const text = textFromQuery(query)
+    expect(text).toBe('"kind:print" lid')
+    expect(queryFromText(text, NO_FACETS, DEFAULT_ACTIVITY_QUERY)).toEqual(query)
+  })
 })

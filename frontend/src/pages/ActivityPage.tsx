@@ -15,10 +15,10 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   parseActivityQuery,
+  rangeParams,
   type ActivityQuery,
   toActivityParams,
 } from "../lib/activityQuery";
-import { resolveRange } from "../lib/timeRange";
 import { useAsync } from "../lib/useAsync";
 import { getRealtime } from "../lib/realtime";
 
@@ -33,7 +33,7 @@ const LIST_MAX_WAIT_MS = 2000;
 /** The facets' time window for a `from|to` key. */
 function factsRange(rangeKey: string): { since?: string; until?: string } {
   const [from = "", to = ""] = rangeKey.split("|");
-  return resolveRange({ from, to }, new Date()) ?? {};
+  return rangeParams({ from, to });
 }
 
 export function ActivityPage() {

@@ -84,8 +84,19 @@ export function joinList(values: string[]): string {
   return values.join(',')
 }
 
+/** The range as `since` and `until`: none when it does not resolve, and no `until` when
+ * `to` is `now` (an open end, so a clock that runs behind drops no new row). */
+export function rangeParams(
+  range: { from: string; to: string },
+  now: Date = new Date(),
+): { since?: string; until?: string } {
+  const resolved = resolveRange(range, now)
+  if (!resolved) return {}
+  return range.to.trim() === 'now' ? { since: resolved.since } : resolved
+}
+
 /** The query as `GET /api/v1/activity` parameters (`tool` is `via_tool`; the range is
- * `since` and `until`, left out when it does not resolve); the client splits `kind` and
+ * `since` and `until` by `rangeParams`); the client splits `kind` and
  * `status` with `splitList`. */
 export function apiParams(query: ActivityQuery, now: Date = new Date()): Record<string, string> {
   const out: Record<string, string> = {}
@@ -94,11 +105,7 @@ export function apiParams(query: ActivityQuery, now: Date = new Date()): Record<
   if (query.principal) out.principal = query.principal
   if (query.tool) out.via_tool = query.tool
   if (query.subject) out.subject = query.subject
-  const range = resolveRange({ from: query.from, to: query.to }, now)
-  if (range) {
-    out.since = range.since
-    out.until = range.until
-  }
+  Object.assign(out, rangeParams(query, now))
   if (query.q.trim()) out.q = query.q.trim()
   for (const [name, value] of Object.entries(query.facets)) {
     if (value !== '') out[`${FACET_PREFIX}${name}`] = value

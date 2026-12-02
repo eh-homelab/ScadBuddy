@@ -7,7 +7,7 @@ export type Token = { key: string | null; value: string; start: number; end: num
 const KEY = /^[a-z][a-z0-9_.]*$/
 
 /** Splits on white space outside double quotes. `key:value` is a keyed token; the quotes
- * are stripped from the value and `\"` inside them reads as `"`. */
+ * are stripped from the value, and `\"` and `\\` inside them read as `"` and `\`. */
 export function tokenize(text: string): Token[] {
   const tokens: Token[] = []
   let i = 0
@@ -17,27 +17,19 @@ export function tokenize(text: string): Token[] {
       continue
     }
     const start = i
-    let raw = ''
     let quoted = false
     while (i < text.length && (quoted || !/\s/.test(text[i] ?? ''))) {
       const c = text[i] ?? ''
-      if (quoted && c === '\\' && text[i + 1] === '"') {
-        raw += '"'
-        i += 2
-        continue
-      }
-      if (c === '"') quoted = !quoted
-      else raw += c
+      if (quoted && c === '\\' && (text[i + 1] === '"' || text[i + 1] === '\\')) i++
+      else if (c === '"') quoted = !quoted
       i++
     }
-    const colon = text.slice(start, i).indexOf(':')
-    const key = colon > 0 ? text.slice(start, start + colon) : ''
-    if (KEY.test(key)) {
-      // The value starts after the first colon; quotes before it cannot occur in a key.
-      const valueText = text.slice(start + colon + 1, i)
-      tokens.push({ key, value: unquote(valueText), start, end: i })
+    const word = text.slice(start, i)
+    const colon = word.indexOf(':')
+    if (colon > 0 && KEY.test(word.slice(0, colon))) {
+      tokens.push({ key: word.slice(0, colon), value: unquote(word.slice(colon + 1)), start, end: i })
     } else {
-      tokens.push({ key: null, value: raw, start, end: i })
+      tokens.push({ key: null, value: unquote(word), start, end: i })
     }
   }
   return tokens
@@ -48,8 +40,8 @@ function unquote(text: string): string {
   let quoted = false
   for (let i = 0; i < text.length; i++) {
     const c = text[i] ?? ''
-    if (quoted && c === '\\' && text[i + 1] === '"') {
-      out += '"'
+    if (quoted && c === '\\' && (text[i + 1] === '"' || text[i + 1] === '\\')) {
+      out += text[i + 1]
       i++
     } else if (c === '"') quoted = !quoted
     else out += c
@@ -57,9 +49,9 @@ function unquote(text: string): string {
   return out
 }
 
-/** The value as a token needs it: in quotes when it has white space or a quote. */
-export function quote(value: string): string {
-  return /[\s"]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value
+/** The value as a token needs it: in quotes when it has white space, a quote or a backslash. */
+export function quote(value: string, always = false): string {
+  return always || /[\s"\\]/.test(value) ? `"${value.replace(/[\\"]/g, '\\$&')}"` : value
 }
 
 /** The search box's key for each query field. */
@@ -90,14 +82,17 @@ export function queryFromText(
   const lists: Record<string, string[]> = { kind: [], status: [] }
   const free: string[] = []
   for (const token of tokenize(text)) {
-    const field = token.key === null ? undefined : ACTIVITY_KEYS[token.key]
+    // A key with no value yet is being typed: it filters nothing and is not free text.
+    if (token.key !== null && token.value === '') continue
+    const field =
+      token.key !== null && Object.hasOwn(ACTIVITY_KEYS, token.key) ? ACTIVITY_KEYS[token.key] : undefined
     if (token.key !== null && field !== undefined) {
       if (LISTS.has(token.key)) lists[token.key]?.push(token.value)
       else (query[field] as string) = token.value
     } else if (token.key !== null && facetNames.has(token.key)) {
       query.facets[token.key] = token.value
     } else {
-      free.push(text.slice(token.start, token.end))
+      free.push(token.key === null ? token.value : text.slice(token.start, token.end))
     }
   }
   query.kind = joinList(lists.kind ?? [])
@@ -117,6 +112,10 @@ export function textFromQuery(query: ActivityQuery): string {
   for (const [name, value] of Object.entries(query.facets)) {
     if (value !== '') parts.push(`${name}:${quote(value)}`)
   }
-  if (query.q.trim()) parts.push(query.q.trim())
+  // A free word shaped like `key:value` is quoted, so it stays free text when read again.
+  for (const token of tokenize(query.q)) {
+    const raw = query.q.slice(token.start, token.end)
+    parts.push(token.key === null ? raw : quote(raw, true))
+  }
   return parts.join(' ')
 }

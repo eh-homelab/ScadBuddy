@@ -14,7 +14,14 @@ describe('activityQuery', () => {
       via_tool: 'render_model',
       'facet.slug': 'box',
       since: '2026-11-24T12:00:00.000Z',
-      until: '2026-12-01T12:00:00.000Z',
+    })
+  })
+  it('sends until when the range ends before now', () => {
+    const now = new Date('2026-12-01T12:00:00Z')
+    const q = parseActivityQuery(new URLSearchParams('to=now-1h'))
+    expect(apiParams(q, now)).toEqual({
+      since: '2026-11-24T12:00:00.000Z',
+      until: '2026-12-01T11:00:00.000Z',
     })
   })
   it('reads a legacy since token as from', () => {
