@@ -39,6 +39,13 @@ describe('zeroLines (#9301)', () => {
     expect(zeroLines([line(1, '0', { offer_id: null })], [], offers, null, 2, {})[0]!.offerPrice).toBeNull()
   })
 
+  it("does not prefill from Go's newest price of an offer the invoice's supplier does not have", () => {
+    // Go chose another supplier's offer: its pack price would be paired with the line's pack.
+    const elsewhere = '00000000-0000-4000-8000-0000000000b3'
+    const [found] = zeroLines([line(1, '0', { offer_id: null, pack_size: '2' })], [], [offer('99')], null, 2, newest('7.125', elsewhere))
+    expect(found).toMatchObject({ offerPrice: null, packSize: '2' })
+  })
+
   it('keeps a line a refused confirm named only while its saved total is still 0', () => {
     const asked = { positions: [1, 2], typeCost: [1, 2] }
     const lines = [line(1, '5.0000'), line(2, '0', { item_id: null })]
@@ -69,7 +76,7 @@ describe('the values of a $0 line (#9301)', () => {
     })
     expect(zeroCostBody(lines, { 2: { offer: '1.234' } }, {}, 2)).toBeNull()
     // Until Go answers the price per kg of the worth, that field is empty and being worked out.
-    expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0)).toEqual({ 2: { offer: 'A worth above 0, in whole units.', perKg: 'Working out…' } })
+    expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0)).toEqual({ 2: { offer: 'A worth above 0, in whole units.', perKg: 'Working out…', perKgPending: true } })
     expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0, { '1.5|1|1000': { perKg: '1.5000' } })).toEqual({ 2: { offer: 'A worth above 0, in whole units.' } })
     expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0, { '1.5|1|1000': { failed: true } })).toEqual({
       2: { offer: 'A worth above 0, in whole units.', perKg: 'The cost per kg could not be worked out; type it.' },
@@ -114,5 +121,27 @@ describe("asking Go for a $0 line's prices (#9301)", () => {
     const lines = [free()]
     const { result } = renderHook(() => useOfferPerKg(lines, { 2: { offer: '9' } }, {}))
     await waitFor(() => expect(result.current['9|1|1000']).toEqual({ failed: true }))
+  })
+
+  it('forgets a failed answer once it asks again, until Go answers', async () => {
+    server.use(http.get('/api/v1/filament/cost-per-kg', () => HttpResponse.json({ detail: 'down' }, { status: 503 })))
+    const { result, rerender } = renderHook(({ lines }: { lines: ZeroLine[] }) => useOfferPerKg(lines, { 2: { offer: '9' }, 3: { offer: '9' } }, {}), { initialProps: { lines: [free()] } })
+    await waitFor(() => expect(result.current['9|1|1000']).toEqual({ failed: true }))
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let sent = false
+    server.use(
+      http.get('/api/v1/filament/cost-per-kg', async () => {
+        sent = true
+        await held
+        return HttpResponse.json({ price_per_kg: '9.0000' })
+      }),
+    )
+    // Another line's ask changes the asks: the failed one is asked again.
+    rerender({ lines: [free(), free({ position: 3, packSize: '2' })] })
+    await waitFor(() => expect(sent).toBe(true))
+    expect(result.current['9|1|1000']).toBeUndefined()
+    release()
+    await waitFor(() => expect(result.current['9|1|1000']).toEqual({ perKg: '9.0000' }))
   })
 })

@@ -192,6 +192,11 @@ describe('the invoice page', () => {
       const worth = within(dialog).getByLabelText('Worth per pack')
       await user.clear(worth)
       await user.type(worth, '12.50')
+      // While Go works the price out, the field says so and is not marked invalid.
+      const pending = within(dialog).getByLabelText('Type price per kg')
+      expect(pending).not.toHaveAttribute('aria-invalid')
+      expect(pending).toHaveAccessibleDescription('Working out…')
+      expect(within(dialog).getByText('Working out…')).toHaveAttribute('aria-live', 'polite')
       // Go's price per kg of the worth (`GET /filament/cost-per-kg`), 4 places.
       await waitFor(() => expect(within(dialog).getByLabelText('Type price per kg')).toHaveValue('12.5000'))
       await user.click(within(dialog).getByRole('button', { name: 'Confirm invoice' }))

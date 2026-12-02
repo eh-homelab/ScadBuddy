@@ -37,6 +37,8 @@ export interface ZeroLine {
 export interface ZeroCostHint {
   offer?: string
   perKg?: string
+  /** Go has not answered the price per kg yet: `perKg` says so, and the field is not invalid. */
+  perKgPending?: true
 }
 
 /** A type's current cost per kg and label weight, as read. */
@@ -62,7 +64,8 @@ export type NewestItemPrices = Record<string, ItemNewestPrice>
  * needs their values (Go's `store/zero_cost.go` `zeroCostValues`). A 409 adds a line it names
  * while the saved line still costs 0, and its `type_cost_positions` marks the spool types'
  * lines. The offer's newest price is rounded to the currency's `exponent`; a line that names
- * no offer takes its item's newest price from `newest` (`useNewestItemPrices`).
+ * no offer takes its item's newest price from `newest` (`useNewestItemPrices`) when that price
+ * is of one of `offers`.
  */
 export function zeroLines(lines: ZeroSource[], items: LineItem[], offers: Offer[], asked: ZeroCostAsked | null, exponent: number, newest: NewestItemPrices = {}): ZeroLine[] {
   const out: ZeroLine[] = []
@@ -94,7 +97,8 @@ function zeroLine(line: ZeroSource, items: LineItem[], offers: Offer[], typeCost
   const filament = item?.tracking === 'filament' || spoolType !== null || typeCost
   const chosen = line.offer_id === null && line.item_id !== null ? newest[line.item_id] : undefined
   const offer = offers.find((one) => one.id === (line.offer_id ?? chosen?.offer_id))
-  const price = line.offer_id === null ? chosen?.price : offer?.latest_price?.price
+  // Go's newest price can be another supplier's offer, not in `offers`: its pack is unknown here, so it prefills nothing.
+  const price = line.offer_id === null ? (offer ? chosen?.price : undefined) : offer?.latest_price?.price
   const label = typeof spoolType?.label_weight_g === 'number' ? spoolType.label_weight_g : 1000
   return {
     position: line.position,
@@ -145,7 +149,7 @@ const ASK_AFTER_MS = 300
 /**
  * Asks Go (`GET /filament/cost-per-kg`) for the price per kg of each line's offer value that
  * the type cost field would show, once the typing stops for `ASK_AFTER_MS`. A failed ask is
- * marked failed, so the field can say so.
+ * marked failed, so the field can say so; asking it again forgets that until Go answers.
  */
 export function useOfferPerKg(lines: ZeroLine[], texts: Record<number, ZeroCostText>, facts: Record<string, TypeFacts>): OfferPerKg {
   const [found, setFound] = useState<OfferPerKg>({})
@@ -156,7 +160,9 @@ export function useOfferPerKg(lines: ZeroLine[], texts: Record<number, ZeroCostT
     if (!asks) return
     let live = true
     const timer = setTimeout(() => {
-      for (const ask of asks.split(',')) {
+      const sending = asks.split(',')
+      setFound((was) => Object.fromEntries(Object.entries(was).filter(([ask]) => !sending.includes(ask))))
+      for (const ask of sending) {
         const [price, quantity, net] = ask.split('|')
         calculateCostPerKg({ price: price!, quantity: Number(quantity), net_weight_g: Number(net) }).then(
           (answer) => live && setFound((was) => ({ ...was, [ask]: { perKg: answer.price_per_kg } })),
@@ -201,13 +207,13 @@ function positive(text: string, places: number): string | null {
 const needs = (what: string, places: number) => (places === 0 ? `${what} above 0, in whole units.` : `${what} above 0, with at most ${places} decimal${places === 1 ? '' : 's'}.`)
 
 /** Why the type cost field is empty or out of bounds: Go is still working it out, Go could not, or the value does not fit. */
-function perKgHint(line: ZeroLine, text: ZeroCostText | undefined, facts: TypeFacts | undefined, offerPerKg: OfferPerKg): string {
+function perKgHint(line: ZeroLine, text: ZeroCostText | undefined, facts: TypeFacts | undefined, offerPerKg: OfferPerKg): Pick<ZeroCostHint, 'perKg' | 'perKgPending'> {
   const ask = perKgAsk(line, text, facts)
-  if (ask === null) return needs('A price', 4)
+  if (ask === null) return { perKg: needs('A price', 4) }
   const answer = offerPerKg[ask]
-  if (!answer) return 'Working out…'
-  if ('failed' in answer) return 'The cost per kg could not be worked out; type it.'
-  return needs('A price', 4)
+  if (!answer) return { perKg: 'Working out…', perKgPending: true }
+  if ('failed' in answer) return { perKg: 'The cost per kg could not be worked out; type it.' }
+  return { perKg: needs('A price', 4) }
 }
 
 /** Each line's fields that cannot be sent yet, and why, by position; empty when every value fits. */
@@ -217,7 +223,7 @@ export function zeroCostHints(lines: ZeroLine[], texts: Record<number, ZeroCostT
     const hint: ZeroCostHint = {}
     if (!positive(offerShown(line, texts[line.position]), exponent)) hint.offer = needs('A worth', exponent)
     const typeFacts = line.typeId ? facts[line.typeId] : undefined
-    if (line.filament && !positive(perKgShown(line, texts[line.position], typeFacts, offerPerKg), 4)) hint.perKg = perKgHint(line, texts[line.position], typeFacts, offerPerKg)
+    if (line.filament && !positive(perKgShown(line, texts[line.position], typeFacts, offerPerKg), 4)) Object.assign(hint, perKgHint(line, texts[line.position], typeFacts, offerPerKg))
     if (hint.offer || hint.perKg) out[line.position] = hint
   }
   return out

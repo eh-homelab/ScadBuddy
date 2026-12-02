@@ -75,14 +75,18 @@ export function ZeroCostFields({
                     id={`${base}-per-kg`}
                     inputMode="decimal"
                     disabled={disabled}
-                    aria-invalid={hint?.perKg ? true : undefined}
+                    aria-invalid={hint?.perKg && !hint.perKgPending ? true : undefined}
                     aria-describedby={hint?.perKg ? `${base}-per-kg-hint` : undefined}
                     value={perKgShown(line, text, line.typeId ? facts[line.typeId] : undefined, offerPerKg)}
                     onChange={(event) => set(line.position, { perKg: event.target.value })}
                   />
                   <InputGroupAddon align="inline-end">{currency}/kg</InputGroupAddon>
                 </InputGroup>
-                {hint?.perKg && <FieldHint id={`${base}-per-kg-hint`}>{hint.perKg}</FieldHint>}
+                {hint?.perKg && (
+                  <FieldHint id={`${base}-per-kg-hint`} live>
+                    {hint.perKg}
+                  </FieldHint>
+                )}
               </div>
             )}
           </fieldset>
@@ -92,10 +96,10 @@ export function ZeroCostFields({
   )
 }
 
-/** The reason under a field whose value cannot be sent yet. */
-function FieldHint({ id, children }: { id: string; children: string }) {
+/** The reason under a field whose value cannot be sent yet; a `live` one is read out when it changes. */
+function FieldHint({ id, live, children }: { id: string; live?: boolean; children: string }) {
   return (
-    <p id={id} className="text-[12px] text-muted-foreground">
+    <p id={id} aria-live={live ? 'polite' : undefined} className="text-[12px] text-muted-foreground">
       {children}
     </p>
   )
