@@ -655,7 +655,7 @@ public sealed class OverwriteConsent
 /// #9585: the backup an nfc.write took, a <c>tag_dump</c> upload. A tap of the same UID whose records
 /// did not change uses that backup again, so the taps while the screen asks, and the tap that writes
 /// after "Write over it", upload no more dumps. A tap of another UID, or a tag whose records changed,
-/// needs a backup of its own. Only the call's loop uses it.
+/// needs a backup of its own. <c>DeviceMethods.NfcWrite</c>'s call loop uses it.
 /// </summary>
 public sealed class WriteBackup
 {
