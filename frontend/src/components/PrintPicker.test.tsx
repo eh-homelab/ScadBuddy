@@ -374,7 +374,7 @@ describe('PrintPicker', () => {
     expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled()
   })
 
-  it('shows the Advanced process list and per-slot preset override only when toggled', async () => {
+  it('shows the Advanced process list only when toggled', async () => {
     renderPicker()
     expect(screen.queryByLabelText(/process/i)).toBeNull()
     fireEvent.click(await screen.findByRole('switch', { name: /advanced/i }))
@@ -436,7 +436,7 @@ describe('PrintPicker', () => {
     await user.click(screen.getByRole('switch', { name: /advanced/i }))
     await pick(user, screen.getByLabelText('Process'), '0.24mm Standard @BBL H2C')
     // Only the presets the chosen size takes are on offer.
-    const override = screen.getByLabelText('Preset for slot 1')
+    const override = screen.getByLabelText('Filament preset for slot 1')
     expect((await optionNames(user, override)).filter((name) => /0\.2 nozzle/.test(name))).toEqual([])
     await pick(user, override, 'cloud:GFSB00_22')
     await user.click(screen.getByRole('button', { name: /^Print$/ }))
@@ -457,7 +457,7 @@ describe('PrintPicker', () => {
     await loaded()
 
     await user.click(screen.getByRole('switch', { name: /advanced/i }))
-    await pick(user, screen.getByLabelText('Preset for slot 1'), 'cloud:GFSB00_22')
+    await pick(user, screen.getByLabelText('Filament preset for slot 1'), 'cloud:GFSB00_22')
     await user.click(screen.getByRole('radio', { name: /0\.2 mm/i }))
     await user.click(screen.getByRole('button', { name: /^Print$/ }))
     await screen.findByTestId('queued-items')
@@ -475,7 +475,7 @@ describe('PrintPicker', () => {
     await loaded()
 
     await user.click(screen.getByRole('switch', { name: /advanced/i }))
-    await pick(user, screen.getByLabelText('Preset for slot 1'), 'cloud:GFSB00_22')
+    await pick(user, screen.getByLabelText('Filament preset for slot 1'), 'cloud:GFSB00_22')
 
     rerender(<PrintPicker open source={{ kind: 'output', output: second }} onClose={vi.fn()} onRan={vi.fn()} />)
     await loaded()
@@ -1330,13 +1330,12 @@ describe('PrintPicker · Nozzle verdict (#755)', () => {
 })
 
 describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
-  it('offers no per-slot preset override until Advanced is on', async () => {
-    const { user } = renderPicker()
+  it("offers each slot's filament preset in its panel, in Simple mode too", async () => {
+    renderPicker()
     await loaded()
 
-    expect(screen.queryByLabelText('Preset for slot 1')).toBeNull()
-    await user.click(screen.getByRole('switch', { name: /advanced/i }))
-    expect(screen.getByLabelText('Preset for slot 1')).toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /advanced/i })).not.toBeChecked()
+    expect(within(screen.getByTestId('filament-slot-1')).getByLabelText('Filament preset for slot 1')).toBeInTheDocument()
   })
 
   it('puts the Advanced switch before the controls it reveals, and describes it', async () => {
@@ -1351,8 +1350,8 @@ describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
   })
 
   // #2166 — leaving Advanced puts the first side's flow on both sides, shown in the
-  // summary row (#6885); the process and slot presets are reset.
-  it('leaving Advanced keeps one flow, shown in Simple, and resets the process and slot presets', async () => {
+  // summary row (#6885); the process is reset. A slot's preset stays: its panel shows it.
+  it('leaving Advanced keeps one flow, shown in Simple, resets the process and keeps the slot presets', async () => {
     const { bodies } = watch('POST', '/run')
     const { user } = renderPicker()
     await loaded()
@@ -1361,7 +1360,7 @@ describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
     await user.click(screen.getByRole('radio', { name: 'Left High Flow' }))
     await user.click(screen.getByRole('radio', { name: 'Right High Flow' }))
     await pick(user, screen.getByLabelText('Process'), '0.24mm Standard @BBL H2C')
-    await pick(user, screen.getByLabelText('Preset for slot 1'), 'cloud:GFSB00_22')
+    await pick(user, screen.getByLabelText('Filament preset for slot 1'), 'cloud:GFSB00_22')
     await user.click(screen.getByRole('switch', { name: /advanced/i }))
     expect(screen.getByTestId('print-summary-nozzle')).toHaveTextContent('0.4 mm High Flow')
 
@@ -1375,7 +1374,7 @@ describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
         ],
         tier: 'standard',
         process_name: null,
-        filament_overrides: {},
+        filament_overrides: { '1': { source: 'cloud', id: 'GFSB00_22' } },
       },
     })
   })
@@ -4389,7 +4388,7 @@ describe('PrintPicker · A library file (#313)', () => {
     await onlyPlate(user, 2)
     await user.click(screen.getByRole('switch', { name: /advanced/i }))
     // Plate 2 uses only slot 2 (#480's mock), so the override is slot 2's.
-    await pick(user, await screen.findByLabelText('Preset for slot 2'), 'cloud:GFSB00_22')
+    await pick(user, await screen.findByLabelText('Filament preset for slot 2'), 'cloud:GFSB00_22')
     await user.click(screen.getByText('Options'))
     await pick(user, await screen.findByLabelText('Timelapse'), 'true')
 

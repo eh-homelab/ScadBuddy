@@ -800,7 +800,9 @@ class SpoolTypeStore:
         ``effect``, and an opaque and a translucent type of one hue get two rows. The row
         is found by that identity, else inserted with the type's alpha, colour stops and
         effect: a book row's identity and look are never rewritten, since another type,
-        or a person, may hold it. A row found keeps its label and takes the type's cost.
+        or a person, may hold it. A row found keeps its label and takes the type's cost,
+        unless a person set its cost (``cost_source`` ``manual``, #9301); a row it inserts
+        has its cost from the ``import``.
         Nothing is written when ``changed`` is false (a patch that touched neither cost
         nor identity, an archive), when the type has no ``cost_per_kg`` (it keeps its
         ``filament_id``), and the book row of an archived type stays live, for the quotes
@@ -834,12 +836,15 @@ class SpoolTypeStore:
                     effect=_book_effect(conn, row["effect_id"]),
                 ),
                 conn=conn,
+                cost_source="import",
             ).id
         else:
             book = self._orders.filament(target, conn=conn)
             assert book is not None
-            if Decimal(book.cost_per_kg) != row["cost_per_kg"]:
-                self._orders.update_filament(target, FilamentPatch(cost_per_kg=cost), conn=conn)
+            if book.cost_source == "import" and Decimal(book.cost_per_kg) != row["cost_per_kg"]:
+                self._orders.update_filament(
+                    target, FilamentPatch(cost_per_kg=cost, cost_source="import"), conn=conn
+                )
         if target == row["filament_id"]:
             return row
         linked = conn.execute(

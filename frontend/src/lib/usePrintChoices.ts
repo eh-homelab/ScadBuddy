@@ -33,7 +33,7 @@ export interface PrintSelection {
   tier: Tier | null
   processName: string | null
   bedType: string | null
-  /** Advanced only — a filament preset per slot id, in place of the spool's own. */
+  /** A filament preset per slot id, in place of the spool's own: in each slot's panel, in both modes. */
   overrides: Record<string, PresetRef>
   /** #83, #3652 — the plates to print: every one, or a set of them. */
   plate: PlateChoice
@@ -343,13 +343,12 @@ export function usePrintChoices(
   function toggleAdvanced() {
     if (advanced) {
       defaulted.current = false
-      // Back to Simple: a preset override, side chosen by hand, print sequence or slicer
-      // setting would be sent unseen. Simple starts again from one flow, the first side's
+      // Back to Simple: a side chosen by hand, print sequence or slicer setting would be
+      // sent unseen. A slot's preset stays: its panel shows it in Simple too. Simple starts again from one flow, the first side's
       // (#2166), and the tier's process, as its summary row then shows (#6885).
       setNozzles((current) => current.map((nozzle) => ({ ...nozzle, flow: current[0]?.flow ?? 'standard' })))
       setProcessName(null)
       setTier((current) => current ?? 'standard')
-      setOverrides({})
       setSides({})
       setPrintSequence(null)
       setProcessOverrides({})

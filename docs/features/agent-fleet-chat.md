@@ -10,7 +10,7 @@ stored, and by default nothing is pruned. The design is
 the plan is `docs/superpowers/plans/2026-11-25-agent-fleet-chat.md`.
 
 The tools are `fleet_join`, `fleet_leave`, `fleet_send`, `fleet_inbox`, `fleet_rewind`,
-`fleet_channels`, `fleet_agents` and `fleet_sessions`, and the resource template
+`fleet_channels`, `fleet_agents`, `fleet_sessions` and `fleet_set_summary`, and the resource template
 `fleet://inbox/{session_id}` (`tools/go/fleetchat/README.md`). There is no page in the
 back office.
 
@@ -18,7 +18,9 @@ back office.
 `2026-11-26-fleet-session-registry-and-rotator-design` §6.8) show the session registry: who
 runs where (machine, paths, git branch, Claude Code version, status), the credential each
 session uses (id, name, kind and last 4 characters, never a secret), its last rate limit and
-reset, and when each machine last reported it (`stale` after 10 minutes). They read core's
+reset, when each machine last reported it (`stale` after 10 minutes), and the session's
+summary (#8613): one or two sentences the session sets itself with `fleet_set_summary`, and
+its person edits or clears on the Fleet page. They read core's
 `GET …/fleet/sessions` with the `crud.fleet` credential. The fleet server's
 `GET /api/rotations` (#8693) shows the login rotations, the newest first: the machine, the
 config dir, the credentials it moved from and to (id, name, kind and last 4 characters), the

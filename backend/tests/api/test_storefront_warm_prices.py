@@ -347,6 +347,39 @@ def test_the_sweep_tries_a_version_of_a_listing_once(
     assert started == [listing["id"]]
 
 
+def test_the_sweep_warms_a_default_whose_price_is_at_an_old_key(
+    client: TestClient,
+    crud: CrudCaller,
+    template: dict[str, Any],
+    dense_red: str,
+    sliced: type[FakeSlicer],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9301: a default variant whose only ``done`` row has another key than today's (a
+    `KEY_VERSION` bump, a remembered setup) is warmed again, even when its listing's
+    newest run started since this version of it: once for each such row, only while that
+    run started before the row was written."""
+    listing = publish(client, create(client, listing_body(template, dense_red))["id"])
+    firm(crud, listing, {})
+    started = started_defaults(monkeypatch)
+    version = version_of(listing)
+    since = prepare.DefaultRun(running=False, started_at=version + timedelta(seconds=1))
+    runs = newest_runs(monkeypatch, {listing["id"]: since})
+    assert swept(client) == 0
+    with _state(crud.api).projection.pool.connection() as conn:
+        conn.execute(
+            "UPDATE storefront_slice_prices SET price_key = %s,"
+            " finished_at = %s::timestamptz + interval '1 hour'",
+            ("e" * 64, version),
+        )
+    assert swept(client) == 1
+    assert started == [listing["id"]]
+    started.clear()
+    runs[listing["id"]] = prepare.DefaultRun(running=False, started_at=version + timedelta(hours=2))
+    assert swept(client) == 0
+    assert started == []
+
+
 def test_the_sweep_leaves_only_a_few_runs_open(
     client: TestClient,
     template: dict[str, Any],

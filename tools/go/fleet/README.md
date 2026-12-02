@@ -114,8 +114,13 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   `sbfleet.ErrUnknownSession`; other answers map as the `Store`'s do. It takes the same
   options as `NewStore`.
 
+  A `Session` also carries its `Summary` and `SummaryUpdatedAt` (#8613), nil when it has none.
+  `ChatSummaries(r)` is `r` as a `fleetchat.Summaries`, the write of `fleet_set_summary`: core's
+  `PUT …/fleet/sessions/{session_id}/summary` with `{"text"}` alone (an empty text clears it).
+  A 404 `unknown-session` is `ErrUnknownSession` and a 422 `fleetchat.ErrBadSummary`.
+
   `ChatRegistry(r)` is `r` as a `fleetchat.Registry`, the view of `fleet_sessions` and
-  `GET /api/sessions`. It copies only the fields of `fleetchat.HostInfo`: not the account
+  `GET /api/sessions`. It copies the session's summary and only the fields of `fleetchat.HostInfo`: not the account
   uuid, `proc_start` or `previous_session_id`. It reads `LiveSessions`, so `limit` counts
   the sessions with a live host. It leaves out each host that is not live, and a session
   with no live host. Its `LastSeen` is the newest live host's. A credential id that names no credential
@@ -239,9 +244,14 @@ continue of every live session, one machine's or one session, from `rotator`; #8
 then ends those still open (MCP `subscriptions/listen` streams) and stops within 10 s. Apart from the
 webhook's signature check, the server has no auth of its own. Anything on the LAN may call it, directly or through ScadBuddy's `/mcp`
 (the owner's decision of 2026-11-26): its NetworkPolicy admits ScadBuddy's pods and the LAN's Gateway. The
-internet reaches only `/github/webhook`, through the SSO host's one public Exact route
-(eh-homelab/clusters#4432). `/api/sessions`, `/api/rotations` and `/api/continue` have `/mcp`'s auth, so they show only what is
-safe on the LAN. The reads take no body; `/api/sessions` takes no query parameter but `limit`, and
+internet reaches it directly only at `/github/webhook`, through the SSO host's one public Exact route
+(eh-homelab/clusters#4432). With core's `SCADBUDDY_CORE_FLEET_URL` set, every person signed in
+themselves to ScadBuddy, on any host, also reaches `/api/sessions`, `/api/rotations` and
+`/api/continue` through core ("Deploying"): every machine's sessions and rotations, and a continue
+of any of them, as anything on the LAN may (the owner's decision of 2026-12-01). Core does not
+scope these to the person's own machines, as it scopes its rescan and forget routes. Unset, the
+three routes are reached on the LAN only. They have `/mcp`'s auth: no secret, token or email,
+and a continue carries no text. The reads take no body; `/api/sessions` takes no query parameter but `limit`, and
 `/api/rotations` none but `limit`, `after` (a rotation id) and `machine_id`
 (`tools/go/fleet/api_test.go` fails if a response holds a field named like a secret, token,
 login, refresh token or email, or a token-shaped value). `POST /api/continue` (spec §6.8)
@@ -310,6 +320,10 @@ build that published a fleet image, and keeps it otherwise. Before a deploy, the
   rewritten to the server's `/mcp`, so anything on the LAN can call it (the owner's decision of 2026-11-26).
   The hostname's DNS record is DNS-only, so `/mcp` is never on the internet.
   `/api/sessions`, `/api/rotations` and `/api/continue` have no route on that hostname yet (#8693).
+  On any other host, core forwards the Fleet page's `/fleet/api/sessions`, `/fleet/api/rotations`
+  and `/fleet/api/continue` here for a person signed in themselves when its
+  `SCADBUDDY_CORE_FLEET_URL` names this server (core's README); the NetworkPolicy already admits
+  ScadBuddy's pods.
 - A NetworkPolicy that admits, on 8080, ScadBuddy's pods and that Gateway's proxy pods (apart
   from the webhook's signature check, the server has no auth of its own), and lets the pod reach only DNS and core (and
   api.github.com once the secret writer is on). The SSO host's Pomerium proxy reaches it

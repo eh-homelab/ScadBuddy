@@ -166,6 +166,7 @@ from scadbuddy.operations.store import OperationStore
 from scadbuddy.orders.archives import mirror_attempt, sweep_media
 from scadbuddy.orders.component import ORDERS
 from scadbuddy.orders.lifecycle import reap_quote_holds as reap_orphan_quote_holds
+from scadbuddy.orders.price_book_activity import price_book_activities
 from scadbuddy.orders.stock_activities import OrderStockSteps, order_stock_activities
 from scadbuddy.orders.storefront.prepare import prepare_activities, warm_unpriced
 from scadbuddy.orders.storefront.staged_files import staged_file_activities, sweep_staged
@@ -2490,6 +2491,9 @@ def _library_activities(
         # routes in tools/go/core/internal/filamentpresets start them, through core's
         # workflow LibraryRun.
         *_preset_write_activities(state),
+        # The price book's import (#9301), which core's `price_book` subscriber starts
+        # through its workflow LibraryRun.
+        *_price_book_activities(state),
         *operation_activities(ops.store, state.settings_store, _kinds_on(ops, "library")),
         *trigger_activities,
         migrate_activity(lambda: state.settings_store.pool, state.settings),
@@ -2541,6 +2545,14 @@ def _preset_write_activities(state: AppState) -> list[Callable[..., Any]]:
             lambda: state.store.blobs,
             lambda: state.settings_store.load(),
         ).values()
+    )
+
+
+def _price_book_activities(state: AppState) -> list[Callable[..., Any]]:
+    """The price book's import from the spools (#9301): the API alone holds the database
+    secret."""
+    return price_book_activities(
+        lambda: state.components.get(ORDERS), lambda: state.components.get(INVENTORY).core
     )
 
 

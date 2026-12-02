@@ -392,7 +392,8 @@ var bookEffects = map[string]string{"SPARKLE": "sparkle", "WOOD": "wood", "MARBL
 // linkPriceBook is types.py _link_price_book for a new type with a cost. The price book
 // row of the type's identity (its material, subtype and brand names, the #RRGGBB of its
 // rgba and its alpha: orders/store.py existing_filament) takes the type's cost and keeps
-// its label and look. With no such row, one is inserted with the type's colour name,
+// its label and look, unless a person set the row's cost (cost_source manual): that cost
+// stays. With no such row, one is inserted with the type's colour name,
 // alpha, first eight colour stops and effect (insert_filament, types.py _book_effect).
 // The type then names the row in filament_id.
 func linkPriceBook(ctx context.Context, tx pgx.Tx, typeID string) error {
@@ -440,7 +441,7 @@ func linkPriceBook(ctx context.Context, tx pgx.Tx, typeID string) error {
 		return err
 	default:
 		if _, err := tx.Exec(ctx, `UPDATE filaments SET cost_per_kg = $2::numeric, updated_at = now()
-			WHERE id = $1 AND cost_per_kg <> $2::numeric`, target, cost); err != nil {
+			WHERE id = $1 AND cost_per_kg <> $2::numeric AND cost_source = 'import'`, target, cost); err != nil {
 			return err
 		}
 	}

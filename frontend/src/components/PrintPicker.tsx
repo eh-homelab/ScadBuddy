@@ -23,6 +23,8 @@ import type {
   SupportsChoice,
   PrimeTowerChoice,
   RackAlgorithm,
+  Filament,
+  SpoolOption,
 } from '../api/types'
 import {
   arrangedName,
@@ -100,7 +102,7 @@ import { PlatePreviewDialog } from './print/PlatePreviewDialog'
 import { PlatesToPrint } from './print/PlatesToPrint'
 import { PlateStep } from './print/PlateStep'
 import { plateSwapReminder } from './print/plateSwap'
-import { PresetOverrides } from './print/PresetOverrides'
+import { SlotPreset } from './print/SlotPreset'
 import { FilamentProfilesStep } from './print/FilamentProfilesStep'
 import { PrintSequenceStep } from './print/PrintSequenceStep'
 import { SupportsStep } from './print/SupportsStep'
@@ -118,7 +120,8 @@ import { PlateClearNotice } from './print/PlateClearNotice'
 import { RackNozzleLine, RackNozzleStep } from './print/RackNozzle'
 import { PrintOptionsDisclosure } from './PrintOptionsDisclosure'
 import { DesignInputs, type ItemDesign } from './orders/DesignInputs'
-import { QuoteFilaments } from './orders/QuoteFilaments'
+import { QuoteSupport, SlotPricing } from './orders/QuoteFilaments'
+import { spoolFilament } from '../lib/spoolFilament'
 import { refusalText } from './orders/refusal'
 import { breadcrumbs, type ProjectList, useProjectList } from '../lib/projects'
 import { ProjectPicker } from './ProjectPicker'
@@ -166,8 +169,10 @@ import { Link } from 'react-router'
  *   what they open on: the remembered copies and the page's project, else the last one
  *   printed to; that project is named in a "Filed under" line (#1660). Advanced groups its
  *   steps into collapsible sections, which each viewer's browser remembers open or closed,
- *   and adds the side and rack choices, supports, the prime tower, the print sequence, a
- *   per-slot filament preset override and any slicer setting.
+ *   and adds the side and rack choices, supports, the prime tower, the print sequence and
+ *   any slicer setting. Each slot's panel in the Filaments step holds its filament preset
+ *   (in place of the spool's own) and, in quote mode, the price-book filament it is priced
+ *   with, in both modes.
  * - The footer stays in sight: the slice's estimate, the first check that holds Print,
  *   and Print.
  *
@@ -1120,7 +1125,42 @@ export function PrintPicker({
     setPriced(Object.fromEntries(Object.entries(seeded).filter((entry): entry is [string, string] => entry[1] !== null)))
     setHandingError(null)
   }, [open, quoteSeed])
-  const unpriced = quoting && (filaments?.slots ?? []).some((slot) => !priced[String(slot.slot_id - 1)])
+  /**
+   * Each colour slot's "Price with this spool", by the key `priced` uses: unset, a slot
+   * follows its spool unless the item names another filament for it (`priced`, seeded from
+   * the item's colours).
+   */
+  const [pricedBySpool, setPricedBySpool] = useState<Record<string, boolean>>({})
+  useEffect(() => {
+    if (open) setPricedBySpool({})
+  }, [open, quoteSeed])
+  const bookFilaments = useMemo(() => priceBook.data?.filaments ?? [], [priceBook.data])
+  /** Per colour slot: its spool, that spool's price-book filament, and whether it is priced by it. */
+  const slotPricing = useMemo(() => {
+    const out = new Map<number, { spool: SpoolOption | undefined; ofSpool: Filament | null; bySpool: boolean }>()
+    if (!quoting) return out
+    for (const slot of filaments?.slots ?? []) {
+      const key = String(slot.slot_id - 1)
+      const spoolId = plan.find((choice) => choice.slot_id === slot.slot_id)?.spool_id
+      const spool = spoolId === undefined ? undefined : (filaments?.spools ?? []).find((row) => row.spool_id === spoolId)
+      const ofSpool = spoolFilament(spool, bookFilaments)
+      const bySpool = pricedBySpool[key] ?? (priced[key] === undefined || priced[key] === ofSpool?.id)
+      out.set(slot.slot_id, { spool, ofSpool, bySpool })
+    }
+    return out
+  }, [quoting, filaments, plan, bookFilaments, pricedBySpool, priced])
+  /** What the quote sends: a slot priced by its spool takes that spool's filament, or none. */
+  const sentPriced = useMemo(() => {
+    const out = { ...priced }
+    for (const [slotId, { ofSpool, bySpool }] of slotPricing) {
+      const key = String(slotId - 1)
+      if (!bySpool) continue
+      if (ofSpool) out[key] = ofSpool.id
+      else delete out[key]
+    }
+    return out
+  }, [priced, slotPricing])
+  const unpriced = quoting && (filaments?.slots ?? []).some((slot) => !sentPriced[String(slot.slot_id - 1)])
   // Only for the queue link while a run is unanswered (a result carries its own), so it
   // is read then, not on every open; a failed read offers to try again.
   const settings = useAsync(
@@ -1745,7 +1785,7 @@ export function PrintPicker({
         printer_id: sentPrinterId,
         filament_plan: { slots: plan, force_colour_match: forceColourMatch, ids: 'sb' },
         choices: printChoices,
-        filaments: priced,
+        filaments: sentPriced,
         // A support slot with no filament chosen yet prices nothing.
         support_filaments: Object.fromEntries(Object.entries(support).filter(([, filament]) => filament)),
         // #5627: what the quote slices with, so its print can send the same.
@@ -2006,10 +2046,8 @@ export function PrintPicker({
   ]
     .filter(Boolean)
     .join(', ')
-  const presetCount = Object.keys(overrides).length
   const filamentCount = filamentChangedCount(sentFilament)
   const slicerSummary = [
-    presetCount === 0 ? null : `${presetCount} filament ${presetCount === 1 ? 'preset' : 'presets'}`,
     ...Object.keys(sentProcess ?? {}),
     filamentCount === 0 ? null : `${filamentCount} filament ${filamentCount === 1 ? 'setting' : 'settings'}`,
   ]
@@ -2332,9 +2370,34 @@ export function PrintPicker({
                         })
                         picker.reload()
                       }}
-                      slotExtra={
-                        takesParts
-                          ? (slotId) => (
+                      slotExtra={(slotId) => {
+                        const slot = (filaments.slots ?? []).find((row) => row.slot_id === slotId)
+                        const presets = choices?.filament_presets?.[size] ?? []
+                        const chosenPreset = overrides[String(slotId)]
+                        const pricing = slotPricing.get(slotId)
+                        const showPreset = slot !== undefined && choices !== null && !sliced && (presets.length > 0 || chosenPreset !== undefined)
+                        if (!showPreset && !pricing && !takesParts) return null
+                        return (
+                          <div className="grid gap-2.5 border-t pt-2.5" data-testid={`slot-settings-${slotId}`}>
+                            {showPreset && (
+                              <SlotPreset slot={slot} presets={presets} chosen={chosenPreset} onChange={picker.setOverride} />
+                            )}
+                            {pricing && (
+                              <SlotPricing
+                                slotId={slotId}
+                                spool={pricing.spool}
+                                spoolFilament={pricing.ofSpool}
+                                bySpool={pricing.bySpool}
+                                chosen={bookFilaments.find((row) => row.id === priced[String(slotId - 1)]) ?? null}
+                                filaments={bookFilaments}
+                                onBySpool={(next) => setPricedBySpool((current) => ({ ...current, [String(slotId - 1)]: next }))}
+                                onChoose={(id) => {
+                                  setPriced((current) => ({ ...current, [String(slotId - 1)]: id }))
+                                  setPricedBySpool((current) => ({ ...current, [String(slotId - 1)]: false }))
+                                }}
+                              />
+                            )}
+                            {takesParts && (
                               <PartSettingsDisclosure
                                 slotId={slotId}
                                 value={picker.partSettings[String(slotId)]}
@@ -2349,9 +2412,10 @@ export function PrintPicker({
                                 onOpen={() => setPartsOpened(true)}
                                 onChange={(next) => picker.setSlotPartSettings(slotId, next)}
                               />
-                            )
-                          : undefined
-                      }
+                            )}
+                          </div>
+                        )
+                      }}
                     />
                   )}
                   {/* #6218, #8683: on both paths; a native run waits in its own queue. */}
@@ -2380,13 +2444,11 @@ export function PrintPicker({
                     </p>
                   )}
                   {quoting && filaments && (
-                    <QuoteFilaments
-                      slots={filaments.slots ?? []}
-                      filaments={priceBook.data?.filaments ?? []}
-                      value={priced}
-                      onChange={setPriced}
-                      support={support}
-                      onSupportChange={setSupport}
+                    <QuoteSupport
+                      colourSlots={new Set((filaments.slots ?? []).map((slot) => slot.slot_id))}
+                      filaments={bookFilaments}
+                      value={support}
+                      onChange={setSupport}
                     />
                   )}
                   {!sliced && (
@@ -2713,16 +2775,6 @@ export function PrintPicker({
                           onToggle={(next) => sections.set('slicer', next)}
                           summary={slicerSummary}
                         >
-                          {filaments && (filaments.slots ?? []).length > 0 && (
-                            <PresetOverrides
-                              size={size}
-                              slots={filaments.slots ?? []}
-                              presets={choices.filament_presets?.[size] ?? []}
-                              overrides={overrides}
-                              onChange={picker.setOverride}
-                            />
-                          )}
-
                           <SlicerSettingsEditor
                             id="slicer-settings"
                             title="Any setting, by key"

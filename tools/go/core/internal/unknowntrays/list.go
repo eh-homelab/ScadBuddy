@@ -48,7 +48,10 @@ type Listing struct {
 }
 
 const (
-	// madeWindow and madeLimit bound made_from_tags.
+	// madeWindow and madeLimit bound made_from_tags. A spool that leaves the window changes
+	// no row, so the page shows it on its slow read (frontend lib/followedRead.ts). The
+	// printer rename trigger in migrations/*_needs_you_unknown_tray_names.sql uses the same
+	// window: change both together.
 	madeWindow = "24 hours"
 	madeLimit  = 20
 )

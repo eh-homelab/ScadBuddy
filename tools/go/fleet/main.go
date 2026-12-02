@@ -328,7 +328,7 @@ func run(ctx context.Context, c config, tel *telemetry.Telemetry) error {
 	})
 	registry := sbfleet.NewRegistry(c.CoreURL, token, opts...)
 	svc.WithRegistry(sbfleet.ChatRegistry(registry)).WithRotations(sbfleet.ChatRotations(registry)).
-		WithContinue(sbfleet.ChatContinue(registry))
+		WithContinue(sbfleet.ChatContinue(registry)).WithSummaries(sbfleet.ChatSummaries(registry))
 	webhook, err := githubWebhook(c, tel.Meter())
 	if err != nil {
 		return err

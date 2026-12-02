@@ -763,6 +763,9 @@ it('fills Advanced again when the user picks another preset for the spool after 
   const form = await advanced(user, dialog)
   expect(within(form).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA00')
   const high = within(form).getByRole('spinbutton', { name: 'Nozzle max (°C)' })
+  const start = Number((high as HTMLInputElement).value)
+  expect(start).toBeGreaterThan(0)
+  expect(start).not.toBe(235)
   await user.clear(high)
   await user.type(high, '235')
 
@@ -770,7 +773,8 @@ it('fills Advanced again when the user picks another preset for the spool after 
   const filled = await within(dialog).findByRole('form', { name: 'Values to send' })
   await waitFor(() => expect(within(filled).getByText(new RegExp(`values of S-3 and ${MATTE}`))).toBeInTheDocument())
   expect(within(filled).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA01')
-  expect(within(filled).getByRole('spinbutton', { name: 'Nozzle max (°C)' })).not.toHaveValue(235)
+  // The refilled form starts again from the spool and its row, not from the edit.
+  expect(within(filled).getByRole('spinbutton', { name: 'Nozzle max (°C)' })).toHaveValue(start)
   expect(within(filled).queryByRole('button', { name: 'Use the new values' })).toBeNull()
 })
 
@@ -857,6 +861,9 @@ it('fills Advanced again from the suggested row when the user picks it after ano
   await waitFor(() => expect(within(other).getByText(new RegExp(`values of S-3 and ${MATTE}`))).toBeInTheDocument())
   expect(within(other).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA01')
   const high = within(other).getByRole('spinbutton', { name: 'Nozzle max (°C)' })
+  const start = Number((high as HTMLInputElement).value)
+  expect(start).toBeGreaterThan(0)
+  expect(start).not.toBe(235)
   await user.clear(high)
   await user.type(high, '235')
 
@@ -866,7 +873,8 @@ it('fills Advanced again from the suggested row when the user picks it after ano
   await waitFor(() => expect(within(filled).getByText(new RegExp(`values of S-3 and ${BASIC}`))).toBeInTheDocument())
   expect(filled).not.toBe(other)
   expect(within(filled).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA00')
-  expect(within(filled).getByRole('spinbutton', { name: 'Nozzle max (°C)' })).not.toHaveValue(235)
+  // The refilled form starts again from the spool and its row, not from the edit.
+  expect(within(filled).getByRole('spinbutton', { name: 'Nozzle max (°C)' })).toHaveValue(start)
   expect(within(filled).queryByRole('button', { name: 'Use the new values' })).toBeNull()
 })
 

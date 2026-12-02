@@ -46,7 +46,7 @@ from scadbuddy.inventory.component import InventoryComponent, InventoryDep
 from scadbuddy.inventory.confirm_fetches import not_fetched_since
 from scadbuddy.inventory.core_client import Done, operation_key
 from scadbuddy.inventory.problems import problem
-from scadbuddy.inventory.purchasing_models import InvoiceConfirmed
+from scadbuddy.inventory.purchasing_models import InvoiceConfirm, InvoiceConfirmed
 from scadbuddy.operations.store import OperationAccepted
 from scadbuddy.orders import attachments
 from scadbuddy.orders.actor import current_actor
@@ -673,9 +673,29 @@ async def delete_invoice(
 CONFIRM_REFUSALS = (
     409,
     "`invoice_no_lines`, `invoice_supplier_archived`, `invoice_currency`, "
-    "`invoice_not_reconciled` (with `difference`) or `invoice_line_refused`; a refusal of "
-    "one line's step keeps its own code, and its message names the line",
+    "`invoice_not_reconciled` (with `difference`), `invoice_line_refused`, or "
+    "`zero_cost_line_needs_value` (with `positions`, the $0 lines with no values in "
+    "`zero_cost`, and `type_cost_positions`, those of them that need `type_cost_per_kg`); a "
+    "refusal of one line's step keeps its own code, and its message names the line",
 )
+
+#: How the confirm routes describe their body.
+CONFIRM_BODY = (
+    " A line whose `line_total` is 0 (a gift, a free sample) needs an entry in `zero_cost`: "
+    "`offer_value_minor`, what one pack of its offer is worth in minor units of the "
+    "invoice's currency, becomes its price point instead of 0, and for a line of a spool "
+    "type `type_cost_per_kg` becomes the type's `cost_per_kg`. The line and its stock keep "
+    "cost 0. 422 `bad_input` (with `positions`) for an entry that fits no $0 line, and for "
+    "two $0 lines of one spool type (an existing one, or one proposed by the same code) "
+    "with different `type_cost_per_kg`."
+)
+
+
+def confirm_body(body: InvoiceConfirm | None) -> dict[str, Any] | None:
+    """The confirm's body for Go: none when it has no `zero_cost` values."""
+    if body is None or not body.zero_cost:
+        return None
+    return body.model_dump(mode="json")
 
 
 async def confirm_with_go(
@@ -741,7 +761,7 @@ async def confirm_with_go(
         "line that cannot be confirmed (the message names the line). After the commit it "
         "starts a 3DFP preset fetch for each new type that has a `tdfp_id` (`POST "
         "/filament/types/{type_id}/profile-fetch`); a fetch that cannot start never "
-        "fails the confirm."
+        "fails the confirm." + CONFIRM_BODY
     ),
     responses=write_codes((404, "`invoice_not_found`"), CONFIRM_REFUSALS),
 )
@@ -751,9 +771,12 @@ async def confirm_invoice(
     inventory: InventoryDep,
     caller: CallerDep,
     invoice_id: UUID,
+    body: InvoiceConfirm | None = None,
     idempotency_key: IdempotencyKey = None,
 ) -> Response:
-    done = await confirm_with_go(state, inventory, caller, invoice_id, idempotency_key)
+    done = await confirm_with_go(
+        state, inventory, caller, invoice_id, idempotency_key, body=confirm_body(body)
+    )
     return await _shown_detail(filament, done)
 
 
@@ -764,7 +787,8 @@ AMEND_REFUSALS = (
     "(with `difference`), `invoice_supplier_archived`, `invoice_currency` or "
     "`invoice_line_refused`; a refusal of one new line's step keeps its own code, and its "
     "message names the line; `invoice_line_over_adopted` (with `line_id`) for a line that "
-    "adopts more stock than it received",
+    "adopts more stock than it received; `zero_cost_line_needs_value` (with `positions` and "
+    "`type_cost_positions`) for a $0 line it adds or changes with no values in `zero_cost`",
 )
 
 AMEND_DESCRIPTION = (
@@ -777,8 +801,17 @@ AMEND_DESCRIPTION = (
     'and `changed` lists them for "Re-cost past uses". `allocations` is each line\'s '
     "allocated cost before and after. Nothing is written unless the total is within 0.05 of "
     "the lines plus shipping and of the lines' allocations. A 3DFP preset fetch starts for "
-    "each spool type a new line made, as after a confirm."
+    "each spool type a new line made, as after a confirm. A line the amend adds, or whose "
+    "`line_total` a re-spread changes, that costs 0 takes its values in `zero_cost`, as the "
+    "confirm's do."
 )
+
+
+def amend_body(sent: dict[str, Any]) -> dict[str, Any]:
+    """The amend's body for Go: without `zero_cost` when it has no values."""
+    if not sent.get("zero_cost"):
+        sent.pop("zero_cost", None)
+    return sent
 
 
 @router.post(
@@ -800,7 +833,13 @@ async def amend_invoice(
     sent = body.model_dump(mode="json", exclude_none=True)
     sent["lines"] = [proj.line_input(line) for line in body.lines]
     done = await confirm_with_go(
-        state, inventory, caller, invoice_id, idempotency_key, name="InvoiceAmend", body=sent
+        state,
+        inventory,
+        caller,
+        invoice_id,
+        idempotency_key,
+        name="InvoiceAmend",
+        body=amend_body(sent),
     )
     if isinstance(done, JSONResponse):
         return done
@@ -975,7 +1014,8 @@ async def list_shopping(
         "A spool to buy, by `type_id` (its material, subtype, brand and colour name fill what "
         "the body leaves out) or by `material` and any of `subtype`, `brand`, `colour_name`. "
         "`quantity_spools` is 1 to 1000, default 1. 422 for neither a type nor a material or "
-        "for a bad quantity, and 422 `bad_shopping_ref` for a type that does not exist."
+        "for a bad quantity, and 422 `bad_shopping_ref` for a type that does not exist or an "
+        "item that is not a spool type."
     ),
     responses=write_codes((422, "`bad_shopping_ref`")),
 )
@@ -987,7 +1027,7 @@ async def add_shopping(
         "ShoppingAdd",
         key=idempotency_key,
         subject="shopping",
-        body=proj.shopping_input(body),
+        body={**proj.shopping_input(body), "spool_types_only": True},
     )
     return _shown(done, proj.shopping_item)
 
@@ -1016,16 +1056,6 @@ async def clear_shopping(
     return _shown(done, ShoppingRemoved.model_validate)
 
 
-async def _listed_shopping(inventory: InventoryComponent, item_id: UUID) -> None:
-    """404 `shopping_item_not_found` for a row this list does not show (`is_filament_row`):
-    the filament list changes only its own rows."""
-    found = await inventory.core.read("/shopping-list")
-    if not any(r["id"] == str(item_id) and proj.is_filament_row(r) for r in found["items"]):
-        raise problem(
-            status.HTTP_404_NOT_FOUND, "shopping_item_not_found", f"no shopping list item {item_id}"
-        )
-
-
 @router.patch(
     "/shopping-list/{item_id}",
     response_model=pm.ShoppingItem,
@@ -1033,7 +1063,8 @@ async def _listed_shopping(inventory: InventoryComponent, item_id: UUID) -> None
     description=(
         "Only the fields sent change: `status` (`purchased` stamps `purchased_at`, `pending` "
         "clears it), `quantity_spools` and `note` (`null` clears it). 404 "
-        "`shopping_item_not_found` for none, 422 for a bad value."
+        "`shopping_item_not_found` for none or for a row this list does not show, 422 for "
+        "a bad value."
     ),
     responses=write_codes((404, "`shopping_item_not_found`")),
 )
@@ -1043,14 +1074,13 @@ async def update_shopping(
     body: pm.ShoppingItemPatch,
     idempotency_key: IdempotencyKey = None,
 ) -> Response:
-    await _listed_shopping(inventory, item_id)
     done = await _go(
         inventory,
         "ShoppingUpdate",
         key=idempotency_key,
         subject="shopping",
         params={"shopping_id": str(item_id)},
-        body=proj.shopping_patch(body),
+        body={**proj.shopping_patch(body), "spool_types_only": True},
     )
     return _shown(done, proj.shopping_item)
 
@@ -1059,18 +1089,18 @@ async def update_shopping(
     "/shopping-list/{item_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Remove a shopping list item",
-    description="404 `shopping_item_not_found` for none.",
+    description="404 `shopping_item_not_found` for none or for a row this list does not show.",
     responses=write_codes((404, "`shopping_item_not_found`")),
 )
 async def remove_shopping(
     inventory: InventoryDep, item_id: UUID, idempotency_key: IdempotencyKey = None
 ) -> Response:
-    await _listed_shopping(inventory, item_id)
     done = await _go(
         inventory,
         "ShoppingRemove",
         key=idempotency_key,
         subject="shopping",
         params={"shopping_id": str(item_id)},
+        body={"spool_types_only": True},
     )
     return _none(done)

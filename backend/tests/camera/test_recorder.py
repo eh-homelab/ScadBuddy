@@ -739,9 +739,11 @@ async def test_renewal_cadence_holds_while_a_put_is_slow(
     finally:
         slow.set()
         # The upload's own end never hides the failure the test raised above.
-        await asyncio.gather(upload, return_exceptions=True)
+        (ended,) = await asyncio.gather(upload, return_exceptions=True)
         await rig.recorder.shutdown()
         await rig.recorder.aclose()
+    # With no failure above, the released put ends cleanly.
+    assert not isinstance(ended, BaseException), ended
 
 
 async def test_stop_with_a_large_backlog_renews_while_it_flushes(

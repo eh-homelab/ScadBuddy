@@ -313,8 +313,10 @@ same way, `vite.config.ts`).
   fleet server's own API, never core's tables: `api/fleet.ts` (types by hand from `tools/go/fleetchat`
   `registry.go`, `rotations.go` and `continue.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
   has no cursor) and `/fleet/api/rotations` (paged by `after`; a refresh lays the first page over the
-  pages read, `components/fleet/fleetView.ts` `mergeRotations`). Only the LAN host routes `/fleet/api/`
-  (eh-homelab/clusters#4657): a non-JSON 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError` (a JSON 404 is the fleet server's own and shows its `detail`), which shows
+  pages read, `components/fleet/fleetView.ts` `mergeRotations`). The LAN host routes `/fleet/api/`
+  to the fleet server (eh-homelab/clusters#4657); any other host serves it only when core has
+  `SCADBUDDY_CORE_FLEET_URL` set (`tools/go/core/fleet_proxy.go`), which needs every request to
+  carry `X-ScadBuddy-Request: 1` (`api/fleet.ts` sends it). A non-JSON 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError` (a JSON 404 is the fleet server's own and shows its `detail`), which shows
   "The fleet is reachable on the LAN host only" with a link to the host's `internal` sibling
   (`lanFleetUrl`); a 404 on rotations alone says the server lists none yet. Machines are derived from
   the sessions' hosts; live is a host's `stale` false. It reads again on Refresh and every
@@ -322,9 +324,14 @@ same way, `vite.config.ts`).
   `POST /fleet/api/continue` with the target only): on the header for all live sessions, under each
   machine with a live host and on each live session's row (none where nothing is live), through `components/fleet/ContinueDialog.tsx`, which asks,
   sends, then says how many sessions were told or why not (429 `continue-too-soon` gives the time it
-  can be sent again). No continue shows where the fleet is absent. Mocks `src/mocks/features/fleet.ts`
+  can be sent again). No continue shows where the fleet is absent. Each row shows the session's
+  summary as text (#8613, `components/fleet/SessionSummary.tsx`), which the person edits or clears
+  through core's `PUT /api/v1/fleet/sessions/{id}/summary` (`api/fleet.ts` `setSessionSummary`, on
+  ScadBuddy's own origin, not the fleet server; a 404 is a session the person does not own, or
+  one that no longer exists). The text is trimmed of Go's space on both sides (`api/fleet.ts`
+  `trimSummary`, core's `strings.TrimSpace`). Mocks `src/mocks/features/fleet.ts`
   (`setFleetAbsent`, `setRotationsAbsent`; a continue refuses the same target again within
-  `CONTINUE_EVERY_MS`).
+  `CONTINUE_EVERY_MS`; `OTHERS_SESSIONS` answers the summary write 404).
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows
@@ -626,7 +633,7 @@ same way, `vite.config.ts`).
   not a timer (#9258, `lib/followedRead.ts` `useFollowedRead`): the awaited spools and trays on
   `print-runs` (each `print.run`); the home returns, the unknown trays and the grants on
   `needs-you:<list>`, the event `needs_you.changed` that database triggers publish at commit for
-  the writes that change the list (migrations `*_needs_you_flow_events.sql` and `*_needs_you_filament_events.sql`); the grants on
+  the writes that change the list (migrations `*_needs_you_*.sql`); the grants on
   `flows` too. A hidden tab reads on a signal only while OS notifications are granted (so the
   new item is still notified), and otherwise once when it is shown again; a shown tab reads each
   `FALLBACK_MS`, or each `UNAVAILABLE_POLL_MS` while the socket is unavailable. The mocks announce

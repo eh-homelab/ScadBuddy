@@ -195,7 +195,8 @@ def presets_by_number(conn: Conn, numbers: Sequence[int]) -> dict[int, list[m.Ef
     rows = conn.execute(
         "SELECT id, number FROM filament_spools WHERE number = ANY(%s)", (list(numbers),)
     ).fetchall()
-    return {row["number"]: effective_presets(conn, row["id"]) for row in rows}
+    presets = effective_presets_of(conn, [row["id"] for row in rows])
+    return {row["number"]: presets[row["id"]] for row in rows}
 
 
 def bb_spools_by_number(conn: Conn, numbers: Sequence[int]) -> dict[int, int]:

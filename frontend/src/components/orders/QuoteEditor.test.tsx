@@ -24,6 +24,14 @@ function specArchiveUnitsMax(): number {
   return max
 }
 
+/** Prices one slot of the slice dialog with a filament other than its spool's, in the modal. */
+async function priceWith(user: ReturnType<typeof renderPage>['user'], slot: HTMLElement, name: RegExp) {
+  await user.click(within(slot).getByRole('checkbox', { name: 'Price with this spool' }))
+  const picker = await screen.findByRole('dialog', { name: /^Price slot \d+ with$/ })
+  await user.click(within(picker).getByRole('option', { name }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Price slot \d+ with$/ })).toBeNull())
+}
+
 /** Long enough for a debounced price check to be sent and its answer to land. */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 2 * CHECK_DEBOUNCE_MS))
 
@@ -42,11 +50,11 @@ describe('QuoteEditor · a quote from a slice (#4250)', () => {
     )
     await user.click(screen.getByTestId('quote-from-slice'))
     const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
-    const slots = await within(dialog).findAllByRole('combobox', { name: /^Filament for slot/ })
+    const slots = await within(dialog).findAllByRole('group', { name: /^Price for slot/ })
     expect(slots.length).toBeGreaterThan(0)
     const quote = within(dialog).getByTestId('run-quote')
     for (const [index, slot] of slots.entries()) {
-      await selectOption(user, slot, index % 2 === 0 ? /^Bambu PLA/ : /^Bambu PETG/)
+      await priceWith(user, slot, index % 2 === 0 ? /^Bambu PLA/ : /^Bambu PETG/)
     }
     await waitFor(() => expect(quote).toBeEnabled())
     expect(within(dialog).queryByRole('button', { name: 'Print' })).toBeNull()
@@ -74,6 +82,30 @@ describe('QuoteEditor · a quote from a slice (#4250)', () => {
     expect(body?.printer).toBe(linked?.id)
   })
 
+  it('prices each slot with its spool’s filament, and asks where the book has none', async () => {
+    // The print mock's spool 21 (`fixtures.ts` `filamentOptions`), as the spool import records it.
+    const silk = await api.createFilament({ material: 'PLA', subtype: 'Silk', brand: 'Bambu Lab', colour_name: 'Blue', colour: '#0047BB', cost_per_kg: '32' })
+    const start = vi.fn<(body: SliceQuoteRequest) => Promise<void>>().mockResolvedValue(undefined)
+    const draft = item(ITEM_DRAFT, ORDER_DRAFT, 'draft')
+    const { user } = renderPage(
+      <QuoteEditor orderId={ORDER_DRAFT} itemId={ITEM_DRAFT} currency="USD" exponent={2} quotes={[]} editable onChanged={vi.fn()} item={draft} slice={{ start, dismiss: vi.fn() }} />,
+    )
+    await user.click(screen.getByTestId('quote-from-slice'))
+    const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
+    // Spool 21 is Bambu Lab PLA Silk Blue, which the book holds; spool 27 (Elegoo) it does not.
+    expect(await within(dialog).findByTestId('slot-priced-with-1')).toHaveTextContent('Bambu Lab PLA Silk Blue')
+    expect(within(dialog).getByTestId('slot-unpriced-2')).toHaveTextContent('no filament in the price book')
+    const quote = within(dialog).getByTestId('run-quote')
+    expect(quote).toBeDisabled()
+    await user.click(within(dialog).getByTestId('slot-price-choose-2'))
+    const picker = await screen.findByRole('dialog', { name: 'Price slot 2 with' })
+    await user.click(within(picker).getByRole('option', { name: /^Bambu PLA/ }))
+    await waitFor(() => expect(quote).toBeEnabled())
+    await user.click(quote)
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    expect(start.mock.calls[0]?.[0].filaments).toEqual({ '0': silk.id, '1': FILAMENT_PLA })
+  })
+
   // #5544, the PR #5610 review: a library file item before its first quote has no output
   // and no colours, so the dialog opens on the file with an empty filaments map.
   it('slices a library file item with no colours yet, on its file (#5544)', async () => {
@@ -93,12 +125,12 @@ describe('QuoteEditor · a quote from a slice (#4250)', () => {
     expect(screen.queryByText(/Render the item first/)).toBeNull()
     await user.click(screen.getByTestId('quote-from-slice'))
     const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
-    const slots = await within(dialog).findAllByRole('combobox', { name: /^Filament for slot/ })
+    const slots = await within(dialog).findAllByRole('group', { name: /^Price for slot/ })
     expect(slots.length).toBeGreaterThan(0)
     expect(plates).toHaveBeenCalledWith(120)
     const quote = within(dialog).getByTestId('run-quote')
     expect(quote).toBeDisabled()
-    for (const slot of slots) await selectOption(user, slot, /^Bambu PLA/)
+    for (const slot of slots) await priceWith(user, slot, /^Bambu PLA/)
     await waitFor(() => expect(quote).toBeEnabled())
     await user.click(quote)
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
@@ -169,8 +201,8 @@ describe('QuoteEditor · a quote from a slice (#4250)', () => {
     )
     await user.click(screen.getByTestId('quote-from-slice'))
     const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
-    const slots = await within(dialog).findAllByRole('combobox', { name: /^Filament for slot/ })
-    for (const slot of slots) await selectOption(user, slot, /^Bambu PLA/)
+    const slots = await within(dialog).findAllByRole('group', { name: /^Price for slot/ })
+    for (const slot of slots) await priceWith(user, slot, /^Bambu PLA/)
     const quote = within(dialog).getByTestId('run-quote')
     await waitFor(() => expect(quote).toBeEnabled())
     await user.click(quote)
@@ -363,8 +395,8 @@ describe('QuoteEditor · a quote from a slice (#4250)', () => {
     )
     await user.click(screen.getByTestId('quote-from-slice'))
     const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
-    const slots = await within(dialog).findAllByRole('combobox', { name: /^Filament for slot/ })
-    for (const slot of slots) await selectOption(user, slot, /^Bambu PLA/)
+    const slots = await within(dialog).findAllByRole('group', { name: /^Price for slot/ })
+    for (const slot of slots) await priceWith(user, slot, /^Bambu PLA/)
     const support = within(dialog).getByRole('group', { name: 'Support filaments' })
     await user.type(within(support).getByLabelText('Support slot'), '1')
     expect(within(support).getByLabelText('Support slot')).toHaveAccessibleDescription('A slot the slice uses')
@@ -768,8 +800,8 @@ describe('QuoteEditor · print setups (#4673)', () => {
     await user.clear(name)
     await user.type(name, 'Ada')
     expect(within(inputs).getByRole('button', { name: /changed: a new revision/ })).toBeInTheDocument()
-    const slots = await within(dialog).findAllByRole('combobox', { name: /^Filament for slot/ })
-    for (const slot of slots) await selectOption(user, slot, /^Bambu PLA/)
+    const slots = await within(dialog).findAllByRole('group', { name: /^Price for slot/ })
+    for (const slot of slots) await priceWith(user, slot, /^Bambu PLA/)
     const quote = within(dialog).getByTestId('run-quote')
     await waitFor(() => expect(quote).toBeEnabled())
     await user.click(quote)

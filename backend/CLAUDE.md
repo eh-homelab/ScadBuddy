@@ -1041,7 +1041,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   route `GET /filament/events` takes `since` (included) and `until` (excluded), so two ranges
   tile, with `spool_id`, `kind`, `source` and a cursor. The price book (the `filaments` rows
   that `orders/pricebook.py` prices) is edited on Filament → Types (`components/orders/FilamentsEditor.tsx`),
-  not in Settings.
+  not in Settings. Core's `price_book` subscriber (`tools/go/core/internal/pricebook`, #9301)
+  keeps it current: a `spool.changed`, `spool_type.changed` or `settings.changed` event
+  past its cursor runs the `library` activity `price_book_import` once per batch, while
+  the setting `price_book_auto_update` is on. Go's `inventory.Cost` (`internal/costing`)
+  gives each group's cost by `price_book_spool_cost`. A row whose `cost_source` is
+  `manual` keeps its cost (the import under `orders/` below).
   The pull, widened (#6265 Task 9, plan `docs/superpowers/plans/2026-11-18-filament-bb-sync.md`
   Decisions 138-152): the pull reads `spool_rows(include_archived=True)` (on the print worker since #6772). A linked
   spool takes BB's archive and restore, K values (under `pulls(presets)`, a person's rows
@@ -2178,7 +2183,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The agent's `order_item_quote` takes `manual` or `slice`, beside `price_book_get`,
   `price_book_set` and `order_estimate`. Frontend: the Settings page's Orders section
   (`components/orders/FilamentsEditor.tsx`), `PrintPicker`'s `quote` mode with
-  `QuoteFilaments` ("Slice…" in `QuoteEditor`), and the estimate in
+  `SlotPricing` in each slot's panel and `QuoteSupport` (both
+  `components/orders/QuoteFilaments.tsx`; "Slice…" in `QuoteEditor`), and the estimate in
   `AddToOrderDialog`; mocks `src/mocks/features/orders/priceBook.ts`.
   An item's render (#6324, order operations spec §5 "#6324, as built"): the
   `order_item_render` kind of `operations.py` on the `library` queue (`POST
@@ -2737,11 +2743,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   answers no JSON or does not answer within `ASSIGNMENTS_TIMEOUT` (2.5 s, inside an item
   print check's 6 s `CHECK_BUDGET_SECONDS`; the read is a `waiting_on_bambuddy` wait, so a
   check cut short in it names Bambuddy)). `POST /orders/price-book/import-spools`
-  (`orders/spool_import.py` `inventory_groups`) makes or updates filament records from the
-  SB spools, on click only, with or without Bambuddy (`PriceBook.spool_import` is always
+  (`orders/price_book_activity.py` `run_price_book_import`, also the `library` activity
+  `price_book_import` that core's `price_book` subscriber starts) makes or updates filament
+  records from the SB spools, with or without Bambuddy (`PriceBook.spool_import` is always
   true); a group is the spools' effective names and `#RRGGBBAA` (#6316: an opaque and a
-  translucent spool of one hue are two records), its `spool_ids` are spool numbers, and the
-  newest priced spool (highest number) prices it. `GET /filament/inventory` and
+  translucent spool of one hue are two records), its `spool_ids` are spool numbers, and Go's
+  `inventory.Cost` prices it (`InventoryCore.costs`, #9301), unless a person set the
+  record's cost (`filaments.cost_source` `manual`). `GET /filament/inventory` and
   `GET /filament/spools/{spool_id}/summary` (`api/filament.py`, `filament/inventory.py`
   `view`, `summary`) replace the removed `/farm/inventory` and `/farm/spools/{id}/summary`;
   they, and an item print's fill on the Bambuddy path, place a spool by the tray a
@@ -2921,19 +2929,20 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   takes what the dialog seeds (#6710 §7.2): `print_sequence`, `process_overrides` and
   `part_settings`. A status that
   cannot be read gives no price (`STATUS_UNREAD`), never a standard-flow guess. One row
-  per variant in `storefront_slice_prices`, keyed by `price_key` (`KEY_VERSION` 4, #6710
-  §7.4): a sha256 of the file the slice reads (the render's 3MF content, or a file
-  listing's pinned sha256), the subject's kind (`key_subject`), the price-book filament per
-  slot (its slot, id, material, cost, colour, and its type's preset it is sliced with), the
-  profile, the choices, the remembered setup (`key_setup`; for a render also the template's
+  per variant in `storefront_slice_prices`, keyed by `price_key` (`KEY_VERSION` 5, #9301):
+  a sha256 of the file the slice reads (the render's 3MF content, or a file
+  listing's pinned sha256), the subject's kind (`key_subject`), each slot's material,
+  colour and the type's preset it is sliced with, the
+  profile, the choices and the remembered setup (`key_setup`; for a render also the template's
   own `print_settings` and `part_print_settings`, each only when not empty, or a mark that
   the model.json refused them; read once in `planned_variant`, kept `TEMPLATE_TTL` (5 s) per
   process by `live_template_settings`, and carried to the run as
-  `SliceVariant.template_settings`, which the slice takes in place of a live read, #7633), and the
-  book's policy and the live machine rate that prices it (`for_quote` through `live_rate`,
-  read again at most once a minute per process, `RATE_TTL`, and carried to the run,
-  `SliceVariant.machine_rate`). Any change is a new
-  key, so an old price is never read again; the row holds no job id and no bytes, so it
+  `SliceVariant.template_settings`, which the slice takes in place of a live read, #7633).
+  The key holds no filament row, cost, policy, currency or machine rate: each read prices
+  the row's plates with the price book and the live machine rate as they stand then
+  (`slice_price.py` `priced`; the rate from `for_quote` through `live_rate`, read again at
+  most once a minute per process, `RATE_TTL`). A change to what the slicer gets is a new
+  key; the row holds no job id and no bytes, so it
   outlives the render prune. `GET …/renders/{job}/estimate` (`renders.py`
   `render_estimate`, `slice_estimate`) answers `StoreEstimate`: `source` `slice` with the
   price of one, `pending` (with `retry_after`) while the slice runs or waits, or `none`
@@ -3186,17 +3195,20 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   set exactly on a `purchase` row (`order_charges_purchase_link`), and an order has at
   most one `handling` row (`order_charges_handling`). Only the lifecycle writes them:
   `Lifecycle.record_purchase` (one transaction under the order's lock: a cost entry on
-  the link's item, kind `material` or `other`, source `purchase:<source id>`; a
-  `purchase` charge of the same amount labelled `purchase_label`; the source
-  `recorded` with both ids; `_rehandle` and `_retax`; the audit row `purchase.recorded`;
+  the link's item, kind `material` or `other`, source `purchase:<source id>`, or with
+  `invoice_line_id` no entry, the source naming the line link's `invoice_line:<line id>`
+  entry (`invoice_line_not_linked`, `invoice_line_taken`); a `purchase` charge of the
+  same amount labelled `purchase_label`; the source `recorded` with both ids; `_rehandle` and `_retax`; the audit row `purchase.recorded`;
   a second record of a recorded link with the same amount and cost kind writes nothing,
   one that differs is `purchase_recorded`), `update_purchase` (the entry and
-  the charge together, `purchase.updated`) and `decline_purchase` (both removed, the
-  source `not_needed` with `shop_note`, `purchase.declined`; a second decline writes
-  nothing). All three work only while `draft` or `quoted` (`purchase_locked`), never on
+  the charge together, or only the charge for an invoice line purchase,
+  `purchase.updated`) and `decline_purchase` (the charge removed, and the entry unless it
+  is an invoice line link's, the source `not_needed` with `shop_note`,
+  `purchase.declined`; a second decline writes nothing). All three work only while `draft` or `quoted` (`purchase_locked`), never on
   a cart; record refuses a `not_needed` link (`purchase_not_pending`), update one not
   recorded (`purchase_not_recorded`). A cost entry with a `purchase:` source is neither
-  removed nor added by hand (`purchase_cost_linked`), and its item's delete is
+  removed nor added by hand (`purchase_cost_linked`), nor is one with an `invoice_line:`
+  source (`invoice_line_cost_linked`), and its item's delete is
   `item_has_entries`, whose text names the decline. The handling fee is
   `money.handling_minor`: Settings → Orders' `orders_purchase_fee_flat_minor` per
   recorded purchase (only for an order in `orders_currency`) plus

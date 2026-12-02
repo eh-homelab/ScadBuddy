@@ -139,4 +139,33 @@ describe('AmendDialog (#9006 K3)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Enter each amount as a number, such as 12.50.')
     expect(sent).toBe(false)
   })
+
+  it('asks what a $0 line the amend adds is worth when the server names it, then sends the value (#9301)', async () => {
+    const bodies: Record<string, unknown>[] = []
+    server.use(
+      http.post('*/api/v1/inventory/invoices/:id/amend', async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>)
+        if (bodies.length > 1) return HttpResponse.json(AMENDED)
+        return HttpResponse.json(
+          { type: 'https://scadbuddy.dev/problems/inventory/zero_cost_line_needs_value', title: 'Conflict', status: 409, detail: 'line 1 costs 0', code: 'zero_cost_line_needs_value', positions: [1], type_cost_positions: [] },
+          { status: 409 },
+        )
+      }),
+    )
+    const user = open()
+    await user.click(screen.getByRole('button', { name: 'Add line' }))
+    await user.type(screen.getByLabelText('Description, line 1'), 'Free hooks')
+    await user.type(screen.getByLabelText('Unit price, line 1'), '0')
+    const action = screen.getByRole('button', { name: 'Amend invoice' })
+    await user.click(action)
+    expect(await screen.findByText('Some lines cost nothing: say what each is worth below.')).toBeInTheDocument()
+    expect(screen.getByText('Line 1: Free hooks')).toBeInTheDocument()
+    expect(action).toBeDisabled()
+    expect(screen.getByText('A worth above 0, with at most 2 decimals.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Worth per pack'), '2.5')
+    await user.click(action)
+    expect(await screen.findByRole('heading', { name: 'Invoice amended' })).toBeInTheDocument()
+    expect(bodies[0]).not.toHaveProperty('zero_cost')
+    expect(bodies[1]!.zero_cost).toEqual([{ position: 1, offer_value_minor: 250 }])
+  })
 })

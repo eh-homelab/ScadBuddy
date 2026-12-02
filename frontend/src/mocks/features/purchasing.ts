@@ -4,7 +4,7 @@ import { LINE_INVOICES_MAX } from '../../api/purchasing'
 import type { components } from '../../api/schema'
 import { addDecimals, cmpDecimals, divDecimal, fromScaled, mulDecimal, mulDecimals, roundDecimal, subDecimals, toScaled } from '../../lib/decimal'
 // Cycles (`filament/index.ts` and `inventory.ts` import from here): use them only inside functions.
-import { addInvoicedSpools, adoptableSpools, checkTypeProposal, createType, spoolClaimRefusal, spoolLabelWeight, spoolUsage, typeCodeTaken, typeInfo, updateInvoicedSpool } from './filament'
+import { addInvoicedSpools, adoptableSpools, checkTypeProposal, createType, spoolClaimRefusal, spoolLabelWeight, setInvoicedTypeCost, spoolUsage, typeCodeTaken, typeInfo, updateInvoicedSpool } from './filament'
 import {
   adoptableStock,
   adoptStock,
@@ -390,7 +390,7 @@ const FIELDS = {
   invoice: ['supplier_id', 'number', 'invoice_date', 'currency', 'subtotal', 'shipping', 'tax', 'total', 'note', 'import_run_id', 'lines'],
   line: ['description', 'sku', 'quantity', 'unit_price', 'line_subtotal', 'line_tax', 'colour_code', 'kind', 'item_id', 'offer_id', 'pack_size', 'received_units', 'proposed_item', 'adopt_ids', 'received_at'],
   shopping: ['item_id', 'offer_id', 'text', 'subtype', 'brand', 'colour_name', 'quantity_packs', 'note'],
-  amend: ['subtotal', 'tax', 'shipping', 'total', 'lines', 'respread'],
+  amend: ['subtotal', 'tax', 'shipping', 'total', 'lines', 'respread', 'zero_cost'],
 } as const
 
 /** The 422 for a key outside `allowed` (every body model forbids extras), or `null`. */
@@ -580,8 +580,66 @@ async function linesRefusal(invoice: Stored, lines: Line[]): Promise<Response | 
   return null
 }
 
+/**
+ * Go's `store/zero_cost.go` `zeroCostValues` (#9301): each line whose `line_total` is 0 and that
+ * names or proposes an item needs an entry in `zero_cost` (and a type cost when it is a spool
+ * type's). An entry that fits no $0 line is 422 `bad_input`; a $0 line without its values is
+ * 409 `zero_cost_line_needs_value`. Answers the values by position, or the refusal.
+ */
+function zeroCostValues(lines: Line[], given: S['ZeroCostValue'][]): Map<number, S['ZeroCostValue']> | Response {
+  const zero = new Map<number, boolean>()
+  // The spool type a $0 line names by its item, or proposes by its code (upper case, trimmed), as confirm keys it.
+  const typeOf = new Map<number, string>()
+  for (const line of lines) {
+    if (cmpDecimals(line.line_total, '0') !== 0 || (!line.item_id && !line.proposed_item)) continue
+    const proposed = line.proposed_item as { kind?: string } | null
+    const filament = line.item_id ? purchasingItem(line.item_id)?.tracking === 'filament' : kindTracking(String(proposed?.kind)) === 'filament'
+    zero.set(line.position, filament)
+    if (!filament) continue
+    if (line.item_id) typeOf.set(line.position, line.item_id)
+    else typeOf.set(line.position, `new:${String((line.proposed_item as { spool_type?: { code?: unknown } }).spool_type?.code).trim().toUpperCase()}`)
+  }
+  const out = new Map<number, S['ZeroCostValue']>()
+  const bad = new Set<number>()
+  for (const value of given) {
+    const filament = zero.get(value.position)
+    const cost = value.type_cost_per_kg == null ? null : String(value.type_cost_per_kg)
+    const costOk = cost !== null && /^\d+(\.\d{1,4})?$/.test(cost) && cmpDecimals(cost, '0') > 0 && cmpDecimals(cost, '100000000') < 0
+    if (filament === undefined || out.has(value.position) || !(value.offer_value_minor > 0) || (cost !== null && (!filament || !costOk))) bad.add(value.position)
+    else out.set(value.position, value)
+  }
+  // Two lines of one type give it one cost (Go's `disagree`).
+  const byType = new Map<string, number[]>()
+  for (const line of lines) {
+    const value = out.get(line.position)
+    const type = typeOf.get(line.position)
+    if (!value || value.type_cost_per_kg == null || !type) continue
+    byType.set(type, [...(byType.get(type) ?? []), line.position])
+  }
+  for (const positions of byType.values()) {
+    const first = String(out.get(positions[0]!)!.type_cost_per_kg)
+    if (positions.some((position) => cmpDecimals(String(out.get(position)!.type_cost_per_kg), first) !== 0)) positions.forEach((position) => bad.add(position))
+  }
+  if (bad.size) {
+    const positions = [...bad].sort((a, b) => a - b)
+    return problem(422, 'bad_input', `the values for lines ${positions.join(', ')} do not fit`, { positions })
+  }
+  const missing: number[] = []
+  const typeCost: number[] = []
+  for (const [position, filament] of [...zero].sort((a, b) => a[0] - b[0])) {
+    const value = out.get(position)
+    if (value && (!filament || value.type_cost_per_kg != null)) continue
+    missing.push(position)
+    if (filament) typeCost.push(position)
+  }
+  if (missing.length) {
+    return problem(409, 'zero_cost_line_needs_value', `lines ${missing.join(', ')} cost 0: give what one pack is worth, and for a spool type its cost per kg`, { positions: missing, type_cost_positions: typeCost })
+  }
+  return out
+}
+
 /** `Confirmer.line` for each line: its item, its offer, its stock, and its price point. */
-function confirmLines(invoice: Stored, lines: Line[]): string[] {
+function confirmLines(invoice: Stored, lines: Line[], zero: Map<number, S['ZeroCostValue']> = new Map()): string[] {
   const madeTypes = new Map<string, string>()
   const newTypes: string[] = []
   const at = `${invoice.invoice_date}T12:00:00Z`
@@ -631,7 +689,10 @@ function confirmLines(invoice: Stored, lines: Line[]): string[] {
         }
       }
     }
-    invoicePrice(offer.id, pricePerPack(line, offer.pack_size), invoice.currency, invoice.invoice_date, line.id, invoice.id)
+    const value = zero.get(line.position)
+    if (value?.type_cost_per_kg != null) setInvoicedTypeCost(item.id, String(value.type_cost_per_kg))
+    const price = value ? money(fromScaled(BigInt(value.offer_value_minor), minorExponent(invoice.currency))) : pricePerPack(line, offer.pack_size)
+    invoicePrice(offer.id, price, invoice.currency, invoice.invoice_date, line.id, invoice.id)
   }
   return newTypes
 }
@@ -923,14 +984,20 @@ export const handlers = [
     })
     return HttpResponse.json({ candidates })
   }),
-  http.post(`${BASE}/invoices/:id/confirm`, async ({ params }) => {
+  http.post(`${BASE}/invoices/:id/confirm`, async ({ params, request }) => {
+    const raw = await request.text()
+    const body = (raw ? JSON.parse(raw) : null) as S['InvoiceConfirm'] | null
     const row = invoiceOf(String(params.id))
     if (!row) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
     if (row.status === 'confirmed') return HttpResponse.json({ ...detailView(row), new_type_ids: [] })
     if (!row.lines.length) return problem(409, 'invoice_no_lines', 'an invoice with no lines cannot be confirmed')
-    const refused = headRefusal(row) ?? (await linesRefusal(row, row.lines))
+    const refused = headRefusal(row)
     if (refused) return refused
-    const newTypes = confirmLines(row, row.lines)
+    const zero = zeroCostValues(row.lines, body?.zero_cost ?? [])
+    if (zero instanceof Response) return zero
+    const linesProblem = await linesRefusal(row, row.lines)
+    if (linesProblem) return linesProblem
+    const newTypes = confirmLines(row, row.lines, zero)
     row.status = 'confirmed'
     row.confirmed_at = now()
     row.updated_at = now()
@@ -980,6 +1047,10 @@ export const handlers = [
     }
     const head = headRefusal(next)
     if (head) return head
+    // The $0 lines the amend adds or whose line total it changes need their values, as a confirm's.
+    const touched = next.lines.filter((line, at) => at >= old.length || cmpDecimals(line.line_total, old[at]!.line_total) !== 0)
+    const zero = zeroCostValues(touched, (body.zero_cost ?? []) as S['ZeroCostValue'][])
+    if (zero instanceof Response) return zero
     const refusedLines = await linesRefusal(next, next.lines.slice(old.length))
     if (refusedLines) return refusedLines
     const changed: S['CostChange'][] = []
@@ -1003,7 +1074,7 @@ export const handlers = [
       })
     }
     const allocations: S['Allocation'][] = next.lines.map((line, at) => ({ line_id: line.id, position: line.position, old: at < old.length ? old[at]!.allocated_cost : null, new: line.allocated_cost }))
-    const newTypes = confirmLines(next, next.lines.slice(old.length))
+    const newTypes = confirmLines(next, next.lines.slice(old.length), zero)
     next.updated_at = now()
     state.invoices[state.invoices.indexOf(row)] = next
     return HttpResponse.json({ ...detailView(next), new_type_ids: newTypes, changed, allocations })

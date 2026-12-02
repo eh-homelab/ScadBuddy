@@ -15,7 +15,7 @@ for mapping and stages).
 | `stg_cur_name` | `Preparing`, `Homing toolhead`, `Printing`, `Changing filament`, `None` | |
 | `remaining_time` | minutes | rough |
 | `awaiting_plate_clear` | bool | Bambuddy's hold after a finish when `require_plate_clear` is on |
-| `hms_errors[].code` | `0x20005`, `0x20006` always present; `0x4004` briefly after a send | ignore these three |
+| `hms_errors[].code` | `0x20005`, `0x20006` always present; `0x4004` briefly after a send; `0500-0200-0003-000A` (severity 3) seen idle on 2026-11-30, the owner says it is fine | ignore these |
 | `print_error` | usually `None` here even when the printer reports one | read MQTT for the real code |
 
 ## MQTT report fields (pushall)

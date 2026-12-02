@@ -26,6 +26,45 @@ settings for a filament. The design is the
 [filament-management spec](../superpowers/specs/2026-11-14-filament-management-design.md).
 The repo skill `.claude/skills/filament-intake` covers adding purchased spools.
 
+### The price book follows the spools
+
+The price book holds one cost per kg for each filament (Filament → Types). Quotes and job
+costs use it ([orders-and-quotes.md](orders-and-quotes.md)). You do not need to update it.
+When a spool, a spool type or a price setting changes, ScadBuddy imports the price book
+again from the spools (#9301). A price setting is `price_book_spool_cost`,
+`price_book_auto_update`, `filament_default_cost_per_kg` or `orders_currency`: a write of
+the settings (`settings.changed` section `connection`) starts the import, and a save of the
+print dialog's remembered choices starts none.
+
+- **Each spool's cost:** its own cost per kg when it is above 0. Else its type's default
+  price. Else the setting `filament_default_cost_per_kg`. So a free spool (cost 0) does not
+  make a colour free.
+- **One filament's cost** comes from all its unarchived spools. The setting
+  `price_book_spool_cost` selects the rule:
+  - `average` (the default): the average of the spool costs, weighted by the grams left on
+    each spool. When no spool has grams left, the plain average.
+  - `newest`: the cost of the highest-numbered spool that has a cost.
+- **A small change keeps the cost.** When the new cost is less than 0.01 per kg from the
+  price book's cost, the price book keeps its cost (`costing.KeepTolerance` in
+  `tools/go/core/internal/costing`). So a change of less than a cent per kg (rounding, or a
+  print from spools of one price) does not reprice a colour. A storefront price is not lost when
+  a cost moves: its slice is keyed without cost, and each read prices it with the book as it
+  stands ([orders-and-quotes.md](orders-and-quotes.md)).
+- **A cost you set by hand stays.** The import does not change it. The price book's
+  Filaments table shows "set by hand" under such a cost. To give the row back to the
+  import, click **Use spools' cost** on its row. The next import sets its cost from the
+  spools. You can also send `cost_source: "import"` in
+  `PATCH /api/v1/orders/price-book/filaments/{id}`, or call the assistant's `price_book_set`
+  tool with `filament` holding the row's `filament_id` and `cost_source: "import"`. The
+  import report says "cost kept ..., as set by hand" for each row it held (`kept_manual`).
+- **Rows from before the import was automatic.** The migration that added `cost_source`
+  marks a row `manual` when no import ever linked it to spools (no `spool_colour` and no
+  `spool_ids`). It marks every other row `import`.
+- **To stop the updates,** turn off the setting `price_book_auto_update`. Turn it on again
+  and ScadBuddy imports once.
+
+The design is [the costing design](../superpowers/specs/2026-12-01-costing-plumbing-design.md).
+
 ## How it works
 
 The spools and the ledger live in the `filament_*` tables, written by the API. The print
@@ -1054,7 +1093,10 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
 - The old spool overlay and native spool tables were dropped
   (`backend/scadbuddy/migrations/20261118T1235Z_drop_native_spool_tables.sql`).
 - Settings: `spool_overlay_refresh_seconds` (the refresh Schedule), `filament_sync`,
-  `filament_low_stock_pct`, `filament_default_cost_per_kg`, `profile_fetch_nozzles`,
+  `filament_low_stock_pct`, `filament_default_cost_per_kg`,
+  `price_book_spool_cost` (`average`, weighted by grams left, or `newest`),
+  `price_book_auto_update` (on by default: a change to a spool, a spool type or a setting
+  updates the price book; a cost set by hand stays), `profile_fetch_nozzles`,
   `filament_preset_mirror`,
   `filament_drying_temp_c` and `filament_drying_hours` (#7156: the drying a spool is offered
   when its spool, type, subtype and material set none; empty by default, so none is offered),

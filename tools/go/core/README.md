@@ -12,6 +12,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_CORE_CRUD_LISTEN` | none | The CRUD port (`:8082`): only the CRUD routes, the service-token exchange and `/healthz`, as `crud/listener.py` |
 | `SCADBUDDY_CORE_CRUD_UPSTREAM` | required with the CRUD port | Python's own CRUD listener (`http://127.0.0.1:<SCADBUDDY_CRUD_PORT>`): what the CRUD port does not answer goes there, never to the full API |
 | `SCADBUDDY_CORE_TRUSTED_PROXIES` | none | Proxies whose `X-Forwarded-For` is believed, as `SCADBUDDY_TRUSTED_PROXIES` reads them |
+| `SCADBUDDY_CORE_FLEET_URL` | none | The fleet server (`http://scadbuddy-fleet:8080`). Set, core forwards the Fleet page's `GET /fleet/api/sessions`, `GET /fleet/api/rotations` and `POST /fleet/api/continue` to its `/api/…` routes, so the page works on every host that reaches core, not only the LAN host (`fleet_proxy.go`). Only a person signed in themselves, with `X-ScadBuddy-Request: 1`, is forwarded, in every auth mode; the forward carries no cookie or `Authorization`, and a body over 64 KiB is a 413. Every such person sees and may continue every machine's sessions, not only their own (the owner's decision of 2026-12-01; the fleet's README, "Binary"). Unset, those paths go on to Python. A value that is not an `http://` or `https://` URL stops the start |
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
@@ -220,6 +221,26 @@ Core runs the one `LibraryRun` worker when `SCADBUDDY_TEMPORAL_ADDRESS` is set a
 `SCADBUDDY_CORE_AREAS` names `filament-presets` or `unknown-trays`. Its queue is still
 `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` (default `filament-presets`).
 
+## The price book subscriber
+
+`internal/pricebook` (#9301, design
+`docs/superpowers/specs/2026-12-01-costing-plumbing-design.md` §4) runs where that worker
+runs. It reads the event log from its cursor, the `event_subscribers` row `price_book`.
+When a batch holds a `spool.changed` or `spool_type.changed` event, or a `settings.changed`
+of section `connection` (or of no section), it runs Python's activity `price_book_import`
+as one `LibraryRun`, with the id `price-book-import:<the batch's last seq>`, and moves its
+cursor only after the import succeeded. A failed import is logged once per batch and runs
+again after a wait that doubles with each failure in a row, up to `pricebook.MaxBackoff`.
+The cursor's row lock lets one replica apply at a time.
+
+- `price_book_auto_update` off moves the cursor and runs nothing. With no settings row,
+  `SCADBUDDY_PRICE_BOOK_AUTO_UPDATE` decides (a bool, spelled as pydantic reads one), else
+  the import is on.
+- `inventory.Cost` (`internal/costing`) prices each group. With no `price_book_spool_cost`
+  row, `SCADBUDDY_PRICE_BOOK_SPOOL_COST` (`average` or `newest`) decides, else `average`.
+- `SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG` takes a plain decimal of 0 or more.
+- A bad value in any of these variables refuses core's start.
+
 Area `fleet` (`internal/fleet`) is caller `fleet`'s (scope `crud.fleet`), under
 `/api/v1/internal/crud/fleet`: `POST /agents/{session_id}/touch`, `GET /agents`, `PUT` and
 `DELETE /channels/{name}/members/{session_id}` (`{name}` is a plain name, or `~` and the
@@ -307,6 +328,19 @@ absolute paths, no control characters, a full `git_head`. `git_remote` is an `ht
 `ssh://` or `git://` URL with no query and no fragment, or the scp-like `user@host:path`
 (user `[A-Za-z0-9._-]+`). Only an `ssh://` URL may name a user, with no password; anything
 else (a token in the user part, a local path, `file://`, `ext::`) is a 422.
+
+A session's summary (#8613, `internal/fleet/summary.go`) is one text per session id,
+`fleet_session_owners.summary` and `summary_updated_at`: one or two sentences of what the
+session works on. Every session read above carries both (null when there is none). Caller
+`fleet` writes it for the session that calls `fleet_set_summary`, `PUT
+/sessions/{session_id}/summary` with `{text}`; a person signed in themselves (class
+`person`, in any `SCADBUDDY_AUTH_MODE`; a token or a service is 403 `not_a_person`) edits a
+session they own (`fleet_session_owners.principal`) with `PUT
+/api/v1/fleet/sessions/{session_id}/summary`. Both trim the text, take an empty one as a
+clear, and refuse a control character other than a newline or more than 500 characters
+(422). A session the registry has no row for, or another person's, is 404
+`unknown-session`. Each write is an `ai_audit` row `fleet.summary` that names its length,
+never its text. No `fleet-rotator` route writes it, so fleetd never sets one.
 
 A `fleet-rotator` credential names its machine: the `<machine>` of the bootstrap proof file
 `fleet-rotator.<machine>` it was exchanged for (`service_credentials.machine`; `crud.ServiceOf`
@@ -845,7 +879,11 @@ invoice holds; 1 to `routes/invoices.go` `LineInvoicesMax` ids, else 422) and
 `/entities/{kind:ref}/invoice-lines`. The shopping list's writes are `…ShoppingAdd` (a row
 of an item, an offer or free text; an item fills the text the body leaves out),
 `…ShoppingUpdate`, `…ShoppingRemove` and `…ShoppingClear` (with `kind_id`, only the free text
-rows and that kind's), over `store/shopping.go`, and its read is `GET /shopping-list`
+rows and that kind's), over `store/shopping.go`. With `spool_types_only` in the body (the
+`/filament/shopping-list` forwarder's), each of these writes keeps to the free text rows and the
+rows of an item with a spool type: an add of another item is 422 `bad_shopping_ref`, a change
+or a removal of its row 404 `shopping_item_not_found`, and a clear leaves its rows. The read
+is `GET /shopping-list`
 (`?status=`). A use, a retire or a count (`flow.Flow` `Consume`, `Count`, `Retire`) that
 leaves an item with `shopping_auto_add` at or under its `low_stock` adds one pending row in
 the same transaction, under a transaction lock of the item, unless a pending row of the item
@@ -1467,7 +1505,15 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   128. Each unit costs `allocated_cost` over the units received (ruling 4), and a spool costs
   that over its label kilograms. A line's price point is `line_total` over the units billed,
   times the offer's pack size: the price of one pack. A line of units receives at most 100
-  units (the units' bound).
+  units (the units' bound). A line whose `line_total` is 0 (#9301, `store/zero_cost.go`)
+  needs the body's `zero_cost` entry: its price point is `offer_value_minor` over the
+  currency's minor units, and a spool type's line sets the type's `cost_per_kg` to
+  `type_cost_per_kg`, with its price book row and an `edited` event on each unarchived spool
+  of the type with no cost of its own; the line's stock keeps cost 0. Without the entry the
+  confirm is 409 `zero_cost_line_needs_value` (with `positions` and `type_cost_positions`);
+  an entry that fits no $0 line, or two $0 lines of one type with different type costs, is
+  422 `bad_input` (with `positions`). The amend takes the same `zero_cost` for each $0 line it
+  adds or whose `line_total` its respread changes, with the same refusals.
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

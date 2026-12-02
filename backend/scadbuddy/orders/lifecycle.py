@@ -2878,9 +2878,10 @@ class Lifecycle:
         self, order_id: str, source_id: str, body: PurchaseUpdateInput, by: Actor
     ) -> PurchaseSource:
         """A recorded purchase changed (spec §10.2): its cost entry and its charge
-        together (each field given replaces its value; the amount is both), then the
-        handling fee and the auto tax, and the audit row ``purchase.updated`` with the
-        amount before. Refusals as ``record_purchase``'s, and `purchase_not_recorded` for a
+        together (each field given replaces its value; the amount is both), or only the
+        charge for a purchase recorded from an invoice line (that entry is the line link's),
+        then the handling fee and the auto tax, and the audit row ``purchase.updated`` with
+        the amount before. Refusals as ``record_purchase``'s, and `purchase_not_recorded` for a
         link that is not recorded."""
         with self.store.transaction() as conn:
             order = self._lock(conn, order_id)
@@ -2933,7 +2934,8 @@ class Lifecycle:
         self, order_id: str, source_id: str, shop_note: str, by: Actor
     ) -> PurchaseSource:
         """A purchase link the shop does not buy (spec §10.2): a recorded one loses its
-        cost entry and its charge, the link is `not_needed` with ``shop_note`` (trimmed;
+        charge, and its cost entry unless it was recorded from an invoice line (that entry is
+        the line link's and stays), the link is `not_needed` with ``shop_note`` (trimmed;
         the customer reads it), the handling fee and the auto tax are recomputed, and the
         audit row is ``purchase.declined``. A link already not needed is returned as it
         is, and nothing is written. Refusals as ``record_purchase``'s."""

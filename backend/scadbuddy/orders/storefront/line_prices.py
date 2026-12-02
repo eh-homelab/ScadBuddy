@@ -4,11 +4,11 @@ The slice price is firm (owner, 2026-11-14): a line whose variant has a ``done``
 price is charged that price, with no check by the shop. The server never takes a price
 from the browser. When the visitor adds a line (`variant_at_add`), and again at checkout
 (`reprice`), the CRUD side makes the variant's ``price_key`` the way the estimate does
-(``slice_price.py`` `firm_price`: the render's 3MF content, the price-book filament of
-each slot, the shop slice profile, the price book and the live machine rate) and reads
-the price by that key. A key with no ``done`` row (a slice still running or failed, a
-book or rate that changed, or a design that moved) gives the line no firm price: the page
-shows no number, and the shop prices that line by hand.
+(``slice_price.py`` `firm_price`: the render's 3MF content, the material and colour of
+each slot, the shop slice profile and the remembered setup) and reads the slice by that
+key, priced with the price book and the live machine rate as they stand then. A key with
+no ``done`` row (a slice still running or failed, or a design or setup that moved) gives
+the line no firm price: the page shows no number, and the shop prices that line by hand.
 
 A line keeps, in ``storefront_item_prices`` (:class:`LinePrices`), what its key was made
 from when it was added: the listing, the 3MF's sha256 and the filament of each slot. The
@@ -27,14 +27,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import BaseModel
 
 from scadbuddy.orders.lifecycle import FirmLine
 from scadbuddy.orders.models import Filament, LibraryFileRef, OrderItem, Reference
-from scadbuddy.orders.pricing import Plate, PlateFilament
 from scadbuddy.orders.storefront.held_file import priced_file
 from scadbuddy.orders.storefront.limits import RenderLimits
 from scadbuddy.orders.storefront.pipeline_inputs import shows_design
@@ -310,19 +308,6 @@ async def reprice(state: AppState, items: Sequence[OrderItem]) -> Repriced:
 
 
 def _plates(row: PriceRow) -> tuple[dict[str, Any], ...]:
-    """The plates a storefront quote carries for job cost (#6153): the row's own, else
-    one plate of its whole seconds and grams per slot (a row written before it kept
-    plates), else none when either is not known: job cost then reads them as unknown."""
-    if row.plates is not None:
-        return tuple(plate.model_dump(mode="json") for plate in row.plates)
-    if row.print_seconds is None or row.grams is None:
-        return ()
-    whole = Plate(
-        index=1,
-        print_seconds=row.print_seconds,
-        filaments=[
-            PlateFilament(slot=int(slot), used_g=Decimal(grams))
-            for slot, grams in sorted(row.grams.items(), key=lambda kv: int(kv[0]))
-        ],
-    )
-    return (whole.model_dump(mode="json"),)
+    """The plates a storefront quote carries for job cost (#6153): the row's own. A firm
+    price always has them: `slice_price.py` `priced` prices no row without plates."""
+    return tuple(plate.model_dump(mode="json") for plate in row.plates or ())
