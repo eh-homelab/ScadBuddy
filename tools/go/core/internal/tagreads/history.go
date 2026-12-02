@@ -250,18 +250,34 @@ func (s *Reads) getRead(r *http.Request) (any, error) {
 	return answer, nil
 }
 
+// betweenReadAndTag, when set, runs between answerOf's read and its tag query. It is for tests
+// only, which fold the read's tag there; it is nil in production.
+var betweenReadAndTag func()
+
 // answerOf is the read id as the one-read route answers it: the read, its tag's kind, whether
-// it is Bambu and the spool that holds its tag.
+// it is Bambu and the spool that holds its tag. A fold that removes the read's tag between the
+// read and the tag query moves the read's tag_id to the tag that stays, so the read is read
+// once more; a tag still missing then answers 404 tag_read_not_found.
 func (s *Reads) answerOf(ctx context.Context, id string) (oneTagRead, error) {
-	one, err := s.oneRead(ctx, id)
-	if err != nil {
-		return oneTagRead{}, err
+	for range 2 {
+		one, err := s.oneRead(ctx, id)
+		if err != nil {
+			return oneTagRead{}, err
+		}
+		if betweenReadAndTag != nil {
+			betweenReadAndTag()
+		}
+		answer := oneTagRead{tagRead: one}
+		err = s.withTag(ctx, &answer)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return oneTagRead{}, err
+		}
+		return answer, nil
 	}
-	answer := oneTagRead{tagRead: one}
-	if err := s.withTag(ctx, &answer); err != nil {
-		return oneTagRead{}, err
-	}
-	return answer, nil
+	return oneTagRead{}, problem(http.StatusNotFound, "tag_read_not_found", "no tag read "+id)
 }
 
 // withTag sets one's TagKind, Bambu and Spool from its tag row and the tag's open binding. A

@@ -65,7 +65,7 @@ describe('tagScanLabel (#7905)', () => {
       }),
       NOW,
     )
-    expect(label).toEqual({ title: 'PLA Matte', colour: '#9D432CFF', spool: 'No spool holds this tag', origin: 'From AMS 1, slot 3, reported 5 minutes ago' })
+    expect(label).toEqual({ title: 'PLA Matte', colour: '#9D432CFF', spool: 'No spool holds this tag', origin: 'From AMS-B, slot 3, reported 5 minutes ago' })
   })
 
   it('falls back to the tray type, then to "AMS tag", and shows no swatch for a colour that is not hex', () => {
@@ -81,8 +81,16 @@ describe('tagScanLabel (#7905)', () => {
   it('leaves out when the slot reported, for a missing or invalid report time', () => {
     const ams = (reported: Record<string, unknown>) =>
       tagScanLabel(view({ source: 'ams', ams_id: 0, tray_id: 1, decoded: { format: 'ams_report', decoder_version: 1, bambu: true, tray_type: 'PLA', ...reported } as never }), NOW)
-    expect(ams({}).origin).toBe('From AMS 0, slot 2')
-    expect(ams({ reported_at: 'not a date' }).origin).toBe('From AMS 0, slot 2')
+    expect(ams({}).origin).toBe('From AMS-A, slot 2')
+    expect(ams({ reported_at: 'not a date' }).origin).toBe('From AMS-A, slot 2')
+  })
+
+  it('names the AMS unit as the Printers page does, and says ? for an id the read lacks', () => {
+    const origin = (ams_id: number | null, tray_id: number | null) =>
+      tagScanLabel(view({ source: 'ams', ams_id, tray_id, decoded: { format: 'ams_report', decoder_version: 1, bambu: true, tray_type: 'PLA' } as never }), NOW).origin
+    expect(origin(3, 3)).toBe('From AMS-D, slot 4')
+    expect(origin(128, 0)).toBe('From HT-A, slot 1')
+    expect(origin(null, null)).toBe('From AMS ?, slot ?')
   })
 
   it('names an NDEF read with no decode by its UID, with no colour', () => {

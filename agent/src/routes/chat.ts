@@ -445,6 +445,11 @@ export class ChatConnection {
     try {
       switch (message.type) {
         case 'user.message': {
+          // A new session trims its prompt, so a blank one starts no turn and its scans would
+          // go nowhere: refused as the REST start route and `sessions_start` refuse it.
+          if (!message.sessionId && message.tagScans && !message.text.trim()) {
+            throw new SessionError('invalid', 'tag scans are sent with a prompt: give the prompt too')
+          }
           const context = renderPageContext(message.context)
           // Uploaded images (#1941) are read before anything starts, so one that is
           // unknown, expired or another owner's refuses the message, not the turn.

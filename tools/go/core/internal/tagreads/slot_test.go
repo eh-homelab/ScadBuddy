@@ -216,3 +216,27 @@ func TestTheSlotRefusals(t *testing.T) {
 		}
 	}
 }
+
+// #9658: a fold that removes the tag between slot's lookup and its insert fails the insert
+// (23503); slot looks again and records the read on the tag that stays.
+func TestASlotReadLandsOnTheTagAFoldKeeps(t *testing.T) {
+	h := newHarness(t)
+	printer := h.slotPrinter(slotReport(slotTrayOf(slotTray, slotUID)))
+	// The lookup finds the UID's tag: no tag has the tray UUID yet.
+	from := h.one("INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', $1) RETURNING id::text", slotUID+mifareSuffix).(string)
+	var into string
+	betweenSlotTagAndInsert = func() {
+		if into == "" {
+			into = h.one("INSERT INTO filament_tags (kind, tray_uuid) VALUES ('other', $1) RETURNING id::text", slotTray).(string)
+			h.foldTags(from, into)
+		}
+	}
+	t.Cleanup(func() { betweenSlotTagAndInsert = nil })
+	status, got := h.postAt(SlotPath, map[string]any{"printer_id": printer, "ams_id": 0, "tray_id": 2})
+	if status != http.StatusCreated || into == "" || got["tag_id"] != into {
+		t.Fatalf("%d %v, want the read on %q", status, got, into)
+	}
+	if n := h.one("SELECT count(*) FROM filament_tags WHERE id = $1::uuid", from); n != int64(0) {
+		t.Errorf("the folded tag is still there: %v", n)
+	}
+}

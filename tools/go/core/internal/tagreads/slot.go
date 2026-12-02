@@ -114,6 +114,10 @@ func parseSlot(r *http.Request) (slotIn, error) {
 	return out, nil
 }
 
+// betweenSlotTagAndInsert, when set, runs between slot's tag lookup and its insert. It is for
+// tests only, which fold the tag there; it is nil in production.
+var betweenSlotTagAndInsert func()
+
 // slot records the tag that an AMS slot of the printer's printer_reports row holds as a read of
 // source ams, and answers it as the one-read route does, with 201. It writes that row only:
 // no tag, no tag kind, no raw_blob and no blob hold. An AMS report gives no blocks, so the
@@ -157,6 +161,9 @@ func (s *Reads) slot(r *http.Request) (any, error) {
 		tagID, err = s.slotTag(ctx, trayUUID, uid)
 		if err != nil {
 			return nil, err
+		}
+		if betweenSlotTagAndInsert != nil {
+			betweenSlotTagAndInsert()
 		}
 		err = s.Pool.QueryRow(ctx, `INSERT INTO filament_tag_reads
  (tag_id, source, actor, uid, tray_uuid, decoded, printer_id, ams_id, tray_id)
