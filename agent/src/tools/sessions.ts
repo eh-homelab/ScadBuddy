@@ -450,7 +450,7 @@ export const sessionTools: Tool[] = [
     handler: async ({ prompt, images, tag_scans, title, tags, scope, browser, wait_seconds }, ctx) => {
       const sessions = manager(ctx)
       if (images && prompt === undefined) throw new ToolError('images are sent with a prompt: give the prompt too', 400)
-      if (tag_scans && prompt === undefined) throw new ToolError('tag scans are sent with a prompt: give the prompt too', 400)
+      if (tag_scans && !prompt?.trim()) throw new ToolError('tag scans are sent with a prompt: give the prompt too', 400)
       const tagScans = tagScanRefs(tag_scans)
       const owner = ownerOf(ctx.principal)
       const attachments = ctx.attachments ? { store: ctx.attachments, owner } : undefined

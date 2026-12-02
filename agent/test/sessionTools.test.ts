@@ -175,6 +175,7 @@ describe('the sessions_* tools', () => {
     const tooMany = Array.from({ length: TAG_SCANS_MAX + 1 }, (_, i) => `0e5a3c1e-1111-4222-8333-${String(i).padStart(12, '0')}`)
     expect((await runTool(send, { session_id: S, text: 'hi', tag_scans: tooMany, wait_seconds: 0 }, ctx)).isError).toBe(true)
     expect((await runTool(start, { title: 'x', tag_scans: [A] }, ctx)).isError).toBe(true)
+    expect((await runTool(start, { prompt: '   ', tag_scans: [A] }, ctx)).isError).toBe(true)
     expect(seen.send).toHaveLength(2)
     expect(seen.start).toHaveLength(1)
     // The approval summary names the count it sends, as it does images': each read id once, in any case.

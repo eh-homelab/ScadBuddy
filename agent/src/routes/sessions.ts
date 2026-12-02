@@ -336,7 +336,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     route('write', async (c, sessions) => {
       const body = await jsonBody(c, StartBody, {})
       if (!body.ok) return body.response
-      if (body.value.tagScans && !body.value.prompt) return c.json({ detail: 'tag scans are sent with a prompt: give the prompt too' }, 400)
+      if (body.value.tagScans && !body.value.prompt?.trim()) return c.json({ detail: 'tag scans are sent with a prompt: give the prompt too' }, 400)
       const { session, turn } = await sessions.start(browserUser(c), {
         origin: 'chat',
         ...(body.value.title ? { title: body.value.title } : {}),

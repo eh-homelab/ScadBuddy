@@ -581,6 +581,8 @@ describe('POST /api/v1/ai/sessions with tagScans', () => {
     expect(refused.status).toBe(400)
     expect(await refused.json()).toEqual({ detail: 'tag scans are sent with a prompt: give the prompt too' })
     expect((await post(a, { prompt: 'hi', tagScans: [{ kind: 'tag_read', id: 'not-a-uuid' }] })).status).toBe(400)
+    // A prompt of spaces only sends no turn, so it would drop the scans: refused the same.
+    expect((await post(a, { prompt: '   ', tagScans: [{ kind: 'tag_read', id: SCAN }] })).status).toBe(400)
     expect(seen).toEqual([])
   })
 })
