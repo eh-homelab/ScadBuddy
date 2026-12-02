@@ -31,6 +31,9 @@ const REASON_TEXT: Record<string, string> = {
   'no-claude': 'Claude Code is not installed on the machine',
   'tmux-off': 'tmux commands are off on the machine or in Settings',
   'tmux-not-allowed': 'the person who asked may no longer give this machine tmux commands',
+  'no-text': 'the send reached fleetd with no text or no session',
+  'no-dir': 'the session reached fleetd with no directory or no name',
+  'unknown-kind': 'this fleetd does not know that kind of command',
 }
 
 /** A command's state as a short sentence, and the tone it shows in. */

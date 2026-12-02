@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { SEND_TEXT_MAX, sendTextLength, sendTextProblem } from './TmuxControls'
+import type { TmuxCommand } from '../../api/fleetTmux'
+import { commandText, SEND_TEXT_MAX, sendTextLength, sendTextProblem } from './TmuxControls'
 
 // Core counts a send's limit in runes (`tools/go/core/internal/crud` `lengthIssue`), so the page
 // counts code points: an emoji is two UTF-16 units but one character.
@@ -18,5 +19,31 @@ describe('the send text limit', () => {
   it('counts an emoji as one character', () => {
     expect('😀'.length).toBe(2)
     expect(sendTextLength('a😀漢')).toBe(3)
+  })
+})
+
+// Every reason fleetd's runner reports (`tools/go/fleetd/internal/tmuxcmd`) reads as words.
+describe('a failed command', () => {
+  const failed = (reason: string): TmuxCommand => ({
+    id: '00000000-0000-4000-8000-000000000001',
+    machine_id: 'm',
+    kind: 'send',
+    session_id: null,
+    dir: null,
+    tmux_session: null,
+    text_length: 3,
+    requested_at: '2026-12-02T12:00:00Z',
+    state: 'failed',
+    claimed_at: null,
+    done_at: null,
+    reason,
+  })
+
+  it.each([
+    ['no-text', 'the send reached fleetd with no text or no session'],
+    ['no-dir', 'the session reached fleetd with no directory or no name'],
+    ['unknown-kind', 'this fleetd does not know that kind of command'],
+  ])('says %s in words', (reason, words) => {
+    expect(commandText(failed(reason)).text).toBe(`3 characters: not done, ${words}`)
   })
 })

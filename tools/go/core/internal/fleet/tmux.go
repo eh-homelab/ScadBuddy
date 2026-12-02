@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
@@ -189,11 +190,21 @@ func personMay(ctx context.Context, tx pgx.Tx, mine bool) (bool, error) {
 	return SettingOn(ctx, tx, TmuxAnyPersonSetting)
 }
 
+// clearExpiredTexts clears the text of every machine's send that expired unclaimed. Each command
+// write, each list of a machine's commands, each fleetd's rescan poll and each Fleet page read
+// runs it, so an expired text stays at most one fleetd poll interval while any fleetd runs.
+func clearExpiredTexts(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}) error {
+	_, err := q.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
+		WHERE text IS NOT NULL AND requested_at < now() - $1::interval`, commandAge)
+	return err
+}
+
 // enqueue writes a pending command for machine after it checked the queue's bound, and clears the
 // text of expired sends.
 func enqueue(ctx context.Context, tx pgx.Tx, machine string, insert string, args ...any) (command, error) {
-	if _, err := tx.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
-		WHERE text IS NOT NULL AND requested_at < now() - $1::interval`, commandAge); err != nil {
+	if err := clearExpiredTexts(ctx, tx); err != nil {
 		return command{}, err
 	}
 	var waiting int
@@ -416,6 +427,9 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 		return nil, err
 	}
 	ctx := r.Context()
+	if err := clearExpiredTexts(ctx, s.Pool); err != nil {
+		return nil, err
+	}
 	anyPerson, err := SettingOn(ctx, s.Pool, TmuxAnyPersonSetting)
 	if err != nil {
 		return nil, err
@@ -515,8 +529,7 @@ func (s *tmuxCommands) pending(r *http.Request, p crud.Params) (any, error) {
 	if err := ownsUnlocked(ctx, s.Pool, r, id); err != nil {
 		return nil, err
 	}
-	if _, err := s.Pool.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
-		WHERE machine_id = $1 AND text IS NOT NULL AND requested_at < now() - $2::interval`, id, commandAge); err != nil {
+	if err := clearExpiredTexts(ctx, s.Pool); err != nil {
 		return nil, err
 	}
 	list, err := queryAll(ctx, s.Pool, collectCommand, `SELECT `+commandSelect+` FROM fleet_machine_commands c

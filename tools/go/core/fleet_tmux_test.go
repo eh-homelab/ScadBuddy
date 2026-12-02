@@ -296,6 +296,28 @@ func TestAnExpiredCommandIsNeitherListedNorClaimedAndLosesItsText(t *testing.T) 
 	expect(t, read.body["commands"].([]any)[0].(map[string]any)["state"], "expired")
 }
 
+// An expired send's text is cleared by any fleetd's rescan poll, also another machine's while
+// the command's own fleetd is down, and by the Fleet page's read.
+func TestAnExpiredSendsTextIsClearedByAnyPollOrRead(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	l.sendText(l.cookie, s, "hi")
+	texts := `SELECT count(*) FROM fleet_machine_commands WHERE text IS NOT NULL`
+	expire := `UPDATE fleet_machine_commands SET requested_at = now() - interval '6 minutes'`
+	l.sql(expire)
+	laptop, token := l.laptop()
+	expect(t, l.do("GET", rotatorBase+"/machines/"+laptop+"/rescan", "", bearer(token)).status, 200)
+	expect(t, l.count(texts), 0)
+
+	l.sendText(l.cookie, s, "again")
+	l.sql(expire)
+	expect(t, l.count(texts), 1)
+	l.do("GET", tmuxRead, "", personCookie(l.cookie))
+	expect(t, l.count(texts), 0)
+}
+
 func TestAMachineHoldsABoundedQueue(t *testing.T) {
 	l := newLogins(t)
 	l.settingOn("fleet_tmux_send")

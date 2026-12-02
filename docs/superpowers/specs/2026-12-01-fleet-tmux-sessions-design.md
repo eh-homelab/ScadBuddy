@@ -57,7 +57,8 @@ zero, so a machine with no command sends no extra request.
 
 A command waits at most 5 minutes (`commandMaxAge`). An older `pending` one reads as
 `expired` and is never claimed; a `claimed` one with no result after that reads as `lost`.
-Core clears the text of every expired command at each command write and list. A machine
+Core clears the text of every expired command at each command write and list, each fleetd
+rescan read and each Fleet page read (#9525). A machine
 holds at most 20 waiting commands (409 `too-many-commands`).
 
 ## 4. Remote Control after a rotation
@@ -122,7 +123,7 @@ session, which may run tools. The boundary is:
 - The text travels only core → fleetd, over the machine's own authenticated
   `…/fleet-rotator/` routes (its `fleet` token or proof), never through fleet chat. Only the
   machine that owns the command claims it.
-- The text is stored until the claim; once the command has expired, core clears it at the next command write or the next list of its machine. `ai_audit` (`fleet.tmux-send`)
+- The text is stored until the claim; once the command has expired, core clears it at the next command write, list, fleetd rescan read (any machine's) or Fleet page read. `ai_audit` (`fleet.tmux-send`)
   keeps its length and SHA-256, never the text.
 - fleetd types only into a pane whose process is the named session's live process (or its
   parent), found from `/proc` at the time of the send.
@@ -138,7 +139,7 @@ session, which may run tools. The boundary is:
 | `tmux` or `claude` not found | `failed` `no-tmux` or `no-claude` |
 | A tmux session of that name exists | `failed` `name-taken` |
 | fleetd restarts after a claim | the command reads as `lost`; it is never run again |
-| No fleetd poll in 5 minutes | the command reads as `expired`; its text is cleared at core's next command write or the next list of its machine |
+| No fleetd poll in 5 minutes | the command reads as `expired`; its text is cleared at core's next command write, list, rescan read by any fleetd, or Fleet page read |
 | Remote Control was still connected after the rotation | `/remote-control` opens its disconnect choice in that session; a person answers it with Send |
 | Setting turned off while a command waits | core refuses the claim (409 `tmux-off`), the command fails |
 | `fleet_tmux_any_person` turned off, or the machine's owner changed, while another person's command waits | core refuses the claim (403 `tmux-not-allowed`), the command fails |

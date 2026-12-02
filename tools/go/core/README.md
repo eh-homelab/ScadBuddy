@@ -652,7 +652,7 @@ requested_at, ran_at, pending}`. `GET /api/v1/fleet/rescans` (class `person`) an
 
 The machine's own fleet token or proof reads its request with `GET
 …/fleet-rotator/machines/{machine_id}/rescan` (the same object; a read with no row lock, as
-fleetd sends it every `--interval`) and records that it ran it with `POST
+fleetd sends it every `--interval`; it also clears expired sends' texts, "tmux commands") and records that it ran it with `POST
 …/fleet-rotator/machines/{machine_id}/rescan {seq}`, which sets `rescan_done_seq` and
 `rescan_ran_at`. A `seq` already recorded changes nothing; a `seq` past `rescan_seq` is 409
 `unknown-rescan`. Another machine's token is 403, as on the other rotator routes.
@@ -692,7 +692,9 @@ its setting went off meanwhile; 403 `tmux-not-allowed`, and the command `failed`
 who asked no longer passes the person check: their token no longer registered the machine and
 `fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session}`
 records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`). An
-expired send's text is cleared at each enqueue and at each list of its machine.
+expired send's text, any machine's, is cleared at each enqueue, each list of commands, each
+fleetd rescan read and each `GET /api/v1/fleet/tmux` (`clearExpiredTexts`), so while any fleetd
+runs it stays at most one `--interval` past its expiry.
 
 The session `PUT` takes `tmux_pane` (`%` and digits); an ended row clears it. `PUT
 …/rotations/{id}/remote-control {sessions: [{session_id, result, at}]}` merges fleetd's
