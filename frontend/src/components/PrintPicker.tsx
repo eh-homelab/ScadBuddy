@@ -2238,7 +2238,9 @@ export function PrintPicker({
       : quoting
         ? 'Choose the spools to slice with and the price-book filament for each slot. ScadBuddy slices every plate and prices it; nothing is queued.'
         : itemPrint
-          ? "Choose the spools. Every plate prints, as many as the item still needs; the item then follows the print."
+          ? itemSeed
+            ? "It opens on the accepted quote's setup. Choose the spools; every plate prints, as many as the item still needs, and the item then follows the print."
+            : 'Choose the spools; every plate prints, as many as the item still needs, and the item then follows the print.'
           : sliced
         ? 'This file is sliced already. Choose the spools, and Bambuddy queues it as it is.'
         : native
@@ -2463,6 +2465,8 @@ export function PrintPicker({
                     onToggle={picker.toggleAdvanced}
                     disabled={projectCreating}
                     native={native}
+                    handing={handing}
+                    sliced={Boolean(sliced)}
                   />
                   <PrintSummary items={summaryItems} expanded={expanded} onExpand={setExpanded} />
                   {lanBlocked.length > 0 && (

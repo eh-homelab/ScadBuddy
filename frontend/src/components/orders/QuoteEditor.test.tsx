@@ -37,7 +37,7 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 2 * CHECK_DEB
 
 vi.mock('../print/PlateScene', () => ({ PlateScene: () => <div data-testid="plate-scene" /> }))
 
-// #4250 — "Slice…" opens the print dialog in its quote mode: the spools slice,
+// #4250 — "Quote from a slice…" opens the print dialog in its quote mode: the spools slice,
 // a price-book filament per slot prices, and Quote posts the item's slice quote.
 describe('QuoteEditor · a quote from a slice (#4250)', () => {
   beforeEach(() => resetMockState())
@@ -294,7 +294,7 @@ describe('QuoteEditor · a quote from a slice (#4250)', () => {
     expect(dismiss).toHaveBeenCalledTimes(1)
   })
 
-  it('offers Slice… for a design with no output, and says why only when there is no design (#6324)', async () => {
+  it('offers Quote from a slice… for a design with no output, and says why only when there is no design (#6324)', async () => {
     const render = vi.fn<() => Promise<boolean>>().mockResolvedValue(false)
     const editor = (fields: Partial<OrderItem>) => (
       <QuoteEditor
@@ -778,7 +778,7 @@ describe('QuoteEditor · times (#5554)', () => {
   })
 })
 
-// #4673 PR 4 (order operations spec §5.2) — Slice… on the item's design, its inputs
+// #4673 PR 4 (order operations spec §5.2) — Quote from a slice… on the item's design, its inputs
 // editable in place; and the item's print setups, grouped by revision.
 describe('QuoteEditor · print setups (#4673)', () => {
   beforeEach(() => resetMockState())

@@ -146,7 +146,7 @@ BODY_ONLY = "body_only"
 #: the quote route with that revision and not keyed: the render's slots take them.
 CARRIED = "carried_filaments"
 #: An item's design rendered and its output set on the item (#6324), so the print dialog
-#: has an output to open on for "Slice…".
+#: has an output to open on for "Quote from a slice…".
 ORDER_ITEM_RENDER = "order_item_render"
 ORDER_ATTACHMENT_ADD = "order_attachment_add"
 ORDER_ITEM_PRINT = "order_item_print"

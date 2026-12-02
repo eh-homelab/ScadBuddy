@@ -133,7 +133,7 @@ function SetupFacts({ orderId, itemId, quote, changes }: { orderId: string; item
  * #4673 PR 4 (order operations spec §5.2) — the quotes are the item's print setups, grouped
  * by the revision each was made of: each with its plates, time, grams, plate previews and
  * what it changed from the accepted one. Accept is off, with the reason, on a quote of a
- * revision that is no longer the item's current one. Slice… opens the print dialog on the
+ * revision that is no longer the item's current one. Quote from a slice… opens the print dialog on the
  * item's design, its inputs editable in place (`DesignInputs`). #6324 — an item with a design
  * and no output (a storefront item) is rendered first, in the same press: the run shows
  * "Rendering", and the dialog opens by itself on the new output.
@@ -173,7 +173,7 @@ export function QuoteEditor({
   /** #5543: the item's parts as a key (`part:per_unit,…`): the history's unit cost carries
    * them, so a change reads it again. */
   parts?: string
-  /** #4673 — the row's Slice… clicks, counted (0 for none): each new count opens the slice dialog. */
+  /** #4673 — the row's Quote from a slice… clicks, counted (0 for none): each new count opens the slice dialog. */
   startSlicing?: number
   /** #5283 — a storefront order: its customer accepts a price, so Accept is "Accept for the
    * customer…" (with a reason) and a typed price is recorded only. */
@@ -183,13 +183,13 @@ export function QuoteEditor({
 }) {
   // What a slice quote slices: the item's output, or a library file item's file (#5544).
   const sliceSource = item ? orderItemSource(item) : null
-  // #6324 — a design with no output yet: Slice… renders it first.
+  // #6324 — a design with no output yet: Quote from a slice… renders it first.
   const renders = sliceSource === null && !!item?.reference && !item.library_file && slice?.render !== undefined
   const [slicing, setSlicing] = useState(startSlicing > 0 && sliceSource !== null)
-  /** Slice…: the dialog on the item's output, or the design's render first and then the dialog. */
+  /** Quote from a slice…: the dialog on the item's output, or the design's render first and then the dialog. */
   function beginSlice() {
     if (sliceSource) setSlicing(true)
-    // One render at a time: the row's Slice… is offered while one runs, the drawer's is not.
+    // One render at a time: the row's Quote from a slice… is offered while one runs, the drawer's is not.
     else if (renders && !(slice?.run && !slice.run.error)) {
       void slice?.render?.().then(
         (rendered) => setSlicing(rendered),
@@ -197,7 +197,7 @@ export function QuoteEditor({
       )
     }
   }
-  // Slice… again on the row while the drawer is open: the dialog opens again.
+  // Quote from a slice… again on the row while the drawer is open: the dialog opens again.
   useEffect(() => {
     if (startSlicing > 0) {
       beginSlice()
@@ -228,8 +228,8 @@ export function QuoteEditor({
   // #9476 — and on its whole print setup. Kept while the quote is the same object.
   const lastSetup = useMemo(() => quotedSeed(lastSlice), [lastSlice])
   const running = slice?.run && !slice.run.error ? slice.run : undefined
-  // #8481 — past acceptance the render is Print…'s (`PrintItem` `renderFirst`), not Slice…'s.
-  const again = editable ? 'Slice…' : 'Print…'
+  // #8481 — past acceptance the render is Print…'s (`PrintItem` `renderFirst`), not Quote from a slice…'s.
+  const again = editable ? 'Quote from a slice…' : 'Print…'
   // #4673 PR 4 — the print setups, by revision; headed only when there is a revision to name.
   const groups = setupGroups(quotes, item?.revisions ?? [], item?.current_revision_id)
   const grouped = groups.some((group) => group.revision !== null)
@@ -411,7 +411,7 @@ export function QuoteEditor({
             onClick={beginSlice}
             data-testid="quote-from-slice"
           >
-            Slice…
+            Quote from a slice…
           </Button>
           {(item.origin_archive_ids ?? []).length > 0 && (
             <Button type="button" size="sm" variant="outline" disabled={busy || fromPrint} onClick={() => setFromPrint(true)} data-testid="quote-from-print">
