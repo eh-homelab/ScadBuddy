@@ -925,12 +925,33 @@ base and the same fallback (#8648, `labels.py` `spool_payload`).
 `test-fixtures/filament/spool-payload-vectors.json` holds the cases that both copies must pass. "Write tag" on a spool backs the tag up first, writes the spool's
 records in the tag's own format (else the `filament_tag_format` setting), reads the tag back,
 and binds it only when the read-back equals what was sent. Every write keeps a backup, which
-the page can write back. An agent reads or writes a tag (`nfc_read`, `nfc_write`) through the
+the page can write back.
+
+Every tag write is checked twice (#8068; plan
+`docs/superpowers/plans/2026-12-02-tag-write-guard.md`). Before a write of new data (a spool's
+"Write tag", a place's tag, an agent's write), the write guard looks at what the tag holds. A
+blank tag (no record, or only empty records), and a tag that holds exactly the records to
+write, are written at once. Otherwise the page reads the tag as it is (`POST
+/filament/tags/reads` with `tap: false`, so no scan history row) and asks the person when the
+tag holds OpenPrintTag data, another spool's record (a spool record of another spool, or of
+no spool), or data in another format (a code of another thing, or any other record): "Write
+over it" writes, "Keep the tag" writes nothing and keeps the backup
+(`frontend/src/lib/tagGuard.ts`, `tagWrite.ts` `writeWithBackup`). A spool's own record, and
+a place's own label address, need no question. A restore and a clear are not guarded: the
+person chose to replace that tag's contents. After every write, the page reads the tag back
+and compares it with what was sent; a difference is a failed write ("The tag does not hold
+what was sent."), and the tag is not bound. An agent reads or writes a tag (`nfc_read`, `nfc_write`) through the
 person's paired phone when its app is in front and lists `nfc.read` or `nfc.write` (#9076): the
 tool makes a device call (core's `/api/v1/devices` routes), records the read as the page records
 its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`. A
 write there waits for a person's approval of core's pending action first, and the app backs the
-tag up and reads it back. With no such phone, the tool queues an NFC job: the page shows the job
+tag up and reads it back. The approval does not show what the tag holds, so the app guards the
+write too: core sends records only, so a tag that holds any record but an empty one, other than
+the records to write, is written only after the person taps that same tag again; the screen
+names OpenPrintTag data apart. A call that ends with no second tap fails
+`overwrite_not_confirmed`, and nothing is written. On the page, an agent's job asks the same
+question as "Write tag", and a "Keep the tag" ends the job with that sentence as its error. With
+no such phone, the tool queues an NFC job: the page shows the job
 and its records, and nothing runs until a person arms it and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
 (`ARM_SECONDS`) for the tap. Once the page has backed the tag up for a write (`write_begun`), the
 job is never cancelled or expired: it ends with the write's result (its read-back, or the
