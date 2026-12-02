@@ -159,6 +159,7 @@ from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.presets import drop_migrated, effective_k_values, own_k_values, own_presets
 from scadbuddy.filament.sb_presets import by_bb_id_on, links_elsewhere_on
 from scadbuddy.filament.spools import FilamentSpoolStore, TagKeysClashError
+from scadbuddy.inventory.pricer import NewestPrices
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.operations.kinds import waiting_on_bambuddy
 from scadbuddy.slicing.own_presets import sb_ref
@@ -410,6 +411,7 @@ def pull(
     instance: str | None = None,
     cancel: CancelToken | None = None,
     link_supplier: SupplierLinker | None = None,
+    prices: NewestPrices | None = None,
 ) -> PullReport:
     """Pull ``spools`` (BB's ``GET /inventory/spools``) into ``store``, as the module
     says, after ``catalog`` (BB's spool catalog) is mapped to insert types, and BB's
@@ -439,7 +441,9 @@ def pull(
     stay, each a whole transaction that the next pull leaves as it is.
 
     ``link_supplier`` links each of BB's ``suppliers`` (`SupplierLinker`); without one, BB's
-    suppliers are not pulled."""
+    suppliers are not pulled. ``prices`` reads the products' newest prices from Go for SB's
+    compare values (the claims, the unchanged spools and the seen copy's merge); without
+    them those values hold no ``suppliers``, so no seen supplier list changes."""
     report = PullReport()
     newest: dict[int, datetime] = {}
     for row in usage:
@@ -468,7 +472,16 @@ def pull(
         report.conflicts += conflicts
         report.claimed += claimed
     check(cancel)
-    run = _Run(store, now, actor, pulls, defer_archived, *_context(store, pulls), instance=instance)
+    run = _Run(
+        store,
+        now,
+        actor,
+        pulls,
+        defer_archived,
+        *_context(store, pulls, prices),
+        instance=instance,
+        prices=prices,
+    )
     try:
         quiet = _quiet(store, run, spools, cancel)
     except (CancelledError, errors.QueryCanceled):
@@ -554,6 +567,8 @@ class _Run:
     #: preset of it (`sb_presets.by_bb_id_on`).
     instance: str | None
     moved: int = 0
+    #: The products' newest prices (`bb_sync_plan.SpoolFacts.read`).
+    prices: NewestPrices | None = None
 
     def claimed(self, bb: BbSpool) -> bool:
         """Decision 10: an open spool create intent can adopt ``bb``."""
@@ -573,7 +588,9 @@ class _Claim:
     started: datetime
 
 
-def _context(store: Filament, pulls: Pulls) -> tuple[BbRefs, list[_Claim]]:
+def _context(
+    store: Filament, pulls: Pulls, prices: NewestPrices | None = None
+) -> tuple[BbRefs, list[_Claim]]:
     """`_Run`'s reads of SB: the refs once the rows and insert types are mapped, and the
     claims of the open spool intents (only under ``pulls.spools``: nothing else makes a
     spool)."""
@@ -591,7 +608,7 @@ def _context(store: Filament, pulls: Pulls) -> tuple[BbRefs, list[_Claim]]:
             " AND NOT EXISTS (SELECT 1 FROM filament_bb_links l WHERE l.spool_id = c.sb_id)"
         ).fetchall()
         for row in rows:
-            desired, _ = plan.desired_and_unmapped(conn, row["sb_id"], refs, _ALL)
+            desired, _ = plan.desired_and_unmapped(conn, row["sb_id"], refs, _ALL, prices=prices)
             known = {n: v for n, v in desired.items() if next(plan.pendings(v), None) is None}
             body, now = plan.claim_form(known)
             claims.append(_Claim(body, row["sent"], now, row["started_at"]))
@@ -714,7 +731,11 @@ def _quiet(
             return {}
         # The pull compares values only; a reset is the push's (#7149), so it reads none.
         facts = plan.SpoolFacts.read(
-            conn, [link["spool_id"] for link in steady.values()], _ALL, resets=False
+            conn,
+            [link["spool_id"] for link in steady.values()],
+            _ALL,
+            resets=False,
+            prices=run.prices,
         )
         quiet: dict[int, _Outcome] = {}
         for bb_id, link in steady.items():
@@ -1853,7 +1874,7 @@ def _write_seen(conn: Conn, run: _Run, spool_id: UUID, bb: BbSpool, taken: set[s
     newer one as `results` writing it after its snapshot (F11)."""
     from scadbuddy.filament import bb_sync_plan as plan
 
-    desired, _ = plan.desired_and_unmapped(conn, spool_id, run.refs, _ALL)
+    desired, _ = plan.desired_and_unmapped(conn, spool_id, run.refs, _ALL, prices=run.prices)
     seeds, stale, agree = _seen_parts(
         run,
         bb,

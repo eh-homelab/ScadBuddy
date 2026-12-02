@@ -707,6 +707,7 @@ function detail(row: SpoolRow): S['SpoolDetail'] {
     in_use: ledger.some((event) => event.kind === 'print_started' || event.kind === 'print_ended'),
     invoice: invoiceRefOf(row.id, invoicedLine.get(row.id)),
     type_suppliers: row.type_id ? typeSuppliersOf(row.type_id) : [],
+    prices_unknown: false,
     drying_defaults: dryingDefaults(row),
   }
 }

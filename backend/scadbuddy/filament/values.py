@@ -5,7 +5,7 @@ cost the price book uses (the spool's own cost per kg above 0, else its type's, 
 once.
 
 A read asks Go once, through ``prices``: a `SpoolPrices` the route makes on the event loop
-(`orders/costs.py` `spool_pricer`) and the read calls from its thread. A spool with no
+(`inventory/pricer.py` `spool_pricer`) and the read calls from its thread. A spool with no
 grams left (0 or less) is worth 0 and is not asked; one whose grams are not known, or not
 finite, has no value. When the call fails (Go out of reach, or a refusal) every value of
 the read is unknown, and the read says so (``value_unknown``) rather than failing."""

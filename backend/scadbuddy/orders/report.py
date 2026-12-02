@@ -33,6 +33,7 @@ from typing import Literal
 
 from pydantic import BaseModel, computed_field
 
+from scadbuddy.inventory.pricer import Pricer
 from scadbuddy.orders.costs import (
     PERCENT,
     CostPart,
@@ -41,7 +42,6 @@ from scadbuddy.orders.costs import (
     Margin,
     MarginState,
     OrderCosts,
-    Pricer,
     _margin,
     _order_costs,
     _Rows,
