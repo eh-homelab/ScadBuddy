@@ -11,6 +11,8 @@ IDs follow #284: ``SB0xxx`` the framework, ``SB1xxx`` geometry, ``SB2xxx`` mater
 
 from __future__ import annotations
 
+import dataclasses
+
 from scadbuddy.analyzers import sources as src
 from scadbuddy.analyzers.context import AnalysisContext, FilamentSlot
 from scadbuddy.analyzers.model import (
@@ -23,13 +25,12 @@ from scadbuddy.analyzers.model import (
 )
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan
 from scadbuddy.bambuddy.filaments import check as check_filaments
-from scadbuddy.bambuddy.prime_tower import tower_asked
+from scadbuddy.bambuddy.prime_tower import no_sparse_asked, tower_asked
 from scadbuddy.bambuddy.send import file_tower
 from scadbuddy.render.bambu3mf import (
     author_settings,
     plates_of,
     replate_3mf,
-    stated_no_sparse_layers,
     stated_tower_off,
 )
 from scadbuddy.render.geometry import OVERHANG_ANGLES, MeshEdge
@@ -522,14 +523,15 @@ LOW_FILAMENT = Analyzer(
 
 
 def _multi_plate_problem(
-    context: AnalysisContext, payload: bytes | None, tower_on: bool
+    context: AnalysisContext, payload: bytes | None, tower_on: bool, no_sparse: bool
 ) -> tuple[int, str | None] | None:
     """``(plates, problem)`` from the send's own check, or ``None`` without a 3MF.
 
     :func:`~scadbuddy.render.bambu3mf.replate_3mf` is what the send runs before an
     upload, and it checks every plate of a multi-plate output (#289) with its own box
     and colours; the output's ``bbox_mm`` spans every plate and would misjudge them.
-    ``tower_on`` is the send's own (:func:`_tower_room`).
+    ``tower_on`` is the send's own (:func:`_tower_room`), and ``no_sparse`` the print's
+    "No sparse layers" (``send.Target.no_sparse_layers``).
     """
     path = context.model_3mf
     plate = context.plate
@@ -537,7 +539,7 @@ def _multi_plate_problem(
         return None
     count = len(plates_of(path))
     try:
-        replate_3mf(payload, plate, tower_on=tower_on)
+        replate_3mf(payload, plate, tower_on=tower_on, no_sparse_layers=no_sparse)
     except PlateFitError as error:
         return count, str(error)
     return count, None
@@ -561,7 +563,11 @@ def _plate_fit(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
     path = context.model_3mf
     payload = path.read_bytes() if path is not None and path.is_file() else None
     stated_off, tower_on = _tower_room(context, payload)
-    checked = _multi_plate_problem(context, payload, tower_on)
+    # "No sparse layers" as the slice reads it: the print's choice, else off, never the
+    # file's own value, which the slice's process preset replaces
+    # (`prime_tower.no_sparse_asked`).
+    no_sparse = no_sparse_asked(context.request.prime_tower, {}, {})
+    checked = _multi_plate_problem(context, payload, tower_on, no_sparse)
     plates = checked[0] if checked is not None else 1
     if plates > 1:
         assert checked is not None
@@ -572,17 +578,15 @@ def _plate_fit(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
         over = list(overshoots(size, plate))
         tower = len(output.colors) > 1 and (not stated_off or tower_on)
         # The tower the send sizes (#6735, #6770). For an author's file, the file's own
-        # settings as `send.file_tower` reads them: every filament it lists, its width,
-        # rib wall and "No sparse layers". Otherwise the output's colours, with the
-        # keep-out when the file states "No sparse layers" (`replate_3mf`).
+        # settings as `send.file_tower` reads them: every filament it lists, its width
+        # and rib wall. Otherwise the output's colours. Either way with the keep-out when
+        # the print asks for "No sparse layers".
         author = author_settings(payload) if payload is not None else None
-        settings = (
+        settings = dataclasses.replace(
             file_tower(author)
             if author is not None
-            else TowerSettings(
-                filaments=len(output.colors),
-                no_sparse_layers=payload is not None and stated_no_sparse_layers(payload),
-            )
+            else TowerSettings(filaments=len(output.colors)),
+            no_sparse_layers=no_sparse,
         )
         problem = None if over else fit_problem(size, plate, tower=tower, settings=settings)
     if not over and problem is None:

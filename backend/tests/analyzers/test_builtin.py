@@ -361,6 +361,39 @@ def test_a_scadbuddy_file_sizes_the_tower_from_its_colours(tmp_path: Path) -> No
     assert _run(PLATE_FIT, output=TWO_COLOURS, model_3mf=written) == []
 
 
+def test_no_sparse_layers_is_read_from_the_print_not_the_file(tmp_path: Path) -> None:
+    """The slice's process preset replaces the file's "No sparse layers" (every BBL
+    preset states "0"; preview slice 576, prod, 2026-12-02), so a file that states "1"
+    with objects taller than the H2C's gantry rod clearance, and too deep to leave the
+    tower a spot out of their Y band, fits. A print that asks for the option does not,
+    whoever laid the file out."""
+    h2c = plate_for("H2C")
+    written = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [single_plate([part(cube_of(100, 300, 50.4)), part(cube_of(2, 2, 2), "#00FF00", 2)])],
+        ["#FF0000", "#00FF00"],
+        written,
+        thumbnails=None,
+        plate=h2c,
+    )
+    scadbuddy = tmp_path / "scadbuddy.3mf"
+    scadbuddy.write_bytes(_restated(written.read_bytes(), wipe_tower_no_sparse_layers=["1"]))
+    author = tmp_path / "author.3mf"
+    author.write_bytes(
+        _restated(
+            written.read_bytes(),
+            wipe_tower_no_sparse_layers=["1"],
+            print_settings_id=["0.20mm Standard"],
+        )
+    )
+    deep = output(size=(100, 300, 50.4), colours=["#FF0000", "#00FF00"])
+    asked = AnalysisRequest(prime_tower=PrimeTowerChoice(enabled=True, no_sparse_layers=True))
+    for path in (scadbuddy, author):
+        assert _run(PLATE_FIT, output=deep, model_3mf=path, plate=h2c) == []
+        [found] = _run(PLATE_FIT, output=deep, model_3mf=path, plate=h2c, request=asked)
+        assert "gantry rod" in str({e.label: e.value for e in found.evidence}["placement"])
+
+
 # --- the runner ---------------------------------------------------------------------
 
 

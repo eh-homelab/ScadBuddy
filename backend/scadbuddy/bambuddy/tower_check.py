@@ -2,8 +2,9 @@
 
 The send moves an author's tower that stands on its objects, or that an extruder cannot
 reach (:func:`~scadbuddy.bambuddy.send.towers_within_reach`, #6691). It judges the tower
-by the file's own settings. The print dialog can choose other settings: "No sparse
-layers" on, a rib wall off, another width. Then the slicer can still refuse the plate
+at the file's own size and with the print's "No sparse layers"
+(:func:`~scadbuddy.bambuddy.prime_tower.no_sparse_asked`). The print dialog can choose
+another size: a rib wall off, another width. Then the slicer can still refuse the plate
 with "Object conflicts were detected" (#6734). This module judges the tower by the
 settings the print chose, on the file as the send lays it out, with the same parts the
 send uses (:func:`~scadbuddy.render.plate.tower_footprint`,
@@ -30,7 +31,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice, tower_asked
+from scadbuddy.bambuddy.prime_tower import (
+    PrimeTowerChoice,
+    first_value,
+    no_sparse_asked,
+    setting_flag,
+    tower_asked,
+)
 from scadbuddy.bambuddy.send import (
     Target,
     _laid_out_for,
@@ -66,12 +73,12 @@ TOWER_PLACE_KEYS: tuple[str, str] = ("wipe_tower_x", "wipe_tower_y")
 
 
 #: The files laid out for a check, kept by the payload's sha256, the printer's plate
-#: (``plate_for`` its model) and ``tower_on``. The dialog checks on every setting change,
-#: and a layout (a replate or an author's layout, then a rezip) is the same for the same
-#: three (#6796). At most ``LAID_OUT_KEPT`` files and ``LAID_OUT_BYTES`` in all, the least
-#: recently used first out. The checks run in threads (``asyncio.to_thread``), so a lock
-#: guards it.
-_LaidOutKey = tuple[str, PlateGeometry, bool]
+#: (``plate_for`` its model), ``tower_on`` and ``no_sparse_layers``. The dialog checks on
+#: every setting change, and a layout (a replate or an author's layout, then a rezip) is
+#: the same for the same key (#6796). At most ``LAID_OUT_KEPT`` files and
+#: ``LAID_OUT_BYTES`` in all, the least recently used first out. The checks run in
+#: threads (``asyncio.to_thread``), so a lock guards it.
+_LaidOutKey = tuple[str, PlateGeometry, bool, bool]
 _LAID_OUT: OrderedDict[_LaidOutKey, bytes] = OrderedDict()
 _LAID_OUT_LOCK = threading.Lock()
 LAID_OUT_KEPT = 8
@@ -98,16 +105,20 @@ def forget_laid_out() -> None:
         _LAID_OUT.clear()
 
 
-def _laid_out(payload: bytes, plate: PlateGeometry, tower_on: bool) -> bytes:
+def _laid_out(
+    payload: bytes, plate: PlateGeometry, tower_on: bool, no_sparse_layers: bool
+) -> bytes:
     """``send._laid_out_for`` for the check, kept by :data:`_LAID_OUT`. The check sets
-    only ``plate`` and ``tower_on`` of the target."""
-    key = (hashlib.sha256(payload).hexdigest(), plate, tower_on)
+    only ``plate``, ``tower_on`` and ``no_sparse_layers`` of the target."""
+    key = (hashlib.sha256(payload).hexdigest(), plate, tower_on, no_sparse_layers)
     with _LAID_OUT_LOCK:
         kept = _LAID_OUT.get(key)
         if kept is not None:
             _LAID_OUT.move_to_end(key)
             return kept
-    laid = _laid_out_for(payload, Target(plate, tower_on=tower_on))
+    laid = _laid_out_for(
+        payload, Target(plate, tower_on=tower_on, no_sparse_layers=no_sparse_layers)
+    )
     _keep_laid_out(key, laid)
     return laid
 
@@ -137,23 +148,9 @@ class TowerCheck(BaseModel):
     fix: dict[str, list[str]] | None = None
 
 
-def _first(value: object) -> object:
-    """A setting's value, a list read by its first value."""
-    if isinstance(value, list):
-        return value[0] if value else None
-    return value
-
-
-def _flag(value: object) -> bool | None:
-    value = _first(value)
-    if value is None:
-        return None
-    return str(value) not in ("0", "false", "False")
-
-
 def _width(value: object) -> float | None:
     try:
-        width = float(str(_first(value)))
+        width = float(str(first_value(value)))
     except ValueError:
         return None
     return width if math.isfinite(width) and width > 0 else None
@@ -169,19 +166,13 @@ def chosen_tower(
     template's ``print_settings`` over it, then the print's ``choice``, then its process
     overrides, as the slice lays them over each other (#2998: an explicit override wins).
 
-    "No sparse layers" starts off, not at the file's value: the process preset the slice
-    loads replaces it, and every BBL process preset states ``"0"``
-    (``fdm_process_common.json``). A file stating ``"1"`` sliced a tower that the option
-    refuses (preview slices 576 and 578 of library file 1000001853, prod, 2026-12-02)."""
-    no_sparse = False
+    "No sparse layers" is :func:`~scadbuddy.bambuddy.prime_tower.no_sparse_asked`, never
+    the file's own value."""
+    no_sparse = no_sparse_asked(choice, overrides, template)
     rib_wall = stated.rib_wall
     width = stated.width
     for layer in (template, overrides):
-        if layer is overrides and choice is not None and choice.no_sparse_layers is not None:
-            no_sparse = choice.no_sparse_layers
-        stated_no_sparse = _flag(layer.get("wipe_tower_no_sparse_layers"))
-        no_sparse = stated_no_sparse if stated_no_sparse is not None else no_sparse
-        rib = _flag(layer.get("prime_tower_rib_wall"))
+        rib = setting_flag(layer.get("prime_tower_rib_wall"))
         rib_wall = rib if rib is not None else rib_wall
         width = _width(layer.get("prime_tower_width")) or width
     return dataclasses.replace(stated, no_sparse_layers=no_sparse, rib_wall=rib_wall, width=width)
@@ -274,7 +265,8 @@ def judge_towers(
 ) -> TowerCheck:
     """Each tower of ``laid_out`` (a file as the send lays it out for ``plate``), judged
     as :func:`~scadbuddy.bambuddy.send.towers_within_reach` judges one, but at the size
-    and keep-out ``asked`` gives (``None``: the file's own, ``send.file_tower``) and at
+    and keep-out ``asked`` gives (``None``: the file's own size, ``send.file_tower``, with
+    "No sparse layers" off) and at
     the place ``overrides`` give over the ``template``'s ``print_settings``. Only
     ``plates`` (``None``: all) are judged. A file whose objects, project settings or tower
     places cannot be read has no conflicts: the slicer then says why."""
@@ -367,13 +359,18 @@ def tower_check(
     if plate.model is None or layout_of(payload) == "as_is":
         return None
     asked = tower_asked(choice, overrides)
-    if asked is None and _flag(template.get("enable_prime_tower")) is False:
+    if asked is None and setting_flag(template.get("enable_prime_tower")) is False:
         asked = False
     stated_off = stated_tower_off(payload)
     if asked is False or (asked is None and stated_off):
         return None
     try:
-        laid = _laid_out(payload, plate, stated_off and asked is True)
+        laid = _laid_out(
+            payload,
+            plate,
+            stated_off and asked is True,
+            no_sparse_asked(choice, overrides, template),
+        )
     except ApiError:
         return None  # it does not fit: the plate-fit check and the run say why
     try:

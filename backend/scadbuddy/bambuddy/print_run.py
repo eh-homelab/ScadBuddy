@@ -117,6 +117,7 @@ from scadbuddy.bambuddy.part_settings import (
 from scadbuddy.bambuddy.prime_tower import (
     PrimeTowerChoice,
     file_tower_overrides,
+    no_sparse_asked,
     not_resliced,
     prime_tower_overrides,
     prime_tower_warnings,
@@ -1563,6 +1564,14 @@ def _names_a_printer(
     )
 
 
+def tower_overrides(request: PrintRunRequest) -> dict[str, object]:
+    """The request's process overrides over its ``print_sequence`` shorthand, as the slice
+    gets them: the keys that decide the tower the slice builds (:func:`check_tower`, and
+    the copy laid out for the run, ``send.Target.no_sparse_layers``)."""
+    shorthand = {} if request.print_sequence is None else {"print_sequence": request.print_sequence}
+    return {**shorthand, **request.overrides()}
+
+
 async def check_tower(
     client: BambuddyClient | None,
     source: PrintSource,
@@ -1585,7 +1594,7 @@ async def check_tower(
         payload,
         plate_for(printer_model),
         choice=request.prime_tower,
-        overrides=request.overrides(),
+        overrides=tower_overrides(request),
         template=source.print_settings,
         plates=request.asked_plates(),
     )
@@ -4013,6 +4022,11 @@ async def plan_run(
         # the template's own under the request's (#5626).
         part_settings=overrides_of(await run_part_settings(source, request, client)),
         tower_on=stated_off and asked is True,
+        # As the print check judges it (`check_tower`): the slice's "No sparse layers",
+        # never the file's own value.
+        no_sparse_layers=no_sparse_asked(
+            request.prime_tower, tower_overrides(request), source.print_settings
+        ),
         # #6820: the slicer applies a plate's own settings over the process file, so
         # the request's choices a plate can state are written over the plates' too, the
         # explicit override over the `print_sequence` shorthand, as in the plan below.

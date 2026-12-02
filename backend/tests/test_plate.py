@@ -13,6 +13,7 @@ from scadbuddy.render.plate import (
     PRIME_TOWER_AUTO_BRIM,
     PRIME_TOWER_BRIM,
     TOWER_CLEARANCE,
+    TOWER_PADDING,
     Placement,
     PlateFitError,
     PlateGeometry,
@@ -20,6 +21,7 @@ from scadbuddy.render.plate import (
     TowerSettings,
     bed_types_for,
     fit_problem,
+    in_keep_out,
     min_tower_depth,
     place_on_plate,
     plate_for,
@@ -670,3 +672,20 @@ class TestRodBand:
         under_the_lid = tower_beside(objects, h2c, 200.0, self.NO_SPARSE)
         assert under_the_lid is not None
         assert tower_beside(objects, h2c, 205.0, self.NO_SPARSE) is None
+
+
+def test_the_keep_out_is_rounded_beside_a_corner() -> None:
+    """``compacted_wipe_tower_zone`` and ``compacted_wipe_tower_clearance`` (Bambu Studio
+    v02.08.02.61) grow both outlines round, so a tower off an object's corner keeps the
+    straight-line distance, not the gap on each axis."""
+    tower = tower_footprint(plate_for("H2C"), 20.0, TowerSettings(no_sparse_layers=True))
+    objects = Rect(100.0, 100.0, 140.0, 140.0)
+    # The tower's padded box ends 80 mm short of the objects on both axes: about 113 mm
+    # apart, more than the keep-out, though each axis alone is less.
+    gap = 80.0 + TOWER_PADDING
+    side = tower.size[0]
+    corner = Rect(100.0 - gap - side, 100.0 - gap - side, 100.0 - gap, 100.0 - gap)
+    assert gap < tower.keep_out
+    assert not in_keep_out(corner, objects, tower.keep_out)
+    beside = Rect(100.0 - gap - side, 110.0, 100.0 - gap, 110.0 + side)
+    assert in_keep_out(beside, objects, tower.keep_out)

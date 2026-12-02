@@ -9,9 +9,17 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
+import pytest
 import trimesh
 
-from scadbuddy.bambuddy.send import _tower_on, objects_within_reach, towers_within_reach
+from scadbuddy.bambuddy.send import (
+    Target,
+    _laid_out_for,
+    _tower_on,
+    objects_within_reach,
+    towers_within_reach,
+)
+from scadbuddy.core.problems import ApiError
 from scadbuddy.render.bambu3mf import (
     MAX_SETTINGS_BYTES,
     MODEL_SETTINGS_NAME,
@@ -354,27 +362,29 @@ def test_a_tower_inside_the_no_sparse_keep_out_is_moved_out_of_it(tmp_path: Path
     """#6735: with "No sparse layers" the slicer refuses a tower within about 100 mm of
     an object taller than 4 mm, "relative position of the model and the prime tower".
     (160, 20) clears the 20 mm plate's objects, so it stays without the option; with it,
-    the tower moves to where the keep-out holds."""
+    the tower moves to where the keep-out holds. The option is the print's: a file that
+    states it alone keeps its tower, since the slice's process preset replaces the
+    file's value."""
     payload = _one_plate_on_the_h2c(tmp_path, 20.0, ("160", "20"))
     assert towers_within_reach(payload, H2C) is payload
 
     no_sparse = _stated(payload, wipe_tower_no_sparse_layers="1")
-    moved = _towers(towers_within_reach(no_sparse, H2C))[0]
+    assert towers_within_reach(no_sparse, H2C) is no_sparse
+    moved = _towers(towers_within_reach(payload, H2C, no_sparse_layers=True))[0]
 
     asked = TowerSettings(no_sparse_layers=True)
     assert moved != (160.0, 20.0)
     assert tower_reaches(moved, H2C, 20.0, asked)
-    assert _clear_of_its_objects(no_sparse, moved, 20.0, asked)
+    assert _clear_of_its_objects(payload, moved, 20.0, asked)
 
 
 def test_a_tower_on_tall_objects_moves_clear_of_them_when_no_spot_keeps_the_keep_out(
     tmp_path: Path,
 ) -> None:
-    """A file that states "No sparse layers" with its tower on its objects (library file
-    1000001853, 2026-12-02). When no spot keeps the option's keep-out, the tower still
-    moves clear of the objects: the slicer refuses a tower on them whatever the option
-    says, and the process preset the slice loads turns the option off unless the print
-    asks for it (preview slices 576 and 539)."""
+    """A file with its tower on its tall objects (library file 1000001853, 2026-12-02).
+    The tower moves clear of the objects. When the print asks for "No sparse layers" and
+    no spot keeps its keep-out, the tower still moves clear of them: the slicer refuses
+    a tower on them whatever the option says, and the print check names the option."""
     deep = trimesh.creation.box(extents=(180, 300, 50.4))
     eye = trimesh.creation.box(extents=(4, 4, 4))
     out = tmp_path / "deep.3mf"
@@ -397,11 +407,12 @@ def test_a_tower_on_tall_objects_moves_clear_of_them_when_no_spot_keeps_the_keep
         wipe_tower_no_sparse_layers="1",
     )
 
-    moved = _towers(towers_within_reach(payload, H2C))[0]
+    for asked in (False, True):
+        moved = _towers(towers_within_reach(payload, H2C, no_sparse_layers=asked))[0]
 
-    assert moved != (160.0, 140.0)
-    assert tower_reaches(moved, H2C, 50.4)
-    assert _clear_of_its_objects(payload, moved, 50.4)
+        assert moved != (160.0, 140.0)
+        assert tower_reaches(moved, H2C, 50.4)
+        assert _clear_of_its_objects(payload, moved, 50.4)
 
 
 def test_a_tower_with_its_rib_wall_off_is_judged_at_the_files_width(tmp_path: Path) -> None:
@@ -560,3 +571,32 @@ def test_a_file_whose_objects_do_not_read_keeps_their_place(tmp_path: Path) -> N
     settings["padding"] = "x" * MAX_SETTINGS_BYTES
     padded = rezipped(payload, {PROJECT_SETTINGS_NAME: json.dumps(settings).encode()})
     assert objects_within_reach(padded, H2C) is padded
+
+
+def test_the_send_lays_out_with_the_prints_no_sparse_layers(tmp_path: Path) -> None:
+    """The send keeps the "No sparse layers" keep-out and rod band only when the print
+    asks for the option (``Target.no_sparse_layers``), never for the file's own "1",
+    which the slice's process preset replaces. The two are laid out apart, so their
+    copies have other keys."""
+    tall = trimesh.creation.box(extents=(100, 300, 50.4))
+    eye = trimesh.creation.box(extents=(4, 4, 4))
+    out = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [
+            PlateParts(
+                (ColourPart(1, "Body", "#D3CFB5", tall), ColourPart(2, "Eye", "#27272C", eye)),
+                (1, 2),
+            )
+        ],
+        ["#D3CFB5", "#27272C"],
+        out,
+        thumbnails=None,
+        plate=H2C,
+    )
+    payload = _stated(out.read_bytes(), wipe_tower_no_sparse_layers="1")
+
+    _laid_out_for(payload, Target(H2C))
+    with pytest.raises(ApiError, match="gantry rod") as refused:
+        _laid_out_for(payload, Target(H2C, no_sparse_layers=True))
+    assert refused.value.status == 409
+    assert Target(H2C).key != Target(H2C, no_sparse_layers=True).key

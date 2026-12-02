@@ -265,7 +265,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   eight), and with `wipe_tower_no_sparse_layers` the slicer's keep-out (about 100 mm on the
   H2C from objects taller than `nozzle_height`, `plate_profiles.py` `TOWER_KEEP_OUTS`).
   Arrange packs for that keep-out when its `prime_tower` asks for no sparse layers, and the
-  send keeps it when the file states it. The print dialog's own choice is judged before the
+  send keeps it, with the rod band (`TowerFootprint.rod_gap`), when the slice compacts the
+  tower (`send.Target.no_sparse_layers`, from `prime_tower.no_sparse_asked`: the print's
+  choice and process overrides over the template's, never the file's own value, which the
+  slice's process preset replaces). The print dialog's own choice is judged before the
   slice (#6758, `bambuddy/tower_check.py`, `print_run.check_tower`, the check's
   `PrintCheck.prime_tower`): the file laid out as the send lays it out, its towers judged by
   the tower the request chooses (`prime_tower`, `process_overrides`, the template's
@@ -760,8 +763,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   failed on the H2C, whose right nozzle reaches x 25..330, with "Found G-code in
   unprintable area" and T65535; the same file moved to x 75..255 sliced (measured
   2026-11-20, BambuStudio 02.08.02.61). It keeps its tower unless the target's extruders cannot reach it, it stands on
-  its plate's objects' box (#3770), or the file states "No sparse layers" and the tower is
-  inside that keep-out of them (#6735); the tower is judged at the size the slice builds,
+  its plate's objects' box (#3770), or the print asks for "No sparse layers" and the tower
+  is inside that keep-out or rod band of them (#6735, `send.Target.no_sparse_layers`); the tower is judged at the size the slice builds,
   `tower_footprint` with the file's filaments and rib wall (`towers_within_reach`, in
   `bambuddy/send.py` `_laid_out_for`). A sliced file, another
   slicer's, or one past the caps (`layout_of` `as_is`) prints as it is. The headless CLI
