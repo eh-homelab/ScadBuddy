@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import psycopg
 from fastapi import Depends, Path, Query
@@ -158,6 +158,10 @@ class ImportPermits:
         return max(1, math.ceil(left))
 
 
+if TYPE_CHECKING:
+    from scadbuddy.auth.front_door import FrontDoor
+
+
 @dataclass
 class AppState:
     settings: Settings
@@ -235,6 +239,9 @@ class AppState:
     language_servers: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
     #: One permit per open realtime socket (``SCADBUDDY_REALTIME_SOCKETS``, #266).
     realtime_sockets: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
+    #: Pomerium's signed identity check (#9444), which the gate and a front-door caller's
+    #: realtime socket read; None where the app built none.
+    front_door: FrontDoor | None = None
     openscad_version: str | None = field(default=None)
     #: Read through :attr:`components`. An ``__init__`` field, so ``dataclasses.replace``
     #: carries the built registry over to the copy rather than dropping it.

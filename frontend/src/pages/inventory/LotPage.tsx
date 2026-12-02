@@ -10,7 +10,7 @@ export function LotPage() {
   const lot = useAsync(() => inventoryApi.lot(id), [id])
   if (lot.data) return <Navigate to={inventoryPaths.itemLot(lot.data.item_id, lot.data.id)} replace />
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 text-[13px]">
+    <div className="mx-auto max-w-page px-4 py-6 text-[13px]">
       <h1 className="text-lg font-semibold tracking-tight">Lot</h1>
       {lot.error ? (
         <p role="alert" className="mt-2 text-warn">

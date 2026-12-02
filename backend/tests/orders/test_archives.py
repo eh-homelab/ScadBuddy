@@ -973,6 +973,7 @@ def ledger_use(subtask: str, grams: float, at: timedelta | None = None) -> RunUs
     """A use the ledger settled as applied; timed at a report when ``at`` is given."""
     return RunUse(
         subtask=subtask,
+        spool_id=str(uuid.uuid4()),
         grams=grams,
         applied=True,
         ended_at=T0 + (at or timedelta(hours=9)),

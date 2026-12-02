@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import subprocess
+import sys
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from pathlib import Path
 
 import pytest
 from opentelemetry import trace
@@ -148,6 +151,25 @@ def test_failure_class_names_the_problem_or_the_class() -> None:
         == "/problems/bad-param"
     )
     assert tracing.failure_class(ValueError("x")) == "ValueError"
+
+
+def test_tracing_imports_no_postgres_code() -> None:
+    """The camera and profile-fetch images ship no psycopg (#5295), and they trace."""
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import scadbuddy.core.tracing, sys;"
+            " print(sorted(m for m in sys.modules if m.split('.')[0] in"
+            " {'psycopg', 'psycopg_pool', 'fastapi'}))",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    assert out.stdout.strip() == "[]"
 
 
 def test_span_records_the_failure_class_and_reraises(spans: InMemorySpanExporter) -> None:

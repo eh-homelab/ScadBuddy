@@ -30,7 +30,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from temporalio.client import Client
-from temporalio.runtime import Runtime
 from temporalio.service import RPCError
 from temporalio.worker import Worker
 
@@ -167,7 +166,7 @@ from scadbuddy.workflows.pipeline_activities import PipelineActivities
 from scadbuddy.workflows.pipelines import TRANSFER
 from scadbuddy.workflows.print_activities import PrintActivities, PrintDeps
 from scadbuddy.workflows.projects_worker import projects_worker, warm_sandbox
-from scadbuddy.workflows.sdk_metrics import sdk_runtime
+from scadbuddy.workflows.sdk_metrics import worker_runtime
 
 if TYPE_CHECKING:
     from scadbuddy.api.deps import AppState
@@ -921,19 +920,6 @@ def _health_app(
 HealthListen = int | socket.socket
 
 
-def _sdk_runtime(service_name: str) -> Runtime | None:
-    """The Runtime a worker connects with when it connects for itself, exporting the
-    SDK's metrics over OTLP (#9385), or none when the ``OTEL_*`` variables export
-    nothing or cannot be used: the series are optional, the worker is not."""
-    try:
-        return sdk_runtime(service_name)
-    except ValueError as err:
-        # A malformed endpoint URL or export interval: temporalio 1.37 raises a plain
-        # ValueError for the first, int() for the second.
-        logger.warning("exporting no Temporal SDK metrics: %s", err)
-        return None
-
-
 async def _own_client(settings: Settings, client: Client | None, service_name: str) -> Client:
     """``client``, or one this worker connects for itself on the SDK metrics Runtime.
     A client it was handed keeps the Runtime its maker chose."""
@@ -942,7 +928,7 @@ async def _own_client(settings: Settings, client: Client | None, service_name: s
     return await connect(
         settings.temporal_address,
         settings.temporal_namespace,
-        runtime=_sdk_runtime(service_name),
+        runtime=worker_runtime(service_name),
     )
 
 
@@ -1691,7 +1677,7 @@ async def run_projects_worker(
     crud: CrudClient | None = None
     routes: FlowRoutes | None = None
     try:
-        runtime = _sdk_runtime(SERVICE_NAMES["projects"])
+        runtime = worker_runtime(SERVICE_NAMES["projects"])
         # #5298: flow runs, decisions, grants, operations, tasks and payload keys through the
         # API's CRUD routes. A key comes sealed and is opened here with the KEK (plan D10).
         crud = CrudClient(settings.api_internal_url, "projects", credential, metrics=metrics)

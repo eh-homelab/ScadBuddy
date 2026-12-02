@@ -54,7 +54,7 @@ export function CustomersPage() {
 
   return (
     <div className="h-full overflow-y-auto" data-testid="customers-page">
-      <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6">
+      <div className="mx-auto flex max-w-page flex-col gap-4 px-4 py-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-xl font-semibold tracking-tight">Customers</h1>
           <Button onClick={() => setAdding(true)}>New customer</Button>

@@ -177,7 +177,7 @@ export function CataloguePage() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-5xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         {/* Wraps, so on a phone the actions drop under the intro rather than pushing
             Add model past the screen's edge (#932). */}
         <div className="mb-5 flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
@@ -206,7 +206,7 @@ export function CataloguePage() {
         {!page && !error && (
           <div role="status" aria-label="Loading models">
             <span className="sr-only">Loading models</span>
-            <ul aria-hidden className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <ul aria-hidden className="grid grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-3">
               {Array.from({ length: 6 }, (_, n) => (
                 <li key={n}>
                   <Card className="gap-3 px-3 pt-3">
@@ -263,7 +263,7 @@ export function CataloguePage() {
         )}
 
         {shown.length > 0 && query.view === 'cards' && (
-          <ul aria-label="Models" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <ul aria-label="Models" className="grid grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-3">
             {shown.map((model) => (
               <ModelCard
                 key={model.slug}

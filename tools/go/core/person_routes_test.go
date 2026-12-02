@@ -87,7 +87,7 @@ func TestTheSettingLetsAWriteTokenOrADelegatedSessionPassThePersonRoutes(t *test
 	ack()
 
 	// An entry the setting does not know, or a value that is not a list, is the default.
-	l.personAlso(`["read_token", "anonymous"]`)
+	l.personAlso(`["read_token", "service"]`)
 	expect(t, rescan("read").status, 403)
 	l.personAlso(`"write_token"`)
 	expect(t, rescan("write").status, 403)

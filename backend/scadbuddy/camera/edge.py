@@ -248,9 +248,9 @@ async def run(settings: EdgeSettings, stop: asyncio.Event | None = None) -> None
 
 def main(argv: Sequence[str] | None = None) -> int:
     return main_with(
+        "scadbuddy-camera-edge",
         EdgeSettings.check_environment,
         lambda: EdgeSettings(),  # type: ignore[call-arg]  # read from the environment
-        lambda settings: settings.log_level,
         run,
     )
 

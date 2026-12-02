@@ -191,7 +191,7 @@ func (f *Files) Public() []auth.Public {
 	read := func(pattern string, h http.Handler) auth.Public {
 		path := strings.TrimPrefix(pattern, "GET ")
 		return auth.Public{Pattern: pattern, Handler: h,
-			Route: auth.Route{Class: auth.TranscriptsClass, Template: path, Scriptless: true}}
+			Route: auth.Route{Class: auth.TranscriptsClass, Template: path, Scriptless: true, PersonAlso: true}}
 	}
 	person := func(method, path string, handle func(*http.Request) (any, error)) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, filesBodyMax),
@@ -201,6 +201,9 @@ func (f *Files) Public() []auth.Public {
 		read("GET /api/v1/fleet/sessions", crud.Serve(f.sessions, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/urls", crud.Serve(f.urls, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/content", http.HandlerFunc(f.content)),
+		read("GET /api/v1/fleet/sessions/{session_id}/events", crud.Serve(f.events, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/touches", crud.Serve(f.touches, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/touches/edits", crud.Serve(f.edits, 0)),
 		person("PUT", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived", f.archive),
 		person("GET", "/api/v1/fleet/transcript-grants", f.grants),
 		person("PUT", "/api/v1/fleet/transcript-grants/{caller}", f.grant),
@@ -601,6 +604,7 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 		return nil, err
 	}
 	var out fileState
+	added := false
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
 		s, err := g.file(ctx, tx, transcriptMediaType)
 		if err != nil {
@@ -636,10 +640,14 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 		out = s
 		out.Generation, out.UploadedBytes = generation, offset+committed.Size
 		out.LastChunk = &chunkRef{Offset: offset, Size: committed.Size, SHA256: committed.SHA256}
+		added = true
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if added {
+		f.afterCommit(ctx, g.session, g.path, committed.Key, out.Generation, out.UploadedBytes)
 	}
 	return out, nil
 }
@@ -740,21 +748,22 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 	if err != nil {
 		return nil, err
 	}
+	f.afterCommit(ctx, g.session, g.path, "", out.Generation, out.UploadedBytes)
 	return out, nil
 }
 
 // --- The reads ---------------------------------------------------------------------------
 
 // readers are the persons whose machines' files the caller may read: a person signed in
-// themselves, or their `transcripts` token, reads their own; a service reads those of the
-// persons that granted its caller. Anyone else is a 403 not_granted.
+// themselves, their `transcripts` token, or an anonymous caller acting as the principal the
+// setting auth.PersonAnonymousAsSetting names (auth.FleetReader) reads that person's; a
+// service reads those of the persons that granted its caller. Anyone else is a 403 not_granted.
 func (f *Files) readers(ctx context.Context) ([]string, error) {
 	c := auth.CallerOf(ctx)
+	if reader := auth.FleetReader(c); reader != "" {
+		return []string{reader}, nil
+	}
 	switch {
-	case c.Kind == auth.KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass") && c.Principal != "":
-		return []string{c.Principal}, nil
-	case c.Kind == auth.KindToken && c.TokenScope == auth.TranscriptsScope && c.Principal != "":
-		return []string{c.Principal}, nil
 	case c.Kind == auth.KindService && c.Service != nil:
 		rows, err := f.Pool.Query(ctx, `SELECT principal FROM fleet_transcript_grants WHERE caller = $1`, c.Service.Caller)
 		if err != nil {
@@ -886,6 +895,11 @@ func (f *Files) sessions(r *http.Request) (any, error) {
 
 // one is the readable file the request's session and ?path= name, else a 404.
 func (f *Files) one(r *http.Request) (fileInfo, int64, string, *string, error) {
+	return f.oneAt(r, r.URL.Query().Get("path"))
+}
+
+// oneAt is the readable file of the request's session at path, else a 404.
+func (f *Files) oneAt(r *http.Request, path string) (fileInfo, int64, string, *string, error) {
 	ctx := r.Context()
 	principals, err := f.readers(ctx)
 	if err != nil {
@@ -895,7 +909,6 @@ func (f *Files) one(r *http.Request) (fileInfo, int64, string, *string, error) {
 	if err != nil {
 		return fileInfo{}, 0, "", nil, err
 	}
-	path := r.URL.Query().Get("path")
 	if kindOf(path) == "" {
 		return fileInfo{}, 0, "", nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "path"}, Msg: "Input should be a session file's path"})
 	}

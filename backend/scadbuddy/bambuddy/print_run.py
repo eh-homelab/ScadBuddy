@@ -181,6 +181,7 @@ from scadbuddy.bambuddy.trays import (
 )
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.core.problems import ApiError
+from scadbuddy.core.tracing import span, traced_thread
 from scadbuddy.crud.client import CrudUnavailableError
 from scadbuddy.filament.models import EffectivePreset, HeldTrays, Spool, TrayView
 from scadbuddy.filament.unknown_tray_rows import (
@@ -1582,14 +1583,17 @@ async def check_tower(
     payload = await source.fetched_3mf(client)
     if payload is None:
         return None
-    return await asyncio.to_thread(
-        tower_check,
-        payload,
-        plate_for(printer_model),
-        choice=request.prime_tower,
-        overrides=request.overrides(),
-        template=source.print_settings,
-        plates=request.asked_plates(),
+    return await traced_thread(
+        "print_check.tower_check",
+        partial(
+            tower_check,
+            payload,
+            plate_for(printer_model),
+            choice=request.prime_tower,
+            overrides=request.overrides(),
+            template=source.print_settings,
+            plates=request.asked_plates(),
+        ),
     )
 
 
@@ -1672,15 +1676,16 @@ async def check_print(
     route: RunRoute | None = None
     if printers is not None and native_backends(settings):
         try:
-            route = await run_route(
-                settings,
-                printers,
-                reports,
-                printer=request.printer,
-                printer_id=request.printer_id,
-                say_fallback=False,
-                asked=request.path,
-            )
+            with span("print_check.route"):
+                route = await run_route(
+                    settings,
+                    printers,
+                    reports,
+                    printer=request.printer,
+                    printer_id=request.printer_id,
+                    say_fallback=False,
+                    asked=request.path,
+                )
         except RunRefusalError as error:
             return _refused_check(error)
     refusal = asked_path_refusal(request, route is not None and route.native)
@@ -1752,21 +1757,22 @@ async def check_print(
         early_presets = (numbering, spool_presets)
         early_tasks += [numbering, spool_presets]
     try:
-        prepared = await prepare_run(
-            client,
-            source,
-            settings,
-            request,
-            rack=rack,
-            refuse_manual_pick=False,
-            printers=printers,
-            reports=reports,
-            catalogue=catalogue,
-            naming=naming,
-            listing=listing,
-            unknown_trays=unknown_trays,
-            sb_reads=sb_reads,
-        )
+        with span("print_check.prepare_run"):
+            prepared = await prepare_run(
+                client,
+                source,
+                settings,
+                request,
+                rack=rack,
+                refuse_manual_pick=False,
+                printers=printers,
+                reports=reports,
+                catalogue=catalogue,
+                naming=naming,
+                listing=listing,
+                unknown_trays=unknown_trays,
+                sb_reads=sb_reads,
+            )
     except BaseException as error:
         await _drop(laying_out, reading, naming, *early_tasks)
         if isinstance(error, RunRefusalError):
@@ -1783,7 +1789,8 @@ async def check_print(
         # and there is no nozzle plan, slots or rack side to judge before it.
         return PrintCheck(warnings=prepared.warnings + not_resliced(request.prime_tower))
     try:
-        laid_out = await laying_out
+        with span("print_check.states_nozzles"):
+            laid_out = await laying_out
     except BaseException as error:
         await _drop(reading, *early_tasks)
         if isinstance(error, MemoryError):
@@ -1793,32 +1800,35 @@ async def check_print(
             return PrintCheck(errors=[str(ReadOutOfMemoryError())])
         raise
     try:
-        inventory = await reading if reading is not None else None
-        nozzle_plan = (
-            await plan_for(
+        with span("print_check.inventory"):
+            inventory = await reading if reading is not None else None
+        with span("print_check.plan_for"):
+            nozzle_plan = (
+                await plan_for(
+                    client,
+                    prepared.printer_status,
+                    prepared.printer_id,
+                    request.filament_plan,
+                    request.choices.nozzles,
+                    request.choices.sides,
+                    inventory=inventory,
+                )
+                if laid_out
+                else None
+            )
+        with span("print_check.rack_preview"):
+            rack_view, rack_notes = await rack_preview(
                 client,
-                prepared.printer_status,
-                prepared.printer_id,
-                request.filament_plan,
-                request.choices.nozzles,
-                request.choices.sides,
+                request,
+                settings,
+                printer_id=prepared.printer_id,
+                printer=prepared.printer or None,
+                status=prepared.printer_status,
+                rack=rack,
+                laid_out=laid_out,
+                nozzle_plan=nozzle_plan,
                 inventory=inventory,
             )
-            if laid_out
-            else None
-        )
-        rack_view, rack_notes = await rack_preview(
-            client,
-            request,
-            settings,
-            printer_id=prepared.printer_id,
-            printer=prepared.printer or None,
-            status=prepared.printer_status,
-            rack=rack,
-            laid_out=laid_out,
-            nozzle_plan=nozzle_plan,
-            inventory=inventory,
-        )
         # A refused manual pick still previews the rack, so the dialog can offer another,
         # and is said once: as the error, not again as a rack-manual-partial warning.
         try:
@@ -1830,17 +1840,18 @@ async def check_print(
             errors = []
         # The run's 422 after its upload (#1050): every slot refusal, joined as it joins
         # them.
-        slot_errors = await _slot_errors(
-            client,
-            source,
-            request,
-            prepared,
-            inventory=inventory,
-            presets=sb_presets,
-            reads=sb_reads,
-            printer_reads=hardware,
-            early_presets=early_presets,
-        )
+        with span("print_check.slot_errors"):
+            slot_errors = await _slot_errors(
+                client,
+                source,
+                request,
+                prepared,
+                inventory=inventory,
+                presets=sb_presets,
+                reads=sb_reads,
+                printer_reads=hardware,
+                early_presets=early_presets,
+            )
     finally:
         # Read by the slot refusals, else not wanted: dropped, never left running.
         await _drop(naming, *early_tasks)
@@ -1849,7 +1860,8 @@ async def check_print(
     # The one mounted-nozzle advisory kept (#723, #797): a warning, never a refusal. Not
     # for the rack side when the preview picks it a hotend (#1238).
     rack_picked = rack_view is not None and rack_view.position is not None
-    objects, clearance = await _sequence_clearance(client, source, request, prepared)
+    with span("print_check.sequence_clearance"):
+        objects, clearance = await _sequence_clearance(client, source, request, prepared)
     # One read of the preset's values for the profiles and the supports (#2804 review).
     # A sliced file, the one with no catalogue, has returned above (#2671).
     process = (
@@ -1858,6 +1870,24 @@ async def check_print(
         else None
     )
     read = values_for(client, native=None)
+    planned: list[FilamentWarning] = []
+    if inventory is not None:
+        with span("print_check.plan_warnings"):
+            planned = plan_warnings(
+                request.filament_plan,
+                inventory,
+                printer_id=prepared.printer_id,
+                printer_name=prepared.printer_name,
+                status=prepared.printer_status,
+                nozzle_plan=nozzle_plan,
+                one_plate=len(await source.plate_ids(client)) <= 1,
+            )
+    preset_warnings = await _preset_warnings(client, source, settings, request, process, read)
+    # #6758: the tower the request chooses, judged before the slice.
+    with span("print_check.tower"):
+        prime_tower = await check_tower(client, source, request, prepared.printer_model)
+    # Last, so the reads above (`read` keeps each preset's answer) are not made again.
+    baselines = await _part_baselines(source, process, read, client) if process_values else {}
     return PrintCheck(
         errors=errors,
         objects=objects,
@@ -1878,58 +1908,53 @@ async def check_print(
                     prepared.printer_name,
                 )
             ),
-            *(
-                plan_warnings(
-                    request.filament_plan,
-                    inventory,
-                    printer_id=prepared.printer_id,
-                    printer_name=prepared.printer_name,
-                    status=prepared.printer_status,
-                    nozzle_plan=nozzle_plan,
-                    one_plate=len(await source.plate_ids(client)) <= 1,
-                )
-                if inventory is not None
-                else []
-            ),
-            # #717: what the run will say of a profile it cannot apply, and (#2799) of
-            # its filament settings on Bambuddy's slicer.
-            *(
-                await profile_overrides(
-                    client,
-                    process,
-                    request.filament_profiles,
-                    read=read,
-                    native_slicer=settings.slicer_backend == "native",
-                )
-            ).warnings,
-            # #1899: and of a support setting it cannot apply.
-            *(
-                await support_overrides(
-                    client,
-                    process,
-                    without_overridden(
-                        wanted_settings(source.print_settings, request.supports),
-                        request.overrides(),
-                    ),
-                    read=read,
-                )
-            )[1],
-            # #3628: and of a prime tower setting the preset has no value for.
-            *(
-                await prime_tower_warnings(
-                    client, process, request.prime_tower, read=read, overrides=request.overrides()
-                )
-            ),
-            # #2998: and of a process override the preset has no value for.
-            *(await _override_warnings(request, process, read)),
+            *planned,
+            *preset_warnings,
         ],
         rack=rack_view,
         nozzle_plan=nozzle_plan,
-        # #6758: the tower the request chooses, judged before the slice.
-        prime_tower=await check_tower(client, source, request, prepared.printer_model),
-        # Last, so the read above (`read` keeps each preset's answer) is not made again.
-        **(await _part_baselines(source, process, read, client) if process_values else {}),
+        prime_tower=prime_tower,
+        **baselines,
     )
+
+
+async def _preset_warnings(
+    client: BambuddyClient | None,
+    source: PrintSource,
+    settings: StoredSettings,
+    request: PrintRunRequest,
+    process: PresetRef | None,
+    read: ReadPresetValues,
+) -> list[FilamentWarning]:
+    """What the check says of the request's choices against the process preset's values,
+    in this order: a profile the run cannot apply (#717) and its filament settings on
+    Bambuddy's slicer (#2799), a support setting it cannot apply (#1899), a prime tower
+    setting (#3628) and a process override (#2998) the preset has no value for."""
+    with span("print_check.profile_overrides"):
+        profiles = await profile_overrides(
+            client,
+            process,
+            request.filament_profiles,
+            read=read,
+            native_slicer=settings.slicer_backend == "native",
+        )
+    with span("print_check.support_overrides"):
+        _, supports = await support_overrides(
+            client,
+            process,
+            without_overridden(
+                wanted_settings(source.print_settings, request.supports),
+                request.overrides(),
+            ),
+            read=read,
+        )
+    with span("print_check.prime_tower_warnings"):
+        tower = await prime_tower_warnings(
+            client, process, request.prime_tower, read=read, overrides=request.overrides()
+        )
+    with span("print_check.override_warnings"):
+        overridden = await _override_warnings(request, process, read)
+    return [*profiles.warnings, *supports, *tower, *overridden]
 
 
 async def _drop(*tasks: asyncio.Task[Any] | None) -> None:
@@ -2031,30 +2056,33 @@ async def _native_check(
         return await catalogue_for(None, native=profiles)
 
     try:
-        prepared = await prepare_run(
-            None,
-            source,
-            settings,
-            request,
-            rack=rack,
-            refuse_manual_pick=False,
-            native=source.native,
-            catalogue=presets,
-            route=route,
-            unknown_trays=unknown_trays,
-        )
+        with span("print_check.prepare_run"):
+            prepared = await prepare_run(
+                None,
+                source,
+                settings,
+                request,
+                rack=rack,
+                refuse_manual_pick=False,
+                native=source.native,
+                catalogue=presets,
+                route=route,
+                unknown_trays=unknown_trays,
+            )
     except RunRefusalError as error:
         return _refused_check(error)
     if source.is_sliced:
         return PrintCheck(warnings=prepared.warnings + not_resliced(request.prime_tower))
-    laid_out = await source.states_nozzles(None)
+    with span("print_check.states_nozzles"):
+        laid_out = await source.states_nozzles(None)
     # The trays are the choices (D1): no inventory to read, and none to plan from.
     inventory: Inventory = []
     # Here, not at the top: see the `TYPE_CHECKING` import.
     from scadbuddy.filament.inventory import route_trays
 
     # The SB spool in each tray, which a plan names by the tray's id (#6872).
-    held = await route_trays(sb_trays, route.row, route.status)
+    with span("print_check.route_trays"):
+        held = await route_trays(sb_trays, route.row, route.status)
     # #8683: an SB spool a tray holds is judged as that tray, as the run maps it at send.
     # One no tray holds is a refusal only with ``force_colour_match`` off; with it on (the
     # default) the run queues and waits for it, and the dialog says to load it (advisory).
@@ -2062,33 +2090,35 @@ async def _native_check(
         update={"filament_plan": held_tray_plan(request.filament_plan, held)}
     )
     not_loaded = native_not_loaded(request.filament_plan, prepared.printer_name)
-    nozzle_plan = (
-        await plan_for(
-            None,
-            prepared.printer_status,
-            prepared.printer_id,
-            request.filament_plan,
-            request.choices.nozzles,
-            request.choices.sides,
-            inventory=inventory,
+    with span("print_check.plan_for"):
+        nozzle_plan = (
+            await plan_for(
+                None,
+                prepared.printer_status,
+                prepared.printer_id,
+                request.filament_plan,
+                request.choices.nozzles,
+                request.choices.sides,
+                inventory=inventory,
+            )
+            if laid_out
+            else None
         )
-        if laid_out
-        else None
-    )
-    rack_view, rack_notes = await rack_preview(
-        None,
-        request,
-        settings,
-        printer_id=prepared.printer_id,
-        printer=prepared.printer or None,
-        status=prepared.printer_status,
-        rack=rack,
-        laid_out=laid_out,
-        nozzle_plan=nozzle_plan,
-        inventory=inventory,
-        held=held,
-        picker="the printer",
-    )
+    with span("print_check.rack_preview"):
+        rack_view, rack_notes = await rack_preview(
+            None,
+            request,
+            settings,
+            printer_id=prepared.printer_id,
+            printer=prepared.printer or None,
+            status=prepared.printer_status,
+            rack=rack,
+            laid_out=laid_out,
+            nozzle_plan=nozzle_plan,
+            inventory=inventory,
+            held=held,
+            picker="the printer",
+        )
     try:
         _check_manual_pick(request, prepared.printer_status, laid_out=laid_out)
     except RunRefusalError as refused:
@@ -2096,27 +2126,35 @@ async def _native_check(
         rack_notes = [note for note in rack_notes if note.kind != "rack-manual-partial"]
     else:
         errors = []
-    slot_errors = await _slot_errors(
-        None,
-        source,
-        request,
-        prepared,
-        native=True,
-        held=held,
-        presets=sb_presets,
-    )
+    with span("print_check.slot_errors"):
+        slot_errors = await _slot_errors(
+            None,
+            source,
+            request,
+            prepared,
+            native=True,
+            held=held,
+            presets=sb_presets,
+        )
     if slot_errors:
         errors.append(" ".join(slot_errors))
     if not request.filament_plan.force_colour_match:
         errors.extend(not_loaded)
     rack_picked = rack_view is not None and rack_view.position is not None
-    objects, clearance = await _sequence_clearance(None, source, request, prepared)
+    with span("print_check.sequence_clearance"):
+        objects, clearance = await _sequence_clearance(None, source, request, prepared)
     process = (
         process_preset_for(request.choices, prepared.catalogue)
         if prepared.catalogue is not None
         else None
     )
     read = values_for(None, native=profiles)
+    preset_warnings = await _preset_warnings(None, source, settings, request, process, read)
+    # #6758: the tower the request chooses, judged before the slice.
+    with span("print_check.tower"):
+        prime_tower = await check_tower(None, source, request, prepared.printer_model)
+    # Last, so the reads above (`read` keeps each preset's answer) are not made again.
+    baselines = await _part_baselines(source, process, read, None) if process_values else {}
     return PrintCheck(
         errors=errors,
         objects=objects,
@@ -2137,39 +2175,12 @@ async def _native_check(
                     prepared.printer_name,
                 )
             ),
-            *(
-                await profile_overrides(
-                    None,
-                    process,
-                    request.filament_profiles,
-                    read=read,
-                    native_slicer=settings.slicer_backend == "native",
-                )
-            ).warnings,
-            *(
-                await support_overrides(
-                    None,
-                    process,
-                    without_overridden(
-                        wanted_settings(source.print_settings, request.supports),
-                        request.overrides(),
-                    ),
-                    read=read,
-                )
-            )[1],
-            *(
-                await prime_tower_warnings(
-                    None, process, request.prime_tower, read=read, overrides=request.overrides()
-                )
-            ),
-            *(await _override_warnings(request, process, read)),
+            *preset_warnings,
         ],
         rack=rack_view,
         nozzle_plan=nozzle_plan,
-        # #6758: the tower the request chooses, judged before the slice.
-        prime_tower=await check_tower(None, source, request, prepared.printer_model),
-        # Last, so the read above (`read` keeps each preset's answer) is not made again.
-        **(await _part_baselines(source, process, read, None) if process_values else {}),
+        prime_tower=prime_tower,
+        **baselines,
     )
 
 
@@ -2182,9 +2193,13 @@ async def _part_baselines(
     """``PrintCheck.process_part_settings`` and ``slot_part_settings`` (#5627): what each
     slot prints with when the request sets nothing, which the dialog's controls open on
     and compare against."""
-    read_parts = await _process_part_settings(source, process, read)
+    with span("print_check.process_part_settings"):
+        read_parts = await _process_part_settings(source, process, read)
     process_parts, inexact = read_parts if read_parts else (None, [])
-    template = await template_part_settings(source, client) if process_parts else None
+    template = None
+    if process_parts:
+        with span("print_check.template_part_settings"):
+            template = await template_part_settings(source, client)
     under = process_parts.model_dump(exclude_none=True) if process_parts else {}
     return {
         "process_part_settings": process_parts,
@@ -2257,8 +2272,8 @@ async def _sequence_clearance(
             return None, []
         # One read of the file for every plate (#2875 review), against one budget, and
         # its pairs compared in the same thread, never on the event loop (#3251).
-        by_plate, warnings = await asyncio.to_thread(
-            check_plates, payload, prepared.plate_ids, clearance
+        by_plate, warnings = await traced_thread(
+            "print_check.check_plates", check_plates, payload, prepared.plate_ids, clearance
         )
         per_plate = [(plate_id, by_plate[plate_id]) for plate_id in prepared.plate_ids]
     except (ValueError, zipfile.BadZipFile, ET.ParseError):
@@ -3211,12 +3226,14 @@ async def prepare_run(
         await require_destination_folder(
             bambuddy_client(client), request.folder_id, settings.library_folder_id
         )
-    part_refusal = await part_settings_refusal(source, request, client)
+    with span("print_run.part_settings_refusal"):
+        part_refusal = await part_settings_refusal(source, request, client)
     if part_refusal is not None:
         raise RunRefusalError(part_refusal)
     if request.filament_keys() and not source.is_sliced and settings.slicer_backend != "native":
         raise RunRefusalError(FILAMENT_SETTINGS_REFUSAL)
-    laid_out = await source.plate_ids(client)
+    with span("print_run.plate_ids"):
+        laid_out = await source.plate_ids(client)
     asked = request.asked_plates()
     plate_ids = laid_out if asked is None else asked
     if not plate_ids:
@@ -3340,7 +3357,8 @@ async def prepare_run(
         else None
     )
     try:
-        presets = await read()
+        with span("print_run.catalogue"):
+            presets = await read()
         refused = choice_errors(request.choices, presets)
         if refused:
             raise RunRefusalError(" ".join(error.message for error in refused))

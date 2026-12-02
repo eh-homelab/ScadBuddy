@@ -17,8 +17,8 @@ describe('scanSearchQuery', () => {
 })
 
 describe('scanSearchPath', () => {
-  it('is the Spools tab with the encoded query and from=scan', () => {
-    expect(scanSearchPath('a b&c')).toBe('/filament/spools?q=a%20b%26c&from=scan')
+  it('is the Spools tab with the encoded query, the newest spool first, and from=scan', () => {
+    expect(scanSearchPath('a b&c')).toBe('/filament/spools?q=a%20b%26c&sort=-number&from=scan')
   })
 })
 

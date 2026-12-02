@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { filamentPresetClient } from '../api/filamentPresets.js'
 import type { components } from '../api/schema.js'
+import { labelDraftClient } from '../api/labelDrafts.js'
 import { unknownTrayClient } from '../api/unknownTrays.js'
 import { ok } from './call.js'
 import { command } from './command.js'
@@ -23,6 +24,7 @@ import {
   typeSkus,
 } from './filamentSearch.js'
 import { defineTool, idempotencyKey, json, ToolError, type Tool } from './registry.js'
+import { rawUploadInit, workspaceFile, workspacePathInput, workspaceShaInput } from './workspaceUploads.js'
 
 // ScadBuddy's own filament inventory (#6261, epic #6260): the catalogs a spool type or a
 // spool picks from, the spool types, and the spools with their tags and ledger. Write
@@ -102,6 +104,34 @@ async function resolveOk<T>(pending: Promise<{ data?: T; error?: unknown; respon
   if (!result.response.ok && code !== undefined) {
     const extra = code === 'resolve_pending' ? ' It may still finish: read filament_unknown_trays before you send it again.' : ''
     throw new ToolError(`${what} failed (HTTP ${status}, ${code}).${extra}`, status, typeof problem?.detail === 'string' ? problem.detail : undefined, code)
+  }
+  return ok(Promise.resolve(result), what)
+}
+
+/** The scan routes' problem reasons (`tools/go/core/internal/scan`), #8069. */
+const SCAN_REASONS = new Set([
+  'image_not_found',
+  'image_not_supported',
+  'not_configured',
+  'scan_busy',
+  'store_unavailable',
+  'store_object_mismatch',
+])
+
+/**
+ * #8069: a scan route's answer, or a ToolError whose summary names the route's reason. A 404 with
+ * no reason is Python's: this server's core does not serve the route yet.
+ */
+async function scanOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
+  const result = await pending
+  const status = result.response.status
+  const problem = result.error as { reason?: unknown; detail?: unknown } | undefined
+  if (status === 404 && typeof problem?.reason !== 'string') {
+    throw new ToolError(`${what} failed (HTTP 404): this server does not serve the label draft yet (core area scan)`, status)
+  }
+  const reason = typeof problem?.reason === 'string' && SCAN_REASONS.has(problem.reason) ? problem.reason : undefined
+  if (!result.response.ok && reason !== undefined) {
+    throw new ToolError(`${what} failed (HTTP ${status}, ${reason}).`, status, typeof problem?.detail === 'string' ? problem.detail : undefined, reason)
   }
   return ok(Promise.resolve(result), what)
 }
@@ -2052,6 +2082,65 @@ const tools: Tool[] = [
     routes: ['GET /api/v1/codes/{code}'],
     handler: async ({ code }, { backend }) =>
       json(await ok(backend.GET('/api/v1/codes/{code}', { params: { path: { code } } }), `resolve code ${code}`)),
+  }),
+
+  defineTool({
+    name: 'filament_label_draft',
+    label: 'Draft a spool from its label',
+    description:
+      "Make a spool draft from a photo of a spool's label (#8069). Read the label in the photo yourself, and give what it " +
+      'says: `brand`, `material`, `variant` (Basic, Matte, Silk), `colour_name`, `rgba` (a hex the label prints), ' +
+      "`weight_g` (the filament's net weight), `diameter_mm` and the temperatures. Leave out what the label does not say; " +
+      'do not guess. To read a QR code or a barcode on the label, give the photo as `workspace_path` with its ' +
+      '`workspace_sha256`: ScadBuddy decodes it and keeps the photo as a scan. A photo sent in the chat is not in your ' +
+      "workspace: ask the person to add it in the panel's Files, or give the text of a code you can read as `codes`. " +
+      "A code's JSON (OpenSpool's, for example) takes the place of the text you read; a URL is answered as it is and is " +
+      'not opened. ScadBuddy matches each name to the filament catalog with a fuzzy match, and finds a spool type by its ' +
+      'colour. The answer: `draft` (the spool, as `fields` of filament_spool_upsert; null when no material matched), ' +
+      "`matches` (each name's row, its `score` from 0 to 1, and `others` to choose from), `existing` (the spool that a " +
+      'ScadBuddy code on the label names: it is in the inventory already), `codes`, `unmatched` (names no row matched) ' +
+      'and `scan_id`. This tool never makes a spool. Show the draft to the person and ask them to confirm it ' +
+      '(AskUserQuestion when you have it). Make the spool with filament_spool_upsert only after they say yes, with any ' +
+      'change they ask for. Writes ScadBuddy only: a photo is kept as a scan.',
+    input: z.object({
+      brand: z.string().trim().min(1).max(128).optional().describe('The maker, as the label prints it'),
+      material: z.string().trim().min(1).max(128).optional().describe('e.g. "PLA", "PETG-CF", "PLA Basic"'),
+      variant: z.string().trim().min(1).max(128).optional().describe('The subtype: "Basic", "Matte", "Silk"'),
+      colour_name: z.string().trim().min(1).max(128).optional(),
+      rgba: z.string().trim().min(1).max(32).optional().describe('A hex colour the label prints, "#RRGGBB"'),
+      weight_g: z.number().positive().max(100_000).optional().describe("The filament's net weight in grams"),
+      diameter_mm: z.number().positive().max(100).optional(),
+      nozzle_temp_min: z.number().min(0).max(1000).optional(),
+      nozzle_temp_max: z.number().min(0).max(1000).optional(),
+      bed_temp_min: z.number().min(0).max(1000).optional(),
+      bed_temp_max: z.number().min(0).max(1000).optional(),
+      drying_temp_c: z.number().min(0).max(1000).optional(),
+      drying_hours: z.number().min(0).max(1000).optional(),
+      codes: z.array(z.string().min(1).max(4096)).max(16).optional().describe('The text of codes on the label, read elsewhere'),
+      workspace_path: workspacePathInput.optional().describe("The label's photo in your workspace, for its codes"),
+      workspace_sha256: workspaceShaInput.optional(),
+    }),
+    risk: 'write',
+    source: SOURCE,
+    // Go's routes (`POST /api/v1/scan/images`, `POST /api/v1/scan/label-drafts`), which Python's OpenAPI lacks.
+    routes: [],
+    summarize: ({ brand, material, colour_name, workspace_path }) =>
+      `Draft a spool from its label: ${[brand, material, colour_name].filter(Boolean).join(' ') || 'its codes'}` +
+      (workspace_path ? ` (photo ${workspace_path})` : ''),
+    handler: async ({ codes, workspace_path, workspace_sha256, ...label }, ctx) => {
+      if ((workspace_path === undefined) !== (workspace_sha256 === undefined)) {
+        throw new ToolError('`workspace_path` and `workspace_sha256` go together: give both, or neither')
+      }
+      const client = labelDraftClient(ctx.backend)
+      let key: string | undefined
+      if (workspace_path !== undefined && workspace_sha256 !== undefined) {
+        const info = await workspaceFile(ctx, { path: workspace_path, sha256: workspace_sha256 }, 'filament_label_draft')
+        const stored = await scanOk(client.POST('/api/v1/scan/images', { body: {}, ...rawUploadInit(ctx, info) }), `send the photo ${info.path}`)
+        key = stored.key
+      }
+      const body = { label, ...(codes === undefined ? {} : { codes }), ...(key === undefined ? {} : { key }) }
+      return json(await scanOk(client.POST('/api/v1/scan/label-drafts', { body }), 'draft a spool from its label'))
+    },
   }),
 
   defineTool({

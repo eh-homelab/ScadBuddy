@@ -1,12 +1,14 @@
 // Package codes resolves a typed label code (L-12, S-3), a spool label's payload or a place
 // label's address to the row it names, as GET /api/v1/codes/{code} does
-// (backend/scadbuddy/codes/resolve.py). It imports nothing of core's, so area scan and area
-// devices both use it (#8574).
+// (backend/scadbuddy/codes/resolve.py). Any other text resolves to the one thing whose
+// property value equals it (#8470, resolveValue). It imports nothing of core's, so area scan
+// and area devices both use it (#8574).
 package codes
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -67,10 +69,12 @@ func ParseCode(text string) (prefix string, number int, ok bool) {
 // Querier is what Resolve reads with: a pool, a connection or a transaction.
 type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
 // Resolve is the thing text names, nil when it names none: a spool label's payload names
-// the spool by id; a place label's address, or a typed code, names what its code names.
+// the spool by id; a place label's address, or a typed code, names what its code names. Any
+// other text names the one thing whose property value equals it (resolveValue).
 func Resolve(ctx context.Context, q Querier, text string) (*Resolved, error) {
 	if m := spoolPayload.FindStringSubmatch(text); m != nil {
 		var r Resolved
@@ -92,7 +96,10 @@ func Resolve(ctx context.Context, q Querier, text string) (*Resolved, error) {
 	}
 	prefix, number, ok := ParseCode(text)
 	if !ok {
-		return nil, nil
+		if typedShape.MatchString(text) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "scadbuddy:") {
+			return nil, nil
+		}
+		return resolveValue(ctx, q, strings.TrimSpace(text))
 	}
 	l, ok := prefixes[prefix]
 	if !ok {
@@ -115,4 +122,86 @@ func Resolve(ctx context.Context, q Querier, text string) (*Resolved, error) {
 	}
 	r.Archived = archived != nil
 	return &r, nil
+}
+
+// valueMin is the shortest text that resolveValue compares: a shorter text would equal a
+// short value by chance.
+const valueMin = 4
+
+// typedShape is a text with a typed code's shape, or a place label's address, that names no
+// row: it is never compared with a property value (#8372 D11, frontend scanSearch.ts
+// searchesSpools).
+var typedShape = regexp.MustCompile(`(?i)^\s*(https?://[^/?#\s]+/x/)?[a-z]-?[0-9]+/?\s*$`)
+
+// valueOrder is the prefixes whose things a property value may name, in the order a shared
+// id prefers: a spool type's own item has the type's id (#9006), and counts once, as the type.
+var valueOrder = []string{"S", "T", "L", "I", "K"}
+
+// normal is the SQL of a text in the form that two equal texts share: 8 to 14 digits as a
+// GTIN-14 (padded with leading zeros), any other text in lower case (#8372, frontend
+// filamentSearch.ts).
+func normal(sql string) string {
+	return fmt.Sprintf("(CASE WHEN %[1]s ~ '^[0-9]{8,14}$' THEN lpad(%[1]s, 14, '0') ELSE lower(%[1]s) END)", sql)
+}
+
+// valueSQL finds the things whose property value equals $1, at most two: the live ones
+// first, then in valueOrder. A string value, or one string item of a list, must equal it; a
+// number or a yes/no value never does. The name's SQL names only the table's columns: hit
+// has none of those names.
+var valueSQL = func() string {
+	kinds := make([]string, 0, len(valueOrder))
+	each := make([]string, 0, len(valueOrder))
+	for rank, prefix := range valueOrder {
+		l := prefixes[prefix]
+		name := "NULL::text"
+		if l.name != "" {
+			name = l.name
+		}
+		kinds = append(kinds, "'"+l.kind+"'")
+		// The table, kind and name come from prefixes, never from the text.
+		each = append(each, fmt.Sprintf(`SELECT %d AS rank, '%s' AS kind, t.id::text AS id,
+			'%s-' || t.number AS code, %s AS name, t.archived_at IS NOT NULL AS archived
+			FROM hit h JOIN %s t ON h.kind = '%s' AND t.id::text = h.ref`,
+			rank, l.kind, prefix, name, l.table, l.kind))
+	}
+	same := normal("$1::text")
+	return `WITH hit AS (
+		SELECT DISTINCT e.kind, e.ref FROM entity_properties p JOIN entities e ON e.id = p.entity_id
+		WHERE e.kind IN (` + strings.Join(kinds, ", ") + `) AND (
+			(jsonb_typeof(p.value) = 'string' AND ` + normal("(p.value #>> '{}')") + ` = ` + same + `)
+			OR (jsonb_typeof(p.value) = 'array' AND EXISTS (
+				SELECT 1 FROM jsonb_array_elements(p.value) AS item(v)
+				WHERE jsonb_typeof(item.v) = 'string' AND ` + normal("(item.v #>> '{}')") + ` = ` + same + `)))
+	), found AS (
+		SELECT DISTINCT ON (id) * FROM (` + strings.Join(each, "\n\t\tUNION ALL ") + `) AS one ORDER BY id, rank
+	)
+	SELECT kind, id, code, name, archived FROM found ORDER BY archived, rank, code LIMIT 2`
+}()
+
+// resolveValue is the one thing whose property value equals text (#8470), nil when none or
+// several do. One live thing resolves. An archived thing counts only when no live thing
+// matches, so the one open spool of a lot resolves while the lot's used spools are archived.
+func resolveValue(ctx context.Context, q Querier, text string) (*Resolved, error) {
+	if len([]rune(text)) < valueMin {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, valueSQL, text)
+	if err != nil {
+		return nil, err
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Resolved, error) {
+		var r Resolved
+		err := row.Scan(&r.Kind, &r.ID, &r.Code, &r.Name, &r.Archived)
+		return r, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case len(found) == 1:
+		return &found[0], nil
+	case len(found) == 2 && !found[0].Archived && found[1].Archived:
+		return &found[0], nil
+	}
+	return nil, nil
 }

@@ -74,7 +74,7 @@ export function PrintersPage() {
   const loading = cards === null && error === null
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-5xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <div className="mb-5">
           <h1 className="text-lg font-semibold tracking-tight">Printers</h1>
           <p className="mt-0.5 text-[13px] text-subtle">
@@ -82,7 +82,7 @@ export function PrintersPage() {
           </p>
         </div>
         {loading && (
-          <div className="grid gap-4 lg:grid-cols-2" aria-busy="true">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(28rem,100%),1fr))] gap-4" aria-busy="true">
             <Skeleton className="h-56 rounded-xl" />
             <span className="sr-only">Reading the printers</span>
           </div>
@@ -97,7 +97,7 @@ export function PrintersPage() {
           </p>
         )}
         {cards && cards.length > 0 && (
-          <ul className="grid items-start gap-4 lg:grid-cols-2" aria-label="Printers">
+          <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(28rem,100%),1fr))] items-start gap-4" aria-label="Printers">
             {cards.map((card) => (
               <li key={card.printer.id} className="min-w-0">
                 <PrinterCard card={card} onSlot={setOpened} onSettled={settled} onView={viewed} />

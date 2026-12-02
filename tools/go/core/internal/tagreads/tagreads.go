@@ -2,8 +2,10 @@
 // MIFARE Classic tag, decoded on the server.
 //
 // It answers POST /api/v1/filament/tags/reads, the one input path of every tag read (spec
-// 2026-11-26-bambu-tag-scan-design.md G2), only for a body that carries mifare_blocks. Any
-// other body goes to Python unchanged. A body with read_id (#8244) names a paired device's
+// 2026-11-26-bambu-tag-scan-design.md G2). A body with no mifare_blocks (an NDEF read) goes to
+// Python as it is, without its photo and position; core adds the read's history row (ndef) and,
+// when the answer is bind_or_create, the ranked candidates (#8472) to Python's answer. A body
+// with read_id (#8244) names a paired device's
 // read in place of the read's own fields: core puts the read's dump in the body first
 // (fromDevice), then goes on as for an inline read. For a MIFARE read it:
 //
@@ -19,8 +21,8 @@
 //   - hands the read to Python as a UID-only read (no blocks, no records), which marks the tag
 //     seen, binds it when bind_spool_id is set, and answers TagReadResult;
 //   - adds bambu (the decoder's JSON), tag_read_id, dump_key and, when no spool holds the tag,
-//     a draft from the decoded fields and the ranked candidates (candidates.go, #8633) to
-//     Python's answer. The answer is a superset of TagReadResult.
+//     a draft from the decoded fields and the ranked candidates (candidates.go, #8633, #8472)
+//     to Python's answer. The answer is a superset of TagReadResult.
 //
 // It writes no spool: Python writes the binding, the ledger and the last-seen mark. A Bambu tag
 // is never written.
@@ -243,6 +245,18 @@ func (s *Reads) ndef(w http.ResponseWriter, r *http.Request, fields map[string]j
 			slog.ErrorContext(ctx, "a tag read's history row could not be written", "error", err)
 		} else {
 			answer["tag_read_id"], _ = json.Marshal(id)
+		}
+	}
+	if tag.ID != nil && isNull(answer["spool"]) && string(answer["next"]) == `"bind_or_create"` {
+		// The spools the tag may belong to, from what its records decode to (#8472). The read
+		// stands without them.
+		subtypeID, weightG := draftFacts(ctx, answer["draft"])
+		f := tagFacts{tagID: *tag.ID, subtypeID: subtypeID, weightG: weightG}
+		f.material, f.colour = decodedFacts(ctx, answer["decoded"])
+		if found, err := candidatesOf(ctx, s.Pool, f); err != nil {
+			slog.WarnContext(ctx, "an NDEF tag's candidate spools could not be read; the answer has none", "error", err)
+		} else {
+			answer["candidates"], _ = json.Marshal(found)
 		}
 	}
 	_ = httpx.WriteJSON(w, answer)

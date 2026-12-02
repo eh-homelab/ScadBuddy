@@ -65,7 +65,7 @@ describe('OrderCosts', () => {
 
     await user.click(within(row).getByRole('button', { name: /Name Keychain/ }))
     const attempts = await screen.findByRole('list', { name: 'Attempts' })
-    expect(within(attempts).getAllByRole('listitem')[0]).toHaveTextContent(/Attempt 1 \(production, failed\): 7.5 g · 8m · filament \$0.15 · machine \$0.00 \(estimate\) · estimated machine rate/)
+    expect(within(attempts).getAllByRole('listitem')[0]).toHaveTextContent(/Attempt 1 \(production, failed\): 7.5 g · 8m · filament \$0.15 \(quote\) · machine \$0.00 \(estimate\) · estimated machine rate/)
     // The order adds its shipping charge to what was charged.
     expect(within(screen.getByRole('row', { name: 'Order total' })).getByText('$35.00')).toBeInTheDocument()
   })
@@ -259,5 +259,25 @@ describe('OrderCosts · the machine-rate tag (#5774)', () => {
     await user.click(within(row).getByRole('button', { name: /Name Keychain/ }))
     await screen.findByRole('list', { name: 'Attempts' })
     expect(screen.queryByText(/priced from actuals/)).toBeNull()
+  })
+})
+
+// #9301: what priced each attempt's filament.
+describe('OrderCosts · the filament tag', () => {
+  beforeEach(() => resetMockState())
+
+  it('tags a filament priced from the spools that printed it, and says so on hover', async () => {
+    attempt(1, 'succeeded', 10)
+    const costs = await api.orderCosts(ORDER_ACCEPTED)
+    const at = costs.items[0]!.attempts[0]!
+    costs.items[0]!.attempts[0] = { ...at, filament_minor: 28, filament_basis: 'spools', estimated: [] }
+    server.use(http.get('*/api/v1/orders/:id/costs', () => HttpResponse.json(costs)))
+    const { user } = renderPage(<Card />)
+    const row = await screen.findByRole('row', { name: /Name Keychain/ })
+    await user.click(within(row).getByRole('button', { name: /Name Keychain/ }))
+    const attempts = await screen.findByRole('list', { name: 'Attempts' })
+    const tag = within(attempts).getByText('spools')
+    expect(tag).toHaveAttribute('title', 'From the spools that printed it')
+    expect(tag.closest('li')).toHaveTextContent(/filament \$0\.28 \(spools\)/)
   })
 })
