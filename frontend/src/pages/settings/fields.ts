@@ -175,6 +175,11 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'administration',
     kind: 'url',
   },
+  {
+    name: 'trace_url_template',
+    section: 'administration',
+    kind: 'url',
+  },
   // #6262 Task 13 — the Filament section: the numbers a spool falls back on. Its sync choices
   // (`filament_sync`) are laid out by hand in the section (`HAND_LAID`).
   {

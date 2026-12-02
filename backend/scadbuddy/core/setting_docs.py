@@ -500,6 +500,11 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Temporal UI URL",
             "The Temporal web UI, where render workflows can be inspected. Empty shows no link.",
         ),
+        "trace_url_template": SettingDoc(
+            "Trace URL",
+            "A link to one trace, with {trace_id} where the trace id goes, for example a"
+            " Grafana Explore URL on the Tempo data source. Empty shows no link.",
+        ),
         # -- Filament (#6262) -----------------------------------------------------------
         "filament_sync": SettingDoc(
             "Spools",

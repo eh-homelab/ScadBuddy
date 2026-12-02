@@ -60,6 +60,7 @@ DEFAULTS: dict[str, object] = {
     "media_upload_max_bytes": 1024**3,
     "last_project_id": None,
     "temporal_ui_url": None,
+    "trace_url_template": None,
     "has_render_api_key": False,
     "store_backend": "local",
     "library_backend": "bambuddy",
@@ -613,6 +614,32 @@ def test_a_temporal_ui_url_that_is_not_http_is_a_422(client: TestClient) -> None
     response = client.put("/api/v1/settings", json={"temporal_ui_url": "javascript:alert(1)"})
     assert response.status_code == 422
     assert response.json()["errors"][0]["loc"] == ["body", "temporal_ui_url"]
+
+
+def test_the_trace_url_template_round_trips(client: TestClient, settings: Settings) -> None:
+    url = "https://grafana.lan/explore?trace={trace_id}"
+    body = client.put("/api/v1/settings", json={"trace_url_template": url}).json()
+    assert body["trace_url_template"] == url
+    assert body["sources"]["trace_url_template"] == "stored"
+    assert client.get("/api/v1/settings").json()["trace_url_template"] == url
+    assert read_stored(settings.database_url)["trace_url_template"] == url
+    cleared = client.put("/api/v1/settings", json={"trace_url_template": None}).json()
+    assert cleared["trace_url_template"] is None
+
+
+def test_a_trace_url_template_that_is_not_http_is_a_422(client: TestClient) -> None:
+    response = client.put(
+        "/api/v1/settings", json={"trace_url_template": "javascript:alert({trace_id})"}
+    )
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["loc"] == ["body", "trace_url_template"]
+
+
+def test_a_trace_url_template_without_a_trace_id_is_a_422_naming_it(client: TestClient) -> None:
+    response = client.put("/api/v1/settings", json={"trace_url_template": "https://grafana.lan/"})
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["loc"] == ["body", "trace_url_template"]
+    assert "{trace_id}" in response.text
 
 
 def test_the_render_key_is_write_only(client: TestClient) -> None:

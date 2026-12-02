@@ -747,6 +747,9 @@ class Settings(BaseSettings):
     # SCADBUDDY_TEMPORAL_UI_URL: the Temporal web UI, which Settings → Administration
     # links to (#668). Empty (the default) shows no link.
     temporal_ui_url: str | None = None
+    # SCADBUDDY_TRACE_URL_TEMPLATE: a link to one trace, with {trace_id} where the trace
+    # id goes. Empty (the default) shows no link.
+    trace_url_template: str | None = None
 
     @field_validator("api_internal_url")
     @classmethod
@@ -839,6 +842,25 @@ class Settings(BaseSettings):
             or any(char.isspace() for char in value)
         ):
             raise ValueError(f"SCADBUDDY_TEMPORAL_UI_URL must be an http(s) URL, not {value!r}")
+        return value
+
+    @field_validator("trace_url_template")
+    @classmethod
+    def _trace_url_template_is_http_with_a_trace_id(cls, value: str | None) -> str | None:
+        # It becomes a link on the Activity page, so only an http(s) URL is one.
+        if value is None or not value.strip():
+            return None
+        parts = urlsplit(value)
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.netloc
+            or any(char.isspace() for char in value)
+        ):
+            raise ValueError(f"SCADBUDDY_TRACE_URL_TEMPLATE must be an http(s) URL, not {value!r}")
+        if "{trace_id}" not in value:
+            raise ValueError(
+                "SCADBUDDY_TRACE_URL_TEMPLATE must contain {trace_id}, where the trace id goes"
+            )
         return value
 
     @field_validator(
@@ -1318,6 +1340,7 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "public_url": "live",
         # Read from the store by every GET /settings.
         "temporal_ui_url": "live",
+        "trace_url_template": "live",
         "default_plate": "live",
         # The upload gate asks for the value in effect on every request.
         "media_upload_max_bytes": "live",

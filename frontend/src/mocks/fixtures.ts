@@ -1172,6 +1172,7 @@ export const settingsDefaults = {
   event_log_retention_rows: 0,
   log_level: 'INFO',
   temporal_ui_url: null,
+  trace_url_template: null,
 } as const satisfies Partial<Settings>
 
 export const settingsDeployment: Record<string, unknown> = {

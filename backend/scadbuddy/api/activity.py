@@ -397,13 +397,15 @@ async def activity_facets(
     outputs: OutputsDep,
     printers: PrintersDep,
     since: datetime | None = None,
+    until: datetime | None = None,
 ) -> ActivityFacets:
     """What the filter bar offers: every kind with its facets, the statuses, and the
-    principals, tools and subjects present since ``since`` (default the last 7 days)."""
+    principals, tools and subjects present since ``since`` (default the last 7 days) and
+    before ``until`` when given."""
     _no_nul(request)
-    _unknown(request, frozenset({"since"}))
+    _unknown(request, frozenset({"since", "until"}))
     kinds = await asyncio.to_thread(activity.kinds)
-    counts = await activity.index.counts(since=since)
+    counts = await activity.index.counts(since=since, until=until)
     # Read only when a kind's facet is named by the registry.
     wanted = {f.options for k in kinds.all() for f in k.facets if f.options is not None}
     options: dict[str, list[FacetOption] | None] = {}

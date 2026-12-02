@@ -373,6 +373,8 @@ class SettingsView(BaseModel):
     log_level: str
     #: The Temporal web UI, which Settings → Administration links to (#668).
     temporal_ui_url: str | None = None
+    #: A link to one trace, with {trace_id} where the id goes (the Activity page).
+    trace_url_template: str | None = None
 
     #: Where each env-seeded field's value comes from.
     sources: dict[str, SettingSource] = Field(default_factory=dict)

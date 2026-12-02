@@ -137,6 +137,20 @@ def test_facets_from_data(client: TestClient, seed_activity: SeedActivity) -> No
     assert later["principals"] == []
 
 
+def test_facets_until_counts_only_rows_created_before_it(
+    client: TestClient, seed_activity: SeedActivity
+) -> None:
+    seed_activity(id="render:a", principal="token:t1")
+    before = client.get(
+        "/api/v1/activity/facets",
+        params={"since": "2000-01-01T00:00:00Z", "until": "2000-06-01T00:00:00Z"},
+    )
+    assert before.status_code == 200
+    assert before.json()["principals"] == []
+    after = client.get("/api/v1/activity/facets", params={"until": "2999-01-01T00:00:00Z"}).json()
+    assert {"value": "token:t1", "count": 1, "label": None} in after["principals"]
+
+
 def test_the_printer_facet_offers_the_registry_by_name(
     client: TestClient, seed_activity: SeedActivity
 ) -> None:
