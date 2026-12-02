@@ -2,6 +2,7 @@ import { ArrowLeftIcon } from 'lucide-react'
 import type { Batch } from '../../../../lib/batchScan'
 import type { BatchAction } from './BatchReview'
 import { AddPhotos } from './AddPhotos'
+import { AddToInvoice } from './AddToInvoice'
 import { MakeSpools } from './MakeSpools'
 import { SetLocation } from './SetLocation'
 import { Button } from '@/components/ui/button'
@@ -15,6 +16,7 @@ export function BatchActions({ acting, batch, onUpdate, onDone }: { acting: Acti
   if (acting.action === 'make_spools') return <MakeSpools {...props} />
   if (acting.action === 'location') return <SetLocation {...props} />
   if (acting.action === 'photo') return <AddPhotos {...props} />
+  if (acting.action === 'invoice') return <AddToInvoice {...props} />
   return (
     <section aria-label="Batch action" className="flex flex-col gap-3">
       <p className="text-muted-foreground">This action ({acting.action}) is not available yet.</p>
