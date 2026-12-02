@@ -257,6 +257,32 @@ export type DecodedSpool = Schemas['DecodedSpool']
  */
 export const postTagRead = (body: TagReadIn) => request<TagReadResult>(`${BASE}/tags/reads`, json('POST', body))
 
+/** The body of core's OpenPrintTag consumed-weight plan (#8067): the tag's memory as the app read it. */
+export interface ConsumedWeightIn {
+  uid: string
+  spool_id: string
+  memory_hex: string
+  block_size: number
+}
+
+/**
+ * Core's plan (`tools/go/core/internal/tagreads` `consumed.go`, typed by hand because Python's
+ * spec has no such route): the aux blocks that change, each with the bytes it holds and the
+ * bytes it gets. No writes means the tag already holds the weight.
+ */
+export interface ConsumedWeightPlan {
+  tag_id: string
+  consumed_weight_g: number
+  previous_consumed_weight_g: number | null
+  block_size: number
+  aux_first_block: number
+  aux_last_block: number
+  writes: { block: number; old_hex: string; new_hex: string }[]
+}
+
+export const planConsumedWeight = (body: ConsumedWeightIn) =>
+  request<ConsumedWeightPlan>(`${BASE}/tags/openprinttag/consumed-weight`, json('POST', body))
+
 export type TagBackup = Schemas['TagBackup']
 export type TagBackupIn = Schemas['TagBackupIn']
 export type TagRecords = Schemas['TagRecords']
@@ -632,6 +658,21 @@ export const listTags = (options: { includeUnbound?: boolean } = {}) =>
   request<TagRow[]>(`${BASE}/tags${query({ include_unbound: options.includeUnbound || undefined })}`)
 
 export const getTag = (id: string) => request<TagDetail>(`${BASE}/tags/${seg(id)}`)
+
+/**
+ * #8271 — a tag's raw dump: the `tag_dump` blob its `raw_blob` names, as the blob store holds it.
+ * The route is core's (Go, `internal/tagreads/dump.go`), so its shape is written here by hand.
+ * Key trailers (blocks 3, 7, … 63) are never stored; `missing_blocks` are data blocks not read.
+ */
+export interface TagDump {
+  format: string
+  uid: string
+  tag_type: string | null
+  blocks: { index: number; data_hex: string }[]
+  missing_blocks: number[]
+}
+
+export const getTagDump = (id: string) => request<TagDump>(`${BASE}/tags/${seg(id)}/dump`)
 
 /** A page of the ledger, newest first; pass `next_cursor` back as `cursor`. */
 export const listEvents = (filters: EventQuery = {}) => request<EventPage>(`${BASE}/events${query(filters)}`)

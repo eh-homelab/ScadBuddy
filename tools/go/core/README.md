@@ -12,15 +12,16 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_CORE_CRUD_LISTEN` | none | The CRUD port (`:8082`): only the CRUD routes, the service-token exchange and `/healthz`, as `crud/listener.py` |
 | `SCADBUDDY_CORE_CRUD_UPSTREAM` | required with the CRUD port | Python's own CRUD listener (`http://127.0.0.1:<SCADBUDDY_CRUD_PORT>`): what the CRUD port does not answer goes there, never to the full API |
 | `SCADBUDDY_CORE_TRUSTED_PROXIES` | none | Proxies whose `X-Forwarded-For` is believed, as `SCADBUDDY_TRUSTED_PROXIES` reads them |
-| `SCADBUDDY_CORE_FLEET_URL` | none | The fleet server (`http://scadbuddy-fleet:8080`). Set, core forwards the Fleet page's `GET /fleet/api/sessions`, `GET /fleet/api/rotations` and `POST /fleet/api/continue` to its `/api/…` routes, so the page works on every host that reaches core, not only the LAN host (`fleet_proxy.go`). Only a person signed in themselves, with `X-ScadBuddy-Request: 1`, is forwarded, in every auth mode; the forward carries no cookie or `Authorization`, and a body over 64 KiB is a 413. Every such person sees and may continue every machine's sessions, not only their own (the owner's decision of 2026-12-01; the fleet's README, "Binary"). Unset, those paths go on to Python. A value that is not an `http://` or `https://` URL stops the start |
+| `SCADBUDDY_CORE_FLEET_URL` | none | The fleet server (`http://scadbuddy-fleet:8080`). Set, core forwards the Fleet page's `GET /fleet/api/sessions`, `GET /fleet/api/rotations`, `POST /fleet/api/continue`, `GET /fleet/api/channels` and `GET /fleet/api/messages` to its `/api/…` routes, so the page works on every host that reaches core, not only the LAN host (`fleet_proxy.go`). Only a caller of the class `person` (a person signed in themselves, or a caller the setting `person_routes_also_allow` names: "The person class"), with `X-ScadBuddy-Request: 1`, is forwarded, in every auth mode; the forward carries no cookie or `Authorization`, and a body over 64 KiB is a 413. Every such person sees and may continue every machine's sessions, not only their own (the owner's decision of 2026-12-01; the fleet's README, "Binary"). Unset, those paths go on to Python. A value that is not an `http://` or `https://` URL stops the start |
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
-| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
+| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `fleet-logins`, it is optional too: without it an expired tmux send's text is cleared only by a request. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES` | `devices` | The task queue of core's devices worker, which runs the device calls' retention when the area `devices` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Retention (#8251)") |
+| `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET` | `fleet` | The task queue of core's fleet worker, which clears the texts of expired tmux sends every 5 minutes when the area `fleet-logins` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set (#9527) |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY` | `library` | Python's own variable (`core/settings.py` `temporal_task_queue_library`): the queue the preset writes' activities run on |
 | `SCADBUDDY_ORDERS_CURRENCY` | `USD` | The shop's currency when the setting `orders_currency` has no row (a lot's cost is in it) |
 
@@ -238,6 +239,10 @@ The cursor's row lock lets one replica apply at a time.
   the import is on.
 - `inventory.Cost` (`internal/costing`) prices each group. With no `price_book_spool_cost`
   row, `SCADBUDDY_PRICE_BOOK_SPOOL_COST` (`average` or `newest`) decides, else `average`.
+  A query with `grams` (a plain decimal) is a use: it names one spool and no `keep`, an
+  archived spool counts, and its answer's `cost` is those grams at its `cost_per_kg`, 4
+  places, half to even. The order costs read prices the spools that printed an attempt
+  this way (`backend/scadbuddy/orders/costs.py`, "Prints").
 - `SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG` takes a plain decimal of 0 or more.
 - A bad value in any of these variables refuses core's start.
 
@@ -246,7 +251,10 @@ Area `fleet` (`internal/fleet`) is caller `fleet`'s (scope `crud.fleet`), under
 `DELETE /channels/{name}/members/{session_id}` (`{name}` is a plain name, or `~` and the
 unpadded base64url of any name; a GitHub reference must take that form, because its `/` and `#` would need escapes, and the router
 leaves a path with an escape in it to Python; a bad `~` segment is a 422), `GET
-/agents/{session_id}/channels`, `POST /messages`, `GET /agents/{session_id}/inbox`, `PUT /agents/{session_id}/cursor`. A send publishes
+/agents/{session_id}/channels`, `POST /messages`, `GET /agents/{session_id}/inbox`, `PUT /agents/{session_id}/cursor`, and a person's read of
+fleet chat (#9465, `internal/fleet/chat.go`), which reads as no agent: `GET /channels` (each channel's members' handles and its newest
+message's `last_seq` and `last_sent_at`, null with none; the newest first) and `GET /channels/{name}/messages` (the newest first, below
+`before` when given, paged as the inbox: `limit` and the 4 MiB text cap; an unknown channel is a 404 `unknown-channel`). A send publishes
 `fleet.message` after its commit. An inbox page holds up to `limit` messages (50 by
 default, at most 200) and at most 4 MiB of message text: it stops before the message that
 would pass 4 MiB, always holds at least one, and then says `more`; the cursor moves only past
@@ -648,10 +656,60 @@ requested_at, ran_at, pending}`. `GET /api/v1/fleet/rescans` (class `person`) an
 
 The machine's own fleet token or proof reads its request with `GET
 …/fleet-rotator/machines/{machine_id}/rescan` (the same object; a read with no row lock, as
-fleetd sends it every `--interval`) and records that it ran it with `POST
+fleetd sends it every `--interval`; it also clears expired sends' texts, "tmux commands") and records that it ran it with `POST
 …/fleet-rotator/machines/{machine_id}/rescan {seq}`, which sets `rescan_done_seq` and
 `rescan_ran_at`. A `seq` already recorded changes nothing; a `seq` past `rescan_seq` is 409
 `unknown-rescan`. Another machine's token is 403, as on the other rotator routes.
+
+### tmux commands
+
+A person starts Claude Code in a tmux session on a fleet machine, or types into a session's tmux
+pane, through a queue of commands that the machine's fleetd runs (#9413, `internal/fleet/tmux.go`,
+migration `20261201T1540Z_fleet_tmux_commands.sql`, spec
+`docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`). Four stored settings gate it,
+each off by default and changed only by a person (Settings → Administration):
+`fleet_tmux_spawn`, `fleet_tmux_send`, `fleet_tmux_any_person` (any person may command any
+machine; else only the person whose token registered it, 403 `tmux-not-allowed`) and
+`fleet_remote_control_after_rotation`. A command while its setting is off is 409 `tmux-off`.
+
+- `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions {dir}` (class `person`): `dir` must be
+  one of the machine's known directories (each `cwd` and `worktree_root` of its session rows,
+  newest first; 422 `unknown-dir`). Core names the tmux session `fleet-<8 hex>`. Audit
+  `fleet.tmux-spawn`.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-send {machine_id, text}` (class `person`): the
+  session needs a live row on that machine with a `tmux_pane` (422 `not-in-tmux`; no row 404
+  `unknown-session`). `SendTextProblem` refuses a blank text and every control character but a
+  new line and a tab. Audit `fleet.tmux-send` with the text's length and SHA-256, never the text.
+- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, commandable, machines: [{machine_id, dirs}],
+  panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
+  the machines the person may command (their token registered it, or `fleet_tmux_any_person`
+  is on), the newest commands with no text and the last week's Remote Control results.
+
+A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
+command's state reads `expired` when it waited `commandMaxAge` (5 minutes) unclaimed, and
+`lost` when fleetd claimed it and sent no result in that time. Its machine's own token or proof
+reads them on the `fleet-rotator` routes: the rescan read answers `commands`, the count of
+pending ones; `GET …/machines/{machine_id}/commands` lists them with no text; `POST
+…/commands/{id}/claim` moves a pending one to `claimed` and answers a send's text once, clearing
+it from the row (409 `not-pending` for any other; 409 `tmux-off`, and the command `failed`, when
+its setting went off meanwhile; 403 `tmux-not-allowed`, and the command `failed`, when the person
+who asked no longer passes the person check: their token no longer registered the machine and
+`fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session}`
+records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`). An
+expired send's text, any machine's, is cleared at each enqueue, each list of commands, each
+fleetd rescan read and each `GET /api/v1/fleet/tmux` (`clearExpiredTexts`). The same clearing is
+the activity `fleet.clear_expired_texts` (#9527, `internal/fleet/text_expiry.go`), in the workflow
+`FleetTextExpiry`, which the Schedule `scadbuddy-fleet-text-expiry-<queue>` starts every 5 minutes
+(`TextExpiryEvery`) on core's fleet worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`). Core
+makes or updates that Schedule at each start, with the area `fleet-logins` and
+`SCADBUDDY_TEMPORAL_ADDRESS`. So a text stays at most 5 minutes past its expiry, plus one run's
+time, whether or not a fleetd polls or someone reads the Fleet page.
+
+The session `PUT` takes `tmux_pane` (`%` and digits); an ended row clears it. `PUT
+…/rotations/{id}/remote-control {sessions: [{session_id, result, at}]}` merges fleetd's
+`/remote-control` results (`sent`, `not-in-tmux`, `failed`) into `fleet_rotations.remote_control`
+by session and audits `fleet.remote-control`. The settings answer (`GET …/settings`) carries
+`remote_control_after_rotation`.
 
 A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
 with `live: false` is a session whose process has ended, which fleetd found only by its
@@ -762,24 +820,91 @@ sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessi
 `fleet-rotator` is 422 `write-only`). fleetd never sends the mark, and nothing it does depends on it.
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
 
+#### The session page's reads (#9414)
+
+The same readers (class `fleet.transcripts`) read a session as the Fleet session page shows it
+(`internal/fleet/session.go`, `sessionlog.go`, `touches.go`). Another person's session is 404
+`unknown-session` (or `unknown-file`).
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end` |
+| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, credential_id, credential, live, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
+| `GET /api/v1/fleet/sessions/{session_id}/touches/edits?file=` | `{session_id, file, edits: [{path, tool, old, new, truncated, at, source, cursor, tool_use_id}], complete}`: the changes the Edit, MultiEdit, Write and NotebookEdit calls asked for of `file`, oldest first, from their input (a Write's `old` is empty), read from the transcripts that edited it. At most 200 changes and 64 MiB of transcript; `complete` is false when it stopped early |
+
+An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
+the session was busy), `assistant` (`text`; thinking is left out), `tool_call` (`tool_use_id`,
+`name`, `summary`: the command's first line, the file, the pattern or the description; `edits`
+for an editing call), `tool_result` (`tool_use_id`, `text` capped at 2 KiB, `is_error`, and
+`subagent: {agent_id, path}` when the call started a subagent, matched by the result's
+`toolUseResult.agentId`) and `notice` (a compaction). Every other line is left out. Texts are
+capped (`truncated`) and redacted: core holds no list of a session's secrets, so `redact.go`
+`shapes` replaces the shapes credentials have (provider keys and tokens by their prefixes,
+ScadBuddy's own token prefixes, JSON Web Tokens, private key blocks, an Authorization header's
+value, and a value whose key names a secret) with `[redacted]`. A secret of another shape is not
+found; the raw bytes of `files/content` and `files/urls` are not redacted.
+
+The touches index (migration `20261201T1602Z_fleet_session_touches`) keeps, per session, each
+path a Read, Edit, Write, MultiEdit or NotebookEdit named and each file operand of a Bash
+command beyond doubt (`sessionlog.go` `bashPaths`: a command of `fileCommands`, a word with no
+quote, glob, variable or redirection, and a slash or a dot), with the tool, a count and the
+first and last time
+(`fleet_session_touches`, no file bytes), and each `owner/repo#N` or GitHub issue or pull
+request URL a person's message, the assistant's text, a Bash command or a pull-request link
+entry named (`fleet_session_refs`). Each transcript chunk is counted once, by its blob key
+(`fleet_session_indexed_chunks`): its commit counts it after it answers, off the request, and
+the touches read first counts up to 4 chunks of the session that no count reached and answers
+how many remain (`pending_chunks`). That read is the backfill of the chunks stored before the
+migration, one session at a time as it is opened. A transcript rewritten as a new generation is
+counted again.
+
+Each commit (a transcript chunk or a file) publishes the bus event `fleet.session_files`
+`{session_id, path, generation, uploaded_bytes}` on the topic `fleet:session:<session_id>`,
+after the commit. The realtime socket (`internal/realtime/fleet.go`) lets a person signed in
+themselves follow that topic for a session of theirs only, read at each subscribe, and, while
+the person routes' `anonymous` entry is on ("The person class"), an anonymous socket from
+ScadBuddy's own origin the stored principal's sessions; a token's or
+a device's socket follows none. It counts against the same per-frame cap as a device call's
+topic (`MaxCallTopics`).
+
 ### The person class
 
 A `person` route takes a person signed in themselves (`auth.Caller.SignedIn`: a `login` or
 `break_glass` session cookie, or a front-door caller, #9444, with `X-ScadBuddy-Request: 1`). On a route whose `auth.Route` sets `PersonAlso` (the fleet
 routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, `fleet`
-`RescanPublic` and `Files.Public`), the stored setting `person_routes_also_allow` (#9412,
-Settings → Administration; empty by default) may also name `delegated` (a delegated session: the
-browser the assistant drives for its person) and `write_token` (a person's access token of scope
-`write`). Every other `person` route, Python's among them, ignores the setting.
-No value lets an anonymous caller, a service, or a `read`, `fleet` or `transcripts` token
-through. The rule is `internal/auth/person.go` (`PassesPerson`, read by `WouldRefuse`), held to
+`RescanPublic` and `Files.Public`, and the Fleet page's forward `fleetProxy`), the stored setting
+`person_routes_also_allow` (#9412, Settings → Administration; empty by default) may also name
+`delegated` (a delegated session: the browser the assistant drives for its person),
+`write_token` (a person's access token of scope `write`) and `anonymous` (#9453: a caller with
+no credential). Every other `person` route, Python's among them, ignores the setting.
+No value lets a service, or a `read`, `fleet` or `transcripts` token through.
+
+An anonymous caller passes only as the principal the stored setting `person_routes_anonymous_as`
+names (a JSON string). No client writes it: Python's settings route (`api/settings.py`
+`_person_routes_by_a_person`) stores the principal of the person signed in themselves who saves
+`anonymous` (a break-glass session's is `user:break-glass#break-glass`, which on prod owns the
+fleet tokens: measured with psql on 2026-12-01), clears it when `anonymous` goes, and refuses
+either setting to every other caller, an anonymous one included, so the allowance never widens
+itself. With no such principal, `anonymous` lets no one through. The gate (`Resolver.personCaller`) puts that principal on the anonymous caller of a
+route that sets `PersonAlso`, and only when the request carries `X-ScadBuddy-Request: 1` or the
+route is a scriptless GET, so another site's page cannot act as it. The `fleet.transcripts` read
+routes (`Files.Public`'s reads) set `PersonAlso` too, and `fleet` `readers` takes their reader
+from `auth.FleetReader`: a person signed in themselves, their `transcripts` token, or that
+anonymous caller. The realtime socket reads the same two settings with `Resolver.AnonymousAs`
+for an anonymous handshake whose `Origin` is exactly the public URL's origin or a
+`SCADBUDDY_ALLOWED_ORIGINS` entry (`ownOrigin`; the socket's loopback shortcut does not apply; a socket carries no request
+header; `realtime.Socket.anonymousReader`), and again at each `settings.changed` and resync,
+when a changed or withdrawn principal drops every `fleet:session:` topic it followed
+(`anonymousReaderLive`). Anyone who reaches core past the front
+door then has that principal's fleet powers; nothing else changes for an anonymous caller. The rule is `internal/auth/person.go` (`PassesPerson`, read by `WouldRefuse`), held to
 Python's `auth/routes.py` `would_refuse` by `backend/tests/fixtures/auth-vectors.json`
 (`person_also`). The gate reads the setting only for the caller of a route that sets
 `PersonAlso` when an entry names that caller, and puts it on the request (`PersonAlsoOf`). The fleet routes' own checks (`fleet`
 `person`, `fleet_logins`, `fleet_forget`) use the same rule. The route acts for the caller's
-principal (a token's owner, the delegated session's person), and the fleet's audit rows name the
-caller in `principal_label`: the principal, `write token <id> of <principal>`, or `delegated
-session of <principal>`.
+principal (a token's owner, the delegated session's person, the anonymous caller's named
+principal), and the fleet's audit rows name the caller in `principal_label`: the principal,
+`write token <id> of <principal>`, `delegated session of <principal>`, or `anonymous caller acting
+as <principal>`.
 
 Area `blobs` † (`internal/blobstore`, #7958) is a shared area: any service credential whose scopes
 hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`. Only the render worker holds that
@@ -985,8 +1110,15 @@ trailer, decodes the tag with `internal/bambutag`, stores the dump as a `tag_dum
 transaction finds or makes the tag by tray UUID and UID (`filament_tag_uids`), folds a UID-only
 tag of the same tray into it, and appends a `filament_tag_reads` row. Then it forwards a UID-only
 read to Python, which writes the last-seen, the bind and the answer, and adds `bambu`,
-`tag_read_id`, `dump_key` and, for a tag with no spool, `draft` and `candidates` (#8633). Any other body goes to Python
-unchanged (with `image` and `location` taken off), and an answered tag gets its history row after.
+`tag_read_id`, `dump_key` and, for a tag with no spool, `draft` and `candidates` (#8633).
+The draft carries the tag's Bambu colour code (#8271): core asks Python's `GET
+/api/v1/filament/bambu-colour-codes?fila_id=&rgba=` (the table is a file of the API's image)
+for the one code of the tag's material ID whose colours begin with the tag's colours, alpha
+dropped, and puts it in the draft's `properties.colour_code`, with the table's name as
+`colour_name`. Any answer but a 200 with a code leaves both out. Any other body goes to Python
+unchanged (with `image` and `location` taken off), and an answered tag gets its history row after
+and, when Python answers `bind_or_create`, `candidates` from Python's `decoded` material and
+`rgba` and its `draft` (#8472).
 A read of either kind writes no history row (nor, for MIFARE, a `raw_blob` or a hold) when the
 body says `tap: false` (a page's lookup of a tag it read before) or binds a spool
 (`bind_spool_id`, the page binding a tag it just read). Core's own refusals of a MIFARE read,
@@ -996,24 +1128,37 @@ anything. A bound tag that gains a tray UUID (set on it, or by a fold) is queued
 A MIFARE read makes its tag `bambu_mifare` only when it decodes to a tray UUID or a filament type.
 A read's source is the caller's: an access token or a service credential is `agent`.
 `image` (a committed `scan_image` blob) and `location` are checked and stored on the row.
-`candidates` (`candidates.go`, #8633) are at most 10 unarchived spools, ranked by
-`internal/unknowntrays` `RankBy`, the unknown-trays rank with the tag's signals compared first:
+`candidates` (`candidates.go`, #8633, #8472) are at most `unknowntrays.CandidateLimit`
+unarchived spools, ranked by `internal/unknowntrays` `RankBy`, the unknown-trays rank with the
+tag's signals compared first: the spool of the tag's own latest ended binding (`last_bound`),
 the spool was seen with the tag's tray UUID (a binding of a tag with that tray UUID, ended or
 not, which is where the Bambuddy pull's tags land too, or a printer's latest
 `printer_reports` row that shows the tray UUID in the AMS tray the spool is placed in; the
-ledger's `loaded` and `ams_reading` events carry no tray UUID), the spool holds no tag, and,
-for a spool of the tag's material, the draft's subtype and the tag's label weight. While a
+ledger's `loaded` and `ams_reading` events carry no tray UUID), the spool's type has a slicer
+preset (`filament_spool_type_presets.slicer_filament`) for the tag's Bambu code and the spool
+has the tag's colour (`same_code`), the spool is of the tag's material and colour
+(`same_colour`, CIEDE2000 distance 0), the spool holds no tag, and,
+for a spool of the tag's material, the draft's subtype and the tag's label weight. A tag that
+gives no material and no colour lists only the spools with `last_bound` or `tray_uuid_seen`. While a
 spool of the tag's material exists, the no-tag tier counts only for spools of that material;
 `no_tag` stays in the reasons of every untagged spool. The rank reads the draft's
 `subtype_id` and `label_weight_g` each on its own (a weight of `1000.0` is 1000 g), and a field
 of another shape is none, logged at debug level. Then come
 the rank's own tiers: unplaced, the same material, the nearest colour (CIEDE2000), the number.
 Each candidate is the unknown-trays candidate plus `reasons`, strongest first, from
-`tray_uuid_seen`, `no_tag`, `same_subtype`, `same_weight`, `unplaced`, `same_material` and
-`colour_close` (within `bambuddy/trays.py` `CLOSE_COLOUR`, 20). A failed read of them is
-logged, and the answer has no `candidates`.
+`last_bound`, `tray_uuid_seen`, `same_code`, `same_colour`, `no_tag`, `same_subtype`,
+`same_weight`, `unplaced`, `same_material` and `colour_close` (within `bambuddy/trays.py`
+`CLOSE_COLOUR`, 20), plus `unbound_at` (set on the `last_bound` spool) and `in_tray` (the
+printer id, printer name and `TrayLabel` slot of the AMS tray that is the spool's place, else
+null). A failed read of them is logged, and the answer has no `candidates`.
 `Reads.RecordMifare(ctx, body, actor, source)` is the same write for a Go caller (#8157). With
 the area off, Python answers a MIFARE read 503 `mifare_needs_core`.
+`GET /api/v1/filament/tags/{id}/dump` (class `api`, #8271) answers the tag's raw dump, the
+`tag_dump` blob its `raw_blob` names, as stored: JSON of the UID and the data blocks as hex
+(format `scadbuddy.mifare_classic_1k.v1`). It opens only that key, and only a blob of kind
+`tag_dump`: 404 `tag_not_found` for no tag, 404 `no_dump` for a tag with no dump (or a
+`raw_blob` that names another kind), 503 `store_not_configured` when the store is not S3. With
+the area off, Python has no such route (404).
 A body with a `read_id` that is not null (#8244) names a paired device's read in place of `uid`, `tag_type`,
 `records` and `mifare_blocks` (with any of them not null, or a `records` that is not empty, it is a 422 `device_read_invalid`, as is a photo read). Core loads the
 read (`devices.Store.OwnRead`: a read of a device the caller does not own is a 404
@@ -1027,6 +1172,56 @@ idempotent: a second post of the same read answers the first row's `tag_read_id`
 second row, but the rest runs again (Python's answer and last-seen mark, the tag's update), and
 an `image` sent with it is not kept. With the area off, Python answers a `read_id` 503
 `device_read_needs_core`.
+
+`internal/openprinttag` (#8067) decodes an OpenPrintTag tag, after the
+[specification @ 9794821](https://github.com/OpenPrintTag/openprinttag-specification/tree/979482192cd38f98066d4e64377c224d47810b14)
+([data format](https://github.com/OpenPrintTag/openprinttag-specification/blob/979482192cd38f98066d4e64377c224d47810b14/docs_src/nfc_data_format.md)):
+the NDEF record of media type `application/vnd.openprinttag` in a tag's memory, or the
+record's payload alone, its meta map, and its main and aux CBOR maps. It has its own bounded
+CBOR reader (a depth limit, an item limit and the 512-byte section limit). Its `Tag` JSON uses
+the specification's field names, gives each enum as its name and `<name>_id`, gives colours as
+`#RRGGBBAA`, and lists the keys it does not know (`unknown_keys`) and the fields that do not
+decode (`invalid_fields`). A broken aux region sets `aux_corrupt` and keeps the main fields.
+`SetConsumed` plans a write of the aux `consumed_weight` (key 0). It keeps the bytes of every
+other aux item and the map's definite or indefinite form, and answers only the blocks of the
+aux region that change, each with its old and new bytes. It is pure, as `internal/bambutag`
+is. `testdata/` holds the specification's encode/decode vectors, and a change bumps
+`DecoderVersion`.
+After Python answers an NDEF read, area `filament-tag-reads` looks for that record in the
+answer's records (`openprinttag.go`). When it decodes, the answer gets `openprinttag`. A read
+that writes a history row also stores the record's payload as a `tag_dump` blob (format
+`scadbuddy.openprinttag.v1`: the UID, the tag type and `payload_hex`) that the row holds, with
+the decoded tag as the row's decoded fields. A payload that does not decode is stored too. For
+a tag no spool holds, a null `draft` from Python becomes a draft from the decoded fields (the
+catalog's material, the brand, the colour, the diameter, the nozzle range, the drying and the
+label weight), and `candidates` take the
+tag's material and colour.
+`POST /api/v1/filament/tags/openprinttag/consumed-weight` (`consumed.go`, the same area) plans
+the write of a spool's used weight to its tag. The phone app makes the write. The body is
+`uid` (16 hex digits, Android's order), `spool_id`, `memory_hex` (the tag's memory as the app
+read it, at most 8 KiB) and `block_size` (1 to 32). The spool must hold the tag by an open
+binding (404 `tag_not_found`, 409 `tag_not_on_spool`). The weight used is the full net
+weight less the spool's `grams_left`, in whole grams, from 0 to the full weight (409
+`spool_weight_unknown`). The full net weight is the tag's (actual, else nominal) when it is a
+finite number above 0 and at most 1e6 g (`consumed.go` `fullWeightMax`), else the spool's
+`label_weight_g` under the same rule (`consumedFrom`); 409 `no_full_weight` when neither is. A tag that core cannot plan for is a 422: `openprinttag_unreadable`,
+`no_aux_region`, `aux_unreadable` or `aux_full`. A body of the wrong shape is a 422
+`openprinttag_invalid`. The answer holds `consumed_weight_g`, `previous_consumed_weight_g`,
+`block_size`, `aux_first_block`, `aux_last_block` and `writes` (`block`, `old_hex`,
+`new_hex`). No writes means that the tag already holds the weight. The write is not in the
+tag's history. With the area off, Python answers the route 404.
+
+The area also serves the read history (#8271, `history.go`, `Reads.History`), class `api`, GET
+only: `/api/v1/filament/tags/{id}/reads` (a tag's `filament_tag_reads` rows, newest first, at most
+`limit`, default 50, 1 to 200, those older than the read `before`; `{"reads": [...]}` without
+`decoded`; 404 `tag_not_found`), `/api/v1/filament/tag-reads/{id}` (one read with `decoded`; 404
+`tag_read_not_found`), `/api/v1/filament/tag-reads/{id}/image` (its photo, the `scan_image` blob
+`image_key` names, with its media type; scriptless, for an `<img>`; 404 `no_image`) and
+`/api/v1/filament/tag-reads/{id}/dump` (its `tag_dump` blob, as stored; 404 `no_dump`). A
+read's `image` and `location` go only to the caller whose actor (`actorOf`) is the row's
+`actor`, never to a service (one agent credential serves every person); for any other caller
+both are null and `withheld` is true, and the photo is a 404. Each route opens only the key its row names, and only a blob of that
+kind. With the area off, Python has none of these routes.
 
 A request that reaches Python carries one `X-Forwarded-For` value: its client, as the trusted
 proxies name it (`core/proxies.py`). So Python runs with `SCADBUDDY_TRUSTED_PROXIES=127.0.0.1`
@@ -1060,6 +1255,7 @@ CORS rule and the app's CSP admit only the storefront), so core takes the photo'
 | `GET /api/v1/scan/scans/{id}/image` | | the photo's bytes with its media type, `nosniff` (scriptless, for an `<img>`) |
 | `POST /api/v1/scan/scans/{id}/decode` | | the scan, decoded again |
 | `DELETE /api/v1/scan/scans/{id}` | | 204: the row and its photo's hold go; the sweep takes the photo after its grace |
+| `POST /api/v1/scan/label-drafts` | `{label?, codes?, key?}`: `label` what a spool's label says (`brand`, `material`, `variant`, `colour_name`, `rgba`, `weight_g`, `diameter_mm`, `nozzle_temp_min`, `nozzle_temp_max`, `bed_temp_min`, `bed_temp_max`, `drying_temp_c`, `drying_hours`), `codes` at most 16 code texts, `key` a `scan_image` blob of the label's photo | a spool draft (#8069, below). With `key`, the photo is decoded and recorded as a scan (source `file`), as `POST /api/v1/scan/codes` does, with its 404 and 503 |
 
 A scan is `{id, at, source, actor, image: {key, media_type}, width, height, codes, error, location,
 decoded_at}`. Each of `codes` is `{format, text, resolved}`: `format` as the browser's
@@ -1068,7 +1264,13 @@ decoded_at}`. Each of `codes` is `{format, text, resolved}`: `format` as the bro
 in `GET /api/v1/codes/{code}`'s shape, or null: a spool label's `scadbuddy:spool:<id>` names its
 spool, a place label's `http(s)://<any host>/x/<code>` or a bare typed code (`L-12`, `S-142`) what
 the code names (`resolve.go` keeps `codes/resolve.py` `PREFIXES`: a new prefix there is one here
-too). Each read resolves again, so an archive since the scan shows. `error` is `image_unreadable`
+too). Any other text of at least 4 characters names the one spool, spool type, place, item or
+item kind whose property value equals it (#8470, `resolveValue`, as `codes/resolve.py`
+`resolve_value`): a text value, or one text of a list, in any case, with 8 to 14 digits compared
+as a GTIN-14. One live match wins over archived ones; several live matches, or no live match and
+several archived ones, name nothing. A text with a typed code's shape that names no row, and a
+`scadbuddy:` text, are never compared. Each read resolves again, so an archive since the scan
+shows. `error` is `image_unreadable`
 or `image_too_large`, else null: the photo's header is read first, and one past 24 MP or 12,000
 pixels on a side is never decoded (a decompression bomb). At most 2 photos decode at once (a 24 MP
 photo is 96 MiB of RGBA); a scan that waits 10 s for a slot is 503 `scan_busy`.
@@ -1081,6 +1283,19 @@ same text (a photo's grain passes an EAN's check digit on about one row in ten).
 transaction, success or not, so the photo is kept until the scan is deleted. `Scans.Record(ctx,
 body, Input)` is a whole scan from bytes for a Go caller (#8157's result route), and
 `Scans.Decode(ctx, key, Input)` one of a stored photo.
+
+A label draft (#8069, `scan/label.go` over `internal/labeldraft`) is a spool for the person to
+confirm, in `SpoolCreate`'s shape; it writes no spool. Each code is resolved first, then read:
+a JSON object (OpenSpool's keys and others, `labeldraft/qr.go` `keys`) fills the label in place
+of its text, a URL is answered as it is and never fetched, and a code that names a spool answers
+`existing`. Each name is matched to the catalog's names and aliases by its key (`key_sql`): the
+same key scores 1, another 1 minus the edit distance over the longer key, and a run of up to four
+of the text's words 0.95 of that. A score of 0.8 is a match, and up to three other rows of 0.5 or
+more are `others`. A spool type of the matched material, brand and subtype whose colour name
+matches, or whose colour is within a CIEDE2000 distance of 5, is the draft's `type_id`, and the
+draft then keeps only the values that differ from the type's. The answer is `{draft, existing,
+label, matches, codes, unmatched, scan_id, image_error}`; `draft` is null when no material or
+type matched.
 
 ### Label printing (#7170)
 
@@ -1478,7 +1693,7 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
 - Inventory invoices: each refusal has a code. Python's 422 `InvoiceRefError` is
   `bad_invoice_ref` (a missing or archived supplier, a missing item or offer, an offer of
   another supplier or item) or `invoice_out_of_range` (a column check); a mixed line tax is
-  422 `mixed_line_tax`, `InvoiceMathError` 422 `invoice_math`, a bad proposed item 422
+  422 `mixed_line_tax`, `money.ErrInvoiceMath` 422 `invoice_math`, a bad proposed item 422
   `bad_proposed_item`. The 409s are `invoice_exists` (with `existing_invoice_id`),
   `invoice_confirmed` and `import_run_changed`; no invoice is 404 `invoice_not_found`.
   A line that adopts more stock rows than it received breaks the CHECK

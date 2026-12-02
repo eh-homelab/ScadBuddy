@@ -2,10 +2,13 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../../api/client'
 import type { OrderItem, Quote, SliceQuoteRequest } from '../../api/types'
+import { verifiedFixDiagnostic } from '../../mocks/analyzers'
+import { setMockAnalyzerDiagnostics } from '../../mocks/features/analyzers'
 import { reset, seedUnitCost } from '../../mocks/features/orders/history'
 import { printersState } from '../../mocks/features/printers'
 import { mockSettings, resetMockState, setMockSettings } from '../../mocks/handlers'
 import { FILAMENT_PETG, FILAMENT_PLA, ITEM_DRAFT, ORDER_DRAFT, item } from '../../mocks/features/orders/state'
+import { acceptTimelapseFix } from '../../test/analyzerFix'
 import { selectOption } from '../../test/select'
 import { readSpec } from '../../test/spec'
 import { renderPage } from '../../test/utils'
@@ -37,7 +40,7 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 2 * CHECK_DEB
 
 vi.mock('../print/PlateScene', () => ({ PlateScene: () => <div data-testid="plate-scene" /> }))
 
-// #4250 — "Slice…" opens the print dialog in its quote mode: the spools slice,
+// #4250 — "Quote from a slice…" opens the print dialog in its quote mode: the spools slice,
 // a price-book filament per slot prices, and Quote posts the item's slice quote.
 describe('QuoteEditor · a quote from a slice (#4250)', () => {
   beforeEach(() => resetMockState())
@@ -80,6 +83,31 @@ describe('QuoteEditor · a quote from a slice (#4250)', () => {
     const linked = printersState().find((row) => row.bambuddy_printer_id === body?.printer_id)
     expect(linked).toBeDefined()
     expect(body?.printer).toBe(linked?.id)
+    // #9492: no fix accepted, none named.
+    expect(body).not.toHaveProperty('accepted_fixes')
+  })
+
+  // #9492 — the quote's slice applies the accepted analyzer fixes and records them, so the
+  // dialog offers the fixes and Quote names the accepted ones.
+  it('offers the analyzer fixes and sends the accepted ones with the quote', async () => {
+    setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
+    const start = vi.fn<(body: SliceQuoteRequest) => Promise<void>>().mockResolvedValue(undefined)
+    const draft = item(ITEM_DRAFT, ORDER_DRAFT, 'draft', { quantity: 2 })
+    const { user } = renderPage(
+      <QuoteEditor orderId={ORDER_DRAFT} itemId={ITEM_DRAFT} currency="USD" exponent={2} quotes={[]} editable onChanged={vi.fn()} item={draft} slice={{ start, dismiss: vi.fn() }} />,
+    )
+    await user.click(screen.getByTestId('quote-from-slice'))
+    const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
+    const slots = await within(dialog).findAllByRole('group', { name: /^Price for slot/ })
+    for (const [index, slot] of slots.entries()) {
+      await priceWith(user, slot, index % 2 === 0 ? /^Bambu PLA/ : /^Bambu PETG/)
+    }
+    const decision = await acceptTimelapseFix(user, dialog)
+    const quote = within(dialog).getByTestId('run-quote')
+    await waitFor(() => expect(quote).toBeEnabled())
+    await user.click(quote)
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    expect(start.mock.calls[0]?.[0].accepted_fixes).toEqual([decision])
   })
 
   it('prices each slot with its spool’s filament, and asks where the book has none', async () => {
@@ -294,7 +322,7 @@ describe('QuoteEditor · a quote from a slice (#4250)', () => {
     expect(dismiss).toHaveBeenCalledTimes(1)
   })
 
-  it('offers Slice… for a design with no output, and says why only when there is no design (#6324)', async () => {
+  it('offers Quote from a slice… for a design with no output, and says why only when there is no design (#6324)', async () => {
     const render = vi.fn<() => Promise<boolean>>().mockResolvedValue(false)
     const editor = (fields: Partial<OrderItem>) => (
       <QuoteEditor
@@ -778,7 +806,7 @@ describe('QuoteEditor · times (#5554)', () => {
   })
 })
 
-// #4673 PR 4 (order operations spec §5.2) — Slice… on the item's design, its inputs
+// #4673 PR 4 (order operations spec §5.2) — Quote from a slice… on the item's design, its inputs
 // editable in place; and the item's print setups, grouped by revision.
 describe('QuoteEditor · print setups (#4673)', () => {
   beforeEach(() => resetMockState())
@@ -859,6 +887,51 @@ describe('QuoteEditor · print setups (#4673)', () => {
     expect(within(current).getByRole('button', { name: 'Accept' })).toBeEnabled()
     expect(within(current).getByTestId('setup-facts')).toHaveTextContent('1 plate · 1h 2m · 12.5 g')
     expect(within(current).getByRole('img', { name: 'Plate 1' })).toHaveAttribute('src', expect.stringContaining(`/quotes/qb/plates/1/thumbnail`))
+  })
+
+  // #9476 — a new quote opens on the last slice quote's setup, not the model's remembered one.
+  it("opens a new quote on the last slice quote's setup", async () => {
+    const start = vi.fn<(body: SliceQuoteRequest) => Promise<void>>().mockResolvedValue(undefined)
+    const draft = item(ITEM_DRAFT, ORDER_DRAFT, 'quoted', { quantity: 2 })
+    const last = {
+      id: 'q-last',
+      order_item_id: ITEM_DRAFT,
+      revision_id: null,
+      created_at: '2026-11-02T00:00:00Z',
+      source: 'slice',
+      accepted: false,
+      plates: [],
+      lines: [],
+      unit_cost_minor: 1,
+      unit_price_minor: 1,
+      quantity: 1,
+      total_minor: 1,
+      created_by: { kind: 'browser' },
+      filament_plan: null,
+      choices: {
+        printer_id: null,
+        printer: null,
+        path: null,
+        choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
+        prime_tower: null,
+        supports: null,
+        print_sequence: 'by object',
+        process_overrides: { skirt_loops: '3' },
+      },
+    } as unknown as Quote
+    const { user } = renderPage(
+      <QuoteEditor orderId={ORDER_DRAFT} itemId={ITEM_DRAFT} currency="USD" exponent={2} quotes={[last]} editable onChanged={vi.fn()} item={draft} slice={{ start, dismiss: vi.fn() }} startSlicing={1} />,
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
+    const slots = await within(dialog).findAllByRole('group', { name: /^Price for slot/ })
+    for (const slot of slots) await priceWith(user, slot, /^Bambu PLA/)
+    const quote = within(dialog).getByTestId('run-quote')
+    await waitFor(() => expect(quote).toBeEnabled())
+    await user.click(quote)
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    const body = start.mock.calls[0]![0]
+    expect(body.choices).toMatchObject({ tier: 'draft' })
+    expect(body).toMatchObject({ print_sequence: 'by object', process_overrides: { skirt_loops: '3' } })
   })
 
   it('names what a setup changed from the accepted one', () => {

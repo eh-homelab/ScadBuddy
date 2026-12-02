@@ -62,3 +62,38 @@ describe('the catalog row’s Properties panel (#8227)', () => {
     expect(await screen.findByLabelText('sheen')).toHaveValue('matte')
   })
 })
+
+describe('how a catalog colour is known (#8070)', () => {
+  it('draws an approximate hex dashed and says how each hex is known', async () => {
+    renderPage(<CatalogList kind="colours" />)
+    const jade = await screen.findByRole('row', { name: /^Jade White/ })
+    expect(within(jade).getByTestId('rgba-swatch')).not.toHaveAttribute('data-approximate')
+    expect(jade).toHaveTextContent("Exact: the maker's own hex")
+    expect(within(row('Hot Pink')).getByTestId('rgba-swatch')).toHaveAttribute('data-approximate', 'true')
+    expect(row('Hot Pink')).toHaveTextContent('Approximate')
+    // A corrected hex keeps the maker's wrong one beside it.
+    expect(row('Translucent Orange')).toHaveTextContent("Exact: corrected, the maker's hex is wrong")
+    expect(row('Translucent Orange')).toHaveTextContent("The maker's wrong hex: #FF8C0080")
+  })
+
+  it('makes a new hex approximate until the person says how it is known, and keeps the maker’s hex on a correction', async () => {
+    const { user } = renderPage(<CatalogList kind="colours" />)
+    await screen.findByRole('row', { name: /^Jade White/ })
+    await user.click(screen.getByRole('button', { name: 'Edit Jade White' }))
+    const form = screen.getByRole('form', { name: 'Edit Jade White' })
+    const basis = within(form).getByRole('combobox', { name: 'How the colour is known' })
+    expect(basis).toHaveTextContent("Exact: the maker's own hex")
+
+    const hex = within(form).getByRole('textbox', { name: 'Colour (hex)' })
+    await user.clear(hex)
+    await user.type(hex, '#F4F4F0')
+    expect(basis).toHaveTextContent('Approximate')
+    await user.click(basis)
+    await user.click(await screen.findByRole('option', { name: "Exact: corrected, the maker's hex is wrong" }))
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Edit Jade White' })).not.toBeInTheDocument())
+    const saved = (await listCatalog('colours')).find((one) => one.name === 'Jade White')!
+    expect([saved.rgba, saved.rgba_basis, saved.vendor_rgba]).toEqual(['#F4F4F0FF', 'corrected', '#FFFFFFFF'])
+  })
+})

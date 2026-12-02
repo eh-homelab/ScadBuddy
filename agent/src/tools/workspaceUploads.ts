@@ -229,8 +229,12 @@ export function streamedForm(
     yield* files.chunks(ws, info.path, info.sha256)
     yield encoder.encode(tail)
   }
-  const iterator = parts()
-  const body = new ReadableStream<Uint8Array>({
+  return { body: streamOf(parts()), contentType: `multipart/form-data; boundary=${boundary}` }
+}
+
+/** A stream that reads `iterator` one part at a time. */
+function streamOf(iterator: AsyncGenerator<Uint8Array>): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const next = await iterator.next()
@@ -244,7 +248,6 @@ export function streamedForm(
       await iterator.return(undefined)
     },
   })
-  return { body, contentType: `multipart/form-data; boundary=${boundary}` }
 }
 
 /**
@@ -262,6 +265,20 @@ export function uploadInit<H extends Record<string, string>>(
 ): { bodySerializer: () => ReadableStream<Uint8Array>; headers: H & { 'Content-Type': string }; duplex: 'half' } {
   const streamed = streamedForm(ctx, info, part, fields)
   return { bodySerializer: () => streamed.body, headers: { ...headers, 'Content-Type': streamed.contentType }, duplex: 'half' }
+}
+
+/**
+ * The openapi-fetch options of ONE send of a workspace file checked by `workspaceFile` as the
+ * whole request body, for a route that takes the bytes alone (`POST /api/v1/scan/images`): the
+ * file streamed with its media type. Call it inside the send, as `uploadInit`.
+ */
+export function rawUploadInit(
+  ctx: ToolContext,
+  info: WorkspaceFileInfo,
+): { bodySerializer: () => ReadableStream<Uint8Array>; headers: { 'Content-Type': string }; duplex: 'half' } {
+  const { files, ws } = storeOf(ctx)
+  const body = streamOf(files.chunks(ws, info.path, info.sha256))
+  return { bodySerializer: () => body, headers: { 'Content-Type': info.mediaType }, duplex: 'half' }
 }
 
 /** The text a text upload sends: given inline, or the workspace file's, decoded. `info` names the file it came from. */

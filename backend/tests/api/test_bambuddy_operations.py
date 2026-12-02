@@ -10,7 +10,6 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -22,137 +21,37 @@ from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.bambuddy import output_reader
-from scadbuddy.bambuddy.print_links import PrintLink
-from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.workflows.problems import OPERATION_UNEXPECTED_DETAIL
-from tests.api.test_print_actions import TIMELAPSE, mock_enqueue
-from tests.api.test_print_history import link, mock_archive, state
+from tests.api.test_print_actions import TIMELAPSE
+from tests.api.test_print_history import link, mock_archive
 from tests.api.test_project_file import project_folder_routes, uploads
 from tests.api.test_send import API, configure, make_output, plate_routes, upload_route
 from tests.api.test_sidebar import PUBLIC
-from tests.bambuddy.conftest import recording
 
 pytestmark = [pytest.mark.requires_postgres, pytest.mark.requires_temporal]
 
 
 @respx.mock
-def test_reprint_with_a_key_twice_queues_once(client: TestClient, model: str) -> None:
+def test_a_refusal_writes_no_operation(client: TestClient, model: str, pg_conninfo: str) -> None:
     configure(client)
     link(client, make_output(client, model), 35)
-    mock_archive(35, printer_id=3, plate_id=2)
-    queue = mock_enqueue(51)
-
-    headers = {"Idempotency-Key": uuid.uuid4().hex}
-    first = client.post("/api/v1/prints/35/reprint", headers=headers)
-    again = client.post("/api/v1/prints/35/reprint", headers=headers)
-
-    assert first.status_code == again.status_code == 201
-    assert first.json() == again.json()
-    assert queue.call_count == 1
-
-
-@respx.mock
-def test_scadbuddys_own_reprint_keeps_its_mark_in_the_queue(client: TestClient, model: str) -> None:
-    """#3741: ScadBuddy's reprint records its queue item as a reprint of the archive's
-    subject, so the queue marks it. Bambuddy's own reprint of the same archive has no
-    such record (`test_farm.py`), so only this one is marked."""
-    configure(client)
-    output_id = make_output(client, model)
-    link(client, output_id, 35)
-    mock_archive(35, printer_id=3, plate_id=2)
-    mock_enqueue(51)
-    queued = {**recording("queue.json")[1], "id": 51, "archive_id": 35, "status": "pending"}
-    bambuddys = {**queued, "id": 52}
-    respx.get(f"{API}/queue/").mock(return_value=httpx.Response(200, json=[queued, bambuddys]))
-
-    reprinted = client.post(
-        "/api/v1/prints/35/reprint", headers={"Idempotency-Key": uuid.uuid4().hex}
+    respx.get(f"{API}/archives/35").mock(return_value=httpx.Response(404))
+    select = respx.post(f"{API}/archives/35/timelapse/select").mock(
+        return_value=httpx.Response(200, json={})
     )
-    assert reprinted.status_code == 201, reprinted.text
-
-    items = {item["id"]: item for item in client.get("/api/v1/farm/queue").json()}
-    mark = items[51]["scadbuddy"]
-    assert mark is not None
-    assert (mark["subject"], mark["output_id"], mark["matched_by"]) == (
-        f"output:{output_id}",
-        output_id,
-        "queue_item",
-    )
-    assert items[52]["scadbuddy"] is None
-    # The reprint is not a send: the output's sends, which its runs and its last print
-    # read, are as they were (#3741 review).
-    links = state(client).print_links
-    assert asyncio.run(links.sends_for(PrintSubject.output(output_id))) == []
-
-
-@respx.mock
-def test_a_library_files_reprint_is_never_a_pending_send(client: TestClient) -> None:
-    """#3741 review: the reprint of a library file's archive is marked in the queue, but
-    it is not a send of the file. A send waits in `pending_library` until its item names
-    an archive it can link. This item names an archive that is linked already, so it
-    would wait for 180 days and take one of the linking pass's slots. It is not the
-    file's last run either."""
-    configure(client)
-    library = PrintSubject.library(89)
-    links = state(client).print_links
-    asyncio.run(
-        links.record(library, PrintLink(archive_id=36, matched_by="queue_item", queue_item_id=50))
-    )
-    mock_archive(36, printer_id=3, plate_id=1)
-    mock_enqueue(53)
-    queued = {**recording("queue.json")[1], "id": 53, "archive_id": 36, "status": "pending"}
-    respx.get(f"{API}/queue/").mock(return_value=httpx.Response(200, json=[queued]))
-
-    reprinted = client.post(
-        "/api/v1/prints/36/reprint", headers={"Idempotency-Key": uuid.uuid4().hex}
-    )
-    assert reprinted.status_code == 201, reprinted.text
-
-    [item] = client.get("/api/v1/farm/queue").json()
-    assert item["scadbuddy"] is not None
-    assert (item["scadbuddy"]["library_file_id"], item["scadbuddy"]["archive_id"]) == (89, 36)
-    assert asyncio.run(links.pending_library(50, max_age=timedelta(days=180))) == []
-    assert asyncio.run(links.last_run(library)) == []
-
-
-@respx.mock
-def test_a_reprint_refusal_writes_no_operation(
-    client: TestClient, model: str, pg_conninfo: str
-) -> None:
-    configure(client)
-    link(client, make_output(client, model), 35)
-    mock_archive(35, printer_id=None)
-    queue = mock_enqueue()
 
     response = client.post(
-        "/api/v1/prints/35/reprint", headers={"Idempotency-Key": uuid.uuid4().hex}
+        "/api/v1/prints/35/timelapse/pull",
+        json={"filename": TIMELAPSE},
+        headers={"Idempotency-Key": uuid.uuid4().hex},
     )
 
     assert response.status_code == 409
-    assert not queue.called
+    assert not select.called
     with psycopg.connect(pg_conninfo) as conn:
         assert conn.execute(
             "SELECT count(*) FROM operations WHERE kind <> 'output_create'"
         ).fetchone() == (0,)
-
-
-@respx.mock
-def test_a_reprint_is_recorded_as_an_operation(
-    client: TestClient, model: str, pg_conninfo: str
-) -> None:
-    configure(client)
-    link(client, make_output(client, model), 35)
-    mock_archive(35, printer_id=3, plate_id=2)
-    mock_enqueue(51)
-
-    client.post("/api/v1/prints/35/reprint", headers={"Idempotency-Key": uuid.uuid4().hex})
-
-    with psycopg.connect(pg_conninfo) as conn:
-        row = conn.execute(
-            "SELECT kind, subject, status, result FROM operations WHERE kind <> 'output_create'"
-        ).fetchone()
-    assert row is not None and row[:3] == ("reprint", "archive:35", "succeeded")
-    assert row[3]["queue_item_id"] == 51
 
 
 @respx.mock
@@ -170,17 +69,21 @@ def test_a_slow_bambuddy_read_in_the_check_is_bambuddys_504_not_an_unexpected_50
         return httpx.Response(200, json={})
 
     respx.get(f"{API}/archives/35").mock(side_effect=slow)
-    queue = mock_enqueue()
+    select = respx.post(f"{API}/archives/35/timelapse/select").mock(
+        return_value=httpx.Response(200, json={})
+    )
 
     began = time.monotonic()
     response = client.post(
-        "/api/v1/prints/35/reprint", headers={"Idempotency-Key": uuid.uuid4().hex}
+        "/api/v1/prints/35/timelapse/pull",
+        json={"filename": TIMELAPSE},
+        headers={"Idempotency-Key": uuid.uuid4().hex},
     )
 
     assert response.status_code == 504, response.text
     assert response.json()["type"].endswith("/bambuddy-unavailable")
     assert time.monotonic() - began < 12
-    assert not queue.called
+    assert not select.called
 
 
 @respx.mock
@@ -222,12 +125,14 @@ def test_a_slow_settings_read_in_the_check_neither_blocks_the_loop_nor_blames_ba
 
     Every read during the request is slow, not only the first: the app's background
     loops read the settings too, and one that read first took the only slow read, so
-    the check read fast and queued the reprint (#7816). The reads wait until the
+    the check read fast and ran the pull (#7816). The reads wait until the
     response is in, so no thread sleeps past the test."""
     configure(client)
     link(client, make_output(client, model), 35)
     mock_archive(35, printer_id=3, plate_id=2)
-    queue = mock_enqueue()
+    select = respx.post(f"{API}/archives/35/timelapse/select").mock(
+        return_value=httpx.Response(200, json={})
+    )
     store = getattr(app.state, STATE_ATTR).settings_store
     real_load = store.load
     on_loop: list[bool] = []
@@ -247,7 +152,9 @@ def test_a_slow_settings_read_in_the_check_neither_blocks_the_loop_nor_blames_ba
     began = time.monotonic()
     try:
         response = client.post(
-            "/api/v1/prints/35/reprint", headers={"Idempotency-Key": uuid.uuid4().hex}
+            "/api/v1/prints/35/timelapse/pull",
+            json={"filename": TIMELAPSE},
+            headers={"Idempotency-Key": uuid.uuid4().hex},
         )
     finally:
         answered.set()
@@ -258,7 +165,7 @@ def test_a_slow_settings_read_in_the_check_neither_blocks_the_loop_nor_blames_ba
     assert problem["detail"] == "the check did not finish within 6s; nothing was done"
     assert time.monotonic() - began < 12
     assert on_loop and not any(on_loop)
-    assert not queue.called
+    assert not select.called
 
 
 # --- every Bambuddy kind (review #1063 7) ----------------------------------------
@@ -313,12 +220,6 @@ def _attach_project(client: TestClient, model: str) -> Case:
     )
 
 
-def _reprint(client: TestClient, model: str) -> Case:
-    link(client, make_output(client, model), 35)
-    mock_archive(35, printer_id=3, plate_id=2)
-    return Case("/api/v1/prints/35/reprint", None, mock_enqueue(51), status=201)
-
-
 def _timelapse_pull(client: TestClient, model: str) -> Case:
     link(client, make_output(client, model), 35)
     mock_archive(35)
@@ -354,7 +255,6 @@ KINDS: dict[str, Callable[[TestClient, str], Case]] = {
     "project_file": _project_file,
     "create_project": _create_project,
     "attach_project": _attach_project,
-    "reprint": _reprint,
     "timelapse_pull": _timelapse_pull,
     "register_sidebar": _register_sidebar,
 }

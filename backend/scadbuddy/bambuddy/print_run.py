@@ -120,9 +120,11 @@ from scadbuddy.bambuddy.prime_tower import (
     not_resliced,
     prime_tower_overrides,
     prime_tower_warnings,
+    slice_no_sparse,
     template_keys_dropped,
     tower_asked,
     tower_dropped,
+    tower_overrides,
 )
 from scadbuddy.bambuddy.print_source import (
     FilamentReader,
@@ -317,6 +319,10 @@ SPOOL_PRESET_READS = 4
 #: How a run reaches its printer (#3823, plan Task 8).
 RunPath = Literal["bambuddy", "native"]
 
+#: An accepted analyzer fix, by the decision id ``POST /analyzers/fixes/apply`` answered
+#: (#284). A slice quote takes them too (``orders/quote.py`` ``SliceQuoteRequest``).
+FixId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
 
 class PrintRunRequest(BaseModel):
     """The print dialog's choices (spec 2026-09-27 §2, §4): spools, nozzles, quality and
@@ -392,9 +398,7 @@ class PrintRunRequest(BaseModel):
     #: longer accepted for it, or whose diff changed, refuses the print (409
     #: ``analyzer-fix-stale``). Only verified targets land (``analyzers/apply.py``): the
     #: options overlay and the request's own choices, over what the request sent.
-    accepted_fixes: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(
-        default_factory=list, max_length=32
-    )
+    accepted_fixes: list[FixId] = Field(default_factory=list, max_length=32)
     #: How this print reaches its printer (#5352), over the row's own choice. Omitted is
     #: today's choice: the stored backends and the printer row decide (`run_route`).
     #: ``bambuddy`` queues it through Bambuddy, with its project and every option, even
@@ -626,6 +630,35 @@ class RackPickView(BaseModel):
     options: list[RackOption] = Field(default_factory=list)
 
 
+class RecordedChoices(BaseModel):
+    """The choices of a run's request that its result does not hold otherwise (#9480):
+    the spools, nozzles, quality, options, sequence, profiles, supports and tower. The
+    print record's Print again opens the print dialog on them (`api/print_history.py`
+    `PrintAgain`). The printer, project and folder are the result's own fields, and the
+    slicer settings are ``part_settings``, ``process_overrides`` and
+    ``filament_settings``."""
+
+    filament_plan: FilamentPlan
+    choices: PrintChoices
+    options: PrintOptions = Field(default_factory=PrintOptions)
+    print_sequence: PrintSequence | None = None
+    filament_profiles: list[str] = Field(default_factory=list)
+    supports: SupportsChoice | None = None
+    prime_tower: PrimeTowerChoice | None = None
+
+    @classmethod
+    def of(cls, request: PrintRunRequest) -> RecordedChoices:
+        return cls(
+            filament_plan=request.filament_plan,
+            choices=request.choices,
+            options=request.options,
+            print_sequence=request.print_sequence,
+            filament_profiles=request.filament_profiles,
+            supports=request.supports,
+            prime_tower=request.prime_tower,
+        )
+
+
 class PrintRunResult(BaseModel):
     """What a run queued. ``route`` is always ``"slice_queue"`` now; it stays so a
     reader of the result need not change until the dialog does (following it to
@@ -695,6 +728,9 @@ class PrintRunResult(BaseModel):
     #: ``PrintRunRequest.filament_settings``), in their stored shape; ``None`` for none.
     #: Only the request's: a filament profile's apply again on their own.
     filament_settings: dict[int, dict[str, ProcessValue]] | None = None
+    #: The request's other choices (#9480), which Print again opens the dialog on;
+    #: ``None`` for a run recorded before them.
+    request: RecordedChoices | None = None
 
     _parts_set_only = model_serializer(mode="wrap")(
         lambda self, handler: parts_set_only(handler(self), maps=("part_settings",))
@@ -1588,7 +1624,7 @@ async def check_tower(
             payload,
             plate_for(printer_model),
             choice=request.prime_tower,
-            overrides=request.overrides(),
+            overrides=tower_overrides(request),
             template=source.print_settings,
             plates=request.asked_plates(),
         ),
@@ -4031,6 +4067,9 @@ async def plan_run(
         # the template's own under the request's (#5626).
         part_settings=overrides_of(await run_part_settings(source, request, client)),
         tower_on=stated_off and asked is True,
+        # As the print check judges it (`check_tower`): the slice's "No sparse layers",
+        # never the file's own value.
+        no_sparse_layers=slice_no_sparse(request, source.print_settings),
         # #6820: the slicer applies a plate's own settings over the process file, so
         # the request's choices a plate can state are written over the plates' too, the
         # explicit override over the `print_sequence` shorthand, as in the plan below.

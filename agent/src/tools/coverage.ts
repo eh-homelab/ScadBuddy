@@ -710,7 +710,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   {
     operation: 'POST /api/v1/orders/{order_id}/items/{item_id}/render',
     reason:
-      "The order page's Slice… renders an item with a design and no output first, so the print dialog has an " +
+      "The order page's Quote from a slice… renders an item with a design and no output first, so the print dialog has an " +
       "output to open on (#6324). The agent's order_item_quote `slice` needs no dialog: its run renders the " +
       'item itself when it has no matching output.',
   },

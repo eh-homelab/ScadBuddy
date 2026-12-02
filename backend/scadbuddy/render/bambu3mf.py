@@ -675,11 +675,6 @@ def _tower_off(settings: Mapping[str, Any]) -> bool:
     return stated_value(settings, "enable_prime_tower") == "0"
 
 
-def _stated_flag(settings: Mapping[str, Any], key: str) -> bool:
-    """Whether ``project_settings.config`` turns the coBool ``key`` on (``"1"``)."""
-    return stated_value(settings, key) == "1"
-
-
 def _set_towers(settings: dict[str, Any], towers: Sequence[tuple[float, float] | None]) -> None:
     """``wipe_tower_x``/``wipe_tower_y``, one entry per plate (Bambu Studio's
     per-plate ``coFloats``). A plate without a tower repeats another plate's corner:
@@ -1297,6 +1292,7 @@ def replate_3mf(
     nozzle_volume_type: Sequence[str] | None = None,
     filament_map: FilamentMap | None = None,
     tower_on: bool = False,
+    no_sparse_layers: bool = False,
 ) -> bytes:
     """Return ``payload`` laid out for ``plate``.
 
@@ -1307,7 +1303,11 @@ def replate_3mf(
     its prime tower is moved with it. A file whose ``enable_prime_tower`` is ``"0"`` (an
     Arrange with the tower off, #3770) keeps no room for a tower, unless ``tower_on``:
     the print turns the tower on, and the slice sends that over the file's ``"0"``, so
-    room is kept as for any other file. Raises
+    room is kept as for any other file. ``no_sparse_layers``: the slice prints with "No
+    sparse layers" (``send.Target.no_sparse_layers``), so each plate keeps the option's
+    keep-out and rod band round the tower (#6735); the file's own
+    ``wipe_tower_no_sparse_layers`` is not read, since the process preset the slice
+    loads replaces it. Raises
     :class:`~scadbuddy.render.plate.PlateFitError` when a plate cannot fit that
     printer — before the upload, rather than after Bambuddy's slicer has spent a
     minute finding out.
@@ -1348,7 +1348,6 @@ def replate_3mf(
     )
     count = len({each.index for each in laid_out})
     tower_off = _tower_off(settings) and not tower_on
-    no_sparse = _stated_flag(settings, "wipe_tower_no_sparse_layers")
     placements: list[Placement] = []
     transforms: dict[str, str] = {}
     rotation = IDENTITY.rsplit(" ", 3)[0]
@@ -1374,8 +1373,8 @@ def replate_3mf(
                 plate,
                 tower=tower,
                 # The tower the slice builds (#6735): its size from the filaments, and
-                # the keep-out when the file states "No sparse layers".
-                settings=TowerSettings(filaments=filaments, no_sparse_layers=no_sparse),
+                # the keep-out when the print asks for "No sparse layers".
+                settings=TowerSettings(filaments=filaments, no_sparse_layers=no_sparse_layers),
             )
         except PlateFitError as error:
             if count == 1:
@@ -2622,17 +2621,6 @@ def author_settings(payload: bytes) -> dict[str, Any] | None:
     parts."""
     read = _read_settings(payload)
     return read[1] if read is not None and read[0] == "author" else None
-
-
-def stated_no_sparse_layers(payload: bytes) -> bool:
-    """Whether ``payload`` states ``wipe_tower_no_sparse_layers`` on, read as the send
-    reads it (#6757). A file laid out by ScadBuddy states it when an Arrange asked for
-    it, and :func:`replate_3mf` keeps the slicer's keep-out round the tower (#6735). An
-    author's file keeps it too: the send moves its tower out of the keep-out
-    (``send.towers_within_reach``). A file the send prints as it is (``as_is``) is
-    false."""
-    read = _read_settings(payload)
-    return read is not None and _stated_flag(read[1], "wipe_tower_no_sparse_layers")
 
 
 def part_settings_slots(payload: bytes) -> set[int] | None:

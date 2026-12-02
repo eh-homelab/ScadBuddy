@@ -100,7 +100,7 @@ export type ResourceAction = (typeof RESOURCE_ACTIONS)[number]
  * | `library`       | remove_library_checkout                       | the commit the checkout was at       |
  * | `print_run`     | print_output                                  | the output printed                   |
  * | `print`         | print_output, file_output_under_project       | the output printed or filed          |
- * | `print`         | print_again                                   | the print archive printed again      |
+ * | `print_run`, `print` | print_again                              | the print archive printed again      |
  * | `bambuddy_file` | send_to_bambuddy, file_output_in_project_folder, browser_generate | the output it holds |
  * | `library_file`  | file_output_in_project_folder, browser_generate (a native folder) | the output it holds |
  * | `project`, `print_archive` | file_output_under_project          | the output filed                     |
@@ -129,6 +129,18 @@ function str(value: unknown): string | null {
 function printed(input: Record<string, unknown>): string | null {
   const file = bambuddyId(input.library_file_id)
   return file ? `library:${file}` : str(input.output_id)
+}
+
+/** The run a print started and the queue items it answers, each with `before`. */
+function printRun(result: unknown, before: string | null): Touch[] {
+  const run = str(field(result, 'id'))
+  const items = field(field(result, 'result'), 'queue_item_ids')
+  return [
+    ...(run ? [{ type: 'print_run' as const, id: run, action: 'created' as const, before }] : []),
+    ...(Array.isArray(items) ? items : [])
+      .filter((item): item is number | string => typeof item === 'number' || typeof item === 'string')
+      .map((item) => ({ type: 'print' as const, id: String(item), action: 'created' as const, before })),
+  ]
 }
 
 /** A print run a call changed, by the `run_id` it named. */
@@ -504,17 +516,7 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   },
   // Prints. `print` is always a Bambuddy queue item id, whichever tool queued it;
   // `print_run` is ScadBuddy's own run (backend bambuddy/runs.py PrintRun.id).
-  print_output: (input, result) => {
-    const run = str(field(result, 'id'))
-    const output = printed(input)
-    const items = field(field(result, 'result'), 'queue_item_ids')
-    return [
-      ...(run ? [{ type: 'print_run' as const, id: run, action: 'created' as const, before: output }] : []),
-      ...(Array.isArray(items) ? items : [])
-        .filter((item): item is number | string => typeof item === 'number' || typeof item === 'string')
-        .map((item) => ({ type: 'print' as const, id: String(item), action: 'created' as const, before: output })),
-    ]
-  },
+  print_output: (input, result) => printRun(result, printed(input)),
   // #4942, #4939: the run a stop or a cleared plate acts on; what it starts or stops
   // later is the run's own.
   stop_print_run: runTouched,
@@ -695,13 +697,8 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
       ...(filed ? projectFile(filed, id, null) : []),
     ]
   },
-  // Answers Bambuddy's new queue item; `before` is the archive printed again.
-  print_again: (input, result) => {
-    const item = field(result, 'queue_item_id')
-    const archive = input.archive_id
-    if (typeof item !== 'number' && typeof item !== 'string') return []
-    return [{ type: 'print', id: String(item), action: 'created', before: archive == null ? null : String(archive) }]
-  },
+  // #9480: a print run, as print_output's; `before` is the archive printed again.
+  print_again: (input, result) => printRun(result, input.archive_id == null ? null : String(input.archive_id)),
 }
 
 /** A tool result's JSON (the first text block, out of its untrusted-data envelope); undefined when it is not JSON. */
@@ -751,6 +748,8 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'unlink_tray_spool',
   // #7150: a spool made from a tray is an SB spool, which is no recorded kind either.
   'create_tray_spool',
+  // #8069: a label draft writes only a scan of its photo, which is no recorded kind either.
+  'filament_label_draft',
   // #7153, #7276: an AMS slot's commands reach the printer over the LAN link; a slot's saved
   // preset is ScadBuddy's own row, and a unit's label names the unit's place: no recorded
   // resource kind.
@@ -897,11 +896,11 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
  * Tools whose error result still names what they made, so a failed call is
  * recorded too: a render_model whose render failed, or whose save_output did,
  * created its job all the same, and its error result is the job's summary. A
- * print_output whose run failed after it tried to queue (`may_have_queued`)
+ * print_output or print_again whose run failed after it tried to queue (`may_have_queued`)
  * answers the run, so the session shows a print may have gone out (#1017); any
  * other failed run answers plain text and records nothing.
  */
-export const RECORDED_WHEN_FAILED: ReadonlySet<string> = new Set(['render_model', 'print_output'])
+export const RECORDED_WHEN_FAILED: ReadonlySet<string> = new Set(['render_model', 'print_output', 'print_again'])
 
 /**
  * What a call touched: its extractor's rows, one `unclassified` row for a

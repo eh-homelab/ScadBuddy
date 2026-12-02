@@ -71,7 +71,7 @@ describe('TagCandidates (#8633)', () => {
         HttpResponse.json({ type: 'about:blank', title: 'Internal Server Error', status: 500, detail: 'the database did not answer' }, { status: 500 }),
       ),
     )
-    const { user } = renderPage(<NewTag uid={uid} records={records} result={{ ...read, candidates: [far] } as TagReadResult} onBound={() => {}} />)
+    const { user } = renderPage(<NewTag uid={uid} records={records} result={{ ...read, candidates: [far] } as unknown as TagReadResult} onBound={() => {}} />)
     expect(screen.getByRole('list', { name: 'Spools this tag may belong to' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Create a spool from this tag' }))
     expect(await screen.findByRole('button', { name: /^Bind to spool #\d+$/ })).toBeInTheDocument()
@@ -84,5 +84,21 @@ describe('TagCandidates (#8633)', () => {
     expect(candidatesOf(unbound('none'))).toEqual([])
     renderPage(<NewTag uid={UID} records={[]} result={unbound(undefined)} onBound={() => {}} />)
     expect(screen.queryByRole('list', { name: 'Spools this tag may belong to' })).toBeNull()
+  })
+
+  // #8472: the last spool says when the tag left it, in place of "Seen with this tag before";
+  // a spool in an AMS tray names the printer and the slot.
+  it('says when the tag left its last spool, and which tray holds a spool', () => {
+    const unboundAt = '2026-11-28T05:19:42Z'
+    const last: TagCandidate = { ...near, number: 57, reasons: ['last_bound', 'tray_uuid_seen', 'same_colour'], unbound_at: unboundAt, in_tray: null }
+    const loaded: TagCandidate = { ...far, in_tray: { printer_id: 'p1', printer_name: 'H2C', slot: 'AMS-A slot 2' } }
+    renderPage(<NewTag uid={UID} records={[]} result={unbound([last, loaded])} onBound={() => {}} />)
+    const why = screen.getByRole('list', { name: 'Why spool #57' })
+    const items = within(why).getAllByRole('listitem').map((item) => item.textContent)
+    expect(items[0]).toMatch(/^Held this tag until /)
+    expect(items).toEqual([items[0], 'Same colour'])
+    expect(within(why).getByText((_, element) => element?.tagName === 'TIME')).toHaveAttribute('datetime', unboundAt)
+    expect(within(screen.getByRole('list', { name: 'Why spool #7' })).getByText('In H2C AMS-A slot 2')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'This is spool #57' })).toBeInTheDocument()
   })
 })

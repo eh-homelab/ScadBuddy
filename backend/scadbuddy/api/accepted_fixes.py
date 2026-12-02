@@ -2,9 +2,11 @@
 
 The run routes (``api/printing.py``, ``api/library_print.py``) take :data:`FixesDep` and
 hand ``accept_run`` its ``amend``: the request with every fix it names laid over it
-(``analyzers/apply.py``). The analysis reads exactly what ``POST /analyzers/run`` reads
-for the same subject and request (``api/analyzers.py`` ``analysis_context``), which is
-imported when a run names a fix: that module imports the print routes' own helpers.
+(``analyzers/apply.py``). An order item's slice quote and its print take the same through
+:meth:`Fixes.of` (``orders/operations.py``, #9492). The analysis reads exactly what
+``POST /analyzers/run`` reads for the same subject and request (``api/analyzers.py``
+``analysis_context``), which is imported when a run names a fix: that module imports the
+print routes' own helpers.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from typing import Annotated
 from fastapi import Depends, status
 
 from scadbuddy.analyzers.apply import accepted_fixes, amend
-from scadbuddy.analyzers.component import DecisionsDep
+from scadbuddy.analyzers.component import DECISIONS, DecisionsDep
 from scadbuddy.analyzers.context import AnalysisRequest
 from scadbuddy.analyzers.runner import apply_decisions, run_checks
 from scadbuddy.api.deps import (
@@ -27,17 +29,18 @@ from scadbuddy.api.deps import (
     OutputsDep,
     PathsDep,
     SettingsStoreDep,
-    StateDep,
     UploadsDep,
     downloads_of,
+    get_state,
 )
 from scadbuddy.bambuddy.prime_tower import tower_asked
 from scadbuddy.bambuddy.prime_tower_choice import PrimeTowerChoice
 from scadbuddy.bambuddy.print_run import PrintRunRequest
+from scadbuddy.core.components import Components, Core
 from scadbuddy.core.problems import DATABASE_ERRORS, DATABASE_UNAVAILABLE_PROBLEM, ApiError
-from scadbuddy.filament.component import FilamentDep
-from scadbuddy.print_library.component import PrintLibraryDep
-from scadbuddy.printers.component import PrintersDep
+from scadbuddy.filament.component import FILAMENT, FilamentDep
+from scadbuddy.print_library.component import PRINT_LIBRARY, PrintLibraryDep
+from scadbuddy.printers.component import PRINTERS, PrintersDep
 from scadbuddy.render.read_budget import budget_of
 
 logger = logging.getLogger(__name__)
@@ -47,7 +50,7 @@ Amend = Callable[[PrintRunRequest], Awaitable[PrintRunRequest]]
 
 def analysis_request(request: PrintRunRequest) -> AnalysisRequest:
     """The run's request as the analyzers take it: the same printer, plan, choices,
-    plates, copies, options and prime tower."""
+    plates, copies, options, prime tower, print sequence and process overrides."""
     return AnalysisRequest(
         printer_id=request.printer_id,
         printer=request.printer,
@@ -60,6 +63,8 @@ def analysis_request(request: PrintRunRequest) -> AnalysisRequest:
         options=request.options,
         path=request.path,
         prime_tower=_tower_choice(request),
+        print_sequence=request.print_sequence,
+        process_overrides=request.process_overrides,
     )
 
 
@@ -80,10 +85,27 @@ class Fixes:
     store: SettingsStoreDep
     decisions: DecisionsDep
     paths: PathsDep
-    state: StateDep
+    state: Annotated[Core, Depends(get_state)]
     library: PrintLibraryDep
     printers: PrintersDep
     filament: FilamentDep
+
+    @classmethod
+    def of(cls, core: Core, components: Components) -> Fixes:
+        """The routes' fixes for an operation's run, which has no request: an order item's
+        slice quote and its print (``orders/operations.py``, #9492)."""
+        return cls(
+            outputs=core.outputs,
+            uploads=core.uploads,
+            catalogue=core.catalogue,
+            store=core.settings_store,
+            decisions=components.get(DECISIONS),
+            paths=core.paths,
+            state=core,
+            library=components.get(PRINT_LIBRARY),
+            printers=components.get(PRINTERS),
+            filament=components.get(FILAMENT),
+        )
 
     def for_output(self, output_id: str) -> Amend:
         return lambda request: self._amend(request, output_id=output_id)

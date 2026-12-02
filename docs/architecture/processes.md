@@ -128,6 +128,13 @@ flowchart LR
   runs the workflow `DeviceRetention` and its activity `devices.sweep_retention`, which the
   Schedule `scadbuddy-device-retention-<queue>` starts every hour; core makes or updates that
   Schedule at each start. Without the address the retention does not run, and core logs that.
+- **Fleet worker (#9527).** With `SCADBUDDY_TEMPORAL_ADDRESS` set and the area `fleet-logins`
+  named, core also runs an unversioned Temporal worker on the task queue `fleet`
+  (`SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`; `tools/go/core/internal/fleet/text_expiry.go`). It
+  runs the workflow `FleetTextExpiry` and its activity `fleet.clear_expired_texts`, which the
+  Schedule `scadbuddy-fleet-text-expiry-<queue>` starts every 5 minutes; core makes or updates
+  that Schedule at each start. Without the address an expired tmux send's text is cleared only
+  by a request, and core logs that.
 - **History subscriber.** `internal/history` writes the property and parameter history from
   the event stream (row `history` of `event_subscribers`). A payload it cannot store stops
   its cursor; the row's `stopped_seq` names that event, and the API's scrape exports it as
@@ -292,8 +299,9 @@ lets Claude Code sessions send direct messages and channel posts to each other. 
 binary `scadbuddy-fleet` (`tools/go/fleet/main.go`, uid 10003) serves `/mcp`,
 `GET /api/sessions` (the session registry's view, no secret; #7991), `GET /api/rotations`
 (the login rotations and their checks, no secret; #8693), `POST /api/continue` (a person's
-continue of a target's live sessions, with core's fixed text; #8693) and `GET /healthz` on
-8080. It holds no database secret and no KEK. It reaches the fleet's
+continue of a target's live sessions, with core's fixed text; #8693), `GET /api/channels`
+and `GET /api/messages` (a person's read of fleet chat; #9465) and
+`GET /healthz` on 8080. It holds no database secret and no KEK. It reaches the fleet's
 tables only through core's CRUD routes under `/api/v1/internal/crud/fleet/`
 (`tools/go/core/internal/fleet`; core serves them when `SCADBUDDY_CORE_AREAS` names
 `fleet`) with the `crud.fleet` credential of caller `fleet`. It exchanges its proof for that

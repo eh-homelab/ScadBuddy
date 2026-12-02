@@ -107,6 +107,8 @@ type fakeCore struct {
 	// rescanSeq, rescanDone are the machine's rescan as core keeps it (#9297): the last seq a
 	// person asked for, and the last one fleetd said it ran.
 	rescanSeq, rescanDone int64
+	// commands is how many tmux commands the rescan read says wait (#9413).
+	commands int64
 }
 
 func newFake(t *testing.T) *fakeCore {
@@ -266,7 +268,8 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.stored["captured"] = string(raw["login"])
 		_, _ = w.Write([]byte(`{"credential":{"id":"captured","epoch":0},"outcome":"created"}`))
 	case key == "GET /machines/"+machineID+"/rescan":
-		_, _ = fmt.Fprintf(w, `{"seq":%d,"done_seq":%d,"pending":%t}`, f.rescanSeq, f.rescanDone, f.rescanSeq > f.rescanDone)
+		_, _ = fmt.Fprintf(w, `{"seq":%d,"done_seq":%d,"pending":%t,"commands":%d}`, f.rescanSeq, f.rescanDone,
+			f.rescanSeq > f.rescanDone, f.commands)
 	case key == "POST /machines/"+machineID+"/rescan":
 		if seq := int64(body["seq"].(float64)); seq > f.rescanDone && seq <= f.rescanSeq {
 			f.rescanDone = seq

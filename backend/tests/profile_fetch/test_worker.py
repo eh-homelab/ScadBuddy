@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 from temporalio.client import Client
+from temporalio.contrib.opentelemetry import TracingInterceptor
 
 from scadbuddy.auth.service_auth import ServiceAuth
 from scadbuddy.crud.client import CrudClient
@@ -192,13 +193,64 @@ def test_main_runs_with_the_worker_settings(
     async def running(settings: ProfileFetchSettings, **kwargs: object) -> None:
         seen.append(settings)
 
+    traced: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setenv("SCADBUDDY_VERSION", "1.2.3")
+    monkeypatch.setenv("SCADBUDDY_REVISION", "abc123")
     monkeypatch.setattr(entry, "forbid_dumping", lambda: None)
     monkeypatch.setattr(entry, "configure_logging", lambda *args: None)
+    monkeypatch.setattr(
+        entry, "configure_tracing", lambda name, **kwargs: traced.append((name, kwargs))
+    )
     monkeypatch.setattr(entry, "install_stop", lambda stop: None)
     monkeypatch.setattr(entry, "run", running)
     assert entry.main([]) == 0
     [settings] = seen
     assert settings.browser_token == TOKEN
+    # Its Deployment's name, and no Postgres driver instrumented: it has no database.
+    assert traced == [
+        (
+            "scadbuddy-profile-fetch",
+            {"version": "1.2.3", "revision": "abc123", "instrument_database": False},
+        )
+    ]
+
+
+def test_the_worker_connects_on_the_sdk_metrics_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its own client exports the Temporal SDK's metrics as the Deployment (#9464), and
+    traces through the client's interceptor."""
+    built = object()
+    named: list[str] = []
+    connected: list[dict[str, object]] = []
+
+    def runtime(service_name: str) -> object:
+        named.append(service_name)
+        return built
+
+    async def connect(*args: object, **kwargs: object) -> None:
+        connected.append(kwargs)
+        raise ReachedTemporalError
+
+    monkeypatch.setattr(worker, "worker_runtime", runtime)
+    monkeypatch.setattr(Client, "connect", connect)
+
+    async def go() -> None:
+        await run(
+            _settings(tmp_path),
+            health_port=None,
+            crud=_crud([], [["runs"]]),
+            areas_poll=0.05,
+        )
+
+    with pytest.raises(ReachedTemporalError):
+        asyncio.run(go())
+    assert named == ["scadbuddy-profile-fetch"]
+    [kwargs] = connected
+    assert kwargs["runtime"] is built
+    interceptors = kwargs["interceptors"]
+    assert isinstance(interceptors, list)
+    assert [type(each) for each in interceptors] == [TracingInterceptor]
 
 
 def test_healthz_answers_200() -> None:

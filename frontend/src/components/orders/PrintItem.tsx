@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError } from '../../api/client'
-import type { Order, OrderItemDetail, Output, PartSettingsMap, PrintRunRequest, Quote, Revision } from '../../api/types'
+import type { Order, OrderItemDetail, Output, PartSettingsMap, PrintRunRequest, Revision } from '../../api/types'
 import { orderItemSource } from '../../lib/printSource'
 import { PrintPicker } from '../PrintPicker'
 import { quoteToPrint } from './price'
+import { quotedSeed } from './quotedSeed'
 import { isKit, offersPrint, rendersToPrint } from './itemActions'
 import type { SliceQuoteRun } from './useSliceQuotes'
 import { Button } from '@/components/ui/button'
@@ -17,45 +18,6 @@ export const REQUOTE_HINT = "Quote the item again, or ask the assistant to print
 function withHint(cause: unknown): unknown {
   if (!(cause instanceof ApiError) || (cause.problem as { reason?: string }).reason !== 'setup_differs') return cause
   return new ApiError({ ...cause.problem, detail: `${cause.detail.replace(/\.?$/, '.')} ${REQUOTE_HINT}` })
-}
-
-/**
- * #4673 — the quote's recorded print setup as the dialog's seed (a slice quote's
- * `choices` and `filament_plan`, order operations spec §5.4), so Print sends what was
- * quoted. None for a quote that records no setup (manual, archive, or older).
- */
-function quotedSeed(quote: Quote | undefined): PrintRunRequest | null {
-  const setup = quote?.choices as QuotedSetup | null | undefined
-  if (!quote || !setup?.choices) return null
-  return {
-    printer_id: setup.printer_id ?? undefined,
-    // A LAN-only printer is named by its registry row alone (#5761 review).
-    ...(setup.printer ? { printer: setup.printer } : {}),
-    // No plan seed for a quote with none: the dialog keeps its own spool picks.
-    ...(quote.filament_plan ? { filament_plan: quote.filament_plan as PrintRunRequest['filament_plan'] } : {}),
-    choices: setup.choices,
-    all_plates: true,
-    ...(setup.prime_tower ? { prime_tower: setup.prime_tower } : {}),
-    ...(setup.supports ? { supports: setup.supports } : {}),
-    ...(setup.print_sequence ? { print_sequence: setup.print_sequence } : {}),
-    // #2998: the quote's slicer settings, which its print sends again.
-    ...(setup.process_overrides ? { process_overrides: setup.process_overrides } : {}),
-    // #9179: and its filament settings by key (#9230).
-    ...(setup.filament_settings ? { filament_settings: setup.filament_settings } : {}),
-    ...(quote.part_settings ? { part_settings: quote.part_settings as PartSettingsMap } : {}),
-  } as PrintRunRequest
-}
-
-/** A slice quote's `choices` column (`orders/quote.py` `print_setup`). */
-type QuotedSetup = {
-  printer_id?: number | null
-  printer?: string | null
-  choices?: PrintRunRequest['choices'] | null
-  prime_tower?: PrintRunRequest['prime_tower'] | null
-  supports?: PrintRunRequest['supports'] | null
-  print_sequence?: PrintRunRequest['print_sequence'] | null
-  process_overrides?: PrintRunRequest['process_overrides'] | null
-  filament_settings?: PrintRunRequest['filament_settings'] | null
 }
 
 /** The order states past acceptance, in which an item is made (§3.5). */

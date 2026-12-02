@@ -298,7 +298,9 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
     setQueueing(true)
     setError(null)
     try {
-      setBatch(await api.queuePrintBatch(batchId, setBatch, run.signal))
+      const queuedBatch = await api.queuePrintBatch(batchId, setBatch, run.signal)
+      setBatch(queuedBatch)
+      rememberBedTypes(queuedBatch)
     } catch (cause) {
       if (run.signal.aborted) return
       setError(cause instanceof ApiError ? cause.detail : 'Could not queue the batch print.')
@@ -497,6 +499,23 @@ function overridesOf(request: NonNullable<BatchItem['request']>): string[] {
   const profiles = request.filament_profiles ?? []
   if (profiles.length > 0) shown.push(`Filament ${profiles.length === 1 ? 'profile' : 'profiles'}: ${profiles.join(', ')}`)
   return shown
+}
+
+/**
+ * #9476 — the plate each printer has on it once Queue all started its files, as a print
+ * remembers it (`useRunPrint` `rememberBedType`): the last started file's, per printer.
+ * Best effort.
+ */
+function rememberBedTypes(batch: PrintBatch) {
+  const last = new Map<number | string, string>()
+  for (const item of batch.items) {
+    const request = item.request
+    const printer = request?.printer ?? request?.printer_id ?? null
+    const bedType = request?.choices?.bed_type
+    if (item.outcome?.status !== 'started' || printer === null || !bedType) continue
+    last.set(printer, bedType)
+  }
+  for (const [printer, bedType] of last) void api.putPrinterBedType(printer, bedType).catch(() => undefined)
 }
 
 /** A file whose print has started, or may have: its choices no longer change. */

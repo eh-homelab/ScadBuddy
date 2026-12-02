@@ -154,6 +154,28 @@ MCP tool reads it.
   `Retry-After` and `retry_at` (reason `continue-too-soon`), no source 503, and any other
   source error a 502 with no detail (the error is logged).
 
+## Chat reads
+
+`ChatReader` is optional (#9465): `svc.WithChatReader(r)` adds a person's read of fleet chat,
+which reads as no agent: no cursor moves and no agent is touched. Without one, both handlers
+answer 503.
+
+- `ChatReader.AllChannels(ctx)` is every channel as a `ChannelSummary`: its name, its
+  members' handles, and its newest message's `last_seq` and `last_sent_at` (nil when it has
+  none), the channel with the newest message first.
+- `ChatReader.ChannelMessages(ctx, channel, before, limit)` is up to `limit` of the channel's
+  messages below `before` (every seq when 0), the newest first, and whether older ones remain;
+  `ErrUnknownChannel` when no channel has the name. `Service.ChannelMessages` checks the name,
+  and takes a `limit` of 0 or less as the page size, capped at the largest page.
+- `NewChannelsHandler(svc)` serves `GET` and `HEAD` of `{"channels"}`, with no query parameter
+  (400). `NewChannelMessagesHandler(svc)` serves `GET` and `HEAD` of `{"messages", "more"}` for
+  the query parameters `channel` (required, the name itself, percent-encoded by the client; a
+  bad one is 400, an unknown channel 404), `before` (a seq of 1 or more) and `limit` (1 to the
+  largest page), each at most once; any other parameter is 400. Any other method is 405, and a reader error a 502 with no detail
+  (the error is logged).
+- Direct messages have no read here: the `Store` reads them only as an agent's inbox, which
+  moves that agent's cursor (or peeks as that agent).
+
 ## Tools
 
 Every tool has a required `session_id`. Validation errors are tool errors

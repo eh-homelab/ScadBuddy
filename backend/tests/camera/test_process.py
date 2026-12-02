@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
 import httpx
 import pytest
@@ -150,13 +152,67 @@ def test_a_refusal_from_run_exits_2(
 
     monkeypatch.setattr(process, "forbid_dumping", lambda: None)
     monkeypatch.setattr(process, "configure_logging", lambda *args: None)
+    monkeypatch.setattr(process, "configure_tracing", lambda *args, **kwargs: None)
 
-    async def run(settings: object, stop: asyncio.Event) -> None:
+    async def run(settings: Built, stop: asyncio.Event) -> None:
         raise CameraRefusal(["the recorder's clock is +3.0 s off the API's"])
 
-    status = process.main_with(lambda environ: None, object, lambda settings: "INFO", run)
+    status = process.main_with("scadbuddy-camera-recorder", lambda environ: None, Built, run)
     assert status == 2
     assert "+3.0 s off" in caplog.text
+
+
+@dataclass
+class Built:
+    log_level: str = "INFO"
+    version: str = "1.2.3"
+    revision: str = "abc123"
+
+
+def test_main_traces_as_the_service_it_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No Postgres driver instrumented: no camera process has a database."""
+    from scadbuddy.camera import process
+
+    traced: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(process, "forbid_dumping", lambda: None)
+    monkeypatch.setattr(process, "configure_logging", lambda *args: None)
+    monkeypatch.setattr(
+        process, "configure_tracing", lambda name, **kwargs: traced.append((name, kwargs))
+    )
+
+    async def run(settings: Built, stop: asyncio.Event) -> None:
+        return None
+
+    assert process.main_with("scadbuddy-camera-edge", lambda environ: None, Built, run) == 0
+    assert traced == [
+        (
+            "scadbuddy-camera-edge",
+            {"version": "1.2.3", "revision": "abc123", "instrument_database": False},
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("module", "service_name"),
+    [
+        ("relay", "scadbuddy-camera-relay"),
+        ("recorder", "scadbuddy-camera-recorder"),
+        ("edge", "scadbuddy-camera-edge"),
+    ],
+)
+def test_each_controller_traces_as_its_deployment(
+    module: str, service_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller = importlib.import_module(f"scadbuddy.camera.{module}")
+    named: list[str] = []
+
+    def main_with(name: str, *args: object) -> int:
+        named.append(name)
+        return 0
+
+    monkeypatch.setattr(controller, "main_with", main_with)
+    assert controller.main([]) == 0
+    assert named == [service_name]
 
 
 async def test_a_path_that_is_not_ready_counts_as_present() -> None:

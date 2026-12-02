@@ -36,6 +36,7 @@ from scadbuddy.orders.models import (
 from scadbuddy.orders.operations import preview_request
 from scadbuddy.orders.problems import PROBLEMS
 from scadbuddy.orders.quote import (
+    ItemSliceQuoteRequest,
     QuoteError,
     QuoteRun,
     SlicedPlate,
@@ -716,10 +717,27 @@ def test_the_quotes_slice_takes_the_tower_supports_and_sequence() -> None:
     assert preview_request(SliceQuoteRequest.model_validate(DIALOG)).supports is None
 
 
+#: An accepted analyzer fix's decision id (#9492).
+FIX_ID = "f" * 32
+
+
+def test_a_slice_quote_takes_accepted_fixes() -> None:
+    """#9492: the quote route's body names accepted analyzer fixes as a print's does: each
+    once and sorted, so the recorded setup compares equal; a bad id is refused."""
+    other = "0" * 32
+    request = ItemSliceQuoteRequest.model_validate(
+        {**DIALOG, "accepted_fixes": [FIX_ID, other, FIX_ID]}
+    )
+    assert request.accepted_fixes == [other, FIX_ID]
+    assert SliceQuoteRequest.model_validate(DIALOG).accepted_fixes == []
+    with pytest.raises(ValueError):
+        SliceQuoteRequest.model_validate({**DIALOG, "accepted_fixes": ["not-an-id"]})
+
+
 async def test_the_quote_records_its_whole_print_setup(shop: Shop, tmp_path: Path) -> None:
     """#4673 (spec §5.1): the quote keeps the printer, path, choices, tower, supports,
-    sequence and spools it sliced with, so `order_get` shows them and the print can
-    send them."""
+    sequence, accepted fixes (#9492) and spools it sliced with, so `order_get` shows them
+    and the print can send them."""
     run = run_of(shop, tmp_path, {1: sliced_plate(1, 3600, [12.5, 3.0])})
     request = SliceQuoteRequest.model_validate(
         {
@@ -728,6 +746,7 @@ async def test_the_quote_records_its_whole_print_setup(shop: Shop, tmp_path: Pat
             "printer": "11111111-1111-1111-1111-111111111111",
             "path": "native",
             "filaments": {"0": shop.pla, "1": shop.petg},
+            "accepted_fixes": [FIX_ID],
         }
     )
     quote = await quote_run(run, shop.order.id, shop.item.id, request, BY)
@@ -749,6 +768,7 @@ async def test_the_quote_records_its_whole_print_setup(shop: Shop, tmp_path: Pat
             "print_sequence": "by object",
             "process_overrides": None,
             "filament_settings": None,
+            "accepted_fixes": [FIX_ID],
         }
         assert recorded.filament_plan == request.filament_plan.model_dump(mode="json")
 

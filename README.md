@@ -1275,7 +1275,7 @@ Probe that port: the image's `HEALTHCHECK` is the API's 8080.
 
 ### Bambuddy writes on the `bambuddy` queue (#1052, #1053, #1060)
 
-Print runs and every other Bambuddy write (send, project files, projects, reprint,
+Print runs and every other Bambuddy write (send, project files, projects,
 timelapse pull, sidebar registration, and the inbox copies an output delete takes) run as
 Temporal workflows on the `bambuddy` task queue (`SCADBUDDY_TEMPORAL_TASK_QUEUE_BAMBUDDY`),
 with `FollowPrint`'s long `follow_print` activity on `<bambuddy queue>-follow`
@@ -1373,7 +1373,7 @@ clusters. It serves `/healthz` (`{"ok": true, "build_id": …, "task_queue": …
   Print again to slice it again.", without a retry. A blob store that fails the read is
   503 `store_unavailable`, which the worker retries. The worker signs nothing. It does
   not `LISTEN`. It waits until the API lists every area in `worker.py` `PRINT_CRUD_AREAS` (`settings`, `runs`, `operations`,
-  `events`, `printer-ensure`, `reprints`, `uploads`, `previews`, `copy-leases`, `links`,
+  `events`, `printer-ensure`, `uploads`, `previews`, `copy-leases`, `links`,
   `lan-imports`, `printers`, `rack`, `spools`, `transfer-urls`, `access-codes`,
   `filament`, `filament-sync` and `filament-pull`) before
   it serves. Its
@@ -1446,7 +1446,7 @@ clusters. It serves `/healthz` (`{"ok": true, "build_id": …, "task_queue": …
   eh-homelab/clusters#1669. A replica still on the old build takes those tasks and fails
   them as unregistered. A workflow task is retried, so an `Operation` or `FollowPrint`
   there only stalls. An activity task's failure counts against its retry policy: the
-  effect of a reprint, a timelapse pull or a project write runs at most once, so one such
+  effect of a timelapse pull or a project write runs at most once, so one such
   task on an old replica records the operation `failed` as "may have been done" although
   nothing reached Bambuddy, and a check whose three attempts all land there is refused
   with a 500.
@@ -1699,7 +1699,8 @@ workers restart.
     worker and its `instance` the pod; its `namespace` label is the Temporal namespace, and
     the pod's namespace is on `target_info` (`k8s_namespace_name`, from the collector's
     k8sattributes). The renders dashboard's "Worker Temporal tasks" panel charts them for
-    the render, print and projects workers. A worker's `/metrics` carries none of them.
+    the render, print and projects workers. The intake and profile-fetch workers push them
+    too, as `scadbuddy-intake` and `scadbuddy-profile-fetch`. A worker's `/metrics` carries none of them.
   - Scale the Deployment freely.
 
   **Sweeps.** The API runs the store's sweep on its own `SCADBUDDY_ASSET_SWEEP_INTERVAL`.
@@ -2250,7 +2251,11 @@ a newer stable release (#8325); it is never auto-merged.
   protocol is `http/protobuf` unless `OTEL_EXPORTER_OTLP_PROTOCOL` (or the signal's own
   variable) says `grpc`. The metrics are cumulative and include the process's own:
   `process.cpu.time`, `process.memory.usage`, `process.unix.file_descriptor.count` and
-  `process.uptime`. Every `tracing` event at `info` or above is also a log record, except
+  `process.uptime`, and the Temporal SDK's own `temporal_*` metrics (polls, task
+  latencies, slots, requests; `telemetry/temporal.rs`), whose latencies are histograms
+  in seconds (unit `s`) with the SDK's default bounds. Every resource has `service.name`
+  (`OTEL_SERVICE_NAME`, default `scadbuddy-slicer`) and a `service.instance.id` of the
+  host name unless `OTEL_RESOURCE_ATTRIBUTES` sets one. Every `tracing` event at `info` or above is also a log record, except
   an event with a field the spans drop (`error`, a URL, a path), which stays on stdout
   only; a record or a stdout JSON line logged inside a span carries its `trace_id` and
   `span_id`. On exit it flushes the three providers within 5 s, after the shutdown grace
@@ -3013,8 +3018,10 @@ to eh-homelab's collector (`--no-telemetry` turns that off; `tools/go/bambuddy-f
 `tools/go/core/README.md` ("Telemetry"). A request that
 core forwards is one trace: core's span is the parent of the API's.
 
-The API, the render worker and the agent sidecar export OpenTelemetry traces over
-OTLP/HTTP when `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set (in the
+The API, the render, print and projects workers, the storefront edge, the intake worker,
+the profile-fetch worker (not its browser service), the camera relay, recorder and live edge,
+and the agent sidecar export OpenTelemetry traces over OTLP/HTTP when
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set (in the
 cluster, the `alloy-receiver`; see eh-homelab/clusters#1596). Without one, nothing is
 exported. `OTEL_TRACES_EXPORTER` may be unset or `otlp` (a comma list that includes
 `otlp` counts); `none` turns export off, and any other value (`console`, `zipkin`, …)
@@ -3025,7 +3032,15 @@ variables apply: `OTEL_RESOURCE_ATTRIBUTES` (add `deployment.environment`),
 `OTEL_TRACES_SAMPLER` (replaces the default, which drops parentless client spans:
 database queries and Bambuddy calls from background loops; it keeps everything that
 starts at a request, a workflow or a named span), and `OTEL_SDK_DISABLED=true`, the kill switch for an SDK
-problem. Design: `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md`.
+problem. A Python process's `service.name` is its Deployment's name (`scadbuddy-intake`,
+`scadbuddy-profile-fetch`, `scadbuddy-camera-relay` and so on). Design: `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md`.
+
+The agent (the sidecar and the agent-worker) also exports metrics over OTLP/HTTP when
+`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set, with the Go
+services' rules (`OTEL_METRICS_EXPORTER`, `OTEL_SDK_DISABLED`), always cumulative, every
+`OTEL_METRIC_EXPORT_INTERVAL` milliseconds (default 60 s). The Temporal SDK's own metrics
+(`temporal_*`: polls, task latencies, slots) go to the same URL, with the same headers, and `service.name`
+`scadbuddy-agent` (`agent/src/telemetry/signals.ts`).
 
 The agent starts as `node --import ./dist/telemetry.js dist/main.js` (the image's
 `CMD` and `pnpm start`): the import registers the ESM loader hook and the SDK before

@@ -231,6 +231,8 @@ func TestScan(t *testing.T) {
 	credentials(t, cfg)
 	write(t, filepath.Join(proc, "100", "stat"), fakeStat(100, "5000"))
 	write(t, filepath.Join(proc, "200", "stat"), fakeStat(200, "9999"))
+	// #9413: the live session runs in a tmux pane; only the pane's id is sent, never the socket.
+	write(t, filepath.Join(proc, "100", "environ"), "HOME=/home/x\x00TMUX=/tmp/tmux-1000/default,1,0\x00TMUX_PANE=%4\x00")
 	session := func(pid int, id, start string) string {
 		b, _ := json.Marshal(map[string]any{
 			"pid": pid, "sessionId": id, "cwd": repo, "startedAt": 1786428316046, "procStart": start,
@@ -256,7 +258,7 @@ func TestScan(t *testing.T) {
 		SessionID: sessionLive, Live: true, PID: 100, ProcStart: "5000", Cwd: repo, ConfigDir: cfg,
 		TranscriptPath: transcript, GitRemote: "https://github.com/o/r.git", GitBranch: "main",
 		WorktreeRoot: r.WorktreeRoot, GitHead: head, CCVersion: "2.1.332", Kind: "interactive",
-		Entrypoint: "cli", Name: "fleetd work", Status: "busy", AccountUUID: dummyAccount,
+		Entrypoint: "cli", Name: "fleetd work", Status: "busy", AccountUUID: dummyAccount, TmuxPane: "%4",
 	}
 	if r != want {
 		t.Fatalf("row\n%+v\nwant\n%+v", r, want)
@@ -265,7 +267,7 @@ func TestScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, leak := range []string{dummyAccess, dummyRefresh, dummyOrg, "SECRET", "max", "never read"} {
+	for _, leak := range []string{dummyAccess, dummyRefresh, dummyOrg, "SECRET", "max", "never read", "tmux-1000"} {
 		if strings.Contains(string(b), leak) {
 			t.Errorf("the row carries %q: %s", leak, b)
 		}
@@ -275,7 +277,7 @@ func TestScan(t *testing.T) {
 	allowed := map[string]bool{"pid": true, "proc_start": true, "cwd": true, "config_dir": true,
 		"transcript_path": true, "git_remote": true, "git_branch": true, "worktree_root": true,
 		"git_head": true, "cc_version": true, "kind": true, "entrypoint": true, "name": true,
-		"status": true, "account_uuid": true, "live": true}
+		"status": true, "account_uuid": true, "live": true, "tmux_pane": true}
 	for k := range keys {
 		if !allowed[k] {
 			t.Errorf("the row sends %q", k)

@@ -1305,6 +1305,13 @@ export const settings: Settings = {
   front_door_people: [],
   // #9412 — who else passes core's fleet person routes; stored only, nobody by default.
   person_routes_also_allow: [],
+  // #9453 — the principal an anonymous caller acts as on those routes; stored only, none by default.
+  person_routes_anonymous_as: null,
+  // #9413 — fleetd's tmux switches; stored only, off by default.
+  fleet_remote_control_after_rotation: false,
+  fleet_tmux_spawn: false,
+  fleet_tmux_send: false,
+  fleet_tmux_any_person: false,
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,
   has_git_remote_token: false,
@@ -1930,6 +1937,31 @@ function printOf(
     part_settings: null,
     // #4698: a print a person imported onto a model; none here.
     imported: null,
+    // #9480: Print again opens the dialog on the output, on this print's printer and plate.
+    print_again: {
+      output_id: output.id,
+      library_file_id: null,
+      library_file_name: null,
+      sliced: false,
+      seed: {
+        printer_id: summary.printer_id,
+        printer: null,
+        plate_id: 1,
+        copies: 1,
+        project_id: null,
+        folder_id: null,
+        filament_plan: null,
+        choices: null,
+        options: null,
+        print_sequence: null,
+        filament_profiles: null,
+        supports: null,
+        prime_tower: null,
+        part_settings: null,
+        process_overrides: null,
+        filament_settings: null,
+      },
+    },
     // The summary's own fields went in above; these are the detail's, a disjoint set.
     ...detail,
     // #2998: the run's process settings; none here.

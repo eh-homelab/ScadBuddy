@@ -47,6 +47,8 @@ type PrintRunResult struct {
 	queue_item_ids []int32
 	// The rack_picks property
 	rack_picks []RackSentPickable
+	// The request property
+	request RecordedChoicesable
 	// The route property
 	route *string
 	// The slice_job_id property
@@ -872,6 +874,16 @@ func (m *PrintRunResult) GetFieldDeserializers() map[string]func(i878a80d2330e89
 		}
 		return nil
 	}
+	res["request"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateRecordedChoicesFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetRequest(val.(RecordedChoicesable))
+		}
+		return nil
+	}
 	res["route"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetStringValue()
 		if err != nil {
@@ -1015,6 +1027,12 @@ func (m *PrintRunResult) GetQueueItemIds() []int32 {
 // returns a []RackSentPickable when successful
 func (m *PrintRunResult) GetRackPicks() []RackSentPickable {
 	return m.rack_picks
+}
+
+// GetRequest gets the request property value. The request property
+// returns a RecordedChoicesable when successful
+func (m *PrintRunResult) GetRequest() RecordedChoicesable {
+	return m.request
 }
 
 // GetRoute gets the route property value. The route property
@@ -1171,6 +1189,12 @@ func (m *PrintRunResult) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a
 		}
 	}
 	{
+		err := writer.WriteObjectValue("request", m.GetRequest())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteStringValue("route", m.GetRoute())
 		if err != nil {
 			return err
@@ -1304,6 +1328,11 @@ func (m *PrintRunResult) SetRackPicks(value []RackSentPickable) {
 	m.rack_picks = value
 }
 
+// SetRequest sets the request property value. The request property
+func (m *PrintRunResult) SetRequest(value RecordedChoicesable) {
+	m.request = value
+}
+
 // SetRoute sets the route property value. The route property
 func (m *PrintRunResult) SetRoute(value *string) {
 	m.route = value
@@ -1345,6 +1374,7 @@ type PrintRunResultable interface {
 	GetProjectId() PrintRunResult_PrintRunResult_project_idable
 	GetQueueItemIds() []int32
 	GetRackPicks() []RackSentPickable
+	GetRequest() RecordedChoicesable
 	GetRoute() *string
 	GetSlicedLibraryFileId() PrintRunResult_PrintRunResult_sliced_library_file_idable
 	GetSliceJobId() PrintRunResult_PrintRunResult_slice_job_idable
@@ -1367,6 +1397,7 @@ type PrintRunResultable interface {
 	SetProjectId(value PrintRunResult_PrintRunResult_project_idable)
 	SetQueueItemIds(value []int32)
 	SetRackPicks(value []RackSentPickable)
+	SetRequest(value RecordedChoicesable)
 	SetRoute(value *string)
 	SetSlicedLibraryFileId(value PrintRunResult_PrintRunResult_sliced_library_file_idable)
 	SetSliceJobId(value PrintRunResult_PrintRunResult_slice_job_idable)

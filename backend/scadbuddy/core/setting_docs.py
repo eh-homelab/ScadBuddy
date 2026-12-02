@@ -80,7 +80,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "operation_retention_seconds": SettingDoc(
             "Keep finished Bambuddy operations for (days)",
-            "Sends, reprints, project filing and the like. Empty keeps every record; a number"
+            "Sends, project filing and the like. Empty keeps every record; a number"
             " deletes those that finished longer ago. Keep it at least as long as Temporal's"
             " namespace retention, or a retried request whose record is gone is told it may"
             " have been done instead of its outcome.",
@@ -491,10 +491,54 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " transcript grants. Check `delegated` to let the browser the assistant drives for"
             " a person do them too, and `write_token` to let a person's write access token do"
             " them. Each acts as its person, and the fleet's audit rows name which one acted."
-            " Off by default. A signed-out browser and a service never pass. Every other action"
+            " Check `anonymous` to let a browser that is not signed in do them, and also read"
+            " the fleet's session transcripts and files and use the Fleet page, as you: the"
+            " person who saves it. Anyone who reaches ScadBuddy past the front door then gets"
+            " your fleet powers."
+            " Off by default. A service never passes. Every other action"
             " for a person only (the login configuration, sessions, access tokens, service"
             " credentials, payments, the bank link) still takes a person signed in themselves."
-            " A token, the assistant or a delegated session cannot change this.",
+            " Only a person signed in themselves changes this: never a token, the assistant,"
+            " a delegated session or a browser that is not signed in.",
+        ),
+        "person_routes_anonymous_as": SettingDoc(
+            "Anonymous callers act as",
+            "The person a browser that is not signed in acts as while `anonymous` is checked"
+            " above. It is not typed: it is the person signed in who checked `anonymous` and"
+            " saved, and unchecking it clears it. The fleet's machines, transcripts and audit"
+            " rows are that person's, and each audit row says an anonymous caller acted."
+            " Anyone who reaches ScadBuddy past the front door gets this person's fleet powers:"
+            " adding fleet logins, forgetting and rescanning their machines, archiving"
+            " sessions, transcript grants, and reading their sessions' transcripts and files."
+            " Every other action for a person only still takes a person signed in themselves.",
+        ),
+        "fleet_remote_control_after_rotation": SettingDoc(
+            "Type /remote-control after a login rotation",
+            "On, after a fleet machine's service moves a Claude config directory to another login,"
+            " it types /remote-control into each live session of that directory that runs in tmux,"
+            " so its Remote Control link starts again. A session not in tmux gets no keystrokes."
+            " The Fleet page shows the result on the rotation. The service reads this when it"
+            " starts and when a person asks the machine to check its logins.",
+        ),
+        "fleet_tmux_spawn": SettingDoc(
+            "Let people start fleet tmux sessions",
+            "On, a person may ask a fleet machine on the Fleet page to start Claude Code in a new"
+            " tmux session, in a directory where a session of that machine already ran. Off, the"
+            " API refuses every such request.",
+        ),
+        "fleet_tmux_send": SettingDoc(
+            "Let people type into fleet tmux sessions",
+            "On, a person may type text on the Fleet page into a fleet session that runs in tmux,"
+            " as if they typed it at that machine. This runs code on the machine: Claude Code acts"
+            " on the text. The audit keeps each text's length and hash, never the text. Off, the"
+            " API refuses every send.",
+        ),
+        "fleet_tmux_any_person": SettingDoc(
+            "Let anyone use any fleet machine's tmux",
+            "On, every person signed in may start or type into tmux sessions on any fleet machine."
+            " Off, a person does so only on a machine their own token registered. A machine whose"
+            " token was deleted, or that a bootstrap proof registered, has no person, so only this"
+            " lets anyone use it.",
         ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",

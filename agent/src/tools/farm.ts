@@ -181,12 +181,13 @@ export const farmTools: Tool[] = [
     name: 'get_spool_summary',
     label: "Read one spool's stock and price",
     description:
-      "One ScadBuddy spool's stock and price (#785): its grams left, the tray it is in and its effective cost per " +
-      'kg, what the grams left are worth (`value_left`), and the stock of every unarchived spool of the same ' +
+      "One ScadBuddy spool's stock and price (#785): its grams left, the tray it is in and its cost per kg (its " +
+      "own above 0, else its type's, else the default cost per kg, as the price book prices it), what the grams " +
+      'left are worth (`value_left`), and the stock of every unarchived spool of the same ' +
       'filament (material, subtype, brand and `#RRGGBBAA`, so a translucent spool is another filament): how ' +
       "many, their numbers, their total grams left and where each is loaded. `grams` prices that many grams at " +
-      "this spool's cost, e.g. a plate's use. Every price and cost is null when the spool has no cost per kg; " +
-      'never estimate one.',
+      "this spool's cost, e.g. a plate's use. Every price and cost is null when the spool has no cost per kg, " +
+      'or when `value_unknown` is true (the cost service did not answer); never estimate one.',
     input: z.object({
       spool_id: z.string().uuid().describe("A spool's `id` (a uuid), as get_spool_inventory lists them"),
       grams: z.number().min(0).optional(),

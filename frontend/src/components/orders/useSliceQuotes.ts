@@ -20,7 +20,7 @@ export interface SliceQuoteRun {
   /** The item's quote ids as it started. */
   known: readonly string[]
   /**
-   * #6324 — `rendering` while "Slice…" renders an item that has a design and no output (the
+   * #6324 — `rendering` while "Quote from a slice…" renders an item that has a design and no output (the
    * `order_item_render` operation), before the print dialog opens on the new output; left out
    * while the quote slices. A detached render ends once the item shows an output. A failed
    * render keeps it, so its error reads as the render's.
@@ -189,7 +189,7 @@ export function useSliceQuotes(orderId: string, items: readonly OrderItemDetail[
   )
 
   /**
-   * #6324 — "Slice…" on an item with a design and no output: its render first, shown as this
+   * #6324 — "Quote from a slice…" on an item with a design and no output: its render first, shown as this
    * item's run at the `rendering` stage, and the order read again once it lands. Settles true
    * once the output is the item's, so the caller opens the print dialog on it; false when it
    * failed (the run shows why, where a failed quote does) or may still be running (detached).
@@ -205,7 +205,7 @@ export function useSliceQuotes(orderId: string, items: readonly OrderItemDetail[
           .then(
             () => {
               if (current.current !== orderId) return done(false)
-              // The run stays `rendering` until the reload shows the output, so Slice… stays
+              // The run stays `rendering` until the reload shows the output, so Quote from a slice… stays
               // held and no second render starts in between; `landed` lets the person stop
               // waiting whatever becomes of the read.
               const landed: SliceQuoteRun = { ...run, landed: true }
