@@ -40,9 +40,9 @@ export function useCollapsible(id: string): { open: boolean; toggle: () => void 
 }
 
 /**
- * Unfolds the element `id` and every folded section around it: what the section nav, a
- * `#section` address and the Assistant's contents do first (#2173, #2769). Scrolling to
- * it is the section nav's (`useSectionNav`, #2345: the pane only). Stable, so an effect
+ * Unfolds the element `id` and every folded section around it: what a `#section` address,
+ * a search result and the Assistant's contents do first (#2173, #2769). Scrolling to it is
+ * `useSectionNav`'s (#2345: the pane only). Stable, so an effect
  * that reveals runs once.
  */
 export function useReveal(): (id: string) => void {

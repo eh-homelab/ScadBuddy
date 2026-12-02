@@ -524,18 +524,25 @@ same way, `vite.config.ts`).
   (`FilamentQuickFind`, Ctrl+K or ⌘K: spools and types in groups, Enter opens one), which shares the
   colour picker's remembered filters (`lib/filamentPickerFilters.ts`). The agent's
   `filament_spool_list` and `filament_type_list` `q` run a copy (`agent/src/tools/filamentSearch.ts`), which matches property values too; both tests run `test-fixtures/filament/search-vectors.json`. The price book is edited on Filament → Types, not in Settings; the ledger
-  tab asks `GET /filament/events` with `since` and `until`. Settings keeps a Filament section for
-  configuration (`pages/settings/sections/filament.tsx`). The Catalog tab's Colours (#6907) adds
+  tab asks `GET /filament/events` with `since` and `until`. Settings › Filament keeps the
+  configuration a spool falls back on (`pages/settings/sections/filament.tsx`, section `filament`,
+  where the old anchors `#native-spools` and `#inventory` land), the drying defaults among it
+  (`filament_drying_temp_c` and `filament_drying_hours`: empty offers none, and the spool page then
+  says "the default in Settings"). What moves to and from Bambuddy is in the Bambuddy group:
+  Settings › Bambuddy › Filament sync (`sections/bambuddy-sync.tsx`, section `bambuddy-sync`, saved
+  with "Save Filament sync") and Settings › Bambuddy › Imports (`sections/bambuddy-imports.tsx`,
+  the one-time spools and presets imports, which save no setting). The Catalog tab's Colours (#6907) adds
   `ColourSources` ("Sync from filamentcolors", "Add Bambu Lab colours", each run's progress read
   while it runs) and a server search (`q`, at most `SHOWN_MAX` rows drawn, no re-order); mocks in
   `mocks/features/filament/index.ts` (`MOCK_SYNC_COLOURS`). The type and spool pages'
   `RgbaColourField` has "From the catalog" (`CatalogColourPick`, #6912, R-6912-1 to 5): the
   same server search, and a pick sets the whole `#RRGGBBAA` and the extra colours. #6265 (plan
-  `docs/superpowers/plans/2026-11-18-filament-bb-sync.md` Decisions 3, 16, 19): "Sync with
-  Bambuddy" has one `ChoiceSelect` row per data type (spools and types, weights, tags,
+  `docs/superpowers/plans/2026-11-18-filament-bb-sync.md` Decisions 3, 16, 19): Filament sync
+  has one `ChoiceSelect` row per data type (spools and types, weights, tags,
   suppliers and prices, locations, presets and K values; `SYNC_ROWS`, `SYNC_KINDS` in
   `pages/settings/values.ts`) with Off, ScadBuddy → Bambuddy, Bambuddy → ScadBuddy or Both
-  ways (newer change wins), saved with "Save Filament" as `filament_sync`; the sync status
+  ways (newer change wins), saved as `filament_sync`, beside "Pull from Bambuddy every"
+  (`spool_overlay_refresh_seconds`); the sync status
   (`getSyncStatus`, `GET /filament/sync/status`: the last pass, why none runs, and each
   item whose last write failed or was held back, with `syncErrorText`); and "Sync now"
   (`runSync`, `POST /filament/sync/run`), after which the status is read again until a
@@ -550,12 +557,12 @@ same way, `vite.config.ts`).
   Bambuddy links?" and the reset sends `expect_kept` and deletes nothing, #6845,
   `linkOtherBambuddy(id, { same: true })`; a 409 `proof_changed` reads the dry run again and
   says why, `loseSameBambuddy`; a dry run with `changed_since_pull` says every linked spool (or, with no spool linked, every linked filament preset) ScadBuddy could compare (a time on both sides) changed in Bambuddy since ScadBuddy last saw it, and offers the delete, `linkOtherBambuddy(id, { changed: true })`; a dry run that cannot read Bambuddy notes it and offers the
-  delete, `linkOtherBambuddy(id, { unreadable: true })`). It also has the "RFID override mode" switch with "Apply now", #6264, and above it the stored switch `filament_auto_add_unknown_rfid` (#7156; the mode's status line says when that setting holds Bambuddy's auto-add off, and both statuses are read again after "Save Filament"), and the drying defaults `filament_drying_temp_c` and `filament_drying_hours` (empty offers none; the spool page then says "the default in Settings");
+  delete, `linkOtherBambuddy(id, { unreadable: true })`). It also has the "RFID override mode" switch with "Apply now", #6264, and above it the stored switch `filament_auto_add_unknown_rfid` (#7156; the mode's status line says when that setting holds Bambuddy's auto-add off, and both statuses are read again after "Save Filament sync"), and the preset mirror
+  `filament_preset_mirror`;
   the mocks for the sync routes are `src/mocks/features/filament/sync.ts` (its spool import answers
   503 `import_unfinished` after `leaveImportUnfinished`, or with any value under `sessionStorage`
   `IMPORT_UNFINISHED_SEED_KEY` for the dev preview, #6261), the e2e is
-  `e2e/filament-sync.spec.ts`; the old anchors `#native-spools` and
-  `#inventory` land on it. Colour is `#RRGGBBAA` (`lib/rgba.ts`). Mocks:
+  `e2e/filament-sync.spec.ts`. Colour is `#RRGGBBAA` (`lib/rgba.ts`). Mocks:
   `src/mocks/features/filament/` (`seed.ts` has 12 spools that cover the cases; `rfid.ts` owns
   `/filament/rfid/*`; `tags.ts` owns the phone page's routes, `/filament/tags/reads` (a code in
   the records resolves through `index.ts` `resolveCodeText`, which `GET /codes/{code}` shares; a

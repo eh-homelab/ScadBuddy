@@ -194,9 +194,9 @@ stored on ScadBuddy's server and is never sent to the browser.
 
 2. Open **Settings** in ScadBuddy. Under **Connection**, enter the **Bambuddy URL**
    and the **API key**, then press **Test connection**.
-3. Also under **Connection**, enter **ScadBuddy's own URL** (the address Bambuddy
-   should link to; ScadBuddy can't work it out from behind a proxy) and press the
-   section's **Save**. Then press **Add to Bambuddy sidebar**. This creates an External
+3. Under **System › Server address**, enter **ScadBuddy's own URL** (the address Bambuddy
+   should link to; ScadBuddy can't work it out from behind a proxy) and press
+   **Save Server address**. Then, back in **Bambuddy › Connection**, press **Add to Bambuddy sidebar**. This creates an External
    Link called "ScadBuddy" with "open in new tab" turned off, so ScadBuddy opens inside
    Bambuddy in a sandboxed frame. Pressing it again updates the existing entry instead
    of adding a second one.

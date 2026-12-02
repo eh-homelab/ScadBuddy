@@ -309,7 +309,7 @@ describe('settings tools', () => {
 
     expect(await bridge.call('test_connection', {})).toMatchObject({ ok: true, result: { ok: true } })
 
-    await bridge.call('set_field', { field: 'public_url', value: 'https://elsewhere.example' })
+    await bridge.call('set_field', { field: 'bambuddy_url', value: 'https://elsewhere.example' })
     const dirty = await bridge.call('test_connection', {})
     expect(!dirty.ok && dirty.error.code).toBe('refused')
     expect(put).not.toHaveBeenCalled()

@@ -235,6 +235,23 @@ describe('Connection', () => {
     expect(put).not.toHaveBeenCalled()
     put.mockRestore()
   })
+
+  it("holds no ScadBuddy URL: System › Server address does", async () => {
+    renderSettingsSection(<Connection />)
+    await seeded()
+    expect(screen.queryByLabelText(/ScadBuddy.s own URL/)).toBeNull()
+  })
+
+  it('links to the choices between Bambuddy and ScadBuddy that stay with their features', async () => {
+    renderSettingsSection(<Connection />)
+    await seeded()
+    const choices = within(region('Connection')).getByRole('list', { name: 'Bambuddy choices on other pages' })
+    const href = (name: string) => within(choices).getByRole('link', { name }).getAttribute('href')
+    expect(href('Print library')).toContain('/settings/library/projects#projects')
+    expect(href('Slicer')).toContain('/settings/library/projects#projects')
+    expect(href("Take a print's 3MF from")).toContain('/settings/printing/print-watcher#print-watcher')
+    expect(href("A printer's Bambuddy link")).toContain('/settings/printers/printers#printers')
+  })
 })
 
 // #426 — the render key, beside the API key in Connection.

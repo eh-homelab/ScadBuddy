@@ -20,7 +20,7 @@ The **Filament** section is ScadBuddy's own filament inventory. It covers:
 
 The print dialog picks from these spools (ScadBuddy's own, "SB" spools). Tray changes and
 finished prints are recorded against them. The inventory can sync with Bambuddy's in
-either direction. A new spool type with a 3dfilamentprofiles.com id can have its slicer
+either direction (Settings › Bambuddy › Filament sync). A new spool type with a 3dfilamentprofiles.com id can have its slicer
 presets fetched per printer model and nozzle. Filament profiles (#717) bundle print
 settings for a filament. The design is the
 [filament-management spec](../superpowers/specs/2026-11-14-filament-management-design.md).
@@ -202,7 +202,7 @@ fill read none. Bambuddy's presets come in three ways only, each reading `GET
 while `filament_sync.presets` is `bb_to_sb` or `two_way` (a binding that names a Bambuddy
 local preset is moved to a ScadBuddy preset made from it, and a preset made in Bambuddy
 takes a new version when Bambuddy edits it); the one-time import, whatever the direction
-(`POST /filament/presets/bambuddy-import`, Settings › Filament's "Import presets
+(`POST /filament/presets/bambuddy-import`, Settings › Bambuddy › Imports' "Import presets
 from Bambuddy now", agent `filament_bambuddy_presets_import`); and the API's start, which
 adopts every binding that still names a Bambuddy local id (`adopt_at_start`), unless the
 links are another Bambuddy's. A binding left naming one is an error the print dialog shows
@@ -1290,7 +1290,8 @@ does not reach it on its own.
   - its routes (`frontend/src/App.tsx:121-138`);
   - `frontend/src/pages/filament/FilamentPage.tsx:45`, `SpoolPage.tsx:418`;
   - `frontend/src/components/filament/`;
-  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx`);
+  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx`), and the sync with Bambuddy and its
+    one-time imports in Settings › Bambuddy › Filament sync and Imports (`bambuddy-sync.tsx`, `bambuddy-imports.tsx`);
   - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:477`) and its tray question (`frontend/src/components/print/TrayQuestion.tsx`);
   - a printer's K-profiles on its card in Settings › Printers (`frontend/src/components/settings/PrinterKProfiles.tsx`);
   - a printer's AMS slots on the Printers page (`frontend/src/pages/PrintersPage.tsx`, `frontend/src/components/printers/`).
