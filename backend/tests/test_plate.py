@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from scadbuddy.render.plate import (
+    BRIM_OVERRUN,
     DEFAULT_PLATE,
     EDGE_MARGIN,
     PRIME_TOWER_AUTO_BRIM,
@@ -21,8 +22,10 @@ from scadbuddy.render.plate import (
     min_tower_depth,
     place_on_plate,
     plate_for,
+    tower_beside,
     tower_brim,
     tower_footprint,
+    tower_reaches,
 )
 from scadbuddy.render.plate_profiles import PLATE_PROFILES, TOWER_KEEP_OUTS
 
@@ -587,3 +590,36 @@ def test_every_two_nozzle_printer_has_a_tower_keep_out() -> None:
     for model in two_nozzles:
         assert plate_for(model).model == model
     assert [model for model in two_nozzles if model not in TOWER_KEEP_OUTS] == []
+
+
+class TestTowerReach:
+    """The reach test is the slicer's, and every spot ``tower_beside`` gives passes it
+    as the fix writes it (three decimals): the print check judged its own rounded spot
+    unreachable and offered it again for ever (2026-12-01)."""
+
+    def test_a_tower_inside_the_edge_margin_still_reaches(self) -> None:
+        """H2C preview-slice job 544 (2026-12-01) sliced a tower at x 31.032 with a
+        4.03 mm brim: its brim starts 1.9996 mm from the reach edge at x 25."""
+        plate = plate_for("H2C")
+        height = 50.4055634  # a brim of 4.032445072 mm
+        assert tower_reaches((31.032, 113.729), plate, height)
+
+    def test_a_brim_past_the_reach_edge_does_not_reach(self) -> None:
+        plate = plate_for("H2C")
+        brim = tower_brim(20.0)
+        edge = plate.usable.min_x + BRIM_OVERRUN + brim
+        assert tower_reaches((edge, 100.0), plate, 20.0)
+        assert not tower_reaches((edge - 0.01, 100.0), plate, 20.0)
+
+    @pytest.mark.parametrize("height", [5.0, 20.0, 50.4055634, 77.7777, 133.0])
+    @pytest.mark.parametrize("model", ["H2C", "H2D", "X1C", "A1 mini"])
+    def test_every_spot_beside_reaches_as_written(self, model: str, height: float) -> None:
+        plate = plate_for(model)
+        area = plate.usable
+        # Deep objects leave only the left and right edges.
+        objects = Rect(area.min_x + 80, area.min_y + 10, area.max_x - 80, area.max_y - 10)
+        spot = tower_beside(objects, plate, height)
+        assert spot is not None
+        written = (round(spot[0], 3), round(spot[1], 3))
+        for nudge in (-0.0005, 0.0, 0.0005):
+            assert tower_reaches((written[0] + nudge, written[1] + nudge), plate, height)

@@ -50,6 +50,7 @@ from scadbuddy.render.objects3mf import UnreadableObjectsError, plate_boxes
 from scadbuddy.render.plate import (
     PlateGeometry,
     Rect,
+    TowerFootprint,
     TowerSettings,
     tower_beside,
     tower_footprint,
@@ -119,8 +120,8 @@ class TowerConflict(BaseModel):
     #: The tower's ``wipe_tower_x``/``_y`` now.
     x: float
     y: float
-    #: A free spot for it (:func:`~scadbuddy.render.plate.tower_beside`), or ``None``
-    #: when no edge of the plate has room.
+    #: A free spot for it (:func:`~scadbuddy.render.plate.tower_beside`, as the fix
+    #: writes it), or ``None`` when no edge of the plate has room.
     move_x: float | None = None
     move_y: float | None = None
     message: str
@@ -230,6 +231,26 @@ def _message(plate_id: int, reason: ConflictReason, keep_out: float, move: objec
     return f"Plate {plate_id}: {what}. {fix}"
 
 
+def _free_spot(
+    objects: Rect,
+    plate: PlateGeometry,
+    height: float,
+    tower: TowerSettings,
+    footprint: TowerFootprint,
+) -> tuple[float, float] | None:
+    """:func:`~scadbuddy.render.plate.tower_beside`'s spot as the fix writes it (rounded
+    by ``send._tower_value``), or ``None`` when that rounded spot fails a test that
+    :func:`judge_towers` judges a tower by. The fix sent back is judged again, so a spot
+    that failed would be offered for ever (2026-12-01: x 31.032445072, sent as 31.032)."""
+    spot = tower_beside(objects, plate, height, tower)
+    if spot is None:
+        return None
+    written = (float(_tower_value(spot[0])), float(_tower_value(spot[1])))
+    if not tower_reaches(written, plate, height, tower) or _tower_on(written, footprint, objects):
+        return None
+    return written
+
+
 def judge_towers(
     laid_out: bytes,
     plate: PlateGeometry,
@@ -286,7 +307,7 @@ def judge_towers(
             reason = "keep-out"
         else:
             continue
-        spot = tower_beside(objects, plate, height, tower)
+        spot = _free_spot(objects, plate, height, tower, footprint)
         if spot is not None:
             moved[index - 1] = spot
         conflicts.append(
