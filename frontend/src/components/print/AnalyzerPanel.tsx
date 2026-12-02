@@ -304,8 +304,8 @@ interface Props {
   onAcceptedFixes?: (decisionIds: string[]) => void
   /**
    * #9476 — false for a print whose server route applies no accepted fixes (a batch
-   * step's Queue all, a quote, an order item's print): no fix is offered, and the
-   * accepted ones are said not to go with it.
+   * step's Queue all, #9479): no fix is offered, and the accepted ones are said not to
+   * go with it.
    */
   fixesApply?: boolean
 }

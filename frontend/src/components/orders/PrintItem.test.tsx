@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, OPERATION_UNFINISHED } from '../../api/client'
 import type { Problem } from '../../api/types'
 import { REQUOTE_HINT } from './PrintItem'
+import { quotedSeed } from './quotedSeed'
 import { resetMockState } from '../../mocks/handlers'
+import { verifiedFixDiagnostic } from '../../mocks/analyzers'
+import { setMockAnalyzerDiagnostics } from '../../mocks/features/analyzers'
+import { acceptTimelapseFix } from '../../test/analyzerFix'
 import { ITEM_APPROVED, ITEM_DRAFT, ORDER_ACCEPTED, ORDER_DRAFT, OUTPUT_REAGAN, state } from '../../mocks/features/orders/state'
 import { OrderPage } from '../../pages/OrderPage'
 import { renderPage } from '../../test/utils'
@@ -109,6 +113,63 @@ describe('PrintItem', () => {
     // #9476: the rack choice goes as the run's does; no profile the quote did not slice with.
     expect(body).toMatchObject({ rack_position: null, rack_algorithm: null })
     expect(body).not.toHaveProperty('filament_profiles')
+  })
+
+  // #9492 — an item's print applies accepted analyzer fixes: none named prints the quote's,
+  // and fixes other than the quote's are said before Print (the server refuses them).
+  it("sends no fix to print the quote's, and names fixes that are not the quote's", async () => {
+    setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
+    for (const quote of state.quotes) {
+      if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+        Object.assign(quote, {
+          choices: {
+            printer_id: null,
+            printer: null,
+            path: null,
+            choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
+            prime_tower: null,
+            supports: null,
+            print_sequence: null,
+            accepted_fixes: ['a'.repeat(32)],
+          },
+        })
+      }
+    }
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    expect(within(dialog).queryByTestId('fixes-unquoted')).toBeNull()
+
+    const decision = await acceptTimelapseFix(user, dialog)
+    expect(await within(dialog).findByTestId('fixes-unquoted')).toHaveTextContent(
+      "The accepted changes in Checks are not the accepted quote's, so the print would be refused.",
+    )
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2].accepted_fixes).toEqual([decision])
+  })
+
+  it("seeds the dialog with the quote's accepted fixes, and none for a quote without them", () => {
+    const quote = state.quotes.find((row) => row.order_item_id === ITEM_APPROVED && row.accepted)!
+    const choices = { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null }
+    const fixed = 'b'.repeat(32)
+    expect(quotedSeed({ ...quote, choices: { choices, accepted_fixes: [fixed] } })?.accepted_fixes).toEqual([fixed])
+    expect(quotedSeed({ ...quote, choices: { choices, accepted_fixes: null } })).not.toHaveProperty('accepted_fixes')
+  })
+
+  it('sends no accepted fixes while Checks holds none', async () => {
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2]).not.toHaveProperty('accepted_fixes')
   })
 
   // #9476 — a setup other than the quote's is said before Print, with a way back to it.

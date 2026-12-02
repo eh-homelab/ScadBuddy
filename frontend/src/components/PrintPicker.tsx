@@ -1836,6 +1836,17 @@ export function PrintPicker({
     if (!sameJson(slicedSupports(itemSeed.supports ?? null), slicedSupports(supports))) unquotedSetup.push('supports')
     if ((itemSeed.print_sequence ?? null) !== printSequence) unquotedSetup.push('print sequence')
   }
+  /**
+   * #9492 — the accepted analyzer fixes this item's print sends are not its quote's. It
+   * sends them only when Checks holds some (none sent prints the quote's), so the server
+   * refuses only then (`requote_needed`). "Use the quote's" cannot change them: a fix is
+   * accepted or removed in Checks.
+   */
+  const fixesUnquoted =
+    itemSeed !== null &&
+    !sliced &&
+    acceptedFixes.length > 0 &&
+    [...acceptedFixes].sort().join(',') !== [...(itemSeed.accepted_fixes ?? [])].sort().join(',')
 
   /** #2672 — this step's run request, what the review lists, and what the check refuses. */
   function stepChoice(): BatchStepChoice | null {
@@ -1933,6 +1944,8 @@ export function PrintPicker({
         ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
         // #9179: and any filament setting by key, per slot.
         ...(sentFilament === null ? {} : { filament_settings: sentFilament }),
+        // #9492: the accepted analyzer fixes, which the quote slices with and records.
+        ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
         ...(designInputs === null ? {} : { inputs: designInputs }),
       })
       close()
@@ -1969,6 +1982,9 @@ export function PrintPicker({
         // #9179: the filament settings follow the same rule. Simple sends the quote's,
         // never the remembered ones (#9230).
         ...(sliced ? {} : { filament_settings: sentFilament }),
+        // #9492: the accepted analyzer fixes Checks holds; none sent applies the quote's.
+        // Others than the quote's are refused `requote_needed`, which `fixesUnquoted` says.
+        ...(!sliced && acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
       })
       // #9476: the plate the printer now has on it, as a print remembers it. Not the
       // model's choices: an item's spools and setup are the customer's.
@@ -2206,7 +2222,7 @@ export function PrintPicker({
    * #9476 — what a quote or an item's print sends, as one key: a 422 for these choices
    * holds the button until one of them changes, as `refused` holds Print.
    */
-  const handingKey = JSON.stringify([checkRequest, sentPriced, support, designInputs])
+  const handingKey = JSON.stringify([checkRequest, sentPriced, support, designInputs, acceptedFixes])
   const handingHeld = refusedFor !== null && refusedFor === handingKey
   /** The footer's estimate: the plate the preview shows, as the preview pane says it. */
   const footerEstimate = sliced ? slicedEstimate(sliced, previewPlate, filaments, single ?? 'all') : previewSlice.result
@@ -2641,6 +2657,11 @@ export function PrintPicker({
                       .
                     </p>
                   )}
+                  {fixesUnquoted && (
+                    <p className="text-sm text-muted-foreground" role="status" data-testid="fixes-unquoted">
+                      The accepted changes in Checks are not the accepted quote&rsquo;s, so the print would be refused. Quote again with them, or change them in Checks.
+                    </p>
+                  )}
                   {quoting && filaments && (
                     <QuoteSupport
                       colourSlots={new Set((filaments.slots ?? []).map((slot) => slot.slot_id))}
@@ -3024,9 +3045,9 @@ export function PrintPicker({
                       request={analysisRequest}
                       allPlates={single === null}
                       onAcceptedFixes={setAcceptedFixes}
-                      // #9476 — only the run sends `accepted_fixes`. Queue all applies
-                      // none (#9479); a quote's and an item print's routes refuse them.
-                      fixesApply={!batch && !handing}
+                      // #9476 — Queue all applies no `accepted_fixes` (#9479). The run, a
+                      // quote and an item's print send them (#9492).
+                      fixesApply={!batch}
                     >
                       {verdict}
                     </AnalyzerPanel>

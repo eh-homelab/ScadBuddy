@@ -116,7 +116,7 @@ describe('AnalyzerPanel · fixes', () => {
     expect(reported.at(-1)).toEqual([])
   })
 
-  // #9476 — a batch step, a quote and an item's print apply no fixes on the server.
+  // #9476 — a batch step's Queue all applies no fixes on the server (#9479).
   it('offers no fix where the print applies none, and says an accepted one does not go with it', async () => {
     setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
     const { user, rerender } = renderPage(
