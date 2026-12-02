@@ -9,6 +9,7 @@ import type { OriginPolicy } from '../http/origins.js'
 import { type AttachmentRef, AttachmentError, type Attachments, type ResolvedAttachment } from '../attachments/store.js'
 import { type ClientMessage, parseClientFrame, renderPageContext } from '../sessions/clientProtocol.js'
 import { checkedImages } from '../sessions/images.js'
+import { uniqueScans } from '../sessions/tagScans.js'
 import { type SessionManager, SessionError } from '../sessions/manager.js'
 import { event, type Owner, type ServerEvent } from '../sessions/protocol.js'
 import { BROWSER_USER } from './approvals.js'
@@ -36,8 +37,9 @@ import { ready, type RouteModule } from './module.js'
 //                            for the model only (manager.ts SendOptions); the
 //                            images it names by id (#1941) are read from the
 //                            attachment store first, and moved into the
-//                            session once its turn has started
-//   session.attach         → replay the session's event log from the start,
+//                            session once its turn has started; its tag scans
+//                            (#7905) go to the turn deduplicated (tagScans.ts)
+//   session.attach        → replay the session's event log from the start,
 //                            then follow it live (SessionManager.attach)
 //   session.interrupt      → SessionManager.interrupt
 //   session.handoff        → SessionManager.handoff to the browser user (take over)
@@ -448,6 +450,7 @@ export class ChatConnection {
           // unknown, expired or another owner's refuses the message, not the turn.
           const attached = await this.resolveAttachments(message.images)
           const images = attached ? { images: attached.map((a) => a.image) } : {}
+          const tagScans = message.tagScans ? { tagScans: uniqueScans(message.tagScans) } : {}
           // The turn is the browser's child when the frame names its span,
           // else a root (spec 2026-10-01 §4); a malformed one is ignored.
           const parent = contextFrom(message.traceparent)
@@ -458,6 +461,7 @@ export class ChatConnection {
                 prompt: message.text,
                 context,
                 ...images,
+                ...tagScans,
                 ...(message.browser ? { browser: message.browser } : {}),
               }),
             )
@@ -477,7 +481,7 @@ export class ChatConnection {
           // Before the turn starts, so its first browser_* call already finds this tab.
           this.pairTab(id)
           // While a turn runs, the message waits in the session's queue (#6386): its `session.queue` event says so.
-          await otelContext.with(parent, () => this.sessions.send(id, this.principal, message.text, { context, ...images, queue: true }))
+          await otelContext.with(parent, () => this.sessions.send(id, this.principal, message.text, { context, ...images, ...tagScans, queue: true }))
           await this.claim(id, attached)
           return
         }

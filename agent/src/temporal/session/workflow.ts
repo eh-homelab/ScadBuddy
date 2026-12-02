@@ -312,7 +312,14 @@ export const queuedText = (words: string, context: string | undefined): string =
 
 /** What the queue's readers see of an entry. */
 export function queuedView(q: QueuedMessage): QueuedView {
-  return { id: q.turn_id, text: q.words, author: q.author, ...(q.sent?.length ? { images: q.sent } : {}), queuedAt: q.queued_at }
+  return {
+    id: q.turn_id,
+    text: q.words,
+    author: q.author,
+    ...(q.sent?.length ? { images: q.sent } : {}),
+    ...(q.tag_scans?.length ? { tagScans: q.tag_scans } : {}),
+    queuedAt: q.queued_at,
+  }
 }
 
 /** Whether `author` may still send to a session `owner` owns: DurableTurns.send's claim condition. */
