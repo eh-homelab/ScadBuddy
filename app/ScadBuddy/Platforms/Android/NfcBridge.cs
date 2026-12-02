@@ -186,14 +186,12 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		bool reading;
 		Action<Tag>? call;
 		lock (gate) { lastTag = tag; pending = write; reading = scanning; call = callTaps; }
-		// A tap that goes to a pending write settles an NFC-V tag's kept journal first, so the "Tap
-		// the tag again" refusal ends on this tap (#9555). A device call's tap and a scan's tap
-		// settle in ReadTagFor, so one tap settles once (NfcVMemory.SettlesAtTap).
+		// A tap that goes to a device call or to a pending write settles an NFC-V tag's kept journal
+		// as it arrives, so the "Tap the tag again" refusal ends on this tap (#9555), also when the
+		// call turns the tap away without a read (#9589). A read of this tap takes this settle, and a
+		// scan's tap settles in its read (NfcVMemory.SettlesAtTap, Settles).
 		if (NfcVMemory.SettlesAtTap(call is not null, pending is not null) && tag.GetTechList()?.Contains("android.nfc.tech.NfcV") == true)
-		{
-			try { NfcVTag.Settle(tag); }
-			catch (Exception error) { Android.Util.Log.Info("ScadBuddyNfc", $"nfcv journal not settled: {error.GetType().Name}"); }
-		}
+			Settles.Once(tag, () => SettleJournal(tag));
 		if (call is not null)
 		{
 			call(tag);
@@ -386,6 +384,20 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 	// MIFARE reads that started from the sectors an earlier, partial read of the same tag kept.
 	static readonly Counter<long> ResumedReads = Telemetry.Meter.CreateCounter<long>("scadbuddy_app.nfc.resumed_reads");
 
+	// Each tap's settle of an NFC-V tag's kept journal, so one tap settles once (#9589).
+	static readonly TapSettles<Tag> Settles = new();
+
+	/// <summary>Settles an NFC-V tag's kept journal (<see cref="NfcVTag.Settle"/>); a settle that throws is <see cref="TapSettle.Failed"/>.</summary>
+	static TapSettle SettleJournal(Tag tag)
+	{
+		try { return new TapSettle(NfcVTag.Settle(tag), Failed: false); }
+		catch (Exception error)
+		{
+			Android.Util.Log.Info("ScadBuddyNfc", $"nfcv journal not settled: {error.GetType().Name}");
+			return new TapSettle(null, Failed: true);
+		}
+	}
+
 	static JsonObject ReadTagFor(Tag tag, ITagProgress? progress, out bool ndefFailed)
 	{
 		using var span = Telemetry.Source.StartActivity("nfc.read");
@@ -404,29 +416,21 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		var records = new JsonArray();
 		JsonObject? mifare = null;
 		Ndef? ndef = null;
-		// True when the tag can hold other bytes than Android read when it found the tag: Settle
-		// wrote blocks back, or stopped before it knew.
+		// True when the tag can hold other bytes than Android read when it found the tag (TapSettle.CacheStale).
 		var cacheStale = false;
 		if (isNfcV)
 		{
 			// A write to this tag that stopped part way goes back first (#8067), so the read
-			// below sees the tag as it was before it.
-			try
-			{
-				var settled = NfcVTag.Settle(tag);
-				cacheStale = settled is JournalOutcome.Torn or JournalOutcome.StillTorn or JournalOutcome.Unread;
-				if (progress is null && settled == JournalOutcome.Torn)
-					Toast("The tag's last weight write stopped part way. Its old weight is back.");
-				else if (progress is null && settled == JournalOutcome.StillTorn)
-					Toast("The tag's last weight write stopped part way, and its old weight did not go back. Tap the tag again.");
-				else if (progress is null && settled == JournalOutcome.Unread)
-					Toast("The tag's last weight write may not have ended, and the tag did not read. Hold the tag still and tap it again.");
-			}
-			catch (Exception error)
-			{
-				cacheStale = true;
-				Android.Util.Log.Info("ScadBuddyNfc", $"nfcv journal not settled: {error.GetType().Name}");
-			}
+			// below sees the tag as it was before it. A tap settles once: a read takes the settle
+			// its tap made as it arrived (Settles).
+			var settled = Settles.Once(tag, () => SettleJournal(tag));
+			cacheStale = settled.CacheStale;
+			if (progress is null && settled.Outcome == JournalOutcome.Torn)
+				Toast("The tag's last weight write stopped part way. Its old weight is back.");
+			else if (progress is null && settled.Outcome == JournalOutcome.StillTorn)
+				Toast("The tag's last weight write stopped part way, and its old weight did not go back. Tap the tag again.");
+			else if (progress is null && settled.Outcome == JournalOutcome.Unread)
+				Toast("The tag's last weight write may not have ended, and the tag did not read. Hold the tag still and tap it again.");
 		}
 		try
 		{
