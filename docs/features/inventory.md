@@ -308,7 +308,7 @@ below are phase 2's, which Go ported; the Python names in them (`StockStore`, `t
 `lock_items`, `count_item`, `_open_lots`) are phase 2's code. It lives now only in
 `backend/tests/support/python_stock.py`, the tests' stand-in for Go; `inventory/stock.py`
 keeps only the stock errors. What stock costs is Go's (see "What stock costs" below). The
-line numbers below are in `python_stock.py` unless they name another.
+symbols below are in `python_stock.py` unless they name another file.
 
 A **move** (`stock_moves`) is the only thing that changes stock. Its `qty` is signed. Its
 kinds are `receive`, `use`, `return`, `adjust`, `produce`, `transfer`, `sell`, `retire` and
@@ -328,17 +328,17 @@ both (`stock_moves_one_holder`).
 - **Reversal.** `give_back` writes one `return` for each `use` of an order item that no
   `return` names yet: the same lot, the same quantity, the use's own cost. Only a return
   names a move it reverses, and each move is reversed once (`reverses_move_id` is unique
-  and checked). A second call writes nothing (`python_stock.py:427` `give_back`).
+  and checked). A second call writes nothing (`StockStore.give_back`).
 - **Count.** `count_item` zeroes the negative lots first. Then it takes the difference FIFO,
   or adds it to the newest lot. No lot keeps an offsetting negative balance (R-P2-15).
 - **Re-cost.** `POST /inventory/lots/{id}/recost` ("Re-cost past uses") rewrites the cost
   of every `use`, `return` and `adjust` move of the lot to the lot's cost now. It answers
   each order item whose parts cost changed, with both figures (R-P2-31; `recost_lot`,
-  `python_stock.py:305`). It is tier `write` (Ruling 8). The orders layer audits it as
+  `StockStore.recost_lot`). It is tier `write` (Ruling 8). The orders layer audits it as
   `item.parts_recosted`.
 - **The open lock and the lock order.** Two callers that both find no lot must not both open
   one. Every lot insert (`receive_in`, `_open_lots`) first takes a transaction advisory lock
-  on the item (`_open_lock`, `python_stock.py:666`). `lock_items` takes, for each item in
+  on the item (`_open_lock`). `lock_items` takes, for each item in
   `item_id` order: the item row `FOR SHARE`, the open lock, then the item's lots `FOR UPDATE`
   in FIFO order. `take` locks the lots in the same order; it relies on its caller's
   `lock_items` for the open lock first. So no receive or count adds a lot
@@ -377,9 +377,10 @@ through the `inventory.Cost` activity (`Pricer.line_costs`, `Pricer.moved`,
   (`costing.LineUnitCostMinor`). The spool page shows it, and reads "unit cost unknown" when
   Go does not answer.
 
-One cost formula stays in SQL: `filament_spool_rule_cost`, which the spool triggers use to
-restate a spool's own `cost_per_kg` at its label grams as its unit's minor cost, in the
-spool writer's own transaction. Moving it to Go would leave a unit at its old cost until Go
+Besides a move's amount, which the CHECK `stock_moves_amount` fixes (and
+`store/stock_cost.go` `Recost`'s UPDATE repeats), one cost formula stays in SQL: the spool
+rule trigger's `filament_spool_rule_cost`, which restates a spool's own `cost_per_kg` at its
+label grams as its unit's minor cost, in the spool writer's own transaction. Moving it to Go would leave a unit at its old cost until Go
 wrote the new one. `costing/stock_test.go` `TestTheSpoolRuleCostSQLKeepsItsTable` pins its
 values.
 
@@ -392,7 +393,7 @@ the person entered:
 
 - `cost_currency` is the currency the lot was bought in (NULL means the shop's);
 - `foreign_unit_cost_minor` is one unit's cost in that currency (R-P2-11, R-P2-12;
-  `receive_in`, `python_stock.py:146`). `set_lot_cost` keeps both, for provenance.
+  `StockStore.receive_in`). `set_lot_cost` keeps both, for provenance.
 
 The parts migration does the same for a foreign part (R-P2-22). A move of a `cost_unknown`
 lot is `cost_unknown`, and so is a foreign lot's take (R-P2-19). A part's unit cost
@@ -418,7 +419,8 @@ and when Go does not answer their parts are unknown and 0. The figure is
 reader (R-P2-31). The quote estimate prices parts at what a FIFO take would cost now
 (`costing.PartsCosts`, `Lifecycle.parts_unit_costs`, Ruling 10); it returns the cost of the
 known share and `parts_unknown` (R-P2-29), it is 0 and unknown outside the shop currency
-(R-P2-33), and it is 0 and unknown when Go does not answer.
+(R-P2-33). When Go does not answer or refuses the query it has no figure: the unit cost
+history keeps each past job's own parts and answers `parts_unknown` and `estimated`.
 The filament precedence in job cost (D7) is phase 3.
 
 ### Nothing reaches Bambuddy (D16)
