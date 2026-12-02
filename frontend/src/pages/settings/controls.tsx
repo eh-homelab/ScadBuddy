@@ -33,6 +33,9 @@ const BADGE: Record<SettingSource, string> = {
   cleared: 'border-warn/40 bg-warn/10 text-warn',
 }
 
+/** The class of an inline link in a description or note. */
+export const LINK = 'underline underline-offset-2 hover:text-foreground'
+
 /** The label of the field a badge sits in (#2456): what its Reset button is named after. */
 const FieldLabel = createContext<string | null>(null)
 

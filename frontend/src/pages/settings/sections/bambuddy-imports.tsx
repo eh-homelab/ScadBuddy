@@ -5,7 +5,8 @@ import { AppLink } from '../../../components/AppLink'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { pageHref } from '../areas'
-import { FieldRow, Section } from '../controls'
+import { FieldRow, LINK, Section } from '../controls'
+import { plural } from '../../../lib/format'
 import type { GroupId } from '../registry'
 
 export const id = 'bambuddy-imports'
@@ -24,10 +25,6 @@ export const entries = [
     help: "Copies Bambuddy's filament presets into ScadBuddy's own once, whatever the presets direction says.",
   },
 ] as const
-
-const LINK = 'underline underline-offset-2 hover:text-foreground'
-
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 /** #7244 — what the presets import found, in a sentence. */
 function importLine(done: PresetImport): string {
@@ -77,7 +74,7 @@ function importProblem(cause: unknown): ReactNode {
 /**
  * #7244 — a one-time import of Bambuddy's filament presets into ScadBuddy's own, whatever the
  * presets direction says (the pull imports them only while it is Bambuddy → ScadBuddy or Both
- * ways). It saves nothing of the form.
+ * ways). It saves no setting.
  */
 function PresetsImportRow() {
   const [pending, setPending] = useState(false)
@@ -185,7 +182,7 @@ function spoolImportProblem(cause: unknown): ReactNode {
 
 /**
  * #6261 — a one-time pull of Bambuddy's spools into ScadBuddy's own, whatever the spools direction
- * says (the refresh Schedule does the same). It never writes to Bambuddy and saves nothing of the form.
+ * says (the refresh Schedule does the same). It never writes to Bambuddy and saves no setting.
  */
 function SpoolsImportRow() {
   const [pending, setPending] = useState(false)

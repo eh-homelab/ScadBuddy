@@ -22,7 +22,7 @@ import { statusAfterKeptReset } from './resetStatus'
 import { AppLink } from '../../../components/AppLink'
 import { filamentLinks } from '../../../lib/filamentLinks'
 import { ChoiceSelect, SwitchField } from '../../../components/settings/form'
-import { shortId, timeAgo } from '../../../lib/format'
+import { plural, shortId, timeAgo } from '../../../lib/format'
 import { useAsync, type AsyncState } from '../../../lib/useAsync'
 import {
   AlertDialog,
@@ -38,7 +38,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Input } from '@/components/ui/input'
 import { pageHref } from '../areas'
-import { FieldRow } from '../controls'
+import { FieldRow, LINK } from '../controls'
 import { docOf } from '../fields'
 import { FieldBadge, RuntimeRows, SavedSection } from '../formParts'
 import type { GroupId } from '../registry'
@@ -71,8 +71,6 @@ export const entries = [
     help: "On, Bambuddy stops adding a spool for an RFID tag it does not know. ScadBuddy's spools take their place.",
   },
 ] as const
-
-const LINK = 'underline underline-offset-2 hover:text-foreground'
 
 /** #6265 — the four directions each data type takes. */
 const DIRECTION_CHOICES = [
@@ -109,8 +107,6 @@ const SYNC_ROWS: Record<SyncKind, { label: string; help: string }> = {
     help: "Each spool's filament presets and K values. While Bambuddy's changes come in (Bambuddy → ScadBuddy or Both ways), each pull also makes the presets your spools and types name by Bambuddy's id ScadBuddy's own, and presets taken from Bambuddy earlier take its later edits. Otherwise nothing copies them unless you import them in Bambuddy › Imports.",
   },
 }
-
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 /** What the override mode's status says, in a sentence. */
 function statusLine(status: RfidStatus): string {
