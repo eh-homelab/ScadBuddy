@@ -1,9 +1,10 @@
 """The price book's import from ScadBuddy's spools, as one function and as the Temporal
 activity ``price_book_import`` (#9301, costing design §4 and §5).
 
-`run_price_book_import` reads the spool groups, asks Go for every group's cost in one
-`InventoryCore.costs` call, each with its matched record's cost as ``keep``
-(`spool_import.book_costs`), then runs `spool_import.import_spools` in a thread. The route
+`run_price_book_import` reads the spool groups, asks Go for every group's cost and every
+priced spool type identity's cost in one `InventoryCore.costs` call, each with its record's
+cost as ``keep`` (`spool_import.book_costs`), then runs `spool_import.import_spools` in a
+thread. The route
 ``POST /orders/price-book/import-spools`` and the activity both call it. Core's
 ``price_book`` subscriber starts the activity on the ``library`` queue through its
 workflow ``LibraryRun`` when spools, types or settings change; the API process serves it,
@@ -59,25 +60,29 @@ async def vendor_densities(orders: OrdersComponent) -> DensityTable | None:
 
 
 async def run_price_book_import(orders: OrdersComponent, inventory: InventoryCore) -> SpoolImport:
-    """The import with every group's cost from Go. :class:`SpoolsUnreadableError` when the
-    spools cannot be read; Go out of reach is `InventoryCore.costs`'s 503, and then nothing
-    is written."""
+    """The import with every group's and priced type identity's cost from Go.
+    :class:`SpoolsUnreadableError` when the spools cannot be read; Go out of reach is
+    `InventoryCore.costs`'s 503, and then nothing is written."""
     try:
         groups = await inventory_groups(orders.inventory, orders.integrations, orders.own_presets)
     except DATABASE_ERRORS as error:
         raise SpoolsUnreadableError(type(error).__name__) from error
+    book = await asyncio.to_thread(book_costs, orders.store, groups)
+    queries = [
+        *(
+            CostQuery(spool_ids=g.spool_uuids, keep=k)
+            for g, k in zip(groups, book.groups, strict=True)
+        ),
+        *(CostQuery(type_ids=t.type_ids, keep=t.keep) for t in book.types),
+    ]
     # Go refuses an empty list of queries.
-    costs: list[CostAnswer] = []
-    if groups:
-        keeps = await asyncio.to_thread(book_costs, orders.store, groups)
-        costs = await inventory.costs(
-            [
-                CostQuery(spool_ids=g.spool_uuids, keep=keep)
-                for g, keep in zip(groups, keeps, strict=True)
-            ]
-        )
+    answers: list[CostAnswer] = await inventory.costs(queries) if queries else []
+    costs = answers[: len(groups)]
+    type_costs = {t.key: a for t, a in zip(book.types, answers[len(groups) :], strict=True)}
     densities = await vendor_densities(orders)
-    return await asyncio.to_thread(import_spools, orders.store, groups, costs, densities)
+    return await asyncio.to_thread(
+        import_spools, orders.store, groups, costs, densities, type_costs
+    )
 
 
 def price_book_activities(

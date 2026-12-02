@@ -131,7 +131,8 @@ def _type(client: TestClient, **over: object) -> dict[str, object]:
 def test_a_type_is_made_read_changed_and_archived(client: TestClient) -> None:
     made = _type(client, cost_per_kg="20")
     assert made["rgba"] == "#FF0000FF"
-    assert made["filament_id"] is not None
+    # No book row has its identity: the price book import adds it (#9301).
+    assert made["filament_id"] is None
     assert client.get(TYPES).json() == [made]
     one = client.get(f"{TYPES}/{made['id']}").json()
     assert one["presets"] == []

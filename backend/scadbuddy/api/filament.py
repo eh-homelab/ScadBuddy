@@ -706,10 +706,11 @@ async def list_types(filament: FilamentDep, include_archived: bool = False) -> l
         "row of that name or alias, else a new row of that name (a subtype of the type's "
         "material), added unchecked in the type's transaction (docs/superpowers/specs/"
         "2026-11-21-inventory-and-purchasing-design.md §6.3b): a refused type "
-        "adds no row (#8228). An effect is never added. With a "
-        "`cost_per_kg` it also writes the price book row of its material, subtype, brand, "
-        "colour and alpha (`filament_id`), which takes its stops and effect when it is new "
-        "(#6209). A type made has no preset, so nothing is filled yet: it is filled from its "
+        "adds no row (#8228). An effect is never added. `filament_id` names the price book "
+        "row of the type's identity (material, subtype and brand names, colour and alpha), "
+        "`null` when the book has none; the type writes no book row. The price book import "
+        "adds a priced type's row, with the type's stops and effect, and prices it "
+        "(#9301). A type made has no preset, so nothing is filled yet: it is filled from its "
         "slicer profile when its first presets arrive (`PUT /filament/types/{type_id}/presets`, "
         "or a 3DFP preset fetch's import, #6714). 409 when an "
         "unarchived type has the code, 422 for a bad field, a row it "
@@ -842,8 +843,10 @@ async def get_type(filament: FilamentDep, type_id: UUID) -> m.SpoolTypeDetail:
         "required properties are not all filled after the save (a patch that sends only "
         "`archived` is not checked); nothing is written (#7703). "
         "Only the fields sent change; `null` clears a nullable one. `archived: true` takes "
-        "the type off the lists and frees its code, `false` puts it back. A priced type "
-        "keeps its price book row in step. 404 for no such type, 409 when another "
+        "the type off the lists and frees its code, `false` puts it back. A change of cost, "
+        "material, subtype, brand or `rgba` sets `filament_id` to the price book row of the "
+        "type's identity (`null` for none) and writes no book row: the price book import "
+        "adds and prices it (#9301). 404 for no such type, 409 when another "
         "unarchived type has the code, 422 for a bad field."
     ),
 )
@@ -873,10 +876,10 @@ async def patch_type(
     response_model=m.SpoolType,
     summary="Set a spool type's cost",
     description=(
-        "Only `cost_per_kg` (`null` clears it), written as `PATCH` writes it, price book "
-        "row included. Not checked for required properties (#7703): a one-field action, so "
-        "a type its required keys leave incomplete can still take a price. 404 for no such "
-        "type, 422 for a bad cost."
+        "Only `cost_per_kg` (`null` clears it), written as `PATCH` writes it: the price "
+        "book import prices the type's book row (#9301). Not checked for required "
+        "properties (#7703): a one-field action, so a type its required keys leave "
+        "incomplete can still take a price. 404 for no such type, 422 for a bad cost."
     ),
 )
 async def put_type_cost(
