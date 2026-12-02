@@ -101,7 +101,7 @@ export function LinkTypeDialog({
         {picked && !links && (
           <p className="text-[13px] text-muted-foreground">
             The price book links a type by its material, subtype and brand names and its colour. {picked.type.code} does not match this row's, so this row still has
-            no type. Setting its cost gives {row.cost_per_kg} per kg to its own price book row, which the price book adds if it has none.
+            no type. Setting its cost sets the type&apos;s cost; the price book adds or prices the type&apos;s own row at its next update.
           </p>
         )}
         <DialogFooter>

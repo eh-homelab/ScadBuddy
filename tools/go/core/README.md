@@ -1657,9 +1657,7 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   type's, untyped spools and spools of other types included; a spool on an invoice line is
   costed and names it in `invoice_line_id`. An untyped spool has no unit, so its entry names
   only `spool_id`.
-- Inventory spool writes (`store/spools.go`, `store/spool_types.go`, #9006 K3 Task 7): a
-  proposed spool type whose names are too long for the price book (over 100 characters) is
-  refused, 409 `spool_type_refused`; Python fails that write with a validation error. A ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
+- Inventory spool writes (`store/spools.go`, `store/spool_types.go`, #9006 K3 Task 7): a ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
   adopted spool's `edited` event that moves its grams from above 0 to 0 adds nothing to
   the shopping list (`ledger.py` `_check_empty`, R-K3-7).
 - Inventory invoice confirm (`store/confirm.go`, #9006 K3 Task 8): the refusals have codes,
@@ -1676,7 +1674,7 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   units (the units' bound). A line whose `line_total` is 0 (#9301, `store/zero_cost.go`)
   needs the body's `zero_cost` entry: its price point is `offer_value_minor` over the
   currency's minor units, and a spool type's line sets the type's `cost_per_kg` to
-  `type_cost_per_kg`, with its price book row and an `edited` event on each unarchived spool
+  `type_cost_per_kg` (the price book import prices its row), and an `edited` event on each unarchived spool
   of the type with no cost of its own; the line's stock keeps cost 0. Without the entry the
   confirm is 409 `zero_cost_line_needs_value` (with `positions` and `type_cost_positions`);
   an entry that fits no $0 line, or two $0 lines of one type with different type costs, is
