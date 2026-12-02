@@ -428,6 +428,32 @@ describe("ActivityPage", () => {
     expect(button("Load more")).toBeEnabled();
   });
 
+  it("reads an older page over the same window as the rows it follows", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
+    seedActivity(many(260));
+    const seen: { cursor: string | null; since: string | null }[] = [];
+    server.events.on("request:start", ({ request }) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/v1/activity")
+        seen.push({ cursor: url.searchParams.get("cursor"), since: url.searchParams.get("since") });
+    });
+    const { user } = render();
+    for (const n of [50, 100, 150, 200]) {
+      if (n > 50) await user.click(button("Load more"));
+      await waitFor(() =>
+        expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(n),
+      );
+    }
+    const base = seen.filter((r) => r.cursor === null).at(-1)!;
+    vi.setSystemTime(new Date(Date.now() + 3_600_000));
+    await user.click(button("Load more"));
+    await waitFor(() =>
+      expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(250),
+    );
+    server.events.removeAllListeners("request:start");
+    expect(seen.find((r) => r.cursor !== null)?.since).toBe(base.since);
+  });
+
   it("pauses live updates past the cap, and Show latest brings them back", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();

@@ -2768,9 +2768,10 @@ export const api = {
   },
   /** The activity list, newest first, a page at a time; `cursor` is the last page's
    * `next_cursor`. A `kind` or `status` of several comma-joined values is sent repeated. */
-  listActivity: (query: ActivityQuery, page: { cursor?: string | null; limit?: number } = {}) => {
+  /** `page.now` is the instant a relative range is read at; a later page passes its first page's. */
+  listActivity: (query: ActivityQuery, page: { cursor?: string | null; limit?: number; now?: Date } = {}) => {
     const search = new URLSearchParams()
-    for (const [key, value] of Object.entries(apiParams(query))) {
+    for (const [key, value] of Object.entries(apiParams(query, page.now))) {
       if (key === 'kind' || key === 'status') {
         for (const one of splitList(value)) search.append(key, one)
       } else search.set(key, value)

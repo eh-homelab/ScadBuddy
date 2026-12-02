@@ -138,6 +138,9 @@ export function ActivityPage() {
     [rangeKey],
     ["activity"],
   );
+  // When the rows on screen were read: an older page reads the same window, so a relative
+  // range (`now-7d`) does not move between pages.
+  const readAt = useRef(new Date());
   const list = useAsync(() => {
     if (want.current.key !== key) {
       want.current = { key, count: PAGE };
@@ -146,7 +149,8 @@ export function ActivityPage() {
     const kept = dataRef.current;
     if (olderRef.current?.key === key && kept?.key === key)
       return Promise.resolve(kept.data);
-    return api.listActivity(query, { limit: want.current.count });
+    readAt.current = new Date();
+    return api.listActivity(query, { limit: want.current.count, now: readAt.current });
   }, [key]);
   // The list re-reads on `activity` signals, but a burst (every render writes several) is
   // read once: signals within LIST_DEBOUNCE_MS merge, and none waits past LIST_MAX_WAIT_MS.
@@ -271,7 +275,7 @@ export function ActivityPage() {
     // Freeze before asking, so a live re-read cannot move the base past the cursor.
     const before = held;
     keepOlder({ key, items: before?.items ?? [], cursor });
-    api.listActivity(query, { cursor, limit: PAGE }).then(
+    api.listActivity(query, { cursor, limit: PAGE, now: readAt.current }).then(
       (page) => {
         keepOlder({
           key,
