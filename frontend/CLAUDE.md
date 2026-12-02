@@ -584,8 +584,11 @@ same way, `vite.config.ts`).
   The write guard (#8068, `lib/tagGuard.ts`): a `spool_write`, `place_write` or `agent_write` over a
   tag that holds data (not blank, not the records to write) reads it with `tap: false` and asks
   through `confirmOverwrite` (`WriteFlow`'s `RunHooks`, and `NfcJobBanner`, both with
-  `scan/OverwriteQuestion.tsx`); with no `confirmOverwrite` it refuses. `target` is the spool or place
-  written, whose own record needs no question. A restore and a clear are not guarded.
+  `scan/OverwriteQuestion.tsx`); with no `confirmOverwrite` it refuses. After a yes it writes only
+  when the same tag answers again with the same records (steps `checking_tag`, `tap_to_write`).
+  `NfcJobBanner`'s `asking` phase is outside `WRITE_BEGUN`, and it hides the job's records while it
+  asks. `target` is the spool or place written, whose own record needs no question. A restore and
+  a clear are not guarded.
   A read posts the app's chip, `max_ndef_bytes` and `writable` (`webNfc.ts` `chipFields`, #8366), and
   the Tags tab's Chip column shows the tag's last known ones; with none, "Read chip" queues an NFC `read`
   job (`POST /nfc-jobs`, as the agent's `nfc_probe` does), reads it every `PROBE_POLL_MS` and cancels it on

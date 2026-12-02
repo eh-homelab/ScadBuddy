@@ -927,17 +927,20 @@ records in the tag's own format (else the `filament_tag_format` setting), reads 
 and binds it only when the read-back equals what was sent. Every write keeps a backup, which
 the page can write back.
 
-Every tag write is checked twice (#8068; plan
+Every tag write is read back; a write of new data is also guarded (#8068; plan
 `docs/superpowers/plans/2026-12-02-tag-write-guard.md`). Before a write of new data (a spool's
 "Write tag", a place's tag, an agent's write), the write guard looks at what the tag holds. A
 blank tag (no record, or only empty records), and a tag that holds exactly the records to
 write, are written at once. Otherwise the page reads the tag as it is (`POST
 /filament/tags/reads` with `tap: false`, so no scan history row) and asks the person when the
 tag holds OpenPrintTag data, another spool's record (a spool record of another spool, or of
-no spool), or data in another format (a code of another thing, or any other record): "Write
-over it" writes, "Keep the tag" writes nothing and keeps the backup
-(`frontend/src/lib/tagGuard.ts`, `tagWrite.ts` `writeWithBackup`). A spool's own record, and
-a place's own label address, need no question. A restore and a clear are not guarded: the
+no spool), or data in another format (a code of another thing, or any other record). On a tag
+that a spool holds, the server resolves no code, so the page reads the code from the records
+(`tagGuard.ts` `codeIn`). "Keep the tag" writes nothing and keeps the backup. After "Write over
+it", the page writes only when the tag it asked about answers again with the same records, so the
+person keeps the tag on the phone (or taps it again when asked); another tag, or a tag that
+changed, stops the write with nothing written (`frontend/src/lib/tagGuard.ts`, `tagWrite.ts`
+`writeWithBackup`). A spool's own record, and a place's own label address, need no question. A restore and a clear are not guarded: the
 person chose to replace that tag's contents. After every write, the page reads the tag back
 and compares it with what was sent; a difference is a failed write ("The tag does not hold
 what was sent."), and the tag is not bound. An agent reads or writes a tag (`nfc_read`, `nfc_write`) through the
@@ -947,10 +950,14 @@ its own (`POST /filament/tags/reads`), and answers it in the job's shape with `v
 write there waits for a person's approval of core's pending action first, and the app backs the
 tag up and reads it back. The approval does not show what the tag holds, so the app guards the
 write too: core sends records only, so a tag that holds any record but an empty one, other than
-the records to write, is written only after the person taps that same tag again; the screen
-names OpenPrintTag data apart. A call that ends with no second tap fails
-`overwrite_not_confirmed`, and nothing is written. On the page, an agent's job asks the same
-question as "Write tag", and a "Keep the tag" ends the job with that sentence as its error. With
+the records to write, is written only after the person presses "Write over it" on the phone's
+call screen and then taps that same tag again while it holds the same records. A second tap
+alone is not consent, and the screen refuses every other tag; it names OpenPrintTag data apart.
+"Keep the tag", or a call that ends with no "Write over it", fails `overwrite_not_confirmed`,
+and nothing is written (`DeviceProtocol.cs` `OverwriteConsent`). On the page, an agent's job asks
+the same question as "Write tag", and a "Keep the tag" ends the job with that sentence as its
+error. While the question is open, the job's records are hidden, so the agent's text cannot sit
+beside it, and the job is not yet written: at 0:00 the page ends it with nothing written. With
 no such phone, the tool queues an NFC job: the page shows the job
 and its records, and nothing runs until a person arms it and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
 (`ARM_SECONDS`) for the tap. Once the page has backed the tag up for a write (`write_begun`), the

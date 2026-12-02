@@ -71,6 +71,46 @@ Classic), a record too large for the tag, and (place writes) a tag a spool holds
 - Ruling: an agent's job on the page fails with the guard's sentence when the person keeps
   the tag, so the agent reads why (`postNfcJobResult` `error`).
 
+## Rulings after the review of 2026-12-02
+
+These replace the rulings above where they differ.
+
+- Ruling: after a yes to the guard's question, the page writes only when a fresh reading of the
+  tag asked about comes, with the same UID and the same records (`sameRecords`). Web NFC and the
+  app's bridge write to whichever tag is in range next, and the question can stay open for a
+  long time. Another UID, or other records, stops the run with "Nothing was written" and why.
+  The steps are `checking_tag` ("Keep the tag on the phone") and, after `TAP_AGAIN_MS` with no
+  reading, `tap_to_write` ("Lift the tag and tap it again"), as the read-back does. The question
+  tells the person to keep the tag on the phone.
+- Ruling: on the app, a second tap is never consent, because a tag that leaves the field and
+  comes back would then be written with no intent. The call screen (`CallPage`) shows "Keep the
+  tag" and "Write over it". Only after "Write over it" does a later tap of the same UID, with the
+  records the person was asked about, write. Every other UID is refused, and a tag that changed
+  is asked about again. "Keep the tag", or the deadline with the question open, ends the call
+  `overwrite_not_confirmed`. The rules are pure code, `DeviceProtocol.cs` `OverwriteConsent` and
+  `LastWriteTap`, with xunit tests. This replaces "no new MAUI control" above.
+- Ruling: `NfcJobBanner` has an `asking` phase, outside `WRITE_BEGUN`, and so are `checking_tag`
+  and `tap_to_write`: nothing is written in them. The header counts down; at 0:00 the page stops
+  the run and posts the job's error itself, because the server never expires a job whose backup
+  exists (`filament/tags.py` `expire_jobs`); the text is "Expired before the write. Nothing was
+  written." A `no_read_back` end before the write says "The job ran out of time before the write.
+  Nothing was written." The server does not track the page's phases, so no route changes, in
+  Python or Go.
+- Ruling: `tagHolds` reads the code from the records themselves when a spool holds the tag,
+  because the server resolves no code then (`tags.py`, `resolved` is null when `spool` is set).
+  `codeIn` reads them as `tag_codes.py` `code_in` does. A `scadbuddy:spool:<id>` text or an `S-`
+  code of the spool written, on its own tag, needs no question; one of another spool is
+  `other_spool`; a code of another kind is `other_format`, named by its code. A decoded spool
+  record on a tag no spool holds is `unbound_spool`, apart from `other_spool`.
+- Ruling: a tag with no NDEF message but another format's raw data reads as blank on Web NFC and
+  on the app's bridge, so it is written with no question. That gap is older than this branch and
+  is out of scope here; it gets an issue of its own.
+- Ruling: while the question is open, `NfcJobBanner` hides the agent's records and says so, and
+  `OverwriteQuestion` is a region with its own heading ("Write over the tag?"). So text that an
+  agent wrote never sits beside ScadBuddy's question.
+- Ruling: the feature doc says "Every tag write is read back; a write of new data is also
+  guarded": a restore and a clear are read back but not guarded.
+
 ## Tasks
 
 1. This plan.
