@@ -29,9 +29,10 @@ native LAN print's too, so a native print settles by itself), heard on the event
 ``PATCH``ing the attempt.
 
 The print sends what was quoted (#4673, order operations spec §5.1). A slice quote
-records its print setup (``Quote.choices``: printer, path, choices, tower, supports and
-sequence; ``filament_plan``), and a print takes each part of it the request leaves out
-(``ItemPrintRequest``; ``{}`` sends none), so the run slices the item's output with the
+records its print setup (``Quote.choices``: printer, path, choices, tower, supports,
+sequence and accepted analyzer fixes; ``filament_plan``), and a print takes each part of
+it the request leaves out (``ItemPrintRequest``; ``{}`` sends none), so the run slices
+the item's output with the
 quote's own setup and reuses the quote's background slice (``bambuddy/preview.py``)
 while it is kept. A request that sends a setup the quote was not sliced with is
 ``requote_needed`` (:func:`_same_setup`), never sliced again silently. A slice quote is
@@ -434,7 +435,8 @@ def _same_part_settings(
 #: operations spec §5.1): `PrintRunRequest`'s fields of the same names, as the quote
 #: records them in its `choices` (`quote.print_setup`). One sent that differs from the
 #: quote's is `requote_needed` (:data:`COMPARED_SETUP`: all but `path`): the print would
-#: not be what was priced.
+#: not be what was priced. `accepted_fixes` (#9492) are laid over the run's request by its
+#: `amend` (`api/accepted_fixes.py`), as the quote's slice laid them.
 QUOTED_SETUP = (
     "printer_id",
     "printer",
@@ -445,6 +447,7 @@ QUOTED_SETUP = (
     "print_sequence",
     "process_overrides",
     "filament_settings",
+    "accepted_fixes",
 )
 
 
@@ -492,9 +495,12 @@ def quoted_setup(quote: Quote) -> dict[str, Any] | None:
 
 def _compared(key: str, value: Any) -> Any:
     """``value`` as it slices: supports off is off whatever type or angle rides along
-    (``supports.wanted_settings``; #5720 review)."""
+    (``supports.wanted_settings``; #5720 review), and no accepted fixes are none, recorded
+    as null (a quote from before #9492) or as an empty list."""
     if key == "supports" and isinstance(value, dict) and value.get("enabled") is False:
         return {"enabled": False}
+    if key == "accepted_fixes":
+        return sorted(value or [])
     return value
 
 

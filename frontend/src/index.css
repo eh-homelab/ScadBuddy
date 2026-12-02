@@ -255,6 +255,12 @@
   --color-series-4: var(--sb-series-4);
   --color-series-other: var(--sb-series-other);
 
+  /*
+   * The width of a page's content (#9469): list and detail pages fill the main area up
+   * to this, so a wide screen is used. A form page keeps its own narrower width.
+   */
+  --container-page: 120rem;
+
   --font-sans:
     'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
     sans-serif;
@@ -330,6 +336,16 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.01em;
+  }
+}
+
+/* Settings search: the control a result opened keeps a ring for a moment. Static, so it
+   needs no reduced-motion case. */
+@layer components {
+  [data-search-hit] {
+    outline: 2px solid var(--sb-accent);
+    outline-offset: 3px;
+    border-radius: var(--radius-sb);
   }
 }
 

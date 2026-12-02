@@ -9,6 +9,9 @@ export const id = 'audit-log'
 export const area: AreaId = 'audits'
 export const title = 'Audit log'
 export const order = 10
+export const entries = [
+  { title: 'AI activity', help: 'The assistant\'s activity log.' },
+] as const
 
 /**
  * A pointer to /activity for background jobs (spec §3.2), then the logs as tabs, even with

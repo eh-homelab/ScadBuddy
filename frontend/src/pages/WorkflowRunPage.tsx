@@ -79,7 +79,7 @@ export function WorkflowRunPage() {
   return (
     <TooltipProvider>
       <div className="h-full overflow-y-auto">
-        <div className="mx-auto max-w-5xl px-4 py-6">
+        <div className="mx-auto max-w-page px-4 py-6">
           <div className="mb-5 flex items-baseline gap-2">
             <Link to="/workflows" className="text-[12px] text-muted-foreground hover:text-foreground">
               Workflows

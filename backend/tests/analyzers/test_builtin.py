@@ -95,11 +95,11 @@ def test_a_flat_ceiling_is_past_the_default_support_threshold_with_a_fix() -> No
     [fix] = found.fixes
     [line] = fix.changes
     assert (line.target, line.setting, line.proposed) == (
-        "derived_process_preset",
+        "process_overrides",
         "enable_support",
         "1",
     )
-    assert line.base_known is False and not line.verified and line.to_verify
+    assert line.base_known is False and line.verified and line.to_verify is None
     assert {s.quote for s in found.sources} >= {'"support_threshold_angle": "30",'}
 
 
@@ -116,14 +116,14 @@ def test_silk_by_preset_name_proposes_the_guides_values_per_slot() -> None:
     [fix] = found.fixes
     lines = {(c.target, c.setting, c.slot_id): c.proposed for c in fix.changes}
     assert lines == {
-        ("derived_process_preset", "outer_wall_speed", None): 50,
+        ("process_overrides", "outer_wall_speed", None): 50,
         ("filament_overrides", "nozzle_temperature", 2): 235,
         ("filament_overrides", "nozzle_temperature_initial_layer", 2): 235,
     }
     # Every value is covered by a source that says it supports that setting.
     for line in fix.changes:
         assert any(line.setting in source.supports for source in line.sources)
-    assert len(fix.blockers) == 2
+    assert len(fix.blockers) == 1
 
 
 def test_silk_by_subtype_counts_and_a_basic_pla_does_not() -> None:

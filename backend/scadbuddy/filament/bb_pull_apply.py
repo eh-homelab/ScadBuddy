@@ -56,6 +56,7 @@ from scadbuddy.filament.bb_sync_nudge import instance_for
 from scadbuddy.filament.colour_catalog import bambuddy_rows, upsert_colours
 from scadbuddy.filament.component import Filament
 from scadbuddy.inventory.core_client import Done, InventoryCore
+from scadbuddy.inventory.pricer import NewestPrices, spool_pricer
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.orders.models import Actor
 
@@ -156,19 +157,26 @@ class LocalBbPull:
             raise PullInstanceChangedError(instance)
 
     async def apply(self, body: PullBody, cancel: CancelToken | None = None) -> PullApplied:
-        """``cancel``: the CRUD route's (`api/disconnect.py`), which stops the pull (`pull`)."""
+        """``cancel``: the CRUD route's (`api/disconnect.py`), which stops the pull (`pull`).
+        The pull reads the products' newest prices from Go through one `Pricer`."""
         link = (
             None
             if self.inventory is None
             else go_supplier_linker(self.inventory, body.pull_id, asyncio.get_running_loop())
         )
-        return await asyncio.to_thread(self._apply, body, cancel, link)
+        prices = (
+            None
+            if self.inventory is None
+            else spool_pricer(self.inventory, "the pull compares no supplier links").newest
+        )
+        return await asyncio.to_thread(self._apply, body, cancel, link, prices)
 
     def _apply(
         self,
         body: PullBody,
         cancel: CancelToken | None = None,
         link: SupplierLinker | None = None,
+        prices: NewestPrices | None = None,
     ) -> PullApplied:
         """The pull as `read_and_pull` ran it before #6772, from the worker's read: the
         rows parsed, `pull`, then which usage rows would book and are not booked yet, for
@@ -189,6 +197,7 @@ class LocalBbPull:
             instance=body.instance,
             cancel=cancel,
             link_supplier=link,
+            prices=prices,
         )
         report.catalog_failed = report.catalog_failed or body.catalog is None
         report.invalid = len(bad)

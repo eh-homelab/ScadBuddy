@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
+import { ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
@@ -547,6 +548,45 @@ it('keeps a "Show more sessions" read that a summary save overtook (#9432)', asy
   expect(screen.queryByRole('button', { name: 'Show more sessions' })).not.toBeInTheDocument()
 })
 
+it('shows the later of two summary saves over a sessions read that both overtook (#9442)', async () => {
+  const all = manySessions(SESSIONS_PAGE + 10)
+  setFleetSessions(all)
+  let hold = false
+  let release: () => void = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  server.use(
+    http.get('/fleet/api/sessions', async ({ request }) => {
+      const limit = Number(new URL(request.url).searchParams.get('limit'))
+      if (!hold || limit !== SESSIONS_PAGE * 2) return undefined
+      // The fleet's answer as it stood when the read began, before either save.
+      const page = { sessions: all.slice(0, limit), more: all.length > limit }
+      await held
+      return HttpResponse.json(page)
+    }),
+  )
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  const first = () => rows(list).find((row) => heading(row) === 's000')!
+  const save = async (text: string) => {
+    await user.click(within(first()).getByRole('button', { name: 'Edit the summary of session s000' }))
+    await user.clear(within(first()).getByRole('textbox'))
+    await user.type(within(first()).getByRole('textbox'), text)
+    await user.click(within(first()).getByRole('button', { name: 'Save summary' }))
+    await waitFor(() => expect(within(first()).getByLabelText('Summary')).toHaveTextContent(text))
+  }
+
+  hold = true
+  await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  await save('first')
+  await save('second')
+
+  release()
+  await waitFor(() => expect(rows(list)).toHaveLength(SESSIONS_PAGE + 10))
+  expect(within(first()).getByLabelText('Summary')).toHaveTextContent('second')
+})
+
 it('asks a machine to check its logins again and says when fleetd ran it (#9297)', async () => {
   const { user } = renderPage(<FleetPage />)
   await sessionList()
@@ -571,4 +611,88 @@ it('says why core refused a check of the logins (#9297)', async () => {
   await sessionList()
   await user.click(screen.getByRole('button', { name: `Check the logins on ${BUILDER.hostname}` }))
   expect(await screen.findByRole('alert')).toHaveTextContent(/fleet_rescan_any_machine/)
+})
+
+it('links each session to its page (#9414)', async () => {
+  renderPage(<FleetPage />)
+  const list = await sessionList()
+  expect(within(rows(list)[1]!).getByRole('link', { name: 'c8b24e1d' })).toHaveAttribute('href', '/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980')
+})
+
+it('shows no tmux control while the tmux settings are off (#9413)', async () => {
+  renderPage(<FleetPage />)
+  await sessionList()
+  await screen.findByRole('list', { name: 'Remote Control' })
+  expect(screen.queryByRole('button', { name: /^New session on / })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /^Type into session / })).not.toBeInTheDocument()
+})
+
+it('starts a session in a known folder and says when fleetd started it (#9413)', async () => {
+  setFleetTmux({ spawn: true })
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(await screen.findByRole('button', { name: `New session on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('dialog')
+  // Only the machine's known folders; no free path.
+  expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument()
+  await user.click(within(dialog).getByRole('radio', { name: '/home/elan/repos/eh-homelab/clusters' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Start session' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  const [command] = tmuxCommands()
+  expect(command).toMatchObject({ kind: 'spawn', machine_id: LAPTOP.id, dir: '/home/elan/repos/eh-homelab/clusters' })
+  expect(await screen.findByText(`Session ${command!.tmux_session}: waiting for fleetd`)).toBeInTheDocument()
+
+  ranTmuxCommand(command!.id, 'done')
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText(`Session ${command!.tmux_session} started`)).toBeInTheDocument()
+})
+
+it('types into a session in a tmux pane, and shows only its length (#9413)', async () => {
+  setFleetTmux({ send: true })
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  // Only the session that fleetd saw in a tmux pane offers it.
+  const type = await screen.findByRole('button', { name: `Type into session 3c9bebac on ${LAPTOP.hostname}` })
+  expect(screen.getAllByRole('button', { name: /^Type into session / })).toHaveLength(1)
+  await user.click(type)
+  const dialog = await screen.findByRole('dialog')
+  const send = within(dialog).getByRole('button', { name: 'Send' })
+  expect(send).toBeDisabled()
+  await user.type(within(dialog).getByRole('textbox', { name: 'Text' }), '/remote-control')
+  await user.click(send)
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(tmuxCommands()[0]).toMatchObject({ kind: 'send', session_id: '3c9bebac-e652-4625-a8da-5b721515d93c', text_length: 15 })
+  expect(await screen.findByText('15 characters: waiting for fleetd')).toBeInTheDocument()
+
+  ranTmuxCommand(tmuxCommands()[0]!.id, 'failed', 'pane-gone')
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('15 characters: not done, the tmux pane is gone')).toBeInTheDocument()
+})
+
+it('holds a text with a control character and says why (#9413)', async () => {
+  setFleetTmux({ send: true })
+  const { user } = renderPage(<FleetPage />)
+  await user.click(await screen.findByRole('button', { name: /^Type into session 3c9bebac/ }))
+  const dialog = await screen.findByRole('dialog')
+  await user.click(within(dialog).getByRole('textbox', { name: 'Text' }))
+  await user.paste('ls\u001b[2J')
+  expect(within(dialog).getByText(/control character/)).toBeInTheDocument()
+  expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled()
+})
+
+it('says why core refused a session (#9413)', async () => {
+  setFleetTmux({ spawn: true })
+  refuseTmux()
+  const { user } = renderPage(<FleetPage />)
+  await user.click(await screen.findByRole('button', { name: `New session on ${BUILDER.hostname}` }))
+  const dialog = await screen.findByRole('dialog')
+  await user.click(within(dialog).getByRole('button', { name: 'Start session' }))
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(/fleet_tmux_any_person/)
+})
+
+it('shows what fleetd did with /remote-control after a rotation (#9413)', async () => {
+  renderPage(<FleetPage />)
+  const chips = await screen.findByRole('list', { name: 'Remote Control' })
+  expect(within(chips).getByText(/Remote Control typed/)).toHaveTextContent('3c9bebac Remote Control typed')
+  expect(within(chips).getByText(/Not in tmux/)).toHaveTextContent('c8b24e1d Not in tmux')
 })

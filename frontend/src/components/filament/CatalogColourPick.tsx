@@ -30,7 +30,7 @@ type State =
  * Colours tab, Decision 215): every word must match the name, the maker, the maker's
  * material label or the `#RRGGBBAA`, in any case. Archived rows are never listed. Each row
  * shows the swatch (its alpha over the checkerboard, and its extra colours), the name, the
- * maker and the material. `onPick` gets the row; the field takes its `#RRGGBBAA` whole.
+ * maker and the material; an approximate hex has a dashed swatch and says so (#8070). `onPick` gets the row; the field takes its `#RRGGBBAA` whole.
  */
 export function CatalogColourPick({ onPick }: { onPick: (colour: CatalogColour) => void }) {
   const [open, setOpen] = useState(false)
@@ -130,11 +130,14 @@ function CatalogColourList({ materials, onPick }: { materials: ReadonlyMap<strin
               {rows.slice(0, CATALOG_PICK_LIMIT).map((colour) => {
                 const material = colour.material_name ?? (colour.material_id ? materials?.get(colour.material_id) : null) ?? null
                 const alpha = alphaOf(colour.rgba)
-                const detail = [colour.manufacturer, material, alpha === 0xff ? null : alpha <= CLEAR_MAX_ALPHA ? 'clear' : 'translucent'].filter(Boolean).join(' · ')
+                const approximate = colour.rgba_basis === 'approximate'
+                const detail = [colour.manufacturer, material, alpha === 0xff ? null : alpha <= CLEAR_MAX_ALPHA ? 'clear' : 'translucent', approximate ? 'approximate colour' : null]
+                  .filter(Boolean)
+                  .join(' · ')
                 return (
                   <CommandItem key={colour.id} value={`colour:${colour.id}`} onSelect={() => onPick(colour)} className="text-xs">
                     <span className="flex shrink-0 items-center">
-                      <RgbaSwatch rgba={colour.rgba} size="md" />
+                      <RgbaSwatch rgba={colour.rgba} size="md" approximate={approximate} />
                       {/* A multi-colour filament's other colours, overlapping its first. */}
                       {(colour.extra_colours ?? []).slice(0, 3).map((extra, index) => (
                         <RgbaSwatch key={index} rgba={extra} size="sm" data-testid="rgba-extra" className="-ml-1.5 ring-2 ring-popover" />

@@ -812,9 +812,9 @@ async def get_inventory_purchasing_metrics(
         "`cost_per_unit` with all three in (what an invoice line gives its stock), and "
         "`price_per_unit` with shipping out (a price point's basis). With `uom` `g` it is per "
         "kg (`per`). Money is a decimal string of at most four places, the results rounded "
-        "half up to four, in `currency`, the shop's (`orders_currency`). It writes nothing. "
-        "422 for an unknown parameter, an amount out of bounds or a cost of 10^8 or more "
-        "(`cost_too_high`)."
+        "once to four places, half to even, in `currency`, the shop's (`orders_currency`). "
+        "It writes nothing. 422 for an unknown parameter, an amount out of bounds or a cost "
+        "of 10^8 or more (`cost_too_high`)."
     ),
     responses=codes((422, "`cost_too_high`"), _UNAVAILABLE),
 )

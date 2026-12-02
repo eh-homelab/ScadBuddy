@@ -201,12 +201,18 @@ async def get_entity_property_schema(
     response_model=EntityPropertyList,
     summary="Set or remove an entity's properties",
     description=(
-        "`set` maps keys to values; a key set to `null` is removed. The whole patch applies "
-        "or none of it. A person's or the agent's write makes a key `manual`. "
+        "`set` maps keys to values; a key set to `null` is removed. `detail` (#8070) maps "
+        "keys to a value's `unit` (up to 32 characters), test `method` (up to 100, such as "
+        "`ISO 527`) and `basis` (`datasheet`, `measured` or `approximate`); `null` is not "
+        "known. A detail is written after the values and needs a value then. A new value "
+        "with no detail clears the key's old detail. Send `set`, `detail` or both. The whole "
+        "patch applies or none of it. A person's or the agent's write makes a key `manual`; "
+        "a detail alone leaves the key's `source`. "
         + _RULES
-        + " A bad key or value is 422 `bad_property_value`, naming the key and the reason. A "
-        "malformed body (an empty `set`, an unknown field) is the generic request-validation "
-        "422, not `bad_property_value`."
+        + " A bad key or value, or a detail of a key with no value, is 422 "
+        "`bad_property_value`, naming the key and the reason. A malformed body (neither "
+        "`set` nor `detail`, an unknown field, a bad `basis`) is the generic "
+        "request-validation 422, not `bad_property_value`."
     ),
     responses={
         404: {"description": "No such entity (`entity_not_found`)"},

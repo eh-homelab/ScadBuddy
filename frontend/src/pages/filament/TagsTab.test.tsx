@@ -56,6 +56,48 @@ describe('the Tags tab', () => {
     expect(within(items[0]!).getByRole('link', { name: '#3' })).toBeInTheDocument()
     expect(within(items[1]!).getByRole('link', { name: '#19' })).toBeInTheDocument()
     expect(items[1]).toHaveTextContent('spool empty')
+    // A tag with no stored dump offers none.
+    expect(within(history).queryByRole('button', { name: 'Show raw dump' })).toBeNull()
+  })
+
+  it("shows a Bambu tag's raw dump as hex, block by block, in its sectors (#8271)", async () => {
+    const { user } = renderPage(<TagsTab />)
+    await table()
+    await user.click(within(await rowOf(TAG.BLACK)).getByRole('button', { name: /History/ }))
+    const history = await screen.findByRole('region', { name: 'Tag history' })
+    const show = within(history).getByRole('button', { name: 'Show raw dump' })
+    expect(show).toHaveAttribute('aria-expanded', 'false')
+    await user.click(show)
+    const dump = await within(history).findByRole('table', { name: 'Raw dump of A1B2C3D4' })
+    expect(within(history).getByText(/48 of 48 data blocks/)).toBeInTheDocument()
+    const block = (index: number) => dump.querySelector(`tr[data-block="${index}"]`) as HTMLElement
+    // Block 0: the UID first, then the maker's bytes.
+    expect(block(0)).toHaveTextContent('A1 B2 C3 D4 88 04 00 C8')
+    // Block 4 opens sector 1: the detailed type, as text beside its hex.
+    expect(block(4)).toHaveTextContent('50 4C 41 20 42 61 73 69')
+    expect(block(4)).toHaveTextContent('PLA Basic')
+    expect(block(4).querySelector('td')).toHaveTextContent('1')
+    expect(block(3)).toHaveTextContent('Sector keys. Never stored.')
+    expect(dump.querySelectorAll('tbody tr')).toHaveLength(64)
+    await user.click(within(history).getByRole('button', { name: 'Hide raw dump' }))
+    expect(within(history).getByRole('button', { name: 'Show raw dump' })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('says why a raw dump could not be loaded (#8271)', async () => {
+    server.use(
+      http.get('/api/v1/filament/tags/:id/dump', () =>
+        HttpResponse.json(
+          { type: 'about:blank', title: 'Not Found', status: 404, detail: 'the tag has no raw dump: no complete read of it was stored', code: 'no_dump' },
+          { status: 404, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const { user } = renderPage(<TagsTab />)
+    await table()
+    await user.click(within(await rowOf(TAG.BLACK)).getByRole('button', { name: /History/ }))
+    const history = await screen.findByRole('region', { name: 'Tag history' })
+    await user.click(within(history).getByRole('button', { name: 'Show raw dump' }))
+    expect(await within(history).findByRole('alert')).toHaveTextContent('The raw dump could not be loaded: the tag has no raw dump: no complete read of it was stored.')
   })
 
   it('shows a tag on no spool only as unbound, and filters by kind', async () => {

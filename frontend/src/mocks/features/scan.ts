@@ -1,13 +1,14 @@
 import { HttpResponse, http } from 'msw'
 import type { CodeScan, ScanSource } from '../../api/scan'
 import { newId } from '../newId'
-import { resolveCodeText, resolvedSpool, spoolRowOf } from './filament'
+import { parseCode, resolveCodeText, resolveValueText, resolvedSpool, spoolRowOf } from './filament'
 
 /**
  * #8155 — core's code scans (`tools/go/core/internal/scan`). The mock keeps each photo's bytes
  * and its type, but reads no code from them: a scan answers the codes a test queued
  * (`queueScanCodes`), else none. Each code resolves as core resolves it: a spool label's
- * `scadbuddy:spool:<id>`, a place label's `<origin>/x/<code>`, or a typed code.
+ * `scadbuddy:spool:<id>`, a place label's `<origin>/x/<code>`, a typed code, or (#8470) the one
+ * spool or spool type whose property value equals the text.
  */
 const PROBLEMS = 'about:blank'
 
@@ -28,6 +29,9 @@ export function reset(): void {
   state.queued = []
 }
 
+/** Whether a photo with this key was stored (`POST /scan/images`), as core's `store_blobs` lookup of a `scan_image` key answers (#8271). */
+export const hasScanImage = (key: string): boolean => state.photos.has(key)
+
 /** The codes the next scan reads, one list per scan, in order. */
 export function queueScanCodes(...scans: { format: string; text: string }[][]): void {
   state.queued.push(...scans)
@@ -42,7 +46,9 @@ function resolve(text: string) {
     const row = spoolRowOf(spool[1]!.toLowerCase())
     return row ? resolvedSpool(row) : null
   }
-  return resolveCodeText(PLACE_URL.exec(text)?.[1] ?? text)
+  const place = PLACE_URL.exec(text)?.[1]
+  if (place || parseCode(text)) return resolveCodeText(place ?? text)
+  return /^https?:\/\/[^/?#\s]+\/x\//i.test(text) ? null : resolveValueText(text)
 }
 
 const withResolved = (scan: CodeScan): CodeScan => ({ ...scan, codes: scan.codes.map((code) => ({ ...code, resolved: resolve(code.text) })) })

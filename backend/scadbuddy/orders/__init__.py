@@ -8,5 +8,7 @@ numbers, ``lifecycle.py`` every transition, ``component.py`` ``ORDERS``. The pri
 part that renders and slices, through the render service and the print dialog's own
 background slice. An item prints through the ``order_item_print`` operation, whose check
 and follow are ``printing.py``: its run starts the print as the print route does
-(``api/printing.py`` ``accept_run``, imported where it runs), the one import from ``api/``.
+(``api/printing.py`` ``accept_run``, imported where it runs). It and a slice quote lay
+accepted analyzer fixes over their request as that route does (``api/accepted_fixes.py``
+``Fixes``, imported where they run).
 """

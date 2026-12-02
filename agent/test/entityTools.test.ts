@@ -434,6 +434,25 @@ describe('entity property tools', () => {
     expect(tool('entity_property_schema_history').risk).toBe('read')
   })
 
+  it("sends a value's unit, test method and basis, alone or with the values (#8070)", async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.patch(`${base(TYPE)}/properties`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ properties: [] })
+      }),
+    )
+    const detail = { td: { unit: 'mm', method: 'HueForge TD', basis: 'measured' } }
+    await runTool(tool('entity_property_set'), { entity: TYPE, detail }, ctx())
+    await runTool(tool('entity_property_set'), { entity: TYPE, set: { td: 1.8 }, detail: { td: { basis: null } } }, ctx())
+    expect(bodies).toEqual([{ detail }, { set: { td: 1.8 }, detail: { td: { basis: null } } }])
+    expect(tool('entity_property_set').summarize?.({ entity: TYPE, detail } as never)).toContain('the source of td')
+    await expect(tool('entity_property_set').execute({ entity: TYPE }, ctx())).rejects.toThrow('`set`, `detail` or both')
+    expect(() => tool('entity_property_set').parse({ entity: TYPE, detail: { td: { basis: 'guess' } } })).toThrow()
+    expect(() => tool('entity_property_set').parse({ entity: TYPE, detail: { td: { unit: 'x'.repeat(33) } } })).toThrow()
+    expect(() => tool('entity_property_set').parse({ entity: TYPE, detail: { td: { colour: 'x' } } })).toThrow()
+  })
+
   it('refuses a bad key or an empty set before it sends anything', () => {
     expect(() => tool('entity_property_set').parse({ entity: TYPE, set: { 'Bad-Key': 'x' } })).toThrow()
     expect(() => tool('entity_property_set').parse({ entity: TYPE, set: {} })).toThrow()

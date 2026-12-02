@@ -1956,8 +1956,10 @@ async def settle_print_uses(
     return PrintUsesSettled.model_validate(answer)
 
 
-def _sync(filament: FilamentDep, settings: SettingsStoreDep) -> LocalFilamentSync:
-    return LocalFilamentSync(filament, settings)
+def _sync(
+    filament: FilamentDep, settings: SettingsStoreDep, inventory: InventoryDep
+) -> LocalFilamentSync:
+    return LocalFilamentSync(filament, settings, inventory.core)
 
 
 SyncDep = Annotated[LocalFilamentSync, Depends(_sync)]

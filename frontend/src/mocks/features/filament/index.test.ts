@@ -111,9 +111,9 @@ describe('the filament mocks', () => {
     expect(used).toEqual([120, 20, 0, 0])
   })
 
-  it('values the stock at the exact grams, as metrics_store._value does (R-T8-9)', async () => {
-    // A spool of the orange type (19.99/kg) with 823.5 g, beside #2's 820 g. The backend's own
-    // `_value` and `_money` on these two spools give 16.3918 + 16.461765 = 32.853565, so 32.85;
+  it("values the stock at the exact grams, as Go's use cost does (filament/values.py, R-T8-9)", async () => {
+    // A spool of the orange type (19.99/kg) with 823.5 g, beside #2's 820 g. Go's use cost
+    // (`filament/values.py`) on these two spools gives 16.3918 + 16.4618 = 32.8536, so 32.85;
     // rounding the grams first (824 g) would give 32.86.
     await createSpool({ ...NEW_SPOOL, type_id: T.ORANGE, grams_left: 823.5 })
     const metrics = await getMetrics({ dimension: 'type' })

@@ -11,6 +11,12 @@ export const id = 'orders'
 export const area: AreaId = 'printing'
 export const title = 'Orders'
 export const order = 40
+export const keys = ['orders_deposit_policy', 'storefront_shipping_options', 'orders_customer_messaging'] as const
+export const fieldIds = {
+  orders_deposit_policy: 'deposit-policy',
+  storefront_shipping_options: 'shipping-options',
+  orders_customer_messaging: 'customer-messaging',
+} as const
 
 /** #4249, #4250 — what a new order records and how a quote is priced; #5281 — tax, deposits and shipping. */
 export function Component() {

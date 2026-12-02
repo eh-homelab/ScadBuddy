@@ -1,4 +1,4 @@
-"""OpenTelemetry tracing for the API and the render worker (spec 2026-10-01 §3, §4, §6).
+"""OpenTelemetry tracing for ScadBuddy's Python processes (spec 2026-10-01 §3, §4, §6).
 
 Only the standard ``OTEL_*`` variables configure it. With no
 ``OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`` or ``OTEL_EXPORTER_OTLP_ENDPOINT``, or with
@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import socket
+import sys
 import time
 import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -28,11 +29,12 @@ from opentelemetry.trace import Link, Span, SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from opentelemetry.util.types import Attributes
 
-from scadbuddy.core.problems import ApiError
 from scadbuddy.core.trace_scrub import ScrubbingSpanExporter
 
 if TYPE_CHECKING:
     from psycopg import Connection
+
+    from scadbuddy.core.problems import ApiError
 
 logger = logging.getLogger(__name__)
 
@@ -214,8 +216,13 @@ def configure_tracing(
 
 
 def failure_class(error: BaseException) -> str:
-    """What a span says failed (spec §6): never the message, which carries values."""
-    if isinstance(error, ApiError):
+    """What a span says failed (spec §6): never the message, which carries values.
+    `ApiError`'s module imports psycopg, which the processes with no database do not ship
+    (#5295), so it is read from ``sys.modules`` and never imported here: until something
+    has loaded that module, no `ApiError` exists."""
+    problems = sys.modules.get("scadbuddy.core.problems")
+    api_error: type[ApiError] | None = getattr(problems, "ApiError", None)
+    if api_error is not None and isinstance(error, api_error):
         return f"http-{error.status}" if error.type == "about:blank" else error.type
     return type(error).__name__
 

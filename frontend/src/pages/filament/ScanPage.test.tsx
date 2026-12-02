@@ -1,14 +1,17 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { listTags } from '../../api/filament'
-import { L, spoolId } from '../../mocks/features/filament/seed'
+import { entityMock } from '../../mocks/features/entities'
+import { L, M, spoolId } from '../../mocks/features/filament/seed'
 import { seedNfcJob } from '../../mocks/features/filament/tags'
+import { queueScanCodes } from '../../mocks/features/scan'
 import { server } from '../../mocks/server'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { HttpResponse, http } from 'msw'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { renderPage } from '../../test/utils'
+import { LOCATION_WAIT_MS, READ_PHOTO_WAIT_MS } from '../../components/filament/scan/scanCamera'
 import { ScanPage } from './ScanPage'
 
 const open = () => renderPage(<ScanPage />, { route: '/scan', path: '/scan' })
@@ -159,6 +162,45 @@ describe('the scan page (#7273)', () => {
     }
   })
 
+  // #8271: the mock refuses these as core does, with no server.use here.
+  it.each([
+    {
+      code: 'mifare_invalid',
+      mifare: { uid: '04A1B2C3D4E5F6', blocks: [{ index: 1, dataHex: '4131372d503100004746413137000000' }] },
+      serial: '04:a1:b2:c3:d4:e5:f6',
+      shows: async () => expect(await screen.findByRole('region', { name: 'Spool #3' })).toBeInTheDocument(),
+    },
+    {
+      code: 'mifare_unreadable',
+      mifare: { uid: '1A2B3C4D', blocks: [{ index: 0, dataHex: 'deadbeef880400c80000000000000000' }] },
+      serial: '1a:2b:3c:4d',
+      shows: async () => expect(await screen.findByText('No spool holds this tag.')).toBeInTheDocument(),
+    },
+  ])("shows the tag its UID names after the mock's 422 $code (#8271)", async ({ code, mifare, serial, shows }) => {
+    const log = sent()
+    const refused: string[] = []
+    const answered = async ({ request, response }: { request: Request; response: Response }) => {
+      if (new URL(request.url).pathname === '/api/v1/filament/tags/reads' && response.status === 422) refused.push(((await response.clone().json()) as { code: string }).code)
+    }
+    server.events.on('response:mocked', answered)
+    window.ScadBuddyNfc = { native: true, lastMifare: mifare }
+    try {
+      const { user } = open()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      stub.tap({ serialNumber: serial, records: [] })
+      await shows()
+      expect(screen.queryByText(/could not look up the tag/)).toBeNull()
+      await waitFor(() => expect(refused).toEqual([code]))
+      const reads = log.requests.filter((one) => one.line === 'POST /api/v1/filament/tags/reads').map((one) => one.body as { mifare_blocks?: unknown })
+      expect(reads.map((one) => 'mifare_blocks' in one)).toEqual([true, false])
+    } finally {
+      server.events.removeListener('response:mocked', answered)
+      log.off()
+      delete window.ScadBuddyNfc
+    }
+  })
+
   it("shows another refusal of the app's blocks and does not post again (#8148)", async () => {
     const log = sent()
     server.use(
@@ -210,6 +252,37 @@ describe('the scan page (#7273)', () => {
       const tag = (await listTags()).find((one) => one.tag_uid === '04776655443322')!
       expect(tag.kind).toBe('ntag_openspool')
       expect(tag.binding).not.toBeNull()
+    } finally {
+      log.off()
+    }
+  })
+
+  it("keeps the draft's Bambu colour code when it makes the spool (#8271)", async () => {
+    const log = sent()
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+        const body = (await request.clone().json()) as { bind_spool_id?: string }
+        if (body.bind_spool_id) return
+        return HttpResponse.json({
+          tag: null,
+          spool: null,
+          decoded: null,
+          resolved: null,
+          next: 'bind_or_create',
+          draft: { material_id: M.PLA, colour_name: 'Jade White', rgba: '#FFFFFFFF', properties: { colour_code: '10102' } },
+        })
+      }),
+    )
+    try {
+      const { user } = open()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      stub.tap({ serialNumber: '04:12:34:56:78:9a:bc', records: [] })
+      await user.click(await screen.findByRole('button', { name: 'Create a spool from this tag' }))
+      await waitFor(() => {
+        const made = log.requests.find((one) => one.line === 'POST /api/v1/filament/spools')
+        expect(made?.body).toMatchObject({ colour_name: 'Jade White', properties: { colour_code: '10102' } })
+      })
     } finally {
       log.off()
     }
@@ -619,5 +692,343 @@ describe('the scan page (#7273)', () => {
     expect(stub.scanning).toBe(true)
     unmount()
     expect(stub.scanning).toBe(false)
+  })
+})
+
+describe('a scanned code onto the spool a tag read opened (#8470)', () => {
+  let stub: NdefStub
+  beforeEach(() => {
+    // "Open what I scan at once" off: the read stays on this page.
+    localStorage.removeItem(OPEN_AT_ONCE_KEY)
+    stub = installNdefStub()
+    // jsdom draws nothing: a canvas that "draws" and makes a small JPEG.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: () => undefined } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback: BlobCallback) {
+      callback(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }))
+    })
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 400, height: 300, close: () => undefined }))
+  })
+  afterEach(() => {
+    stub.restore()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it("offers a scanned lot to the spool the last tag read opened, as the spool's lot number", async () => {
+    const { user } = open()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+    stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await screen.findByRole('region', { name: 'Spool #3' })
+    queueScanCodes([{ format: 'code_128', text: '01560625Z' }])
+    await user.click(screen.getByRole('button', { name: 'Start camera' }))
+    await user.upload(screen.getByLabelText('Photo of a code'), new File(['jpeg'], 'a.jpg', { type: 'image/jpeg' }))
+    const offer = await screen.findByRole('region', { name: 'Add 01560625Z to Spool #3' })
+    await user.click(await within(offer).findByRole('button', { name: 'Lot number' }))
+    expect(await within(offer).findByRole('status')).toHaveTextContent('Added 01560625Z to Spool #3 as Lot number.')
+    expect(entityMock.propertyPatches).toEqual([{ entity: `spool:${spoolId(3)}`, set: { lot_number: '01560625Z' } }])
+  })
+})
+
+describe("a tag read's photo and place (#8271)", () => {
+  let stub: NdefStub
+  const stream = { getTracks: () => [{ stop: () => undefined }] } as unknown as MediaStream
+  const video = {
+    width: Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoWidth'),
+    height: Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoHeight'),
+  }
+  const FIX = { lat: 43.65, lon: -79.38, accuracy_m: 9 }
+  /** The phone's place: a fix now, a refusal, or no answer at all. Answers the spy on `getCurrentPosition`. */
+  const giveFix = (answer: 'fix' | 'refused' | 'silent') => {
+    const getCurrentPosition = vi.fn((ok: PositionCallback, fail: PositionErrorCallback) => {
+      if (answer === 'fix') ok({ coords: { latitude: FIX.lat, longitude: FIX.lon, accuracy: FIX.accuracy_m }, timestamp: Date.now() } as GeolocationPosition)
+      else if (answer === 'refused') fail({ code: 1, message: 'User denied Geolocation' } as GeolocationPositionError)
+    })
+    Object.defineProperty(navigator, 'geolocation', { configurable: true, value: { getCurrentPosition } })
+    return getCurrentPosition
+  }
+  const problem = (status: number, fields: { detail: string; code?: string }) =>
+    HttpResponse.json({ type: 'about:blank', title: 'Refused', status, ...fields }, { status, headers: { 'Content-Type': 'application/problem+json' } })
+  const tagReads = (log: ReturnType<typeof sent>) => log.requests.filter((one) => one.line === 'POST /api/v1/filament/tags/reads').map((one) => one.body as Record<string, unknown>)
+
+  async function scanning(camera: boolean) {
+    const page = open()
+    if (camera) {
+      await page.user.click(screen.getByRole('button', { name: 'Start camera' }))
+      await screen.findByLabelText('Camera preview')
+    }
+    await page.user.click(screen.getByRole('button', { name: 'Scan' }))
+    await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+    return page
+  }
+
+  beforeEach(() => {
+    localStorage.removeItem(OPEN_AT_ONCE_KEY)
+    stub = installNdefStub()
+    // jsdom draws nothing: a canvas that "draws" and makes a small JPEG, and a preview with a size.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: () => undefined } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback: BlobCallback) {
+      callback(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }))
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', { configurable: true, get: () => 1280 })
+    Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { configurable: true, get: () => 720 })
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn(async () => stream) } })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    stub.restore()
+    vi.restoreAllMocks()
+    Reflect.deleteProperty(navigator, 'mediaDevices')
+    Reflect.deleteProperty(navigator, 'geolocation')
+    if (video.width) Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', video.width)
+    if (video.height) Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', video.height)
+  })
+
+  it("sends the camera's photo and the phone's place with a tap, from one GPS fix, and shows the photo in the read's row", async () => {
+    const fixes = giveFix('fix')
+    const log = sent()
+    try {
+      await scanning(true)
+      fixes.mockClear()
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toMatchObject({
+        uid: '04:a1:b2:c3:d4:e5:f6',
+        image: { key: expect.stringMatching(/^scan_image-[0-9a-f]{64}$/), media_type: 'image/jpeg' },
+        location: { ...FIX, at: expect.any(String) },
+      })
+      // The photo is the camera's still of the tap, stored and scanned first: no image in the read's JSON.
+      const codes = log.requests.find((one) => one.line === 'POST /api/v1/scan/codes')!.body as { key: string; source: string }
+      expect(codes.source).toBe('nfc')
+      expect((tagReads(log)[0]!.image as { key: string }).key).toBe(codes.key)
+      // The photo's scan and the read share the tap's one fix.
+      expect(fixes).toHaveBeenCalledTimes(1)
+      expect(codes).toMatchObject({ location: tagReads(log)[0]!.location })
+      const row = within(screen.getByRole('list', { name: "This session's reads" })).getAllByRole('listitem')[0]!
+      expect(row.querySelector('img')?.getAttribute('src')).toMatch(/^\/api\/v1\/scan\/scans\/[^/]+\/image$/)
+    } finally {
+      log.off()
+    }
+  })
+
+  it('asks for no place and takes no photo when the camera is off', async () => {
+    const fixes = giveFix('fix')
+    const log = sent()
+    try {
+      await scanning(false)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toEqual({ uid: '04:a1:b2:c3:d4:e5:f6', tag_type: null, records: [] })
+      expect(log.requests.some((one) => one.line.startsWith('POST /api/v1/scan/'))).toBe(false)
+      expect(fixes).not.toHaveBeenCalled()
+    } finally {
+      log.off()
+    }
+  })
+
+  it('sends the photo without a place when the place is refused', async () => {
+    giveFix('refused')
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toMatchObject({ image: { media_type: 'image/jpeg' } })
+      expect(tagReads(log)[0]).not.toHaveProperty('location')
+    } finally {
+      log.off()
+    }
+  })
+
+  it('sends the read with its place but no photo when the photo is refused', async () => {
+    giveFix('fix')
+    server.use(http.post('/api/v1/scan/images', () => HttpResponse.json({ type: 'about:blank', title: 'Error', status: 500, detail: 'the store is down' }, { status: 500 })))
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toMatchObject({ location: FIX })
+      expect(tagReads(log)[0]).not.toHaveProperty('image')
+      expect(screen.queryByText(/could not look up the tag/)).toBeNull()
+    } finally {
+      log.off()
+    }
+  })
+
+  it('posts the read again without them when the server refuses the photo or the place', async () => {
+    giveFix('fix')
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+        const body = (await request.clone().json()) as { image?: unknown }
+        if (body.image)
+          return HttpResponse.json(
+            { type: 'about:blank', title: 'Unprocessable Content', status: 422, detail: 'no scan_image blob has this key; upload the photo first', code: 'image_not_found' },
+            { status: 422, headers: { 'Content-Type': 'application/problem+json' } },
+          )
+        // Falls through to the filament mock's own answer.
+      }),
+    )
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      expect(screen.queryByText(/could not look up the tag/)).toBeNull()
+      await waitFor(() => expect(tagReads(log)).toHaveLength(2))
+      expect(tagReads(log).map((one) => ['image' in one, 'location' in one])).toEqual([
+        [true, true],
+        [false, false],
+      ])
+    } finally {
+      log.off()
+    }
+  })
+
+  it("posts the read again without them after core's 500 from its photo check, and not after another 500", async () => {
+    giveFix('fix')
+    let other = false
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+        const body = (await request.clone().json()) as { image?: unknown }
+        if (other) return problem(500, { detail: 'the tag read failed' })
+        if (body.image) return problem(500, { detail: 'the photo could not be checked' })
+        // Falls through to the filament mock's own answer.
+      }),
+    )
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(2))
+      expect(tagReads(log).map((one) => ['image' in one, 'location' in one])).toEqual([
+        [true, true],
+        [false, false],
+      ])
+      // Core may have recorded a read before any other 500: the page does not post it twice.
+      other = true
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      expect(await screen.findByText(/could not look up the tag: the tag read failed/)).toBeInTheDocument()
+      expect(tagReads(log)).toHaveLength(3)
+    } finally {
+      log.off()
+    }
+  })
+
+  it('posts a MIFARE read again without its photo, then as a plain read after mifare_invalid', async () => {
+    giveFix('fix')
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+        const body = (await request.clone().json()) as { image?: unknown }
+        if (body.image) return problem(422, { detail: 'no scan_image blob has this key; upload the photo first', code: 'image_not_found' })
+        // Falls through to the filament mock, which refuses these blocks as mifare_invalid.
+      }),
+    )
+    window.ScadBuddyNfc = { native: true, lastMifare: { uid: '04A1B2C3D4E5F6', blocks: [{ index: 1, dataHex: '4131372d503100004746413137000000' }] } }
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      expect(screen.queryByText(/could not look up the tag/)).toBeNull()
+      await waitFor(() => expect(tagReads(log)).toHaveLength(3))
+      expect(tagReads(log).map((one) => ['mifare_blocks' in one, 'image' in one, 'location' in one])).toEqual([
+        [true, true, true],
+        [true, false, false],
+        [false, false, false],
+      ])
+    } finally {
+      log.off()
+      delete window.ScadBuddyNfc
+    }
+  })
+
+  it(`waits at most LOCATION_WAIT_MS (${LOCATION_WAIT_MS} ms) for a place, then sends the read without one`, async () => {
+    giveFix('silent')
+    const log = sent()
+    try {
+      await scanning(true)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      // `act` lets React draw the tap's waiting state while the clock is held.
+      await act(() => vi.advanceTimersByTimeAsync(LOCATION_WAIT_MS - 1))
+      expect(tagReads(log)).toHaveLength(0)
+      expect(screen.getByRole('status', { name: 'Reading the tag' })).toHaveTextContent('Reading the tag…')
+      await vi.advanceTimersByTimeAsync(1)
+      vi.useRealTimers()
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toMatchObject({ image: { media_type: 'image/jpeg' } })
+      expect(tagReads(log)[0]).not.toHaveProperty('location')
+      expect(screen.queryByRole('status', { name: 'Reading the tag' })).toBeNull()
+    } finally {
+      log.off()
+    }
+  })
+
+  it('posts a tap whose photo and place come after the page is gone, with no error', async () => {
+    giveFix('silent')
+    const log = sent()
+    try {
+      const page = await scanning(true)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      act(() => stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] }))
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      const errors = vi.spyOn(console, 'error')
+      page.unmount()
+      await vi.advanceTimersByTimeAsync(READ_PHOTO_WAIT_MS)
+      vi.useRealTimers()
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(errors).not.toHaveBeenCalled()
+    } finally {
+      log.off()
+    }
+  })
+
+  it('keeps both reads of two quick taps whose waits overlap', async () => {
+    giveFix('silent')
+    const log = sent()
+    try {
+      await scanning(true)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await act(() => vi.advanceTimersByTimeAsync(LOCATION_WAIT_MS / 2))
+      stub.tap({ serialNumber: '04:11:22:33:44:55:66', records: [] })
+      await act(() => vi.advanceTimersByTimeAsync(LOCATION_WAIT_MS))
+      vi.useRealTimers()
+      await waitFor(() => expect(tagReads(log)).toHaveLength(2))
+      await waitFor(() => expect(within(screen.getByRole('list', { name: "This session's reads" })).getAllByRole('listitem')).toHaveLength(2))
+      expect(tagReads(log).map((one) => one.uid)).toEqual(['04:a1:b2:c3:d4:e5:f6', '04:11:22:33:44:55:66'])
+      expect(screen.queryByRole('status', { name: 'Reading the tag' })).toBeNull()
+    } finally {
+      log.off()
+    }
+  })
+
+  it(`waits at most READ_PHOTO_WAIT_MS (${READ_PHOTO_WAIT_MS} ms) for a photo, then sends the read without one`, async () => {
+    giveFix('fix')
+    server.use(http.post('/api/v1/scan/images', () => new Promise<Response>(() => undefined)))
+    const log = sent()
+    try {
+      await scanning(true)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await vi.advanceTimersByTimeAsync(READ_PHOTO_WAIT_MS - 1)
+      expect(tagReads(log)).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      vi.useRealTimers()
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toMatchObject({ location: FIX })
+      expect(tagReads(log)[0]).not.toHaveProperty('image')
+    } finally {
+      log.off()
+    }
   })
 })

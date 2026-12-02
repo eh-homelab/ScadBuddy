@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { settings as fixture, settingDocs } from '../../mocks/fixtures'
 import { RUNTIME_FIELDS, envVar, type SectionId } from './fields'
 import { SECTION_REGISTRY } from './registry'
+import { controlId, keysOf } from './search/index'
 import { renderSettingsSection } from './testing'
 import { FETCH_NOWHERE, FOLLOW_NOBODY, HAND_LAID, fieldsOf } from './values'
 
@@ -63,5 +64,26 @@ describe('settings field docs (#887)', () => {
     expect(screen.getByTestId('env-bambuddy-render-key')).toHaveTextContent('SCADBUDDY_BAMBUDDY_RENDER_API_KEY')
     // A setting only Settings stores has no variable to show.
     expect(screen.queryByTestId('env-display-unit')).not.toBeInTheDocument()
+  })
+
+  it('has a control on the page for each key a section claims', async () => {
+    const claiming = SECTION_REGISTRY.filter((section) => keysOf(section).length > 0)
+    renderSettingsSection(
+      <>
+        {claiming.map(({ id, Component }) => (
+          <Component key={id} />
+        ))}
+      </>,
+      { sections: claiming },
+    )
+    await screen.findByLabelText('Render timeout')
+    await waitFor(() => expect(document.querySelectorAll('[data-field-row]').length).toBeGreaterThan(80))
+    const missing: string[] = []
+    for (const section of claiming) {
+      for (const key of keysOf(section)) {
+        if (!document.getElementById(controlId(section, key))) missing.push(`${section.id}: ${key} -> #${controlId(section, key)}`)
+      }
+    }
+    expect(missing).toEqual([])
   })
 })

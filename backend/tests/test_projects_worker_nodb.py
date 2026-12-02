@@ -195,7 +195,6 @@ async def test_a_flow_runs_on_a_projects_worker_with_no_database(
             data_dir=tmp_path,
             temporal_address=temporal_address,
             temporal_namespace="default",
-            temporal_sdk_metrics_port=0,
             temporal_task_queue_projects=flows.queue,
             revision=f"test-{uuid.uuid4().hex[:8]}",
             secret_key_file=_kek_file(tmp_path),

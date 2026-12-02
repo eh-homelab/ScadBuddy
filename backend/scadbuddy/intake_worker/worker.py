@@ -7,7 +7,8 @@ credential (`exchange_source`), waits until the CRUD service serves its areas, t
 (`tests/intake_worker/test_worker.py`); each file is parsed only in a child process.
 It is not versioned (no worker deployment), so a change to the workflow goes behind
 `workflow.patched`. ``/healthz`` on `HEALTH_PORT` answers 200 while it runs, and ``/metrics``
-there its metrics.
+there its metrics. It exports its traces and the Temporal SDK's metrics over OTLP as
+`SERVICE_NAME` (`core/tracing.py`, `workflows/sdk_metrics.py`).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import asyncio
 import logging
 import signal
 from contextlib import suppress
+from typing import Final
 
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from temporalio.client import Client
@@ -29,8 +31,12 @@ from scadbuddy.intake_worker.activities import IntakeActivities
 from scadbuddy.intake_worker.settings import HEALTH_PORT, IntakeSettings
 from scadbuddy.intake_worker.wire import INTAKE_AREAS
 from scadbuddy.intake_worker.workflow import CustomerFileCheck
+from scadbuddy.workflows.sdk_metrics import worker_runtime
 
 logger = logging.getLogger(__name__)
+
+#: The process's ``service.name``: its Deployment's name.
+SERVICE_NAME: Final = "scadbuddy-intake"
 
 
 async def _healthz(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -90,6 +96,7 @@ async def run(
             namespace=settings.temporal_namespace,
             data_converter=pydantic_data_converter,
             interceptors=[TracingInterceptor()],
+            runtime=worker_runtime(SERVICE_NAME),
         )
         worker = Worker(
             client,

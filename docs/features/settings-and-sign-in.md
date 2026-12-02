@@ -27,15 +27,28 @@ SQL, such as `filament_shopping_auto_add_empty` (`backend/scadbuddy/filament/sho
 `filament_auto_add_unknown_rfid` (`backend/scadbuddy/filament/rfid_mode.py`, #7156). Every other
 setting is read through the settings store.
 
+Settings has a search field above the area list. It finds each setting that has a
+control, in Settings or on another page, by its title, help text, key and place, and each
+section and listed control. A result opens its
+area and section, then scrolls to the setting's control, focuses it and rings it for two
+seconds. Keys with no control in Settings are listed in `coverage.ts` with their reason:
+set by the deployment (About lists them), edited on another page (the result opens that
+page), or no control. `coverage.test.ts` checks that every documented key is in search or
+in one of those lists.
+
 ## Code
 
+- Search: `frontend/src/pages/settings/search/` (`index.ts` the index and the match,
+  `coverage.ts` the keys with no control here, `SettingsSearch.tsx` the field and the
+  highlight).
 - UI: `frontend/src/pages/SettingsPage.tsx`, areas `frontend/src/pages/settings/areas.ts:17-26`,
   sections `frontend/src/pages/settings/sections/*.tsx`.
 - Routes: `backend/scadbuddy/api/settings.py:90`, `backend/scadbuddy/api/auth.py:50`,
   `access_tokens.py:25`, `service_credentials.py:27`, `service_token.py:38`,
   `git_remote.py:13`, `store.py:31`.
 - Auth: `backend/scadbuddy/auth/` (`gate.py`, `check.py`, `routes.py:22-40`, `oidc.py`,
-  `personal_tokens.py`, `service_credentials.py:99-106`, `break_glass.py`).
+  `personal_tokens.py`, `service_credentials.py:99-106`, `break_glass.py`, `front_door.py`:
+  Pomerium's signed identity as a person signed in, #9444).
 - Settings store: `backend/scadbuddy/library/settings_store.py`, `backend/scadbuddy/core/settings.py`.
 
 ## Data
@@ -47,7 +60,7 @@ setting is read through the settings store.
 
 - Backend: `backend/tests/auth/`, `backend/tests/api/test_auth_*.py`,
   `test_service_token.py`, `backend/tests/test_settings_*.py`.
-- e2e: `frontend/e2e/settings.spec.ts`, `settings-tap-targets.spec.ts`, `real-auth.spec.ts`
+- e2e: `frontend/e2e/settings.spec.ts`, `settings-search.spec.ts`, `settings-tap-targets.spec.ts`, `real-auth.spec.ts`
   (with the `e2e-stack` auth overlay).
 
 ## Limits and known issues

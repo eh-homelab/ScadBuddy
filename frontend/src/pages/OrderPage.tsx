@@ -162,7 +162,7 @@ export function OrderPage() {
   const [adding, setAdding] = useState(false)
   // #4955 — the drawer section a row's ⋯ action opened an item at, scrolled to once. Kept
   // with the item's id, so it never reaches another item's drawer. `n` counts the clicks, so
-  // a second Slice… of the open item opens its dialog again (#4673).
+  // a second Quote from a slice… of the open item opens its dialog again (#4673).
   const [section, setSection] = useState<{ item: string; at: ItemSection; n: number } | null>(null)
   const [cancelling, setCancelling] = useState(false)
   const [reason, setReason] = useState('')
@@ -183,7 +183,7 @@ export function OrderPage() {
     readOrder()
   }
 
-  /** `failed` hears a failed read of the order (a landed render then stops holding Slice…). */
+  /** `failed` hears a failed read of the order (a landed render then stops holding Quote from a slice…). */
   function readOrder(failed?: () => void) {
     view.refresh(undefined, failed)
     events.refresh()
@@ -206,7 +206,7 @@ export function OrderPage() {
 
   if (sweptId === id) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <h1 className="text-xl font-semibold tracking-tight">Order</h1>
         <p role="alert" className="mt-2 text-[13px] text-warn">
           This order was not found. It was deleted.
@@ -216,7 +216,7 @@ export function OrderPage() {
   }
   if (view.error) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <h1 className="text-xl font-semibold tracking-tight">Order</h1>
         <p role="alert" className="mt-2 text-[13px] text-warn">
           Could not load this order: {view.error.message}
@@ -226,7 +226,7 @@ export function OrderPage() {
   }
   if (!detail) {
     return (
-      <div className="mx-auto max-w-5xl px-4 py-6" role="status" aria-label="Loading order">
+      <div className="mx-auto max-w-page px-4 py-6" role="status" aria-label="Loading order">
         <h1 className="text-xl font-semibold tracking-tight">Order</h1>
         <Skeleton className="mt-3 h-6 w-1/3" />
         <Skeleton className="mt-2 h-24 w-full" />
@@ -251,7 +251,7 @@ export function OrderPage() {
   const pendingPurchases = (detail.sources ?? []).filter((s) => s.purpose === 'purchase' && s.status === 'pending').length
   return (
     <div className="h-full overflow-y-auto" data-testid="order-page">
-      <div className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-6">
+      <div className="mx-auto flex max-w-page flex-col gap-4 px-4 py-6">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-xl font-semibold tracking-tight">{order.number ?? 'Cart'}</h1>
           <OrderStatusBadge status={order.status} onHold={order.on_hold} />
@@ -678,7 +678,7 @@ function ItemDrawer({
   unfulfilAllowed: boolean
   /** #4955 — the section a row's ⋯ action opened the drawer at: scrolled into view. */
   section?: ItemSection | null
-  /** #4673 — each row Slice… of this item, counted: a new count opens the slice dialog. */
+  /** #4673 — each row Quote from a slice… of this item, counted: a new count opens the slice dialog. */
   sliceAsked?: number
   onSliceOpened?: () => void
   onClose: () => void
@@ -711,7 +711,7 @@ function ItemDrawer({
   // after this component's own effects run), and scrolled to; another section's attaches in its
   // place, so a second ⋯ section for this item scrolls again.
   const [target, setTarget] = useState<HTMLDivElement | null>(null)
-  // Slice… (#4673) opens the quote's section with its dialog.
+  // Quote from a slice… (#4673) opens the quote's section with its dialog.
   const sectionRef = (name: ItemSection) => (name === section || (name === 'quote' && section === 'slice') ? setTarget : undefined)
   useEffect(() => {
     target?.scrollIntoView?.({ block: 'start' })

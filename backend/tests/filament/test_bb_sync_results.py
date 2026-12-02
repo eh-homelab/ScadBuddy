@@ -36,6 +36,7 @@ from scadbuddy.filament.models import (
 )
 from scadbuddy.filament.rfid_push import error_label
 from scadbuddy.filament.spools import SpoolBambuddyCreatingError, SpoolBambuddyLinkedError
+from scadbuddy.inventory.pricer import NewestPrices
 from tests.conftest import PgPool
 from tests.filament.test_bb_sync_plan import (
     INSTANCE,
@@ -56,6 +57,7 @@ from tests.filament.test_bb_sync_plan import (
     _type,
 )
 from tests.support import purchasing as seed
+from tests.support.costing import GoRule
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -89,7 +91,9 @@ def _apply(
     instance: str = INSTANCE,
     pass_id: str | None = None,
     unconfirmed: list[tuple[Kind, UUID]] | None = None,
+    prices: NewestPrices | None = None,
 ) -> ResultsReport:
+    """`apply_results` with Go's prices by `GoRule` unless the test gives its own."""
     return apply_results(
         f,
         writes,
@@ -98,6 +102,7 @@ def _apply(
         now=datetime.now(UTC),
         pass_id=pass_id,
         unconfirmed=unconfirmed or [],
+        prices=GoRule(f.spools.pool).newest if prices is None else prices,
     )
 
 
@@ -740,6 +745,74 @@ def test_a_list_answer_is_stored_for_its_field(pg_pool: PgPool) -> None:
         }
     ]
     assert link["pushed_fields"] == {"k_profiles": "h", "suppliers": "s"}
+
+
+_SUPPLIERS_ONLY = SPOOLS.model_copy(update={"spools": "off", "suppliers": "sb_to_bb"})
+
+
+def _priced_spool(pool: PgPool, f: Filament) -> UUID:
+    """A spool linked to Bambuddy row 50, seen with no suppliers, whose type ``Shop``
+    (Bambuddy supplier 7) offers as ``A-1`` at 20."""
+    kind = _type(f)
+    spool = _spool(f, kind)
+    shop = seed.supplier(pool, "Shop", bb_supplier_id=7)
+    seed.price(pool, seed.offer(pool, shop, kind, "A-1"), "20")
+    _link(pool, spool, 50, seen={"suppliers": []}, seen_at=datetime.now(UTC))
+    return spool
+
+
+def _named(links: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Bambuddy's answer to a supplier list ``PUT``: each link with its row id and name."""
+    return [{"id": 4 + i, "supplier_name": "Shop", **link} for i, link in enumerate(links)]
+
+
+def test_a_supplier_list_sent_with_go_up_is_seen_with_go_down(pg_pool: PgPool) -> None:
+    """#9301: the plan reads Go's prices and pushes the supplier list; the results find Go
+    out of reach. The list the write sent becomes seen all the same, and the next pass
+    writes no supplier list again."""
+    f = _filament(pg_pool)
+    spool = _priced_spool(pg_pool, f)
+    (write,) = _plan(f, _snap([_row(50, suppliers=[])]), _SUPPLIERS_ONLY).writes
+    assert write.op == "suppliers" and isinstance(write.body, list)
+    answer = _named(write.body)
+
+    _apply(
+        f, [write], [_ok(write, {"suppliers": answer})], prices=GoRule(pg_pool, down=True).newest
+    )
+
+    link = _link_row(pg_pool, spool)
+    assert link is not None
+    assert link["bb_seen"]["suppliers"] == write.body
+    assert _plan(f, _snap([_row(50, suppliers=answer)]), _SUPPLIERS_ONLY).writes == []
+
+
+@pytest.mark.parametrize("go", ["up", "down"])
+def test_a_stale_supplier_list_in_an_answer_is_not_seen(pg_pool: PgPool, go: str) -> None:
+    """#9301: an update that sent no supplier list is answered with Bambuddy's stale list
+    (15 per kg, where Go says 20). With Go up or out of reach, the stale list never
+    becomes seen, so the next pass writes exactly one supplier list."""
+    f = _filament(pg_pool)
+    spool = _priced_spool(pg_pool, f)
+    stale = [
+        {
+            "supplier_id": 7,
+            "supplier_article_number": "A-1",
+            "quoted_price_per_kg": 15.0,
+            "is_purchase_source": False,
+        }
+    ]
+    write = _write(
+        "spool", spool, "update", 50, {"color_name": "Brick"}, {"color_name": field_hash("Brick")}
+    )
+    answer = _answer(50, color_name="Brick", suppliers=_named(stale))
+
+    _apply(f, [write], [_ok(write, answer)], prices=GoRule(pg_pool, down=go == "down").newest)
+
+    link = _link_row(pg_pool, spool)
+    assert link is not None and link["bb_seen"]["suppliers"] == []
+    later = _plan(f, _snap([_row(50, suppliers=_named(stale))]), _SUPPLIERS_ONLY).writes
+    assert [w.op for w in later] == ["suppliers"]
+    assert isinstance(later[0].body, list) and later[0].body[0]["quoted_price_per_kg"] == 20.0
 
 
 def _child_under_parent(pool: PgPool, f: Filament) -> tuple[UUID, UUID]:

@@ -1,12 +1,13 @@
 /**
  * #7994 — the fleet server's views (`tools/go/fleetchat` `registry.go`
- * `NewSessionsHandler` and `rotations.go` `NewRotationsHandler`) and its continue
- * (`continue.go` `NewContinueHandler`). The fleet server is not
+ * `NewSessionsHandler` and `rotations.go` `NewRotationsHandler`), its continue
+ * (`continue.go` `NewContinueHandler`) and its chat reads (`chat.go`). The fleet server is not
  * the API, so `schema.d.ts` has no types for them: the types below follow its JSON. The
  * browser reaches them on its own origin under `/fleet/api/`. The LAN host routes that path
  * to the fleet server (eh-homelab/clusters#4657); any other host serves it only when core has
  * `SCADBUDDY_CORE_FLEET_URL` set (`tools/go/core/fleet_proxy.go`), which forwards it for a
- * person signed in themselves. Elsewhere the path is
+ * caller of the class `person` (a person signed in themselves, or one the setting
+ * `person_routes_also_allow` names). Elsewhere the path is
  * absent: a 404 that is not JSON, the page's own HTML, or a redirect to a sign-in page.
  * That is {@link FleetAbsentError}, not a failure. A JSON 404 is the fleet server's own.
  *
@@ -263,4 +264,46 @@ export function lanFleetUrl(here: Pick<Location, 'protocol' | 'hostname' | 'port
   if (labels.length < 3 || labels[1] === 'internal' || labels.some((label) => label === '')) return null
   labels[1] = 'internal'
   return `${here.protocol}//${labels.join('.')}${here.port ? `:${here.port}` : ''}/fleet`
+}
+
+/**
+ * #9465 — fleet chat as a person reads it (`tools/go/fleetchat` `chat.go`): every channel, and
+ * a channel's messages paged back by seq. It reads as no agent, so no session's cursor moves.
+ * Message text is any session's (or GitHub's): render it as text, never as HTML.
+ */
+export interface FleetChannel {
+  name: string
+  /** The members' handles. */
+  members: string[]
+  /** The newest message's seq and time; null when the channel has none. */
+  last_seq: number | null
+  last_sent_at: string | null
+}
+
+export interface FleetMessage {
+  seq: number
+  /** A session's handle, or a virtual sender's name (such as `github` or `rotator`). */
+  from: string
+  channel?: string
+  text: string
+  sent_at: string
+}
+
+/** A page of a channel's messages, the newest first, and whether older ones remain. */
+export interface MessagesPage {
+  messages: FleetMessage[]
+  more: boolean
+}
+
+/** How many messages a page asks for. */
+export const MESSAGES_PAGE = 50
+
+/** `GET /api/channels`: every channel, the one with the newest message first. */
+export const readChannels = (signal?: AbortSignal) => readFleet<{ channels: FleetChannel[] }>('channels', signal)
+
+/** `GET /api/messages?channel=`: the newest page, or the page below `before`. */
+export function readChannelMessages(channel: string, options: { before?: number; limit?: number } = {}, signal?: AbortSignal) {
+  const query = new URLSearchParams({ channel, limit: String(options.limit ?? MESSAGES_PAGE) })
+  if (options.before) query.set('before', String(options.before))
+  return readFleet<MessagesPage>(`messages?${query.toString()}`, signal)
 }

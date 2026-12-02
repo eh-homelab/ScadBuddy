@@ -1,5 +1,8 @@
 // Package costing answers the cost per kg of a filament: the spools of one group, or one
-// spool, priced by one rule (design 2026-12-01-costing-plumbing-design.md §1).
+// spool, priced by one rule (design 2026-12-01-costing-plumbing-design.md §1). It also
+// holds the price rule (prices.go): which price point of an offer is the newest
+// (NewestFirst, NewestPrices), and a pack's price per unit and per kg (PerUnit, PerKg),
+// which Go's reads use in process and Python reaches through the activity inventory.Cost.
 //
 // Each spool's cost is its own cost_per_kg when above 0, else its type's when above 0, else
 // the default cost when above 0, else none. The default cost is the setting
@@ -9,12 +12,17 @@
 // setting price_book_spool_cost; with no row, the environment's method in Defaults, else
 // average. A default cost row that is no decimal, or a method row that is not a known
 // method, is ignored with a logged warning, and the environment's value stands. Archived spools are left
-// out. A group's cost is the average weighted by grams_left (the plain mean when every
+// out of a group. A group's cost is the average weighted by grams_left (the plain mean when every
 // weight is 0), or the cost of its highest-numbered priced spool, rounded once to 4 places,
 // half to even. A Query's Keep is the book's cost: a computed cost less than KeepTolerance
 // from it answers Keep unchanged, so a change of less than a cent per kg (rounding, or a print from spools of one price) does not reprice a colour. The
 // currency is the setting orders_currency; with no row holding a string, Defaults.Shop,
 // else USD.
+//
+// A use query (Grams set) prices what one spool gave to a print: it names exactly one
+// spool and no Keep, and an archived spool counts, since a spool that printed may be empty
+// since. Its Answer's Cost is the grams at the spool's cost per kg before CostPerKg's
+// rounding, per 1000 g, rounded once to 4 places, half to even, in its Currency.
 package costing
 
 import (
@@ -89,18 +97,23 @@ type Query struct {
 	// Keep is the book's cost per kg for this group, a plain decimal; nil is none. A
 	// computed cost less than KeepTolerance from it answers Keep unchanged.
 	Keep *string `json:"keep,omitempty"`
+	// Grams makes this a use query: the grams one spool gave to a print, a plain decimal;
+	// nil is none.
+	Grams *string `json:"grams,omitempty"`
 }
 
 // Answer is one Query's cost. CostPerKg is a decimal string with 4 places, nil when no
 // spool gives a value. Priced counts the spools that gave one. Source follows Priced: 0 is
 // SourceNone, 1 is that spool's own source (SourceSpool, SourceType or SourceDefault), more
-// is SourceSpools.
+// is SourceSpools. Cost answers a use query: Grams at the cost per kg before CostPerKg's
+// rounding, with 4 places; nil for any other query, and when CostPerKg is nil.
 type Answer struct {
 	CostPerKg *string `json:"cost_per_kg"`
 	Currency  string  `json:"currency"`
 	Method    Method  `json:"method"`
 	Source    string  `json:"source"`
 	Priced    int     `json:"priced"`
+	Cost      *string `json:"cost,omitempty"`
 }
 
 // Querier is the part of a pool or transaction that Costs reads with.
@@ -121,11 +134,18 @@ var ErrBadSpoolID = errors.New("costing: a spool id is no UUID")
 // ErrBadKeep is a Keep that is no plain decimal.
 var ErrBadKeep = errors.New("costing: keep is no plain decimal")
 
+// ErrBadGrams is a Grams that is no plain decimal.
+var ErrBadGrams = errors.New("costing: grams is no plain decimal")
+
+// ErrUseQuery is a use query that names more than one spool, or a Keep.
+var ErrUseQuery = errors.New("costing: a use query names one spool and no keep")
+
 type spool struct {
-	number int64
-	cost   *big.Rat // nil: no value
-	source string
-	weight *big.Rat
+	number   int64
+	archived bool
+	cost     *big.Rat // nil: no value
+	source   string
+	weight   *big.Rat
 }
 
 // Costs answers each Query, in order, from one read of the spools and one of the settings.
@@ -147,7 +167,18 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 	seen := map[string]bool{}
 	named := make([][]string, len(qs))
 	keeps := make([]*big.Rat, len(qs))
+	uses := make([]*big.Rat, len(qs))
 	for i, q := range qs {
+		if q.Grams != nil {
+			r, ok := plainRat(*q.Grams)
+			if !ok {
+				return nil, fmt.Errorf("query %d: %w: %q", i, ErrBadGrams, truncate(*q.Grams))
+			}
+			if len(q.SpoolIDs) > 1 || q.Keep != nil {
+				return nil, fmt.Errorf("query %d: %w", i, ErrUseQuery)
+			}
+			uses[i] = r
+		}
 		if q.Keep != nil {
 			r, ok := plainRat(*q.Keep)
 			if !ok {
@@ -191,7 +222,13 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 		if m == "" {
 			m = method
 		}
-		answers[i] = answer(named[i], m, currency, spools)
+		var perKg *big.Rat
+		answers[i], perKg = answer(named[i], m, currency, spools, uses[i] != nil)
+		if uses[i] != nil && perKg != nil {
+			exact := new(big.Rat).Mul(perKg, uses[i])
+			cost := Round4(exact.Quo(exact, big.NewRat(1000, 1)))
+			answers[i].Cost = &cost
+		}
 		if keeps[i] != nil && answers[i].CostPerKg != nil {
 			computed, _ := new(big.Rat).SetString(*answers[i].CostPerKg)
 			if computed.Sub(computed, keeps[i]).Abs(computed).Cmp(keepTolerance) < 0 {
@@ -351,9 +388,10 @@ func decimalJSON(raw []byte) (*big.Rat, error) {
 }
 
 func readSpools(ctx context.Context, db Querier, ids []string, fallback *big.Rat) (map[string]spool, error) {
-	rows, err := db.Query(ctx, `SELECT s.id::text, s.number, s.cost_per_kg::text, t.cost_per_kg::text, s.grams_left
+	rows, err := db.Query(ctx, `SELECT s.id::text, s.number, s.cost_per_kg::text, t.cost_per_kg::text, s.grams_left,
+		s.archived_at IS NOT NULL
 		FROM filament_spools s LEFT JOIN filament_spool_types t ON t.id = s.type_id
-		WHERE s.id = ANY($1::uuid[]) AND s.archived_at IS NULL`, ids)
+		WHERE s.id = ANY($1::uuid[])`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -364,10 +402,11 @@ func readSpools(ctx context.Context, db Querier, ids []string, fallback *big.Rat
 		var number int64
 		var own, typ *string
 		var grams *float64
-		if err := rows.Scan(&id, &number, &own, &typ, &grams); err != nil {
+		var archived bool
+		if err := rows.Scan(&id, &number, &own, &typ, &grams, &archived); err != nil {
 			return nil, err
 		}
-		s := spool{number: number, weight: new(big.Rat)}
+		s := spool{number: number, archived: archived, weight: new(big.Rat)}
 		if grams != nil && *grams > 0 && !math.IsInf(*grams, 0) {
 			s.weight.SetFloat64(*grams)
 		}
@@ -395,7 +434,9 @@ func positive(text *string) *big.Rat {
 	return r
 }
 
-func answer(ids []string, m Method, shop string, spools map[string]spool) Answer {
+// answer is the cost of the spools ids name, and that cost per kg unrounded (nil with no
+// value); an archived spool counts only for a use.
+func answer(ids []string, m Method, shop string, spools map[string]spool, use bool) (Answer, *big.Rat) {
 	a := Answer{Currency: shop, Method: m}
 	var priced []spool
 	named := map[string]bool{}
@@ -404,7 +445,7 @@ func answer(ids []string, m Method, shop string, spools map[string]spool) Answer
 			continue
 		}
 		named[id] = true
-		if s, ok := spools[id]; ok && s.cost != nil {
+		if s, ok := spools[id]; ok && s.cost != nil && (use || !s.archived) {
 			priced = append(priced, s)
 		}
 	}
@@ -412,7 +453,7 @@ func answer(ids []string, m Method, shop string, spools map[string]spool) Answer
 	switch len(priced) {
 	case 0:
 		a.Source = SourceNone
-		return a
+		return a, nil
 	case 1:
 		a.Source = priced[0].source
 	default:
@@ -431,9 +472,9 @@ func answer(ids []string, m Method, shop string, spools map[string]spool) Answer
 	default:
 		cost = average(priced)
 	}
-	text := round4(cost)
+	text := Round4(cost)
 	a.CostPerKg = &text
-	return a
+	return a, cost
 }
 
 // average is the mean of the costs weighted by each spool's weight, or the plain mean when
@@ -454,9 +495,11 @@ func average(priced []spool) *big.Rat {
 	return sum.Quo(sum, new(big.Rat).SetInt64(int64(len(priced))))
 }
 
-// round4 writes a cost of 0 or more with 4 places, rounding half to even.
-func round4(r *big.Rat) string {
-	scaled := new(big.Rat).Mul(r, big.NewRat(10000, 1))
+// Round4 writes r with 4 places, rounding half to even. A negative r rounds as its absolute
+// value and gets a "-"; one that rounds to zero prints "0.0000".
+func Round4(r *big.Rat) string {
+	scaled := new(big.Rat).Abs(r)
+	scaled.Mul(scaled, big.NewRat(10000, 1))
 	q, rem := new(big.Int).DivMod(scaled.Num(), scaled.Denom(), new(big.Int))
 	switch new(big.Int).Lsh(rem, 1).Cmp(scaled.Denom()) {
 	case 1:
@@ -466,6 +509,10 @@ func round4(r *big.Rat) string {
 			q.Add(q, big.NewInt(1))
 		}
 	}
+	sign := ""
+	if r.Sign() < 0 && q.Sign() > 0 {
+		sign = "-"
+	}
 	whole, frac := new(big.Int).DivMod(q, big.NewInt(10000), new(big.Int))
-	return fmt.Sprintf("%s.%04d", whole.String(), frac.Int64())
+	return fmt.Sprintf("%s%s.%04d", sign, whole.String(), frac.Int64())
 }
