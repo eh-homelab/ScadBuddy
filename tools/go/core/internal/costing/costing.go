@@ -29,6 +29,24 @@
 // spool and no Keep, and an archived spool counts, since a spool that printed may be empty
 // since. Its Answer's Cost is the grams at the spool's cost per kg before CostPerKg's
 // rounding, per 1000 g, rounded once to 4 places, half to even, in its Currency.
+//
+// The stock rule (stock.go) prices items and lots in minor units of the shop's currency:
+// a move's Amount and a lot's UnitCost from a total, each rounded once to 6 places, half
+// away from zero, as the CHECK stock_moves_amount holds a stored amount; what a take would
+// charge (TakeCost) and an order item's parts from its moves (PartsCost, Moved); an item's
+// stock value (StockValues, each lot at the Amount of what it holds); and what one unit of
+// an invoice line cost (LineUnitCost in major units, 4 places, half to even, and
+// LineUnitCostMinor, the cost a confirm stores). The store's reads and writes use these
+// in process, and Python reaches them through inventory.Cost. The lot, unit and move costs
+// are stored when Go writes them; the value, an estimate, the parts and a line's unit cost
+// are computed when read.
+//
+// One cost formula stays in SQL: filament_spool_rule_cost, which the spool triggers use to
+// restate a spool's own cost_per_kg at its label grams as its unit's minor cost in the
+// spool writer's own transaction. It chooses no source and has no fallback: a unit's cost
+// is what was paid, a null cost is unknown and 0 is a known 0, so it does not take
+// Costs's type or default cost. Moving it to Go would leave each Python spool writer's unit
+// at its old cost until Go wrote the new one. stock_test.go pins its values.
 package costing
 
 import (
