@@ -171,3 +171,31 @@ def test_last_run_answers_the_newest(pg_pool: PgPool) -> None:
     assert last["incomplete"] is False
     assert last["finished_at"] is not None
     assert last["unreadable"] == [{"template_id": "bad", "error": "not JSON"}]
+
+
+def test_upstreams_lists_each_duplicate_and_its_upstream(pg_pool: PgPool) -> None:
+    rows = TemplateRows(pg_pool)
+    rows.put(
+        [
+            _row("orig"),
+            _row("copy", meta={"name": "copy", "upstream": {"id": "orig"}}),
+            _row("copy2", meta={"name": "copy2", "upstream": {"id": "builtin:box"}}),
+            _row("odd", meta={"name": "odd", "upstream": {"id": 7}}),
+            _row("builtin:b", meta={"name": "b", "upstream": {"id": "orig"}}),
+        ],
+        [],
+    )
+    assert rows.upstreams() == {"copy": "orig", "copy2": "builtin:box"}
+
+
+def test_unstored_ids_lists_the_rows_whose_model_json_was_not_storable(pg_pool: PgPool) -> None:
+    rows = TemplateRows(pg_pool)
+    rows.put(
+        [
+            _row("fine"),
+            _row("big", meta=None, meta_error="not storable: nul"),
+            _row("bad", meta=None, meta_error="not JSON"),
+        ],
+        [],
+    )
+    assert rows.unstored_ids() == ["big"]

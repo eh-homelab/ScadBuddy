@@ -246,6 +246,26 @@ class TemplateRows:
         unstored = [row["template_id"] for row in found if row["unstored"]]
         return named, unstored
 
+    def upstreams(self) -> dict[str, str]:
+        """Each of mine whose ``meta`` names a string upstream, by template id."""
+        with self._pool.connection() as conn:
+            found = conn.execute(
+                "SELECT template_id, meta->'upstream'->>'id' AS upstream FROM templates"
+                " WHERE origin = 'mine' AND jsonb_typeof(meta->'upstream'->'id') = 'string'"
+                f"{_ORDER}"
+            ).fetchall()
+        return {row["template_id"]: row["upstream"] for row in found}
+
+    def unstored_ids(self) -> list[str]:
+        """The ids of mine whose ``model.json`` Postgres could not store (their file decides)."""
+        with self._pool.connection() as conn:
+            found = conn.execute(
+                "SELECT template_id FROM templates WHERE origin = 'mine'"
+                f" AND meta IS NULL AND starts_with(meta_error, %s){_ORDER}",
+                (NOT_STORABLE,),
+            ).fetchall()
+        return [row["template_id"] for row in found]
+
     def ids(self) -> list[str]:
         with self._pool.connection() as conn:
             found = conn.execute(f"SELECT template_id FROM templates{_ORDER}").fetchall()

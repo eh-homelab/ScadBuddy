@@ -3430,6 +3430,20 @@ class Catalogue:
         # Sorted, as the walk of the folders listed them, with the files' answers merged in.
         return sorted(found)
 
+    def upstreams(self) -> dict[str, str]:
+        """Each template of mine and its upstream's id: the rows, plus the rows whose
+        ``model.json`` Postgres cannot store, read from the file as ``duplicates_of`` does."""
+        # A row whose folder is gone is no template, as in `duplicates_of`.
+        found = {slug: up for slug, up in self._rows().upstreams().items() if self.exists(slug)}
+        for slug in self._rows().unstored_ids():
+            try:
+                upstream = self.read_raw_meta(slug).get("upstream")
+            except (OSError, ValueError):
+                continue
+            if isinstance(upstream, dict) and isinstance(upstream.get("id"), str):
+                found[slug] = upstream["id"]
+        return found
+
     def delete(self, slug: str) -> None:
         self._require(slug)
         # Renamed out of `models/` first, so the model leaves the catalogue in one

@@ -385,6 +385,23 @@ def test_duplicates_of_reads_rows(client: TestClient, monkeypatch: pytest.Monkey
     assert catalogue.duplicates_of("widget-copy") == []
 
 
+def test_upstreams_reads_rows_and_skips_a_row_whose_folder_is_gone(
+    client: TestClient, paths: DataPaths
+) -> None:
+    _create(client, "widget", {"name": "Widget"})
+    for name in ("Widget copy", "Widget again"):
+        duplicated = client.post(
+            "/api/v1/models/widget/duplicate", json={"name": name}, headers=press()
+        )
+        assert duplicated.status_code == 201, duplicated.text
+    _copy(client)
+    catalogue = _catalogue(client)
+    assert catalogue.upstreams() == {"widget-copy": "widget", "widget-again": "widget"}
+
+    shutil.rmtree(paths.model_dir("widget-again"))
+    assert catalogue.upstreams() == {"widget-copy": "widget"}
+
+
 def test_a_duplicate_whose_folder_is_gone_is_not_counted(
     client: TestClient, paths: DataPaths
 ) -> None:
