@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { calculateCostPerKg, getType } from '../../../api/filament'
 import type { InvoiceLine, ZeroCostValue } from '../../../api/purchasing'
 import { cmpDecimals, parseDecimal, roundDecimal, toScaled } from '../../../lib/decimal'
-import type { Offer } from '../../../pages/inventory/api'
+import { inventoryApi, type ItemNewestPrice, type Offer } from '../../../pages/inventory/api'
 import type { LineItem } from './invoiceLines'
 
 /** The person's text for one $0 line; a field left `undefined` shows its prefill. */
@@ -45,23 +45,33 @@ export interface TypeFacts {
   labelG: number
 }
 
-/** Go's price per kg of an offer value (`useOfferPerKg`), by the question `perKgAsk` makes of it. */
-export type OfferPerKg = Record<string, string>
+/** Go's answer to one price-per-kg question: the price, or that the ask failed. */
+export type PerKgAnswer = { perKg: string } | { failed: true }
+
+/**
+ * Go's price per kg of an offer value (`useOfferPerKg`), by the question `perKgAsk` makes of
+ * it; a question with no entry is still being worked out.
+ */
+export type OfferPerKg = Record<string, PerKgAnswer>
+
+/** Go's newest offer price of each item (`useNewestItemPrices`), by item id. */
+export type NewestItemPrices = Record<string, ItemNewestPrice>
 
 /**
  * #9301 — the saved lines whose `line_total` is 0 and that name or propose an item: the confirm
  * needs their values (Go's `store/zero_cost.go` `zeroCostValues`). A 409 adds a line it names
  * while the saved line still costs 0, and its `type_cost_positions` marks the spool types'
- * lines. The offer's newest price is rounded to the currency's `exponent`.
+ * lines. The offer's newest price is rounded to the currency's `exponent`; a line that names
+ * no offer takes its item's newest price from `newest` (`useNewestItemPrices`).
  */
-export function zeroLines(lines: ZeroSource[], items: LineItem[], offers: Offer[], asked: ZeroCostAsked | null, exponent: number): ZeroLine[] {
+export function zeroLines(lines: ZeroSource[], items: LineItem[], offers: Offer[], asked: ZeroCostAsked | null, exponent: number, newest: NewestItemPrices = {}): ZeroLine[] {
   const out: ZeroLine[] = []
   for (const line of lines) {
     const zero = cmpDecimals(line.line_total, '0') === 0
     const named = zero && (asked?.positions.includes(line.position) ?? false)
     const free = zero && (line.item_id !== null || line.proposed_item !== null)
     if (!free && !named) continue
-    out.push(zeroLine(line, items, offers, named && (asked?.typeCost.includes(line.position) ?? false), exponent))
+    out.push(zeroLine(line, items, offers, named && (asked?.typeCost.includes(line.position) ?? false), exponent, newest))
   }
   return out
 }
@@ -71,18 +81,20 @@ export function zeroLines(lines: ZeroSource[], items: LineItem[], offers: Offer[
  * (the confirmed ones, then the new ones by position): Go asks only for the $0 lines the amend
  * adds or changes.
  */
-export function askedLines(lines: ZeroSource[], items: LineItem[], offers: Offer[], asked: ZeroCostAsked, exponent: number): ZeroLine[] {
-  return lines.filter((line) => asked.positions.includes(line.position)).map((line) => zeroLine(line, items, offers, asked.typeCost.includes(line.position), exponent))
+export function askedLines(lines: ZeroSource[], items: LineItem[], offers: Offer[], asked: ZeroCostAsked, exponent: number, newest: NewestItemPrices = {}): ZeroLine[] {
+  return lines.filter((line) => asked.positions.includes(line.position)).map((line) => zeroLine(line, items, offers, asked.typeCost.includes(line.position), exponent, newest))
 }
 
 /** What a $0 line's fields need from an invoice line. */
 export type ZeroSource = Pick<InvoiceLine, 'position' | 'description' | 'line_total' | 'item_id' | 'proposed_item' | 'offer_id' | 'pack_size'>
 
-function zeroLine(line: ZeroSource, items: LineItem[], offers: Offer[], typeCost: boolean, exponent: number): ZeroLine {
+function zeroLine(line: ZeroSource, items: LineItem[], offers: Offer[], typeCost: boolean, exponent: number, newest: NewestItemPrices): ZeroLine {
   const item = line.item_id ? items.find((one) => one.id === line.item_id) : undefined
   const spoolType: { label_weight_g?: unknown } | null = line.proposed_item?.spool_type ?? null
   const filament = item?.tracking === 'filament' || spoolType !== null || typeCost
-  const offer = offers.find((one) => one.id === line.offer_id) ?? offers.find((one) => line.item_id !== null && one.item_id === line.item_id && one.latest_price)
+  const chosen = line.offer_id === null && line.item_id !== null ? newest[line.item_id] : undefined
+  const offer = offers.find((one) => one.id === (line.offer_id ?? chosen?.offer_id))
+  const price = line.offer_id === null ? chosen?.price : offer?.latest_price?.price
   const label = typeof spoolType?.label_weight_g === 'number' ? spoolType.label_weight_g : 1000
   return {
     position: line.position,
@@ -91,7 +103,7 @@ function zeroLine(line: ZeroSource, items: LineItem[], offers: Offer[], typeCost
     typeId: filament && line.item_id ? line.item_id : null,
     labelG: spoolType ? label : null,
     packSize: offer?.pack_size ?? line.pack_size,
-    offerPrice: offer?.latest_price ? roundDecimal(offer.latest_price.price, exponent) : null,
+    offerPrice: price ? roundDecimal(price, exponent) : null,
   }
 }
 
@@ -109,6 +121,7 @@ function perKgAsk(line: ZeroLine, text: ZeroCostText | undefined, facts: TypeFac
   const offer = parseDecimal(offerShown(line, text))
   const label = facts?.labelG ?? line.labelG
   const pack = Number(line.packSize)
+  // Go's `CostQuery.quantity` is a whole number from 1 to 1000; any other pack cannot be asked.
   if (!offer || (offer.split('.')[1] ?? '').length > 4 || cmpDecimals(offer, '0') <= 0 || !label || !Number.isInteger(pack) || pack < 1 || pack > 1000) return null
   return `${offer}|${pack}|${label}`
 }
@@ -122,10 +135,18 @@ export function perKgShown(line: ZeroLine, text: ZeroCostText | undefined, facts
   if (text?.perKg !== undefined) return text.perKg
   if (facts?.cost) return facts.cost
   const ask = perKgAsk(line, text, facts)
-  return (ask && offerPerKg[ask]) ?? ''
+  const answer = ask ? offerPerKg[ask] : undefined
+  return answer && 'perKg' in answer ? answer.perKg : ''
 }
 
-/** Asks Go (`GET /filament/cost-per-kg`) for the price per kg of each line's offer value that the type cost field would show; a failed ask leaves the field empty. */
+/** How long typing must stop before the type cost's prefill is asked of Go, in ms. */
+const ASK_AFTER_MS = 300
+
+/**
+ * Asks Go (`GET /filament/cost-per-kg`) for the price per kg of each line's offer value that
+ * the type cost field would show, once the typing stops for `ASK_AFTER_MS`. A failed ask is
+ * marked failed, so the field can say so.
+ */
 export function useOfferPerKg(lines: ZeroLine[], texts: Record<number, ZeroCostText>, facts: Record<string, TypeFacts>): OfferPerKg {
   const [found, setFound] = useState<OfferPerKg>({})
   const asks = [...new Set(lines.map((line) => perKgAsk(line, texts[line.position], line.typeId ? facts[line.typeId] : undefined)).filter((ask): ask is string => ask !== null))]
@@ -134,17 +155,38 @@ export function useOfferPerKg(lines: ZeroLine[], texts: Record<number, ZeroCostT
   useEffect(() => {
     if (!asks) return
     let live = true
-    for (const ask of asks.split(',')) {
-      const [price, quantity, net] = ask.split('|')
-      calculateCostPerKg({ price: price!, quantity: Number(quantity), net_weight_g: Number(net) }).then(
-        (answer) => live && setFound((was) => ({ ...was, [ask]: answer.price_per_kg })),
-        () => undefined,
-      )
+    const timer = setTimeout(() => {
+      for (const ask of asks.split(',')) {
+        const [price, quantity, net] = ask.split('|')
+        calculateCostPerKg({ price: price!, quantity: Number(quantity), net_weight_g: Number(net) }).then(
+          (answer) => live && setFound((was) => ({ ...was, [ask]: { perKg: answer.price_per_kg } })),
+          () => live && setFound((was) => ({ ...was, [ask]: { failed: true } })),
+        )
+      }
+    }, ASK_AFTER_MS)
+    return () => {
+      live = false
+      clearTimeout(timer)
     }
+  }, [asks])
+  return found
+}
+
+/** Asks Go (`GET /inventory/newest-prices`) for the newest price, in `currency`, of each item whose line costs 0 and names no offer. A failed ask leaves those lines with no prefill. */
+export function useNewestItemPrices(lines: ZeroSource[], currency: string): NewestItemPrices {
+  const [found, setFound] = useState<NewestItemPrices>({})
+  const ids = [...new Set(lines.flatMap((line) => (line.offer_id === null && line.item_id !== null && cmpDecimals(line.line_total, '0') === 0 ? [line.item_id] : [])))].sort().join(',')
+  useEffect(() => {
+    if (!ids) return
+    let live = true
+    inventoryApi.newestPrices(ids.split(','), currency).then(
+      (prices) => live && setFound(Object.fromEntries(prices.map((price) => [price.item_id, price]))),
+      () => undefined,
+    )
     return () => {
       live = false
     }
-  }, [asks])
+  }, [ids, currency])
   return found
 }
 
@@ -158,13 +200,24 @@ function positive(text: string, places: number): string | null {
 /** What a decimal field needs, in words. */
 const needs = (what: string, places: number) => (places === 0 ? `${what} above 0, in whole units.` : `${what} above 0, with at most ${places} decimal${places === 1 ? '' : 's'}.`)
 
+/** Why the type cost field is empty or out of bounds: Go is still working it out, Go could not, or the value does not fit. */
+function perKgHint(line: ZeroLine, text: ZeroCostText | undefined, facts: TypeFacts | undefined, offerPerKg: OfferPerKg): string {
+  const ask = perKgAsk(line, text, facts)
+  if (ask === null) return needs('A price', 4)
+  const answer = offerPerKg[ask]
+  if (!answer) return 'Working out…'
+  if ('failed' in answer) return 'The cost per kg could not be worked out; type it.'
+  return needs('A price', 4)
+}
+
 /** Each line's fields that cannot be sent yet, and why, by position; empty when every value fits. */
 export function zeroCostHints(lines: ZeroLine[], texts: Record<number, ZeroCostText>, facts: Record<string, TypeFacts>, exponent: number, offerPerKg: OfferPerKg = {}): Record<number, ZeroCostHint> {
   const out: Record<number, ZeroCostHint> = {}
   for (const line of lines) {
     const hint: ZeroCostHint = {}
     if (!positive(offerShown(line, texts[line.position]), exponent)) hint.offer = needs('A worth', exponent)
-    if (line.filament && !positive(perKgShown(line, texts[line.position], line.typeId ? facts[line.typeId] : undefined, offerPerKg), 4)) hint.perKg = needs('A price', 4)
+    const typeFacts = line.typeId ? facts[line.typeId] : undefined
+    if (line.filament && !positive(perKgShown(line, texts[line.position], typeFacts, offerPerKg), 4)) hint.perKg = perKgHint(line, texts[line.position], typeFacts, offerPerKg)
     if (hint.offer || hint.perKg) out[line.position] = hint
   }
   return out

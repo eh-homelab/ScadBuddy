@@ -1,7 +1,10 @@
+import { renderHook, waitFor } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import type { InvoiceLine } from '../../../api/purchasing'
-import type { Offer } from '../../../pages/inventory/api'
-import { perKgShown, zeroCostBody, zeroCostHints, zeroLines, type ZeroLine } from './zeroCost'
+import type { ItemNewestPrice, Offer } from '../../../pages/inventory/api'
+import { server } from '../../../mocks/server'
+import { perKgShown, useNewestItemPrices, useOfferPerKg, zeroCostBody, zeroCostHints, zeroLines, type ZeroCostText, type ZeroLine } from './zeroCost'
 
 const TYPE = '00000000-0000-4000-8000-0000000000a1'
 const OFFER = '00000000-0000-4000-8000-0000000000b1'
@@ -10,6 +13,8 @@ const line = (position: number, total: string, more: Partial<InvoiceLine> = {}) 
   ({ position, description: `Line ${position}`, line_total: total, item_id: TYPE, proposed_item: null, offer_id: OFFER, pack_size: '1', ...more }) as InvoiceLine
 
 const offer = (price: string | null, packSize = '1') => ({ id: OFFER, item_id: TYPE, pack_size: packSize, latest_price: price === null ? null : { price } }) as unknown as Offer
+
+const newest = (price: string, offerId = OFFER) => ({ [TYPE]: { item_id: TYPE, offer_id: offerId, price, currency: 'USD' } as ItemNewestPrice })
 
 const free = (more: Partial<ZeroLine> = {}): ZeroLine => ({ position: 2, description: 'Gift', filament: true, typeId: null, labelG: 1000, packSize: '1', offerPrice: null, ...more })
 
@@ -24,6 +29,16 @@ describe('zeroLines (#9301)', () => {
     expect(zeroLines([line(1, '0', { offer_id: null, pack_size: '3' })], [], [], null, 2)[0]!.packSize).toBe('3')
   })
 
+  it("prefills a line with no offer from Go's newest price of its item, at that offer's pack", () => {
+    const other = '00000000-0000-4000-8000-0000000000b2'
+    // The first offer with a price is not the one Go chose.
+    const offers = [offer('99'), { ...offer('7', '3'), id: other }] as Offer[]
+    const [found] = zeroLines([line(1, '0', { offer_id: null, pack_size: '1' })], [], offers, null, 2, newest('7.125', other))
+    expect(found).toMatchObject({ offerPrice: '7.13', packSize: '3' })
+    // No newest price from Go: no prefill.
+    expect(zeroLines([line(1, '0', { offer_id: null })], [], offers, null, 2, {})[0]!.offerPrice).toBeNull()
+  })
+
   it('keeps a line a refused confirm named only while its saved total is still 0', () => {
     const asked = { positions: [1, 2], typeCost: [1, 2] }
     const lines = [line(1, '5.0000'), line(2, '0', { item_id: null })]
@@ -34,7 +49,7 @@ describe('zeroLines (#9301)', () => {
 describe('the values of a $0 line (#9301)', () => {
   it("prefills the price per kg with Go's answer for the worth, the pack and the label weight", () => {
     // Go's answer, which the worth over the pack's grams (25) would not give: the field shows Go's.
-    const answers = { '100|4|1000': '24.9999' }
+    const answers = { '100|4|1000': { perKg: '24.9999' } }
     expect(perKgShown(free({ packSize: '4', labelG: 1000 }), { offer: '100' }, undefined, answers)).toBe('24.9999')
     expect(perKgShown(free({ packSize: '2', labelG: 500 }), { offer: '15' }, undefined, answers)).toBe('')
     expect(perKgShown(free({ packSize: '4', labelG: 1000 }), { offer: '100' }, { cost: '15.91', labelG: 1000 }, answers)).toBe('15.91')
@@ -53,8 +68,51 @@ describe('the values of a $0 line (#9301)', () => {
       3: { offer: 'A worth above 0, with at most 2 decimals.' },
     })
     expect(zeroCostBody(lines, { 2: { offer: '1.234' } }, {}, 2)).toBeNull()
-    // Until Go answers the price per kg of the worth, that field is empty too.
-    expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0)).toEqual({ 2: { offer: 'A worth above 0, in whole units.', perKg: 'A price above 0, with at most 4 decimals.' } })
-    expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0, { '1.5|1|1000': '1.5000' })).toEqual({ 2: { offer: 'A worth above 0, in whole units.' } })
+    // Until Go answers the price per kg of the worth, that field is empty and being worked out.
+    expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0)).toEqual({ 2: { offer: 'A worth above 0, in whole units.', perKg: 'Working out…' } })
+    expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0, { '1.5|1|1000': { perKg: '1.5000' } })).toEqual({ 2: { offer: 'A worth above 0, in whole units.' } })
+    expect(zeroCostHints([free()], { 2: { offer: '1.5' } }, {}, 0, { '1.5|1|1000': { failed: true } })).toEqual({
+      2: { offer: 'A worth above 0, in whole units.', perKg: 'The cost per kg could not be worked out; type it.' },
+    })
+  })
+})
+
+describe("asking Go for a $0 line's prices (#9301)", () => {
+  it('asks Go for the newest price of each item whose line names no offer, in the currency', async () => {
+    const asked: string[] = []
+    server.use(
+      http.get('/api/v1/inventory/newest-prices', ({ request }) => {
+        asked.push(new URL(request.url).search)
+        return HttpResponse.json({ prices: [{ id: 'p1', item_id: TYPE, offer_id: OFFER, price: '4.5', currency: 'EUR', on_date: '2026-11-01', price_per_unit: '4.5000', price_per_kg: null, source: 'manual' }] })
+      }),
+    )
+    const lines = [line(1, '0', { offer_id: null }), line(2, '0')]
+    const { result } = renderHook(() => useNewestItemPrices(lines, 'EUR'))
+    await waitFor(() => expect(result.current[TYPE]?.price).toBe('4.5'))
+    expect(asked).toEqual([`?item_id=${TYPE}&currency=EUR`])
+  })
+
+  it('waits for the typing to stop before it asks, and asks only the last value', async () => {
+    const asked: string[] = []
+    server.use(
+      http.get('/api/v1/filament/cost-per-kg', ({ request }) => {
+        const price = new URL(request.url).searchParams.get('price')!
+        asked.push(price)
+        return HttpResponse.json({ price_per_kg: `${price}.0000` })
+      }),
+    )
+    const lines = [free()]
+    const { result, rerender } = renderHook(({ texts }: { texts: Record<number, ZeroCostText> }) => useOfferPerKg(lines, texts, {}), { initialProps: { texts: { 2: { offer: '1' } } } })
+    rerender({ texts: { 2: { offer: '12' } } })
+    rerender({ texts: { 2: { offer: '120' } } })
+    await waitFor(() => expect(result.current['120|1|1000']).toEqual({ perKg: '120.0000' }))
+    expect(asked).toEqual(['120'])
+  })
+
+  it('marks an ask that failed', async () => {
+    server.use(http.get('/api/v1/filament/cost-per-kg', () => HttpResponse.json({ detail: 'down' }, { status: 503 })))
+    const lines = [free()]
+    const { result } = renderHook(() => useOfferPerKg(lines, { 2: { offer: '9' } }, {}))
+    await waitFor(() => expect(result.current['9|1|1000']).toEqual({ failed: true }))
   })
 })

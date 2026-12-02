@@ -20,7 +20,7 @@ import {
   zeroCostRefusal,
 } from '../../../api/purchasing'
 import { ZeroCostFields } from '../../../components/inventory/purchasing/ZeroCostFields'
-import { useOfferPerKg, useTypeFacts, zeroCostBody, zeroCostHints, zeroLines, type ZeroCostAsked, type ZeroCostText } from '../../../components/inventory/purchasing/zeroCost'
+import { useNewestItemPrices, useOfferPerKg, useTypeFacts, zeroCostBody, zeroCostHints, zeroLines, type ZeroCostAsked, type ZeroCostText } from '../../../components/inventory/purchasing/zeroCost'
 import { AmendDialog } from '../../../components/inventory/purchasing/AmendDialog'
 import { InvoiceFile } from '../../../components/inventory/purchasing/InvoiceFile'
 import { InvoiceImport } from '../../../components/inventory/purchasing/InvoiceImport'
@@ -126,7 +126,8 @@ export function InvoicePage() {
   const focusHeading = useRef(false)
 
   const guard = useLeaveGuard(dirty)
-  const free = invoice?.status === 'draft' ? zeroLines(invoice.lines, items, offers, zeroAsked, invoice.minor_exponent) : []
+  const newest = useNewestItemPrices(invoice?.status === 'draft' ? invoice.lines : [], invoice?.currency ?? '')
+  const free = invoice?.status === 'draft' ? zeroLines(invoice.lines, items, offers, zeroAsked, invoice.minor_exponent, newest) : []
   const typeFacts = useTypeFacts(free)
   const offerPerKg = useOfferPerKg(free, zeroTexts, typeFacts)
 

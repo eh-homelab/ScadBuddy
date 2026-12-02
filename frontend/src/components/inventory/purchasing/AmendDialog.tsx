@@ -13,7 +13,7 @@ import { inventoryPaths } from '../../../lib/inventoryLinks'
 import { inventoryApi, type ItemKind, type Offer } from '../../../pages/inventory/api'
 import { EntityLink } from '../../filament/EntityLink'
 import { bodyOfLines, lineErrors, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
-import { askedLines, useOfferPerKg, useTypeFacts, zeroCostBody, zeroCostHints, type ZeroCostAsked, type ZeroCostText, type ZeroSource } from './zeroCost'
+import { askedLines, useNewestItemPrices, useOfferPerKg, useTypeFacts, zeroCostBody, zeroCostHints, type ZeroCostAsked, type ZeroCostText, type ZeroSource } from './zeroCost'
 import { ZeroCostFields } from './ZeroCostFields'
 import { InvoiceLinesTable } from './InvoiceLinesTable'
 import { message } from './priceFormat'
@@ -97,7 +97,8 @@ export function AmendDialog({
       pack_size: row.packSize.trim() || '1',
     })),
   ]
-  const free = zeroAsked ? askedLines(sentLines, [...items], offers, zeroAsked, invoice.minor_exponent) : []
+  const newest = useNewestItemPrices(zeroAsked ? sentLines : [], invoice.currency)
+  const free = zeroAsked ? askedLines(sentLines, [...items], offers, zeroAsked, invoice.minor_exponent, newest) : []
   const typeFacts = useTypeFacts(free)
   const offerPerKg = useOfferPerKg(free, zeroTexts, typeFacts)
   const zeroHints = zeroCostHints(free, zeroTexts, typeFacts, invoice.minor_exponent, offerPerKg)
