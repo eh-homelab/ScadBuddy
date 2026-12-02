@@ -527,6 +527,11 @@ describe('LibraryPage', () => {
       expect(answers.list).toContain('GET /api/v1/print/library/89/progress')
       expect(answers.open()).toBe(0)
     })
+    // #9476 — closed after the print, the listing is read again.
+    const reads = vi.spyOn(api, 'listLibraryPage')
+    await user.click(within(dialog).getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(reads).toHaveBeenCalled())
+    await waitFor(() => expect(answers.open()).toBe(0))
     run.mockRestore()
   })
 
