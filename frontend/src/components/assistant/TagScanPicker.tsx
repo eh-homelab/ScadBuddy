@@ -2,7 +2,7 @@ import { ChevronLeftIcon, NfcIcon, PrinterIcon, SmartphoneNfcIcon, type LucideIc
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { USER_ONLY } from '../../agent/dom'
 import { TAG_SCANS_MAX, TagScanRefSchema, type TagScanRef } from '../../agent/chat/protocol'
-import { api } from '../../api/client'
+import { ApiError, api } from '../../api/client'
 import type { Device } from '../../api/devices'
 import type { TagReadResult } from '../../api/filament'
 import { recordSlotRead, type TagReadView } from '../../api/tagReads'
@@ -33,6 +33,9 @@ export interface PickedScan {
 
 const NO_RECORD = 'ScadBuddy read the tag but kept no record of the scan. Try again.'
 const NO_SOURCE = 'Pair a phone with the ScadBuddy app, or open this page on a phone with NFC.'
+const NO_PHONES = 'Could not read your phones.'
+/** Core's `tag_not_found` from the slot route: the AMS reports a tag that ScadBuddy has no row for. */
+const UNKNOWN_SLOT_TAG = "ScadBuddy does not know this slot's tag yet. Read it with a phone first, or add its spool."
 const NFC_READ = ['nfc.read'] as const
 
 /** A ref only from core's id: a read id that is not one makes no ref. */
@@ -131,8 +134,9 @@ function Sources({ onScan }: { onScan: (scan: PickedScan) => void }) {
           {phones.away.length > 0 && (
             <p className="text-muted-foreground">{awayText(phones.away, phones.behind)}. Open the ScadBuddy app on the phone to use it here.</p>
           )}
-          <p>{NO_SOURCE}</p>
-          {!phones.missing && <AddDevice compact devices={phones.devices} onPairing={phones.setPairingOpen} />}
+          <p>{phones.failed ? NO_PHONES : NO_SOURCE}</p>
+          {/* A failed read has no device list to pair against. */}
+          {!phones.missing && !phones.failed && <AddDevice compact devices={phones.devices} onPairing={phones.setPairingOpen} />}
         </div>
       )}
       {!phonesSettled || printers.loading ? (
@@ -313,7 +317,9 @@ function SlotPick({ printers, onScan, onBack }: { printers: PrinterRow[]; onScan
       if (!ref) return setSaid(NO_RECORD)
       onScan({ ref, view, tagId: view.tag_id })
     } catch (cause) {
-      if (alive.current) setSaid(withDetail("ScadBuddy could not record the slot's tag", reasonOf(cause, 'try again')))
+      if (!alive.current) return
+      if (cause instanceof ApiError && cause.problem.code === 'tag_not_found') return setSaid(UNKNOWN_SLOT_TAG)
+      setSaid(withDetail("ScadBuddy could not record the slot's tag", reasonOf(cause, 'try again')))
     } finally {
       if (alive.current) setBusy(null)
     }

@@ -33,11 +33,12 @@ describe('TagScanPicker (#7905)', () => {
     expect(within(popover).queryByRole('button', { name: /^Read with/ })).not.toBeInTheDocument()
   })
 
-  it('says how to get a source when the devices read fails (500), instead of looking for sources', async () => {
+  it('says the phones could not be read when the devices read fails (500), and offers no pairing', async () => {
     server.use(http.get('*/api/v1/devices', () => HttpResponse.json({ title: 'Internal Server Error', status: 500, detail: 'boom' }, { status: 500 })))
     const { popover } = await openPicker()
-    expect(await within(popover).findByText('Pair a phone with the ScadBuddy app, or open this page on a phone with NFC.')).toBeInTheDocument()
-    expect(within(popover).getByRole('button', { name: 'Pair a phone' })).toBeInTheDocument()
+    expect(await within(popover).findByText('Could not read your phones.')).toBeInTheDocument()
+    expect(within(popover).queryByText(/^Pair a phone with the ScadBuddy app/)).not.toBeInTheDocument()
+    expect(within(popover).queryByRole('button', { name: 'Pair a phone' })).not.toBeInTheDocument()
     await waitFor(() => expect(within(popover).queryByText('Looking for sources…')).not.toBeInTheDocument())
   })
 
@@ -113,6 +114,17 @@ describe('TagScanPicker (#7905)', () => {
     await user.click(await within(popover).findByRole('button', { name: 'From an AMS slot' }))
     await user.click(await within(popover).findByRole('button', { name: /^AMS-A slot 1/ }))
     expect(await within(popover).findByRole('alert')).toHaveTextContent('the AMS tray reports no tag')
+    expect(onScan).not.toHaveBeenCalled()
+  })
+
+  it("says what to do when ScadBuddy does not know the slot's tag (404 tag_not_found), and gives nothing", async () => {
+    setLanLinked(H2C)
+    setMockSlotTray(H2C, 0, 0, '00000000000000000000000000000ABC', '')
+    const { user, popover, onScan } = await openPicker()
+    await user.click(await within(popover).findByRole('button', { name: 'From an AMS slot' }))
+    await user.click(await within(popover).findByRole('button', { name: /^AMS-A slot 1/ }))
+    expect(await within(popover).findByRole('alert')).toHaveTextContent("ScadBuddy does not know this slot's tag yet. Read it with a phone first, or add its spool.")
+    expect(within(popover).getByRole('alert')).not.toHaveTextContent("no tag has the tray's tray UUID or UID")
     expect(onScan).not.toHaveBeenCalled()
   })
 

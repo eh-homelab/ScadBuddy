@@ -316,14 +316,14 @@ same way, `vite.config.ts`).
   page can use now: "Read with {phone name}" (a `callable` phone that lists `nfc.read`, `usePhones`, then
   `DeviceCall` and `decodeDeviceRead`), "Read with this phone" (`nfcSupport() === 'ok'`: `NfcSession`, then
   `postTap`) and "From an AMS slot" (`api.listPrinters`, then `api.printerAms` for a LAN-linked printer, its slots
-  with `rfid`; `recordSlotRead`). With no phone and no Web NFC (a failed devices read included, `usePhones` `failed`) it says how to get one and offers "Pair a phone" (`AddDevice`) where core serves the devices routes.
+  with `rfid`; `recordSlotRead`). With no phone and no Web NFC it says how to get one and offers "Pair a phone" (`AddDevice`) where core serves the devices routes; when the devices read failed (`usePhones` `failed`) it says "Could not read your phones." and offers no pairing. A slot whose tag core does not know (`tag_not_found`) says to read the tag with a phone first or add its spool.
   The popover mounts its sources only while open, so closing it (Escape included) cancels the phone's call and
   stops the NFC scan. A scan becomes a ref (`agent/chat/protocol.ts` `TagScanRef`) only from core's id: the
   decoder's `tag_read_id` or the slot read's `id`, checked by `TagScanRefSchema`. `AssistantChat` holds the
   scans (`scans`, at most `TAG_SCANS_MAX`, one per tag: a later scan with an attached read id or tag id, the
-  picker's `PickedScan` `tagId`, compared case-insensitively, is dropped with "This tag is already attached."), shows each as a
+  picker's `PickedScan` `tagId`, compared case-insensitively, is dropped with "This tag is already attached.", and one past the most with "This message holds the most scans it can."), shows each as a
   `TagScanChip` (with the slot read as its `view`, else read by id), and `submit` sends them as `tagScans` with
-  the images; a sent message shows its chips under `SentImages` (`FeedItemView`). `api/tagReads.ts` is typed by
+  the images; a sent message shows its chips under `SentImages` (`FeedItemView`), and so does a queued one (`QueuedMessages`). `api/tagReads.ts` is typed by
   hand, because the read routes are Go core's. Tests `TagScanPicker.test.tsx`, `AssistantPanel.test.tsx`
   ("tag scans in the composer"); e2e `e2e/assistant-tag-scan.spec.ts`. The feature doc is
   [spools-and-filament.md](../docs/features/spools-and-filament.md) ("Tag scans in an assistant message").

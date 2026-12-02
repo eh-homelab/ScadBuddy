@@ -519,3 +519,68 @@ describe('POST /api/v1/ai/sessions/:id/messages with tagScans', () => {
     expect(seen).toEqual([])
   })
 })
+
+// The start route's body over a fake manager, so it runs with no database (#7905).
+describe('POST /api/v1/ai/sessions with tagScans', () => {
+  const ID = '0e5a3c1e-1111-4222-8333-944455556666'
+  function app(seen: unknown[]) {
+    const sessions = {
+      start: async (owner: unknown, options: Record<string, unknown>) => {
+        seen.push(options)
+        const session = {
+          id: ID,
+          title: null,
+          origin: 'chat',
+          owner,
+          offer: null,
+          status: 'idle',
+          parentId: null,
+          browser: null,
+          turns: 0,
+          costUsd: 0,
+          budgetUsd: 1,
+          turnActive: false,
+          createdAt: '2026-12-02T00:00:00.000Z',
+          updatedAt: '2026-12-02T00:00:00.000Z',
+          archivedAt: null,
+        }
+        return options['prompt'] ? { session, turn: { turnId: 't1' } } : { session }
+      },
+    }
+    return createApp({
+      database: { ping: () => Promise.resolve(true), ready: () => Promise.resolve(true) },
+      backend: () => Promise.resolve(true),
+      credentials: new MemoryCredentials(),
+      testConnection: () => Promise.resolve({ ok: true, detail: 'ok', duration_ms: 0, model: 'm' }),
+      remoteAddress: () => '10.0.0.7',
+      origins: originPolicy('https://scadbuddy.example', '10.0.0.0/8'),
+      sessions: sessions as unknown as SessionManager,
+    })
+  }
+  const post = (a: ReturnType<typeof app>, body: unknown) =>
+    a.request('/api/v1/ai/sessions', { method: 'POST', headers: JSON_UI, body: JSON.stringify(body) })
+
+  it('starts the first turn with each read id once, lower-cased, and none without tagScans', async () => {
+    const seen: unknown[] = []
+    const a = app(seen)
+    const scans = [{ kind: 'tag_read', id: SCAN.toUpperCase() }, { kind: 'tag_read', id: SCAN }]
+    const started = await post(a, { prompt: 'what is this spool?', tagScans: scans })
+    expect(started.status).toBe(201)
+    expect(await started.json()).toMatchObject({ session: { id: ID }, turn_id: 't1' })
+    expect((await post(a, { prompt: 'hi' })).status).toBe(201)
+    expect(seen).toEqual([
+      { origin: 'chat', prompt: 'what is this spool?', tagScans: [{ kind: 'tag_read', id: SCAN }] },
+      { origin: 'chat', prompt: 'hi' },
+    ])
+  })
+
+  it('refuses tag scans with no prompt, and a list that is not refs, with 400', async () => {
+    const seen: unknown[] = []
+    const a = app(seen)
+    const refused = await post(a, { tagScans: [{ kind: 'tag_read', id: SCAN }] })
+    expect(refused.status).toBe(400)
+    expect(await refused.json()).toEqual({ detail: 'tag scans are sent with a prompt: give the prompt too' })
+    expect((await post(a, { prompt: 'hi', tagScans: [{ kind: 'tag_read', id: 'not-a-uuid' }] })).status).toBe(400)
+    expect(seen).toEqual([])
+  })
+})

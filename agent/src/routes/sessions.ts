@@ -37,7 +37,9 @@ import { ready, type RouteModule } from './module.js'
 //                                                 whose tool calls touched that resource (#931,
 //                                                 sessions/touched.ts ResourceRef: a `model`
 //                                                 matches anything of the model)
-//   POST /api/v1/ai/sessions                      {title?, prompt?, browser?} → 201 {session, turn_id?};
+//   POST /api/v1/ai/sessions                      {title?, prompt?, browser?, tagScans?} → 201
+//                                                 {session, turn_id?}; `tagScans` as the send
+//                                                 route's, only with `prompt` (400 without);
 //                                                 429 past the owner's new-session limit
 //                                                 (sessions/manager.ts MAX_NEW_SESSIONS); 422
 //                                                 `invalid_browser` for browser options the API
@@ -170,6 +172,8 @@ const StartBody = z.object({
   prompt: z.string().min(1).max(MESSAGE_MAX).optional(),
   /** Its browser options (#7027): the shape here, the bounds the API's (422 `invalid_browser`). */
   browser: SessionBrowserInput.optional(),
+  /** Tag scans the person attached to the prompt (#7905), as SendBody's. */
+  tagScans: TagScanRefsSchema.optional(),
 })
 const SendBody = z.strictObject({
   text: z.string().min(1).max(MESSAGE_MAX),
@@ -332,10 +336,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     route('write', async (c, sessions) => {
       const body = await jsonBody(c, StartBody, {})
       if (!body.ok) return body.response
+      if (body.value.tagScans && !body.value.prompt) return c.json({ detail: 'tag scans are sent with a prompt: give the prompt too' }, 400)
       const { session, turn } = await sessions.start(browserUser(c), {
         origin: 'chat',
         ...(body.value.title ? { title: body.value.title } : {}),
         ...(body.value.prompt ? { prompt: body.value.prompt } : {}),
+        ...(body.value.tagScans ? { tagScans: uniqueScans(body.value.tagScans) } : {}),
         ...(body.value.browser ? { browser: body.value.browser } : {}),
       })
       return c.json(

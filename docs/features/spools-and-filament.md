@@ -1036,7 +1036,10 @@ page can use now:
   `POST /filament/tags/reads/slot` (core's `slot.go`), from the printer's latest report.
 
 With no phone and no Web NFC, the list says how to get a source and offers "Pair a phone"
-(`AddDevice`) where core serves the devices routes. Escape, or closing the list, stops the read that runs: the phone's call is
+(`AddDevice`) where core serves the devices routes. When the devices read fails, it says "Could
+not read your phones." and offers no pairing. A slot whose tag ScadBuddy has no row for (core's
+`tag_not_found`) says "ScadBuddy does not know this slot's tag yet. Read it with a phone first,
+or add its spool." Escape, or closing the list, stops the read that runs: the phone's call is
 cancelled and the NFC scan stops.
 
 A scan is a ref to a recorded read, `{kind: 'tag_read', id}`, and the id is core's: the
@@ -1044,7 +1047,7 @@ A scan is a ref to a recorded read, `{kind: 'tag_read', id}`, and the id is core
 `tag_read_id` adds nothing and says "ScadBuddy read the tag but kept no record of the scan. Try
 again." The composer shows each scan as a chip (`TagScanChip`) and
 keeps one scan per tag: a later scan of the same read, or of a tag already attached (each scan
-records a new read), is dropped with the note "This tag is already attached." It holds at most `TAG_SCANS_MAX` (`frontend/src/agent/chat/protocol.ts`). A message needs words
+records a new read), is dropped with the note "This tag is already attached." It holds at most `TAG_SCANS_MAX` (`frontend/src/agent/chat/protocol.ts`); a scan past that is dropped with the note "This message holds the most scans it can." A message needs words
 to go with its scans. The message sends them as `tagScans`, and the model reads them with the
 tool `filament_tag_reads` (`read_ids`), as untrusted data.
 

@@ -382,7 +382,8 @@ export function AssistantChat({
     const tag = tagId?.toLowerCase()
     const attached = now.some((one) => one.ref.id.toLowerCase() === readId || (tag !== undefined && one.tagId?.toLowerCase() === tag))
     if (attached) setScanNote('This tag is already attached.')
-    else if (now.length < TAG_SCANS_MAX) {
+    else if (now.length >= TAG_SCANS_MAX) setScanNote('This message holds the most scans it can.')
+    else {
       writeScans([...now, { key: nextScanKey.current++, ref, ...(view ? { view } : {}), ...(tagId ? { tagId } : {}) }])
       setScanNote(null)
     }

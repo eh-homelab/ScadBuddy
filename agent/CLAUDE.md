@@ -345,7 +345,7 @@ opens every one and seals it again byte for byte).
   `status.ts` (`/api/v1/ai/status`), and the assistant's WebSocket `/api/v1/ai/chat` and
   `/api/v1/ai/sessions` in `chat.ts` and `sessions.ts`, backed by `SessionManager` (a
   message's tag scans, #7905, are refs only: `tagScans` on the socket's `user.message` and the
-  send route, `tag_scans` on `sessions_start` and `sessions_send`, bounded by
+  send and start routes, `tag_scans` on `sessions_start` and `sessions_send`, bounded by
   `src/sessions/tagScans.ts` `TAG_SCANS_MAX` and deduplicated by its `uniqueScans`; `SessionManager` `send` puts `withScanNote`'s note into the turn's
   `context`, so a queued edit keeps it, and the model reads the scans with `filament_tag_reads`
   `read_ids`), and
