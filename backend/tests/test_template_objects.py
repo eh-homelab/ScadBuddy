@@ -3,6 +3,7 @@ by-object print has objects to sequence (spec 2026-11-14-web-bambu-studio §6.2)
 
 from __future__ import annotations
 
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -12,7 +13,13 @@ import trimesh
 
 from scadbuddy.render.bambu3mf import PlateParts, single_plate, write_plates_3mf
 from scadbuddy.render.jobs import template_objects
-from scadbuddy.render.split import ColourPart, Paint, group_shells
+from scadbuddy.render.split import (
+    MAX_OUTLINE_CHECKS,
+    MAX_SHELLS,
+    ColourPart,
+    Paint,
+    group_shells,
+)
 from scadbuddy.workflows.packing import GAP_MM
 
 CORE = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
@@ -132,3 +139,54 @@ def test_one_solid_stays_one_object() -> None:
     plate = single_plate([_part(0, "#FF0000", _box((10, 10, 10), (0, 0, 0)))])
 
     assert template_objects([plate], declared=1)[0] is plate
+
+
+def _tetrahedra(corners: np.ndarray, size: float = 2.0) -> trimesh.Trimesh:
+    """One small tetrahedron at each of ``corners`` (n x 3), as one mesh."""
+    shape = np.array([[0, 0, 0], [size, 0, 0], [0, size, 0], [0, 0, size]], dtype=float)
+    faces = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
+    vertices = (corners[:, None, :] + shape[None]).reshape(-1, 3)
+    every = (faces[None] + 4 * np.arange(len(corners))[:, None, None]).reshape(-1, 3)
+    return trimesh.Trimesh(vertices=vertices, faces=every, process=False)
+
+
+def _grid(count: int, pitch: float = 10.0) -> np.ndarray:
+    side = int(np.ceil(np.sqrt(count)))
+    return np.array([[(i % side) * pitch, (i // side) * pitch, 0.0] for i in range(count)])
+
+
+def test_many_shells_split_fast() -> None:
+    """Security review of #9622: a template's thousands of tiny shells are split in one
+    pass, not one scan of every face per shell. About 1 s on an idle machine; the bound
+    is loose so a loaded CI runner does not fail it."""
+    started = time.monotonic()
+    groups = group_shells([_part(0, "#FF0000", _tetrahedra(_grid(MAX_SHELLS)))], gap_mm=GAP_MM)
+
+    assert len(groups) == MAX_SHELLS
+    assert time.monotonic() - started < 30
+
+
+def test_more_shells_than_the_cap_stay_one_object() -> None:
+    mesh = _tetrahedra(_grid(MAX_SHELLS + 1))
+
+    assert len(group_shells([_part(0, "#FF0000", mesh)], gap_mm=GAP_MM)) == 1
+
+
+def test_shells_whose_boxes_all_meet_stay_one_object_past_the_check_budget() -> None:
+    """Long parallel walls on a diagonal, 5.3 mm apart: every box overlaps every other,
+    so the pair scan would compare every pair. Past the budget the plate is one object."""
+    count = int(np.ceil(np.sqrt(2 * MAX_OUTLINE_CHECKS))) + 2
+    assert count <= MAX_SHELLS
+    length = 7.5 * count + 10
+    vertices: list[list[float]] = []
+    faces: list[list[int]] = []
+    for i in range(count):
+        c = 7.5 * i  # the wall on y = x + c; 7.5 / sqrt(2) = 5.3 mm from the next
+        base = len(vertices)
+        vertices += [[0, c, 0], [length, length + c, 0], [0, c, 1], [length, length + c, 1]]
+        faces += [[base, base + 1, base + 2], [base + 1, base + 3, base + 2]]
+    mesh = trimesh.Trimesh(vertices=np.array(vertices), faces=np.array(faces), process=False)
+    started = time.monotonic()
+
+    assert len(group_shells([_part(0, "#FF0000", mesh)], gap_mm=GAP_MM)) == 1
+    assert time.monotonic() - started < 30

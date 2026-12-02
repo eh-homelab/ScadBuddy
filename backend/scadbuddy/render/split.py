@@ -239,6 +239,13 @@ def split_by_material(path: Path) -> list[ColourPart]:
     return parts
 
 
+#: The most shells `group_shells` sorts into objects; a plate of more is one object.
+MAX_SHELLS = 2000
+#: The most outline comparisons `group_shells` makes; past it the plate is one object.
+#: The bundled templates need at most a few hundred (#9622).
+MAX_OUTLINE_CHECKS = 2000
+
+
 def group_shells(parts: Sequence[ColourPart], *, gap_mm: float) -> list[list[ColourPart]]:
     """``parts`` (one plate's, one per colour) as the objects they print as (#6245, spec
     2026-11-14-web-bambu-studio §6.2): each colour's mesh split into its connected
@@ -248,12 +255,22 @@ def group_shells(parts: Sequence[ColourPart], *, gap_mm: float) -> list[list[Col
     ``parts``' order; the objects are ordered by their low corner (x, then y).
 
     A painted part (its codes are per face of the whole part) or a negative one (it cuts
-    its object) is not split: ``parts`` is then one object."""
+    its object) is not split: ``parts`` is then one object. So is a plate of more than
+    `MAX_SHELLS` shells, or one whose shells need more than `MAX_OUTLINE_CHECKS`
+    outline comparisons: the template is untrusted, and the pair scan grows with the
+    square of the shells whose boxes come near each other."""
     if not parts:
         return []
     if any(part.paint is not None or part.negative for part in parts):
         return [list(parts)]
-    shells = [(index, shell) for index, part in enumerate(parts) for shell in _shells(part.mesh)]
+    labels = [_shell_labels(part.mesh) for part in parts]
+    if sum(len(np.unique(each)) for each in labels) > MAX_SHELLS:
+        return [list(parts)]
+    shells = [
+        (index, shell)
+        for index, (part, each) in enumerate(zip(parts, labels, strict=True))
+        for shell in _shells(part.mesh, each)
+    ]
     if len(shells) <= 1:
         return [list(parts)]
     outlines = [_outline(shell) for _, shell in shells]
@@ -267,14 +284,21 @@ def group_shells(parts: Sequence[ColourPart], *, gap_mm: float) -> list[list[Col
 
     lows = np.array([outline.min(axis=0) for outline in outlines])
     highs = np.array([outline.max(axis=0) for outline in outlines])
+    low, high = lows.tolist(), highs.tolist()
     order = [int(i) for i in np.argsort(lows[:, 0], kind="stable")]
+    checks = 0
     for at, i in enumerate(order):
         for j in order[at + 1 :]:
-            if lows[j, 0] - highs[i, 0] >= gap_mm:
+            if low[j][0] - high[i][0] >= gap_mm:
                 break  # sorted by low x: every later one is farther still
-            if lows[j, 1] - highs[i, 1] >= gap_mm or lows[i, 1] - highs[j, 1] >= gap_mm:
+            if low[j][1] - high[i][1] >= gap_mm or low[i][1] - high[j][1] >= gap_mm:
                 continue
-            if find(i) != find(j) and _outline_distance(outlines[i], outlines[j]) < gap_mm:
+            if find(i) == find(j):
+                continue
+            checks += 1
+            if checks > MAX_OUTLINE_CHECKS:
+                return [list(parts)]
+            if _outline_distance(outlines[i], outlines[j]) < gap_mm:
                 root[find(i)] = find(j)
     members: dict[int, list[int]] = {}
     for number in range(len(shells)):
@@ -287,8 +311,8 @@ def group_shells(parts: Sequence[ColourPart], *, gap_mm: float) -> list[list[Col
         group = [
             replace(parts[index], mesh=_concatenated(by_part[index])) for index in sorted(by_part)
         ]
-        low = lows[numbers].min(axis=0)
-        groups.append(((float(low[0]), float(low[1])), group))
+        corner = lows[numbers].min(axis=0)
+        groups.append(((float(corner[0]), float(corner[1])), group))
     groups.sort(key=lambda entry: entry[0])
     return [group for _, group in groups]
 
@@ -299,13 +323,32 @@ def _concatenated(meshes: list[trimesh.Trimesh]) -> trimesh.Trimesh:
     return cast(trimesh.Trimesh, trimesh.util.concatenate(meshes))
 
 
-def _shells(mesh: trimesh.Trimesh) -> list[trimesh.Trimesh]:
-    """``mesh``'s connected pieces: faces that share a corner (welded by exact
+def _shells(mesh: trimesh.Trimesh, labels: np.ndarray) -> list[trimesh.Trimesh]:
+    """``mesh``'s pieces by :func:`_shell_labels`, split in one pass: the faces sorted
+    by label, each run its own mesh with only the vertices it uses."""
+    distinct = np.unique(labels)
+    if len(distinct) <= 1:
+        return [mesh] if len(labels) else []
+    faces = np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
+    vertices = np.asarray(mesh.vertices)
+    order = np.argsort(labels, kind="stable")
+    runs = np.split(faces[order], np.flatnonzero(np.diff(labels[order])) + 1)
+    pieces: list[trimesh.Trimesh] = []
+    for run in runs:
+        used, local = np.unique(run, return_inverse=True)
+        pieces.append(
+            trimesh.Trimesh(vertices=vertices[used], faces=local.reshape(-1, 3), process=False)
+        )
+    return pieces
+
+
+def _shell_labels(mesh: trimesh.Trimesh) -> np.ndarray:
+    """Each face's connected piece: faces that share a corner (welded by exact
     coordinate) are one piece. Label propagation in numpy: a part can hold millions of
     faces, and the image has no scipy for trimesh's own ``split``."""
     faces = np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
     if len(faces) == 0:
-        return []
+        return np.empty(0, dtype=np.int64)
     _, welded = np.unique(np.asarray(mesh.vertices), axis=0, return_inverse=True)
     corners = welded.reshape(-1)[faces]
     label = np.arange(int(corners.max()) + 1)
@@ -321,18 +364,8 @@ def _shells(mesh: trimesh.Trimesh) -> list[trimesh.Trimesh]:
             label = jumped
         if np.array_equal(label[a], label[b]):
             break
-    face_labels = label[corners[:, 0]]
-    distinct = np.unique(face_labels)
-    if len(distinct) == 1:
-        return [mesh]
-    pieces: list[trimesh.Trimesh] = []
-    for value in distinct:
-        piece = trimesh.Trimesh(
-            vertices=np.asarray(mesh.vertices), faces=faces[face_labels == value], process=False
-        )
-        piece.remove_unreferenced_vertices()
-        pieces.append(piece)
-    return pieces
+    labels: np.ndarray = label[corners[:, 0]]
+    return labels
 
 
 def _outline(mesh: trimesh.Trimesh) -> np.ndarray:
