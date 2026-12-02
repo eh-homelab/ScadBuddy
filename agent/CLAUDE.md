@@ -439,6 +439,8 @@ opens every one and seals it again byte for byte).
     in the NFC job's shape with `via: "device"`, and queue a job only when there is no such
     phone, the caller acts for no person, core serves no devices area, or the call is 409
     `offline`. Tests: `test/nfc.test.ts`.
+    A recorded tag read, a phone's included, goes with a chat message as a tag scan ref: the
+    panel's composer attaches it as `tagScans` (the chat route above, #7905).
   - Data: the agent has no database ("Database access" above); the API owns the `ai_*`
     tables and applies their migrations (#5299 D6). The tests make their schemas with
     `test/support/migrations.ts` (`test/support/postgres.ts` `migrateSchema`), and

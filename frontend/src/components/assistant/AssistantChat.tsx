@@ -22,13 +22,14 @@ import {
 } from '../../agent/chat/images'
 import { statusLabel } from '../../agent/chat/labels'
 import { pageContext, suggestedPrompts } from '../../agent/chat/pageContext'
-import { isDone, QUEUE_MAX } from '../../agent/chat/protocol'
+import { isDone, QUEUE_MAX, TAG_SCANS_MAX, type TagScanRef } from '../../agent/chat/protocol'
 import { askedBy, isBusy, isOwnedByBrowser, type SessionPatch, type SessionState } from '../../agent/chat/state'
 import { feedBlocks, stopReasonText, stoppedBy, toolStatus } from '../../agent/chat/toolGroups'
 import type { ChatTransportFactory } from '../../agent/chat/transport'
 import { useAgentChat } from '../../agent/chat/useAgentChat'
 import { useSpeakReplies } from '../../agent/chat/voice'
 import { api, ApiError } from '../../api/client'
+import type { TagReadView } from '../../api/tagReads'
 import type { AiSessionEdit, AiSessionView } from '../../api/types'
 import { useAsync } from '../../lib/useAsync'
 import { ChevronDownIcon, ImagePlusIcon, XIcon } from 'lucide-react'
@@ -58,6 +59,8 @@ import { SessionTouched } from './SessionTouched'
 import { useDictation, useSpokenReplies } from './useVoice'
 import { MicButton, SpeakRepliesToggle, VoiceDisclosure } from './VoiceControls'
 import { Tip } from './Tip'
+import { TagScanChip } from './TagScanChip'
+import { TagScanPicker, type PickedScan } from './TagScanPicker'
 import { browserOptions, browserProblem, EMPTY_BROWSER, type BrowserDraft } from '../../agent/chat/browserDraft'
 import { NewChatBrowserNotice, NewChatBrowserPanel, NewChatBrowserToggle } from './NewChatBrowser'
 
@@ -121,6 +124,13 @@ interface Attached {
   name: string
   image: PreparedImage
   id: string
+}
+
+/** #7905 — a tag scan waiting in the composer: core's read id, and the read when its source answered it. */
+interface AttachedScan {
+  key: number
+  ref: TagScanRef
+  view?: TagReadView
 }
 
 /**
@@ -350,6 +360,23 @@ export function AssistantChat({
     setImageErrors([])
     composer.current?.focus()
   }
+
+  // #7905 — tag scans attached to the next message, by core's read id. A read already attached
+  // is not added again (ids compared case-insensitively), and no more than TAG_SCANS_MAX.
+  const [scans, setScans] = useState<AttachedScan[]>([])
+  const nextScanKey = useRef(0)
+  const addScan = ({ ref, view }: PickedScan) => {
+    setScans((now) => {
+      const id = ref.id.toLowerCase()
+      if (now.length >= TAG_SCANS_MAX || now.some((one) => one.ref.id.toLowerCase() === id)) return now
+      return [...now, { key: nextScanKey.current++, ref, ...(view ? { view } : {}) }]
+    })
+    composer.current?.focus()
+  }
+  const removeScan = (key: number) => {
+    setScans((now) => now.filter((one) => one.key !== key))
+    composer.current?.focus()
+  }
   // Only while the composer has focus: a paste elsewhere is the page's (a model's media, #722).
   const onComposerPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     // Copied cells or a web page carry text too: that paste is the text box's.
@@ -465,15 +492,17 @@ export function AssistantChat({
     speech.arm()
     const { tools, dialogs, page } = bridge.snapshot()
     const images = attachedNow.current.map((a) => ({ kind: 'attachment' as const, id: a.id }))
+    const tagScans = scans.map((one) => one.ref)
     chat.send(
       text,
       pageContext(pathname, { tools, dialogs, page }),
-      images.length ? { images } : undefined,
+      images.length || tagScans.length ? { images, tagScans } : undefined,
       active ? undefined : browserOptions(newChatBrowser),
     )
     writeDraft('')
     writeAttached([])
     setImageErrors([])
+    setScans([])
   }
 
   const onSubmit = (event: FormEvent) => {
@@ -1046,6 +1075,15 @@ export function AssistantChat({
             ))}
           </ul>
         )}
+        {scans.length > 0 && (
+          <ul aria-label="Tag scans to send" className="mb-1.5 flex flex-wrap gap-1.5">
+            {scans.map((one) => (
+              <li key={one.key}>
+                <TagScanChip scan={one.ref} view={one.view} onRemove={() => removeScan(one.key)} />
+              </li>
+            ))}
+          </ul>
+        )}
         {active && archived && (
           <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <p id={archivedNoteId} className="min-w-0 flex-1">
@@ -1105,8 +1143,14 @@ export function AssistantChat({
             Preparing {preparing === 1 ? 'the image' : `${preparing} images`}…
           </p>
         )}
-        {attached.length > 0 && !draft.trim() && (
-          <p className="mt-1 text-[11.5px] text-muted-foreground">Add a message to send with the images.</p>
+        {(attached.length > 0 || scans.length > 0) && !draft.trim() && (
+          <p className="mt-1 text-[11.5px] text-muted-foreground">
+            {attached.length === 0
+              ? 'Add a message to send with the scans.'
+              : scans.length === 0
+                ? 'Add a message to send with the images.'
+                : 'Add a message to send with the images and scans.'}
+          </p>
         )}
         {dictation.error && (
           <p role="alert" className="mt-1 text-xs text-warn">
@@ -1173,6 +1217,7 @@ export function AssistantChat({
               Image
             </Button>
           </Tip>
+          <TagScanPicker disabled={!canSend || scans.length >= TAG_SCANS_MAX} onScan={addScan} />
           <MicButton dictation={dictation} disabled={!canSend} embedded={embedded} describedBy={voiceNoteId} />
           <Button
             type="submit"

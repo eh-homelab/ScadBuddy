@@ -4,7 +4,8 @@ import { useRef, useState, type ReactNode } from 'react'
 import { Link, Route, Routes } from 'react-router'
 import { bridge } from '../../agent/bridge'
 import { respond } from '../../agent/respond'
-import type { ClientMessage } from '../../agent/chat/protocol'
+import { TAG_SCANS_MAX, type ClientMessage } from '../../agent/chat/protocol'
+import { recordSlotRead } from '../../api/tagReads'
 import { useFullscreen } from '../../lib/useFullscreen'
 import { EXTERNAL_SESSION_ID, createMockAgentTransport, type MockAgentTransport } from '../../mocks/agent'
 import { respondRequests, setPendingAnswers, setPendingApprovals } from '../../mocks/features/pendingInput'
@@ -12,6 +13,8 @@ import { setRunningSessions, setSessionResources } from '../../mocks/features/as
 import { setMcpAuthMode } from '../../mocks/features/mcpTokens'
 import { seedSessionFile } from '../../mocks/features/sessionFiles'
 import { clearFlowGrantRequests } from '../../mocks/features/flows'
+import { H2C } from '../../mocks/features/printerAmsSlots'
+import { setLanLinked } from '../../mocks/features/printers'
 import { emitRealtime } from '../../mocks/realtime'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
@@ -938,6 +941,80 @@ describe('assistant panel', () => {
     await user.click(screen.getByRole('button', { name: 'Assistant' }))
     expect(await screen.findByText(/Ignored a malformed message/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+  })
+})
+
+describe('tag scans in the composer (#7905)', () => {
+  const panel = () => screen.getByRole('complementary', { name: 'Assistant' })
+  const toSend = () => screen.queryByRole('list', { name: 'Tag scans to send' })
+
+  async function openComposer() {
+    const view = renderShell()
+    await view.user.click(screen.getByRole('button', { name: 'Assistant' }))
+    const box = await screen.findByRole('textbox', { name: 'Message the assistant' })
+    return { view, box }
+  }
+
+  /** "Scan", "From an AMS slot", then the H2C's tagged slot; waits for the popover to close. */
+  async function scanSlot(user: ReturnType<typeof renderShell>['user']) {
+    await user.click(within(panel()).getByRole('button', { name: 'Scan' }))
+    const popover = await screen.findByRole('dialog', { name: 'Attach a tag scan' })
+    await user.click(await within(popover).findByRole('button', { name: 'From an AMS slot' }))
+    await user.click(await within(popover).findByRole('button', { name: /^AMS-A slot 1/ }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Attach a tag scan' })).not.toBeInTheDocument())
+  }
+
+  beforeEach(() => {
+    setLanLinked(H2C)
+  })
+
+  it('a second scan of the same read is not added', async () => {
+    // Core answers the same read twice, the second time with its id in upper case.
+    const read = await recordSlotRead({ printer_id: H2C, ams_id: 0, tray_id: 0 })
+    let answers = 0
+    server.use(
+      http.post('*/api/v1/filament/tags/reads/slot', () =>
+        HttpResponse.json({ ...read, id: (answers += 1) === 1 ? read.id : read.id.toUpperCase() }, { status: 201 }),
+      ),
+    )
+    const { view } = await openComposer()
+    await scanSlot(view.user)
+    await scanSlot(view.user)
+    expect(answers).toBe(2)
+    expect(within(toSend()!).getAllByTestId('tag-scan-chip')).toHaveLength(1)
+  })
+
+  it(`at ${TAG_SCANS_MAX} scans the "Scan" button is off, with its tip`, async () => {
+    const { view } = await openComposer()
+    for (let at = 0; at < TAG_SCANS_MAX; at += 1) await scanSlot(view.user)
+    expect(within(toSend()!).getAllByTestId('tag-scan-chip')).toHaveLength(TAG_SCANS_MAX)
+    const scan = within(panel()).getByRole('button', { name: 'Scan' })
+    expect(scan).toBeDisabled()
+    // The disabled button's wrapper takes the focus and shows why.
+    act(() => scan.parentElement!.focus())
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(`up to ${TAG_SCANS_MAX}`)
+  })
+
+  it('Send with text sends the tag scans in the frame and clears the chips', async () => {
+    const { view, box } = await openComposer()
+    await scanSlot(view.user)
+    expect(within(toSend()!).getAllByTestId('tag-scan-chip')).toHaveLength(1)
+    await view.user.type(box, 'Which spool is this?{Enter}')
+    const [sent] = sentOf('user.message')
+    expect(sent?.text).toBe('Which spool is this?')
+    expect(sent?.tagScans).toEqual([{ kind: 'tag_read', id: expect.stringMatching(/^[0-9a-f-]{36}$/) }])
+    expect(toSend()).not.toBeInTheDocument()
+    // The sent message shows its scan, from the turn the agent sent back.
+    expect(await screen.findByRole('list', { name: 'Tag scans sent' })).toBeInTheDocument()
+  })
+
+  it('with scans and no text, asks for words and keeps Send off', async () => {
+    const { view, box } = await openComposer()
+    await scanSlot(view.user)
+    expect(screen.getByText('Add a message to send with the scans.')).toBeInTheDocument()
+    expect(within(panel()).getByRole('button', { name: 'Send' })).toBeDisabled()
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(sentOf('user.message')).toHaveLength(0)
   })
 })
 
