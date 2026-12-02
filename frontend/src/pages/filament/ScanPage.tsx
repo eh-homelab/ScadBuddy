@@ -3,7 +3,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExtern
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 import { ApiError } from '../../api/client'
-import { postTagRead, type TagReadResult } from '../../api/filament'
+import { postTagRead, type TagReadIn, type TagReadResult } from '../../api/filament'
+import { scanImageUrl } from '../../api/scan'
 import { UseMyPhone } from '../../components/devices/UseMyPhone'
 import { BambuFields, type BambuTag } from '../../components/filament/scan/BambuFields'
 import { CodeCard } from '../../components/filament/scan/CodeCard'
@@ -13,6 +14,7 @@ import { DecodedFields, NewTag } from '../../components/filament/scan/NewTag'
 import type { HeldPhotos } from '../../components/filament/scan/PhotoButtons'
 import { ScanCameraProvider } from '../../components/filament/scan/ScanCameraProvider'
 import { ScanCode } from '../../components/filament/scan/ScanCode'
+import { type ReadScan, scanOfRead, useScanCamera } from '../../components/filament/scan/scanCamera'
 import { type ScanSpool, ScanSpoolContext, spoolOfResolved, useScanSpool } from '../../components/filament/scan/scanSpool'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { codeLabel, codeTarget } from '../../lib/resolvedCode'
@@ -34,6 +36,8 @@ interface Entry {
   held: HeldPhotos
   /** The tag's chip and capacity, when the ScadBuddy app read them (#8362). */
   tag?: TagInfo
+  /** The code scan of the photo taken with the tap, for its thumbnail (#8271). */
+  photo?: string
 }
 
 const timeOf = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -46,6 +50,23 @@ const targetOf = (result: TagReadResult): string | null =>
 const announcementOf = (uid: string, result: TagReadResult) =>
   uid ? `Read ${uid}: ${outcomeOf(result).replace(/^\w/, (first) => first.toLowerCase())}` : 'Read a tag with no serial number'
 const UNREADABLE = 'This tag could not be read. Hold it to the phone again.'
+
+/** Whether the server refused a read's photo or place: core checks both before it records anything. */
+function refusesScan(cause: unknown): boolean {
+  if (!(cause instanceof ApiError) || cause.status !== 422) return false
+  if (cause.problem.code === 'image_not_found') return true
+  const errors = cause.problem.errors
+  return Array.isArray(errors) && errors.some((one: { loc?: unknown[] }) => one.loc?.[1] === 'image' || one.loc?.[1] === 'location')
+}
+
+/** A read posted with its photo and place (#8271); after a refusal of either, posted again without them. */
+function postWithScan(body: TagReadIn, scan: Pick<ReadScan, 'image' | 'location'>): Promise<TagReadResult> {
+  if (!scan.image && !scan.location) return postTagRead(body)
+  return postTagRead({ ...body, ...scan }).catch((cause: unknown) => {
+    if (refusesScan(cause)) return postTagRead(body)
+    throw cause
+  })
+}
 
 /** "Open what I scan at once", remembered on this phone: `"1"` when on; off when unset or storage is blocked. */
 export const OPEN_AT_ONCE_KEY = 'scadbuddy.scan.openAtOnce'
@@ -170,13 +191,18 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
   const [openAtOnce, setOpenAtOnce] = useState(readOpenAtOnce)
   const openAtOnceId = useId()
   const navigate = useNavigate()
-  // The reading handler is bound once (below); these refs give it the current switch and navigate.
+  const camera = useScanCamera()
+  // Taps whose photo, place or answer the page still waits for.
+  const [pending, setPending] = useState(0)
+  // The reading handler is bound once (below); these refs give it the current switch, navigate and camera.
   const openAtOnceRef = useRef(openAtOnce)
   const navigateRef = useRef(navigate)
+  const cameraRef = useRef(camera)
   useEffect(() => {
     openAtOnceRef.current = openAtOnce
     navigateRef.current = navigate
-  }, [openAtOnce, navigate])
+    cameraRef.current = camera
+  }, [openAtOnce, navigate, camera])
 
   useEffect(() => {
     const nfc = session
@@ -193,19 +219,29 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
       // say, both before it records anything),
       // still finds the tag by its UID and records, as before. Any other refusal is the answer:
       // core may have recorded the read, so a second post would record the tap twice.
+      // #8271: the read goes with the camera's photo and the phone's place (`scanOfRead`), each
+      // only when the page got it in time.
       const mifare = takeMifare(reading.uid)
       const plain = { uid: reading.uid || null, tag_type: null, records: reading.records, ...chipFields(reading.tag) }
-      const read = mifare
-        ? postTagRead({ ...mifare, records: [] }).catch((cause: unknown) => {
-            if (cause instanceof ApiError && ((cause.status === 422 && (cause.problem.code === 'mifare_unreadable' || cause.problem.code === 'mifare_invalid')) || (cause.status === 503 && cause.problem.code === 'mifare_needs_core'))) return postTagRead(plain)
-            throw cause
-          })
-        : postTagRead(plain)
+      setPending((now) => now + 1)
+      const read = scanOfRead(cameraRef.current).then(({ scanId, ...scan }) => {
+        const answer = mifare
+          ? postWithScan({ ...mifare, records: [] }, scan).catch((cause: unknown) => {
+              if (cause instanceof ApiError && ((cause.status === 422 && (cause.problem.code === 'mifare_unreadable' || cause.problem.code === 'mifare_invalid')) || (cause.status === 503 && cause.problem.code === 'mifare_needs_core'))) return postWithScan(plain, scan)
+              throw cause
+            })
+          : postWithScan(plain, scan)
+        return answer.then((result) => ({ result, scanId }))
+      })
+      const done = () => {
+        if (alive) setPending((now) => now - 1)
+      }
+      read.then(done, done)
       read.then(
-        (result) => {
+        ({ result, scanId }) => {
           if (!alive || navigated) return
           const key = (nextKey.current += 1)
-          setEntries((now) => [{ key, at: new Date(), uid: reading.uid, records: reading.records, result, held: {}, ...(reading.tag ? { tag: reading.tag } : {}) }, ...now])
+          setEntries((now) => [{ key, at: new Date(), uid: reading.uid, records: reading.records, result, held: {}, ...(reading.tag ? { tag: reading.tag } : {}), ...(scanId ? { photo: scanId } : {}) }, ...now])
           setOpenKey(key)
           setError(null)
           // The read's number makes each announcement new: a live region says nothing when its text stays the same.
@@ -342,9 +378,17 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
         </label>
       </div>
       <section aria-labelledby="scan-reads" className="flex flex-col gap-2">
-        <h2 id="scan-reads" className="font-medium">
-          This session's reads
-        </h2>
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 id="scan-reads" className="font-medium">
+            This session's reads
+          </h2>
+          {pending > 0 && (
+            <p role="status" aria-label="Reading the tag" className="inline-flex items-center gap-2 text-muted-foreground">
+              <span aria-hidden="true" className="size-2 rounded-full bg-primary motion-safe:animate-pulse" />
+              Reading the tag…
+            </p>
+          )}
+        </div>
         {entries.length === 0 ? (
           <p className="text-muted-foreground">{scanning ? 'Hold a tag to the back of the phone.' : 'Tap Scan, then hold a tag to the back of the phone.'}</p>
         ) : (
@@ -355,8 +399,16 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
                   type="button"
                   aria-current={entry.key === openKey ? 'true' : undefined}
                   onClick={() => setOpenKey(entry.key)}
-                  className="grid min-h-12 w-full grid-cols-[auto_1fr_auto] items-center gap-3 px-3 py-2 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-muted"
+                  className="grid min-h-12 w-full grid-cols-[auto_auto_1fr_auto] items-center gap-3 px-3 py-2 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-muted"
                 >
+                  {/* The photo taken with the tap; a tap with none shows the NFC mark in the same place. */}
+                  {entry.photo ? (
+                    <img src={scanImageUrl(entry.photo)} alt="" className="size-8 rounded-md bg-muted object-cover" />
+                  ) : (
+                    <span aria-hidden="true" className="flex size-8 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                      <NfcIcon className="size-4" />
+                    </span>
+                  )}
                   <span className="tabular-nums text-muted-foreground">{timeOf(entry.at)}</span>
                   <span className="min-w-0 truncate tabular-nums">{entry.uid || '—'}</span>
                   <span className="font-medium">{outcomeOf(entry.result)}</span>

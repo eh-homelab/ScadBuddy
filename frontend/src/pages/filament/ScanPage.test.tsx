@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { listTags } from '../../api/filament'
 import { entityMock } from '../../mocks/features/entities'
@@ -11,6 +11,7 @@ import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { HttpResponse, http } from 'msw'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { renderPage } from '../../test/utils'
+import { LOCATION_WAIT_MS, READ_PHOTO_WAIT_MS } from '../../components/filament/scan/scanCamera'
 import { ScanPage } from './ScanPage'
 
 const open = () => renderPage(<ScanPage />, { route: '/scan', path: '/scan' })
@@ -726,5 +727,189 @@ describe('a scanned code onto the spool a tag read opened (#8470)', () => {
     await user.click(await within(offer).findByRole('button', { name: 'Lot number' }))
     expect(await within(offer).findByRole('status')).toHaveTextContent('Added 01560625Z to Spool #3 as Lot number.')
     expect(entityMock.propertyPatches).toEqual([{ entity: `spool:${spoolId(3)}`, set: { lot_number: '01560625Z' } }])
+  })
+})
+
+describe("a tag read's photo and place (#8271)", () => {
+  let stub: NdefStub
+  const stream = { getTracks: () => [{ stop: () => undefined }] } as unknown as MediaStream
+  const video = {
+    width: Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoWidth'),
+    height: Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoHeight'),
+  }
+  const FIX = { lat: 43.65, lon: -79.38, accuracy_m: 9 }
+  /** The phone's place: a fix now, a refusal, or no answer at all. */
+  const giveFix = (answer: 'fix' | 'refused' | 'silent') =>
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        getCurrentPosition: (ok: PositionCallback, fail: PositionErrorCallback) => {
+          if (answer === 'fix') ok({ coords: { latitude: FIX.lat, longitude: FIX.lon, accuracy: FIX.accuracy_m }, timestamp: Date.now() } as GeolocationPosition)
+          else if (answer === 'refused') fail({ code: 1, message: 'User denied Geolocation' } as GeolocationPositionError)
+        },
+      },
+    })
+  const tagReads = (log: ReturnType<typeof sent>) => log.requests.filter((one) => one.line === 'POST /api/v1/filament/tags/reads').map((one) => one.body as Record<string, unknown>)
+
+  async function scanning(camera: boolean) {
+    const page = open()
+    if (camera) {
+      await page.user.click(screen.getByRole('button', { name: 'Start camera' }))
+      await screen.findByLabelText('Camera preview')
+    }
+    await page.user.click(screen.getByRole('button', { name: 'Scan' }))
+    await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+    return page
+  }
+
+  beforeEach(() => {
+    localStorage.removeItem(OPEN_AT_ONCE_KEY)
+    stub = installNdefStub()
+    // jsdom draws nothing: a canvas that "draws" and makes a small JPEG, and a preview with a size.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: () => undefined } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback: BlobCallback) {
+      callback(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }))
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', { configurable: true, get: () => 1280 })
+    Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { configurable: true, get: () => 720 })
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn(async () => stream) } })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    stub.restore()
+    vi.restoreAllMocks()
+    Reflect.deleteProperty(navigator, 'mediaDevices')
+    Reflect.deleteProperty(navigator, 'geolocation')
+    if (video.width) Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', video.width)
+    if (video.height) Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', video.height)
+  })
+
+  it("sends the camera's photo and the phone's place with a tap, and shows the photo in the read's row", async () => {
+    giveFix('fix')
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toMatchObject({
+        uid: '04:a1:b2:c3:d4:e5:f6',
+        image: { key: expect.stringMatching(/^scan_image-[0-9a-f]{64}$/), media_type: 'image/jpeg' },
+        location: { ...FIX, at: expect.any(String) },
+      })
+      // The photo is the camera's still of the tap, stored and scanned first: no image in the read's JSON.
+      const codes = log.requests.find((one) => one.line === 'POST /api/v1/scan/codes')!.body as { key: string; source: string }
+      expect(codes.source).toBe('nfc')
+      expect((tagReads(log)[0]!.image as { key: string }).key).toBe(codes.key)
+      const row = within(screen.getByRole('list', { name: "This session's reads" })).getAllByRole('listitem')[0]!
+      expect(row.querySelector('img')?.getAttribute('src')).toMatch(/^\/api\/v1\/scan\/scans\/[^/]+\/image$/)
+    } finally {
+      log.off()
+    }
+  })
+
+  it('sends the read with neither when the camera is off and the place is refused', async () => {
+    giveFix('refused')
+    const log = sent()
+    try {
+      await scanning(false)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toEqual({ uid: '04:a1:b2:c3:d4:e5:f6', tag_type: null, records: [] })
+      expect(log.requests.some((one) => one.line.startsWith('POST /api/v1/scan/'))).toBe(false)
+    } finally {
+      log.off()
+    }
+  })
+
+  it('sends the read with its place but no photo when the photo is refused', async () => {
+    giveFix('fix')
+    server.use(http.post('/api/v1/scan/images', () => HttpResponse.json({ type: 'about:blank', title: 'Error', status: 500, detail: 'the store is down' }, { status: 500 })))
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toMatchObject({ location: FIX })
+      expect(tagReads(log)[0]).not.toHaveProperty('image')
+      expect(screen.queryByText(/could not look up the tag/)).toBeNull()
+    } finally {
+      log.off()
+    }
+  })
+
+  it('posts the read again without them when the server refuses the photo or the place', async () => {
+    giveFix('fix')
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+        const body = (await request.clone().json()) as { image?: unknown }
+        if (body.image)
+          return HttpResponse.json(
+            { type: 'about:blank', title: 'Unprocessable Content', status: 422, detail: 'no scan_image blob has this key; upload the photo first', code: 'image_not_found' },
+            { status: 422, headers: { 'Content-Type': 'application/problem+json' } },
+          )
+        // Falls through to the filament mock's own answer.
+      }),
+    )
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      expect(screen.queryByText(/could not look up the tag/)).toBeNull()
+      await waitFor(() => expect(tagReads(log)).toHaveLength(2))
+      expect(tagReads(log).map((one) => ['image' in one, 'location' in one])).toEqual([
+        [true, true],
+        [false, false],
+      ])
+    } finally {
+      log.off()
+    }
+  })
+
+  it(`waits at most LOCATION_WAIT_MS (${LOCATION_WAIT_MS} ms) for a place, then sends the read without one`, async () => {
+    giveFix('silent')
+    const log = sent()
+    try {
+      await scanning(false)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      // `act` lets React draw the tap's waiting state while the clock is held.
+      await act(() => vi.advanceTimersByTimeAsync(LOCATION_WAIT_MS - 1))
+      expect(tagReads(log)).toHaveLength(0)
+      expect(screen.getByRole('status', { name: 'Reading the tag' })).toHaveTextContent('Reading the tag…')
+      await vi.advanceTimersByTimeAsync(1)
+      vi.useRealTimers()
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toEqual({ uid: '04:a1:b2:c3:d4:e5:f6', tag_type: null, records: [] })
+      expect(screen.queryByRole('status', { name: 'Reading the tag' })).toBeNull()
+    } finally {
+      log.off()
+    }
+  })
+
+  it(`waits at most READ_PHOTO_WAIT_MS (${READ_PHOTO_WAIT_MS} ms) for a photo, then sends the read without one`, async () => {
+    giveFix('fix')
+    server.use(http.post('/api/v1/scan/images', () => new Promise<Response>(() => undefined)))
+    const log = sent()
+    try {
+      await scanning(true)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await vi.advanceTimersByTimeAsync(READ_PHOTO_WAIT_MS - 1)
+      expect(tagReads(log)).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      vi.useRealTimers()
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toMatchObject({ location: FIX })
+      expect(tagReads(log)[0]).not.toHaveProperty('image')
+    } finally {
+      log.off()
+    }
   })
 })

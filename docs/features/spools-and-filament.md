@@ -891,6 +891,22 @@ opens `/x/<code>`, which shows the task first; this does not need the switch (#8
 `frontend/src/lib/waitingTask.ts`). When no task waits, or the read of the tasks fails, the page
 acts as it did before.
 
+Each tap also takes a photo and the phone's place (#8271, `frontend/src/components/filament/scan/scanCamera.ts`
+`scanOfRead`). When the "Scan code" camera is on, the page takes a still of the preview
+(`capture('nfc')`). It stores the photo, reads any code in it and lists it under "Codes scanned".
+The page asks for one GPS fix at the same time. Then it posts the read with `image` (the stored
+photo's `{key, media_type}`, never its bytes) and `location`. The page waits at most
+`LOCATION_WAIT_MS` for the fix and at most `READ_PHOTO_WAIT_MS` for the photo. A photo or a fix
+that is refused, fails or comes late is left out, and the read goes without it. The camera stays
+as the person set it: with the camera off, a tap takes no photo. Core checks the photo and the
+place before it records anything, so when it refuses either (422 `image_not_found`, or a shape
+error on `image` or `location`), the page posts the read again without them. While a tap waits,
+"This session's reads" says "Reading the tag…". Each read's row shows its photo, or the NFC mark
+when it has none. Core keeps the photo and the place on the read's `filament_tag_reads` row. The
+read history shows them only to the person who made the read
+(`tools/go/core/internal/tagreads/history.go` `mayView`). The mock route checks both as core does
+(`frontend/src/mocks/features/filament/tags.ts` `scanRefusal`).
+
 A new spool label's QR code holds the address of its code, `<label base>/x/S-<n>`, as a place
 label does, so a phone camera opens it (#8550, `labelSheet.ts` `spoolPayload`). The label base
 is the setting `filament_label_base_url`, else the https origin of `public_url`. With no label

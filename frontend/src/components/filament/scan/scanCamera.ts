@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { CodeScan, ScanLocation, ScanSource } from '../../../api/scan'
+import type { CodeScan, ScanImage, ScanLocation, ScanSource } from '../../../api/scan'
 
 /**
  * #8155 — the Scan page's camera: a live preview of the rear camera, and a still of it for
@@ -50,6 +50,9 @@ export const FILE_STILL_MAX = 2560
 /** How long a scan waits for the phone's place; then it is sent without one. */
 export const LOCATION_WAIT_MS = 3000
 
+/** A GPS fix: a place with the time the phone took it. */
+export type Fix = ScanLocation & { at: string }
+
 /** `source` drawn as a JPEG no larger than `max` on its longest side. */
 export function stillOf(source: CanvasImageSource, width: number, height: number, max: number): Promise<Blob> {
   const scale = Math.min(1, max / Math.max(width, height))
@@ -68,7 +71,7 @@ export function stillOf(source: CanvasImageSource, width: number, height: number
  * Where the phone is, from one GPS fix: null when the browser has no location, the person
  * refused it, or no fix came within `wait`. It never makes a scan wait longer than that.
  */
-export function whereNow(wait = LOCATION_WAIT_MS): Promise<ScanLocation | null> {
+export function whereNow(wait = LOCATION_WAIT_MS): Promise<Fix | null> {
   const geo = typeof navigator === 'undefined' ? undefined : navigator.geolocation
   if (!geo) return Promise.resolve(null)
   return new Promise((resolve) => {
@@ -95,6 +98,50 @@ export function whereNow(wait = LOCATION_WAIT_MS): Promise<ScanLocation | null> 
       resolve(null)
     }
   })
+}
+
+/** How long a tag read waits for its photo; then it is sent without one. */
+export const READ_PHOTO_WAIT_MS = 5000
+
+/** What a tag read keeps of its scan (#8271): the camera's photo and the phone's place, each only when the page got it. */
+export interface ReadScan {
+  image?: ScanImage
+  location?: Fix
+  /** The code scan of the photo, for its thumbnail. */
+  scanId?: string
+}
+
+/** `promise`'s value, or null when it fails or takes longer than `wait`. */
+function atMost<T>(promise: Promise<T>, wait: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), wait)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      () => {
+        clearTimeout(timer)
+        resolve(null)
+      },
+    )
+  })
+}
+
+/**
+ * The photo and the place of a tag read (#8271): a still of the live preview when the camera
+ * is on (`capture('nfc')`), and one GPS fix. Both are asked for at once. The fix waits at most
+ * `LOCATION_WAIT_MS` and the photo at most `READ_PHOTO_WAIT_MS`; a refused, failed or slow one
+ * is left out, so the read always goes.
+ */
+export async function scanOfRead(camera: ScanCamera | null): Promise<ReadScan> {
+  const place = whereNow()
+  const photo = camera ? atMost(camera.capture('nfc'), READ_PHOTO_WAIT_MS) : Promise.resolve(null)
+  const [taken, location] = await Promise.all([photo, place])
+  return {
+    ...(taken ? { image: { key: taken.key, media_type: taken.mediaType }, scanId: taken.scan.id } : {}),
+    ...(location ? { location } : {}),
+  }
 }
 
 /** Why the browser gave no camera, in words for the person. */
