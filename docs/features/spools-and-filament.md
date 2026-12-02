@@ -836,10 +836,19 @@ a `url` record whose path ends `/x/<code>` (a printed label) or a `text` record 
 or `S-142`, or a `scadbuddy:spool:<id>` text (`next` `open_code`, with `resolved` in the
 `GET /codes/{code}` shape; `backend/scadbuddy/filament/tag_codes.py`); else it offers to bind
 the tag or make a spool from what the tag says (OpenSpool or OpenTag3D). A code that names no
-row is a new tag. For a Bambu MIFARE read that no spool holds, core also answers
-`candidates` (#8633): at most 10 unarchived spools the tag may belong to, ranked, each with its
-`reasons`. The "New tag" card lists them above "Create a spool", each with a "This is spool #N"
-button that binds the tag (`bind_spool_id`). An OpenSpool write holds the published keys of
+row is a new tag. For a read that answers `bind_or_create` (a Bambu MIFARE read, or an NDEF
+read), core also answers `candidates` (#8633, #8472;
+`tools/go/core/internal/tagreads/candidates.go`): the unarchived spools the tag may belong to,
+at most `unknowntrays.CandidateLimit`, ranked, each with its `reasons`. The spool of the tag's
+latest ended binding is first (`last_bound`, with `unbound_at`). Then come the spools seen
+with the tag's tray UUID, the spools whose type has a slicer preset for the tag's Bambu code
+and the tag's colour (`same_code`), the spools of the tag's material and colour
+(`same_colour`), and then the unknown-tray order of #7143. A tag that gives no material and no
+colour lists only the spools from its history. Each candidate's `in_tray` names the printer
+and slot of the AMS tray that is its place, else null. The "New tag" card says "No spool holds
+this tag." and lists the candidates first, each with a "This is spool #N" button that binds the
+tag (`bind_spool_id`); the tag's fields, "Create a spool from this tag" and "Bind to a spool"
+come below them. An OpenSpool write holds the published keys of
 [openspool.io/rfid.html](https://openspool.io/rfid.html) and every extended key of
 [SnapmakerU1-Extended-Firmware `docs/design/openspool.md` @ 8cb0b4e1](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/8cb0b4e1b1d8f235ca067c0e8a5cabc0197aa11f/docs/design/openspool.md)
 the spool has a value for (`subtype`, `bed_min_temp`, `bed_max_temp`, `alpha`,

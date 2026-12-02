@@ -308,7 +308,8 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
         {announcement}
       </p>
       <NfcJobBanner session={session} onAnnounce={setAnnouncement} />
-      {opened?.result.bambu && <BambuFields bambu={opened.result.bambu as BambuTag} />}
+      {/* A tag no spool holds shows its Bambu fields in the New tag card, below the spools it may belong to (#8472). */}
+      {opened?.result.bambu && opened.result.next !== 'bind_or_create' && <BambuFields bambu={opened.result.bambu as BambuTag} />}
       {opened && (
         <ReadView
           key={opened.key}
