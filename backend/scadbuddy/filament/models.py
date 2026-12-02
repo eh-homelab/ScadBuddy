@@ -1876,9 +1876,10 @@ class Tag(BaseModel):
     created_at: datetime
     last_seen_at: datetime | None = None
     last_seen_source: str | None = None
-    #: What the ScadBuddy app last read of the tag (#8366): the NTAG or Ultralight EV1 chip from GET_VERSION
-    #: (`NTAG213`, `NTAG215`, `NTAG216`, `MF0UL11`, `MF0UL21`), the largest NDEF message it takes (Android's
-    #: `Ndef.getMaxSize()`), whether it takes a write, and when. None when no read told them
+    #: What the ScadBuddy app last read of the tag (#8366): the NTAG or Ultralight EV1 chip
+    #: from GET_VERSION (`NTAG213`, `NTAG215`, `NTAG216`, `MF0UL11`, `MF0UL21`), the largest
+    #: NDEF message it takes (Android's `Ndef.getMaxSize()`), whether it takes a write, and
+    #: when. None when no read told them
     #: (a Web NFC read, an older app): an NFC `read` job on the app (agent `nfc_probe`) tells.
     chip: str | None = None
     max_ndef_bytes: int | None = None

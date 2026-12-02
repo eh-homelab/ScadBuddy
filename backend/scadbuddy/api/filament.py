@@ -2296,8 +2296,9 @@ async def get_tag(filament: FilamentDep, tag_id: UUID) -> m.TagDetail:
         "`device_read_invalid` for a photo read or for inline fields beside it, and 503 "
         "`device_read_needs_core` when that area does not run. "
         "The ScadBuddy app also sends what it read of the chip (#8366): `chip` ("
-        "GET_VERSION's `NTAG213`, `NTAG215`, `NTAG216`, `MF0UL11` or `MF0UL21`),`max_ndef_bytes` (Android's "
-        "`Ndef.getMaxSize()`) and `writable`; each one sent is kept on the tag with "
+        "GET_VERSION's `NTAG213`, `NTAG215`, `NTAG216`, `MF0UL11` or `MF0UL21`), "
+        "`max_ndef_bytes` (Android's `Ndef.getMaxSize()`) and `writable`; each one sent is "
+        "kept on the tag with "
         "`chip_read_at`, and every tag answer carries the last known values."
     ),
 )
