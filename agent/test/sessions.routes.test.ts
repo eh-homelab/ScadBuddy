@@ -4,6 +4,7 @@ import type { Database } from './support/database.js'
 import { originPolicy } from '../src/http/origins.js'
 import { JSON_BODY_MAX } from '../src/routes/guard.js'
 import { MESSAGE_MAX } from '../src/sessions/clientProtocol.js'
+import { TAG_SCANS_MAX } from '../src/sessions/tagScans.js'
 import type { SessionManager } from '../src/sessions/manager.js'
 import { expectPanelAccepts } from './support/frontendProtocol.js'
 import { MemoryCredentials } from './support/memoryCredentials.js'
@@ -24,6 +25,8 @@ const skip = TEST_DATABASE_URL ? undefined : `${TEST_DATABASE_URL_ENV} is not se
 const UI = { host: 'scadbuddy.example', origin: 'https://scadbuddy.example', 'x-forwarded-proto': 'https' }
 const UI_READ = { host: 'scadbuddy.example', 'x-forwarded-proto': 'https', 'sec-fetch-site': 'same-origin' }
 const JSON_UI = { ...UI, 'content-type': 'application/json' }
+/** A tag read's id (#7905). */
+const SCAN = '7d1c2b3a-4e5f-4a6b-8c7d-0e1f2a3b4c5d'
 
 describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`session routes${skip ? ` (skipped: ${skip})` : ''}${AGENT_SESSIONS_SKIP}`, () => {
   agentSessions()
@@ -418,6 +421,20 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`session rou
     // Two turns on the Temporal test server, with a continue-as-new between them.
   }, 90_000)
 
+  it("passes a message's tag scans to its turn, each read id once (#7905)", async () => {
+    const { session } = await m.start(browser, { origin: 'chat', title: 'scans' })
+    await waitIdle(session.id)
+    const sent = await app.request(`/api/v1/ai/sessions/${session.id}/messages`, {
+      method: 'POST',
+      headers: JSON_UI,
+      body: JSON.stringify({ text: 'what is this spool?', tagScans: [{ kind: 'tag_read', id: SCAN.toUpperCase() }, { kind: 'tag_read', id: SCAN }] }),
+    })
+    expect(sent.status).toBe(202)
+    await waitIdle(session.id)
+    const turns = (await m.events.read(session.id, 0, 1000)).flatMap(({ event: e }) => (e.type === 'user.turn' ? [e] : []))
+    expect(turns.at(-1)).toMatchObject({ text: 'what is this spool?', tagScans: [{ kind: 'tag_read', id: SCAN }] })
+  })
+
   it('takes over a session another principal controls', async () => {
     const { session } = await m.start(agentA, { origin: 'mcp', title: 'theirs' })
     const res = await app.request(`/api/v1/ai/sessions/${session.id}/handoff`, { method: 'POST', headers: UI })
@@ -457,5 +474,48 @@ describe.skipIf((skip !== undefined) || AGENT_SESSIONS_SKIP !== '')(`session rou
   it('answers 503 without sessions (no database)', async () => {
     const off = createApp(deps({ sessions: undefined }))
     expect((await off.request('/api/v1/ai/sessions', { headers: UI_READ })).status).toBe(503)
+  })
+})
+
+// The send route's body over a fake manager, so it runs with no database (#7905).
+describe('POST /api/v1/ai/sessions/:id/messages with tagScans', () => {
+  const ID = '0e5a3c1e-1111-4222-8333-944455556666'
+  function app(seen: unknown[]) {
+    const sessions = {
+      send: async (_id: string, _owner: unknown, _text: string, options: Record<string, unknown>) => {
+        seen.push(options)
+        return { turnId: 't1' }
+      },
+    }
+    return createApp({
+      database: { ping: () => Promise.resolve(true), ready: () => Promise.resolve(true) },
+      backend: () => Promise.resolve(true),
+      credentials: new MemoryCredentials(),
+      testConnection: () => Promise.resolve({ ok: true, detail: 'ok', duration_ms: 0, model: 'm' }),
+      remoteAddress: () => '10.0.0.7',
+      origins: originPolicy('https://scadbuddy.example', '10.0.0.0/8'),
+      sessions: sessions as unknown as SessionManager,
+    })
+  }
+  const post = (a: ReturnType<typeof app>, body: unknown) =>
+    a.request(`/api/v1/ai/sessions/${ID}/messages`, { method: 'POST', headers: JSON_UI, body: JSON.stringify(body) })
+
+  it('sends each read id once, lower-cased, and none without tagScans', async () => {
+    const seen: unknown[] = []
+    const a = app(seen)
+    const scans = [{ kind: 'tag_read', id: SCAN.toUpperCase() }, { kind: 'tag_read', id: SCAN }]
+    expect((await post(a, { text: 'hi', tagScans: scans })).status).toBe(202)
+    expect((await post(a, { text: 'hi' })).status).toBe(202)
+    expect(seen).toEqual([{ tagScans: [{ kind: 'tag_read', id: SCAN }], queue: true }, { queue: true }])
+  })
+
+  it('refuses more than TAG_SCANS_MAX scans, an empty list, another kind or an id that is not a UUID, with 400', async () => {
+    const seen: unknown[] = []
+    const a = app(seen)
+    const many = Array.from({ length: TAG_SCANS_MAX + 1 }, (_, i) => ({ kind: 'tag_read', id: `0e5a3c1e-1111-4222-8333-${String(i).padStart(12, '0')}` }))
+    for (const tagScans of [many, [], [{ kind: 'image', id: SCAN }], [{ kind: 'tag_read', id: 'not-a-uuid' }]]) {
+      expect((await post(a, { text: 'hi', tagScans })).status, JSON.stringify(tagScans).slice(0, 80)).toBe(400)
+    }
+    expect(seen).toEqual([])
   })
 })

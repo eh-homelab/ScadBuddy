@@ -13,6 +13,7 @@ import { type Owner, ownerSeenBy, SESSION_STATUSES, sameOwner, type SeenOwner } 
 import { MESSAGE_ID_MAX } from '../sessions/forkPoint.js'
 import { ID_MAX, LOOKUP_TYPES, type LookupType, type ResourceRef } from '../sessions/touched.js'
 import { SessionBrowserInput } from '../sessions/browserOptions.js'
+import { TagScanRefsSchema, uniqueScans } from '../sessions/tagScans.js'
 import { browserUser } from '../auth/browserSession.js'
 import { jsonBodyLimit, type RemoteAddress, uiReadProblem, uiRequestProblem } from './guard.js'
 import { ready, type RouteModule } from './module.js'
@@ -51,10 +52,12 @@ import { ready, type RouteModule } from './module.js'
 //                                                 name its tool.result or user.turn event gives;
 //                                                 404 for any other name. Never a path:
 //                                                 the name is looked up in ai_session_blobs
-//   POST /api/v1/ai/sessions/:id/messages         {text} → 202 {turn_id, queued?, position?}; while a
-//                                                 turn runs the message is queued to run after it
-//                                                 (#6386; `position` 1 is next); 409 `queue_full`
-//                                                 past the queue's cap
+//   POST /api/v1/ai/sessions/:id/messages         {text, tagScans?} → 202 {turn_id, queued?, position?};
+//                                                 while a turn runs the message is queued to run
+//                                                 after it (#6386; `position` 1 is next); 409
+//                                                 `queue_full` past the queue's cap. `tagScans`:
+//                                                 tag scan refs (#7905, sessions/tagScans.ts),
+//                                                 each read id once
 //   GET  /api/v1/ai/sessions/:id/queue            {version, queue}: the queued messages (#6386)
 //   DELETE /api/v1/ai/sessions/:id/queue/:entry   → {version, queue}: remove a queued message before it
 //                                                 starts; owner-only (403); 409 `not_queued` once it
@@ -168,7 +171,11 @@ const StartBody = z.object({
   /** Its browser options (#7027): the shape here, the bounds the API's (422 `invalid_browser`). */
   browser: SessionBrowserInput.optional(),
 })
-const SendBody = z.strictObject({ text: z.string().min(1).max(MESSAGE_MAX) })
+const SendBody = z.strictObject({
+  text: z.string().min(1).max(MESSAGE_MAX),
+  /** Tag scans the person attached (#7905): refs only; the turn's model reads them with filament_tag_reads. */
+  tagScans: TagScanRefsSchema.optional(),
+})
 /** A queued message's new words (#6386). */
 const EditQueuedBody = z.strictObject({ text: z.string().min(1).max(MESSAGE_MAX) })
 /** `up_to`: a reply's panel message id (`assistant.text.done`'s `messageId`), #793. */
@@ -401,8 +408,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     route('write', async (c, sessions) => {
       const body = await jsonBody(c, SendBody, undefined)
       if (!body.ok) return body.response
+      const tagScans = body.value.tagScans ? { tagScans: uniqueScans(body.value.tagScans) } : {}
       // While a turn runs, the message waits in the session's queue (#6386).
-      const turn = await sessions.send(idOf(c), browserUser(c), body.value.text, { queue: true })
+      const turn = await sessions.send(idOf(c), browserUser(c), body.value.text, { ...tagScans, queue: true })
       return c.json({ turn_id: turn.turnId, ...(turn.queued ? { queued: true, position: turn.queued.position } : {}) }, 202)
     }),
   )

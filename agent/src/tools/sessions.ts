@@ -13,6 +13,7 @@ import { SessionError, type SessionManager, type Turn, type TurnOutcome } from '
 import { ID_MAX, LOOKUP_TYPES } from '../sessions/touched.js'
 import { type Origin, ORIGINS, type Owner, ownerSeenBy, type QueuedEntry, SESSION_STATUSES, type SeenOwner } from '../sessions/protocol.js'
 import { SessionBrowserInput } from '../sessions/browserOptions.js'
+import { TAG_SCANS_MAX, type TagScanRef, uniqueScans } from '../sessions/tagScans.js'
 import { IMAGE_REFS_DESCRIPTION, ImageRefsSchema, resolveSendImages } from './imageRefs.js'
 import { defineTool, json, type Tool, type ToolContext, ToolError } from './registry.js'
 
@@ -285,6 +286,15 @@ function ownerNamed(to: string): Owner {
 }
 
 const sessionId = z.string().min(1).describe('The session id (sessions_list, sessions_start).')
+// #7905: references only; the turn reads each scan with filament_tag_reads.
+const tagScanIds = z
+  .array(z.uuid())
+  .min(1)
+  .max(TAG_SCANS_MAX)
+  .describe('Read ids (tag_read_id) of tag scans to attach; the turn reads them with filament_tag_reads')
+const tagScanRefs = (ids: readonly string[] | undefined): TagScanRef[] | undefined =>
+  ids ? uniqueScans(ids.map((id) => ({ kind: 'tag_read', id }))) : undefined
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 const queuedId = z.string().min(1).max(200).describe("The queued message's id: sessions_send's turn_id, or an id in sessions_get's queue.")
 const waitSeconds = z
   .number()
@@ -414,6 +424,7 @@ export const sessionTools: Tool[] = [
       prompt: z.string().min(1).max(MESSAGE_MAX).optional().describe('The first user message.'),
       // #2477: references only, as sessions_send's, sent with the prompt.
       images: ImageRefsSchema.optional().describe(`With \`prompt\`: ${IMAGE_REFS_DESCRIPTION}`),
+      tag_scans: tagScanIds.optional().describe(`With \`prompt\`: ${tagScanIds.description}`),
       title: z.string().max(200).optional(),
       tags: z.array(z.string().min(1).max(50)).max(10).optional(),
       scope: z
@@ -430,12 +441,14 @@ export const sessionTools: Tool[] = [
     risk: 'write',
     routes: [],
     source: TRANSCRIPT_SOURCE,
-    summarize: ({ title, prompt, images }) =>
-      `start a session${title ? ` "${title}"` : ''}${prompt ? ' with a prompt' : ''}${images ? ` and ${images.length} image${images.length === 1 ? '' : 's'}` : ''}`,
+    summarize: ({ title, prompt, images, tag_scans }) =>
+      `start a session${title ? ` "${title}"` : ''}${prompt ? ' with a prompt' : ''}${images ? ` and ${plural(images.length, 'image')}` : ''}${tag_scans ? ` and ${plural(tag_scans.length, 'tag scan')}` : ''}`,
     waitsMs: ({ wait_seconds }) => wait_seconds * 1000,
-    handler: async ({ prompt, images, title, tags, scope, browser, wait_seconds }, ctx) => {
+    handler: async ({ prompt, images, tag_scans, title, tags, scope, browser, wait_seconds }, ctx) => {
       const sessions = manager(ctx)
       if (images && prompt === undefined) throw new ToolError('images are sent with a prompt: give the prompt too', 400)
+      if (tag_scans && prompt === undefined) throw new ToolError('tag scans are sent with a prompt: give the prompt too', 400)
+      const tagScans = tagScanRefs(tag_scans)
       const owner = ownerOf(ctx.principal)
       const attachments = ctx.attachments ? { store: ctx.attachments, owner } : undefined
       const resolved = images ? await resolveSendImages(images, ctx.backend, attachments, ctx.flowImages) : undefined
@@ -448,6 +461,7 @@ export const sessionTools: Tool[] = [
           ...(scope === undefined ? {} : { scope }),
           ...(prompt === undefined ? {} : { prompt, tiers: ctx.principal.tiers }),
           ...(resolved ? { images: resolved.images } : {}),
+          ...(tagScans ? { tagScans } : {}),
           // A flow run's call (#2481): its turn is the run's, so the run's grant may cover it.
           ...(prompt !== undefined && ctx.flowTurn ? { flow: ctx.flowTurn } : {}),
           // Started by a flow run, or a session with none (#5870): its turns get no background built-in.
@@ -489,15 +503,18 @@ export const sessionTools: Tool[] = [
       // turn starts (imageRefs.ts), so the call's input, which the event log, the
       // /mcp audit and an approval summary record, never holds image bytes.
       images: ImageRefsSchema.optional().describe(IMAGE_REFS_DESCRIPTION),
+      tag_scans: tagScanIds.optional(),
       wait_seconds: waitSeconds,
     }),
     risk: 'write',
     routes: [],
     source: TRANSCRIPT_SOURCE,
-    summarize: ({ session_id, images }) =>
-      `send a message${images ? ` with ${images.length} image${images.length === 1 ? '' : 's'}` : ''} to session ${session_id}`,
+    summarize: ({ session_id, images, tag_scans }) => {
+      const attached = [...(images ? [plural(images.length, 'image')] : []), ...(tag_scans ? [plural(tag_scans.length, 'tag scan')] : [])]
+      return `send a message${attached.length ? ` with ${attached.join(' and ')}` : ''} to session ${session_id}`
+    },
     waitsMs: ({ wait_seconds }) => wait_seconds * 1000,
-    handler: async ({ session_id, text, images, wait_seconds }, ctx) => {
+    handler: async ({ session_id, text, images, tag_scans, wait_seconds }, ctx) => {
       const sessions = manager(ctx)
       const owner = ownerOf(ctx.principal)
       // Where the reply starts: the log's end before this turn's first event.
@@ -510,10 +527,12 @@ export const sessionTools: Tool[] = [
       const attachments = ctx.attachments ? { store: ctx.attachments, owner } : undefined
       const resolved = images ? await resolveSendImages(images, ctx.backend, attachments, ctx.flowImages) : undefined
       const bare = await withoutBackground(ctx, sessions)
+      const tagScans = tagScanRefs(tag_scans)
       const turn = await refusals(() =>
         sessions.send(session_id, owner, text, {
           tiers: ctx.principal.tiers,
           ...(resolved ? { images: resolved.images } : {}),
+          ...(tagScans ? { tagScans } : {}),
           ...(ctx.flowTurn ? { flow: ctx.flowTurn } : {}),
           // From a flow run, or a session with none (#5870): this turn gets no background built-in.
           ...(bare ? { withoutBackground: true } : {}),
