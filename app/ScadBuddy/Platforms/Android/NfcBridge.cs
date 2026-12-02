@@ -321,10 +321,8 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 
 	/// <summary>
 	/// The tag's chip and capacity (#8362), for the page beside its records: Android's
-	/// <c>Ndef.getMaxSize()</c> and <c>isWritable()</c>, and for an NTAG the chip from GET_VERSION
-	/// (command 0x60; byte 6 of the reply is the storage size: 0x0F NTAG213, 144 bytes of user
-	/// memory, 0x11 NTAG215, 504, 0x13 NTAG216, 888; NXP NTAG213/215/216 data sheet,
-	/// https://www.nxp.com/docs/en/data-sheet/NTAG213_215_216.pdf). A tag that does not answer
+	/// <c>Ndef.getMaxSize()</c> and <c>isWritable()</c>, and for an NTAG or Ultralight EV1 the chip and
+	/// its user memory from GET_VERSION (<see cref="TagMemory.ChipOf"/>). A tag that does not answer
 	/// GET_VERSION has no chip name. <c>raw_memory</c> (#9566) is what the raw memory of a tag whose
 	/// records read as blank holds (<see cref="TagMemory.Name"/>), null when it was not checked.
 	/// </summary>
@@ -353,16 +351,7 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			nfcA = NfcA.Get(tag);
 			if (nfcA is null) return (null, null);
 			nfcA.Connect();
-			var version = nfcA.Transceive([0x60]);
-			// Byte 1 is the vendor (0x04, NXP), byte 2 the product type (0x04, NTAG).
-			if (version is null || version.Length < 8 || version[1] != 0x04 || version[2] != 0x04) return (null, null);
-			return version[6] switch
-			{
-				0x0F => ("NTAG213", 144),
-				0x11 => ("NTAG215", 504),
-				0x13 => ("NTAG216", 888),
-				_ => (null, null),
-			};
+			return TagMemory.ChipOf(nfcA.Transceive([0x60]));
 		}
 		catch (Exception) { return (null, null); }
 		finally { Close(nfcA); }
@@ -522,7 +511,10 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		{
 			if (isNfcV) return TagMemory.OfNfcV(NfcVTag.ReadRaw(tag));
 			if (tag.GetTechList()?.Contains("android.nfc.tech.MifareUltralight") != true) return null;
-			return ReadUltralight(tag);
+			// GET_VERSION first, never to an Ultralight C, which does not answer it: ChipOf closes its NfcA connection before ReadUltralight connects.
+			var type = MifareUltralight.Get(tag)?.Type;
+			int? chipBytes = type == MifareUltralightType.UltralightC ? null : ChipOf(tag).UserBytes;
+			return ReadUltralight(tag, chipBytes);
 		}
 		catch (Exception error)
 		{
@@ -535,8 +527,10 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 	/// An NTAG or Ultralight tag's user memory: READ answers 4 pages (16 bytes) from the page asked.
 	/// Page 3 is the capability container, and the user memory starts at page 4 (NXP NTAG213/215/216
 	/// data sheet, https://www.nxp.com/docs/en/data-sheet/NTAG213_215_216.pdf, "Memory organization").
+	/// <paramref name="chipBytes"/> is the user memory from GET_VERSION, null when the chip does not
+	/// answer it: the read stops there (<see cref="TagMemory.UltralightDataBytes"/>).
 	/// </summary>
-	static RawMemory ReadUltralight(Tag tag)
+	static RawMemory ReadUltralight(Tag tag, int? chipBytes)
 	{
 		MifareUltralight? ultralight = null;
 		try
@@ -545,9 +539,9 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			ultralight.Connect();
 			var first = ultralight.ReadPages(3) ?? throw new InvalidOperationException("page 3 did not read");
 			var cc = first[..4];
-			var size = TagMemory.UltralightDataBytes(cc, ultralight.Type == MifareUltralightType.UltralightC);
+			var size = TagMemory.UltralightDataBytes(cc, ultralight.Type == MifareUltralightType.UltralightC, chipBytes);
 			var data = new List<byte>(first[4..]);
-			for (var page = 7; data.Count < size; page += 4)
+			foreach (var page in TagMemory.UltralightReadPages(size))
 				data.AddRange(ultralight.ReadPages(page) ?? throw new InvalidOperationException($"page {page} did not read"));
 			return TagMemory.OfUltralight(cc, [.. data.Take(size)]);
 		}

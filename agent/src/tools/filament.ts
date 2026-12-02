@@ -39,7 +39,7 @@ const SOURCE = "ScadBuddy's own filament inventory"
 
 /** #8366: what a tag answer says of its chip, and the probe that tells it when it is unknown. */
 const CHIP_FIELDS =
-  'Each tag has `chip` (NTAG213, NTAG215 or NTAG216), `max_ndef_bytes` (the largest NDEF message it takes), ' +
+  'Each tag has `chip` (NTAG213, NTAG215, NTAG216, MF0UL11 or MF0UL21),`max_ndef_bytes` (the largest NDEF message it takes), ' +
   '`writable` and `chip_read_at`, as the ScadBuddy app last read them; all null when no app read told them (a ' +
   "Chrome Web NFC read, an older app, a Bambu tag). To learn them, call nfc_probe: the user's phone reads the tag."
 

@@ -253,10 +253,11 @@ That stays until a release key signs every build (the #8376 follow-up).
   A page write reads the tag back on the write's own connection (Android dispatches a tag only
   when it finds it, and a new connection just after the write failed on prod, #8362); with no
   read-back the page asks for a second tap. A failed NDEF read is a `readingerror`, never a
-  reading with no records. Each NDEF reading carries `tag`: the NTAG chip from GET_VERSION, its
-  user memory, `Ndef.getMaxSize()` and `isWritable()`. When its records read as blank (none, or
+  reading with no records. Each NDEF reading carries `tag`: the NTAG or Ultralight EV1 chip from
+  GET_VERSION (`TagMemory.ChipOf`), its user memory, `Ndef.getMaxSize()` and `isWritable()`. When its records read as blank (none, or
   only empty ones), `ReadTagFor` also reads the tag's raw memory (NFC-V blocks through
-  `NfcVTag.ReadRaw`, NTAG and Ultralight pages through `MifareUltralight`) and puts what it
+  `NfcVTag.ReadRaw`, NTAG and Ultralight pages through `MifareUltralight`, never past the user
+  memory GET_VERSION names, `TagMemory.UltralightDataBytes`) and puts what it
   holds in `tag.raw_memory` (#9566): `blank`, `ndef`, or `data` outside an NDEF message; null
   for another chip or a read that failed. The rule is `TagMemory.cs` (pure, tested): a TLV area
   of NULL, lock control, memory control and NDEF TLVs up to the terminator is valid, and the
