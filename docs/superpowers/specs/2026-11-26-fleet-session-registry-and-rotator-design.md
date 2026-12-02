@@ -553,13 +553,13 @@ to a working one. a lease should be optional"):
   (area `fleet`) with exactly one of `{"all": true}`, `{"machine_id"}` or `{"session_id"}` and no other field
   (422). Core tells each target session with a live registry row and a fleet agent the fixed text
   "The Claude login may have changed. Continue the task you were doing." from `rotator`, with the
-  machine's continue's send (`internal/fleet/continue.go` `tellFromRotator`), and answers
-  `{told: [{session_id, seq}]}`. The **(call)** on the rate limit, as built: one continue a minute per
-  target (`all`, a machine, a session, each its own), kept in the table `fleet_continue_limits` and
-  checked under the send lock in the send's transaction, so every fleet server replica shares it; a
-  second request within the minute is a 429 `continue-too-soon` with `retry_at` and `Retry-After`,
-  and tells no one. Each continue is audited `fleet.continue-person` (`tools/go/core/README.md`, area
-  `fleet`). The machine's continue is built (§6.7, #7990).
+  machine's continue's send (`internal/fleet/continue.go` `tellAllFromRotator`). Since #9633 the
+  route starts one Temporal workflow per target (`fleet-continue-<target>`) and answers at once,
+  `{workflow_id, sessions}`. The **(call)** on the rate limit, as built: one continue a minute per
+  target (`all`, a machine, a session, each its own): a workflow that told a session holds its id
+  until a minute after its start, so every core replica shares the limit; a second request within
+  the minute is a 429 `continue-too-soon` with `retry_at` and `Retry-After`, and tells no one. Each
+  continue is audited `fleet.continue-person` (`tools/go/core/README.md`, area `fleet`). The machine's continue is built (§6.7, #7990).
 
 ## 7. Deploying
 

@@ -5,7 +5,6 @@ import {
   FleetUnknownTargetError,
   continueFleet,
   type ContinueTarget,
-  type ContinueTold,
 } from '../../api/fleet'
 import { Spinner } from '../ui/spinner'
 import {
@@ -33,24 +32,33 @@ export interface ContinueAsk {
   kind: 'machine' | 'session' | null
 }
 
-type Phase = { at: 'ask' } | { at: 'sending' } | { at: 'told'; told: ContinueTold[] } | { at: 'failed'; message: string }
+/**
+ * `failed` with `retry` is an error the person may send again after; without it (a refusal
+ * that sending again cannot change at once) the dialog offers only Close.
+ */
+type Phase = { at: 'ask' } | { at: 'sending' } | { at: 'sent'; sessions: number } | { at: 'failed'; message: string; retry: boolean }
 
 const clock = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
-function failureText(ask: ContinueAsk, cause: unknown): string {
+function failure(ask: ContinueAsk, cause: unknown): { message: string; retry: boolean } {
   if (cause instanceof FleetContinueTooSoonError) {
     const were = ask.kind === 'session' ? 'was' : 'were'
-    return `${ask.subject} ${were} sent the message less than a minute ago. You can send it again at ${clock(cause.retryAt)}.`
+    return { message: `${ask.subject} ${were} sent the message less than a minute ago. You can send it again at ${clock(cause.retryAt)}.`, retry: false }
   }
-  if (cause instanceof FleetUnknownTargetError) return `The fleet no longer knows this ${ask.kind ?? 'target'}. Refresh to see the fleet as it is now.`
-  if (cause instanceof FleetAbsentError) return 'The fleet is not served on this host, so nothing was sent.'
-  return `Could not send the message: ${cause instanceof Error ? cause.message : String(cause)}`
+  if (cause instanceof FleetUnknownTargetError) return { message: `The fleet no longer knows this ${ask.kind ?? 'target'}. Refresh to see the fleet as it is now.`, retry: false }
+  if (cause instanceof FleetAbsentError) return { message: 'The fleet is not served on this host, so nothing was sent.', retry: false }
+  return { message: `Could not send the message: ${cause instanceof Error ? cause.message : String(cause)}`, retry: true }
 }
+
+const sentText = (sessions: number) =>
+  sessions === 0 ? 'No session was live, so none was told.' : `Sent to ${sessions} ${sessions === 1 ? 'session' : 'sessions'}.`
 
 /**
  * #7994 — the confirmation before a continue, its pending state and its answer. It messages
- * live Claude sessions, so it never sends without the "Send" click. Closing the dialog
- * while it sends drops the answer, not the send.
+ * live Claude sessions, so it never sends without the "Send" click. The fleet answers once the
+ * send has started (#9633), so the answer counts the sessions it tells. An error that sending
+ * again may fix offers "Try again". Closing the dialog while it sends drops the answer, not the
+ * send.
  */
 export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onClose: () => void }) {
   const [phase, setPhase] = useState<Phase>({ at: 'ask' })
@@ -66,11 +74,12 @@ export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onCl
     const mine = ++sendSeq.current
     setPhase({ at: 'sending' })
     continueFleet(ask.target)
-      .then((told) => mine === sendSeq.current && setPhase({ at: 'told', told }))
-      .catch((cause: unknown) => mine === sendSeq.current && setPhase({ at: 'failed', message: failureText(ask, cause) }))
+      .then((started) => mine === sendSeq.current && setPhase({ at: 'sent', sessions: started.sessions }))
+      .catch((cause: unknown) => mine === sendSeq.current && setPhase({ at: 'failed', ...failure(ask, cause) }))
   }
 
-  const done = phase.at === 'told' || phase.at === 'failed'
+  const done = phase.at === 'sent' || (phase.at === 'failed' && !phase.retry)
+  const retry = phase.at === 'failed' && phase.retry
   return (
     <AlertDialog open={ask !== null} onOpenChange={(open) => !open && onClose()}>
       <AlertDialogContent>
@@ -85,9 +94,9 @@ export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onCl
             <Spinner /> Sending…
           </p>
         )}
-        {phase.at === 'told' && (
+        {phase.at === 'sent' && (
           <p role="status" aria-label="Continue result" className="text-sm">
-            {phase.told.length === 0 ? 'No session was live, so none was told.' : `Told ${phase.told.length} ${phase.told.length === 1 ? 'session' : 'sessions'}.`}
+            {sentText(phase.sessions)}
           </p>
         )}
         {phase.at === 'failed' && (
@@ -102,7 +111,7 @@ export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onCl
             <>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
               <Button type="button" onClick={send} disabled={phase.at === 'sending'} aria-busy={phase.at === 'sending'}>
-                Send
+                {retry ? 'Try again' : 'Send'}
               </Button>
             </>
           )}

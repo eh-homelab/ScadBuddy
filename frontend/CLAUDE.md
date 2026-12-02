@@ -323,15 +323,17 @@ same way, `vite.config.ts`).
   `FLEET_POLL_MS` while the tab is shown. Its write is "Continue" (`api/fleet.ts` `continueFleet`,
   `POST /fleet/api/continue` with the target only): on the header for all live sessions, under each
   machine with a live host and on each live session's row (none where nothing is live), through `components/fleet/ContinueDialog.tsx`, which asks,
-  sends, then says how many sessions were told or why not (429 `continue-too-soon` gives the time it
-  can be sent again). No continue shows where the fleet is absent. Each row shows the session's
+  sends, then says how many sessions the started send tells or why not (429 `continue-too-soon` gives the time it
+  can be sent again; any other failure offers "Try again"). Core answers once the send is started (#9633), and
+  `continueFleet` gives up after `CONTINUE_TIMEOUT_MS`. No continue shows where the fleet is absent. Each row shows the session's
   summary as text (#8613, `components/fleet/SessionSummary.tsx`), which the person edits or clears
   through core's `PUT /api/v1/fleet/sessions/{id}/summary` (`api/fleet.ts` `setSessionSummary`, on
   ScadBuddy's own origin, not the fleet server; a 404 is a session the person does not own, or
   one that no longer exists). The text is trimmed of Go's space on both sides (`api/fleet.ts`
   `trimSummary`, core's `strings.TrimSpace`). Mocks `src/mocks/features/fleet.ts`
-  (`setFleetAbsent`, `setRotationsAbsent`; a continue refuses the same target again within
-  `CONTINUE_EVERY_MS`; `OTHERS_SESSIONS` answers the summary write 404).
+  (`setFleetAbsent`, `setRotationsAbsent`; a continue that tells a session refuses the same target
+  again within `CONTINUE_EVERY_MS`; `failNextContinue` answers a 502; `OTHERS_SESSIONS` answers the
+  summary write 404).
   Each session's handle links to the session page (#9414), `pages/FleetSessionPage.tsx` at
   `/fleet/sessions/:id`: the tabs Messages, Touched, Files and Context (`TABS`), in
   `components/fleet/session/`. It reads core's routes, not the fleet server's

@@ -131,12 +131,14 @@ flowchart LR
   Schedule `scadbuddy-device-retention-<queue>` starts every hour; core makes or updates that
   Schedule at each start. Without the address the retention does not run, and core logs that.
 - **Fleet worker (#9527).** With `SCADBUDDY_TEMPORAL_ADDRESS` set and the area `fleet-logins`
-  named, core also runs an unversioned Temporal worker on the task queue `fleet`
+  or `fleet` named, core also runs an unversioned Temporal worker on the task queue `fleet`
   (`SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`; `tools/go/core/internal/fleet/text_expiry.go`). It
   runs the workflow `FleetTextExpiry` and its activity `fleet.clear_expired_texts`, which the
   Schedule `scadbuddy-fleet-text-expiry-<queue>` starts every 5 minutes; core makes or updates
-  that Schedule at each start. Without the address an expired tmux send's text is cleared only
-  by a request, and core logs that.
+  that Schedule at each start (with `fleet-logins`). Without the address an expired tmux send's
+  text is cleared only by a request, and core logs that. It also runs a person's continue
+  (#9633, `continue_target.go`): the workflow `FleetContinue` and its activity
+  `fleet.continue_target`, one run per target, which core's continue route starts.
 - **History subscriber.** `internal/history` writes the property and parameter history from
   the event stream (row `history` of `event_subscribers`). A payload it cannot store stops
   its cursor; the row's `stopped_seq` names that event, and the API's scrape exports it as

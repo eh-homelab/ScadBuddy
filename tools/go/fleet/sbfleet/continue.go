@@ -10,13 +10,13 @@ import (
 )
 
 // ChatContinue is r as fleetchat's Continuer: core's POST …/crud/fleet/continue (#8693),
-// which writes the fixed text itself and tells the target's live sessions from `rotator`.
-// The body is the target alone.
+// which writes the fixed text itself, starts the target's workflow that tells its live
+// sessions from `rotator` (#9633), and answers at once. The body is the target alone.
 func ChatContinue(r *Registry) fleetchat.Continuer { return chatContinue{r} }
 
 type chatContinue struct{ r *Registry }
 
-func (c chatContinue) Continue(ctx context.Context, t fleetchat.ContinueTarget) ([]fleetchat.Told, error) {
+func (c chatContinue) Continue(ctx context.Context, t fleetchat.ContinueTarget) (fleetchat.Continued, error) {
 	var body any
 	switch {
 	case t.MachineID != "":
@@ -26,20 +26,18 @@ func (c chatContinue) Continue(ctx context.Context, t fleetchat.ContinueTarget) 
 	default:
 		body = map[string]bool{"all": t.All}
 	}
-	var out struct {
-		Told []fleetchat.Told `json:"told"`
-	}
+	var out fleetchat.Continued
 	err := c.r.c.do(ctx, http.MethodPost, "/continue", body, &out)
 	var status *statusError
 	switch {
 	case errors.Is(err, ErrUnknownSession):
-		return nil, fmt.Errorf("%w: %w", fleetchat.ErrUnknownTarget, err)
+		return fleetchat.Continued{}, fmt.Errorf("%w: %w", fleetchat.ErrUnknownTarget, err)
 	case errors.As(err, &status) && status.reason == "unknown-machine":
-		return nil, fmt.Errorf("%w: %w", fleetchat.ErrUnknownTarget, err)
+		return fleetchat.Continued{}, fmt.Errorf("%w: %w", fleetchat.ErrUnknownTarget, err)
 	case errors.As(err, &status) && status.status == http.StatusUnprocessableEntity:
-		return nil, fmt.Errorf("%w: %w", fleetchat.ErrBadContinueTarget, err)
+		return fleetchat.Continued{}, fmt.Errorf("%w: %w", fleetchat.ErrBadContinueTarget, err)
 	case err != nil:
-		return nil, err
+		return fleetchat.Continued{}, err
 	}
-	return out.Told, nil
+	return out, nil
 }
