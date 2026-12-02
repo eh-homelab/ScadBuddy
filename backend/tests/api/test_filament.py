@@ -1149,8 +1149,8 @@ def test_a_spool_summary_prices_at_its_types_cost_else_the_default(client: TestC
 
 
 def test_go_out_of_reach_leaves_the_values_unknown(client: TestClient) -> None:
-    """#9301: the reads still answer, with every value null and ``value_unknown``; each
-    asks Go once."""
+    """#9301: the reads still answer, with every value null and ``value_unknown``. The
+    first asks Go; the second trusts the process's ``GO_DOWN_MEMO`` and asks nothing."""
     go = install_go_rule(client)
     go.down = True
     made = _spool(client, grams_left=500, cost_per_kg="20")
@@ -1163,7 +1163,7 @@ def test_go_out_of_reach_leaves_the_values_unknown(client: TestClient) -> None:
     assert (one.json()["grams_cost"], one.json()["value_unknown"]) == (None, True)
     assert summary.status_code == 200, summary.text
     assert (summary.json()["value_left"], summary.json()["value_unknown"]) == (None, True)
-    assert len(go.calls) == 2
+    assert len(go.calls) == 1
 
 
 def test_an_archived_spool_is_summarised_but_not_counted_as_stock(client: TestClient) -> None:
