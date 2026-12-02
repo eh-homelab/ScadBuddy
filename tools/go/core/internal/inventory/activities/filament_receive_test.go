@@ -385,7 +385,6 @@ func TestAProposedTypeWithACostWritesNoPriceBookRow(t *testing.T) {
 	}
 }
 
-
 func jsonText(v any) any {
 	b, _ := json.Marshal(v)
 	return string(b)
