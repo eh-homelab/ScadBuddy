@@ -188,6 +188,8 @@ export async function writeWithBackup({ session, reason, jobId, precheck, prepar
         } catch {
           return stopped('Stopped. Nothing was written.')
         }
+        // A stop that comes with the tap (an agent job at 0:00) writes nothing (#9585).
+        if (signal?.aborted) return stopped('Stopped. Nothing was written.')
         if (again.uid !== now.uid) return stopped(OTHER_TAG_AFTER_ASK)
         if (!sameRecords(again.records, now.records)) return stopped(CHANGED_AFTER_ASK)
       }
