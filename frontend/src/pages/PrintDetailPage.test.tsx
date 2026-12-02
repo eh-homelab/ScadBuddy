@@ -205,6 +205,76 @@ describe('PrintDetailPage (#311)', () => {
     expect(await section('Provenance')).toHaveTextContent('Printed from a Bambuddy library file, not a ScadBuddy template')
   })
 
+  it('names the library file a print was imported onto, never "null" (#8296)', async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    const imported = {
+      archive_id: 35,
+      subject: 'library:1000001802',
+      slug: null,
+      source: 'archive',
+      library_file_id: 1000001802,
+      printer_id: null,
+      printer_path: null,
+      filename: 'Sunlu_Spool_Adapter_V3.gcode.3mf',
+      size: null,
+      sha256: null,
+      content_hash: null,
+      created_model: false,
+      imported_at: null,
+    }
+    const library = { ...done, output_id: null, slug: null, provenance: null, imported, library_file_id: 1000001802 }
+    server.use(
+      http.get('/api/v1/prints/35', () => HttpResponse.json({ ...library, library_file_name: 'Sunlu_Spool_Adapter_V3.3mf' })),
+    )
+    const { unmount } = render(35)
+    const provenance = await section('Provenance')
+    expect(provenance).toHaveTextContent(
+      "Imported onto the library file Sunlu_Spool_Adapter_V3.3mf from the archive's file Sunlu_Spool_Adapter_V3.gcode.3mf.",
+    )
+    expect(provenance).not.toHaveTextContent('null')
+    unmount()
+
+    // With neither a model nor a file to name, the sentence leaves the "onto" part out.
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({ ...library, library_file_id: null, library_file_name: null, imported: { ...imported, library_file_id: null } }),
+      ),
+    )
+    render(35)
+    const bare = await section('Provenance')
+    expect(bare).toHaveTextContent("Imported from the archive's file Sunlu_Spool_Adapter_V3.gcode.3mf.")
+    expect(bare).not.toHaveTextContent('null')
+  })
+
+  it('names the model a print was imported onto (#4698)', async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({
+          ...done,
+          provenance: null,
+          imported: {
+            archive_id: 35,
+            subject: 'model:spool-adapter',
+            slug: 'spool-adapter',
+            source: 'printer',
+            library_file_id: null,
+            printer_id: 1,
+            printer_path: '/cache/a.3mf',
+            filename: 'a.3mf',
+            size: null,
+            sha256: null,
+            content_hash: null,
+            created_model: false,
+            imported_at: null,
+          },
+        }),
+      ),
+    )
+    render(35)
+    expect(await section('Provenance')).toHaveTextContent("Imported onto spool-adapter from the printer's file a.3mf.")
+  })
+
   it('marks a run whose filament reading is not believed (#950)', async () => {
     const done = prints.find((print) => print.archive_id === 35)!
     const [, last] = done.outcome.runs
