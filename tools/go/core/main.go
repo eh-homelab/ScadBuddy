@@ -228,7 +228,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	callers := callerPackages
 	var temporalClient client.Client
 	if temporal != nil {
-		if temporalClient, err = temporalx.Client(*temporal, tel.Tracer()); err != nil {
+		if temporalClient, err = temporalx.Client(*temporal, tel.Tracer(), tel.Meter()); err != nil {
 			return err
 		}
 		defer temporalClient.Close()
