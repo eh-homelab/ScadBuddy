@@ -363,7 +363,7 @@ def test_an_output_whose_meta_could_not_be_read_is_asked_again() -> None:
 
 
 def test_the_facets_say_how_much_of_a_name_a_chip_shows(client: TestClient) -> None:
-    """#4003: the chips clip a project's name as the titles do, by the server's count."""
+    """#4003: the query box's completion labels clip a project's name as the titles do, by the server's count."""
     body = client.get("/api/v1/activity/facets").json()
     assert body["subject_name_chars"] == TITLE_NAME_CHARS
 
