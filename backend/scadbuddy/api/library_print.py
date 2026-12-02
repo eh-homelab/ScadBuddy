@@ -1289,7 +1289,8 @@ async def get_library_choices(
     printer: PrinterQuery = None,
 ) -> ChoicesView:
     """As ``/print/outputs/{id}/choices``; ``model_choices`` is what this file last
-    printed with, so the dialog reopens on it. The file's filament slots are read from
+    printed with (a per-print copy's are those of the file it copies, `choices_file`),
+    so the dialog reopens on it. The file's filament slots are read from
     the file itself, the fetch its preview shares, and from Bambuddy only for a file
     ScadBuddy cannot read them from (#2550). On a printer a run reaches natively
     (``printer``, plan 2026-10-18 D2) nothing is read of Bambuddy, as an output's."""
