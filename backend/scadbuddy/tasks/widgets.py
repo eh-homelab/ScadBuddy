@@ -11,7 +11,7 @@ from scadbuddy.codes.parse import format_code, parse_code
 from scadbuddy.codes.resolve import PREFIXES
 from scadbuddy.entities.registry import KINDS
 
-WIDGETS = ("scan", "photo", "file", "entity", "weight", "confirm")
+WIDGETS = ("scan", "photo", "file", "entity", "weight", "confirm", "scan_list")
 #: The keys a property may add to its type's own, for a prompt.
 WIDGET_KEYS = frozenset({"x-sb-widget", "expects", "kind", "x-sb-autosubmit"})
 #: #9003 — the keys a `photo` or `file` field may add: the entity its upload attaches to, and
@@ -38,6 +38,9 @@ _TYPES: dict[str, tuple[str, ...]] = {
     "entity": ("string",),
     "weight": ("number", "integer"),
     "confirm": ("boolean",),
+    #: #9484 — many tag reads on one screen. Each item is the JSON text of one row
+    #: (`answer_check.scan_list_problems`).
+    "scan_list": ("array",),
 }
 #: The kinds a code's prefix gives (`codes/resolve.py`).
 _CODE_KINDS = tuple(lookup.kind for lookup in PREFIXES.values())

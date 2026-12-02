@@ -210,6 +210,8 @@ func TestNative(t *testing.T) {
 		{`{"type":"integer"}`, true},
 		{`{"type":"array","items":{"type":"string"}}`, true},
 		{`{"type":"array","items":{"type":"object"}}`, false},
+		{`{"type":"array","items":{"type":"string","enum":["a","b"]}}`, false},
+		{`{"type":"array","items":{"type":"string"},"x-sb-widget":"scan_list"}`, false},
 		{`{"type":"object"}`, false},
 		{`{"type":"boolean","x-sb-widget":"confirm"}`, true},
 		{`{"type":"string","x-sb-widget":"scan","expects":{"kinds":["spool"]}}`, true},

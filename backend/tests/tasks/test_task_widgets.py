@@ -1,5 +1,6 @@
 """Task widgets, `expects` and context blocks (#8062)."""
 
+import json
 import logging
 from typing import Any
 
@@ -7,6 +8,11 @@ import pytest
 from pydantic import ValidationError
 
 from scadbuddy.core.input_schema import schema_problems
+from scadbuddy.tasks.answer_check import (
+    multi_select_problems,
+    scan_list_problems,
+    widget_answer_problems,
+)
 from scadbuddy.tasks.models import BEFORE_ATTACH, BEFORE_WIDGETS, UNCHECKED_DEFAULTS, TaskOpen
 from scadbuddy.tasks.schema import prompt_schema_problems
 from scadbuddy.tasks.widgets import (
@@ -14,6 +20,7 @@ from scadbuddy.tasks.widgets import (
     context_problems,
     expects_entries,
     scan_fields,
+    widget_problems,
 )
 
 
@@ -31,11 +38,12 @@ ON_TYPE: list[dict[str, Any]] = [
     {"type": "number", "x-sb-widget": "weight"},
     {"type": "integer", "x-sb-widget": "weight"},
     {"type": "boolean", "x-sb-widget": "confirm"},
+    {"type": "array", "items": {"type": "string"}, "x-sb-widget": "scan_list"},
 ]
 
 
 def test_the_widgets() -> None:
-    assert WIDGETS == ("scan", "photo", "file", "entity", "weight", "confirm")
+    assert WIDGETS == ("scan", "photo", "file", "entity", "weight", "confirm", "scan_list")
 
 
 @pytest.mark.parametrize("prop", ON_TYPE)
@@ -267,3 +275,54 @@ def test_before_attach_refuses_attach_to() -> None:
 
 def test_flow_inputs_refuse_attach_to() -> None:
     assert schema_problems(_asks(_photo_of(attach_to=SPOOL_REF)), formats=True)
+
+
+def test_scan_list_needs_array() -> None:
+    assert widget_problems({"x-sb-widget": "scan_list"}, "string") == [
+        "'x-sb-widget' scan_list needs array"
+    ]
+    assert widget_problems({"x-sb-widget": "scan_list"}, "array") == []
+
+
+def _row(**more: Any) -> str:
+    row = {"key": "t:abc", "reads": ["r1", "r2"], "code": None, "summary": "PLA Basic Red"}
+    return json.dumps(row | more)
+
+
+def test_scan_list_answer_shape() -> None:
+    assert scan_list_problems([_row()]) == []
+    assert scan_list_problems([_row(code="S-3")]) == []
+    assert scan_list_problems([json.dumps({"key": "t:abc"})]) != []
+    assert scan_list_problems([_row(reads=[])]) != []
+    assert scan_list_problems([_row(reads=["a", "b", "c"])]) != []
+    assert scan_list_problems([_row(summary="x" * 121)]) != []
+    assert scan_list_problems([_row(extra=1)]) != []
+    assert scan_list_problems(["not json"]) != []
+    assert scan_list_problems([_row(), _row()]) == ["each row has its own key"]
+    assert scan_list_problems("x") != []
+
+
+def test_scan_list_over_max_rows() -> None:
+    rows = [_row(key=f"k{i}", reads=["r"]) for i in range(51)]
+    assert scan_list_problems(rows) == ["at most 50 rows"]
+
+
+def test_multi_select_answer() -> None:
+    prop = {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}}
+    assert multi_select_problems(prop, ["a", "b"]) == []
+    assert multi_select_problems(prop, []) == []
+    assert multi_select_problems(prop, ["c"]) != []
+    assert multi_select_problems(prop, ["a", "a"]) != []
+
+
+def test_widget_answer_problems_name_the_field() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "rows": {"type": "array", "items": {"type": "string"}, "x-sb-widget": "scan_list"},
+            "pick": {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}},
+        },
+    }
+    assert widget_answer_problems(schema, {"rows": [_row()], "pick": ["a"]}) == []
+    found = widget_answer_problems(schema, {"rows": ["bad"], "pick": ["a", "a"]})
+    assert [one.field for one in found] == ["rows", "pick"]

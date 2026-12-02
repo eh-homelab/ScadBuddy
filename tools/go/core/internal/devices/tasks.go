@@ -404,7 +404,9 @@ func nativeProperty(prop map[string]any) bool {
 	case "array":
 		items, _ := prop["items"].(map[string]any)
 		itemType, _ := items["type"].(string)
-		return scalarTypes[itemType]
+		// An array of enum values is a multi-select, which only the web task screen draws.
+		_, multi := items["enum"]
+		return scalarTypes[itemType] && !multi
 	}
 	return false
 }

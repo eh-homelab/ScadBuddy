@@ -5,6 +5,7 @@ answer, and never says which of the reasons it is that a code is refused."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from uuid import UUID
 
@@ -18,6 +19,7 @@ from scadbuddy.entities.registry import EntityStore
 from scadbuddy.tasks.models import AnswerProblem
 from scadbuddy.tasks.widgets import (
     ATTACHABLE_KINDS,
+    MAX_ROWS,
     Expects,
     attach_to,
     scan_fields,
@@ -25,6 +27,11 @@ from scadbuddy.tasks.widgets import (
 )
 
 _FILE_WIDGETS = ("photo", "file")
+#: #9484 — the keys of a `scan_list` row, and the longest row summary.
+_ROW_KEYS = frozenset({"key", "reads", "code", "summary"})
+MAX_SUMMARY = 120
+#: The longest row key, tag read id and code.
+_MAX_ID = 200
 #: The entity fields whose answer is a code: their control is a scan field (#8062 R5).
 _CODED_KINDS = tuple(lookup.kind for lookup in PREFIXES.values())
 
@@ -71,6 +78,85 @@ def _file_fields(schema: dict[str, Any]) -> list[str]:
     ]
 
 
+def _short_text(value: Any, limit: int = _MAX_ID) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= limit
+
+
+def _row_problem(text: Any) -> str | None:
+    """What is wrong with one `scan_list` item: the JSON text of
+    ``{"key", "reads", "code", "summary"}``, with one or two tag read ids."""
+    try:
+        row = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        row = None
+    if not isinstance(row, dict) or set(row) != _ROW_KEYS:
+        return "each row is {key, reads, code, summary}"
+    reads = row["reads"]
+    if not _short_text(row["key"]):
+        return "a row's key is text"
+    if not (isinstance(reads, list) and 1 <= len(reads) <= 2 and all(map(_short_text, reads))):
+        return "a row has one or two tag reads"
+    if row["code"] is not None and not _short_text(row["code"]):
+        return "a row's code is text or null"
+    if not isinstance(row["summary"], str) or len(row["summary"]) > MAX_SUMMARY:
+        return f"a row's summary is at most {MAX_SUMMARY} characters"
+    return None
+
+
+def scan_list_problems(value: Any) -> list[str]:
+    """#9484 — what is wrong with a `scan_list` answer: at most `MAX_ROWS` rows, each the
+    JSON text of a row (`_row_problem`), each with its own key."""
+    if not isinstance(value, list):
+        return ["a scan list is a list of rows"]
+    if len(value) > MAX_ROWS:
+        return [f"at most {MAX_ROWS} rows"]
+    for text in value:
+        if (problem := _row_problem(text)) is not None:
+            return [problem]
+    keys = [json.loads(text)["key"] for text in value]
+    return [] if len(set(keys)) == len(keys) else ["each row has its own key"]
+
+
+def _enum_items(prop: Any) -> list[Any] | None:
+    """The options of a multi-select: an array property whose items are an `enum`."""
+    if not isinstance(prop, dict) or prop.get("type") != "array":
+        return None
+    items = prop.get("items")
+    options = items.get("enum") if isinstance(items, dict) else None
+    return options if isinstance(options, list) else None
+
+
+def multi_select_problems(prop: dict[str, Any], value: Any) -> list[str]:
+    """#9484 — what is wrong with a multi-select's answer: a list of distinct options."""
+    options = _enum_items(prop) or []
+    if not isinstance(value, list):
+        return ["a multi-select is a list of options"]
+    if any(one not in options for one in value):
+        return ["names an option the question does not offer"]
+    if len(set(map(json.dumps, value))) != len(value):
+        return ["names an option twice"]
+    return []
+
+
+def widget_answer_problems(schema: dict[str, Any], answer: dict[str, Any]) -> list[AnswerProblem]:
+    """#9484 — the `scan_list` and multi-select fields whose answer has the wrong shape."""
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return []
+    problems: list[AnswerProblem] = []
+    for name, prop in properties.items():
+        if name not in answer or answer[name] is None:
+            continue
+        if isinstance(prop, dict) and prop.get("x-sb-widget") == "scan_list":
+            found = scan_list_problems(answer[name])
+        elif _enum_items(prop) is not None:
+            found = multi_select_problems(prop, answer[name])
+        else:
+            continue
+        problems += [AnswerProblem(field=name, message=message) for message in found]
+    return problems
+
+
 def _uuid(value: str) -> str | None:
     """``value`` as the text an attachment's id is stored as, or None if it is no UUID."""
     try:
@@ -93,9 +179,10 @@ def scan_and_file_problems(
     """The scan fields, and the entity fields of a location or a spool, whose code is not
     one the question takes (it parses, is of a kind or is a code the field expects, and
     names a row that is not archived), the library file fields that name no library file
-    out of the trash, and the photo and file fields that are not an attachment of this task, or,
-    with `attach_to` (#9003), of the entity it names."""
-    problems: list[AnswerProblem] = []
+    out of the trash, the photo and file fields that are not an attachment of this task, or,
+    with `attach_to` (#9003), of the entity it names, and the `scan_list` and multi-select
+    fields of the wrong shape (`widget_answer_problems`)."""
+    problems = widget_answer_problems(schema, answer)
     for name, expects in _coded_fields(schema).items():
         value = answer.get(name)
         if not isinstance(value, str):
