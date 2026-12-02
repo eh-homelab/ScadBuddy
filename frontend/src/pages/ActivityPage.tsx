@@ -231,7 +231,7 @@ export function ActivityPage() {
     // #3747 — the page is its own scroll container, as every page is: the shell's
     // <main> clips, so a page that does not scroll cannot reach what is below the fold.
     <div className="h-full overflow-y-auto" data-testid="activity-page">
-      <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6">
+      <div className="mx-auto flex max-w-page flex-col gap-4 px-4 py-6">
         <h1 className="text-xl font-semibold tracking-tight">Activity</h1>
         {/* #6399 — everything waiting on the person (#4813: what an MCP client prepared among it). */}
         <NeedsYouSection />

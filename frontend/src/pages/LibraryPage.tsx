@@ -951,7 +951,7 @@ export function LibraryPage() {
 
   return (
     <div ref={pane} data-testid="library-pane" className="h-full overflow-y-auto">
-      <div className={cn('mx-auto flex max-w-6xl flex-col gap-6 p-4 md:flex-row md:p-6', (deleted || done) && 'pb-44')}>
+      <div className={cn('mx-auto flex max-w-page flex-col gap-6 p-4 md:flex-row md:p-6', (deleted || done) && 'pb-44')}>
         <nav aria-label="Library" className="w-full space-y-3 md:w-60 md:shrink-0">
           <ToggleGroup
             type="single"
