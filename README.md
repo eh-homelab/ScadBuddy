@@ -3028,8 +3028,8 @@ variables apply: `OTEL_RESOURCE_ATTRIBUTES` (add `deployment.environment`),
 `OTEL_TRACES_SAMPLER` (replaces the default, which drops parentless client spans:
 database queries and Bambuddy calls from background loops; it keeps everything that
 starts at a request, a workflow or a named span), and `OTEL_SDK_DISABLED=true`, the kill switch for an SDK
-problem. A Python process's `service.name` is its Deployment's name (`scadbuddy-intake`,
-`scadbuddy-profile-fetch`, `scadbuddy-camera-relay` and so on). Design: `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md`.
+problem. A Python worker's or edge's `service.name` is its Deployment's name (`scadbuddy-intake`,
+`scadbuddy-profile-fetch`, `scadbuddy-camera-relay` and so on); the API's is `scadbuddy-api`. Design: `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md`.
 
 The agent starts as `node --import ./dist/telemetry.js dist/main.js` (the image's
 `CMD` and `pnpm start`): the import registers the ESM loader hook and the SDK before
