@@ -15,7 +15,6 @@ from scadbuddy.bambuddy.print_links import (
     PrintImport,
     PrintLink,
     PrintLinkStore,
-    PrintReprint,
     PrintSend,
     forget_library_imports,
 )
@@ -49,6 +48,16 @@ def links(jobs: JobProjection) -> PrintLinkStore:
 
 def link(archive_id: int, **fields: object) -> PrintLink:
     return PrintLink(archive_id=archive_id, matched_by="queue_item", **fields)  # type: ignore[arg-type]
+
+
+def kept_reprint(links: PrintLinkStore, subject: PrintSubject, item: int, archive: int) -> None:
+    """A queue item ScadBuddy's reprint queued (#3741). Nothing writes one since #9480,
+    and the rows kept still mark their items."""
+    with links._pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO print_reprints (queue_item_id, subject, archive_id) VALUES (%s, %s, %s)",
+            (item, subject.key, archive),
+        )
 
 
 def test_the_table_is_created_on_a_fresh_database(jobs: JobProjection, pg_conninfo: str) -> None:
@@ -268,8 +277,8 @@ async def test_a_reprint_marks_its_item_and_is_no_send(links: PrintLinkStore) ->
     a subject's run, and it goes with its subject."""
     await links.record_sends(LIBRARY, [PrintSend(queue_item_id=51, plate_id=1, printer_id=2)])
     await links.link_library(51, 40, "cube.3mf")
-    await links.record_reprint(LIBRARY, PrintReprint(queue_item_id=70, archive_id=40))
-    await links.record_reprint(OUT, PrintReprint(queue_item_id=71, archive_id=18))
+    kept_reprint(links, LIBRARY, 70, 40)
+    kept_reprint(links, OUT, 71, 18)
 
     assert await links.pending_library(10, max_age=timedelta(days=180)) == []
     assert [s.queue_item_id for s in await links.last_run(LIBRARY)] == [51]
@@ -288,7 +297,7 @@ async def test_a_reprint_marks_its_item_and_is_no_send(links: PrintLinkStore) ->
 async def test_a_send_names_its_item_before_a_reprint_or_a_link(links: PrintLinkStore) -> None:
     """#3741 review: `jobs` reads an item's records in a fixed order, the send first, so
     an item with more than one record always names the send's run."""
-    await links.record_reprint(OTH, PrintReprint(queue_item_id=80, archive_id=18))
+    kept_reprint(links, OTH, 80, 18)
     await links.record(LIBRARY, link(19, queue_item_id=80))
     await links.record_sends(OUT, [PrintSend(queue_item_id=80, run_id="r1")])
 
@@ -309,7 +318,7 @@ async def test_print_links_name_slug_from_outputs(
             (OUTPUT,),
         )
     await links.record_sends(OUT, [PrintSend(queue_item_id=95, plate_id=1)])
-    await links.record_reprint(OUT, PrintReprint(queue_item_id=96, archive_id=18))
+    kept_reprint(links, OUT, 96, 18)
     await links.record(OUT, link(97, queue_item_id=97))
     matches = (await links.jobs(queue_items=[95, 96, 97])).queue_items
     assert [matches[item].slug for item in (95, 96, 97)] == ["sign", "sign", "sign"]
@@ -360,7 +369,7 @@ async def test_a_reprint_names_the_plate_its_archive_was_linked_with(
     """#8079: a reprint records no plate, so its item names the plate of the archive it
     reprints, from that archive's link."""
     await links.record(OUT, link(18, queue_item_id=60, plate_id=2))
-    await links.record_reprint(OUT, PrintReprint(queue_item_id=61, archive_id=18))
+    kept_reprint(links, OUT, 61, 18)
 
     job = (await links.jobs(queue_items=[61])).queue_items[61]
 
@@ -577,7 +586,7 @@ async def test_the_linked_archives_among_some_ids(links: PrintLinkStore) -> None
 
 async def test_forgetting_a_model_forgets_its_imports(links: PrintLinkStore) -> None:
     await links.record_import(imported(193))
-    await links.record_reprint(TROPHY, PrintReprint(queue_item_id=90, archive_id=193))
+    kept_reprint(links, TROPHY, 90, 193)
     await links.record(OUT, link(18))
 
     await links.delete_models(["basketball-trophy"])

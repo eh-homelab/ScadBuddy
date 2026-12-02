@@ -625,6 +625,35 @@ class RackPickView(BaseModel):
     options: list[RackOption] = Field(default_factory=list)
 
 
+class RecordedChoices(BaseModel):
+    """The choices of a run's request that its result does not hold otherwise (#9480):
+    the spools, nozzles, quality, options, sequence, profiles, supports and tower. The
+    print record's Print again opens the print dialog on them (`api/print_history.py`
+    `PrintAgain`). The printer, project and folder are the result's own fields, and the
+    slicer settings are ``part_settings``, ``process_overrides`` and
+    ``filament_settings``."""
+
+    filament_plan: FilamentPlan
+    choices: PrintChoices
+    options: PrintOptions = Field(default_factory=PrintOptions)
+    print_sequence: PrintSequence | None = None
+    filament_profiles: list[str] = Field(default_factory=list)
+    supports: SupportsChoice | None = None
+    prime_tower: PrimeTowerChoice | None = None
+
+    @classmethod
+    def of(cls, request: PrintRunRequest) -> RecordedChoices:
+        return cls(
+            filament_plan=request.filament_plan,
+            choices=request.choices,
+            options=request.options,
+            print_sequence=request.print_sequence,
+            filament_profiles=request.filament_profiles,
+            supports=request.supports,
+            prime_tower=request.prime_tower,
+        )
+
+
 class PrintRunResult(BaseModel):
     """What a run queued. ``route`` is always ``"slice_queue"`` now; it stays so a
     reader of the result need not change until the dialog does (following it to
@@ -694,6 +723,9 @@ class PrintRunResult(BaseModel):
     #: ``PrintRunRequest.filament_settings``), in their stored shape; ``None`` for none.
     #: Only the request's: a filament profile's apply again on their own.
     filament_settings: dict[int, dict[str, ProcessValue]] | None = None
+    #: The request's other choices (#9480), which Print again opens the dialog on;
+    #: ``None`` for a run recorded before them.
+    request: RecordedChoices | None = None
 
     _parts_set_only = model_serializer(mode="wrap")(
         lambda self, handler: parts_set_only(handler(self), maps=("part_settings",))

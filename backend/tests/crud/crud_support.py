@@ -680,7 +680,7 @@ def print_crud_app(
     through ``runs`` and ``outcomes``, publishing on ``events``, writing operations
     through ``operations`` of ``kinds``, printer rows through ``printers`` (the API's own
     registry on ``store``'s pool when not given) and the LAN reports on that pool, the print
-    links, sends and the queue item a reprint queued through ``links`` (the API's own
+    links and sends through ``links`` (the API's own
     on ``store``'s pool when not given), and the uploads, slices, background slices,
     project records and outputs' last prints on ``store``'s pool. A LAN-only printer's
     print records go to the watcher's store on ``store``'s pool, matched against

@@ -80,7 +80,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "operation_retention_seconds": SettingDoc(
             "Keep finished Bambuddy operations for (days)",
-            "Sends, reprints, project filing and the like. Empty keeps every record; a number"
+            "Sends, project filing and the like. Empty keeps every record; a number"
             " deletes those that finished longer ago. Keep it at least as long as Temporal's"
             " namespace retention, or a retried request whose record is gone is told it may"
             " have been done instead of its outcome.",
