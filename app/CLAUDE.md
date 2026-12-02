@@ -63,6 +63,30 @@ that takes spools and one that does not:
    other field again. Nothing sends: a code that no lookup has checked holds the read (#8828).
    With the field required, nothing sends whether or not the code holds the read.
 
+`DeviceMethods.NfcWrite`'s wiring of `WriteBackup` and `OverwriteConsent` is Android-only
+(`DeviceProtocolTests` `AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps` tests the two
+classes together, not the call loop), so check it by hand with an `nfc.write` call to a tag
+that holds other records:
+
+1. Tap the tag. The screen asks "Keep the tag" or "Write over it", and the call has one
+   `tag_dump` upload.
+2. Tap it again before you answer, then press "Write over it" and tap it once more. The tag is
+   written, and the call still has one backup upload: the taps of the asked tag with the same
+   records use the first backup.
+3. In a new call, tap the tag, press "Write over it", then tap another tag. The screen says
+   "That is another tag", and nothing is written.
+
+The settle of an NFC-V tag's kept journal at a tap that a device call turns away (#9589) is
+Android-only. Check it by hand with an OpenPrintTag tag that has a kept journal (lift the tag
+during a page `nfcvWrite`, so the write stops part way):
+
+1. Start an `nfc.write` call, tap a tag that holds other records, and press "Write over it".
+2. Tap the OpenPrintTag tag. The call refuses it ("That is another tag"), and
+   `adb -P 5039 logcat -d -s ScadBuddyNfc` shows one `nfcv journal <UID> <outcome>` line for
+   the tap (`NfcVTag.Settle`).
+3. End the call, then tap the tag to an `nfc.read` call. Logcat shows no second `nfcv journal`
+   line for the tag: the refused tap settled the journal.
+
 ## The published APK
 
 `build-app.yml` (#8376) runs on every push to main that changes `app/` (not only a
@@ -223,8 +247,10 @@ That stays until a release key signs every build (the #8376 follow-up).
   READ MULTIPLE BLOCKS chunk that fails is read block by block. The capability container's
   size (`NfcVMemory.MemorySize`) is the whole memory, the container included. `NfcBridge`
   settles the tag's journal once on each tap, before the tap reads or writes the tag: a page
-  write's tap as it arrives, a device call's or a scan's tap in `ReadTagFor`
-  (`NfcVMemory.SettlesAtTap`). A read then takes the tag's cached NDEF message, else
+  write's or a device call's tap as it arrives (`NfcVMemory.SettlesAtTap`), so a tap the call
+  turns away without a read settles too (#9589), and a scan's tap in `ReadTagFor`. A read of a
+  tap that settled takes that settle and does not settle again (`TapSettles`, keyed by the
+  tap's `Tag`; tested). A read then takes the tag's cached NDEF message, else
   its raw read; after a rollback, or a settle that failed, it reads the tag again and never
   takes the cache. The page's `nfcvRead` and `nfcvWrite` (`nfc-polyfill.js`) read the tag's memory and
   write core's OpenPrintTag consumed-weight plan. A write checks the lock status (GET MULTIPLE

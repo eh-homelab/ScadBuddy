@@ -212,15 +212,53 @@ public class NfcVMemoryTests
 	}
 
 	[Fact]
+	public void ATapToACallOrAPendingWriteSettlesAsItArrives()
+	{
+		// The page's pending write reads nothing first.
+		Assert.True(NfcVMemory.SettlesAtTap(toCall: false, toPendingWrite: true));
+		// A device call can turn the tap away without a read (#9589), also while a pending write waits.
+		Assert.True(NfcVMemory.SettlesAtTap(toCall: true, toPendingWrite: false));
+		Assert.True(NfcVMemory.SettlesAtTap(toCall: true, toPendingWrite: true));
+		// A scan's tap is read at once, and settles in that read.
+		Assert.False(NfcVMemory.SettlesAtTap(toCall: false, toPendingWrite: false));
+	}
+
+	[Fact]
 	public void OneTapSettlesAJournalOnce()
 	{
-		// The page's pending write reads nothing first, so its tap settles as it arrives.
-		Assert.True(NfcVMemory.SettlesAtTap(toCall: false, toPendingWrite: true));
-		// A device call's tap settles in ReadTagFor, also while a pending write waits.
-		Assert.False(NfcVMemory.SettlesAtTap(toCall: true, toPendingWrite: false));
-		Assert.False(NfcVMemory.SettlesAtTap(toCall: true, toPendingWrite: true));
-		// A scan's tap settles in ReadTagFor.
-		Assert.False(NfcVMemory.SettlesAtTap(toCall: false, toPendingWrite: false));
+		var settles = new TapSettles<object>();
+		var runs = 0;
+		TapSettle Settle()
+		{
+			runs++;
+			return new TapSettle(JournalOutcome.Torn, Failed: false);
+		}
+		// A call's tap settles as it arrives: a tap the call turns away is settled all the same.
+		var turnedAway = new object();
+		Assert.Equal(JournalOutcome.Torn, settles.Once(turnedAway, Settle).Outcome);
+		Assert.Equal(1, runs);
+		// A tap the call reads, and reads back after a write, takes the settle it made as it arrived.
+		var read = new object();
+		settles.Once(read, Settle);
+		Assert.Equal(2, runs);
+		Assert.True(settles.Once(read, Settle).CacheStale);
+		settles.Once(read, Settle);
+		Assert.Equal(2, runs);
+		// A scan's tap settles in its read.
+		settles.Once(new object(), Settle);
+		Assert.Equal(3, runs);
+	}
+
+	[Fact]
+	public void ASettleThatWroteBackThrewOrDidNotReadMakesTheCacheStale()
+	{
+		Assert.False(new TapSettle(null, Failed: false).CacheStale);
+		Assert.False(new TapSettle(JournalOutcome.Done, Failed: false).CacheStale);
+		Assert.False(new TapSettle(JournalOutcome.NotWritten, Failed: false).CacheStale);
+		Assert.True(new TapSettle(JournalOutcome.Torn, Failed: false).CacheStale);
+		Assert.True(new TapSettle(JournalOutcome.StillTorn, Failed: false).CacheStale);
+		Assert.True(new TapSettle(JournalOutcome.Unread, Failed: false).CacheStale);
+		Assert.True(new TapSettle(null, Failed: true).CacheStale);
 	}
 
 	[Fact]
