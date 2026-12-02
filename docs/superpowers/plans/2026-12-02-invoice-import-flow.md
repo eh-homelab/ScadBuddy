@@ -555,6 +555,15 @@ it('a photo still shows only Import with the assistant')
 - Ruling R19: The parse checks each line and the totals, and answers `does_not_add_up` on a miss — a deterministic import never guesses — cost if wrong: an odd invoice uses the assistant.
 - Ruling R20: The confirm task is one prompt: a text block, a table and one `confirm` field — the phone draws all three natively (`app/ScadBuddy/ContextViews.cs`, `TaskForm.cs`) — cost if wrong: none known.
 
+## Rulings by the controller (2026-12-02)
+
+These override the rulings above where they differ.
+
+- Ruling C1 (replaces R7): No new Python code runs outside a Temporal activity (repo rule: new backend code in Go, Python only as activities). The presets step from `fila_id` runs as an activity on the `library` queue, started where the confirm already starts the profile fetch (`confirm_fetches.py`); the API code only starts it. Task 5's `set_fila_presets` becomes that activity's body. — The preset catalogue stays Python's, and the rule holds. — Cost if wrong: one more activity to run and test.
+- Ruling C2: Test fixtures are synthetic. The `testdata` texts keep only the layout of the owner's invoices. Every name, address, email, phone number, invoice and order number, tracking id, card digit and amount is a made-up value, and the made-up amounts still add up. The owner's PDFs and their raw text never enter the repo, a log, a PR or an issue. — The repo is public. — Cost if wrong: a fixture misses a layout detail; a real invoice then goes to the assistant (R12) until a fixture covers it.
+- Ruling C3: Task 3 Step 1 (capture the text) is the controller's step, not the implementer's. The controller reads the files read-only and hands the implementer the synthetic texts of C2. — The implementer has no owner access, and C2 needs one careful pass. — Cost if wrong: none.
+- Ruling C4: The second blocker below is clear. On 2026-12-02, `kubectl -n bambuddy get deploy` listed `scadbuddy-intake` and `scadbuddy-intake-sandbox`, and prod's store is S3 (bucket `eh-scadbuddy-store`, #3818). — Cost if wrong: every import falls back to the assistant (R12).
+
 ## Blockers to check before the build
 
 - The Bambu Lab text layout is unknown until Task 3 Step 1 captures it from the owner's PDFs. The implementer needs the owner's access to those files.
