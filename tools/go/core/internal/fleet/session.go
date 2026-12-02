@@ -218,6 +218,8 @@ type hostRow struct {
 	GitBranch    *string `json:"git_branch"`
 	GitHead      *string `json:"git_head"`
 	ConfigDir    string  `json:"config_dir"`
+	// TmuxPane is the tmux pane fleetd saw the session in (`%` and digits); null when none.
+	TmuxPane     *string `json:"tmux_pane"`
 	CredentialID *string `json:"credential_id"`
 	// Credential names the login the host reported by a fleet row's non-secret columns, as the
 	// rotations read names one; null for no login, a removed one or an agent-only one.
@@ -232,8 +234,9 @@ type hostRow struct {
 }
 
 // hostRotation is a rotation of a host's config dir. Check is this session's result of the
-// rotation's continue check (§6.7, read through CloseStale); null when the rotation did not
-// name the session.
+// rotation's continue check (§6.7, read through CloseStale), and RemoteControl what fleetd did
+// with `/remote-control` for it (fleet_rotations.remote_control, tmux.go); each is null when the
+// rotation names no result for the session.
 type hostRotation struct {
 	ID             string          `json:"id"`
 	RotatedAt      crud.Time       `json:"rotated_at"`
@@ -242,6 +245,7 @@ type hostRotation struct {
 	ToCredential   *credentialInfo `json:"to_credential"`
 	VerifiedAt     *crud.Time      `json:"verified_at"`
 	Check          *toldSession    `json:"check"`
+	RemoteControl  *controlResult  `json:"remote_control"`
 }
 
 // fleetCredential joins ai_credentials as alias a on the id column id. It reads a fleet row
@@ -268,7 +272,7 @@ func credentialOf(id, name, kind, last4 *string) *credentialInfo {
 // each with the session's check result, and whether more wait.
 func (f *Files) rotationsOf(ctx context.Context, session, machine, configDir string) ([]hostRotation, bool, error) {
 	rows, err := f.Pool.Query(ctx, `SELECT r.id::text, r.rotated_at, r.reason, r.verified_at, r.sessions,
-			r.created_at, fc.id, fc.name, fc.kind, fc.last4, tc.id, tc.name, tc.kind, tc.last4
+			r.remote_control, r.created_at, fc.id, fc.name, fc.kind, fc.last4, tc.id, tc.name, tc.kind, tc.last4
 		FROM fleet_rotations r
 		`+fleetCredential("fc", "r.from_credential_id")+`
 		`+fleetCredential("tc", "r.to_credential_id")+`
@@ -283,11 +287,11 @@ func (f *Files) rotationsOf(ctx context.Context, session, machine, configDir str
 			o                     hostRotation
 			rotated, created      time.Time
 			verified              *time.Time
-			raw                   []byte
+			raw, control          []byte
 			fID, fName, fKind, f4 *string
 			tID, tName, tKind, t4 *string
 		)
-		if err := row.Scan(&o.ID, &rotated, &o.Reason, &verified, &raw, &created,
+		if err := row.Scan(&o.ID, &rotated, &o.Reason, &verified, &raw, &control, &created,
 			&fID, &fName, &fKind, &f4, &tID, &tName, &tKind, &t4); err != nil {
 			return o, err
 		}
@@ -304,6 +308,16 @@ func (f *Files) rotationsOf(ctx context.Context, session, machine, configDir str
 		for i := range told {
 			if told[i].SessionID == session {
 				o.Check = &told[i]
+				break
+			}
+		}
+		var controls []controlResult
+		if err := json.Unmarshal(control, &controls); err != nil {
+			return o, err
+		}
+		for i := range controls {
+			if controls[i].SessionID == session {
+				o.RemoteControl = &controls[i]
 				break
 			}
 		}
@@ -375,7 +389,7 @@ func (f *Files) touches(r *http.Request) (any, error) {
 		return nil, err
 	}
 	rows, err = f.Pool.Query(ctx, `SELECT h.machine_id, m.hostname, h.cwd, h.worktree_root, h.git_remote,
-			h.git_branch, h.git_head, h.config_dir, h.credential_id, c.id, c.name, c.kind, c.last4,
+			h.git_branch, h.git_head, h.config_dir, h.tmux_pane, h.credential_id, c.id, c.name, c.kind, c.last4,
 			h.live, h.created_at, h.last_seen
 		FROM fleet_session_hosts h JOIN fleet_machines m ON m.id = h.machine_id
 		`+fleetCredential("c", "h.credential_id")+`
@@ -390,7 +404,7 @@ func (f *Files) touches(r *http.Request) (any, error) {
 			cID, cName, cKind, c4 *string
 		)
 		err := row.Scan(&h.MachineID, &h.Hostname, &h.Cwd, &h.WorktreeRoot, &h.GitRemote, &h.GitBranch,
-			&h.GitHead, &h.ConfigDir, &h.CredentialID, &cID, &cName, &cKind, &c4, &h.Live, &first, &seen)
+			&h.GitHead, &h.ConfigDir, &h.TmuxPane, &h.CredentialID, &cID, &cName, &cKind, &c4, &h.Live, &first, &seen)
 		h.Credential = credentialOf(cID, cName, cKind, c4)
 		h.FirstSeen, h.LastSeen = crud.Time(first), crud.Time(seen)
 		return h, err

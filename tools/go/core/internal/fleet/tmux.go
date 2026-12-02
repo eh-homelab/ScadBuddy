@@ -386,14 +386,29 @@ type rotationControl struct {
 	Sessions   json.RawMessage `json:"sessions"`
 }
 
-// read is the Fleet page's view: {spawn, send} (the settings), each machine's known directories,
-// each live session's pane, the newest commands (never a text), and the Remote Control results
-// of the last week's rotations.
+// read is the Fleet page's view: {spawn, send} (the settings), the machines the person may give
+// commands (`commandable`, mayCommand's person rule), each machine's known directories, each live
+// session's pane, the newest commands (never a text), and the Remote Control results of the last
+// week's rotations.
 func (s *tmuxCommands) read(r *http.Request) (any, error) {
-	if _, err := person(r.Context()); err != nil {
+	principal, err := person(r.Context())
+	if err != nil {
 		return nil, err
 	}
 	ctx := r.Context()
+	anyPerson, err := SettingOn(ctx, s.Pool, TmuxAnyPersonSetting)
+	if err != nil {
+		return nil, err
+	}
+	commandable, err := queryAll(ctx, s.Pool, pgx.RowTo[string], `SELECT m.id FROM fleet_machines m
+		WHERE $1 OR EXISTS (SELECT 1 FROM personal_access_tokens k WHERE k.id = m.token_id AND k.principal = $2)
+		ORDER BY m.id`, anyPerson, principal)
+	if err != nil {
+		return nil, err
+	}
+	if commandable == nil {
+		commandable = []string{}
+	}
 	spawnOn, err := SettingOn(ctx, s.Pool, TmuxSpawnSetting)
 	if err != nil {
 		return nil, err
@@ -448,7 +463,7 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 	if controls == nil {
 		controls = []rotationControl{}
 	}
-	return map[string]any{"spawn": spawnOn, "send": sendOn, "machines": machines, "panes": panes,
+	return map[string]any{"spawn": spawnOn, "send": sendOn, "commandable": commandable, "machines": machines, "panes": panes,
 		"commands": commands, "remote_control": controls}, nil
 }
 

@@ -68,6 +68,7 @@ const HOSTS: SessionHost[] = [
     git_branch: 'feat/9414-fleet-session-page',
     git_head: '8ce854ae8d2a3f1b0c9e7d6a5b4c3d2e1f0a9b8c',
     config_dir: '/home/elan/.claude',
+    tmux_pane: '%5',
     credential_id: 'cred-home',
     credential: { id: 'cred-home', name: 'Home Max', kind: 'claude_login', last4: '7d1e' },
     live: true,
@@ -82,6 +83,7 @@ const HOSTS: SessionHost[] = [
         to_credential: { id: 'cred-home', name: 'Home Max', kind: 'claude_login', last4: '7d1e' },
         verified_at: at(8),
         check: { session_id: FLEET_SESSION_ID, result: 'passed', at: at(6) },
+        remote_control: { session_id: FLEET_SESSION_ID, result: 'sent', at: at(7) },
       },
       {
         id: 'rot-1',
@@ -91,6 +93,7 @@ const HOSTS: SessionHost[] = [
         to_credential: { id: 'cred-work', name: 'Work Team', kind: 'claude_login', last4: '42ab' },
         verified_at: null,
         check: null,
+        remote_control: null,
       },
     ],
     rotations_more: false,

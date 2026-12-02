@@ -9,6 +9,7 @@
  */
 import { API_BASE, request, requestRaw } from './client'
 import type { FleetCredential } from './fleet'
+import type { RemoteControlResult } from './fleetTmux'
 
 /** The topic of a session's new transcript and file bytes (core `fleet.SessionTopicPrefix`). */
 export const fleetSessionTopic = (sessionId: string) => `fleet:session:${sessionId}`
@@ -96,6 +97,8 @@ export interface SessionRotation {
   verified_at: string | null
   /** Null when the rotation did not tell this session. */
   check: SessionCheck | null
+  /** What fleetd did with `/remote-control` for this session after the rotation; null when it named none. */
+  remote_control: RemoteControlResult | null
 }
 
 export interface SessionHost {
@@ -107,6 +110,8 @@ export interface SessionHost {
   git_branch: string | null
   git_head: string | null
   config_dir: string
+  /** The tmux pane fleetd saw the session in; null when none. */
+  tmux_pane: string | null
   credential_id: string | null
   /** The login by its non-secret columns; null for none, a removed one or an agent-only one. */
   credential: FleetCredential | null

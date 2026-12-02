@@ -7,6 +7,7 @@ import { SessionContext } from '../components/fleet/session/SessionContext'
 import { SessionFiles } from '../components/fleet/session/SessionFiles'
 import { SessionMessages } from '../components/fleet/session/SessionMessages'
 import { SessionTouched } from '../components/fleet/session/SessionTouched'
+import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { PageProblem } from '../components/PageState'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { formatFullTime, timeAgo } from '../lib/format'
@@ -28,7 +29,8 @@ type Tab = (typeof TABS)[number]['value']
 /**
  * #9414 — one fleet session at `/fleet/sessions/:id`: its messages (paged, and read on as new
  * transcript chunks come), what it touched with each edited file's changes, its files, and its
- * context (each machine's directory, login and that login's rotations, from the touches read). It
+ * context (each machine's directory, login and that login's rotations, from the touches read, with
+ * "Type" and "Start Remote Control" where the person may send). It
  * reads core's session routes (`api/fleetSession.ts`), which only the session's person may read,
  * and follows `fleet:session:<id>` on the realtime socket for new bytes.
  */
@@ -43,6 +45,12 @@ export function FleetSessionPage() {
   )
   const touches = useTouches(id, signal)
   const files = useFiles(id, signal)
+  // #9413 — the send settings, the machines the person may command and the commands, from core.
+  const tmux = useFleetTmux()
+  const loadTmux = tmux.load
+  useEffect(() => {
+    void loadTmux()
+  }, [loadTmux, signal])
   const missing = [touches.error, files.error].some((error) => error instanceof ApiError && error.status === 404)
 
   if (missing) {
@@ -125,13 +133,12 @@ export function FleetSessionPage() {
             )}
           </TabsContent>
           <TabsContent value="context" className="flex flex-col gap-6 pt-4">
-            {/* The Send and /rc controls (#9427) go here, above the context they act on. */}
             {touches.error ? (
               <p role="alert" className="text-warn">
                 Could not read where the session runs: {touches.error.message}
               </p>
             ) : touches.page ? (
-              <SessionContext hosts={touches.page.hosts} />
+              <SessionContext sessionId={id} hosts={touches.page.hosts} tmux={{ tmux: tmux.tmux, refused: tmux.refused, onCommand: tmux.addCommand }} />
             ) : (
               <p role="status" className="text-muted-foreground">
                 Reading where the session runs

@@ -223,15 +223,16 @@ func TestTheTouchesReadNamesTheSessionsContext(t *testing.T) {
 		VALUES ('login-a', 1, 'claude_oauth_token', 'Work', '\x01', '\x02', 'kek', 'aaaa', 'fleet'),
 			('login-b', 2, 'claude_oauth_token', 'Home', '\x01', '\x02', 'kek', 'bbbb', 'both'),
 			('agent-cred', 3, 'claude_oauth_token', 'Agent only', '\x01', '\x02', 'kek', 'zzzz', 'agent')`)
-	f.sql(`UPDATE fleet_session_hosts SET credential_id = 'login-b' WHERE session_id = $1`, f.session)
+	f.sql(`UPDATE fleet_session_hosts SET credential_id = 'login-b', tmux_pane = '%4' WHERE session_id = $1`, f.session)
 	told := `[{"session_id": "` + f.session + `", "result": "passed", "at": "2026-12-01T10:00:05Z"},
 		{"session_id": "` + uuid() + `", "result": "failed", "at": "2026-12-01T10:00:05Z"}]`
 	f.sql(`INSERT INTO fleet_rotations (id, machine_id, config_dir, from_credential_id, to_credential_id, reason,
-			rotated_at, sessions, verified_at) VALUES
-		($1, $2, '/home/elan/.claude', 'login-a', 'login-b', 'rate_limit', '2026-12-01T10:00:00Z', $3::jsonb, '2026-12-01T10:00:06Z'),
-		($4, $2, '/home/elan/.claude', 'agent-cred', 'login-a', 'permanent', '2026-11-30T10:00:00Z', '[]', NULL),
-		($5, $2, '/home/elan/.claude-other', 'login-a', 'login-b', 'rate_limit', '2026-12-01T11:00:00Z', '[]', NULL)`,
-		uuid(), machineID, told, uuid(), uuid())
+			rotated_at, sessions, verified_at, remote_control) VALUES
+		($1, $2, '/home/elan/.claude', 'login-a', 'login-b', 'rate_limit', '2026-12-01T10:00:00Z', $3::jsonb, '2026-12-01T10:00:06Z', $6::jsonb),
+		($4, $2, '/home/elan/.claude', 'agent-cred', 'login-a', 'permanent', '2026-11-30T10:00:00Z', '[]', NULL, '[]'),
+		($5, $2, '/home/elan/.claude-other', 'login-a', 'login-b', 'rate_limit', '2026-12-01T11:00:00Z', '[]', NULL, '[]')`,
+		uuid(), machineID, told, uuid(), uuid(), `[{"session_id": "`+uuid()+`", "result": "failed", "at": null},
+			{"session_id": "`+f.session+`", "result": "sent", "at": "2026-12-01T10:00:07Z"}]`)
 
 	got := f.page("/touches", cookie(f.cookie))
 	expect(t, got.status, 200)
@@ -242,6 +243,7 @@ func TestTheTouchesReadNamesTheSessionsContext(t *testing.T) {
 	}
 	host := got.body["hosts"].([]any)[0].(map[string]any)
 	expect(t, host["config_dir"], "/home/elan/.claude")
+	expect(t, host["tmux_pane"], "%4")
 	expect(t, host["credential_id"], "login-b")
 	expect(t, host["credential"], map[string]any{"id": "login-b", "name": "Home", "kind": "claude_oauth_token", "last4": "bbbb"})
 	if _, ok := host["first_seen"].(string); !ok {
@@ -255,11 +257,12 @@ func TestTheTouchesReadNamesTheSessionsContext(t *testing.T) {
 	expect(t, latest["from_credential"].(map[string]any)["name"], "Work")
 	expect(t, latest["to_credential"].(map[string]any)["name"], "Home")
 	expect(t, latest["check"], map[string]any{"session_id": f.session, "result": "passed", "at": "2026-12-01T10:00:05Z"})
+	expect(t, latest["remote_control"], map[string]any{"session_id": f.session, "result": "sent", "at": "2026-12-01T10:00:07Z"})
 	if _, ok := latest["sessions"]; ok {
 		t.Fatalf("a rotation names the other sessions it told: %v", latest)
 	}
 	older := rotations[1].(map[string]any)
-	expect(t, []any{older["from_credential"], older["check"], older["verified_at"]}, []any{nil, nil, nil})
+	expect(t, []any{older["from_credential"], older["check"], older["verified_at"], older["remote_control"]}, []any{nil, nil, nil, nil})
 
 	// An anonymous caller with the allowance reads it as the stored principal's, and only then.
 	expect(t, f.page("/touches", signedOut).status, 403)

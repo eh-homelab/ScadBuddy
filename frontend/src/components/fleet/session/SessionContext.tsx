@@ -1,27 +1,39 @@
 import { Link } from 'react-router'
 import { ArrowRightIcon } from 'lucide-react'
+import { ApiError } from '../../../api/client'
 import type { SessionHost, SessionRotation } from '../../../api/fleetSession'
+import type { FleetTmux, TmuxCommand } from '../../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../../lib/format'
 import { cn } from '@/lib/utils'
 import { CHECK_LABEL, credentialText } from '../fleetView'
+import { RemoteControlChips, RemoteControlControl, SendControl } from '../TmuxControls'
 import { githubRepo } from './sessionView'
+
+/** The session page's tmux state (`useFleetTmux`): core's read, its last error, and a new command to show. */
+export interface SessionTmux {
+  tmux: FleetTmux | undefined
+  refused: Error | undefined
+  onCommand: (command: TmuxCommand) => void
+}
 
 const code = 'font-mono text-[0.8125rem] break-all'
 
 /**
  * #9414 part 4 — where the session runs, per machine: the directory, branch and head, the config
- * dir and its login, and the rotations of that config dir with this session's continue check.
- * The page reads it with the touches (`GET …/touches` `hosts`); this only draws it. Every value
- * is the machine's and renders as text.
+ * dir and its login, and the rotations of that config dir with this session's continue check and
+ * Remote Control result. The page reads it with the touches (`GET …/touches` `hosts`); this only
+ * draws it. Every value is the machine's and renders as text. A live host in a tmux pane offers
+ * "Type" and "Start Remote Control" (`TmuxControls`, core's `tmux-send`) only when the person may
+ * send there; otherwise it says why (`controlsBlocked`).
  */
-export function SessionContext({ hosts }: { hosts: SessionHost[] }) {
+export function SessionContext({ sessionId, hosts, tmux }: { sessionId: string; hosts: SessionHost[]; tmux: SessionTmux }) {
   if (hosts.length === 0) {
     return <p className="text-muted-foreground">No machine reported this session.</p>
   }
   return (
     <div className="flex flex-col gap-8">
       {hosts.map((host) => (
-        <HostContext key={host.machine_id} host={host} />
+        <HostContext key={host.machine_id} sessionId={sessionId} host={host} tmux={tmux} />
       ))}
     </div>
   )
@@ -35,7 +47,38 @@ function When({ at }: { at: string }) {
   )
 }
 
-function HostContext({ host }: { host: SessionHost }) {
+/**
+ * Why the host offers no send, or undefined when it may: core's checks, in the order the send
+ * route makes them, so no control shows that core would refuse. Null hides the controls with no
+ * word: core does not serve the tmux routes (404), or the read has not answered yet.
+ */
+function controlsBlocked(host: SessionHost, tmux: SessionTmux): string | null | undefined {
+  if (tmux.refused instanceof ApiError && tmux.refused.status === 403)
+    return 'Typing into a session needs you signed in yourself: a token, a delegated session or an anonymous caller cannot.'
+  if (!tmux.tmux) return null
+  if (!host.live) return 'The session has ended.'
+  if (!host.tmux_pane) return 'fleetd did not see this session in a tmux pane.'
+  if (!tmux.tmux.send) return 'Typing into sessions is off (Settings, Administration: fleet_tmux_send).'
+  if (!tmux.tmux.commandable.includes(host.machine_id))
+    return 'Only the person whose token registered this machine may type into it, unless fleet_tmux_any_person is on.'
+  return undefined
+}
+
+function HostControls({ sessionId, host, tmux }: { sessionId: string; host: SessionHost; tmux: SessionTmux }) {
+  const blocked = controlsBlocked(host, tmux)
+  if (blocked === null) return null
+  if (blocked !== undefined) return <p className="text-sm text-muted-foreground">{blocked}</p>
+  const label = sessionId.slice(0, 8)
+  const last = tmux.tmux?.commands.find((command) => command.kind === 'send' && command.session_id === sessionId && command.machine_id === host.machine_id)
+  return (
+    <div role="group" aria-label={`Controls on ${host.hostname}`} className="flex flex-wrap items-start gap-2">
+      <SendControl label={label} hostname={host.hostname} sessionId={sessionId} machineId={host.machine_id} last={last} onCommand={tmux.onCommand} />
+      <RemoteControlControl label={label} hostname={host.hostname} sessionId={sessionId} machineId={host.machine_id} onCommand={tmux.onCommand} />
+    </div>
+  )
+}
+
+function HostContext({ sessionId, host, tmux }: { sessionId: string; host: SessionHost; tmux: SessionTmux }) {
   const repo = githubRepo(host.git_remote)
   const headingId = `context-${host.machine_id}`
   return (
@@ -46,6 +89,7 @@ function HostContext({ host }: { host: SessionHost }) {
         </Link>
         <span className={cn('text-sm font-normal', host.live ? 'text-ok' : 'text-muted-foreground')}>{host.live ? 'Live' : 'Ended'}</span>
       </h2>
+      <HostControls sessionId={sessionId} host={host} tmux={tmux} />
       <dl aria-label={`Context on ${host.hostname}`} className="grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-4 gap-y-1 text-sm">
         <dt className="text-muted-foreground">Directory</dt>
         <dd className={host.cwd ? code : 'text-muted-foreground'}>{host.cwd ?? 'Not reported'}</dd>
@@ -87,6 +131,8 @@ function HostContext({ host }: { host: SessionHost }) {
             'Not reported'
           )}
         </dd>
+        <dt className="text-muted-foreground">tmux pane</dt>
+        <dd className={host.tmux_pane ? 'font-mono text-[0.8125rem]' : 'text-muted-foreground'}>{host.tmux_pane ?? 'None'}</dd>
         <dt className="text-muted-foreground">Config dir</dt>
         <dd className={code}>{host.config_dir}</dd>
         <dt className="text-muted-foreground">Login</dt>
@@ -110,18 +156,17 @@ function HostContext({ host }: { host: SessionHost }) {
         ) : (
           <ol aria-label={`Rotations on ${host.hostname}`} className="flex flex-col border-l border-line">
             {host.rotations.map((rotation) => (
-              <RotationItem key={rotation.id} rotation={rotation} />
+              <RotationItem key={rotation.id} sessionId={sessionId} rotation={rotation} />
             ))}
           </ol>
         )}
         {host.rotations_more && <p className="text-sm text-muted-foreground">The list shows the latest rotations only.</p>}
-        <p className="text-sm text-muted-foreground">Remote Control (/rc) results after a rotation: not yet recorded.</p>
       </div>
     </section>
   )
 }
 
-function RotationItem({ rotation }: { rotation: SessionRotation }) {
+function RotationItem({ sessionId, rotation }: { sessionId: string; rotation: SessionRotation }) {
   const check = rotation.check
   return (
     <li className="relative flex flex-col gap-1 py-2.5 pl-5 text-sm">
@@ -149,6 +194,11 @@ function RotationItem({ rotation }: { rotation: SessionRotation }) {
           {check ? `This session: ${CHECK_LABEL[check.result] ?? check.result}` : 'This session was not told'}
         </span>
       </p>
+      {rotation.remote_control ? (
+        <RemoteControlChips results={[rotation.remote_control]} handles={new Map([[sessionId, 'This session']])} />
+      ) : (
+        <p className="text-muted-foreground">No Remote Control result for this session</p>
+      )}
     </li>
   )
 }

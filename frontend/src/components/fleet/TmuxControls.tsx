@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react'
-import { KeyboardIcon, SquareTerminalIcon } from 'lucide-react'
+import { KeyboardIcon, RadioTowerIcon, SquareTerminalIcon } from 'lucide-react'
 import { USER_ONLY } from '../../agent/dom'
 import { sendFleetText, spawnFleetSession, type RemoteControlResult, type TmuxCommand } from '../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../lib/format'
@@ -290,6 +290,61 @@ export function SendControl({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </span>
+  )
+}
+
+/** The text "Start Remote Control" types: Claude Code's `/remote-control` (alias `/rc`), as fleetd types it after a rotation. */
+const REMOTE_CONTROL_TEXT = '/remote-control'
+
+/**
+ * "Start Remote Control" on a live session in a tmux pane: the same send as "Type", with the text
+ * `/remote-control`, so it takes the send's setting, person rule and audit.
+ */
+export function RemoteControlControl({
+  label,
+  hostname,
+  sessionId,
+  machineId,
+  onCommand,
+}: {
+  label: string
+  hostname: string
+  sessionId: string
+  machineId: string
+  onCommand: (command: TmuxCommand) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const start = () => {
+    setBusy(true)
+    setError(undefined)
+    sendFleetText(sessionId, machineId, REMOTE_CONTROL_TEXT)
+      .then(onCommand)
+      .catch((cause: unknown) => setError(failure(cause)))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <span className="inline-flex flex-col items-start">
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        aria-label={`Start Remote Control in session ${label} on ${hostname}`}
+        disabled={busy}
+        aria-busy={busy}
+        onClick={start}
+        className="text-muted-foreground hover:text-foreground"
+        {...USER_ONLY}
+      >
+        {busy ? <Spinner /> : <RadioTowerIcon aria-hidden="true" />}
+        Start Remote Control
+      </Button>
+      {error && (
+        <p role="alert" className="px-2 text-xs text-warn">
+          {error}
+        </p>
+      )}
     </span>
   )
 }

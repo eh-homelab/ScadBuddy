@@ -347,9 +347,12 @@ same way, `vite.config.ts`).
   with the other reads, and `components/fleet/TmuxControls.tsx` adds "New session" under a machine
   (a known folder only, no free path) while `spawn` is on, "Type" on a live session in a tmux pane
   while `send` is on (both `USER_ONLY`), each command's state, and the rotation's Remote Control
-  chips; the page reads the commands again every `TMUX_POLL_MS` while one waits for fleetd. Mocks
-  `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`; `ranTmuxCommand`,
-  `refuseTmux`).
+  chips; `components/fleet/useFleetTmux.ts` reads the commands again every `TMUX_POLL_MS` while
+  one waits for fleetd. The session page's Context tab uses the same hook and controls, plus
+  "Start Remote Control" (`RemoteControlControl`, a send of `/remote-control`), only where core
+  would take the send (`SessionContext.tsx` `controlsBlocked`, from the read's `send` and
+  `commandable`). Mocks `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`;
+  `ranTmuxCommand`, `refuseTmux`, `putInTmux`, `notAPerson`).
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows

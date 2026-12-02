@@ -18,12 +18,17 @@ four tabs:
 - **Context** ([#9518](https://github.com/eh-homelab/ScadBuddy/issues/9518)): for each machine
   the session ran on, the machine (a link to the Fleet page), the directory, the repository,
   branch and head (links to GitHub when the remote is a GitHub one), the config dir, the login
-  in it, and when the machine first and last saw the session. Under it, the rotations of that
-  config dir on that machine, the latest first: when, from which login to which, why, whether
-  the rotation was verified, and this session's result of the continue check. The Remote
-  Control (`/rc`) results after a rotation show as "not yet recorded": core does not record
-  them yet. The Send and `/rc` controls ([#9427](https://github.com/eh-homelab/ScadBuddy/pull/9427))
-  go at the top of this tab.
+  in it, its tmux pane, and when the machine first and last saw the session. Under it, the
+  rotations of that config dir on that machine, the latest first: when, from which login to
+  which, why, whether the rotation was verified, this session's result of the continue check,
+  and what fleetd did with `/remote-control` for it after the rotation
+  ([#9427](https://github.com/eh-homelab/ScadBuddy/pull/9427)). A live session in a tmux pane has
+  "Type" and "Start Remote Control" at the top (`TmuxControls`). Both go through core's
+  `tmux-send`, so they keep its rules: the setting `fleet_tmux_send`, the person check, the
+  length limit and the audit. "Start Remote Control" types `/remote-control`. The tab shows a
+  control only where core would take the send. Otherwise it says why: the caller is not a person
+  signed in themselves (core's tmux routes take no anonymous allowance and no token), the session
+  ended or is in no pane, the setting is off, or the machine is not one the person may command.
 
 ## How it works
 
@@ -45,8 +50,12 @@ four tabs:
    name, kind and last 4 characters only (never a secret; an agent-only credential is named by
    its id alone), and the latest rotations of the host's config dir (`fleet_rotations`, through
    `fleet.CloseStale`), each with this session's entry of the rotation's check. The Context tab
-   draws it (`components/fleet/session/SessionContext.tsx`).
-5. After each commit core publishes `fleet.session_files` on the topic
+   draws it (`components/fleet/session/SessionContext.tsx`), with each rotation's
+   `remote_control` entry for this session and the host's `tmux_pane`.
+5. The tab reads core's `GET /api/v1/fleet/tmux` (`components/fleet/useFleetTmux.ts`, shared with
+   the Fleet page) at start and on each signal: the send setting, `commandable` (the machines
+   the person may command) and the commands, read again while one waits for fleetd.
+6. After each commit core publishes `fleet.session_files` on the topic
    `fleet:session:<session_id>`. The page follows that topic on the realtime socket
    (`useSubscription`) and reads on from its last cursor.
 
@@ -59,14 +68,13 @@ four tabs:
 
 ## Tests
 
-- Core: `tools/go/core/internal/fleet/sessionlog_test.go`, `tools/go/core/internal/realtime/fleet_test.go` and `tools/go/core/fleet_session_test.go` (the last needs `SCADBUDDY_TEST_DATABASE_URL`).
+- Core: `tools/go/core/internal/fleet/sessionlog_test.go`, `tools/go/core/internal/realtime/fleet_test.go`, `tools/go/core/fleet_session_test.go` and `tools/go/core/fleet_tmux_test.go` (the last two need `SCADBUDDY_TEST_DATABASE_URL`).
 - Frontend: `frontend/src/pages/FleetSessionPage.test.tsx`,
   `frontend/src/components/fleet/session/sessionView.test.ts`; mocks
-  `frontend/src/mocks/features/fleetSession.ts`.
+  `frontend/src/mocks/features/fleetSession.ts` and `fleetTmux.ts` (`putInTmux`, `notAPerson`).
 
 ## Open
 
-- The Send and `/rc` controls, and the `/rc` results (#9427).
 - The machine link opens the Fleet page unfiltered: the Fleet page keeps its machine filter in
   its state, not in the address.
 - A transcript rewritten as a new generation is counted again in the touches.

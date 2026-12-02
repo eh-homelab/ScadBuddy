@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 import { resetRealtime } from '../lib/realtime'
 import { FLEET_SESSION_ID, appendFleetSessionEvents, setPendingChunks } from '../mocks/features/fleetSession'
+import { notAPerson, putInTmux, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { renderPage } from '../test/utils'
 import { FleetSessionPage } from './FleetSessionPage'
 
@@ -113,17 +114,63 @@ it('shows the session’s context: machine, directory, branch, login and the con
   expect(within(facts).getByRole('link', { name: '8ce854ae8' })).toHaveAttribute('href', 'https://github.com/eh-homelab/ScadBuddy/commit/8ce854ae8d2a3f1b0c9e7d6a5b4c3d2e1f0a9b8c')
   expect(screen.getByRole('link', { name: 'newoldboy' })).toHaveAttribute('href', '/fleet')
 
-  const rotations = within(screen.getByRole('list', { name: 'Rotations on newoldboy' })).getAllByRole('listitem')
+  // Each rotation is a direct item; its Remote Control chips are a list of their own.
+  const rotations = [...screen.getByRole('list', { name: 'Rotations on newoldboy' }).children] as HTMLElement[]
   expect(rotations).toHaveLength(2)
   expect(rotations[0]).toHaveTextContent('Work Team …42ab')
   expect(rotations[0]).toHaveTextContent('to')
   expect(rotations[0]).toHaveTextContent('Home Max …7d1e')
   expect(rotations[0]).toHaveTextContent('rate_limit')
   expect(rotations[0]).toHaveTextContent('This session: Passed')
+  expect(within(rotations[0]!).getByRole('list', { name: 'Remote Control' })).toHaveTextContent('This session Remote Control typed')
   expect(rotations[1]).toHaveTextContent('No login')
   expect(rotations[1]).toHaveTextContent('Not verified')
   expect(rotations[1]).toHaveTextContent('This session was not told')
-  expect(screen.getByText(/Remote Control \(\/rc\) results after a rotation: not yet recorded/)).toBeInTheDocument()
+  expect(rotations[1]).toHaveTextContent('No Remote Control result for this session')
+  // The send setting starts off: no control, and the reason.
+  expect(await screen.findByText(/Typing into sessions is off/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Type into session/ })).not.toBeInTheDocument()
+})
+
+const label = FLEET_SESSION_ID.slice(0, 8)
+
+it('types into the session’s tmux pane and starts Remote Control there, through the send route', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Context' }))
+  await user.click(await screen.findByRole('button', { name: `Start Remote Control in session ${label} on newoldboy` }))
+  await waitFor(() => expect(tmuxCommands()).toHaveLength(1))
+  expect(tmuxCommands()[0]).toMatchObject({ kind: 'send', session_id: FLEET_SESSION_ID, text_length: '/remote-control'.length })
+
+  await user.click(screen.getByRole('button', { name: `Type into session ${label} on newoldboy` }))
+  const dialog = await screen.findByRole('dialog')
+  await user.type(within(dialog).getByLabelText('Text'), 'keep going')
+  await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+  expect(await screen.findByText('10 characters: waiting for fleetd')).toBeInTheDocument()
+  expect(tmuxCommands()).toHaveLength(2)
+})
+
+it('shows no control that core would refuse, and says why', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  refuseTmux()
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Context' }))
+  expect(await screen.findByText(/Only the person whose token registered this machine/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Start Remote Control/ })).not.toBeInTheDocument()
+})
+
+it('shows no control to a caller that is not a person signed in themselves', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  notAPerson()
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Context' }))
+  expect(await screen.findByText(/needs you signed in yourself/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Type into session/ })).not.toBeInTheDocument()
+  // The context itself still shows.
+  expect(screen.getByLabelText('Context on newoldboy')).toHaveTextContent('/home/elan/.claude')
 })
 
 it('says the session is not found when it is not the reader’s', async () => {
