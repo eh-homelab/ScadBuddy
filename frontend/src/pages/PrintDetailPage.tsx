@@ -253,8 +253,8 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
               {/* #1860 — say why there is none, rather than leave the section out. */}
               <p className="text-[13px] text-muted-foreground" data-testid="print-provenance">
                 {print.imported
-                  ? // #4698 — a print a person linked to the model, from the file they chose.
-                    `Imported onto ${print.imported.slug} from ${IMPORT_SOURCE[print.imported.source]} ${print.imported.filename}. ScadBuddy did not print it, so there are no parameters.`
+                  ? // #4698 — a print a person linked to the model or library file, from the file they chose.
+                    `Imported${importedOnto(print)} from ${IMPORT_SOURCE[print.imported.source]} ${print.imported.filename}. ScadBuddy did not print it, so there are no parameters.`
                   : print.library_file_id !== null
                     ? 'Printed from a Bambuddy library file, not a ScadBuddy template: there is no template, revision or parameters.'
                     : 'The ScadBuddy output this print came from is not known.'}
@@ -787,6 +787,16 @@ const IMPORT_SOURCE: Record<NonNullable<PrintDetail['imported']>['source'], stri
   archive_source: "the archive's slicer project",
   library: 'the library file',
   printer: "the printer's file",
+}
+
+/** #8296 — what an import linked the print to: its model, or its library file (#6394). */
+function importedOnto(print: PrintDetail): string {
+  const imported = print.imported
+  if (!imported) return ''
+  if (imported.slug !== null) return ` onto ${imported.slug}`
+  const fileId = imported.library_file_id ?? print.library_file_id
+  if (fileId === null) return ''
+  return ` onto the library file ${print.library_file_name ?? `#${fileId}`}`
 }
 
 function ProvenanceSection({ provenance }: { provenance: NonNullable<PrintDetail['provenance']> }) {
