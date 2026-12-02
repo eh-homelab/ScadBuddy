@@ -104,8 +104,8 @@ terms call on another item, is 409 `wrong_counting`. The term's end and its noti
 The new problem codes replace phase 2's (R-K1-23): `item_not_counted` became
 `step_not_applicable`, `wrong_tracking` became `wrong_counting`, and a consume of a durable
 is `handler_not_built`. `unit_installed` stays. Since K3 (#9006) Go makes filament items and
-their offers, so it answers no `filament_item_refused`; Python answers it only from its stock
-reads (`inventory/stock.py` `_item`). A filament item's receive step is `filament.receive`
+their offers, so it answers no `filament_item_refused`; the tests' stand-in for Go answers it
+from its stock reads (`tests/support/python_stock.py` `_item`). A filament item's receive step is `filament.receive`
 (`handlers/filament_receive.go`): `receive.units`, then one spool per unit in the same
 transaction, of the item's spool type, at its label grams, with `cost_per_kg` the unit's cost
 over those grams (`store/spools.go` `CreateSpool`, a port of `filament/spools.py`
@@ -307,8 +307,8 @@ unit and move, and the orders reach it through Temporal workflows
 below are phase 2's, which Go ported; the Python names in them (`StockStore`, `take`,
 `lock_items`, `count_item`, `_open_lots`) are phase 2's code. It lives now only in
 `backend/tests/support/python_stock.py`, the tests' stand-in for Go; `inventory/stock.py`
-keeps `estimate_unit_cost` and `PartsMoved`. The line numbers below are in that file unless
-they name another.
+keeps only the stock errors. What stock costs is Go's (see "What stock costs" below). The
+line numbers below are in `python_stock.py` unless they name another.
 
 A **move** (`stock_moves`) is the only thing that changes stock. Its `qty` is signed. Its
 kinds are `receive`, `use`, `return`, `adjust`, `produce`, `transfer`, `sell`, `retire` and
@@ -316,7 +316,7 @@ kinds are `receive`, `use`, `return`, `adjust`, `produce`, `transfer`, `sell`, `
 both (`stock_moves_one_holder`).
 
 - **FIFO.** `StockStore.take` takes from the lots in receive order (`stock_lots_fifo`;
-  `inventory/stock.py:108` `_fifo`). A move that names a lot takes that lot first. If the lot
+  `python_stock.py` `_fifo`). A move that names a lot takes that lot first. If the lot
   holds less, the rest spills FIFO into the other lots. A named lot with nothing on hand is
   409 `lot_empty` (R-P2-14). A shortfall goes on the newest lot at its cost and sets
   `needs_review`. An item with no lot opens a zero-cost `adjustment` lot of unknown cost
@@ -353,6 +353,36 @@ Routes: `GET/POST /inventory/items/{id}/lots`, `GET/PATCH /inventory/lots/{id}`,
 units with `POST /inventory/units/{id}/status`, and `GET /inventory/moves`
 (`api/inventory_stock.py`).
 
+### What stock costs (`costing`, #9301)
+
+Go's `tools/go/core/internal/costing/stock.go` holds the stock rule; the store's confirm,
+amend, receive, take, estimate, re-cost and item reads call it, and Python reaches it
+through the `inventory.Cost` activity (`Pricer.line_costs`, `Pricer.moved`,
+`Pricer.parts_unit_costs`). A figure in minor units is `numeric(20,6)`:
+
+- **A move's amount** is `round(qty * unit_cost_minor, 6)`, half away from zero
+  (`costing.Amount`), the figure the `stock_moves_amount` check holds.
+- **A lot received at a total** costs the total over its quantity, rounded once to 6
+  places (`costing.UnitCost`).
+- **A take, and the estimate** (Go's `/items/{item_id}/estimate` read) charge the amount
+  of each known part over the quantity (`costing.TakeCost`). The known share is kept, and
+  an unknown part sets `cost_unknown`.
+- **An item's stock value** (`stock_value_minor`) is the amount of each lot with stock on
+  hand, each rounded once, then summed (`costing.StockValues`). A `unit` item's value is
+  the cost of its units in stock. A filament item's value is 0 here: its spools are valued
+  by their own rule.
+- **An invoice line's unit cost** is its allocated cost over the units it received
+  (`received_units`, else quantity times pack size), rounded once to 4 places, half to even
+  (`costing.LineUnitCost`); a confirm stores it at 6 places in minor units
+  (`costing.LineUnitCostMinor`). The spool page shows it, and reads "unit cost unknown" when
+  Go does not answer.
+
+One cost formula stays in SQL: `filament_spool_rule_cost`, which the spool triggers use to
+restate a spool's own `cost_per_kg` at its label grams as its unit's minor cost, in the
+spool writer's own transaction. Moving it to Go would leave a unit at its old cost until Go
+wrote the new one. `costing/stock_test.go` `TestTheSpoolRuleCostSQLKeepsItsTable` pins its
+values.
+
 ### Unknown and foreign costs
 
 A lot's cost is *unknown* when nobody gave one (`cost_unknown`, unit cost 0). A lot received
@@ -378,13 +408,17 @@ an item `fulfilled`, it takes each part from the lots (`parts.used`). `unfulfil_
 each use back at its own cost (`parts.returned`). No cost entry is written (see
 [orders-and-quotes.md](orders-and-quotes.md)).
 
-Job cost reads the moves. `PartsMoved` (`inventory/stock.py:186`) is `-sum(amount_minor)`
-of the known-cost `use` and `return` moves, and `unknown` is true for a `use` of unknown
-cost that no `return` names (R-P2-19). The figure is `Margin.parts_minor` (on `ItemCost` too)
-(`backend/scadbuddy/orders/costs.py:183`). Job cost and the profit report share one reader
-(R-P2-31). The quote estimate prices parts at what a FIFO take would cost now
-(`estimate_unit_cost`, Ruling 10); it returns the cost of the known share and
-`parts_unknown` (R-P2-29), and it is 0 and unknown outside the shop currency (R-P2-33).
+Job cost reads the moves through Go. `costing.PartsCost` is `-sum(amount_minor)` of the
+known-cost `use` and `return` moves, and `unknown` is true for a `use` of unknown cost that
+no `return` names (R-P2-19); `costing.Moved` answers it in whole minor units with the shop's
+currency. Job cost asks it once (`Pricer.moved`) for the order items that have such a move,
+and when Go does not answer their parts are unknown and 0. The figure is
+`Margin.parts_minor` (on `ItemCost` too) (`backend/scadbuddy/orders/costs.py`
+`_item_cost`). Job cost, the profit report and a re-cost (`costing.ReadMoves`) share one
+reader (R-P2-31). The quote estimate prices parts at what a FIFO take would cost now
+(`costing.PartsCosts`, `Lifecycle.parts_unit_costs`, Ruling 10); it returns the cost of the
+known share and `parts_unknown` (R-P2-29), it is 0 and unknown outside the shop currency
+(R-P2-33), and it is 0 and unknown when Go does not answer.
 The filament precedence in job cost (D7) is phase 3.
 
 ### Nothing reaches Bambuddy (D16)

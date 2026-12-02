@@ -50,6 +50,12 @@ print dialog's remembered choices starts none.
   not answer within `COST_READ_SCHEDULE_TO_CLOSE` (`backend/scadbuddy/inventory/core_client.py`),
   the read still answers: every value is null and the response says
   `value_unknown: true`, and the gauge has no series rather than a wrong 0.
+- **A spool's invoice line shows Go's unit cost** (#9301). The spool page's Invoice row
+  gives the line it was bought on and what one unit of it cost: the line's allocated cost
+  over the units it received, 4 places, half to even (`costing.LineUnitCost`, asked through
+  `Pricer.line_costs`). When Go does not answer, `unit_cost` is null and the page reads
+  "unit cost unknown". The rule for stock costs is in
+  [inventory.md](inventory.md#what-stock-costs-costing-9301).
 - **One filament's cost** comes from all its unarchived spools. The setting
   `price_book_spool_cost` selects the rule:
   - `average` (the default): the average of the spool costs, weighted by the grams left on

@@ -97,12 +97,14 @@ takes each part from its lots FIFO; `unfulfil_item` gives each use back at its o
 (`inventory.GiveBack`). Both run in the `FulfilOrderItem` workflow
 (`backend/scadbuddy/workflows/order_stock.py`, #6949 K1 Task 16).
 
-Job cost has a `parts` part, `Margin.parts_minor`, which `ItemCost` inherits (`backend/scadbuddy/orders/costs.py:183`).
+Job cost has a `parts` part, `Margin.parts_minor`, which `ItemCost` inherits (`backend/scadbuddy/orders/costs.py` `_item_cost`).
 It is read from `stock_moves`, not from cost entries: the migration deleted the `part:` cost
-entries that the moves replace (Ruling 3). A `use` of unknown cost that nothing returned
-makes the figure unknown (R-P2-19). The profit report reads the same figure (R-P2-31). The
-quote estimate prices parts at what a FIFO take would cost now and returns `parts_unknown`
-(R-P2-29). More in [inventory.md](inventory.md).
+entries that the moves replace (Ruling 3). Go's costing prices it (`costing.Moved`, asked
+once per read through `Pricer.moved`, #9301). A `use` of unknown cost that nothing returned
+makes the figure unknown (R-P2-19), and so does Go not answering. The profit report reads
+the same figure (R-P2-31). The quote estimate prices parts at what a FIFO take would cost
+now (`costing.PartsCosts`) and returns `parts_unknown` (R-P2-29), which is true when Go does
+not answer. More in [inventory.md](inventory.md#what-stock-costs-costing-9301).
 
 ## Code
 
