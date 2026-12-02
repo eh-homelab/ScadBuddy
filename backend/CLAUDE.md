@@ -767,7 +767,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   2026-11-20, BambuStudio 02.08.02.61). It keeps its tower unless the target's extruders cannot reach it, it stands on
   its plate's objects' box (#3770), or the print asks for "No sparse layers" and the tower
   is inside that keep-out or rod band of them (#6735, `send.Target.no_sparse_layers`); the tower is judged at the size the slice builds,
-  `tower_footprint` with the file's filaments and rib wall (`towers_within_reach`, in
+  `tower_footprint` with each plate's own filaments (`send.plate_filaments`; every filament the file lists when a plate's cannot be read) and the file's rib wall (`towers_within_reach`, in
   `bambuddy/send.py` `_laid_out_for`). A sliced file, another
   slicer's, or one past the caps (`layout_of` `as_is`) prints as it is. The headless CLI
   draws no plate covers (its GLFW is Wayland-only) and copies the input's (#6170).

@@ -683,8 +683,10 @@ def _tower_on(corner: tuple[float, float], tower: TowerFootprint, objects: Rect)
 
 
 def file_tower(settings: dict[str, object]) -> TowerSettings:
-    """The tower an author's file asks for (#6735): every filament it lists (the plate's
-    own are not read, so this is the largest), its ``prime_tower_rib_wall`` (on unless
+    """The tower an author's file asks for (#6735): every filament it lists (the largest;
+    ``towers_within_reach``, ``tower_check.judge_towers`` and plate fit put a plate's own
+    count from ``plate_filaments`` in its place wherever they can read it), its
+    ``prime_tower_rib_wall`` (on unless
     it states ``"0"``) and ``prime_tower_width``, with "No sparse layers" off.
 
     These are the file's own keys. A native slice loads the process preset with
