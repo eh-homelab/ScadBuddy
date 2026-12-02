@@ -414,8 +414,11 @@ public static partial class DeviceProtocol
 	/// <summary>What the phone's screen says after "Write over it".</summary>
 	public const string OverwriteTapAgain = "Lift the tag and tap the same tag again to write it.";
 
-	/// <summary>What an nfc.write would replace on a tag (#8068).</summary>
-	public enum WriteHolds { None, OpenPrintTag, OtherData }
+	/// <summary>
+	/// What an nfc.write would replace on a tag (#8068). <c>RawData</c> (#9566): the tag reads as
+	/// blank, but its memory holds data outside an NDEF message (<see cref="TagMemory"/>).
+	/// </summary>
+	public enum WriteHolds { None, OpenPrintTag, OtherData, RawData }
 
 	/// <summary>The OpenPrintTag record's media type (tools/go/core/internal/openprinttag <c>MediaType</c>).</summary>
 	public const string OpenPrintTagMedia = "application/vnd.openprinttag";
@@ -426,21 +429,29 @@ public static partial class DeviceProtocol
 	/// the records to write, read the same way, as JSON. A blank tag (no record, or only empty ones)
 	/// and a tag that already holds the records to write are <c>None</c>. Core sends records only, so
 	/// the app cannot know which spool a record is of: any other record is data the write replaces.
+	/// A blank tag whose raw memory holds other data (<paramref name="rawData"/>,
+	/// <see cref="TagMemory.HoldsRawData"/>) is <c>RawData</c> (#9566).
 	/// </summary>
-	public static WriteHolds WriteGuard(JsonArray records, string wanted)
+	public static WriteHolds WriteGuard(JsonArray records, string wanted, bool rawData = false)
 	{
 		if (records.ToJsonString() == wanted) return WriteHolds.None;
 		static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 		var held = records.Where(r => r is not JsonObject o || Str(o["recordType"]) != "empty").ToList();
-		if (held.Count == 0) return WriteHolds.None;
+		if (held.Count == 0) return rawData ? WriteHolds.RawData : WriteHolds.None;
 		var openPrintTag = held.Any(r => r is JsonObject o && string.Equals(Str(o["mediaType"])?.Trim(), OpenPrintTagMedia, StringComparison.OrdinalIgnoreCase));
 		return openPrintTag ? WriteHolds.OpenPrintTag : WriteHolds.OtherData;
 	}
 
-	/// <summary>The question the phone's screen asks, with the buttons "Write over it" and "Keep the tag", when a tag holds data.</summary>
-	public static string OverwriteAsk(WriteHolds holds) =>
-		(holds == WriteHolds.OpenPrintTag ? "This tag holds OpenPrintTag data." : "This tag holds data that the write would replace.") +
-		" Its backup is kept. Write over it, or keep the tag as it is?";
+	/// <summary>
+	/// The question the phone's screen asks, with the buttons "Write over it" and "Keep the tag", when a tag holds data.
+	/// The backup holds the tag's records only, so for <c>RawData</c> it says the backup does not keep that data.
+	/// </summary>
+	public static string OverwriteAsk(WriteHolds holds) => holds switch
+	{
+		WriteHolds.OpenPrintTag => "This tag holds OpenPrintTag data. Its backup is kept.",
+		WriteHolds.RawData => "This tag holds data outside an NDEF message, maybe another app's. Its backup does not keep that data.",
+		_ => "This tag holds data that the write would replace. Its backup is kept.",
+	} + " Write over it, or keep the tag as it is?";
 
 	/// <summary>The error of an nfc.write whose deadline came: what its last tap was says why.</summary>
 	public static string WriteTimedOut(WriteTap last) => last switch

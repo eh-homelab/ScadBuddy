@@ -325,9 +325,10 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 	/// (command 0x60; byte 6 of the reply is the storage size: 0x0F NTAG213, 144 bytes of user
 	/// memory, 0x11 NTAG215, 504, 0x13 NTAG216, 888; NXP NTAG213/215/216 data sheet,
 	/// https://www.nxp.com/docs/en/data-sheet/NTAG213_215_216.pdf). A tag that does not answer
-	/// GET_VERSION has no chip name.
+	/// GET_VERSION has no chip name. <c>raw_memory</c> (#9566) is what the raw memory of a tag whose
+	/// records read as blank holds (<see cref="TagMemory.Name"/>), null when it was not checked.
 	/// </summary>
-	static JsonObject InfoOf(Tag tag, int? maxSize, bool? writable)
+	static JsonObject InfoOf(Tag tag, int? maxSize, bool? writable, RawMemory? raw = null)
 	{
 		var (chip, userBytes) = ChipOf(tag);
 		return new JsonObject
@@ -337,6 +338,7 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			["user_bytes"] = userBytes,
 			["max_ndef_bytes"] = maxSize,
 			["writable"] = writable,
+			["raw_memory"] = raw is { } r ? TagMemory.Name(r) : null,
 		};
 	}
 
@@ -461,23 +463,36 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		// A Tag has one connected technology at a time: close Ndef before MifareClassic connects,
 		// and before a write or the next read connects again.
 		finally { Close(ndef); }
-		if (isNfcV && records.Count == 0)
+		// #9566: what the tag's raw memory holds, when its records read as blank (TagMemory).
+		RawMemory? raw = null;
+		var rawRead = isNfcV && records.Count == 0;
+		if (rawRead)
 		{
 			// No NDEF message from Android: the raw blocks (READ MULTIPLE, else READ SINGLE BLOCK,
 			// each tried again), and the message in them.
 			try
 			{
-				var raw = NfcVTag.ReadNdef(tag);
-				foreach (var record in raw?.GetRecords() ?? []) records.Add(NdefWire.Parse(record));
-				if (raw is not null) ndefFailed = false;
+				var memory = NfcVTag.ReadRaw(tag);
+				raw = TagMemory.OfNfcV(memory);
+				if (NfcVMemory.NdefMessageOf(memory) is { Length: > 0 } bytes)
+				{
+					NdefMessage? message = null;
+					// A message Android cannot parse is no valid NDEF: other data.
+					try { message = new NdefMessage(bytes); }
+					catch (Exception) { raw = RawMemory.Data; }
+					foreach (var record in message?.GetRecords() ?? []) records.Add(NdefWire.Parse(record));
+					if (message is not null) ndefFailed = false;
+				}
 			}
 			catch (Exception error) { Android.Util.Log.Info("ScadBuddyNfc", $"nfcv raw read failed: {error.GetType().Name}"); }
 			if (ndefFailed) progress?.Lost(0, "ndef: the NFC-V tag's NDEF and raw reads failed");
 		}
+		// The raw read above answers for an NFC-V tag; any other tag whose records read as blank is read now.
+		if (!rawRead && !isClassic && !ndefFailed && TagMemory.ReadsBlank(records)) raw = RawCheck(tag, isNfcV);
 		if (!isClassic && !ndefFailed) progress?.Found(Convert.ToHexString(uid), TechOf(tag), 0, 0);
 		if (isClassic) mifare = ReadClassic(tag, uid, out resumed, out retries, out of, progress);
 		Android.Util.Log.Info("ScadBuddyNfc",
-			$"read {Convert.ToHexString(uid)} techs={string.Join(',', techs.Select(t => t.Split('.').Last()))} records={records.Count} " +
+			$"read {Convert.ToHexString(uid)} techs={string.Join(',', techs.Select(t => t.Split('.').Last()))} records={records.Count} raw={(raw is null ? "none" : TagMemory.Name(raw.Value))} " +
 			(mifare is null ? "mifare=none" : $"blocks={mifare["blocks"]!.AsArray().Count} refused={mifare["refusedSectors"]!.ToJsonString()} retries={retries} error={mifare["error"]?.ToString() ?? "none"}"));
 		Record(span, started, techs, records.Count, isClassic, ndefFailed, resumed, retries, mifare);
 		// A device call's read shows its progress on the call's screen instead.
@@ -492,8 +507,51 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		}
 		var reading = new JsonObject { ["type"] = "reading", ["serialNumber"] = serial, ["records"] = records };
 		if (mifare is not null) reading["mifare"] = mifare;
-		else reading["tag"] = InfoOf(tag, maxSize, writable);
+		else reading["tag"] = InfoOf(tag, maxSize, writable, raw);
 		return reading;
+	}
+
+	/// <summary>
+	/// #9566: what the user memory of a tag whose records read as blank holds (<see cref="TagMemory"/>):
+	/// an NFC-V tag's blocks, or an NTAG or Ultralight tag's pages. Null for any other tag, and when
+	/// the memory does not read.
+	/// </summary>
+	static RawMemory? RawCheck(Tag tag, bool isNfcV)
+	{
+		try
+		{
+			if (isNfcV) return TagMemory.OfNfcV(NfcVTag.ReadRaw(tag));
+			if (tag.GetTechList()?.Contains("android.nfc.tech.MifareUltralight") != true) return null;
+			return ReadUltralight(tag);
+		}
+		catch (Exception error)
+		{
+			Android.Util.Log.Info("ScadBuddyNfc", $"raw memory not read: {error.GetType().Name}");
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// An NTAG or Ultralight tag's user memory: READ answers 4 pages (16 bytes) from the page asked.
+	/// Page 3 is the capability container, and the user memory starts at page 4 (NXP NTAG213/215/216
+	/// data sheet, https://www.nxp.com/docs/en/data-sheet/NTAG213_215_216.pdf, "Memory organization").
+	/// </summary>
+	static RawMemory ReadUltralight(Tag tag)
+	{
+		MifareUltralight? ultralight = null;
+		try
+		{
+			ultralight = MifareUltralight.Get(tag) ?? throw new InvalidOperationException("no MifareUltralight");
+			ultralight.Connect();
+			var first = ultralight.ReadPages(3) ?? throw new InvalidOperationException("page 3 did not read");
+			var cc = first[..4];
+			var size = TagMemory.UltralightDataBytes(cc, ultralight.Type == MifareUltralightType.UltralightC);
+			var data = new List<byte>(first[4..]);
+			for (var page = 7; data.Count < size; page += 4)
+				data.AddRange(ultralight.ReadPages(page) ?? throw new InvalidOperationException($"page {page} did not read"));
+			return TagMemory.OfUltralight(cc, [.. data.Take(size)]);
+		}
+		finally { Close(ultralight); }
 	}
 
 	/// <summary>The read's span attributes, metrics and OTLP log: counts and names only, never the UID or block data.</summary>

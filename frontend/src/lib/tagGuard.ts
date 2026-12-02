@@ -1,12 +1,13 @@
 /**
- * #8068 — the write guard: what a tag holds that a write would replace. A blank tag, or one that
- * holds exactly the records to write, is never guarded. Otherwise the tag holds OpenPrintTag
- * data, another spool's record, or data in another format, and the person confirms the write
- * first (plan `docs/superpowers/plans/2026-12-02-tag-write-guard.md`).
+ * #8068 — the write guard: what a tag holds that a write would replace. A tag that holds exactly
+ * the records to write is never guarded. A tag that holds OpenPrintTag data, another spool's
+ * record, or data in another format needs the person's confirmation first (plan
+ * `docs/superpowers/plans/2026-12-02-tag-write-guard.md`). A tag that reads as blank needs it
+ * only when the ScadBuddy app found other data in its raw memory (#9566, `blankCheck`).
  */
 import type { Resolved, TagReadResult } from '../api/filament'
 import { codeLabel } from './resolvedCode'
-import { decodeText, sameRecords, type WireRecord } from './webNfc'
+import { decodeText, sameRecords, type Reading, type WireRecord } from './webNfc'
 
 /** The OpenPrintTag record's media type (`tools/go/core/internal/openprinttag` `MediaType`). */
 const OPENPRINTTAG = 'application/vnd.openprinttag'
@@ -20,6 +21,11 @@ export type TagHolds =
   | { kind: 'unbound_spool' }
   /** Any other record: `names` is the thing a code in it opens ("Place L-4"), null for none. */
   | { kind: 'other_format'; names: string | null }
+  /**
+   * #9566: no record but empty ones, and the ScadBuddy app found other data in the tag's raw
+   * memory, outside an NDEF message (`TagInfo.raw_memory` `data`). The backup does not keep it.
+   */
+  | { kind: 'raw_data' }
 
 /** The thing whose records a write puts on the tag. A write with none (an agent's) owns no record on any tag. */
 export interface WriteTarget {
@@ -31,6 +37,24 @@ export interface WriteTarget {
 export function holdsData(records: readonly WireRecord[], written: readonly WireRecord[]): boolean {
   return records.some((one) => one.record_type !== 'empty') && !sameRecords(records, written)
 }
+
+/**
+ * #9566 — what a write can know of a tag that reads as blank (no record but empty ones), whose
+ * raw memory can hold another app's data outside an NDEF message. `raw_data`: the ScadBuddy app
+ * read the raw memory and found such data, so the guard asks. `unchecked`: the reader could not
+ * read the raw memory (Web NFC never can), so the page says it cannot check, and the write goes
+ * on. Null when the tag holds records (`tagHolds` decides), holds the records to write, or the
+ * app found the memory blank.
+ */
+export function blankCheck(now: Reading, written: readonly WireRecord[]): 'raw_data' | 'unchecked' | null {
+  if (now.records.some((one) => one.record_type !== 'empty') || sameRecords(now.records, written)) return null
+  const raw = now.tag?.raw_memory
+  if (raw === 'data') return 'raw_data'
+  return raw === 'blank' || raw === 'ndef' ? null : 'unchecked'
+}
+
+/** Whether the backup keeps what the write would replace: it holds the tag's NDEF records only. */
+export const backupKeeps = (holds: TagHolds) => holds.kind !== 'raw_data'
 
 /** Whether a record is an OpenPrintTag record. */
 export const isOpenPrintTag = (record: WireRecord) => record.media_type?.trim().toLowerCase() === OPENPRINTTAG
@@ -159,5 +183,7 @@ export function holdsText(holds: TagHolds): string {
       return 'This tag holds a spool record that no ScadBuddy spool holds.'
     case 'other_format':
       return holds.names ? `This tag holds other data: it opens ${holds.names}.` : 'This tag holds data in another format.'
+    case 'raw_data':
+      return "This tag holds data outside an NDEF message, maybe another app's."
   }
 }

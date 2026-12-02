@@ -445,7 +445,8 @@ export const nfcTools = [
       'up to 10 minutes, after which it fails with result.code no_read_back (the tag may hold the new records; its ' +
       'backup can restore it); it is never cancelled then. Either way it is done only when the tag reads back as the ' +
       'records sent; else it fails, with what the tag holds. A tag that already holds data (OpenPrintTag data, another ' +
-      "spool's record, or another format's) is written only when the person confirms it at the tag: on the page they " +
+      "spool's record, or another format's; or, as the app reads a tag's raw memory, data outside an NDEF message on a " +
+      'tag that reads as blank) is written only when the person confirms it at the tag: on the page they ' +
       'press "Write over it" and keep the same tag on the phone, or tap it again when asked; on the app they press "Write over it" and tap the same ' +
       'tag again. Else it fails and the tag keeps its data (on the app, `overwrite_not_confirmed`, or ' +
       '`overwrite_not_tapped` when they pressed "Write over it" but did not tap the tag again). A flow run, or a ' +

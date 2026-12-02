@@ -109,12 +109,30 @@ public static class NfcVTag
 		return ReadMemory(tag);
 	}
 
-	/// <summary>The NDEF message in the tag's raw memory; null when it holds none.</summary>
-	public static NdefMessage? ReadNdef(Tag tag)
+	/// <summary>
+	/// The tag's memory from block 0, for the raw check (#9566, <see cref="TagMemory.OfNfcV"/>): as far
+	/// as its capability container names it (<see cref="ReadMemory(Tag)"/>). With no container, the
+	/// blocks of one READ MULTIPLE BLOCKS chunk, up to the first block that does not read.
+	/// </summary>
+	public static byte[] ReadRaw(Tag tag)
 	{
-		var (memory, _) = ReadMemory(tag);
-		var message = NfcVMemory.NdefMessageOf(memory);
-		return message is null ? null : new NdefMessage(message);
+		var uid = tag.GetId() ?? [];
+		var v = Connect(tag);
+		try
+		{
+			var first = Block(v, uid, 0);
+			var cc = first;
+			if (cc.Length < 8 && cc.Length >= 3 && cc[2] == 0 && Send(v, NfcVMemory.ReadSingle(uid, 1)) is { } second) cc = [.. first, .. second];
+			if (NfcVMemory.MemorySize(cc) is not null) return ReadMemory(v, uid).Memory;
+			var memory = new List<byte>(cc);
+			for (var b = cc.Length / Math.Max(1, first.Length); b < NfcVMemory.ChunkBlocks; b++)
+			{
+				if (Send(v, NfcVMemory.ReadSingle(uid, b)) is not { } data) break;
+				memory.AddRange(data);
+			}
+			return [.. memory];
+		}
+		finally { Close(v); }
 	}
 
 	/// <summary>
