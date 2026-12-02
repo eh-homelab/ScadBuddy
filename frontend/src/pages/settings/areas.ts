@@ -131,16 +131,15 @@ export function pageHref({ group, page: id }: PageRef, section?: string): string
   return `/settings/${group}/${id}${section ? `#${section}` : ''}`
 }
 
-/** The page each address of the old areas opens when it names no section. */
+/**
+ * The page each address of an old area opens when it names no section. An old area whose
+ * id is a group id now (printing, library, assistant, tools, system) opens that group's
+ * first page instead, so it is not listed here.
+ */
 export const OLD_AREA_PAGE: Readonly<Record<string, PageRef>> = {
   general: { group: 'bambuddy', page: 'connection' },
-  printing: { group: 'printing', page: 'defaults' },
-  library: { group: 'library', page: 'projects' },
-  assistant: { group: 'assistant', page: 'status' },
-  tools: { group: 'tools', page: 'builtin' },
   mcp: { group: 'access', page: 'mcp' },
   audits: { group: 'access', page: 'audit-log' },
-  system: { group: 'system', page: 'server-address' },
 }
 
 /** Where the anchors of the one long page (and the assistant's old sections) now live. */

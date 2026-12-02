@@ -216,7 +216,7 @@ _NOT_NATIVE: dict[str, str] = {
     "cloud": "a Bambu Cloud user preset",
     "local": (
         "a Bambuddy local preset, which ScadBuddy no longer reads: import Bambuddy's presets"
-        " (Settings, Printing, Filament) and choose the imported one"
+        " (Settings, Bambuddy, Imports) and choose the imported one"
     ),
     "orca_cloud": "an OrcaSlicer cloud preset",
 }
@@ -453,7 +453,7 @@ def resolve(
                             message=(
                                 f"{label}'s preset for a {size} mm nozzle is Bambuddy local"
                                 f" preset {bambuddy_local[0]}, which ScadBuddy no longer reads."
-                                " Import Bambuddy's presets in Settings (Printing, Filament),"
+                                " Import Bambuddy's presets in Settings (Bambuddy, Imports),"
                                 " or pick one under Advanced."
                             ),
                         )

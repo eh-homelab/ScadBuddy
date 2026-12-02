@@ -264,8 +264,7 @@ describe('SettingsPage, live (#269)', () => {
 
 // #1307 — a link to a section (`/settings#libraries`, the assistant's Touched list) opens
 // Settings scrolled to it, once the page has loaded. #2345 — only the pane scrolls, never
-// the window, and the section stays in view while the sections above it load; #2346 — a
-// section link puts its section in the address, focuses it, and marks it current.
+// the window, and the section stays in view while the sections above it load.
 describe('SettingsPage section links (#1307, #2345, #2346)', () => {
   /**
    * jsdom lays nothing out: each section is given a top (its id's entry in `tops`, read at
@@ -438,7 +437,7 @@ describe('SettingsPage section links (#1307, #2345, #2346)', () => {
         ),
       )
       // Measured while it was folded, the section had no box; laid out, it has one, and
-      // the section nav's resize follow-up scrolls the pane there.
+      // useSectionNav's resize follow-up scrolls the pane there.
       tops['mcp-auth-mode'] = 7000
       // The waits above may together move the fake clock past SETTLE_MS; say so here
       // rather than as a scroll of 0 below (#6415).
