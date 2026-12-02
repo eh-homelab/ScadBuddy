@@ -303,8 +303,11 @@ func TestAnAmendedZeroCostLineTakesItsValues(t *testing.T) {
 			t.Fatalf("line %d: %v", i+2, pt)
 		}
 	}
-	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "25.5000" {
+	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "<nil>" {
 		t.Fatalf("type %s, book %s", cost, book)
+	}
+	if n := count(f, "filaments"); n != 0 {
+		t.Fatalf("%d price book rows", n)
 	}
 	if got := costPerKgs(f, invoice); len(got) != 3 || got[2] != "0.0000" {
 		t.Fatalf("%v", got)
