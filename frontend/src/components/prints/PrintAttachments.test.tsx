@@ -56,9 +56,10 @@ describe('a print’s own photos and videos (#309, #311)', () => {
     ])
     const added = await within(section).findByRole('list', { name: 'Added photos and videos' })
     await waitFor(() => expect(within(added).getAllByRole('listitem')).toHaveLength(2))
+    // The two uploads run at once, so either can be given the first id.
     expect(within(added).getByRole('img', { name: 'desk.png' })).toHaveAttribute(
       'src',
-      '/api/v1/prints/35/attachments/1/file',
+      expect.stringMatching(/^\/api\/v1\/prints\/35\/attachments\/\d+\/file$/),
     )
     expect(within(added).getByLabelText('spin.mp4', { selector: 'video' })).toBeInTheDocument()
     const files = screen.getByRole('region', { name: 'Files' })
