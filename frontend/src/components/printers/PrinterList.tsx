@@ -1,4 +1,5 @@
 import { Link } from 'react-router'
+import type { PrinterNow } from '../../api/types'
 import { ACTIVITY, lastSeen, type NowCard } from '../prints/nowCards'
 import { plateWarningShown } from '../prints/PlateWarning'
 import { cn } from '@/lib/utils'
@@ -16,7 +17,7 @@ export function needsAttention(card: NowCard): boolean {
   )
 }
 
-const DOT: Record<string, string> = {
+const DOT: Record<PrinterNow['activity'], string> = {
   printing: 'bg-primary',
   paused: 'bg-warn',
   idle: 'bg-muted-foreground',

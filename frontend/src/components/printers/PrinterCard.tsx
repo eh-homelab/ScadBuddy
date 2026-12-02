@@ -50,24 +50,15 @@ function nozzleText(nozzle: NozzleView, twoNozzles: boolean): string {
 export function PrinterCard({
   card,
   onSlot,
-  onSettled,
   onView,
 }: {
   card: NowCard
   onSlot: (target: SlotTarget) => void
-  /** Called once, when the first read of the slots leaves `loading`. */
-  onSettled?: (printerId: string) => void
   /** Called with each view of the slots the card shows, so an open slot dialog follows it. */
   onView?: (printerId: string, view: AmsView) => void
 }) {
   const { printer } = card
   const { read, refresh, wrote } = usePrinterAms(printer.id)
-  const settled = useRef(false)
-  useEffect(() => {
-    if (read.state === 'loading' || settled.current) return
-    settled.current = true
-    onSettled?.(printer.id)
-  }, [read.state, onSettled, printer.id])
   const id = printerCardId(printer.id)
   // Not `${id}-name`: a registry id may hold a space, which aria-labelledby reads as two ids.
   const headingId = useId()

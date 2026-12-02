@@ -27,7 +27,7 @@ function liveTarget(opened: SlotTarget, view: AmsView | undefined): SlotTarget {
   return view && unit && slot ? { ...opened, view, unit, slot } : opened
 }
 
-/** The registry id an old `#printer-<id>` address names; `null` with no such hash or one that does not decode. */
+/** The registry id a `#printer-<id>` address names; `null` with no such hash or one that does not decode. */
 function legacyTarget(hash: string): string | null {
   const element = hashTarget(hash)
   const prefix = printerCardId('')
@@ -40,7 +40,7 @@ function legacyTarget(hash: string): string | null {
  * and the filament in each slot (`PrinterCard`). The address `/printers/<id>` selects a
  * printer; with none, a wide screen shows the first printer that needs attention, else the
  * first, and a narrow one shows the list alone. Only the selected card is drawn, so only its
- * camera plays. An old `#printer-<id>` address (the strip's "Slots" link) goes to
+ * camera plays. A `#printer-<id>` address (the strip's "Slots" link) goes to
  * `/printers/<id>`. A swatch opens the slot's dialog (`SlotDialog`).
  */
 export function PrintersPage() {

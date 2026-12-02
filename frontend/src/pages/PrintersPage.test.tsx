@@ -272,6 +272,47 @@ it('drops the camera when the selected printer leaves the read', async () => {
   expect(screen.getByTestId(`printer-row-${GARAGE}`)).toBeInTheDocument()
 })
 
+it('keeps a selected printer the read lost or failed as a stale card, with no camera', async () => {
+  const live = (id: string, name: string, stale: string | null = null) =>
+    asCard({ ...PRINTERS_NOW[2]!, id, name, camera_live: true, activity: 'idle' }, stale)
+  strip.now = { cards: [live(H2C, 'One'), live(GARAGE, 'Two')], error: null }
+  const { rerender } = renderPage(<Pages />, { route: `/printers/${H2C}` })
+  await card('One')
+  expect(screen.getAllByTestId('live-player')).toHaveLength(1)
+
+  strip.now = {
+    cards: [live(H2C, 'One', 'Bambuddy did not list this printer in the last read.'), live(GARAGE, 'Two')],
+    error: 'The printers could not be read.',
+  }
+  rerender(<Pages />)
+  await waitFor(() => expect(screen.queryByTestId('live-player')).toBeNull())
+  expect(within(await card('One')).getByText(/Bambuddy did not list this printer/)).toBeInTheDocument()
+  expect(screen.getByTestId(`printer-row-${H2C}`)).toHaveAttribute('aria-current', 'page')
+  expect(screen.getByTestId(`printer-row-${GARAGE}`)).toBeInTheDocument()
+})
+
+it('shows no crash for an address with an id when no printer is listed', async () => {
+  strip.now = { cards: [], error: null }
+  renderPage(<Pages />, { route: '/printers/a-gone' })
+
+  expect(await screen.findByText('ScadBuddy knows no printers yet.')).toBeInTheDocument()
+})
+
+it("shows each row's percent, HMS count, plate warning and last seen", async () => {
+  const printing = asCard({ ...PRINTERS_NOW[1]!, id: SPARE, name: 'Busy', progress: 66.4 })
+  const hms = asCard({ ...PRINTERS_NOW[0]!, id: H2C })
+  const plate = asCard({ ...PRINTERS_NOW[2]!, id: GARAGE, name: 'Plated', awaiting_plate_clear: true })
+  const gone = asCard({ ...PRINTERS_NOW[2]!, id: 'gone', name: 'Gone' }, 'Bambuddy did not list this printer in the last read.')
+  strip.now = { cards: [printing, hms, plate, gone], error: null }
+  renderPage(<Pages />, { route: '/printers' })
+
+  await card(H2C_NAME)
+  expect(within(screen.getByTestId(`printer-row-${SPARE}`)).getByText('66%')).toBeInTheDocument()
+  expect(within(screen.getByTestId(`printer-row-${H2C}`)).getByText('2 errors')).toBeInTheDocument()
+  expect(within(screen.getByTestId(`printer-row-${GARAGE}`)).getByText('Clear the plate')).toBeInTheDocument()
+  expect(within(screen.getByTestId('printer-row-gone')).getByText(/^Last seen at/)).toBeInTheDocument()
+})
+
 it('on a narrow screen shows the list, then the printer alone with a link back', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === NARROW_QUERY,
