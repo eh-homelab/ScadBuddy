@@ -146,6 +146,41 @@ describe('SettingsSearch', () => {
     expect(control).toHaveAttribute('data-search-hit')
   })
 
+  // #9493 — on a phone the search is in a sheet that unmounts as it closes; the control it
+  // opened may mount after that, and must still be focused and marked.
+  it('focuses and marks a control that mounts after the search has unmounted', async () => {
+    const user = userEvent.setup()
+    function Late() {
+      const [there, setThere] = useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setThere(true)}>
+            Mount the control
+          </button>
+          {there && <input id="setting-render_timeout" aria-label="Late render timeout" />}
+        </>
+      )
+    }
+    function Harness() {
+      const [open, setOpen] = useState(true)
+      return (
+        <>
+          {open && <SettingsSearch sections={sections} onOpen={() => setOpen(false)} />}
+          <Late />
+        </>
+      )
+    }
+    renderSettingsSection(<Harness />, { sections })
+    await user.type(await field(), 'render timeout')
+    await screen.findByRole('listbox')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Search settings' })).toBeNull())
+    await user.click(screen.getByRole('button', { name: 'Mount the control' }))
+    const control = screen.getByLabelText('Late render timeout')
+    await waitFor(() => expect(control).toHaveFocus())
+    expect(control).toHaveAttribute('data-search-hit')
+  })
+
   it('keeps the active row inside the list when the index shrinks under the same query', async () => {
     const user = userEvent.setup()
     const two: readonly SettingsSection[] = [

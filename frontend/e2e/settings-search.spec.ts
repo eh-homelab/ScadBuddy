@@ -38,7 +38,7 @@ test.describe('settings search', () => {
 
   // A control low in a section taller than the pane stays on screen once the deep link's
   // follow has run its course (SETTLE_MS in sectionNav.ts), and the sheet closing leaves
-  // the focus on it.
+  // the focus and the search's mark on it.
   for (const [name, route] of [
     ['from another page of the same group', '/settings/library/history#git-remote'],
     ['from a page not yet mounted', '/settings/bambuddy/connection'],
@@ -52,6 +52,8 @@ test.describe('settings search', () => {
       await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0)
       const control = page.locator('#setting-render_queue_max')
       await expect(control).toBeFocused()
+      // The mark outlives the sheet, which unmounts the search as it closes.
+      await expect(control).toHaveAttribute('data-search-hit', '')
       await page.waitForTimeout(4600)
       await expect(control).toBeInViewport()
     })
