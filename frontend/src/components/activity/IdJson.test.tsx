@@ -1,0 +1,45 @@
+import { render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { describe, expect, it } from 'vitest'
+import { IdJson } from './IdJson'
+
+function show(value: unknown) {
+  return render(
+    <MemoryRouter>
+      <IdJson label="Request" value={value} />
+    </MemoryRouter>,
+  )
+}
+
+describe('IdJson', () => {
+  it('highlights keys and values', () => {
+    const { container } = show({ a: 'x', n: 1 })
+    expect(container.querySelector('[data-token="key"]')).toHaveTextContent('"a"')
+    expect(screen.getByRole('button', { name: 'Copy request' })).toBeInTheDocument()
+  })
+
+  it('links the ids it knows by shape and by key', () => {
+    show({
+      file: 'library:42',
+      output_id: 'o-1',
+      thing: 'output:o-2',
+      job_id: 'j1',
+      slice_job_id: 'j2',
+      archive_id: 7,
+      other: 'plain',
+    })
+    expect(screen.getByRole('link', { name: '"library:42"' })).toHaveAttribute('href', '/library?details=42')
+    expect(screen.getByRole('link', { name: '"o-1"' })).toHaveAttribute('href', '/edit/o-1')
+    expect(screen.getByRole('link', { name: '"output:o-2"' })).toHaveAttribute('href', '/edit/o-2')
+    expect(screen.getByRole('link', { name: '"j1"' })).toHaveAttribute('href', '/api/v1/jobs/j1')
+    expect(screen.getByRole('link', { name: '"j2"' })).toHaveAttribute('href', '/api/v1/jobs/j2')
+    expect(screen.getByRole('link', { name: '7' })).toHaveAttribute('href', '/prints/7')
+    expect(screen.queryByRole('link', { name: '"plain"' })).toBeNull()
+  })
+
+  it('links nothing in plain text that is not JSON', () => {
+    show('could not fetch')
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(screen.getByText('could not fetch')).toBeInTheDocument()
+  })
+})

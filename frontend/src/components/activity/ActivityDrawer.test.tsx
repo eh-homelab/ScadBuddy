@@ -56,13 +56,40 @@ describe('ActivityDrawer', () => {
     expect(screen.queryByText(/op-model_import/)).toBeNull()
     await user.click(screen.getByRole('switch', { name: 'Advanced' }))
     expect(await screen.findByText(/op-model_import/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Temporal/ })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'op-model_import-1' })).toHaveAttribute(
       'href',
-      expect.stringContaining('op-model_import'),
+      expect.stringContaining('/workflows/op-model_import-1'),
     )
+    expect(screen.queryByText(/Temporal UI/)).toBeNull()
     // ScadBuddy's own tools' tier and disable tables are in the Remote MCP plugins section (#2171).
     expect(screen.getByRole('link', { name: 'import_model' })).toHaveAttribute('href', '/settings/tools#remote')
-    expect(screen.getByText(/"url": "https:\/\/x"/)).toBeInTheDocument()
+    expect(screen.getByText('"https://x"')).toBeInTheDocument()
+  })
+
+  it('links the trace through the template, and shows a malformed traceparent as text', async () => {
+    const id = '4bf92f3577b34da6a3ce929d0e0e4736'
+    setMockSettings({ ...mockSettings(), trace_url_template: 'https://g/explore?q={trace_id}' } as ReturnType<typeof mockSettings>)
+    seedActivity([failedImport({ traceparent: `00-${id}-00f067aa0ba902b7-01` })])
+    const { user, unmount } = renderPage(<ActivityDrawer id="operation:o1" onClose={() => {}} />)
+    await screen.findByText('Failed')
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    expect(await screen.findByRole('link', { name: id })).toHaveAttribute('href', `https://g/explore?q=${id}`)
+    unmount()
+
+    seedActivity([failedImport({ id: 'operation:o2', traceparent: 'nonsense' })])
+    renderPage(<ActivityDrawer id="operation:o2" onClose={() => {}} />)
+    await screen.findByText('Failed')
+    expect(screen.getByRole('switch', { name: 'Advanced' })).toBeChecked()
+    expect(await screen.findByText('nonsense')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'nonsense' })).toBeNull()
+  })
+
+  it('highlights JSON keys', async () => {
+    const { user } = renderPage(<ActivityDrawer id="operation:o1" onClose={() => {}} />)
+    await screen.findByText('Failed')
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    await screen.findByText('"https://x"')
+    expect(document.body.querySelector('[data-token="key"]')).not.toBeNull()
   })
 
   it('links a remote plugin tool to Remote MCP plugins', async () => {

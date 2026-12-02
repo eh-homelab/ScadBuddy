@@ -7,6 +7,7 @@ import { formatDuration, timeAgo } from '../../lib/format'
 import { useAdvanced } from '../../lib/advanced'
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { temporalWorkflowUrl } from '../../lib/temporal'
+import { traceIdOf, traceUrl } from '../../lib/traceLink'
 import { useAsync } from '../../lib/useAsync'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -14,6 +15,7 @@ import { Label } from '@/components/ui/label'
 import { RecordDrawer } from '../records/RecordDrawer'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
+import { IdJson } from './IdJson'
 import { principalLabel } from './labels'
 import { StatusBadge } from './StatusBadge'
 
@@ -103,9 +105,7 @@ function Json({ label, value }: { label: string; value: unknown }) {
           {label}
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <pre className="max-h-72 overflow-auto rounded-lg border bg-muted/50 p-2.5 font-mono text-xs">
-            {JSON.stringify(value, null, 2)}
-          </pre>
+          <IdJson label={label} value={value} />
         </CollapsibleContent>
       </section>
     </Collapsible>
@@ -136,6 +136,8 @@ export function ActivityDrawer({ id, onClose }: Props) {
   // Simple mode's detail has no `error` (the API drops it); the source's `summary` says it in words.
   const error = errorText(detail.error) ?? (typeof detail.summary === 'string' ? detail.summary : null)
   const temporal = row ? temporalWorkflowUrl(settings, row.workflow_id) : null
+  const traceId = traceIdOf(row?.traceparent)
+  const trace = row ? traceUrl(settings, row.traceparent) : null
 
   const [closed, setClosed] = useState<Set<string>>(() => new Set())
   const toggleJson = useCallback(
@@ -193,16 +195,29 @@ export function ActivityDrawer({ id, onClose }: Props) {
             <Row label="When">{timing(row)}</Row>
             {advanced && (
               <>
-                {row.workflow_id && <Row label="Workflow">{row.workflow_id}</Row>}
-                {row.run_id && <Row label="Run">{row.run_id}</Row>}
-                {temporal && (
-                  <Row label="Temporal">
-                    <a href={temporal} target="_blank" rel="noreferrer" className={LINK}>
-                      Temporal UI ↗
-                    </a>
+                {row.workflow_id && (
+                  <Row label="Workflow">
+                    {temporal ? (
+                      <a href={temporal} target="_blank" rel="noreferrer" className={LINK}>
+                        {row.workflow_id}
+                      </a>
+                    ) : (
+                      row.workflow_id
+                    )}
                   </Row>
                 )}
-                {row.traceparent && <Row label="Trace">{row.traceparent}</Row>}
+                {row.run_id && <Row label="Run">{row.run_id}</Row>}
+                {row.traceparent && (
+                  <Row label="Trace">
+                    {trace && traceId ? (
+                      <a href={trace} target="_blank" rel="noreferrer" className={LINK}>
+                        {traceId}
+                      </a>
+                    ) : (
+                      (traceId ?? row.traceparent)
+                    )}
+                  </Row>
+                )}
                 {row.facets && Object.keys(row.facets).length > 0 && (
                   <Row label="Facets">{JSON.stringify(row.facets)}</Row>
                 )}
