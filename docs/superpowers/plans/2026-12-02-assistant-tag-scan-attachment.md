@@ -537,6 +537,7 @@ Each ruling is a decision this plan makes. "Cost if wrong" says what changes whe
 - **T2-2.** The composer's Scan sources go into `docs/features/spools-and-filament.md` in Task 8, with `frontend/CLAUDE.md`. Cost if wrong: none.
 - **T7-1.** A sent message's scan chips sit under `SentImages`, with the images and above the text, as the composer shows them. Cost if wrong: one block move in `FeedItemView.tsx`.
 - **T7-2.** The chip's swatch stays `aria-hidden`; the title names the material. Cost if wrong: an `sr-only` colour line.
+- **T8-1.** The composer keeps one scan per tag: it drops a later scan of a tag already attached (by tag id, and by read id as before) and says "This tag is already attached." Why: each scan records a new read row, so a read-id check alone never fires, and the Review Focus asks for the same tag once. Cost if wrong: a person who wants one tag from two sources gets one chip.
 - **P-5.** R2 stands: scan content reaches the model only through `filament_tag_reads`, inside the untrusted-data envelope. The extra tool step per message is accepted. Why: secure by default. Cost if wrong: R2's cost line.
 
 ## Open questions for the owner
