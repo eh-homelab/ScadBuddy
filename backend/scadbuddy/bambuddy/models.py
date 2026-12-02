@@ -427,6 +427,8 @@ class ArchiveDetail(Archive):
     successful_run_count: int = 0
     failed_run_count: int = 0
     last_run_at: datetime | None = None
+    #: The archive's newest run, by start, the one still printing included (#8297).
+    latest_run_id: int | None = None
     # #1860 — the rest of what the print detail shows.
     project_name: str | None = None
     object_count: int | None = None

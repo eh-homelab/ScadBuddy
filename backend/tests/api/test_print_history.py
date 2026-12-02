@@ -179,6 +179,27 @@ def test_without_photos_the_cover_is_the_thumbnail(client: TestClient, model: st
 
 
 @respx.mock
+def test_a_reprint_still_printing_is_not_covered_by_the_last_runs_photo(
+    client: TestClient, model: str
+) -> None:
+    """#8297: a reprint adds a run to the archive, whose photos are still the earlier
+    run's. While it prints, the card shows the sliced plate, not that run's finish."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35)
+    mock_archive(35, status="printing", completed_at=None, latest_run_id=28)
+
+    [summary] = client.get("/api/v1/prints").json()["items"]
+
+    assert summary["status"] == "printing"
+    assert summary["cover"] == {
+        "kind": "thumbnail",
+        "url": "/api/v1/prints/35/thumbnail",
+        "full_url": "/api/v1/prints/35/thumbnail",
+    }
+
+
+@respx.mock
 def test_a_deleted_archive_is_listed_not_dropped(client: TestClient, model: str) -> None:
     configure(client)
     output_id = make_output(client, model)
@@ -666,6 +687,45 @@ def test_the_detail_joins_provenance_files_media_and_outcome(
     assert body["printer_media"] is None
     assert not routes["printer_media"].called, "the printer is not asked by default"
     assert body["links"] == {"bambuddy_url": f"{BASE}/archives", "customize_url": f"/m/{model}"}
+
+
+@respx.mock
+def test_the_runs_list_the_reprint_still_printing(client: TestClient, model: str) -> None:
+    """#8297: Bambuddy's run list leaves out a run that has not ended, while the
+    archive's status, start and ``latest_run_id`` are that run's. The detail lists it,
+    printing, before the runs that ended."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1)
+    started = "2026-11-27T15:30:55"
+    mock_archive(35, status="printing", started_at=started, completed_at=None, latest_run_id=28)
+    mock_detail_reads()
+
+    outcome = client.get("/api/v1/prints/35").json()["outcome"]
+
+    assert outcome["status"] == "printing"
+    assert [(run["id"], run["status"]) for run in outcome["runs"]] == [
+        (28, "printing"),
+        (27, "completed"),
+    ]
+    [reprint, _] = outcome["runs"]
+    assert reprint["started_at"] == f"{started}Z", "as the archive's start, in UTC"
+    assert reprint["completed_at"] is None
+    assert reprint["printer_id"] == 1
+
+
+@respx.mock
+def test_a_finished_archive_adds_no_run(client: TestClient, model: str) -> None:
+    """#8297: only a run still going is missing from Bambuddy's list."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1)
+    mock_archive(35, latest_run_id=27)
+    mock_detail_reads()
+
+    outcome = client.get("/api/v1/prints/35").json()["outcome"]
+
+    assert [run["id"] for run in outcome["runs"]] == [27]
 
 
 @respx.mock
