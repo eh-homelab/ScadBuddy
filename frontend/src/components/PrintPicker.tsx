@@ -2488,7 +2488,10 @@ export function PrintPicker({
                       ))}
                     </ul>
                   )}
-                  {printerId !== null && <PlateClearNotice printerId={printerId} />}
+                  {/* #9476: not in a quote, which prints nothing; a LAN-only printer by its row. */}
+                  {!quoting && (registryPrinter !== null || printerId !== null) && (
+                    <PlateClearNotice registryPrinter={registryPrinter} printerId={printerId} />
+                  )}
 
                   {filamentError && (
                     <div className="flex items-center gap-3" data-testid="filaments-unavailable">
