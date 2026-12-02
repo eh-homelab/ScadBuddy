@@ -251,6 +251,20 @@ describe('PrintItem', () => {
     expect(state.items.find((i) => i.id === ITEM_APPROVED)!.status).toBe('approved')
   })
 
+  // #9476 — the check's refusal holds the item's Print, as it holds Print, and is said.
+  it("holds Print while the check refuses these choices", async () => {
+    server.use(
+      http.post(`/api/v1/print/outputs/:id/check`, () =>
+        HttpResponse.json({ errors: ['No spool loaded for slot 2.'], warnings: [], rack: null }),
+      ),
+    )
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    expect(await within(dialog).findByTestId('footer-blocking')).toHaveTextContent('No spool loaded for slot 2.')
+    expect(within(dialog).getByTestId('run-item-print')).toBeDisabled()
+  })
+
   // #9476 — a lost answer may have started the print: no second Print is offered.
   it('says a print whose answer never came may have started, and offers no Print', async () => {
     vi.spyOn(api, 'printItem').mockRejectedValue(

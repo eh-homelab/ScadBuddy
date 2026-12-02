@@ -5186,6 +5186,24 @@ describe('PrintPicker · a sliced library file (#2671)', () => {
     expect(screen.queryByRole('button', { name: 'Reslice' })).toBeNull()
   })
 
+  // #9476 — Quote is held for a sliced file, and the footer says why.
+  it('holds Quote for a sliced file and says why', async () => {
+    renderPage(
+      <PrintPicker
+        open
+        source={SLICED}
+        onClose={vi.fn()}
+        onRan={vi.fn()}
+        quote={{ orderId: 'o', itemId: 'i', filaments: {}, start: vi.fn() }}
+      />,
+    )
+    await loaded()
+    expect(await screen.findByTestId('footer-blocking')).toHaveTextContent(
+      'This file is sliced already, so it cannot be sliced again here.',
+    )
+    expect(screen.getByTestId('run-quote')).toBeDisabled()
+  })
+
   it('never sends a remembered print sequence it does not show (#4970)', async () => {
     const view = (await (await fetch('/api/v1/print/library/104/choices')).json()) as Record<string, unknown>
     server.use(

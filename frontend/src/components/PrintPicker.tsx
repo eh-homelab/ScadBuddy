@@ -2203,16 +2203,27 @@ export function PrintPicker({
   const handingHeld = refusedFor !== null && refusedFor === handingKey
   /** The footer's estimate: the plate the preview shows, as the preview pane says it. */
   const footerEstimate = sliced ? slicedEstimate(sliced, previewPlate, filaments, single ?? 'all') : previewSlice.result
-  /** The first check that holds Print, said beside it. */
-  const footerBlocking = noPlate
-    ? 'No plate is chosen to print.'
-    : missingShown && firstEmpty
-      ? firstEmpty.message
-      : filamentError
-      ? 'ScadBuddy could not read the filament inventory.'
-      : runRefuses
-        ? (check.verdict?.errors?.[0] ?? null)
-        : null
+  /** The first check that holds Print (or Quote, #9476), said beside it. */
+  const footerBlocking =
+    handing && sliced
+      ? 'This file is sliced already, so it cannot be sliced again here.'
+      : noPlate
+        ? 'No plate is chosen to print.'
+        : missingShown && firstEmpty
+          ? firstEmpty.message
+          : filamentError
+            ? 'ScadBuddy could not read the filament inventory.'
+            : runRefuses
+              ? (check.verdict?.errors?.[0] ?? null)
+              : quoting && unpriced
+                ? 'Choose a price-book filament for each slot.'
+                : null
+  /**
+   * #9476 — what holds Quote and an item's Print as it holds Print: no plate, the
+   * inventory unread, a refusal the check found, a 422 for these choices.
+   */
+  const handingHolds =
+    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses
 
   const description =
     result || unanswered !== null
@@ -2243,10 +2254,9 @@ export function PrintPicker({
             </Button>
             <Button
               type="button"
-              onClick={() => void runQuote()}
-              disabled={
-                handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || unpriced || Boolean(sliced)
-              }
+              // As Print: an empty slot is said, not sent (#6885).
+              onClick={() => guardMissing(() => void runQuote())}
+              disabled={handingHolds || unpriced}
               data-testid="run-quote"
               {...USER_ONLY}
             >
@@ -2261,18 +2271,8 @@ export function PrintPicker({
             </Button>
             <Button
               type="button"
-              onClick={() => void runItemPrint()}
-              disabled={
-                handingBusy ||
-                handingHeld ||
-                loading ||
-                !choices ||
-                !planReady ||
-                !printChoices ||
-                Boolean(sliced) ||
-                partsUnquoted ||
-                quoteFilamentRefused
-              }
+              onClick={() => guardMissing(() => void runItemPrint())}
+              disabled={handingHolds || partsUnquoted || quoteFilamentRefused}
               data-testid="run-item-print"
               {...USER_ONLY}
             >
