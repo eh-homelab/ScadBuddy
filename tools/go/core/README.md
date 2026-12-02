@@ -285,8 +285,9 @@ area `changes` (below).
 The area also serves caller `fleet` a person's continue (#8693; design
 `docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.8), which the
 fleet chat server's `POST /api/continue` calls: `POST /continue` with exactly one of
-`{"all": true}`, `{"machine_id"}` or `{"session_id"}`, and no other field (422; so no text and
-no sender). The route starts the target's Temporal workflow `FleetContinue`, id
+`{"all": true}`, `{"machine_id"}` or `{"session_id"}`, an optional `seen_since` (a date and
+time: only the sessions whose registry row was last seen at or after it count and are told), and
+no other field (422; so no text and no sender). The route starts the target's Temporal workflow `FleetContinue`, id
 `fleet-continue-<target>` (`all`, `machine:<id>` or `session:<uuid>`), on the fleet worker's
 queue, and answers at once `{workflow_id, sessions}`: the id and how many sessions the target
 has with a live registry row and a fleet agent (#9633; `internal/fleet/continue_target.go`).

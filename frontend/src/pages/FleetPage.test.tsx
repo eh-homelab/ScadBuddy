@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
@@ -318,7 +318,49 @@ it('continues every live session, one machine’s or one session, and says how m
   expect(await send(screen.getByRole('button', { name: `Continue the sessions on ${BUILDER.hostname}` }))).toBe('Sent to 1 session.')
   expect(await send(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))).toBe('Sent to 1 session.')
 
-  expect(bodies).toEqual([{ all: true }, { machine_id: BUILDER.id }, { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980' }])
+  // Every session and a machine's are sent with the default "seen since", an hour back; one session with none.
+  const since = expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\.000Z$/)
+  expect(bodies).toEqual([{ all: true, seen_since: since }, { machine_id: BUILDER.id, seen_since: since }, { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980' }])
+  const hourBack = Date.parse((bodies[0] as { seen_since: string }).seen_since)
+  expect(Date.now() - hourBack).toBeGreaterThanOrEqual(60 * 60_000)
+  expect(Date.now() - hourBack).toBeLessThan(62 * 60_000)
+})
+
+it('tells only the sessions seen since the time picked, and offers quick choices', async () => {
+  const bodies = continueBodies()
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: 'Continue all live sessions' }))
+  const dialog = await screen.findByRole('alertdialog')
+  const field = within(dialog).getByLabelText('Seen since')
+
+  // A quick choice sets the field to that span back from now.
+  await user.click(within(dialog).getByRole('button', { name: 'Seen in the last 15 min' }))
+  const quarter = new Date((field as HTMLInputElement).value).getTime()
+  expect(Date.now() - quarter).toBeGreaterThanOrEqual(15 * 60_000)
+  expect(Date.now() - quarter).toBeLessThan(17 * 60_000)
+
+  // No time is no send.
+  fireEvent.change(field, { target: { value: '' } })
+  expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled()
+  expect(dialog).toHaveTextContent('Pick a date and time.')
+
+  // Four minutes back leaves out the live session last seen five minutes ago.
+  const back = new Date(Date.now() - 4 * 60_000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  fireEvent.change(field, { target: { value: `${back.getFullYear()}-${pad(back.getMonth() + 1)}-${pad(back.getDate())}T${pad(back.getHours())}:${pad(back.getMinutes())}` } })
+  await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+  expect((await within(dialog).findByRole('status', { name: 'Continue result' })).textContent).toBe('Sent to 2 sessions.')
+  expect(field).toBeDisabled()
+  expect(bodies).toHaveLength(1)
+})
+
+it('asks no "seen since" for one session', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  await user.click(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))
+  const dialog = await screen.findByRole('alertdialog')
+  expect(within(dialog).queryByLabelText('Seen since')).not.toBeInTheDocument()
 })
 
 it('offers no continue on a session that is not live', async () => {

@@ -13,7 +13,7 @@ import (
 // A person's continue (#8693 part 2; spec 2026-11-26-fleet-session-registry-and-rotator-design
 // §6.8): the fleet chat server's POST /api/continue asks core, as caller fleet, to tell every
 // live session, one machine's, or one session the fixed text from `rotator`. The body names
-// only the target. The route starts the target's workflow (#9633) and answers at once; these
+// only the target, and seen_since when given. The route starts the target's workflow (#9633) and answers at once; these
 // tests start it through fakeContinues, which runs the activity's Tell in the request and holds
 // a target for a minute as the workflow does. The workflow itself is tested in internal/fleet.
 
@@ -28,14 +28,15 @@ type fakeContinues struct {
 	started []string
 }
 
-func (f *fakeContinues) Start(ctx context.Context, target string) (string, error) {
+func (f *fakeContinues) Start(ctx context.Context, in fleet.ContinueInput) (string, error) {
+	target := in.Target
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if until, ok := f.held[target]; ok && time.Now().Before(until) {
 		return "", &fleet.ContinueRunning{RetryAt: until}
 	}
 	f.started = append(f.started, target)
-	n, err := f.c.Tell(ctx, target, uuid())
+	n, err := f.c.Tell(ctx, in, uuid())
 	if n > 0 {
 		f.held[target] = time.Now().Add(time.Minute)
 	}
@@ -173,7 +174,7 @@ func TestAContinueRunTellsOnce(t *testing.T) {
 	l.liveOn(s)
 	run := uuid()
 	for range 2 {
-		n, err := f.c.Tell(context.Background(), "all", run)
+		n, err := f.c.Tell(context.Background(), fleet.ContinueInput{Target: "all"}, run)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +182,7 @@ func TestAContinueRunTellsOnce(t *testing.T) {
 	}
 	msgs, _ := l.inboxOf(s)
 	expect(t, len(msgs), 1)
-	if _, err := f.c.Tell(context.Background(), "all", uuid()); err != nil {
+	if _, err := f.c.Tell(context.Background(), fleet.ContinueInput{Target: "all"}, uuid()); err != nil {
 		t.Fatal(err)
 	}
 	// The inbox read moved the cursor past the first message.
@@ -202,7 +203,7 @@ func TestAContinueOfManySessionsAnnouncesInChunks(t *testing.T) {
 		sessions = append(sessions, s)
 	}
 	before := l.count(`SELECT count(*) FROM events WHERE kind = 'fleet.message'`)
-	n, err := f.c.Tell(context.Background(), "all", uuid())
+	n, err := f.c.Tell(context.Background(), fleet.ContinueInput{Target: "all"}, uuid())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,8 +219,8 @@ func TestAContinueOfManySessionsAnnouncesInChunks(t *testing.T) {
 	}
 }
 
-// The body names exactly one target and nothing else: text, a session list or two targets are
-// 422, and only caller fleet (or the service) reaches the route, never a machine's token.
+// The body names exactly one target and, at most, seen_since: text, a session list, two
+// targets, no target or a seen_since that is not a date and time are 422, and only caller fleet (or the service) reaches the route, never a machine's token.
 func TestAPersonsContinueTakesOnlyATarget(t *testing.T) {
 	l, f := newContinueLogins(t)
 	s := uuid()
@@ -233,6 +234,8 @@ func TestAPersonsContinueTakesOnlyATarget(t *testing.T) {
 		object(),
 		object("session_id", "not-a-uuid"),
 		object("machine_id", "short"),
+		object("all", true, "seen_since", "yesterday"),
+		object("seen_since", "2026-12-01T10:00:00Z"),
 	} {
 		l.continueTarget(bad, 422)
 	}
@@ -242,6 +245,26 @@ func TestAPersonsContinueTakesOnlyATarget(t *testing.T) {
 	msgs, _ := l.inboxOf(s)
 	expect(t, len(msgs), 0)
 	expect(t, len(f.started), 0)
+}
+
+// seen_since keeps only the sessions whose host was last seen at or after it, in the count
+// and in who is told, for every kind of target.
+func TestAPersonsContinueSeenSinceSkipsOlderSessions(t *testing.T) {
+	l, f := newContinueLogins(t)
+	recent, old := uuid(), uuid()
+	l.liveOn(recent)
+	l.liveOn(old)
+	l.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '2 days' WHERE session_id = $1`, old)
+	since := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+
+	expect(t, sessionsOf(l.continueTarget(object("all", true, "seen_since", since), 200)), 1)
+	expect(t, sessionsOf(l.continueTarget(object("machine_id", machineID, "seen_since", since), 200)), 1)
+	expect(t, sessionsOf(l.continueTarget(object("session_id", old, "seen_since", since), 200)), 0)
+	msgs, _ := l.inboxOf(recent)
+	expect(t, len(msgs), 2)
+	msgs, _ = l.inboxOf(old)
+	expect(t, len(msgs), 0)
+	expect(t, f.started, []string{"all", "machine:" + machineID, "session:" + old})
 }
 
 // With no Temporal the route answers 503 and tells no one.

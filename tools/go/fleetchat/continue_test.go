@@ -50,6 +50,8 @@ func TestContinueHandler(t *testing.T) {
 		`{"all":true}`:                     {All: true},
 		`{"machine_id":"` + machine + `"}`: {MachineID: machine},
 		`{"session_id":"` + sidA + `"}`:    {SessionID: sidA},
+		`{"all":true,"seen_since":"2026-12-01T10:00:00Z"}`: {All: true,
+			SeenSince: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)},
 	} {
 		res, got := post(t, srv.URL, body)
 		if res.StatusCode != 200 || res.Header.Get("Cache-Control") != "no-store" {
@@ -76,6 +78,8 @@ func TestContinueHandler(t *testing.T) {
 		"bad machine": `{"machine_id":"ABC"}`,
 		"not json":    `all`,
 		"two objects": `{"all":true}{"all":true}`,
+		"bad since":   `{"all":true,"seen_since":"yesterday"}`,
+		"since alone": `{"seen_since":"2026-12-01T10:00:00Z"}`,
 	} {
 		if res, got := post(t, srv.URL, body); res.StatusCode != http.StatusBadRequest &&
 			res.StatusCode != http.StatusUnprocessableEntity {

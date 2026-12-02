@@ -265,6 +265,16 @@ async function targetOf(request: Request): Promise<{ key: string; told: (session
     return problem(400, 'the body must be one JSON object')
   }
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return problem(400, 'the body must be one JSON object')
+  const { seen_since: sinceText, ...rest } = body as Record<string, unknown>
+  const since = sinceText === undefined ? undefined : typeof sinceText === 'string' ? Date.parse(sinceText) : NaN
+  if (since !== undefined && Number.isNaN(since)) return problem(422, BAD_TARGET)
+  const target = targetIn(rest)
+  if (target instanceof Response || since === undefined) return target
+  return { key: target.key, told: (session) => target.told(session) && Date.parse(session.last_seen) >= since }
+}
+
+/** The target alone, without `seen_since`. */
+function targetIn(body: Record<string, unknown>): { key: string; told: (session: FleetSession) => boolean } | Response {
   const entries = Object.entries(body)
   if (entries.length !== 1) return problem(422, BAD_TARGET)
   const [name, value] = entries[0]!

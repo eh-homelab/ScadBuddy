@@ -141,8 +141,8 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   `fleetchat.ChannelSegment`). A 404 `unknown-channel` is `fleetchat.ErrUnknownChannel`.
 
   `ChatContinue(r)` is `r` as a `fleetchat.Continuer`, the send of `POST /api/continue`
-  (#8693): core's `POST …/fleet/continue` with the target alone (`{"all": true}`,
-  `{"machine_id"}` or `{"session_id"}`), which starts the target's workflow and answers at
+  (#8693): core's `POST …/fleet/continue` with the target (`{"all": true}`,
+  `{"machine_id"}` or `{"session_id"}`) and its `seen_since` when it has one, which starts the target's workflow and answers at
   once (`{workflow_id, sessions}`, #9633). Core writes the text. A 404 `unknown-machine` or
   `unknown-session` is `fleetchat.ErrUnknownTarget`, a 422 `fleetchat.ErrBadContinueTarget`,
   and a 429 `continue-too-soon` a `*fleetchat.TooSoonError` with core's `retry_at`.

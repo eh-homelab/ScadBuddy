@@ -9,7 +9,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetchat"
 )
 
-// Continue posts the target alone to core's POST …/crud/fleet/continue and reads the started
+// Continue posts the target, and its seen_since in UTC when set, to core's POST …/crud/fleet/continue and reads the started
 // workflow and its count.
 func TestContinue(t *testing.T) {
 	r, f := newRegistry(t, 200, `{"workflow_id":"fleet-continue-all","sessions":42}`)
@@ -18,6 +18,7 @@ func TestContinue(t *testing.T) {
 		{All: true}:             `{"all":true}`,
 		{MachineID: rotMachine}: `{"machine_id":"` + rotMachine + `"}`,
 		{SessionID: sid}:        `{"session_id":"` + sid + `"}`,
+		{All: true, SeenSince: time.Date(2026, 12, 1, 10, 0, 0, 0, time.FixedZone("x", 3600))}: `{"all":true,"seen_since":"2026-12-01T09:00:00Z"}`,
 	} {
 		told, err := c.Continue(context.Background(), target)
 		if err != nil {

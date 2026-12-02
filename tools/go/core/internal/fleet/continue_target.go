@@ -51,9 +51,11 @@ const (
 // ContinueWorkflowID is the workflow id of target (all, machine:<id> or session:<uuid>).
 func ContinueWorkflowID(target string) string { return "fleet-continue-" + target }
 
-// ContinueInput is the workflow's and the activity's input.
+// ContinueInput is the workflow's and the activity's input. SeenSince, when set, keeps only
+// the sessions whose host was last seen at or after it.
 type ContinueInput struct {
-	Target string `json:"target"`
+	Target    string     `json:"target"`
+	SeenSince *time.Time `json:"seen_since,omitempty"`
 }
 
 // ContinueRunning says that target's continue runs: it was continued less than
@@ -65,7 +67,7 @@ func (e *ContinueRunning) Error() string { return "this target was continued les
 // ContinueStarter starts a target's continue workflow and answers its id, or a
 // *ContinueRunning when one runs.
 type ContinueStarter interface {
-	Start(ctx context.Context, target string) (string, error)
+	Start(ctx context.Context, in ContinueInput) (string, error)
 }
 
 // TemporalContinues is the ContinueStarter over a Temporal client, on Queue.
@@ -76,9 +78,9 @@ type TemporalContinues struct {
 
 // Start starts target's workflow. The id conflict policy is FAIL, so a start while a run is
 // open is refused; the reuse policy is ALLOW_DUPLICATE, so a start after it closed runs again.
-func (s TemporalContinues) Start(ctx context.Context, target string) (string, error) {
-	id := ContinueWorkflowID(target)
-	_, err := s.Client.ExecuteWorkflow(ctx, startOptions(id, s.Queue), ContinueWorkflow, ContinueInput{Target: target})
+func (s TemporalContinues) Start(ctx context.Context, in ContinueInput) (string, error) {
+	id := ContinueWorkflowID(in.Target)
+	_, err := s.Client.ExecuteWorkflow(ctx, startOptions(id, s.Queue), ContinueWorkflow, in)
 	var started *serviceerror.WorkflowExecutionAlreadyStarted
 	if !errors.As(err, &started) {
 		return id, err
@@ -118,17 +120,19 @@ type continueRoute struct {
 // continueTarget starts the target's continue and answers {workflow_id, sessions}: the
 // workflow's id and how many live sessions with a fleet agent the target has now, which the
 // workflow tells. The body is exactly one of {"all": true}, {"machine_id": …} or
-// {"session_id": …}; any other field is a 422. An unknown machine or session is a 404; a target
+// {"session_id": …}, with an optional "seen_since" (a date and time: only sessions last seen
+// at or after it count and are told); any other field is a 422. An unknown machine or session is a 404; a target
 // whose continue runs (continued less than a minute ago by a continue that told a session) is a
 // 429 continue-too-soon with retry_at and Retry-After, and tells no one.
 func (c *continueRoute) continueTarget(r *http.Request, _ crud.Params) (any, error) {
-	b, err := crud.ReadBody(r, "all", "machine_id", "session_id")
+	b, err := crud.ReadBody(r, "all", "machine_id", "session_id", "seen_since")
 	if err != nil {
 		return nil, err
 	}
 	all := b.OptBool("all")
 	machine := b.OptText("machine_id", 64, 64, machinePattern)
 	session := b.OptUUID("session_id")
+	since := b.OptTime("seen_since")
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
@@ -176,14 +180,15 @@ func (c *continueRoute) continueTarget(r *http.Request, _ crud.Params) (any, err
 			return nil, httpx.WithReason(http.StatusNotFound, "no fleet session has that id", "unknown-session")
 		}
 	}
-	filter, arg := targetFilter(target)
+	in := ContinueInput{Target: target, SeenSince: since}
+	filter, args := targetFilter(in)
 	var sessions int
 	if err := c.pool.QueryRow(ctx, `SELECT count(DISTINCT a.session_id) FROM fleet_agents a
 		JOIN fleet_session_hosts h ON h.session_id = a.session_id AND h.live
-		WHERE `+filter, arg).Scan(&sessions); err != nil {
+		WHERE `+filter, args...).Scan(&sessions); err != nil {
 		return nil, err
 	}
-	id, err := c.starter.Start(ctx, target)
+	id, err := c.starter.Start(ctx, in)
 	var running *ContinueRunning
 	if errors.As(err, &running) {
 		p := httpx.WithReason(http.StatusTooManyRequests,
@@ -198,16 +203,17 @@ func (c *continueRoute) continueTarget(r *http.Request, _ crud.Params) (any, err
 	return map[string]any{"workflow_id": id, "sessions": sessions}, nil
 }
 
-// targetFilter is the WHERE clause over fleet_session_hosts h that picks target's rows, and
-// its one argument.
-func targetFilter(target string) (string, any) {
-	if id, ok := strings.CutPrefix(target, "machine:"); ok {
-		return `h.machine_id = $1`, id
+// targetFilter is the WHERE clause over fleet_session_hosts h that picks in's rows, and its
+// two arguments: the target's id and SeenSince (null keeps every row).
+func targetFilter(in ContinueInput) (string, []any) {
+	since := `($2::timestamptz IS NULL OR h.last_seen >= $2)`
+	if id, ok := strings.CutPrefix(in.Target, "machine:"); ok {
+		return `h.machine_id = $1 AND ` + since, []any{id, in.SeenSince}
 	}
-	if id, ok := strings.CutPrefix(target, "session:"); ok {
-		return `h.session_id = $1::uuid`, id
+	if id, ok := strings.CutPrefix(in.Target, "session:"); ok {
+		return `h.session_id = $1::uuid AND ` + since, []any{id, in.SeenSince}
 	}
-	return `$1::text IS NULL`, nil
+	return `$1::text IS NULL AND ` + since, []any{nil, in.SeenSince}
 }
 
 // ContinueRun is the workflow ContinueWorkflow: the activity, then, when it told a session,
@@ -244,24 +250,23 @@ type Continues struct {
 
 // Activity is Tell as the activity ContinueActivity, keyed by its workflow run's id.
 func (c *Continues) Activity(ctx context.Context, in ContinueInput) (int, error) {
-	return c.Tell(ctx, in.Target, activity.GetInfo(ctx).WorkflowExecution.RunID)
+	return c.Tell(ctx, in, activity.GetInfo(ctx).WorkflowExecution.RunID)
 }
 
-// Tell tells target's live sessions that have a fleet agent PersonContinueText, in one
-// transaction that holds sendLock only for the batched write, writes the audit row
+// Tell tells in's target's live sessions that have a fleet agent (last seen at or after
+// in.SeenSince, when set) PersonContinueText, in one transaction that holds sendLock only for the batched write, writes the audit row
 // fleet.continue-person, and announces the messages on the bus. Each message carries run
 // (continue_run): a try of a run that already told its sessions tells no one again and
 // announces the messages it finds. It answers how many sessions the run told.
-func (c *Continues) Tell(ctx context.Context, target, run string) (int, error) {
-	in := ContinueInput{Target: target}
-	filter, arg := targetFilter(in.Target)
+func (c *Continues) Tell(ctx context.Context, in ContinueInput, run string) (int, error) {
+	filter, args := targetFilter(in)
 	var told []toldMessage
 	var sent []recipient
 	err := pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) error {
 		// A live row is a running session; its fleet agent is its fleet chat inbox.
 		rows, err := tx.Query(ctx, `SELECT DISTINCT a.session_id::text FROM fleet_agents a
 			JOIN fleet_session_hosts h ON h.session_id = a.session_id AND h.live
-			WHERE `+filter+` ORDER BY 1`, arg)
+			WHERE `+filter+` ORDER BY 1`, args...)
 		if err != nil {
 			return err
 		}
