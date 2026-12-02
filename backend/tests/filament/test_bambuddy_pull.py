@@ -2787,7 +2787,9 @@ def test_the_pulls_seen_suppliers_follow_gos_prices(pg_pool: PgPool) -> None:
     listed_unpriced = [{"id": 4, "supplier_name": "Shop", **link, "quoted_price_per_kg": None}]
     pushed = Pulls.of(FilamentSync(suppliers="sb_to_bb"))
 
-    def pulled(colour: str, hours: int, suppliers: list[dict], *, down: bool = False) -> None:
+    def pulled(
+        colour: str, hours: int, suppliers: list[dict[str, object]], *, down: bool = False
+    ) -> None:
         pull(
             f,
             [
