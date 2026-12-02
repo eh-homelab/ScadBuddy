@@ -179,6 +179,11 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'administration',
     kind: 'url',
   },
+  {
+    name: 'trace_url_template',
+    section: 'administration',
+    kind: 'url',
+  },
   // How often Bambuddy's spools are pulled, beside the sync's directions (`HAND_LAID`).
   {
     name: 'spool_overlay_refresh_seconds',

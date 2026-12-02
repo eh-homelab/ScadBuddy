@@ -1,3 +1,4 @@
+import { apiParams } from '../../lib/activityQuery'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Activity } from '../../api/types'
@@ -209,6 +210,17 @@ describe('ActivityBell', () => {
     act(async () => {
       await vi.advanceTimersByTimeAsync(ms)
     })
+
+  it('reads finished rows from a start time with an open end', async () => {
+    fakeRealtime()
+    const list = vi.spyOn(api, 'listActivity')
+    mount()
+    await waitFor(() => expect(list).toHaveBeenCalled())
+    const query = list.mock.calls[0]?.[0]
+    expect(query?.to).toBe('now')
+    expect(Number.isNaN(Date.parse(query?.from ?? ''))).toBe(false)
+    expect(apiParams(query!)).not.toHaveProperty('until')
+  })
 
   it('costs one read for a burst of signals', async () => {
     const live = fakeRealtime()

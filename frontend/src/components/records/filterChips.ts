@@ -1,7 +1,7 @@
 /** The chip helpers of the records `FilterBar` (#4249), in a file of their own so the
  * component file exports components only (react-refresh). */
 
-/** How many chips a group shows before "Show more" (the Activity page's `CHIPS_SHOWN`). */
+/** How many chips a group shows before "Show more". */
 export const CHIPS_SHOWN = 10
 
 /** A chip: a toggle in a group, wrapping a long value rather than widening the page. */
