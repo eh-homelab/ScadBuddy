@@ -152,7 +152,7 @@ def test_each_attachment_upload_body_has_its_own_name(tmp_path: Path) -> None:
         body(f"{order}/items/{{item_id}}/revisions/{{revision_id}}/attachments")
         == "RevisionAttachmentUpload"
     )
-    assert set(named[printed]["properties"]) == {"file", "caption"}
+    assert set(named[printed]["properties"]) == {"file", "caption", "run_id"}
     assert set(named[ordered]["properties"]) == {"file", "caption", "role"}
     assert "fulfilment_id" in named["RevisionAttachmentUpload"]["properties"]
 
