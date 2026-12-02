@@ -104,6 +104,7 @@ func (s *Scans) Public() []auth.Public {
 		route("GET", "/api/v1/scan/scans/{id}/image", s.image, 0, true),
 		route("POST", "/api/v1/scan/scans/{id}/decode", s.decodeAgain, 0, false),
 		route("DELETE", "/api/v1/scan/scans/{id}", s.remove, 0, false),
+		route("POST", "/api/v1/scan/label-drafts", s.labelDraft, labelBodyMax, false),
 	}
 }
 

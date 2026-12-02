@@ -1060,6 +1060,7 @@ CORS rule and the app's CSP admit only the storefront), so core takes the photo'
 | `GET /api/v1/scan/scans/{id}/image` | | the photo's bytes with its media type, `nosniff` (scriptless, for an `<img>`) |
 | `POST /api/v1/scan/scans/{id}/decode` | | the scan, decoded again |
 | `DELETE /api/v1/scan/scans/{id}` | | 204: the row and its photo's hold go; the sweep takes the photo after its grace |
+| `POST /api/v1/scan/label-drafts` | `{label?, codes?, key?}`: `label` what a spool's label says (`brand`, `material`, `variant`, `colour_name`, `rgba`, `weight_g`, `diameter_mm`, `nozzle_temp_min`, `nozzle_temp_max`, `bed_temp_min`, `bed_temp_max`, `drying_temp_c`, `drying_hours`), `codes` at most 16 code texts, `key` a `scan_image` blob of the label's photo | a spool draft (#8069, below). With `key`, the photo is decoded and recorded as a scan (source `file`), as `POST /api/v1/scan/codes` does, with its 404 and 503 |
 
 A scan is `{id, at, source, actor, image: {key, media_type}, width, height, codes, error, location,
 decoded_at}`. Each of `codes` is `{format, text, resolved}`: `format` as the browser's
@@ -1081,6 +1082,19 @@ same text (a photo's grain passes an EAN's check digit on about one row in ten).
 transaction, success or not, so the photo is kept until the scan is deleted. `Scans.Record(ctx,
 body, Input)` is a whole scan from bytes for a Go caller (#8157's result route), and
 `Scans.Decode(ctx, key, Input)` one of a stored photo.
+
+A label draft (#8069, `scan/label.go` over `internal/labeldraft`) is a spool for the person to
+confirm, in `SpoolCreate`'s shape; it writes no spool. Each code is resolved first, then read:
+a JSON object (OpenSpool's keys and others, `labeldraft/qr.go` `keys`) fills the label in place
+of its text, a URL is answered as it is and never fetched, and a code that names a spool answers
+`existing`. Each name is matched to the catalog's names and aliases by its key (`key_sql`): the
+same key scores 1, another 1 minus the edit distance over the longer key, and a run of up to four
+of the text's words 0.95 of that. A score of 0.8 is a match, and up to three other rows of 0.5 or
+more are `others`. A spool type of the matched material, brand and subtype whose colour name
+matches, or whose colour is within a CIEDE2000 distance of 5, is the draft's `type_id`, and the
+draft then keeps only the values that differ from the type's. The answer is `{draft, existing,
+label, matches, codes, unmatched, scan_id, image_error}`; `draft` is null when no material or
+type matched.
 
 ### Label printing (#7170)
 
