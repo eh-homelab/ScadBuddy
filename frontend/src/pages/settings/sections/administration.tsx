@@ -255,6 +255,58 @@ export function Component() {
           browser that is not signed in then acts as you.
         </p>
       )}
+      <FieldRow
+        id="setting-fleet_remote_control_after_rotation"
+        {...docOf(form.settings, 'fleet_remote_control_after_rotation')}
+        error={errors.fleet_remote_control_after_rotation}
+      >
+        <SwitchField
+          id="setting-fleet_remote_control_after_rotation"
+          label="Type /remote-control after a login rotation"
+          userOnly={false}
+          checked={value('fleet_remote_control_after_rotation') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_remote_control_after_rotation', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
+        id="setting-fleet_tmux_spawn"
+        {...docOf(form.settings, 'fleet_tmux_spawn')}
+        error={errors.fleet_tmux_spawn}
+      >
+        <SwitchField
+          id="setting-fleet_tmux_spawn"
+          label="Let people start fleet tmux sessions"
+          userOnly={false}
+          checked={value('fleet_tmux_spawn') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_tmux_spawn', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
+        id="setting-fleet_tmux_send"
+        {...docOf(form.settings, 'fleet_tmux_send')}
+        error={errors.fleet_tmux_send}
+      >
+        <SwitchField
+          id="setting-fleet_tmux_send"
+          label="Let people type into fleet tmux sessions"
+          userOnly={false}
+          checked={value('fleet_tmux_send') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_tmux_send', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
+        id="setting-fleet_tmux_any_person"
+        {...docOf(form.settings, 'fleet_tmux_any_person')}
+        error={errors.fleet_tmux_any_person}
+      >
+        <SwitchField
+          id="setting-fleet_tmux_any_person"
+          label="Let anyone use any fleet machine's tmux"
+          userOnly={false}
+          checked={value('fleet_tmux_any_person') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_tmux_any_person', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
       <RuntimeRows form={form} section="administration" />
       {temporalUi && (
         // Not ScadBuddy's page: a new tab, which also escapes Bambuddy's sandbox.

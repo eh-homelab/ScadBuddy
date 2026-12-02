@@ -58,6 +58,9 @@ type Reporter struct {
 	endedPerScan int
 	refused      map[string]refusal // by session: a row core refused with 422
 	missing      bool               // a route-missing 404 was logged and nothing succeeded since
+	// noTmuxPane is set when core refused a row's tmux_pane as an unknown field (a core older
+	// than #9413): rows go without it until the machine is sent again at the refresh.
+	noTmuxPane bool
 
 	logRouteMissing func()
 	logRefused      func(session string, reason error)
@@ -141,12 +144,12 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 			}
 			ended++
 		}
-		err := r.reg.PutSession(ctx, r.machine.ID, row)
+		err := r.putSession(ctx, row)
 		if errors.Is(err, registry.ErrUnknownMachine) {
 			if merr := r.putMachine(ctx, now); merr != nil {
 				return r.failed(merr)
 			}
-			err = r.reg.PutSession(ctx, r.machine.ID, row)
+			err = r.putSession(ctx, row)
 		}
 		if errors.Is(err, registry.ErrRouteMissing) {
 			return r.failed(err)
@@ -202,11 +205,47 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 	return firstErr
 }
 
+// putSession sends row, without its tmux_pane while core does not know the field. A 422 that
+// names tmux_pane as an unknown field sends the row again without it, so a core older than
+// fleetd holds back no row.
+func (r *Reporter) putSession(ctx context.Context, row discover.Row) error {
+	if r.noTmuxPane {
+		row.TmuxPane = ""
+	}
+	err := r.reg.PutSession(ctx, r.machine.ID, row)
+	if row.TmuxPane == "" || !unknownTmuxPane(err) {
+		return err
+	}
+	r.noTmuxPane = true
+	slog.Warn("fleetd: core does not know the tmux_pane field (an older core during a rollout?); rows go without it until the machine is sent again",
+		"err", err)
+	row.TmuxPane = ""
+	return r.reg.PutSession(ctx, r.machine.ID, row)
+}
+
+// unknownTmuxPane is whether err is core's 422 naming tmux_pane as a field it does not take
+// (core's crud.ParseBody).
+func unknownTmuxPane(err error) bool {
+	var problem *registry.ProblemError
+	if !errors.As(err, &problem) || problem.Status != http.StatusUnprocessableEntity {
+		return false
+	}
+	for _, issue := range problem.Issues {
+		if len(issue.Loc) == 2 && issue.Loc[0] == "body" && issue.Loc[1] == "tmux_pane" &&
+			issue.Msg == "Extra inputs are not permitted" {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Reporter) putMachine(ctx context.Context, now time.Time) error {
 	if err := r.reg.PutMachine(ctx, r.machine); err != nil {
 		r.machineAt = time.Time{}
 		return err
 	}
+	// Core may have been updated since it refused tmux_pane: try the field again.
+	r.noTmuxPane = false
 	r.missing = false
 	r.Last.Sent++
 	r.machineAt = now

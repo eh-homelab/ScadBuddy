@@ -657,6 +657,48 @@ fleetd sends it every `--interval`) and records that it ran it with `POST
 `rescan_ran_at`. A `seq` already recorded changes nothing; a `seq` past `rescan_seq` is 409
 `unknown-rescan`. Another machine's token is 403, as on the other rotator routes.
 
+### tmux commands
+
+A person starts Claude Code in a tmux session on a fleet machine, or types into a session's tmux
+pane, through a queue of commands that the machine's fleetd runs (#9413, `internal/fleet/tmux.go`,
+migration `20261201T1540Z_fleet_tmux_commands.sql`, spec
+`docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`). Four stored settings gate it,
+each off by default and changed only by a person (Settings → Administration):
+`fleet_tmux_spawn`, `fleet_tmux_send`, `fleet_tmux_any_person` (any person may command any
+machine; else only the person whose token registered it, 403 `tmux-not-allowed`) and
+`fleet_remote_control_after_rotation`. A command while its setting is off is 409 `tmux-off`.
+
+- `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions {dir}` (class `person`): `dir` must be
+  one of the machine's known directories (each `cwd` and `worktree_root` of its session rows,
+  newest first; 422 `unknown-dir`). Core names the tmux session `fleet-<8 hex>`. Audit
+  `fleet.tmux-spawn`.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-send {machine_id, text}` (class `person`): the
+  session needs a live row on that machine with a `tmux_pane` (422 `not-in-tmux`; no row 404
+  `unknown-session`). `SendTextProblem` refuses a blank text and every control character but a
+  new line and a tab. Audit `fleet.tmux-send` with the text's length and SHA-256, never the text.
+- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, machines: [{machine_id, dirs}],
+  panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
+  the newest commands with no text and the last week's Remote Control results.
+
+A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
+command's state reads `expired` when it waited `commandMaxAge` (5 minutes) unclaimed, and
+`lost` when fleetd claimed it and sent no result in that time. Its machine's own token or proof
+reads them on the `fleet-rotator` routes: the rescan read answers `commands`, the count of
+pending ones; `GET …/machines/{machine_id}/commands` lists them with no text; `POST
+…/commands/{id}/claim` moves a pending one to `claimed` and answers a send's text once, clearing
+it from the row (409 `not-pending` for any other; 409 `tmux-off`, and the command `failed`, when
+its setting went off meanwhile; 403 `tmux-not-allowed`, and the command `failed`, when the person
+who asked no longer passes the person check: their token no longer registered the machine and
+`fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session}`
+records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`). An
+expired send's text is cleared at each enqueue and at each list of its machine.
+
+The session `PUT` takes `tmux_pane` (`%` and digits); an ended row clears it. `PUT
+…/rotations/{id}/remote-control {sessions: [{session_id, result, at}]}` merges fleetd's
+`/remote-control` results (`sent`, `not-in-tmux`, `failed`) into `fleet_rotations.remote_control`
+by session and audits `fleet.remote-control`. The settings answer (`GET …/settings`) carries
+`remote_control_after_rotation`.
+
 A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
 with `live: false` is a session whose process has ended, which fleetd found only by its
 transcript: it may leave out `pid`, `proc_start` and `cwd`, and each field it leaves out keeps

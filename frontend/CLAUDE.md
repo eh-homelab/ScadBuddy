@@ -343,6 +343,13 @@ same way, `vite.config.ts`).
   the side files through `files/content`. Mocks `src/mocks/features/fleetSession.ts`
   (`appendFleetSessionEvents`, `setPendingChunks`). The feature doc is
   [fleet-session-page.md](../docs/features/fleet-session-page.md).
+  tmux (#9413): `api/fleetTmux.ts` reads core's `GET /api/v1/fleet/tmux`
+  with the other reads, and `components/fleet/TmuxControls.tsx` adds "New session" under a machine
+  (a known folder only, no free path) while `spawn` is on, "Type" on a live session in a tmux pane
+  while `send` is on (both `USER_ONLY`), each command's state, and the rotation's Remote Control
+  chips; the page reads the commands again every `TMUX_POLL_MS` while one waits for fleetd. Mocks
+  `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`; `ranTmuxCommand`,
+  `refuseTmux`).
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows

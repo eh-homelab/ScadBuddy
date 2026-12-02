@@ -1,0 +1,751 @@
+package fleet
+
+// A person's commands to a machine's fleetd (#9413; spec 2026-12-01-fleet-tmux-sessions-design):
+// spawn (Claude Code in a new detached tmux session) and send (text typed into a live session's
+// tmux pane). A counter carries no text, so the commands are rows of fleet_machine_commands; the
+// rescan read tells fleetd how many wait (rescan.go), and fleetd lists, claims and reports them
+// over its own fleet-rotator routes. A send's text leaves core only in the claim's answer, which
+// clears it. Send is remote code execution on the machine by design: it is off by default, only
+// for the machine's owner unless a setting says any person, and its audit keeps the text's
+// length and SHA-256, never the text.
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+)
+
+// The stored switches of #9413. No row, or any value but true, is off.
+const (
+	// RemoteControlSetting: fleetd types /remote-control into a rotated dir's tmux sessions.
+	RemoteControlSetting = "fleet_remote_control_after_rotation"
+	// TmuxSpawnSetting: a person may ask a machine for a new tmux session.
+	TmuxSpawnSetting = "fleet_tmux_spawn"
+	// TmuxSendSetting: a person may send text to a machine's tmux session.
+	TmuxSendSetting = "fleet_tmux_send"
+	// TmuxAnyPersonSetting: any person signed in may spawn or send on any machine.
+	TmuxAnyPersonSetting = "fleet_tmux_any_person"
+)
+
+const (
+	// commandMaxAge is how long a command waits for fleetd: an older pending one reads as
+	// expired and is never claimed, and an older claimed one with no result reads as lost.
+	commandMaxAge = 5 * time.Minute
+	// commandsWaitingMax bounds the pending commands of one machine.
+	commandsWaitingMax = 20
+	// commandsShown is how many of the newest commands the Fleet page reads.
+	commandsShown = 50
+	// knownDirsMax is how many directories a machine offers for a spawn.
+	knownDirsMax = 50
+	// sendTextMax is the most characters a send types.
+	sendTextMax = 8000
+	// sendBodyMax bounds a send's body: the text as JSON escapes, and the machine id.
+	sendBodyMax = 64 << 10
+	// remoteControlMax is the most sessions one rotation's Remote Control result names.
+	remoteControlMax = 500
+)
+
+var (
+	reasonPattern  = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+	tmuxNamePatten = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+// commandAge is commandMaxAge as an SQL interval.
+var commandAge = fmt.Sprintf("%d seconds", int(commandMaxAge.Seconds()))
+
+// command is a row of fleet_machine_commands as a reader sees it. State is computed: a pending
+// command past commandMaxAge is expired, a claimed one past it is lost. It never carries text.
+type command struct {
+	ID          string     `json:"id"`
+	MachineID   string     `json:"machine_id"`
+	Kind        string     `json:"kind"`
+	SessionID   *string    `json:"session_id"`
+	Dir         *string    `json:"dir"`
+	TmuxSession *string    `json:"tmux_session"`
+	TextLength  *int64     `json:"text_length"`
+	RequestedAt crud.Time  `json:"requested_at"`
+	State       string     `json:"state"`
+	ClaimedAt   *crud.Time `json:"claimed_at"`
+	DoneAt      *crud.Time `json:"done_at"`
+	Reason      *string    `json:"reason"`
+}
+
+const commandColumns = `c.id::text, c.machine_id, c.kind, c.session_id::text, c.dir, c.tmux_session, c.text_length,
+	c.requested_at,
+	CASE WHEN c.state = 'pending' AND c.requested_at < now() - '` + "%[1]s" + `'::interval THEN 'expired'
+		WHEN c.state = 'claimed' AND c.claimed_at < now() - '` + "%[1]s" + `'::interval THEN 'lost'
+		ELSE c.state END,
+	c.claimed_at, c.done_at, c.reason`
+
+var commandSelect = fmt.Sprintf(commandColumns, commandAge)
+
+func collectCommand(row pgx.CollectableRow) (command, error) { return scanCommand(row) }
+
+func scanCommand(row pgx.Row) (command, error) {
+	var (
+		c              command
+		asked          time.Time
+		claimed, ended *time.Time
+	)
+	err := row.Scan(&c.ID, &c.MachineID, &c.Kind, &c.SessionID, &c.Dir, &c.TmuxSession, &c.TextLength,
+		&asked, &c.State, &claimed, &ended, &c.Reason)
+	if t := crud.TimeOf(&asked); t != nil {
+		c.RequestedAt = *t
+	}
+	c.ClaimedAt, c.DoneAt = crud.TimeOf(claimed), crud.TimeOf(ended)
+	return c, err
+}
+
+// TmuxRoutes are fleetd's command routes and its Remote Control result, under
+// /api/v1/internal/crud/fleet-rotator. Each is bound to the caller's machine.
+func TmuxRoutes(pool *pgxpool.Pool) []crud.Route {
+	s := &tmuxCommands{Pool: pool}
+	return []crud.Route{
+		{Method: "GET", Path: "/machines/{machine_id}/commands", Handle: s.pending},
+		{Method: "POST", Path: "/machines/{machine_id}/commands/{id}/claim", Handle: s.claim},
+		{Method: "POST", Path: "/machines/{machine_id}/commands/{id}/result", Handle: s.result, MaxBody: smallBodyMax},
+		{Method: "PUT", Path: "/rotations/{id}/remote-control", Handle: s.remoteControl, MaxBody: rotationBodyMax},
+	}
+}
+
+// rotationBodyMax bounds a Remote Control result: up to remoteControlMax small objects.
+const rotationBodyMax = 128 << 10
+
+// TmuxPublic are a person's routes (class person): spawn, send, and the Fleet page's read. They
+// do not set auth.Route.PersonAlso: a send is remote code execution on the machine, so the
+// setting auth.PersonAlsoSetting never lets a delegated session, a write token or an
+// anonymous caller give one.
+func TmuxPublic(pool *pgxpool.Pool) []auth.Public {
+	s := &tmuxCommands{Pool: pool}
+	person := func(method, path string, handle func(*http.Request) (any, error), body int64) auth.Public {
+		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, body),
+			Route: auth.Route{Class: "person", Template: path}}
+	}
+	return []auth.Public{
+		person("POST", "/api/v1/fleet/machines/{machine_id}/tmux-sessions", s.spawn, smallBodyMax*4+pathMax),
+		person("POST", "/api/v1/fleet/sessions/{session_id}/tmux-send", s.send, sendBodyMax),
+		person("GET", "/api/v1/fleet/tmux", s.read, 0),
+	}
+}
+
+type tmuxCommands struct {
+	Pool *pgxpool.Pool
+}
+
+// mayCommand is nil when principal may give machine id a command of the kind setting gates: the
+// setting is on, and principal's token registered the machine or TmuxAnyPersonSetting is on. It
+// locks the machine's row.
+func mayCommand(ctx context.Context, tx pgx.Tx, id, principal, setting string) error {
+	var mine bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM personal_access_tokens k
+			WHERE k.id = m.token_id AND k.principal = $2)
+		FROM fleet_machines m WHERE m.id = $1 FOR UPDATE`, id, principal).Scan(&mine)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return unknownMachine()
+	}
+	if err != nil {
+		return err
+	}
+	on, err := SettingOn(ctx, tx, setting)
+	if err != nil {
+		return err
+	}
+	if !on {
+		return httpx.WithReason(http.StatusConflict, "the setting "+setting+" is off", "tmux-off")
+	}
+	may, err := personMay(ctx, tx, mine)
+	if err != nil {
+		return err
+	}
+	if !may {
+		return httpx.WithReason(http.StatusForbidden,
+			"your token did not register that machine: only its person gives it tmux commands, unless the setting "+
+				TmuxAnyPersonSetting+" is on", "tmux-not-allowed")
+	}
+	return nil
+}
+
+// personMay is whether a person may command a machine: mine (their token registered it) or
+// TmuxAnyPersonSetting is on.
+func personMay(ctx context.Context, tx pgx.Tx, mine bool) (bool, error) {
+	if mine {
+		return true, nil
+	}
+	return SettingOn(ctx, tx, TmuxAnyPersonSetting)
+}
+
+// enqueue writes a pending command for machine after it checked the queue's bound, and clears the
+// text of expired sends.
+func enqueue(ctx context.Context, tx pgx.Tx, machine string, insert string, args ...any) (command, error) {
+	if _, err := tx.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
+		WHERE text IS NOT NULL AND requested_at < now() - $1::interval`, commandAge); err != nil {
+		return command{}, err
+	}
+	var waiting int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM fleet_machine_commands
+		WHERE machine_id = $1 AND state = 'pending' AND requested_at >= now() - $2::interval`,
+		machine, commandAge).Scan(&waiting); err != nil {
+		return command{}, err
+	}
+	if waiting >= commandsWaitingMax {
+		return command{}, httpx.WithReason(http.StatusConflict,
+			fmt.Sprintf("that machine already has %d commands waiting for its fleetd", waiting), "too-many-commands")
+	}
+	return scanCommand(tx.QueryRow(ctx, `WITH c AS (`+insert+` RETURNING *) SELECT `+commandSelect+` FROM c`, args...))
+}
+
+func audit(ctx context.Context, tx pgx.Tx, principal, action, detail string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
+		principal_label, outcome, detail, started_at, finished_at)
+		VALUES ('credential', $2, 'http', 'person', $1, $1, 'ok', $3, now(), now())`, principal, action, detail)
+	return err
+}
+
+// knownDirs are the directories a spawn on machine may use: each cwd and worktree_root of the
+// machine's session rows, the newest first, at most knownDirsMax.
+func knownDirs(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, machine string) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT dir FROM (
+			SELECT d.dir, max(h.last_seen) AS seen FROM fleet_session_hosts h,
+				LATERAL (VALUES (h.cwd), (h.worktree_root)) AS d(dir)
+			WHERE h.machine_id = $1 AND d.dir IS NOT NULL GROUP BY d.dir) k
+		ORDER BY seen DESC, dir LIMIT $2`, machine, knownDirsMax)
+	if err != nil {
+		return nil, err
+	}
+	dirs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if dirs == nil {
+		dirs = []string{}
+	}
+	return dirs, err
+}
+
+// spawn asks machine's fleetd to start Claude Code in a new detached tmux session in {dir}, one
+// of the machine's known directories (422 unknown-dir otherwise). Core names the tmux session.
+// It answers the command.
+func (s *tmuxCommands) spawn(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	id, err := crud.Params{"machine_id": r.PathValue("machine_id")}.Match("machine_id", machinePattern)
+	if err != nil {
+		return nil, unknownMachine()
+	}
+	b, err := crud.ReadBody(r, "dir")
+	if err != nil {
+		return nil, err
+	}
+	dir := b.Match("dir", 1, pathMax, absolutePattern)
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	var out command
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := mayCommand(ctx, tx, id, principal, TmuxSpawnSetting); err != nil {
+			return err
+		}
+		dirs, err := knownDirs(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		known := false
+		for _, d := range dirs {
+			known = known || d == dir
+		}
+		if !known {
+			return httpx.WithReason(http.StatusUnprocessableEntity,
+				"that directory is not one of the machine's known directories (GET /api/v1/fleet/tmux)", "unknown-dir")
+		}
+		name := "fleet-" + randomHex(4)
+		out, err = enqueue(ctx, tx, id, `INSERT INTO fleet_machine_commands (id, machine_id, kind, dir, tmux_session,
+			requested_by) VALUES (gen_random_uuid(), $1, 'spawn', $2, $3, $4)`, id, dir, name, principal)
+		if err != nil {
+			return err
+		}
+		return audit(ctx, tx, principal, "fleet.tmux-spawn",
+			fmt.Sprintf("tmux session %s in %s on machine %s asked", name, dir, id[:12]))
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SendTextProblem is why text cannot be sent, or "": a control character other than a newline
+// or a tab could drive the terminal (an escape sequence), so none is taken.
+func SendTextProblem(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return "the text is empty"
+	}
+	for _, c := range text {
+		if c == '\n' || c == '\t' {
+			continue
+		}
+		if c < 0x20 || c == 0x7f || (c >= 0x80 && c <= 0x9f) {
+			return "the text holds a control character: only newlines and tabs are allowed"
+		}
+	}
+	return ""
+}
+
+// send asks machine's fleetd to type {text} into session's tmux pane and submit it. The session
+// must have a live row on that machine that names a pane (422 not-in-tmux). The audit keeps the
+// text's length and SHA-256, never the text. It answers the command.
+func (s *tmuxCommands) send(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	session, err := crud.Params{"session_id": r.PathValue("session_id")}.UUID("session_id")
+	if err != nil {
+		return nil, err
+	}
+	b, err := crud.ReadBody(r, "machine_id", "text")
+	if err != nil {
+		return nil, err
+	}
+	machine := b.Match("machine_id", 64, 64, machinePattern)
+	text := b.Text("text", 1, sendTextMax)
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	if problem := SendTextProblem(text); problem != "" {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"body", "text"}, Msg: "Value error, " + problem})
+	}
+	sum := sha256.Sum256([]byte(text))
+	digest := hex.EncodeToString(sum[:])
+	length := len([]rune(text))
+	ctx := r.Context()
+	var out command
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := mayCommand(ctx, tx, machine, principal, TmuxSendSetting); err != nil {
+			return err
+		}
+		var live, pane bool
+		err := tx.QueryRow(ctx, `SELECT live, tmux_pane IS NOT NULL FROM fleet_session_hosts
+			WHERE session_id = $1 AND machine_id = $2`, session, machine).Scan(&live, &pane)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.WithReason(http.StatusNotFound, "that session has no row on that machine", "unknown-session")
+		}
+		if err != nil {
+			return err
+		}
+		if !live || !pane {
+			return httpx.WithReason(http.StatusUnprocessableEntity,
+				"that session is not a live session in a tmux pane on that machine", "not-in-tmux")
+		}
+		out, err = enqueue(ctx, tx, machine, `INSERT INTO fleet_machine_commands (id, machine_id, kind, session_id,
+			text, text_length, text_sha256, requested_by)
+			VALUES (gen_random_uuid(), $1, 'send', $2, $3, $4, $5, $6)`, machine, session, text, length, digest, principal)
+		if err != nil {
+			return err
+		}
+		return audit(ctx, tx, principal, "fleet.tmux-send", fmt.Sprintf(
+			"text of %d characters (sha256 %s) to session %s on machine %s asked", length, digest, session, machine[:12]))
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// paneOf is a live session's tmux pane on a machine, for the Fleet page.
+type paneOf struct {
+	MachineID string `json:"machine_id"`
+	SessionID string `json:"session_id"`
+	Pane      string `json:"pane"`
+}
+
+// machineDirs are a machine's known directories, for the spawn's picker.
+type machineDirs struct {
+	MachineID string   `json:"machine_id"`
+	Dirs      []string `json:"dirs"`
+}
+
+// rotationControl is one rotation's Remote Control result.
+type rotationControl struct {
+	RotationID string          `json:"rotation_id"`
+	Sessions   json.RawMessage `json:"sessions"`
+}
+
+// read is the Fleet page's view: {spawn, send} (the settings), each machine's known directories,
+// each live session's pane, the newest commands (never a text), and the Remote Control results
+// of the last week's rotations.
+func (s *tmuxCommands) read(r *http.Request) (any, error) {
+	if _, err := person(r.Context()); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	spawnOn, err := SettingOn(ctx, s.Pool, TmuxSpawnSetting)
+	if err != nil {
+		return nil, err
+	}
+	sendOn, err := SettingOn(ctx, s.Pool, TmuxSendSetting)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := queryAll(ctx, s.Pool, pgx.RowTo[string], `SELECT id FROM fleet_machines ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	machines := []machineDirs{}
+	for _, id := range ids {
+		dirs, err := knownDirs(ctx, s.Pool, id)
+		if err != nil {
+			return nil, err
+		}
+		machines = append(machines, machineDirs{MachineID: id, Dirs: dirs})
+	}
+	panes, err := queryAll(ctx, s.Pool, func(row pgx.CollectableRow) (paneOf, error) {
+		var p paneOf
+		return p, row.Scan(&p.MachineID, &p.SessionID, &p.Pane)
+	}, `SELECT machine_id, session_id::text, tmux_pane FROM fleet_session_hosts
+		WHERE live AND tmux_pane IS NOT NULL ORDER BY machine_id, session_id`)
+	if err != nil {
+		return nil, err
+	}
+	commands, err := queryAll(ctx, s.Pool, collectCommand, `SELECT `+commandSelect+`
+		FROM fleet_machine_commands c ORDER BY c.requested_at DESC, c.id LIMIT $1`, commandsShown)
+	if err != nil {
+		return nil, err
+	}
+	controls, err := queryAll(ctx, s.Pool, func(row pgx.CollectableRow) (rotationControl, error) {
+		var c rotationControl
+		var raw []byte
+		err := row.Scan(&c.RotationID, &raw)
+		c.Sessions = raw
+		return c, err
+	}, `SELECT id::text, remote_control FROM fleet_rotations
+		WHERE remote_control <> '[]'::jsonb AND rotated_at > now() - interval '7 days'
+		ORDER BY rotated_at DESC, id`)
+	if err != nil {
+		return nil, err
+	}
+	if panes == nil {
+		panes = []paneOf{}
+	}
+	if commands == nil {
+		commands = []command{}
+	}
+	if controls == nil {
+		controls = []rotationControl{}
+	}
+	return map[string]any{"spawn": spawnOn, "send": sendOn, "machines": machines, "panes": panes,
+		"commands": commands, "remote_control": controls}, nil
+}
+
+// queryAll runs sql on q and collects every row with fn.
+func queryAll[T any](ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, fn pgx.RowToFunc[T], sql string, args ...any) ([]T, error) {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, fn)
+}
+
+// randomHex is n random bytes in hex.
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// pending lists the machine's commands that wait for fleetd, the oldest first, with no text.
+func (s *tmuxCommands) pending(r *http.Request, p crud.Params) (any, error) {
+	id, err := p.Match("machine_id", machinePattern)
+	if err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	if err := ownsUnlocked(ctx, s.Pool, r, id); err != nil {
+		return nil, err
+	}
+	if _, err := s.Pool.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
+		WHERE machine_id = $1 AND text IS NOT NULL AND requested_at < now() - $2::interval`, id, commandAge); err != nil {
+		return nil, err
+	}
+	list, err := queryAll(ctx, s.Pool, collectCommand, `SELECT `+commandSelect+` FROM fleet_machine_commands c
+		WHERE c.machine_id = $1 AND c.state = 'pending' AND c.requested_at >= now() - $2::interval
+		ORDER BY c.requested_at, c.id`, id, commandAge)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []command{}
+	}
+	return map[string]any{"commands": list}, nil
+}
+
+// claimed is a claim's answer: the command, and a send's text, which core clears as it answers.
+type claimed struct {
+	command
+	Text *string `json:"text"`
+}
+
+// claim moves one of the machine's pending commands to claimed and answers it with its text, once:
+// a command that is not pending, or expired, is 409 not-pending; one whose kind's setting went
+// off since it was asked is failed with reason tmux-off and 409 tmux-off; and one whose asker
+// (requested_by) no longer passes mayCommand's person check is failed with reason
+// tmux-not-allowed and 403 tmux-not-allowed. So a command runs at most once.
+func (s *tmuxCommands) claim(r *http.Request, p crud.Params) (any, error) {
+	machine, err := p.Match("machine_id", machinePattern)
+	if err != nil {
+		return nil, err
+	}
+	id, err := p.UUID("id")
+	if err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	var out claimed
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		var kind, state string
+		var fresh, mine bool
+		err := tx.QueryRow(ctx, `SELECT c.kind, c.state, c.requested_at >= now() - $3::interval,
+				EXISTS (SELECT 1 FROM fleet_machines m JOIN personal_access_tokens k ON k.id = m.token_id
+					WHERE m.id = c.machine_id AND k.principal = c.requested_by)
+			FROM fleet_machine_commands c
+			WHERE c.id = $1 AND c.machine_id = $2 FOR UPDATE OF c`, id, machine, commandAge).Scan(&kind, &state, &fresh, &mine)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.WithReason(http.StatusNotFound, "this machine has no command of that id", "unknown-command")
+		}
+		if err != nil {
+			return err
+		}
+		if state != "pending" || !fresh {
+			return httpx.WithReason(http.StatusConflict, "that command is not waiting: it ran, or it expired", "not-pending")
+		}
+		setting := TmuxSpawnSetting
+		if kind == "send" {
+			setting = TmuxSendSetting
+		}
+		on, err := SettingOn(ctx, tx, setting)
+		if err != nil {
+			return err
+		}
+		if !on {
+			// The refusal is the answer, so the command's end must commit with it: it is written in
+			// its own statement after this transaction (below).
+			return errTmuxOff
+		}
+		// Who asked is checked again too: the machine's owner may have changed, or
+		// TmuxAnyPersonSetting gone off, since the command was queued.
+		may, err := personMay(ctx, tx, mine)
+		if err != nil {
+			return err
+		}
+		if !may {
+			return errTmuxNotAllowed
+		}
+		var text *string
+		err = tx.QueryRow(ctx, `WITH old AS (SELECT text FROM fleet_machine_commands WHERE id = $1)
+			UPDATE fleet_machine_commands c SET state = 'claimed', claimed_at = now(), text = NULL
+			FROM old WHERE c.id = $1 RETURNING old.text`, id).Scan(&text)
+		if err != nil {
+			return err
+		}
+		out.Text = text
+		out.command, err = scanCommand(tx.QueryRow(ctx, `SELECT `+commandSelect+` FROM fleet_machine_commands c WHERE c.id = $1`, id))
+		return err
+	})
+	if errors.Is(err, errTmuxOff) {
+		if _, werr := s.Pool.Exec(ctx, `UPDATE fleet_machine_commands SET state = 'failed', reason = 'tmux-off',
+			done_at = now(), text = NULL WHERE id = $1 AND state = 'pending'`, id); werr != nil {
+			return nil, werr
+		}
+		return nil, httpx.WithReason(http.StatusConflict, "the setting for this command went off since it was asked", "tmux-off")
+	}
+	if errors.Is(err, errTmuxNotAllowed) {
+		if _, werr := s.Pool.Exec(ctx, `UPDATE fleet_machine_commands SET state = 'failed', reason = 'tmux-not-allowed',
+			done_at = now(), text = NULL WHERE id = $1 AND state = 'pending'`, id); werr != nil {
+			return nil, werr
+		}
+		return nil, httpx.WithReason(http.StatusForbidden,
+			"the person who asked for this command may no longer give this machine tmux commands", "tmux-not-allowed")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+var (
+	errTmuxOff        = errors.New("tmux-off")
+	errTmuxNotAllowed = errors.New("tmux-not-allowed")
+)
+
+// result records how a claimed command ended: {result: done|failed, reason, tmux_session}. It is
+// idempotent: the same result again changes nothing, and a command that is not claimed is 409.
+func (s *tmuxCommands) result(r *http.Request, p crud.Params) (any, error) {
+	machine, err := p.Match("machine_id", machinePattern)
+	if err != nil {
+		return nil, err
+	}
+	id, err := p.UUID("id")
+	if err != nil {
+		return nil, err
+	}
+	b, err := crud.ReadBody(r, "result", "reason", "tmux_session")
+	if err != nil {
+		return nil, err
+	}
+	result := b.Choice("result", "done", "failed")
+	reason := b.OptText("reason", 1, 64, reasonPattern)
+	name := b.OptText("tmux_session", 1, 64, tmuxNamePatten)
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	var out command
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		var state string
+		err := tx.QueryRow(ctx, `SELECT state FROM fleet_machine_commands WHERE id = $1 AND machine_id = $2 FOR UPDATE`,
+			id, machine).Scan(&state)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.WithReason(http.StatusNotFound, "this machine has no command of that id", "unknown-command")
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case state == "claimed":
+			_, err = tx.Exec(ctx, `UPDATE fleet_machine_commands SET state = $2, reason = $3,
+				tmux_session = COALESCE($4, tmux_session), done_at = now() WHERE id = $1`, id, result, reason, name)
+			if err != nil {
+				return err
+			}
+		case state != result:
+			return httpx.WithReason(http.StatusConflict, "that command is "+state+", not claimed", "not-claimed")
+		}
+		out, err = scanCommand(tx.QueryRow(ctx, `SELECT `+commandSelect+` FROM fleet_machine_commands c WHERE c.id = $1`, id))
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// controlResult is one session's Remote Control result on a rotation.
+type controlResult struct {
+	SessionID string  `json:"session_id"`
+	Result    string  `json:"result"`
+	At        *string `json:"at"`
+}
+
+// remoteControl records what fleetd typed into each live session of a rotated dir: {sessions:
+// [{session_id, result: sent|not-in-tmux|failed, at}]}. Only the rotation's machine writes it. A
+// session it names replaces that session's stored result; the others stay.
+func (s *tmuxCommands) remoteControl(r *http.Request, p crud.Params) (any, error) {
+	id, err := p.UUID("id")
+	if err != nil {
+		return nil, err
+	}
+	b, err := crud.ReadBody(r, "sessions")
+	if err != nil {
+		return nil, err
+	}
+	sessions := []controlResult{}
+	for _, n := range b.Objects("sessions", false, remoteControlMax, "session_id", "result", "at") {
+		c := controlResult{SessionID: strings.ToLower(n.UUID("session_id")),
+			Result: n.Choice("result", "sent", "not-in-tmux", "failed")}
+		if at := n.OptTime("at"); at != nil {
+			stamp := at.UTC().Format(time.RFC3339Nano)
+			c.At = &stamp
+		}
+		n.Done()
+		sessions = append(sessions, c)
+	}
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	var out map[string]any
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		var (
+			machine string
+			raw     []byte
+		)
+		err := tx.QueryRow(ctx, `SELECT machine_id, remote_control FROM fleet_rotations WHERE id = $1 FOR UPDATE`,
+			id).Scan(&machine, &raw)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.WithReason(http.StatusNotFound, "no rotation has that id", "unknown-rotation")
+		}
+		if err != nil {
+			return err
+		}
+		if err := OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		var stored []controlResult
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return err
+		}
+		named := map[string]bool{}
+		for _, c := range sessions {
+			named[c.SessionID] = true
+		}
+		merged := append([]controlResult{}, sessions...)
+		for _, was := range stored {
+			if !named[was.SessionID] {
+				merged = append(merged, was)
+			}
+		}
+		if len(merged) > remoteControlMax {
+			return httpx.WithReason(http.StatusUnprocessableEntity,
+				fmt.Sprintf("a rotation holds at most %d sessions' results", remoteControlMax), "too-many-sessions")
+		}
+		encoded, err := json.Marshal(merged)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE fleet_rotations SET remote_control = $2::jsonb, updated_at = now()
+			WHERE id = $1`, id, string(encoded)); err != nil {
+			return err
+		}
+		sent := 0
+		for _, c := range sessions {
+			if c.Result == "sent" {
+				sent++
+			}
+		}
+		kind, pid, label := Principal(r)
+		_, err = tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
+			principal_label, outcome, detail, started_at, finished_at)
+			VALUES ('credential', 'fleet.remote-control', 'http', $1, $2, $3, 'ok', $4, now(), now())`,
+			kind, pid, label, fmt.Sprintf("rotation %s on machine %s: /remote-control typed into %d of %d session(s)",
+				id, machine[:12], sent, len(sessions)))
+		out = map[string]any{"id": id, "machine_id": machine, "remote_control": merged}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
