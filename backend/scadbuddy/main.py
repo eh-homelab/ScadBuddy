@@ -3122,6 +3122,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     )
     # Pomerium's signed identity (#9444), read from the stored settings at each request.
     front_door = FrontDoor(lambda: front_door_settings(state.settings_store))
+    state.front_door = front_door
     # Who the request is from (#4975), inside the cross-site gate (spec 2026-11-01 §8.1).
     # In SCADBUDDY_AUTH_MODE=off it refuses nothing.
     app.add_middleware(

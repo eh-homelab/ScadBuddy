@@ -31,6 +31,8 @@ from scadbuddy.api.operations import (
 from scadbuddy.api.printing import printer_keys
 from scadbuddy.api.runtime import apply_runtime, restart_required
 from scadbuddy.api.storefront_slice import check_profile
+from scadbuddy.auth.component import CallerDep
+from scadbuddy.auth.models import Caller, Person
 from scadbuddy.auth.routes import PersonAlso
 from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.errors import SCOPE_PROBLEM, Scope, UpstreamAnswer
@@ -698,6 +700,7 @@ async def put_settings(
     ops: OperationsDep,
     registry: PrintersDep,
     filament: FilamentDep,
+    caller: CallerDep,
 ) -> SettingsView:
     """Saves the fields given; a ``null`` clears one and ``reset`` puts one back on the
     deployment's value. A live field applies before this answers, here and (through
@@ -712,7 +715,7 @@ async def put_settings(
     _mail_connection_by_a_person(patch)
     _print_watch_by_a_person(patch)
     _flow_access_by_a_person(patch)
-    _front_door_by_a_person(patch)
+    _front_door_by_a_person(patch, caller)
     _label_printer_by_a_person(patch)
     _person_routes_by_a_person(patch)
     patch = await asyncio.to_thread(_default_printer, patch, registry)
@@ -863,8 +866,9 @@ def _print_watch_by_a_person(patch: SettingsPatch) -> None:
 FLOW_ACCESS = frozenset({"flow_answerers", "device_task_answers"})
 
 
-#: Pomerium's signed identity (#9444). A person's to change, so that no agent, token or
-#: service lets a caller in as a person.
+#: Pomerium's signed identity (#9444). Only a person signed in with a ScadBuddy session
+#: changes it (`_front_door_by_a_person`), in every auth mode, so that no anonymous caller,
+#: agent, token, service or front-door caller lets a caller in as a person.
 FRONT_DOOR = frozenset(
     {
         "front_door_identity",
@@ -876,11 +880,18 @@ FRONT_DOOR = frozenset(
 )
 
 
-def _front_door_by_a_person(patch: SettingsPatch) -> None:
+#: The session kinds that may change :data:`FRONT_DOOR`: a ScadBuddy login or break-glass
+#: session. Not ``front_door`` (the setting would vouch for itself) and not ``delegated``.
+FRONT_DOOR_CHANGERS = frozenset({"login", "break_glass"})
+
+
+def _front_door_by_a_person(patch: SettingsPatch, caller: Caller) -> None:
     """403 ``person_only`` for a change (or reset) of the front door's settings by anyone
-    but a person (`core.authorship.by_a_person`)."""
+    but a person signed in with a ScadBuddy session (:data:`FRONT_DOOR_CHANGERS`), whatever
+    ``SCADBUDDY_AUTH_MODE`` says: an anonymous caller never changes them."""
     touched = (patch.model_fields_set | set(patch.reset)) & FRONT_DOOR
-    if touched and not by_a_person():
+    signed_in = isinstance(caller, Person) and caller.session.kind in FRONT_DOOR_CHANGERS
+    if touched and not (signed_in and by_a_person()):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "Only a person changes who the front door signs in: " + ", ".join(sorted(touched)),

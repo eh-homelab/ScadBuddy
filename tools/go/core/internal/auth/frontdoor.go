@@ -71,6 +71,8 @@ func (s FrontDoorSettings) Ready() bool {
 // FrontDoorIdentity is who a verified header names.
 type FrontDoorIdentity struct {
 	Email, Principal, Subject string
+	// Expires is the JWT's exp.
+	Expires time.Time
 }
 
 // asciiLower lowers A to Z only, as front_door.py ascii_lower does.
@@ -255,7 +257,8 @@ func VerifyFrontDoor(token string, s FrontDoorSettings, keys map[string]*ecdsa.P
 		return nil, "not_allowed"
 	}
 	sub, _ := claims["sub"].(string)
-	return &FrontDoorIdentity{Email: email, Principal: principal, Subject: sub}, ""
+	expires := time.Unix(0, int64(exp*1e9)).UTC()
+	return &FrontDoorIdentity{Email: email, Principal: principal, Subject: sub, Expires: expires}, ""
 }
 
 // FrontDoor is the resolver's check: the settings read at each request that carries the
@@ -410,7 +413,8 @@ func (f *FrontDoor) Resolve(ctx context.Context, header, source string) (*Caller
 		f.refused(ctx, source, reason)
 		return nil, nil
 	}
-	return &Caller{Kind: KindPerson, Principal: identity.Principal, SessionKind: SessionFrontDoor}, nil
+	return &Caller{Kind: KindPerson, Principal: identity.Principal, SessionKind: SessionFrontDoor,
+		Expires: identity.Expires}, nil
 }
 
 func (f *FrontDoor) refused(ctx context.Context, source, reason string) {

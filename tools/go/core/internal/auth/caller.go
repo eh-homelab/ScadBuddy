@@ -70,6 +70,8 @@ type Caller struct {
 	SessionID string
 	// TokenID is an access token's id, TokenScope its scope: "read", "write" or "fleet".
 	TokenID, TokenScope string
+	// Expires is a front-door caller's JWT exp (#9444); zero for every other caller.
+	Expires time.Time
 	// Service is the credential's caller and scopes, for KindService.
 	Service *Service
 }

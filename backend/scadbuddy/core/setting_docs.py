@@ -459,7 +459,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " below, this issuer and audience, and an email listed below. A header that does"
             " not verify is ignored and logged. A ScadBuddy session or token always wins. Off by"
             " default. Pomerium sends the header only when its route sets"
-            " pass_identity_headers. Only a person changes these settings.",
+            " pass_identity_headers. Only a person signed in with a ScadBuddy login or"
+            " break-glass session changes these settings; on a deployment with no login, use a"
+            " break-glass session.",
         ),
         "front_door_issuer": SettingDoc(
             "Front door issuer",

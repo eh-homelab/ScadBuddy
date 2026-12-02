@@ -70,8 +70,9 @@ Reason = Literal[
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 #: The callers besides a person signed in themselves (``signed_in_themselves``: a ``login``,
-#: ``break_glass`` or ``front_door`` session) that the stored setting ``person_routes_also_allow`` may let through a ``person``
-#: route of core's that opts in (#9412, Go ``auth.Route.PersonAlso``, the fleet routes): a
+#: ``break_glass`` or ``front_door`` session) that the stored setting
+#: ``person_routes_also_allow`` may let through a ``person`` route of core's that opts in
+#: (#9412, Go ``auth.Route.PersonAlso``, the fleet routes): a
 #: ``delegated`` session (the browser the assistant drives) and a person's access token of
 #: scope ``write``. Go's `internal/auth/person.go` names the same. Python's own ``person``
 #: routes never take them: ``auth/check.py`` ``auth_check`` passes no ``person_also``.
