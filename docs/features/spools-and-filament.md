@@ -1043,6 +1043,48 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   upsert that changes only properties skips the row PATCH, so `updated_at` and the
   Bambuddy sync do not change.
 
+### Sources and confidence (#8070)
+
+Plan: [2026-12-01-catalog-source-confidence.md](../superpowers/plans/2026-12-01-catalog-source-confidence.md).
+
+A catalog value and a catalog colour say where they come from and how exact they are.
+
+- A material's values are number properties of the `material` entity. The migration adds the
+  usual datasheet keys to the `material` schema: `tensile_strength`, `elongation_at_break`,
+  `flexural_strength`, `flexural_modulus`, `heat_deflection_temp` and `impact_strength`. Each
+  key's description gives the usual unit and test (ISO 527, ISO 178, ISO 75, ISO 179). A key
+  that the schema has already keeps its own definition
+  (`backend/scadbuddy/migrations/20261202T0412Z_catalog_value_basis.sql`).
+- Any property can have a detail: `unit`, test `method` and `basis` (`datasheet`, `measured`
+  or `approximate`). `null` is not known. `PATCH /entities/{ref}/properties` writes it in
+  `detail`, beside `set` or alone. A detail needs a value after the patch, else 422
+  `bad_property_value`. `GET` returns the detail on each property
+  (`backend/scadbuddy/entities/properties.py` `PropertyDetail`).
+- A new value clears its old detail when the same write gives no new detail. The trigger
+  `entity_properties_clear_detail` does this, so Go's item writes and the row routes'
+  `properties` follow the rule too. The same value again keeps the detail. A detail-only
+  write adds no history event; the history keeps values only.
+- A catalog colour has `rgba_basis`: `official` (the maker's own table), `measured` (read
+  with an instrument), `corrected` (a person fixed the maker's wrong hex) or `approximate`.
+  The first three are exact. A sync writes its source's basis (`colour_catalog.py`
+  `BASIS_OF_SOURCE`): Bambu Studio's colour codes are `official`; filamentcolors.xyz is
+  `measured`, because it reads each printed swatch with a colorimeter
+  ([its About page](https://filamentcolors.xyz/about/)); Bambuddy's catalog is `approximate`.
+- `vendor_rgba` keeps the maker's wrong hex beside a corrected `rgba`. A save that sets
+  `rgba_basis` to `corrected` with a new `rgba`, and sends no `vendor_rgba`, keeps the old
+  `rgba` as `vendor_rgba` when the row has none. A person's new `rgba` with no basis is
+  `approximate`. A change of `rgba_basis` makes the row the person's, so no sync writes it
+  again (`backend/scadbuddy/filament/catalog.py` `_SYNCED_VALUES`, `CatalogStore.update`).
+- UI: an exact colour has a solid swatch and an approximate one a dashed ring
+  (`frontend/src/components/filament/RgbaSwatch.tsx` `approximate`). The Colours catalog says
+  how each hex is known and shows the maker's wrong hex. Its form has "How the colour is
+  known" and "The maker's wrong hex"; a new hex sets the basis to Approximate until the person
+  picks another. The catalog colour picker marks an approximate colour. A material's edit area
+  has "Values and sources": each number value with its unit, test method and source, edited
+  in place. A datasheet or measured value has a solid badge, an approximate one a dashed badge
+  (`frontend/src/components/entities/ValueSources.tsx`).
+- Agent: `entity_property_set` takes `detail` (`agent/src/tools/entities.ts`).
+
 ## Code
 
 - Routes:

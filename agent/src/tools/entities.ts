@@ -72,6 +72,20 @@ export const propertySet = z
 
 export type PropertySet = z.infer<typeof propertySet>
 
+/** #8070 — a value's unit, test method and basis (`entities/properties.py` `PropertyDetail`); `null` is not known. */
+const propertyDetail = z
+  .record(
+    z.string().regex(PROPERTY_KEY, 'a key is `^[a-z][a-z0-9_]{0,63}$`'),
+    z
+      .object({
+        unit: z.string().min(1).refine(codePoints(32), 'up to 32 characters').nullable().optional(),
+        method: z.string().min(1).refine(codePoints(100), 'up to 100 characters').nullable().optional(),
+        basis: z.enum(['datasheet', 'measured', 'approximate']).nullable().optional(),
+      })
+      .strict(),
+  )
+  .refine((detail) => Object.keys(detail).length <= 200, 'give up to 200 keys')
+
 /** The rules every property write follows, for a tool's description. */
 export const PROPERTY_RULES =
   'A key is lower case, `^[a-z][a-z0-9_]{0,63}$`; a value is a string (up to 2000 characters), a number, a ' +
@@ -487,16 +501,28 @@ export const entityTools = [
   defineTool({
     name: 'entity_property_set',
     label: "Set an entity's properties",
-    description: `Set or remove properties on an entity; keys left out stay. ${PROPERTY_RULES} Answers the entity's properties. Writes ScadBuddy only.`,
-    input: z.object({ entity, set: propertySet.describe('Each key to its new value; `null` removes the key') }),
+    description:
+      `Set or remove properties on an entity; keys left out stay. ${PROPERTY_RULES} ` +
+      '`detail` (#8070) gives a value its `unit` (such as `MPa`), test `method` (such as `ISO 527`) and `basis` ' +
+      '(`datasheet`, `measured` or `approximate`), each `null` when not known; it replaces the key\'s detail and needs ' +
+      'a value after the `set`. A new value with no detail clears the old detail. Give `set`, `detail` or both. ' +
+      "Answers the entity's properties. Writes ScadBuddy only.",
+    input: z.object({
+      entity,
+      set: propertySet.optional().describe('Each key to its new value; `null` removes the key'),
+      detail: propertyDetail.optional().describe("Each key to its value's unit, test method and basis"),
+    }),
     risk: 'write',
     routes: ['PATCH /api/v1/entities/{ref}/properties'],
-    summarize: ({ entity: ref, set }) => `Change the properties of ${ref}${propertyChanges(set)}`,
-    handler: async ({ entity: ref, set }, { backend }) =>
-      withPage(
+    summarize: ({ entity: ref, set, detail }) =>
+      `Change the properties of ${ref}${propertyChanges(set)}${detail && Object.keys(detail).length > 0 ? `; the source of ${Object.keys(detail).join(', ')}` : ''}`,
+    handler: async ({ entity: ref, set, detail }, { backend }) => {
+      if (set === undefined && (detail === undefined || Object.keys(detail).length === 0)) throw new ToolError('give `set`, `detail` or both')
+      return withPage(
         ref,
-        await onEntity(ref, backend.PATCH('/api/v1/entities/{ref}/properties', { params: { path: { ref } }, body: { set } }), `set the properties of ${ref}`),
-      ),
+        await onEntity(ref, backend.PATCH('/api/v1/entities/{ref}/properties', { params: { path: { ref } }, body: { set, detail } }), `set the properties of ${ref}`),
+      )
+    },
   }),
   defineTool({
     name: 'entity_property_schema_get',

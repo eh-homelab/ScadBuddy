@@ -162,7 +162,16 @@ CATALOGS: dict[str, CatalogSpec] = {
 #: person's write of any of them clears ``synced_at`` (#6907 Decision 217), and a write of
 #: only ``sort_order`` or ``archived`` does not.
 _SYNCED_VALUES = frozenset(
-    ("name", "manufacturer", "rgba", "material_name", "material_id", "extra_colours", "effect_id")
+    (
+        "name",
+        "manufacturer",
+        "rgba",
+        "rgba_basis",
+        "material_name",
+        "material_id",
+        "extra_colours",
+        "effect_id",
+    )
 )
 #: The text columns a catalog search (`CatalogStore.list` ``q``) reads, where a kind has them.
 _SEARCHED = ("name", "manufacturer", "material_name", "rgba")
@@ -523,6 +532,15 @@ class CatalogStore:
         ):
             # A person's weight is a measured one (#7280 D6).
             sets.append("empty_weight_basis = 'person'")
+        if isinstance(patch, m.ColourPatch) and "rgba" in columns:
+            if "rgba_basis" not in columns:
+                # A person's hex with no basis named is a guess (#8070).
+                sets.append("rgba_basis = 'approximate'")
+            elif patch.rgba_basis == "corrected" and "vendor_rgba" not in columns:
+                # The maker's hex the correction replaces stays beside it (#8070). SET reads
+                # the row as it was.
+                sets.append("vendor_rgba = coalesce(vendor_rgba, nullif(rgba, %s))")
+                values.append(patch.rgba)
         archived = getattr(patch, "archived", None) if "archived" in sent else None
         if archived is not None:
             sets.append(

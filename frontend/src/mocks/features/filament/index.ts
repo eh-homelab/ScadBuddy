@@ -134,6 +134,9 @@ const MOCK_SYNC_COLOURS = {
   ],
 } as const
 
+/** #8070 — `colour_catalog.py` `BASIS_OF_SOURCE`: how each sync's hex is known. */
+const BASIS_OF_SOURCE = { bambu: 'official', filamentcolors: 'measured' } as const
+
 /** #7025 — the one filament the mock's 3DFP holds, and the ids the mock's creates give from. */
 const TDFP_JADE: components['schemas']['Candidate'] = {
   tdfp_id: 4411,
@@ -2483,7 +2486,7 @@ export const handlers = [
         .filter((one) => same(one.manufacturer, colour.manufacturer) && same(one.name, colour.name) && same(one.material_name, colour.material_name))
         .sort((a, b) => Number(a.archived_at !== null) - Number(b.archived_at !== null) || a.created_at.localeCompare(b.created_at))[0]
       if (!row) {
-        state.catalogs.colours.push({ ...colour, id: newId(), sort_order: 0, material_id: null, effect_id: null, extra_colours: null, bb_colour_id: null, source, archived_at: null, created_at: now(), updated_at: now(), synced_at: now() })
+        state.catalogs.colours.push({ ...colour, rgba_basis: BASIS_OF_SOURCE[source], vendor_rgba: null, id: newId(), sort_order: 0, material_id: null, effect_id: null, extra_colours: null, bb_colour_id: null, source, archived_at: null, created_at: now(), updated_at: now(), synced_at: now() })
         counts.added += 1
       } else if (row.synced_at === null || row.archived_at !== null || row.source !== source) {
         counts.kept += 1
@@ -2520,7 +2523,8 @@ export const handlers = [
     const blank = Object.fromEntries([...CATALOG_FIELDS[kind]].map((field) => [field, null]))
     // #6907: a person's colour has no source, no sync time and no Bambuddy link.
     const own = kind === 'colours' ? { source: null, synced_at: null, bb_colour_id: null } : kind === 'insert-types' ? { empty_weight_basis: insertBasis(body) } : {}
-    const made = { ...blank, sort_order: 0, ...body, ...own, ...(isAliased(kind) ? { aliases: [] } : {}), id: newId(), archived_at: null, created_at: now(), updated_at: now() }
+    // #8070: a colour sent with no basis is approximate.
+    const made = { ...blank, sort_order: 0, ...(kind === 'colours' ? { rgba_basis: 'approximate' } : {}), ...body, ...own, ...(isAliased(kind) ? { aliases: [] } : {}), id: newId(), archived_at: null, created_at: now(), updated_at: now() }
     ;(state.catalogs[kind] as unknown[]).push(made)
     const entity = `${catalogEntity(kind)}:${made.id}`
     saveRowProperties(entity, properties)
@@ -2550,8 +2554,15 @@ export const handlers = [
     }
     // #6907 Decision 217: a person's write of a value a sync writes makes the colour theirs.
     // A copy of the backend's `_SYNCED_VALUES` (`backend/scadbuddy/filament/catalog.py`).
-    const values = ['name', 'manufacturer', 'rgba', 'material_name', 'material_id', 'extra_colours', 'effect_id']
+    const values = ['name', 'manufacturer', 'rgba', 'rgba_basis', 'material_name', 'material_id', 'extra_colours', 'effect_id']
     if (kind === 'colours' && values.some((field) => field in body)) (next as unknown as { synced_at: string | null }).synced_at = null
+    // #8070 `catalog.py` `update`: a new hex with no basis is approximate; a correction keeps the maker's hex.
+    if (kind === 'colours' && 'rgba' in body) {
+      const was = rows[at] as unknown as S['Colour']
+      const colour = next as unknown as S['Colour']
+      if (!('rgba_basis' in body)) colour.rgba_basis = 'approximate'
+      else if (body.rgba_basis === 'corrected' && !('vendor_rgba' in body) && !was.vendor_rgba && was.rgba !== colour.rgba) colour.vendor_rgba = was.rgba
+    }
     // #7280 D6: a person's weight is `person` unless it says `placeholder`.
     if (kind === 'insert-types' && body.empty_weight_g != null) (next as unknown as S['InsertType']).empty_weight_basis = insertBasis(body)
     rows[at] = next

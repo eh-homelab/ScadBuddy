@@ -544,3 +544,80 @@ def test_a_colour_search_matches_every_word_in_any_text(pg_pool: PgPool) -> None
     assert [r.name for r in store.list("colours", q="101010")] == ["Galaxy Black"]  # type: ignore[attr-defined]
     assert store.list("colours", q="100%") == []
     assert [r.name for r in store.list("materials", q="pla")] == ["PLA"]  # type: ignore[attr-defined]
+
+
+# -- how a hex is known (#8070) ---------------------------------------------------------
+
+
+@pg
+def test_each_source_writes_its_basis(pg_pool: PgPool) -> None:
+    syncs = ColourSyncs(pg_pool)
+    syncs.upsert([ColourIn(manufacturer="Bambu Lab", name="Jade White", rgba="#FFFFFFFF")], "bambu")
+    syncs.upsert(
+        [ColourIn(manufacturer="Prusament", name="Galaxy Black", rgba="#101010FF")],
+        "filamentcolors",
+    )
+    syncs.upsert([ColourIn(manufacturer="Elegoo", name="Red", rgba="#FF0000FF")], "bambuddy")
+    assert {row.name: row.rgba_basis for row in _colours(pg_pool)} == {
+        "Jade White": "official",
+        "Galaxy Black": "measured",
+        "Red": "approximate",
+    }
+
+
+@pg
+def test_a_new_hex_with_no_basis_is_approximate(pg_pool: PgPool) -> None:
+    store = CatalogStore(pg_pool)
+    made = store.create(
+        "colours",
+        ColourCreate(
+            name="Jade White", manufacturer="Bambu Lab", rgba="#FFFFFF", rgba_basis="official"
+        ),
+    )
+    assert isinstance(made, Colour) and made.rgba_basis == "official"
+    store.update("colours", made.id, ColourPatch.model_validate({"name": "Jade"}))
+    assert _one(pg_pool, "Jade").rgba_basis == "official"
+    store.update("colours", made.id, ColourPatch.model_validate({"rgba": "#FEFEFE"}))
+    assert _one(pg_pool, "Jade").rgba_basis == "approximate"
+
+
+@pg
+def test_a_correction_keeps_the_makers_hex(pg_pool: PgPool) -> None:
+    store = CatalogStore(pg_pool)
+    made = store.create(
+        "colours",
+        ColourCreate(name="Teal", manufacturer="Maker", rgba="#00FFFF", rgba_basis="official"),
+    )
+    assert isinstance(made, Colour)
+    store.update(
+        "colours",
+        made.id,
+        ColourPatch.model_validate({"rgba": "#008080", "rgba_basis": "corrected"}),
+    )
+    fixed = _one(pg_pool, "Teal")
+    assert (fixed.rgba, fixed.rgba_basis, fixed.vendor_rgba) == (
+        "#008080FF",
+        "corrected",
+        "#00FFFFFF",
+    )
+    # A second correction keeps the maker's hex, not the first correction.
+    store.update(
+        "colours",
+        made.id,
+        ColourPatch.model_validate({"rgba": "#007F7F", "rgba_basis": "corrected"}),
+    )
+    assert _one(pg_pool, "Teal").vendor_rgba == "#00FFFFFF"
+
+
+@pg
+def test_a_basis_change_keeps_the_syncs_off_the_row(pg_pool: PgPool) -> None:
+    syncs = ColourSyncs(pg_pool)
+    jade = ColourIn(manufacturer="Bambu Lab", name="Jade White", rgba="#FFFFFFFF")
+    syncs.upsert([jade], "bambu")
+    row = _one(pg_pool, "Jade White")
+    CatalogStore(pg_pool).update(
+        "colours", row.id, ColourPatch.model_validate({"rgba_basis": "measured"})
+    )
+    assert _one(pg_pool, "Jade White").synced_at is None
+    assert syncs.upsert([jade], "bambu").kept == 1
+    assert _one(pg_pool, "Jade White").rgba_basis == "measured"
