@@ -2405,13 +2405,14 @@ async def _run_library_worker(state: AppState, stop: asyncio.Event) -> None:
         # unregistered.
         with suppress(TimeoutError):
             await asyncio.wait_for(routed.wait(), LIBRARY_ROUTED_WAIT)
+        # Read from the settings in effect at each set-up: a change sets them up again.
         paused = await _set_up_housekeeping(
             client,
             queue,
             state.config.asset_sweep_interval,
             state.previews.timeout if state.previews is not None else None,
             stop,
-            spool_refresh=settings.spool_overlay_refresh_seconds,
+            spool_refresh=state.settings.spool_overlay_refresh_seconds,
             print_queue=settings.temporal_task_queue_bambuddy,
         )
         if paused and state.store.content is not None:
@@ -2419,6 +2420,14 @@ async def _run_library_worker(state: AppState, stop: asyncio.Event) -> None:
             await _backfill_store_logged(state, uploads=True, fonts=False)
 
     schedules = asyncio.create_task(set_up())
+
+    def reschedule() -> None:
+        """#9626: a saved sweep interval, spool refresh or preview switch, at once."""
+        nonlocal schedules
+        schedules.cancel()
+        schedules = asyncio.create_task(set_up())
+
+    state.reschedule = reschedule
     # Once per process, beside the restart loop below, as the render worker does at its
     # start: a worker restarted late in a rollout must not take the deployment back from
     # a newer build (`make_current_until_polled` writes on its first attempt).
@@ -2444,6 +2453,7 @@ async def _run_library_worker(state: AppState, stop: asyncio.Event) -> None:
                 with suppress(TimeoutError):
                     await asyncio.wait_for(stop.wait(), PRINT_WORKER_RECONNECT)
     finally:
+        state.reschedule = None
         current.cancel()
         schedules.cancel()
         boot_nudge.cancel()

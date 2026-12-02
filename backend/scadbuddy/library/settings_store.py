@@ -177,6 +177,10 @@ RENDER_FIELDS = (
     # The worker runs the per-colour solids: a live setting it applies per job.
     "solid_concurrency",
 )
+#: #9626: the store's caps and a worker's cache cap, which a render worker applies on
+#: each change it reads. Only the value saved in Settings goes to it (`RenderStoreSettings`),
+#: never the API's environment: a worker with none saved keeps its own.
+STORE_CAP_FIELDS = ("store_max_total_bytes", "store_max_count", "worker_cache_max_bytes")
 #: The fields kept in tables of their own rather than as ``settings`` rows.
 OWN_TABLES = frozenset({"model_print_choices", "printer_bed_types", "printer_plates"})
 #: Settings rows #312 retired with the slicer pipeline. A load already ignores them, as
@@ -2208,6 +2212,11 @@ class RenderStoreSettings(BaseModel):
     #: The per-job colour slots in effect: the Settings page's, else the environment's;
     #: 0 derives them from the worker's CPUs (`Config.solid_slots`).
     solid_concurrency: int = 0
+    #: #9626: `STORE_CAP_FIELDS` as saved in Settings; None where none is saved (or a
+    #: saved one is refused), and the process keeps its own environment's.
+    store_max_total_bytes: int | None = None
+    store_max_count: int | None = None
+    worker_cache_max_bytes: int | None = None
 
 
 def load_render_store_settings(
@@ -2221,13 +2230,15 @@ def load_render_store_settings(
     with pool.connection() as conn:
         rows = conn.execute(
             "SELECT name, value FROM render_settings WHERE name = ANY(%s)",
-            (list(RENDER_FIELDS),),
+            ([*RENDER_FIELDS, *STORE_CAP_FIELDS],),
         ).fetchall()
+    saved = _opened(kek, {row["name"]: row["value"] for row in rows})
+    caps = {name: _saved_cap(name, saved.pop(name, None)) for name in STORE_CAP_FIELDS}
     values: dict[str, Any] = {
         name: getattr(defaults, name) for name in ENV_SEEDED if name in RENDER_FIELDS
     }
     # A JSON null is a field cleared in Settings: it beats the environment's seed.
-    values.update(_opened(kek, {row["name"]: row["value"] for row in rows}))
+    values.update(saved)
     stored = StoredSettings.model_validate(values)
     return RenderStoreSettings(
         store_backend=stored.store_backend,
@@ -2236,7 +2247,20 @@ def load_render_store_settings(
         library_folder_id=stored.library_folder_id,
         s3=stored.s3_settings(),
         solid_concurrency=_solid_concurrency(values, defaults),
+        store_max_total_bytes=caps["store_max_total_bytes"],
+        store_max_count=caps["store_max_count"],
+        worker_cache_max_bytes=caps["worker_cache_max_bytes"],
     )
+
+
+def _saved_cap(name: str, value: Any) -> int | None:
+    """A saved cap, checked as the API checks it; None for none saved or a refused one."""
+    if value is None:
+        return None
+    try:
+        return int(check_value(name, value))
+    except ValueError:
+        return None
 
 
 def _solid_concurrency(values: Mapping[str, Any], defaults: Settings) -> int:

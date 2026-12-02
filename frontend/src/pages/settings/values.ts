@@ -181,7 +181,9 @@ export function extraSpecs(settings: Settings | undefined): FieldSpec[] {
             ? ('bool' as const)
             : typeof current === 'number'
               ? ('count' as const)
-              : ('text' as const),
+              : typeof current === 'object' && current !== null
+                ? ('json' as const)
+                : ('text' as const),
       }
     })
 }
@@ -299,7 +301,7 @@ export function baseline(settings: Settings, name: FieldName): string {
     const domains = settings.asset_fetch_domains ?? []
     return domains.length === 0 ? FETCH_NOWHERE : domains.join('\n')
   }
-  if (name === 'event_log_retention_kinds') return JSON.stringify(settings.event_log_retention_kinds ?? {})
+  if (name === 'event_log_retention_kinds') return kindsValue(settings.event_log_retention_kinds ?? {})
   if (RETENTIONS.includes(name)) {
     const seconds = settings[name as 'print_run_retention_seconds' | 'operation_retention_seconds']
     return seconds == null ? '' : String(seconds / DAY_SECONDS)
@@ -312,7 +314,7 @@ export type Problem = { problem: string }
 /** The form value for `name`, as `PUT /settings` takes it, or a problem to show. */
 export function toPatchValue(name: FieldName, raw: string, settings: Settings): unknown {
   if (ID_FIELDS.includes(name)) return raw === '' ? null : Number(raw)
-  // #9591 — a JSON object of kind prefix to seconds; empty keeps no kind apart.
+  // #9591 — a row per kind prefix and its seconds; none keeps no kind apart.
   if (name === 'event_log_retention_kinds') return retentionKinds(raw)
   if (
     name === 'display_unit' ||
@@ -424,6 +426,14 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
   }
   const kind = SPECS[name]?.kind ?? extraSpecs(settings).find((spec) => spec.name === name)?.kind
   if (kind === 'bool') return raw === 'true'
+  if (kind === 'json') {
+    if (raw.trim() === '') return null
+    try {
+      return JSON.parse(raw) as unknown
+    } catch {
+      return { problem: 'Enter valid JSON.' } satisfies Problem
+    }
+  }
   if (kind === 'seconds' || kind === 'count' || kind === 'bytes') {
     if (raw.trim() === '') return { problem: 'Enter a value, or reset it to the deployment value.' } satisfies Problem
     const number = Number(raw)
@@ -441,27 +451,51 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
 /** The backend's `core/settings.py` `KIND_PREFIX`: dotted lowercase segments. */
 const KIND_PREFIX = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/
 
-/** `event_log_retention_kinds` from the form: `{"job": 3600}`, each value 0 or more seconds. */
+/** One row of `event_log_retention_kinds`'s editor: a kind prefix and its seconds, as typed. */
+export type KindRow = { prefix: string; seconds: string }
+
+/** #9626 — the form's value of `event_log_retention_kinds`: a `prefix=seconds` line per row, sorted. */
+export function kindsValue(kinds: Record<string, number>): string {
+  return Object.keys(kinds)
+    .sort()
+    .map((prefix) => `${prefix}=${kinds[prefix]}`)
+    .join('\n')
+}
+
+/** `kindsValue`'s lines as rows; a line with no `=` is a prefix with no seconds yet. */
+export function kindRows(raw: string): KindRow[] {
+  return raw
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => {
+      const at = line.indexOf('=')
+      return at < 0 ? { prefix: line, seconds: '' } : { prefix: line.slice(0, at), seconds: line.slice(at + 1) }
+    })
+}
+
+/** The rows as the form holds them; a row with neither part is left out. */
+export function rowsValue(rows: readonly KindRow[]): string {
+  return rows
+    .filter((row) => row.prefix.trim() !== '' || row.seconds.trim() !== '')
+    .map((row) => `${row.prefix.trim()}=${row.seconds.trim()}`)
+    .join('\n')
+}
+
+/** `event_log_retention_kinds` from the form's rows: each prefix once, each 0 or more seconds. */
 function retentionKinds(raw: string): Record<string, number> | Problem {
-  if (raw.trim() === '') return {}
-  const problem = { problem: 'Enter a JSON object of kind prefix to seconds, such as {"job.progress": 3600}.' }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return problem
+  const kinds: Record<string, number> = {}
+  for (const { prefix, seconds } of kindRows(raw)) {
+    if (!KIND_PREFIX.test(prefix)) {
+      return { problem: `"${prefix}" is not a kind: use lowercase words joined by dots, such as job.progress.` }
+    }
+    if (prefix in kinds) return { problem: `${prefix} is listed twice.` }
+    const number = Number(seconds)
+    if (seconds === '' || !Number.isFinite(number) || number < 0) {
+      return { problem: `Enter 0 or more seconds for ${prefix}.` }
+    }
+    kinds[prefix] = number
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return problem
-  const entries = Object.entries(parsed)
-  if (
-    entries.some(
-      ([prefix, seconds]) =>
-        !KIND_PREFIX.test(prefix) || typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0,
-    )
-  ) {
-    return problem
-  }
-  return Object.fromEntries(entries) as Record<string, number>
+  return kinds
 }
 
 export function isProblem(value: unknown): value is Problem {

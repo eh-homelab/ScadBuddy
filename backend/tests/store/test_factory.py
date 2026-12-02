@@ -316,3 +316,25 @@ async def test_a_failed_reload_keeps_the_last_good_settings_and_says_so(
     monkeypatch.undo()
     bundle.source.invalidate()
     assert (await store_health(bundle)).settings_current is True
+
+
+def test_a_worker_reads_only_the_caps_saved_in_settings(tmp_path: Path, pool: Pool) -> None:
+    """#9626: the caps reach a render worker only as saved, never the API's environment,
+    so a worker with none saved keeps its own (`apply_saved_caps`)."""
+    defaults = Settings(
+        data_dir=tmp_path,
+        database_url=UNUSED_DATABASE_URL,
+        temporal_address=UNUSED_TEMPORAL_ADDRESS,
+        store_max_count=99,
+    )
+    current = load_render_store_settings(pool, defaults)
+    assert (current.store_max_total_bytes, current.store_max_count) == (None, None)
+    with pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO settings (name, value) VALUES"
+            " ('store_max_total_bytes', '268435456000'), ('worker_cache_max_bytes', '-1')"
+        )
+    current = load_render_store_settings(pool, defaults)
+    assert current.store_max_total_bytes == 250 << 30
+    # A refused value is none saved.
+    assert current.worker_cache_max_bytes is None

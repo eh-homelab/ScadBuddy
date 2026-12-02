@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -28,10 +30,13 @@ from scadbuddy.store.fonts import FontMirror
 from scadbuddy.store.index import IndexesBlobs, Pool
 from scadbuddy.store.local import LocalBlobStore
 from scadbuddy.store.locks import KeyLocks
+from scadbuddy.store.s3 import S3ContentBackend
 from scadbuddy.store.snapshots import SnapshotStore
 
 if TYPE_CHECKING:
     from scadbuddy.core.metrics import Metrics
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -133,6 +138,8 @@ def build_store(
         min_age=config.activity_timeout,
         metrics=metrics,
     )
+    if isinstance(remote, S3ContentBackend):
+        source.on_change(partial(_rekey, remote))
     locks = KeyLocks()
     return StoreBundle(
         backend,
@@ -145,6 +152,31 @@ def build_store(
         remote,
         downloads=downloads,
     )
+
+
+async def _rekey(remote: S3ContentBackend, current: RenderStoreSettings) -> None:
+    """A saved S3 change, from the next request on (#9626). A new bucket or prefix is
+    not taken: it names where every indexed object is, so it needs a restart."""
+    if current.s3 is not None and not await remote.rekey(current.s3):
+        logger.warning("the S3 bucket or prefix changed in Settings; it applies on restart")
+
+
+def apply_saved_caps(bundle: StoreBundle, config: Config, current: RenderStoreSettings) -> None:
+    """The caps saved in Settings, else ``config``'s (this process's environment), on a
+    render worker's store (#9626). The API's are its settings in effect (`api/runtime.py`)."""
+    if bundle.content is not None:
+        bundle.content.max_total_bytes = _saved_or(
+            current.store_max_total_bytes, config.store_max_total_bytes
+        )
+        bundle.content.max_count = _saved_or(current.store_max_count, config.store_max_count)
+    if isinstance(bundle.blobs, CachedBlobStore):
+        bundle.blobs.max_bytes = _saved_or(
+            current.worker_cache_max_bytes, config.worker_cache_max_bytes
+        )
+
+
+def _saved_or(saved: int | None, own: int) -> int:
+    return own if saved is None else saved
 
 
 def store_usage(bundle: StoreBundle, config: Config, *, max_age: float = 0) -> StoreUsage:

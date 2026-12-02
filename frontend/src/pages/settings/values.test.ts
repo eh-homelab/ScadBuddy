@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Settings } from '../../api/types'
 import { mockSettings } from '../../mocks/handlers'
-import { baseline, extraSpecs, fieldsOf, isProblem, ofLimit, storeChoice, toPatchValue } from './values'
+import { baseline, extraSpecs, fieldsOf, isProblem, kindRows, kindsValue, ofLimit, rowsValue, storeChoice, toPatchValue } from './values'
 
 const settings = mockSettings()
 
@@ -43,18 +43,38 @@ describe('settings values', () => {
     expect(extraSpecs(seeded).map((spec) => spec.name)).toEqual([])
     expect(fieldsOf('storefront', seeded)).not.toContain('storefront_requests_enabled')
   })
-  it('saves the event kinds as a JSON object of seconds, and refuses anything else (#9591)', () => {
-    expect(baseline({ ...settings, event_log_retention_kinds: { job: 3600 } }, 'event_log_retention_kinds')).toBe(
-      '{"job":3600}',
-    )
-    expect(toPatchValue('event_log_retention_kinds', '{"job": 3600, "job.progress": 0}', settings)).toEqual({
+  it('edits the event kinds as rows of a prefix and seconds, and refuses a bad row (#9626)', () => {
+    expect(
+      baseline({ ...settings, event_log_retention_kinds: { 'job.progress': 0, job: 3600 } }, 'event_log_retention_kinds'),
+    ).toBe('job=3600\njob.progress=0')
+    expect(toPatchValue('event_log_retention_kinds', 'job=3600\njob.progress=0', settings)).toEqual({
       job: 3600,
       'job.progress': 0,
     })
     expect(toPatchValue('event_log_retention_kinds', '', settings)).toEqual({})
-    for (const raw of ['job: 3600', '[1]', '{"job": -1}', '{"job": "1"}', '{"Job": 1}', '{"job.": 1}']) {
+    for (const raw of ['job', 'job=', 'job=-1', 'job=x', 'Job=1', 'job.=1', 'job=1\njob=2']) {
       expect(isProblem(toPatchValue('event_log_retention_kinds', raw, settings)), raw).toBe(true)
     }
+  })
+  it('keeps half-typed rows and drops empty ones (#9626)', () => {
+    expect(kindRows('job=60\njob.progress')).toEqual([
+      { prefix: 'job', seconds: '60' },
+      { prefix: 'job.progress', seconds: '' },
+    ])
+    expect(rowsValue([{ prefix: ' job ', seconds: '60' }, { prefix: '', seconds: '' }])).toBe('job=60')
+    expect(kindsValue({})).toBe('')
+  })
+  it('shows an object-valued fallback field as JSON and saves it parsed (#9626)', () => {
+    const extra = {
+      ...settings,
+      sources: { ...settings.sources, made_up_map: 'env' },
+      made_up_map: { a: 1 },
+    } as unknown as Settings
+    const spec = extraSpecs(extra).find((s) => s.name === ('made_up_map' as never))
+    expect(spec?.kind).toBe('json')
+    expect(baseline(extra, 'made_up_map' as never)).not.toContain('[object Object]')
+    expect(toPatchValue('made_up_map' as never, '{"a": 2}', extra)).toEqual({ a: 2 })
+    expect(isProblem(toPatchValue('made_up_map' as never, '{a', extra))).toBe(true)
   })
   it('chooses the S3 store only once it is saved, and never the Bambuddy library (#7257)', () => {
     const s3 = (n: string) => (n === 'store_backend' ? 's3' : '')

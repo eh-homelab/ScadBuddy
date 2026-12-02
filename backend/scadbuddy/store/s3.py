@@ -212,6 +212,23 @@ class S3ContentBackend:
         self._session: AioSession | None = None
         self._opening = asyncio.Lock()
 
+    async def rekey(self, settings: S3Settings) -> bool:
+        """Connect with ``settings`` from the next request on (#9626): a new endpoint,
+        region, key pair or addressing style. A request already sent ends on the client it
+        was sent on, which closes with the backend. The bucket and the prefix name where
+        every indexed object is, so ``settings`` with another of either is not taken
+        (a store move is `/store/migrate`): False."""
+        if (settings.bucket, settings.prefix) != (self.settings.bucket, self.settings.prefix):
+            return False
+        async with self._opening:
+            if settings != self.settings:
+                self.settings = settings
+                style = "path" if settings.path_style else "auto"
+                self.config = self.config.merge(AioConfig(s3={"addressing_style": style}))
+                self._client = None
+                self._signer = None
+        return True
+
     async def _loaded_session(self) -> AioSession:
         """One session for both clients, its data files read in a thread (#7359).
         Called under `_opening`."""

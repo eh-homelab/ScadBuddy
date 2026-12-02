@@ -138,6 +138,8 @@ class StoreSettingsSource:
         self.fresh = True
         #: The one background re-read `known` started, while it runs (#6354).
         self._refreshing: asyncio.Task[RenderStoreSettings] | None = None
+        #: Told each read that differs from the one before (`on_change`).
+        self._listeners: list[Callable[[RenderStoreSettings], Awaitable[None]]] = []
 
     async def current(self) -> RenderStoreSettings:
         """The settings, re-read once ``ttl`` has passed. A re-read that fails keeps the
@@ -146,16 +148,31 @@ class StoreSettingsSource:
         now = self._clock()
         if self._cached is None or now - self._at >= self.ttl:
             try:
-                self._cached = await self._read()
+                read = await self._read()
             except Exception:
                 if self._cached is None:
                     raise
                 logger.warning("could not re-read the store settings; keeping the last good")
                 self.fresh = False
             else:
+                previous, self._cached = self._cached, read
                 self.fresh = True
+                if previous is not None and read != previous:
+                    await self._changed(read)
             self._at = now
         return self._cached
+
+    def on_change(self, listener: Callable[[RenderStoreSettings], Awaitable[None]]) -> None:
+        """Call ``listener`` with each read that differs from the one before (#9626), so
+        a process puts a saved store setting into effect without a restart."""
+        self._listeners.append(listener)
+
+    async def _changed(self, current: RenderStoreSettings) -> None:
+        for listener in self._listeners:
+            try:
+                await listener(current)
+            except Exception:
+                logger.exception("could not apply the changed store settings")
 
     def known(self) -> RenderStoreSettings | None:
         """The last settings read, without waiting for a read (#6354): a re-read that is

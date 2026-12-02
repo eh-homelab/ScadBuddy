@@ -1721,8 +1721,10 @@ workers restart.
   `docs/superpowers/specs/2026-10-16-own-store-slicer-rust-workers-design.md` §4). The
   workers need no shared volume ("Render workers on `s3`" above: an `emptyDir` at
   `/data`, the cache and sweep settings). Settings › Library › Projects & files › **Blob store** takes seven
-  values, each seeded by the `SCADBUDDY_<FIELD>` variable of the same name and applied
-  at restart:
+  values, each seeded by the `SCADBUDDY_<FIELD>` variable of the same name. The bucket and
+  the prefix apply at restart: they name where every stored object is. The others apply
+  without one (#9626): a process re-reads them on each change it reads (the API at once, a
+  render worker within 30 seconds) and opens a new S3 client for its next request.
 
   | Setting | Default | What it is |
   |---|---|---|
@@ -1789,9 +1791,9 @@ workers restart.
 | `SCADBUDDY_STORE_BACKEND` | `local` | Seeds the stored **Blob store** setting. A value saved in Settings wins. |
 | `SCADBUDDY_LIBRARY_BACKEND` | `bambuddy` | Seeds the stored **Print library** setting (`bambuddy` or `native`; applies on restart). A value saved in Settings wins. `native` keeps print files in ScadBuddy's own library, in the blob store, and needs `store_backend` `s3`: a start with `native` on the `local` store is refused, and so is a save in Settings (422, `NATIVE_LIBRARY_NOT_READY`). The `bambuddy` store is refused since #7257 (below). |
 | `SCADBUDDY_BAMBUDDY_RENDER_API_KEY` | none | Seeds the stored **Render worker API key**. It is stored like `SCADBUDDY_BAMBUDDY_API_KEY` and never returned by the API. |
-| `SCADBUDDY_STORE_MAX_TOTAL_BYTES` | 50 GiB | Past this, a new blob is refused (a re-put of one already stored never is). `0` is no limit. |
+| `SCADBUDDY_STORE_MAX_TOTAL_BYTES` | 50 GiB | Past this, a new blob is refused (a re-put of one already stored never is). `0` is no limit. Seeds the stored setting (Settings › Library › Projects & files); a saved value applies without a restart (#9626): the API at once, a render worker within 30 seconds, and Go core at its next request. |
 | `SCADBUDDY_STORE_MAX_COUNT` | 200000 | The same, counted in blobs. |
-| `SCADBUDDY_WORKER_CACHE_MAX_BYTES` | 10 GiB | Each process's local piece cache on the `s3` store. It is trimmed to this after each fetch or publish (#689), and again every `SCADBUDDY_ASSET_SWEEP_INTERVAL` (on a worker, every 300 s when that is `0`). |
+| `SCADBUDDY_WORKER_CACHE_MAX_BYTES` | 10 GiB | Each process's local piece cache on the `s3` store. It is trimmed to this after each fetch or publish (#689), and again every `SCADBUDDY_ASSET_SWEEP_INTERVAL` (on a worker, every 300 s when that is `0`). A value saved in Settings beats each process's own variable, without a restart (#9626). |
 | `SCADBUDDY_DOWNLOAD_CACHE_DIR` | API: `<data>/cache/downloads`; worker: none | Whole files downloaded from Bambuddy, named by their SHA-256 (#2788). A blob this process stored or fetched, and a library 3MF Bambuddy states a hash for, is read from here rather than downloaded again. An entry is renamed in only after its bytes match its name, and every read uses a private copy whose digest was checked (or, with `SCADBUDDY_DOWNLOAD_CACHE_PRIVATE`, the entry itself, checked first), so a bad entry is a miss. **Never give a render worker write access to the API's directory**: workers run template code, which could then fill the volume. A worker with none downloads as before. |
 | `SCADBUDDY_DOWNLOAD_CACHE_MAX_BYTES` | 4 GiB | Its cap, least recently used first, trimmed on each write. An entry used within the activity timeout is kept even past it, so a read under way keeps its file. `0` keeps nothing. |
 | `SCADBUDDY_DOWNLOAD_CACHE_PRIVATE` | `false` | API only, and only with `SCADBUDDY_DOWNLOAD_CACHE_DIR` set (#7316). `true` says that directory is this container's alone (an `emptyDir` mounted in no other container): a hit is then checked and read in place, with no private copy. Never on a shared directory, and never on a render worker, which runs template code in its container. Each replica then keeps its own cache. |
@@ -2346,8 +2348,9 @@ checked per run from the settings as they are then (`printers/hot_path.py`
 calls Bambuddy are the housekeeping sweeps and the spool refresh, which pulls Bambuddy's
 spools into ScadBuddy's own (the print worker reads Bambuddy for it and the API applies the
 rows, #6772; the `scadbuddy-spool-providers-<queue>` Schedule,
-`spool_overlay_refresh_seconds` (restart), 300 s by default; it is also the timer of the
-sync's full pass to Bambuddy, which takes a change after its next pass, not at a restart, and
+`spool_overlay_refresh_seconds` (live: a change sets the Schedule up again), 300 s by default;
+it is also the timer of the sync's full pass to Bambuddy, which takes a change after its next
+pass, and
 0 leaves that pass to filament changes and Sync now; Settings › Bambuddy › Filament sync, where
 a `filament_sync` with no data type set to `bb_to_sb` or `two_way` turns the pull off, #6265), on their own traces, and
 any run whose printer's path is `bambuddy`. The

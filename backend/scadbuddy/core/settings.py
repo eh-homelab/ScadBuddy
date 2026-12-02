@@ -1369,18 +1369,18 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "render_queue_max": "live",
         "render_queue_depth_slo": "live",
         "render_latency_slo": "live",
-        # Sizes the worker tasks and the thumbnail pool, which are built at start.
+        # Restart: the Temporal SDK fixes a worker's activity slots when the worker is
+        # built, and the thumbnail pool is sized with it.
         "render_concurrency": "restart",
-        # Semaphores: resizing one with permits out would over- or under-admit.
-        "check_concurrency": "restart",
-        "lsp_sessions": "restart",
-        "realtime_sockets": "restart",
-        # Decides at start whether the preview scheduler runs at all.
-        "preview_renders": "restart",
-        # Decides at start whether the periodic sweep runs at all.
-        "asset_sweep_interval": "restart",
-        # The spool refresh's Schedule is set up at start, as the sweeps' is.
-        "spool_overlay_refresh_seconds": "restart",
+        # `api/deps.py` `Permits`, resized on every replica (#9626).
+        "check_concurrency": "live",
+        "lsp_sessions": "live",
+        "realtime_sockets": "live",
+        # The scheduler starts or stops, and its Schedule is set up again (#9626).
+        "preview_renders": "live",
+        # Each change sets the library queue's Schedules up again (`AppState.reschedule`).
+        "asset_sweep_interval": "live",
+        "spool_overlay_refresh_seconds": "live",
         # Read from the store by each spool read, and by each pull of the Schedule.
         "filament_sync": "live",
         "filament_low_stock_pct": "live",
@@ -1415,8 +1415,9 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "git_remote_username": "live",
         "git_remote_token": "live",
         "log_level": "live",
-        # Read at start, by the API and by every render worker (spec 2026-09-27 §6.2, §9):
-        # the store each process opens, its caps, and the key workers fetch with.
+        # Restart: each process opens one store and one print library at start (spec
+        # 2026-09-27 §6.2, §9). Switching under running work would split its reads and
+        # writes between two of them; `/store/migrate` copies, then flips and restarts.
         "store_backend": "restart",
         "library_backend": "restart",
         # Copied by each order at create (orders spec §3.2); never an existing order's.
@@ -1465,17 +1466,24 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "lan_queue_when_busy": "live",
         # Read from the store by every slice's start.
         "slicer_backend": "live",
-        "bambuddy_render_api_key": "restart",
-        "store_s3_endpoint": "restart",
-        "store_s3_region": "restart",
+        # The store settings, re-read by every process on each change it reads
+        # (`StoreSettingsSource.on_change`, #9626): the API at once, a render worker
+        # within the source's TTL. A new S3 client opens for the next request.
+        "bambuddy_render_api_key": "live",
+        "store_s3_endpoint": "live",
+        "store_s3_region": "live",
+        "store_s3_access_key_id": "live",
+        "store_s3_secret_access_key": "live",
+        "store_s3_path_style": "live",
+        # Restart: the bucket and the prefix name where every indexed object is, so a
+        # change is a move of the store (`S3ContentBackend.rekey` refuses it).
         "store_s3_bucket": "restart",
         "store_s3_prefix": "restart",
-        "store_s3_access_key_id": "restart",
-        "store_s3_secret_access_key": "restart",
-        "store_s3_path_style": "restart",
-        "store_max_total_bytes": "restart",
-        "store_max_count": "restart",
-        "worker_cache_max_bytes": "restart",
+        # The API's store at once (`api/runtime.py`), a render worker's on its next read
+        # (`store/factory.py` `apply_saved_caps`); Go core reads them on every request.
+        "store_max_total_bytes": "live",
+        "store_max_count": "live",
+        "worker_cache_max_bytes": "live",
     }
 )
 

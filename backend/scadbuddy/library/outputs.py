@@ -488,7 +488,7 @@ class OutputStore:
         #: default-render preview is needed. Must not raise.
         self.on_change: Callable[[str], None] | None = None
         #: #4775 — whether an output with no thumbnail gets one drawn from its preview
-        #: mesh on first read; `preview_renders`, set at boot as the model previews are.
+        #: mesh on first read; `preview_renders`, set as the model previews are (`set_previews`).
         self.draw_thumbnails = False
         #: How often a save that names its id makes its claim young again, so the prune
         #: never takes the claim of a save that still runs (A4 review M1).
