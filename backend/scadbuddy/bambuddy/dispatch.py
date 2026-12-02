@@ -79,10 +79,10 @@ class SlicePlan(BaseModel):
     #: Process settings written over the process preset: the filament profiles' (#717),
     #: the template's ``print_settings`` (#770), the print's shorthands (supports, prime
     #: tower, print sequence), then the request's own ``process_overrides`` (#2998), each
-    #: over the ones before (``print_run.plan_run``). Accepted analyzer fixes never land
-    #: here yet: their process-level target (``derived_process_preset``) is unverified
-    #: (``analyzers/model.py``); the verified ones change the run's request
-    #: (``analyzers/apply.py``). Once one does, an explicit fix goes over these.
+    #: over the ones before (``print_run.plan_run``). An accepted analyzer fix of target
+    #: ``process_overrides`` reaches here through the request's own
+    #: ``process_overrides`` (``analyzers/apply.py`` ``amend``), over any value the
+    #: request set.
     process_overrides: dict[str, ProcessValue] = Field(default_factory=dict)
     #: Filament settings by slot (from 1), written into that slot's filament file: a
     #: filament profile's nozzle temperature (#2799), then the request's own

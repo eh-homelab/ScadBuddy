@@ -339,6 +339,16 @@
   }
 }
 
+/* Settings search: the control a result opened keeps a ring for a moment. Static, so it
+   needs no reduced-motion case. */
+@layer components {
+  [data-search-hit] {
+    outline: 2px solid var(--sb-accent);
+    outline-offset: 3px;
+    border-radius: var(--radius-sb);
+  }
+}
+
 /* #254 — what an agent just touched: a brief outline, pulsing once unless the reader
    asked for less motion. Visual only; the change itself went through React state. */
 @layer components {

@@ -90,6 +90,14 @@ type Options struct {
 	// Profiles learns the account of a login that does not name it (profile.go). With none, such
 	// a login is not captured or written back.
 	Profiles Profiles
+	// RemoteControl types /remote-control into the tmux pane of session process pid and answers
+	// sent, not-in-tmux or failed (#9413, tmux.RemoteControl). nil (fleetd --no-tmux) types
+	// nothing. It runs after a rotation only while core's setting
+	// fleet_remote_control_after_rotation is on (SetRemoteControl).
+	RemoteControl func(ctx context.Context, pid int) string
+	// Commands runs a person's tmux commands (#9413): WatchRescans calls it after each read of
+	// the machine's rescan, with how many commands core says wait. nil runs none.
+	Commands func(ctx context.Context, waiting int64)
 	// Now is time.Now unless a test sets it.
 	Now func() time.Time
 }
@@ -167,6 +175,31 @@ type Rotator struct {
 	profiles map[string]profileMemo
 	// rescans are the rescans asked of Run (Rescan); Run closes each channel once it ran.
 	rescans chan chan struct{}
+	// remoteControl is core's setting fleet_remote_control_after_rotation, from the start read
+	// and each rescan (SetRemoteControl).
+	remoteControl   atomic.Bool
+	rescanSetRemote bool // under captureMu
+	// rows are the live sessions of the last Step, which a rotation types into.
+	rows []discover.Row
+	// flushing: flush runs, so a call enqueued by a call it sends waits in deferred, and flush
+	// sends it in the same pass.
+	flushing bool
+	deferred []*item
+}
+
+// SetRemoteControl sets whether a rotation types /remote-control into the dir's tmux sessions
+// (#9413), from core's setting: from the start read, or from a rescan's read (rescan). A rescan's
+// answer is newer, so once one set it the start read's changes nothing and false is answered, as
+// SetCaptureLogins does. It is safe to call from any goroutine, also while Run runs.
+func (r *Rotator) SetRemoteControl(on, rescan bool) bool {
+	r.captureMu.Lock()
+	defer r.captureMu.Unlock()
+	if !rescan && r.rescanSetRemote {
+		return false
+	}
+	r.rescanSetRemote = r.rescanSetRemote || rescan
+	r.remoteControl.Store(on)
+	return true
 }
 
 // SetCaptureLogins sets the login capture from the start read of core's settings. When a rescan
@@ -260,6 +293,7 @@ func (r *Rotator) Close() {
 // Step does one pass over every config dir: the pending releases, the lease's upkeep, the
 // transcripts' new lines, the calls to send again, then a rotation where one is due.
 func (r *Rotator) Step(ctx context.Context, rows []discover.Row) {
+	r.rows = rows
 	byDir := map[string][]discover.Row{}
 	for _, row := range rows {
 		byDir[row.ConfigDir] = append(byDir[row.ConfigDir], row)
@@ -927,12 +961,32 @@ func (r *Rotator) enqueue(what string, send func(context.Context) error) {
 		slog.Warn("fleetd: too many calls to core wait; the oldest is dropped", "what", r.outbox[0].what)
 		r.outbox = r.outbox[1:]
 	}
-	r.outbox = append(r.outbox, &item{what: what, send: send, first: now, next: now})
+	it := &item{what: what, send: send, first: now, next: now}
+	if r.flushing {
+		r.deferred = append(r.deferred, it)
+		return
+	}
+	r.outbox = append(r.outbox, it)
 }
 
 // flush sends each queued call that is due. A transient failure is sent again with
-// backoff, for up to a day; core keeps one event per entry uuid, so a repeat is safe.
+// backoff, for up to a day; core keeps one event per entry uuid, so a repeat is safe. A call
+// that a sent call enqueues (a rotation's Remote Control record) goes out in the same flush.
 func (r *Rotator) flush(ctx context.Context) {
+	if r.flushOnce(ctx) {
+		r.flushOnce(ctx)
+	}
+}
+
+// flushOnce sends the due calls once, and tells whether a sent call enqueued another.
+func (r *Rotator) flushOnce(ctx context.Context) (more bool) {
+	r.flushing = true
+	defer func() {
+		r.flushing = false
+		more = len(r.deferred) > 0
+		r.outbox = append(r.outbox, r.deferred...)
+		r.deferred = nil
+	}()
 	var keep []*item
 	for _, it := range r.outbox {
 		now := r.now()
@@ -967,6 +1021,7 @@ func (r *Rotator) flush(ctx context.Context) {
 		keep = append(keep, it)
 	}
 	r.outbox = keep
+	return more
 }
 
 func (r *Rotator) due(d *dir) bool {
@@ -1284,7 +1339,27 @@ func (r *Rotator) rotate(ctx context.Context, d *dir) {
 	}
 	sort.Strings(told)
 	d.limited = map[string]bool{}
-	r.record(d, &from, n.CredentialID, "rate limit", told)
+	// #9413: the keys go out now, once, before the record that needs core.
+	r.record(d, &from, n.CredentialID, "rate limit", told, r.typeRemoteControl(ctx, d)...)
+}
+
+// typeRemoteControl types /remote-control into each live session of the dir while core's
+// setting is on and tmux is not off, and answers each session's result.
+func (r *Rotator) typeRemoteControl(ctx context.Context, d *dir) []RemoteControlResult {
+	if r.o.RemoteControl == nil || !r.remoteControl.Load() {
+		return nil
+	}
+	var out []RemoteControlResult
+	for _, row := range r.rows {
+		if row.ConfigDir != d.path || row.PID <= 0 {
+			continue
+		}
+		result := r.o.RemoteControl(ctx, row.PID)
+		slog.Info("fleetd: /remote-control after the rotation", "config_dir", d.path, "session", row.SessionID,
+			"result", result)
+		out = append(out, RemoteControlResult{SessionID: row.SessionID, Result: result, At: stamp(r.now())})
+	}
+	return out
 }
 
 // wait records that no login is usable, until core's recovers_at.
@@ -1376,13 +1451,18 @@ func (r *Rotator) oauthAccount(d *dir, l *Lease) {
 
 // record queues POST /rotations. Once it is recorded, the check of told (the sessions that
 // stopped on the limit) starts at the next step.
-func (r *Rotator) record(d *dir, from *string, to, why string, told []string) {
+func (r *Rotator) record(d *dir, from *string, to, why string, told []string, typed ...RemoteControlResult) {
 	body := RotationBody{ConfigDir: d.path, FromCredentialID: from, ToCredentialID: to, Reason: why,
 		RotatedAt: r.now().UTC().Format(time.RFC3339Nano)}
 	r.enqueue("recording a rotation", func(ctx context.Context) error {
 		id, err := r.o.Core.Rotation(ctx, body)
 		if err == nil && len(told) > 0 && id != "" {
 			r.startCheck(d, id, told)
+		}
+		if rc, ok := r.o.Core.(RemoteControlCore); ok && err == nil && len(typed) > 0 && id != "" {
+			r.enqueue("recording the Remote Control after a rotation", func(ctx context.Context) error {
+				return rc.PutRemoteControl(ctx, id, typed)
+			})
 		}
 		if reasonOf(err) == "rotated-at-in-future" {
 			// fleetd has no clock but its own, so it does not send another time. The refusal is final.

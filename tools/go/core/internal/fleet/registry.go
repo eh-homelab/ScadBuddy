@@ -41,6 +41,8 @@ var (
 	// machinePattern is a machine's id: the SHA-256, in hex, of its /etc/machine-id and the
 	// OS user. A raw machine id (32 hex characters) does not match.
 	machinePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// panePattern is a tmux pane id, as TMUX_PANE names it (#9413).
+	panePattern = regexp.MustCompile(`^%[0-9]{1,9}$`)
 	// plainPattern is a text with no control character (C0, DEL or C1).
 	plainPattern = regexp.MustCompile(`^[^\x00-\x1f\x7f\x{80}-\x{9f}]+$`)
 	// absolutePattern is an absolute path with no control character.
@@ -412,7 +414,7 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "pid", "proc_start", "cwd", "config_dir",
 		"transcript_path", "git_remote", "git_branch", "worktree_root", "git_head", "cc_version",
 		"kind", "entrypoint", "name", "status", "credential_id", "account_uuid",
-		"last_rate_limit_at", "last_reset_at", "live", "continued_in_session_id")
+		"last_rate_limit_at", "last_reset_at", "live", "continued_in_session_id", "tmux_pane")
 	if err != nil {
 		return nil, err
 	}
@@ -450,6 +452,11 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 	status := b.OptText("status", 1, 40, plainPattern)
 	credential := b.OptText("credential_id", 1, 64, plainPattern)
 	account := b.OptUUID("account_uuid")
+	// A live session's tmux pane (#9413); a row of an ended session has none.
+	pane := b.OptText("tmux_pane", 2, 10, panePattern)
+	if !live {
+		pane = nil
+	}
 	rateLimited := b.Datetime("last_rate_limit_at", true)
 	reset := b.Datetime("last_reset_at", true)
 	if err := b.Err(); err != nil {
@@ -495,7 +502,7 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 				worktree_root = $10, git_head = $11, cc_version = $12, kind = $13, entrypoint = $14,
 				name = $15, status = $16, credential_id = $17, account_uuid = $18,
 				last_rate_limit_at = $19::timestamptz, last_reset_at = $20::timestamptz, live = true,
-				continued_in_session_id = $22`
+				continued_in_session_id = $22, tmux_pane = $23`
 		if !live {
 			update = `pid = COALESCE($3, h.pid), proc_start = COALESCE($4, h.proc_start),
 				cwd = COALESCE($5, h.cwd), config_dir = $6, transcript_path = COALESCE($7, h.transcript_path),
@@ -507,22 +514,22 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 				account_uuid = COALESCE($18, h.account_uuid),
 				last_rate_limit_at = COALESCE($19::timestamptz, h.last_rate_limit_at),
 				last_reset_at = COALESCE($20::timestamptz, h.last_reset_at), live = false,
-				continued_in_session_id = COALESCE($22, h.continued_in_session_id)`
+				continued_in_session_id = COALESCE($22, h.continued_in_session_id), tmux_pane = $23`
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO fleet_session_hosts AS h (session_id, machine_id, pid, proc_start,
 				cwd, config_dir, transcript_path, git_remote, git_branch, worktree_root, git_head, cc_version,
 				kind, entrypoint, name, status, credential_id, account_uuid, last_rate_limit_at,
-				last_reset_at, previous_session_id, live, continued_in_session_id)
+				last_reset_at, previous_session_id, live, continued_in_session_id, tmux_pane)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 				$19::timestamptz, $20::timestamptz,
 				(SELECT p.session_id FROM fleet_session_hosts p
 				 WHERE $21 AND p.machine_id = $2 AND p.pid = $3 AND p.proc_start = $4 AND p.session_id <> $1
-				 ORDER BY p.created_at DESC LIMIT 1), $21, $22)
+				 ORDER BY p.created_at DESC LIMIT 1), $21, $22, $23)
 			ON CONFLICT (session_id, machine_id) DO UPDATE SET `+update+`,
 				last_seen = CASE WHEN $21 THEN now() ELSE h.last_seen END, updated_at = now()`,
 			session, machineID, pid, proc, cwd, configDir, transcript, remote, branch, worktree, head,
 			ccVersion, kind, entrypoint, name, status, credential, account, rateLimited, reset, live,
-			continuedIn)
+			continuedIn, pane)
 		return err
 	})
 	if err != nil {

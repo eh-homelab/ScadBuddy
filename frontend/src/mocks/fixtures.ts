@@ -1307,6 +1307,11 @@ export const settings: Settings = {
   person_routes_also_allow: [],
   // #9453 — the principal an anonymous caller acts as on those routes; stored only, none by default.
   person_routes_anonymous_as: null,
+  // #9413 — fleetd's tmux switches; stored only, off by default.
+  fleet_remote_control_after_rotation: false,
+  fleet_tmux_spawn: false,
+  fleet_tmux_send: false,
+  fleet_tmux_any_person: false,
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,
   has_git_remote_token: false,
