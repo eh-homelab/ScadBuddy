@@ -339,10 +339,10 @@ func pickType(all []Type, codeType, material, brand, subtype *string, colourName
 		if a.weighs != b.weighs {
 			return a.weighs
 		}
-		if a.name != b.name {
+		if !near(a.name, b.name) {
 			return a.name > b.name
 		}
-		return a.dist < b.dist
+		return !near(a.dist, b.dist) && a.dist < b.dist
 	}
 	var found []scored
 	for _, t := range all {
@@ -394,6 +394,10 @@ func pickType(all []Type, codeType, material, brand, subtype *string, colourName
 	return &picked{row: best.t, match: &Match{Text: text, ID: &best.t.ID, Name: &name, Score: scoreOf(best),
 		Exact: best.name == 1 && len(others) == 0, Others: others}}
 }
+
+// near says whether two scores or distances tie as the person sees them: they differ by less
+// than half of the shown score's rounding step.
+func near(a, b float64) bool { return a == b || math.Abs(a-b) < 0.005 }
 
 // same says whether a matched id (nil: none matched) allows a type's id.
 func same(matched, row *string) bool {

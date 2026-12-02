@@ -319,8 +319,12 @@ func (s *Scans) scan(ctx context.Context, key string, body []byte, in Input) (Sc
 			if in.Actor != nil {
 				actor = *in.Actor
 			}
-			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
-				"code_scan:"+key+":"+in.Source+":"+actor); err != nil {
+			// JSON keeps the parts apart, so no other key, source and actor make the same text.
+			lock, err := json.Marshal([]string{"code_scan", key, in.Source, actor})
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, string(lock)); err != nil {
 				return err
 			}
 			found, err := recent(ctx, tx, key, in)

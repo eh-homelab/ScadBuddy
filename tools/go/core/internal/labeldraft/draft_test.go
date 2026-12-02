@@ -87,6 +87,22 @@ func TestTiedTypesAreOthersAndTheMatchIsNotExact(t *testing.T) {
 	}
 }
 
+// Two types whose colours are a hair apart from the label's tie as the person sees them: the
+// match is not exact, and the other type is a choice.
+func TestTypesAHairApartTie(t *testing.T) {
+	basic := Type{ID: "t-basic-grey", Code: "10103", ColourName: "Grey", Rgba: "#818080FF", MaterialID: "pla",
+		BrandID: ptr("bambu"), SubtypeID: ptr("basic"), LabelWeightG: 1000, DiameterMM: 1.75}
+	matte := Type{ID: "t-matte-grey", Code: "11103", ColourName: "Grey", Rgba: "#7F8080FF", MaterialID: "pla",
+		BrandID: ptr("bambu"), SubtypeID: ptr("matte"), LabelWeightG: 1000, DiameterMM: 1.75}
+	c := catalog
+	c.Types = []Type{matte, basic}
+	a := Build(c, Label{Brand: ptr("Bambu Lab"), Material: ptr("PLA"), ColourName: ptr("Grey"), Rgba: ptr("#808080FF")}, nil)
+	m := a.Matches.Type
+	if m == nil || *m.ID != "t-basic-grey" || m.Exact || len(m.Others) != 1 || m.Others[0].ID != "t-matte-grey" {
+		t.Fatalf("the types tie: %+v", m)
+	}
+}
+
 func TestADraftWithNoTypeCarriesTheLabel(t *testing.T) {
 	a := Build(catalog, Label{Brand: ptr("Polymaker"), Material: ptr("PETG"), Variant: ptr("Glow"), ColourName: ptr("Black"),
 		WeightG: ptr(1000.4), DiameterMM: ptr(2.85), NozzleTempMin: ptr(260.0), NozzleTempMax: ptr(230.0),
