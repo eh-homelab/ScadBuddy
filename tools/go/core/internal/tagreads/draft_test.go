@@ -26,8 +26,8 @@ func (l *lookup) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, l.answer)
 }
 
-// colourLookupRead is the person's MIFARE read that a draft's lookup goes out from.
-func colourLookupRead() *http.Request {
+// tagReadRequest is the person's MIFARE read that a draft's lookup goes out from.
+func tagReadRequest() *http.Request {
 	r := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(`{"uid":"9CC69CE3"}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Cookie", "session=s")
@@ -39,7 +39,7 @@ func TestTheColourCodeLookupSendsTheTagsMaterialAndColours(t *testing.T) {
 	py := &lookup{answer: `{"code":"14500","name":"Dual Red Blue","rgba":["#FF0000FF","#0000FFFF"],"fila_type":"PLA Silk","fila_id":"GFA05"}`}
 	s := &Reads{Upstream: py}
 	d := &draft{}
-	s.withColourCode(colourLookupRead(), d, bambutag.Tag{MaterialID: ptr(" GFA05 "), Color: ptr("#FF0000FF"), SecondColor: ptr("#0000FFFF")})
+	s.withColourCode(tagReadRequest(), d, bambutag.Tag{MaterialID: ptr(" GFA05 "), Color: ptr("#FF0000FF"), SecondColor: ptr("#0000FFFF")})
 	if len(py.got) != 1 {
 		t.Fatalf("%d lookups", len(py.got))
 	}
@@ -81,7 +81,7 @@ func TestTheDraftStandsWithoutAColourCode(t *testing.T) {
 	} {
 		py := &lookup{status: c.status, answer: c.answer}
 		d := &draft{}
-		(&Reads{Upstream: py}).withColourCode(colourLookupRead(), d, c.tag)
+		(&Reads{Upstream: py}).withColourCode(tagReadRequest(), d, c.tag)
 		if len(py.got) != c.asks || d.Properties != nil || d.ColourName != nil {
 			t.Errorf("%s: %d lookups, draft %+v", name, len(py.got), d)
 		}
