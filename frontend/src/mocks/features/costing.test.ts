@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cents, groupCost, newestFirst, perKg, perUnit, round4, spoolCost, typesCost, costOfUse } from './costing'
+import { cents, groupCost, newestFirst, normalized, perKg, perUnit, round4, spoolCost, typesCost, costOfUse } from './costing'
 
 describe("the mocks' copy of Go costing", () => {
   it('rounds once to 4 places, half to even, keeping the sign', () => {
@@ -10,6 +10,14 @@ describe("the mocks' copy of Go costing", () => {
     expect(round4('-1.23445')).toBe('-1.2344')
     expect(round4('-0.00005')).toBe('0.0000')
     expect(round4('21.4')).toBe('21.4000')
+  })
+
+  it("writes a cost as Python's import does: no trailing zeros", () => {
+    expect(normalized('15.9100')).toBe('15.91')
+    expect(normalized('14.0000')).toBe('14')
+    expect(normalized('100.0000')).toBe('100')
+    expect(normalized('0.0000')).toBe('0')
+    expect(normalized('18.5')).toBe('18.5')
   })
 
   it('prices per unit and per kg as Go does', () => {

@@ -1,7 +1,6 @@
 /**
- * #9301 — test data that copies Go's `costing` rules (`tools/go/core/internal/costing`), for
- * the mocks whose endpoints answer a value Go computes. The app never computes a price; only
- * these mocks do, and each one that answers a computed price uses this file.
+ * #9301 — test data that copies Go's `costing` rules (`tools/go/core/internal/costing`). The
+ * mocks whose endpoints answer a cost or price Go's `costing` computes use this file.
  *
  * - A spool's cost: its own `cost_per_kg` above 0, else its type's above 0, else the default
  *   cost above 0, else none (`costing.go` `readSpools`).
@@ -47,6 +46,16 @@ function roundHalfEven(value: string | number | Rat, places: number): string {
   const digits = q.toString().padStart(places + 1, '0')
   const sign = r.n < 0n && q > 0n ? '-' : ''
   return places === 0 ? `${sign}${digits}` : `${sign}${digits.slice(0, -places)}.${digits.slice(-places)}`
+}
+
+/** A decimal string with no trailing zeros, as Python's spool import writes Go's cost (`orders/spool_import.py` `_text`). */
+export function normalized(value: string): string {
+  const match = PLAIN.exec(value)
+  if (!match) throw new RangeError(`not a decimal: ${value}`)
+  const fraction = (match[3] ?? '').replace(/0+$/, '')
+  const whole = match[2]!.replace(/^0+(?=\d)/, '')
+  const sign = match[1] && /[1-9]/.test(whole + fraction) ? '-' : ''
+  return fraction ? `${sign}${whole}.${fraction}` : `${sign}${whole}`
 }
 
 /** Go's `Round4`: 4 places, half to even. */

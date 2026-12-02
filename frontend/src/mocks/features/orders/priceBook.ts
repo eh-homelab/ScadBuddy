@@ -3,7 +3,7 @@ import type { ArchiveQuoteRequest, DensityFillRow, Filament, FilamentInput, Fila
 import { mockSettings, setMockSettings } from '../../handlers'
 // A module cycle (`filament/index.ts` imports `typeFilament` from here): use them only inside functions.
 import { bookTypes, goCostPerKg, inventoryRows, linkBookType, type BookType } from '../filament'
-import { groupCost, typesCost, type Method } from '../costing'
+import { groupCost, normalized, typesCost, type Method } from '../costing'
 import { acceptOperation } from '../operations'
 import { DERIVED, FilamentsRefused, FULFILLABLE, event, itemOf, lock, notEnded, quotesOf, rederive, requoteOpen, refused, SETTLED, TAKES_ITEMS, withFilaments } from './orders'
 import { machineRateFor } from './machineRates'
@@ -124,7 +124,7 @@ function importGroups(): SpoolImportRow[] {
     const rgba = spoolRgba(latest)
     const colour = rgba ? rgba.slice(0, 7) : null
     const alpha = rgba ? parseInt(rgba.slice(7), 16) : 255
-    // Each spool's cost as Go reads it; the group's is Go's (`costing.ts` `groupCost`).
+    // Each spool's cost as Go reads it; the group's is Go's (`costing.ts` `groupCost`), written as Python's `_text` writes it.
     const priced = spools.flatMap((s) => {
       const cost = goCostPerKg(s)
       return cost == null ? [] : [{ number: s.number, cost, grams: s.grams_left ?? null }]
@@ -146,7 +146,8 @@ function importGroups(): SpoolImportRow[] {
       max_cost_per_kg: prices.length > 1 ? String(Math.max(...prices)) : null,
     }
     if (!colour) return [{ ...row, reason: 'no_colour' }]
-    const cost = String(groupCost(priced, spoolCostMethod()))
+    const group = groupCost(priced, spoolCostMethod())
+    const cost = group == null ? 'null' : normalized(group)
     const found = state.filaments.find((f) => !f.archived_at && identity(f) === identity({ material: row.material, subtype: row.subtype ?? null, brand: row.brand ?? null, colour, alpha }))
     const profile = mockDensity({ ...row, colour, alpha })
     if (!found && priced.length === 0) return [{ ...row, reason: 'no_price' }]
@@ -218,7 +219,7 @@ export function typeFilament(type: Pick<BookType, 'material' | 'subtype' | 'bran
  * #9301 — the import's type pass (`orders/spool_import.py` `_type_pass`): every unarchived
  * type names its identity's row; a priced type the book has no row for gets one with the
  * newest type's look, and a row no group of this run holds takes the types' cost, unless a
- * person set it. The types' cost is Go's (`costing.ts` `typesCost`).
+ * person set it. The types' cost is Go's (`costing.ts` `typesCost`), normalized as Python's `_text` writes it.
  */
 function typePass(held: ReadonlySet<string>): SpoolImportRow[] {
   const byKey = new Map<string, BookType[]>()
@@ -231,7 +232,7 @@ function typePass(held: ReadonlySet<string>): SpoolImportRow[] {
     const priced = kinds.filter((kind) => kind.cost_per_kg != null && Number(kind.cost_per_kg) > 0)
     const out: SpoolImportRow[] = []
     if (priced.length > 0 && (found === null || !held.has(found))) {
-      const cost = String(typesCost(priced.map((kind) => ({ number: kind.number, cost: kind.cost_per_kg })), spoolCostMethod(), null))
+      const cost = normalized(typesCost(priced.map((kind) => ({ number: kind.number, cost: kind.cost_per_kg })), spoolCostMethod(), null)!)
       const effect = newest.effect?.trim().toLowerCase().replace(/ /g, '-') ?? null
       const row: SpoolImportRow = {
         action: 'created',
