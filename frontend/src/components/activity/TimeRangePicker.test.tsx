@@ -1,6 +1,6 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { shiftRange } from '../../lib/timeRange'
 import { TimeRangePicker } from './TimeRangePicker'
 
@@ -15,6 +15,10 @@ async function open(onChange = vi.fn(), v = value) {
 
 describe('TimeRangePicker', () => {
   beforeEach(() => localStorage.clear())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
 
   it('picks a quick range', async () => {
     const { user, onChange } = await open()
@@ -66,7 +70,6 @@ describe('TimeRangePicker', () => {
     render(<TimeRangePicker value={value} onChange={onChange} />)
     await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole('button', { name: 'Earlier' }))
     expect(onChange).toHaveBeenCalledWith(shiftRange(value, -1, new Date('2026-12-01T12:00:00Z')))
-    vi.useRealTimers()
   })
 
   it('filters quick ranges', async () => {
@@ -81,5 +84,49 @@ describe('TimeRangePicker', () => {
     const { user } = await open()
     await user.click(screen.getByRole('button', { name: 'Last 6 hours' }))
     expect(localStorage.getItem('scadbuddy.activity.recentRanges')).toContain('now-6h')
+  })
+
+  it('links each error to its input', async () => {
+    const { user } = await open()
+    const from = screen.getByLabelText('From')
+    await user.clear(from)
+    await user.type(from, 'nope')
+    await user.click(screen.getByRole('button', { name: 'Apply time range' }))
+    expect(from).toHaveAttribute('aria-invalid', 'true')
+    const msg = screen.getByText('Enter a time like now-6h or 2026-12-01 09:00')
+    expect(from.getAttribute('aria-describedby')).toContain(msg.id)
+    await user.type(from, 'x')
+    expect(screen.queryByText('Enter a time like now-6h or 2026-12-01 09:00')).not.toBeInTheDocument()
+  })
+
+  it('ties the order error to both inputs', async () => {
+    const { user } = await open()
+    const from = screen.getByLabelText('From')
+    await user.clear(from)
+    await user.type(from, 'now')
+    await user.click(screen.getByRole('button', { name: 'Apply time range' }))
+    const msg = screen.getByText('From must be before To')
+    for (const input of [from, screen.getByLabelText('To')]) {
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(input.getAttribute('aria-describedby')).toContain(msg.id)
+    }
+  })
+
+  it('fills From from the date input', async () => {
+    await open()
+    fireEvent.change(screen.getByTestId('from-date'), { target: { value: '2026-12-01T09:30' } })
+    expect(screen.getByLabelText('From')).toHaveValue('2026-12-01 09:30')
+  })
+
+  it('opens the native picker from the calendar button', async () => {
+    const showPicker = vi.fn()
+    Object.defineProperty(HTMLInputElement.prototype, 'showPicker', { value: showPicker, configurable: true })
+    try {
+      const { user } = await open()
+      await user.click(screen.getByRole('button', { name: 'Pick from date' }))
+      expect(showPicker).toHaveBeenCalledTimes(1)
+    } finally {
+      delete (HTMLInputElement.prototype as { showPicker?: unknown }).showPicker
+    }
   })
 })

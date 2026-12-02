@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import {
   CalendarIcon,
   ChevronLeftIcon,
@@ -40,43 +40,59 @@ function TimeField({
   value,
   onChange,
   error,
+  invalid,
+  describedBy,
 }: {
   label: string
   edge: 'from' | 'to'
   value: string
   onChange: (v: string) => void
   error: string | null
+  invalid: boolean
+  describedBy: string | undefined
 }) {
+  const inputId = useId()
+  const errorId = useId()
+  const pickerRef = useRef<HTMLInputElement>(null)
+  const openPicker = () => {
+    const el = pickerRef.current
+    if (!el) return
+    if (typeof el.showPicker === 'function') el.showPicker()
+    else el.focus()
+  }
+  const described = [error ? errorId : undefined, describedBy].filter(Boolean).join(' ') || undefined
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor={`trp-${edge}`} className="text-xs text-muted-foreground">
+      <label htmlFor={inputId} className="text-xs text-muted-foreground">
         {label}
       </label>
       <div className="flex items-center gap-1">
         <Input
-          id={`trp-${edge}`}
+          id={inputId}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          aria-invalid={error ? true : undefined}
+          aria-invalid={invalid || error ? true : undefined}
+          aria-describedby={described}
           className="h-8 font-mono text-xs"
         />
-        <span className="relative inline-flex">
-          <Button type="button" variant="outline" size="icon-sm" aria-label={`Pick ${label.toLowerCase()} date`} tabIndex={-1}>
-            <CalendarIcon />
-          </Button>
-          <input
-            type="datetime-local"
-            aria-label={`${label} date and time`}
-            value={toLocalInput(value, edge)}
-            onChange={(e) => {
-              if (e.target.value) onChange(e.target.value.replace('T', ' '))
-            }}
-            className="absolute inset-0 cursor-pointer opacity-0"
-          />
-        </span>
+        <Button type="button" variant="outline" size="icon-sm" aria-label={`Pick ${label.toLowerCase()} date`} onClick={openPicker}>
+          <CalendarIcon />
+        </Button>
+        <input
+          ref={pickerRef}
+          type="datetime-local"
+          aria-hidden="true"
+          tabIndex={-1}
+          data-testid={`${edge}-date`}
+          value={toLocalInput(value, edge)}
+          onChange={(e) => {
+            if (e.target.value) onChange(e.target.value.replace('T', ' '))
+          }}
+          className="pointer-events-none absolute size-0 opacity-0"
+        />
       </div>
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p id={errorId} role="alert" className="text-xs text-destructive">
           {error}
         </p>
       )}
@@ -95,6 +111,7 @@ export function TimeRangePicker({
   const [from, setFrom] = useState(value.from)
   const [to, setTo] = useState(value.to)
   const [error, setError] = useState<{ side: 'from' | 'to' | 'order'; text: string } | null>(null)
+  const orderId = useId()
   const [query, setQuery] = useState('')
   const [recent, setRecent] = useState<TimeRange[]>([])
 
@@ -103,6 +120,9 @@ export function TimeRangePicker({
     onChange(next)
     setOpen(false)
   }
+
+  const clearSide = (side: 'from' | 'to') =>
+    setError((e) => (e && (e.side === side || e.side === 'order') ? null : e))
 
   const apply = () => {
     const now = new Date()
@@ -139,12 +159,12 @@ export function TimeRangePicker({
             {rangeLabel(value)}
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="flex w-[min(34rem,calc(100vw-2rem))] flex-col gap-3 sm:flex-row">
+        <PopoverContent align="start" className="flex w-[min(34rem,calc(100vw-2rem))] max-h-[80vh] flex-col gap-3 overflow-y-auto sm:flex-row">
           <div className="flex flex-1 flex-col gap-2.5">
-            <TimeField label="From" edge="from" value={from} onChange={setFrom} error={error?.side === 'from' ? error.text : null} />
-            <TimeField label="To" edge="to" value={to} onChange={setTo} error={error?.side === 'to' ? error.text : null} />
+            <TimeField label="From" edge="from" value={from} onChange={(v) => { setFrom(v); clearSide('from') }} error={error?.side === 'from' ? error.text : null} invalid={error?.side === 'order'} describedBy={error?.side === 'order' ? orderId : undefined} />
+            <TimeField label="To" edge="to" value={to} onChange={(v) => { setTo(v); clearSide('to') }} error={error?.side === 'to' ? error.text : null} invalid={error?.side === 'order'} describedBy={error?.side === 'order' ? orderId : undefined} />
             {error?.side === 'order' && (
-              <p role="alert" className="text-xs text-destructive">
+              <p id={orderId} role="alert" className="text-xs text-destructive">
                 {error.text}
               </p>
             )}
