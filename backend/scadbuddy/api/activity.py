@@ -69,16 +69,16 @@ LIST_PARAMS = frozenset(
     }
 )
 #: The row's fields an answer carries only with ``?advanced=1``.
-ADVANCED_FIELDS = frozenset(
-    {"workflow_id", "run_id", "traceparent", "source", "source_id", "facets"}
-)
+ADVANCED_FIELDS = frozenset({"workflow_id", "run_id", "traceparent", "source"})
 #: The raw keys of a row's ``detail`` an answer leaves out without ``?advanced=1``.
 ADVANCED_DETAIL = frozenset({"request", "result", "error"})
 
 
 class ActivityItem(BaseModel):
     """An activity row as answered: the fields in ``ADVANCED_FIELDS`` are left out, and
-    ``detail`` has no raw ``request``/``result``/``error``, unless ``?advanced=1``."""
+    ``detail`` has no raw ``request``/``result``/``error``, unless ``?advanced=1``.
+    ``source_id`` and ``facets`` are in every answer: the Activity page's renderers read
+    the row's record and facets in Simple mode."""
 
     id: str
     kind: str

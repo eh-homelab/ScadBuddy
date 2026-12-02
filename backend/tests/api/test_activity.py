@@ -33,7 +33,7 @@ def model(client: TestClient, model: str) -> str:
     return model
 
 
-ADVANCED = {"workflow_id", "run_id", "traceparent", "source", "source_id", "facets"}
+ADVANCED = {"workflow_id", "run_id", "traceparent", "source"}
 
 
 def ids(page: dict[str, object]) -> list[str]:
@@ -381,8 +381,9 @@ def test_detail_simple_and_advanced(client: TestClient, seed_activity: SeedActiv
         detail={"request": {"w": 1}, "stage": "split"},
     )
     simple = client.get("/api/v1/activity/render:a").json()
-    for hidden in ("workflow_id", "run_id", "traceparent", "source", "source_id", "facets"):
+    for hidden in ("workflow_id", "run_id", "traceparent", "source"):
         assert hidden not in simple["row"], hidden
+    assert simple["row"]["source_id"] == "a"
     assert simple["detail"] == {"stage": "split"}
     assert simple["links"] == [{"rel": "job", "label": "Render", "href": "/api/v1/jobs/a"}]
     advanced = client.get("/api/v1/activity/render:a", params={"advanced": "1"}).json()
@@ -439,11 +440,21 @@ def test_a_nul_byte_is_a_400_problem(client: TestClient, seed_activity: SeedActi
 def test_advanced_fields_only_with_advanced(
     client: TestClient, seed_activity: SeedActivity
 ) -> None:
-    seed_activity(id="render:a", workflow_id="render-x", detail={"request": {"w": 1}})
+    seed_activity(
+        id="render:a",
+        workflow_id="render-x",
+        source_id="a",
+        facets={"slug": "box"},
+        detail={"request": {"w": 1}},
+    )
     seed_activity(id="render:b", parent_id="render:a", workflow_id="render-y")
-    for item in client.get("/api/v1/activity").json()["items"]:
+    items = client.get("/api/v1/activity").json()["items"]
+    for item in items:
         assert not ADVANCED & item.keys(), item
         assert "request" not in item["detail"]
+    # The renderers read a row's record and facets in Simple mode too.
+    simple = next(r for r in items if r["id"] == "render:a")
+    assert (simple["source_id"], simple["facets"]) == ("a", {"slug": "box"})
     children = client.get("/api/v1/activity/render:a").json()["children"]
     assert [c["id"] for c in children] == ["render:b"]
     assert not ADVANCED & children[0].keys()

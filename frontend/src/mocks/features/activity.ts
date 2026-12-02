@@ -13,7 +13,7 @@ const LIST_PARAMS = new Set([
   'kind', 'status', 'principal', 'session', 'via_tool', 'subject', 'since', 'until',
   'parent', 'q', 'cursor', 'limit', 'advanced',
 ])
-const ADVANCED_FIELDS = ['workflow_id', 'run_id', 'traceparent', 'source', 'source_id', 'facets'] as const
+const ADVANCED_FIELDS = ['workflow_id', 'run_id', 'traceparent', 'source'] as const
 const ADVANCED_DETAIL = new Set(['request', 'result', 'error'])
 
 /**
