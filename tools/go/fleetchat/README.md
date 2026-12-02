@@ -141,11 +141,11 @@ MCP tool reads it.
   only (405 otherwise), with the query parameters `limit` (1 to 200), `after` (a rotation id)
   and `machine_id` (a machine id), each at most once; any other is 400. It reads no body. An
   unknown `after` is 404; a source error is a 502 with no detail, and the error is logged.
-- `Continuer.Continue(ctx, ContinueTarget{All, MachineID, SessionID, SeenSince, Text})` sends a
+- `Continuer.Continue(ctx, ContinueTarget{All, MachineID, SessionID, SeenSince})` sends a
   person's continue (spec 2026-11-26-fleet-session-registry-and-rotator-design §6.8) to the
   target's live sessions (with `SeenSince` set, only those last seen at or after it) and answers
   once the send is started (`Continued`: the host's workflow id and how many sessions it tells).
-  With `Text` empty the host writes its default text. Its refusals are `ErrUnknownTarget`,
+  The host writes the text; a caller gives no text. Its refusals are `ErrUnknownTarget`,
   `ErrBadContinueTarget` and `*TooSoonError` (with `RetryAt`). `WithContinue` gives the
   Service one; `ContinueSessions` without one is `ErrNoContinue`.
 - `NewContinueHandler(svc)` serves it for `POST` only (405 otherwise): a JSON body with
