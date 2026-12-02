@@ -1,9 +1,10 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { FeedItem } from '../../agent/chat/state'
 import { api } from '../../api/client'
+import { SEED_READ } from '../../mocks/features/filament/tags'
 import { server } from '../../mocks/server'
 import { FeedItemView } from './FeedItemView'
 
@@ -613,5 +614,21 @@ describe('a move to another credential (#3710)', () => {
     expect(screen.getByTestId('agent-credential-fallback')).toHaveTextContent(
       /^credential 1 \(API key …aaaa\) failed\. The turn continues on credential 2/,
     )
+  })
+})
+
+describe("a user message's tag scans (#7905)", () => {
+  it('lists each scan the message carried as a chip, with no remove button', async () => {
+    const item: FeedItem = { kind: 'user', id: 'u1', text: 'Which spool is this?', author: you, tagScans: [{ kind: 'tag_read', id: SEED_READ.BLACK }] }
+    render(<FeedItemView item={item} onDecide={vi.fn()} onAnswer={vi.fn()} />)
+    const list = screen.getByRole('list', { name: 'Tag scans sent' })
+    expect(await within(list).findByText('Bambu tag')).toBeInTheDocument()
+    expect(within(list).getByText('Spool #4')).toBeInTheDocument()
+    expect(within(list).queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('shows no list for a message with no scans', () => {
+    render(<FeedItemView item={{ kind: 'user', id: 'u2', text: 'hi', author: you }} onDecide={vi.fn()} onAnswer={vi.fn()} />)
+    expect(screen.queryByRole('list', { name: 'Tag scans sent' })).not.toBeInTheDocument()
   })
 })
