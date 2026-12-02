@@ -131,8 +131,7 @@ export function SettingsSearch({
       const element = document.getElementById(entry.sectionId)
       if (at >= 0 && entry.href.slice(at) === hashBefore && element) {
         const pane = element.closest<HTMLElement>('.sb-settings')
-        const nav = pane?.querySelector<HTMLElement>('nav[aria-label="Settings sections"]') ?? null
-        if (pane) scrollPaneTo(pane, nav, element)
+        if (pane) scrollPaneTo(pane, null, element)
       }
     }
   }

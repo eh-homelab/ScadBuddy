@@ -54,6 +54,15 @@ export async function frontendBridgeCatalog(): Promise<{
   return (await import(catalogPath)) as Awaited<ReturnType<typeof frontendBridgeCatalog>>
 }
 
+/** The Settings groups and pages (frontend/src/pages/settings/areas.ts), in their order. */
+export async function frontendSettingsPages(): Promise<{
+  GROUPS: readonly { id: string }[]
+  pagesOf: (group: string) => readonly { id: string }[]
+}> {
+  const areasPath = path.resolve(here, '../../../frontend/src/pages/settings/areas.ts')
+  return (await import(areasPath)) as Awaited<ReturnType<typeof frontendSettingsPages>>
+}
+
 export type FrontendBridge = {
   setRoute(route: string): void
   register(impls: Record<string, (args: never) => unknown>, options: { label: string }): () => void

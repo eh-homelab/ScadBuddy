@@ -19,7 +19,7 @@ import { harnessTools } from '../src/tools/harness.js'
 import { ALL_TOOLS, tierOf } from '../src/tools/index.js'
 import { runTool, type ToolContext } from '../src/tools/registry.js'
 import { connect, firstText, services, testApp } from './helpers/mcp.js'
-import { frontendBridgeCatalog } from './support/frontendProtocol.js'
+import { frontendBridgeCatalog, frontendSettingsPages } from './support/frontendProtocol.js'
 import { InMemoryPairingStore } from './support/memoryPairings.js'
 
 // The browser_* tools (#254) without a socket: the tab is a TabConnection fed
@@ -86,18 +86,8 @@ describe('the browser_* tools match the tab catalogue (frontend catalog.ts)', ()
   }
 
   it('name every Settings group and page in navigate, as the tab does', async () => {
-    const PAGES: Record<string, string[]> = {
-      printers: ['printers', 'hotend-usage'],
-      printing: ['defaults', 'print-watcher', 'remembered'],
-      bambuddy: ['connection'],
-      filament: ['filament'],
-      shop: ['orders', 'pricing', 'payments', 'customer-mail'],
-      library: ['projects', 'uploads', 'fonts', 'libraries', 'rendering', 'history'],
-      assistant: ['status', 'sessions', 'memory', 'flow-answerers'],
-      tools: ['builtin', 'packages', 'hosted', 'remote'],
-      access: ['sign-in', 'tokens', 'sessions', 'service-credentials', 'mcp', 'audit-log'],
-      system: ['diagnostics', 'administration', 'about'],
-    }
+    const { GROUPS, pagesOf } = await frontendSettingsPages()
+    const PAGES = Object.fromEntries(GROUPS.map((group) => [group.id, pagesOf(group.id).map((page) => page.id)]))
     const { TOOLS } = await frontendBridgeCatalog()
     for (const description of [tool('browser_navigate').description, TOOLS.navigate?.description]) {
       for (const [group, pages] of Object.entries(PAGES)) {

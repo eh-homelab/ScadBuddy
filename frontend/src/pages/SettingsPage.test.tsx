@@ -139,7 +139,8 @@ describe('SettingsPage, every page opened (#2171)', { timeout: 60_000 }, () => {
     expect(repeated).toEqual([])
     // The page shown heads the pane with its group and page.
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Bambuddy › Connection')
-    // Each section's heading sits under it.
+    // The page's own h2, then each section's h3 under it: no level is skipped.
+    expect(screen.getByRole('heading', { level: 2, name: 'Connection' })).toBeInTheDocument()
     for (const { id } of SECTION_REGISTRY) expect(document.getElementById(`${id}-heading`)?.tagName, id).toBe('H3')
   })
 })

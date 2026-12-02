@@ -317,6 +317,8 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
                 pageSections.length > 0 && pageSections.every((s) => s.hideWhenEmpty && collapse?.empty.has(s.id))
               return (
                 <div key={key} data-page={key} hidden={key !== targetKey} className="space-y-4">
+                  {/* The outline goes h1 (group › page), h2 (this page), h3 (each section). */}
+                  <h2 className="sr-only">{page.title}</h2>
                   {page.servedByAgent && down && (
                     <p role="status" className="text-sm text-muted-foreground">
                       The assistant service is not answering: the settings it serves are hidden until it does.

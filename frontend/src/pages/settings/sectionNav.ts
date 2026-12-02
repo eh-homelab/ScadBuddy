@@ -26,7 +26,7 @@ function showSection(pane: HTMLElement | null, id: string): boolean {
   const target = document.getElementById(id)
   if (!pane || !target) return false
   const active = document.activeElement
-  const inside = active instanceof HTMLElement && active !== target && target.contains(active) && active.id !== `${id}-heading`
+  const inside = active instanceof HTMLElement && active !== target && target.contains(active)
   scrollPaneTo(pane, null, inside ? active : target)
   return true
 }
