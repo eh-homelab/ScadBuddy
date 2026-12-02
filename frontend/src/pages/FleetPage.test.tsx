@@ -439,7 +439,7 @@ it('lets the person edit, add and clear a summary', async () => {
   await user.type(box, '  Peering the UDM.  ')
   await user.click(within(rows(list)[0]!).getByRole('button', { name: 'Save summary' }))
   await waitFor(() => expect(within(rows(list)[0]!).getByLabelText('Summary')).toHaveTextContent('Peering the UDM.'))
-  await waitFor(() => expect(bodies).toEqual([{ path: '/api/v1/fleet/sessions/3c9bebac-e652-4625-a8da-5b721515d93c/summary', body: { text: '  Peering the UDM.  ' } }]))
+  await waitFor(() => expect(bodies).toEqual([{ path: '/api/v1/fleet/sessions/3c9bebac-e652-4625-a8da-5b721515d93c/summary', body: { text: 'Peering the UDM.' } }]))
 
   // A session with none gets one.
   await user.click(within(rows(list)[1]!).getByRole('button', { name: 'Add a summary to session c8b24e1d' }))
@@ -475,8 +475,76 @@ it('holds back a summary over the limit and says why another person’s is refus
   await user.click(within(theirs()).getByRole('button', { name: 'Edit the summary of session 5d1e9a04' }))
   await user.type(within(theirs()).getByRole('textbox'), ' more')
   await user.click(within(theirs()).getByRole('button', { name: 'Save summary' }))
-  expect(await within(theirs()).findByRole('alert')).toHaveTextContent('Only the person whose machine runs this session can change its summary.')
+  expect(await within(theirs()).findByRole('alert')).toHaveTextContent('Only the session’s owner can change its summary, or the session no longer exists.')
   expect(within(theirs()).getByRole('textbox')).toBeInTheDocument()
+})
+
+it('counts and sends a summary trimmed as core trims it: U+0085 goes, U+FEFF stays', async () => {
+  const bodies = summaryBodies()
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  const row = () => rows(list)[1]!
+  const a500 = 'a'.repeat(500)
+  await user.click(within(row()).getByRole('button', { name: 'Add a summary to session c8b24e1d' }))
+  const box = within(row()).getByRole('textbox')
+
+  // U+FEFF is no space to Go: core keeps it, so it counts.
+  await user.click(box)
+  await user.paste(`\ufeff${a500}\ufeff`)
+  expect(within(row()).getByText('502 of 500 characters')).toBeInTheDocument()
+  expect(within(row()).getByRole('button', { name: 'Save summary' })).toBeDisabled()
+
+  // U+0085 is space to Go: core trims it, so it neither counts nor goes to core.
+  await user.clear(box)
+  await user.paste(`\u0085${a500}\u0085`)
+  expect(within(row()).getByText('500 of 500 characters')).toBeInTheDocument()
+  await user.click(within(row()).getByRole('button', { name: 'Save summary' }))
+  await waitFor(() => expect(within(row()).getByLabelText('Summary').textContent).toBe(a500))
+  await waitFor(() => expect(bodies.at(-1)?.body).toEqual({ text: a500 }))
+
+  await user.click(within(row()).getByRole('button', { name: 'Edit the summary of session c8b24e1d' }))
+  await user.clear(within(row()).getByRole('textbox'))
+  await user.paste(`\ufeff${'a'.repeat(499)}\u0085`)
+  expect(within(row()).getByText('500 of 500 characters')).toBeInTheDocument()
+  await user.click(within(row()).getByRole('button', { name: 'Save summary' }))
+  await waitFor(() => expect(within(row()).getByLabelText('Summary').textContent).toBe(`\ufeff${'a'.repeat(499)}`))
+})
+
+it('keeps a "Show more sessions" read that a summary save overtook (#9432)', async () => {
+  const all = manySessions(SESSIONS_PAGE + 10)
+  setFleetSessions(all)
+  let hold = false
+  let release: () => void = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  server.use(
+    http.get('/fleet/api/sessions', async ({ request }) => {
+      const limit = Number(new URL(request.url).searchParams.get('limit'))
+      if (!hold || limit !== SESSIONS_PAGE * 2) return undefined
+      // The fleet's answer as it stood when the read began, before the save.
+      const page = { sessions: all.slice(0, limit), more: all.length > limit }
+      await held
+      return HttpResponse.json(page)
+    }),
+  )
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  expect(rows(list)).toHaveLength(SESSIONS_PAGE)
+  const first = () => rows(list).find((row) => heading(row) === 's000')!
+
+  hold = true
+  await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  await user.click(within(first()).getByRole('button', { name: 'Edit the summary of session s000' }))
+  await user.clear(within(first()).getByRole('textbox'))
+  await user.type(within(first()).getByRole('textbox'), 'Saved while the read was out.')
+  await user.click(within(first()).getByRole('button', { name: 'Save summary' }))
+  await waitFor(() => expect(within(first()).getByLabelText('Summary')).toHaveTextContent('Saved while the read was out.'))
+
+  release()
+  await waitFor(() => expect(rows(list)).toHaveLength(SESSIONS_PAGE + 10))
+  expect(within(first()).getByLabelText('Summary')).toHaveTextContent('Saved while the read was out.')
+  expect(screen.queryByRole('button', { name: 'Show more sessions' })).not.toBeInTheDocument()
 })
 
 it('asks a machine to check its logins again and says when fleetd ran it (#9297)', async () => {

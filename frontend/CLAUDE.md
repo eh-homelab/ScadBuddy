@@ -327,7 +327,9 @@ same way, `vite.config.ts`).
   can be sent again). No continue shows where the fleet is absent. Each row shows the session's
   summary as text (#8613, `components/fleet/SessionSummary.tsx`), which the person edits or clears
   through core's `PUT /api/v1/fleet/sessions/{id}/summary` (`api/fleet.ts` `setSessionSummary`, on
-  ScadBuddy's own origin, not the fleet server; a 404 is another person's session). Mocks `src/mocks/features/fleet.ts`
+  ScadBuddy's own origin, not the fleet server; a 404 is a session the person does not own, or
+  one that no longer exists). The text is trimmed of Go's space on both sides (`api/fleet.ts`
+  `trimSummary`, core's `strings.TrimSpace`). Mocks `src/mocks/features/fleet.ts`
   (`setFleetAbsent`, `setRotationsAbsent`; a continue refuses the same target again within
   `CONTINUE_EVERY_MS`; `OTHERS_SESSIONS` answers the summary write 404).
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
