@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { USER_ONLY } from '../agent/dom'
-import { api, ApiError, nextRackAlgorithmVersion, rackAlgorithmSave } from '../api/client'
+import { api, ApiError, mayHaveRun, nextRackAlgorithmVersion, rackAlgorithmSave } from '../api/client'
 import type {
   AnalysisRequest,
   TraySpoolLink,
@@ -81,7 +81,7 @@ import { usePreviewSlice } from '../lib/usePreviewSlice'
 import { asSliced } from '../lib/slicedSides'
 import { usePrintChoices } from '../lib/usePrintChoices'
 import { usePrintProgress } from '../lib/usePrintProgress'
-import { printRunBody, useRunPrint } from '../lib/useRunPrint'
+import { printRunBody, problemWarnings, useRunPrint } from '../lib/useRunPrint'
 import { FilamentPicker, WarningList } from './FilamentPicker'
 import { AdvancedSwitch } from './print/AdvancedSwitch'
 import { ColourMatchSwitch } from './print/ColourMatchSwitch'
@@ -1127,7 +1127,7 @@ export function PrintPicker({
     acceptedFixes: sliced ? NO_IDS : acceptedFixes,
     onRan,
   })
-  const { run, running, runError, runWarnings, refused, result, unanswered } = runPrint
+  const { run, running, runError, runWarnings, refused, result, unanswered: runUnanswered } = runPrint
   const queueUrl = result?.bambuddy_url ?? null
   /** #4250 — quote mode: the price book's filaments, and the one chosen per slot. */
   const quoting = quote !== undefined
@@ -1142,12 +1142,26 @@ export function PrintPicker({
   // The quote and item-print modes (`handing`): the one request the dialog hands the page.
   const [handingBusy, setHandingBusy] = useState(false)
   const [handingError, setHandingError] = useState<string | null>(null)
+  /** #9476 — the warnings a refusal's problem carries, listed as the run lists its own. */
+  const [handingWarnings, setHandingWarnings] = useState<FilamentWarning[]>([])
+  /** #9476 — the choices a 422 refused, as `handingKey`: the button is held until one changes. */
+  const [refusedFor, setRefusedFor] = useState<string | null>(null)
+  /**
+   * #9476 — an item's print whose answer never came (`mayHaveRun`): it may have started,
+   * so the dialog says so in place of offering Print again, as the run's `unanswered`.
+   */
+  const [handingUnanswered, setHandingUnanswered] = useState<string | null>(null)
+  /** A print, of either kind, whose answer never came. */
+  const unanswered = runUnanswered ?? handingUnanswered
   const quoteSeed = quote ? JSON.stringify(quote.filaments) : ''
   useEffect(() => {
     if (!open || !quoteSeed) return
     const seeded = JSON.parse(quoteSeed) as Record<string, string | null>
     setPriced(Object.fromEntries(Object.entries(seeded).filter((entry): entry is [string, string] => entry[1] !== null)))
     setHandingError(null)
+    setHandingWarnings([])
+    setRefusedFor(null)
+    setHandingUnanswered(null)
   }, [open, quoteSeed])
   /**
    * Each colour slot's "Price with this spool", by the key `priced` uses: unset, a slot
@@ -1188,8 +1202,8 @@ export function PrintPicker({
   // Only for the queue link while a run is unanswered (a result carries its own), so it
   // is read then, not on every open; a failed read offers to try again.
   const settings = useAsync(
-    async () => (open && unanswered !== null ? await api.getSettings() : null),
-    [open, unanswered !== null],
+    async () => (open && runUnanswered !== null ? await api.getSettings() : null),
+    [open, runUnanswered !== null],
   )
   const bambuddyUrl = bambuddyBase(webUrls(settings.data))
 
@@ -1808,10 +1822,23 @@ export function PrintPicker({
    * page runs it; the dialog waits only for it to be accepted, not for minutes of slicing,
    * and stays open with its choices when the check refuses it.
    */
-  async function runQuote() {
-    if (!quote || !printChoices) return
+  /** #9476 — a refusal of the quote or the item's print, said as the run says its own. */
+  function handingRefused(cause: unknown) {
+    setHandingError(refusalText(cause))
+    setHandingWarnings(cause instanceof ApiError ? problemWarnings(cause.problem) : [])
+    if (cause instanceof ApiError && cause.status === 422) setRefusedFor(handingKey)
+  }
+
+  function handingStarts() {
     setHandingBusy(true)
     setHandingError(null)
+    setHandingWarnings([])
+    setRefusedFor(null)
+  }
+
+  async function runQuote() {
+    if (!quote || !printChoices) return
+    handingStarts()
     try {
       await quote.start({
         ...(registryPrinter ? { printer: registryPrinter } : {}),
@@ -1835,7 +1862,8 @@ export function PrintPicker({
       })
       close()
     } catch (cause) {
-      setHandingError(refusalText(cause))
+      // The page follows a quote that may be running (`useSliceQuotes`); this is a refusal.
+      handingRefused(cause)
     } finally {
       setHandingBusy(false)
     }
@@ -1844,8 +1872,7 @@ export function PrintPicker({
   /** #4719 — Print an order item: the dialog's choices, posted as the item's print. */
   async function runItemPrint() {
     if (!itemPrint || !printChoices) return
-    setHandingBusy(true)
-    setHandingError(null)
+    handingStarts()
     try {
       await itemPrint.start({
         ...(registryPrinter ? { printer: registryPrinter } : {}),
@@ -1867,7 +1894,8 @@ export function PrintPicker({
       })
       close()
     } catch (cause) {
-      setHandingError(refusalText(cause))
+      if (mayHaveRun(cause)) setHandingUnanswered((cause as ApiError).detail)
+      else handingRefused(cause)
     } finally {
       setHandingBusy(false)
     }
@@ -1894,6 +1922,10 @@ export function PrintPicker({
     setChosen(null)
     setAlgorithmUnsaved(false)
     runPrint.reset()
+    setHandingError(null)
+    setHandingWarnings([])
+    setRefusedFor(null)
+    setHandingUnanswered(null)
     picker.reset()
     // The choices it carried are reset with the rest.
     carry.set(null)
@@ -2089,6 +2121,12 @@ export function PrintPicker({
   ]
     .filter(Boolean)
     .join(', ')
+  /**
+   * #9476 — what a quote or an item's print sends, as one key: a 422 for these choices
+   * holds the button until one of them changes, as `refused` holds Print.
+   */
+  const handingKey = JSON.stringify([checkRequest, sentPriced, support, designInputs])
+  const handingHeld = refusedFor !== null && refusedFor === handingKey
   /** The footer's estimate: the plate the preview shows, as the preview pane says it. */
   const footerEstimate = sliced ? slicedEstimate(sliced, previewPlate, filaments, single ?? 'all') : previewSlice.result
   /** The first check that holds Print, said beside it. */
@@ -2120,7 +2158,11 @@ export function PrintPicker({
             ? 'Choose the spools, nozzles, quality and plate. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.'
             : 'Choose the spools, and the nozzle, bed plate and quality in the summary row. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.'
   const split = (choices || source) && !result && unanswered === null
-  const footer = quoting ? (
+  const footer = handingUnanswered !== null ? (
+          <Button type="button" variant="outline" onClick={close}>
+            Close
+          </Button>
+        ) : quoting ? (
           <>
             <Button type="button" variant="outline" onClick={close} disabled={handingBusy}>
               Cancel
@@ -2128,7 +2170,9 @@ export function PrintPicker({
             <Button
               type="button"
               onClick={() => void runQuote()}
-              disabled={handingBusy || loading || !choices || !planReady || !printChoices || unpriced || Boolean(sliced)}
+              disabled={
+                handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || unpriced || Boolean(sliced)
+              }
               data-testid="run-quote"
               {...USER_ONLY}
             >
@@ -2146,6 +2190,7 @@ export function PrintPicker({
               onClick={() => void runItemPrint()}
               disabled={
                 handingBusy ||
+                handingHeld ||
                 loading ||
                 !choices ||
                 !planReady ||
@@ -2281,9 +2326,9 @@ export function PrintPicker({
       ) : unanswered !== null ? (
         <p role="alert" className="text-sm text-destructive" data-testid="run-unanswered">
           {unanswered}{' '}
-          {
-            "The print may still have been queued. Check Bambuddy's queue before printing again, or it may print twice."
-          }
+          {handingUnanswered !== null
+            ? "The print may still have started. Check the item's attempts on the order before printing again, or it may print twice."
+            : "The print may still have been queued. Check Bambuddy's queue before printing again, or it may print twice."}
         </p>
       ) : (
         <>
@@ -2926,11 +2971,18 @@ export function PrintPicker({
                 {runError}
               </p>
             ))}
-          {handingError && (
-            <p role="alert" className="mt-3 text-sm text-destructive" data-testid="quote-error">
-              {handingError}
-            </p>
-          )}
+          {handingError &&
+            (handingWarnings.length > 0 ? (
+              // #9476: as the run's refusal, the plain words first.
+              <div role="alert" className="mt-3 text-sm" data-testid="quote-error">
+                <WarningList warnings={handingWarnings} testId="quote-warnings" />
+                <p className="mt-1 text-xs text-subtle">{handingError}</p>
+              </div>
+            ) : (
+              <p role="alert" className="mt-3 text-sm text-destructive" data-testid="quote-error">
+                {handingError}
+              </p>
+            ))}
         </>
       )}
         </div>

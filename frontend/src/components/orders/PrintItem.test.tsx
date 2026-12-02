@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, ApiError } from '../../api/client'
+import { api, ApiError, OPERATION_UNFINISHED } from '../../api/client'
 import type { Problem } from '../../api/types'
 import { REQUOTE_HINT } from './PrintItem'
 import { resetMockState } from '../../mocks/handlers'
@@ -218,6 +218,45 @@ describe('PrintItem', () => {
     // Not a setup that differs: no hint (#5732 review).
     expect(error).not.toHaveTextContent(REQUOTE_HINT)
     expect(state.items.find((i) => i.id === ITEM_APPROVED)!.status).toBe('approved')
+  })
+
+  // #9476 — a lost answer may have started the print: no second Print is offered.
+  it('says a print whose answer never came may have started, and offers no Print', async () => {
+    vi.spyOn(api, 'printItem').mockRejectedValue(
+      new ApiError({ type: OPERATION_UNFINISHED, title: 'Unfinished', status: 503, detail: 'No answer came.' }),
+    )
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    await user.click(run)
+    const lost = await within(dialog).findByTestId('run-unanswered')
+    expect(lost).toHaveTextContent("No answer came. The print may still have started. Check the item's attempts")
+    expect(within(dialog).queryByTestId('run-item-print')).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Close' })).toBeEnabled()
+  })
+
+  // #9476 — a 422 is for these choices: Print is held, and the problem's warnings listed.
+  it('holds Print after a 422 and lists the warnings it carries', async () => {
+    vi.spyOn(api, 'printItem').mockRejectedValue(
+      new ApiError({
+        title: 'Unprocessable',
+        status: 422,
+        detail: 'The objects overlap.',
+        warnings: [{ kind: 'object-conflict', message: 'Plate 1: two objects overlap.' }],
+      } as Problem),
+    )
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    await user.click(run)
+    const error = await within(dialog).findByTestId('quote-error')
+    expect(within(error).getByTestId('quote-warnings')).toHaveTextContent('Plate 1: two objects overlap.')
+    expect(error).toHaveTextContent('The objects overlap.')
+    expect(run).toBeDisabled()
   })
 
   // #4673: a print whose setup differs from the quote's says what to do on this page.

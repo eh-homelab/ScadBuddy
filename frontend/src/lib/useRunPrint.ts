@@ -33,7 +33,7 @@ const NO_WARNINGS: FilamentWarning[] = []
  * the warnings that say in plain words why the run failed. Only an entry with a kind and a
  * message is kept.
  */
-function problemWarnings(problem: Problem): FilamentWarning[] {
+export function problemWarnings(problem: Problem): FilamentWarning[] {
   const { warnings } = problem
   if (!Array.isArray(warnings)) return NO_WARNINGS
   return warnings.filter(
