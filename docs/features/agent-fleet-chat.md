@@ -11,8 +11,9 @@ the plan is `docs/superpowers/plans/2026-11-25-agent-fleet-chat.md`.
 
 The tools are `fleet_join`, `fleet_leave`, `fleet_send`, `fleet_inbox`, `fleet_rewind`,
 `fleet_channels`, `fleet_agents`, `fleet_sessions` and `fleet_set_summary`, and the resource template
-`fleet://inbox/{session_id}` (`tools/go/fleetchat/README.md`). There is no page in the
-back office.
+`fleet://inbox/{session_id}` (`tools/go/fleetchat/README.md`). There is no chat page in the
+back office. One session's messages, touched files and side files are on the Fleet session
+page ([fleet-session-page.md](fleet-session-page.md)).
 
 `fleet_sessions` and the fleet server's `GET /api/sessions` (#7991, spec
 `2026-11-26-fleet-session-registry-and-rotator-design` §6.8) show the session registry: who
