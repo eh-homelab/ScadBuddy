@@ -82,7 +82,7 @@ export function resolveTime(text: string, now: Date, edge: 'from' | 'to'): Date 
   const rel = RELATIVE.exec(s)
   if (rel) {
     let d = new Date(now)
-    if (rel[1]) d = addUnit(d, rel[1] === '-' ? -1 : 1, Number(rel[2]), rel[3])
+    if (rel[1]) d = addUnit(d, rel[1] === '-' ? -1 : 1, Number(rel[2]), rel[3] ?? '')
     if (rel[4]) d = roundTo(d, rel[4], edge)
     return d
   }
