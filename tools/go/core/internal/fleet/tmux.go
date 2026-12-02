@@ -126,7 +126,9 @@ func TmuxRoutes(pool *pgxpool.Pool) []crud.Route {
 // rotationBodyMax bounds a Remote Control result: up to remoteControlMax small objects.
 const rotationBodyMax = 128 << 10
 
-// TmuxPublic are a person's routes (class person): spawn, send, and the Fleet page's read.
+// TmuxPublic are a person's routes (class person): spawn, send, and the Fleet page's read. They
+// do not set auth.Route.PersonAlso: a send is remote code execution on the machine, so the
+// setting auth.PersonAlsoSetting never lets a delegated session or a write token give one.
 func TmuxPublic(pool *pgxpool.Pool) []auth.Public {
 	s := &tmuxCommands{Pool: pool}
 	person := func(method, path string, handle func(*http.Request) (any, error), body int64) auth.Public {
