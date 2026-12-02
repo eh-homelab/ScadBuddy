@@ -226,6 +226,30 @@ def test_a_schedule_interval_sets_the_schedules_up_again(client: TestClient) -> 
     assert "SCADBUDDY_SPOOL_OVERLAY_REFRESH_SECONDS" in refused.json()["errors"][0]["msg"]
 
 
+def test_the_preview_switch_starts_and_stops_the_scheduler(client: TestClient) -> None:
+    """#9626: ``preview_renders`` applies live: on starts a scheduler, off closes it."""
+    state = _state(client)
+    assert state.previews is None
+    body = client.put("/api/v1/settings", json={"preview_renders": True}).json()
+    assert body["restart_required"] == []
+    started = state.previews
+    assert started is not None
+    assert started._worker is not None
+    assert state.catalogue.serve_previews is True
+    assert state.outputs.draw_thumbnails is True
+
+    client.put("/api/v1/settings", json={"preview_renders": False})
+    assert state.previews is None
+    assert state.catalogue.on_change is None
+    assert state.outputs.on_change is None
+    assert state.catalogue.serve_previews is False
+    assert state.outputs.draw_thumbnails is False
+    deadline = time.monotonic() + 10
+    while started._worker is not None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert started._worker is None
+
+
 def test_the_permits_are_sized_from_the_stored_values_at_start(settings: Settings) -> None:
     with TestClient(create_app(settings)) as client:
         client.put("/api/v1/settings", json={"lsp_sessions": 1, "realtime_sockets": 9})
