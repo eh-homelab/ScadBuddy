@@ -1,5 +1,5 @@
 /**
- * The access rules of Settings → Tools & plugins (#2171, spec §4.1), pure: what an item's
+ * The access rules of Settings › Tools & plugins (#2171, spec §4.1), pure: what an item's
  * select offers, what it shows, which choice lowers it below its default (the one
  * confirmation line), a source's summary and the row filter. The declared default is never
  * a floor: every access of the kind is offered unless the agent narrows it (`allowed`).

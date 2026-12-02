@@ -3,12 +3,16 @@ import { useAiAvailability } from '../../../agent/chat/availability'
 import { AUDIT_LOGS } from '../../../components/audits/logs'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../../components/ui/tabs'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'audit-log'
-export const area: AreaId = 'audits'
+export const group: GroupId = 'access'
+export const page = 'audit-log'
 export const title = 'Audit log'
 export const order = 10
+export const entries = [
+  { title: 'AI activity', help: 'The assistant\'s activity log.' },
+] as const
 
 /**
  * A pointer to /activity for background jobs (spec §3.2), then the logs as tabs, even with

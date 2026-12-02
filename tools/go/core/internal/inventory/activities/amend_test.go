@@ -1,6 +1,7 @@
 package activities
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -139,6 +140,37 @@ func TestReSpreadReportsWhatChanged(t *testing.T) {
 	}
 }
 
+// A spool whose cost_per_kg was rounded half up holds 10.7001 for a 2 kg spool at
+// 21.4001 (10.70005 per kg), where half to even gives 10.7000. That is still the cost the
+// line gave, not a person's own, so a re-spread changes it.
+func TestARespreadRecostsASpoolStoredHalfUp(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Acme")
+	white := spoolType(f, "PLA-WHT", "White", 2000)
+	ream := item(f, "general_consumable", "A4 ream")
+	invoice := draft(f, invoiceBody(sid, "subtotal", "21.4001", "shipping", "0", "tax", "0", "total", "21.4001",
+		"lines", []any{map[string]any{"description": "PLA white", "quantity": 1, "unit_price": "21.4001", "item_id": white}}))
+	confirmInvoice(f, id(invoice))
+	same(t, costPerKgs(f, id(invoice)), "10.7000")
+	if _, err := f.pool.Exec(context.Background(), `UPDATE filament_spools SET cost_per_kg = 10.7001
+		WHERE invoice_line_id IN (SELECT id FROM invoice_lines WHERE invoice_id = $1::uuid)`, id(invoice)); err != nil {
+		t.Fatal(err)
+	}
+	got := amend(f, id(invoice), map[string]any{"subtotal": "41.4001", "tax": "0", "shipping": "10", "total": "51.4001",
+		"lines":    []any{map[string]any{"description": "Copy paper", "quantity": 5, "unit_price": "4", "item_id": ream, "pack_size": "500"}},
+		"respread": true})
+	var spool map[string]any
+	for _, c := range listOf(got, "changed") {
+		if c["kind"] == "spool" {
+			spool = c
+		}
+	}
+	if spool == nil || spool["old_unit_cost"] != "10.7001" {
+		t.Fatalf("the spool was not re-costed: %v", got["changed"])
+	}
+	same(t, costPerKgs(f, id(invoice)), spool["new_unit_cost"])
+}
+
 // An amend whose header does not reconcile with the lines is refused, and nothing is
 // written; so is an amend of a draft.
 func TestAnAmendThatDoesNotReconcileIsRefused(t *testing.T) {
@@ -256,11 +288,13 @@ func TestAnAmendedZeroCostLineNeedsItsValues(t *testing.T) {
 }
 
 // With its values an added $0 line's price point is the offer value, its type takes the cost
-// per kg, and its stock keeps cost 0.
+// per kg and names the price book row of its identity, and its stock keeps cost 0. No price
+// book row is written.
 func TestAnAmendedZeroCostLineTakesItsValues(t *testing.T) {
 	f := newFixture(t)
 	invoice, _ := microCenter(f)
 	gift := spoolType(f, "PLA-GLD", "Gold", 500)
+	book := bookRow(f, "PLA PLA-GLD", "#FF0000")
 	ream := item(f, "general_consumable", "A4 ream")
 	lines := linesOf(amend(f, invoice, giftAmend(gift, ream, zeroCost(2, 1250, "25.5"), zeroCost(3, 499, ""))))
 	if len(lines) != 3 {
@@ -271,8 +305,11 @@ func TestAnAmendedZeroCostLineTakesItsValues(t *testing.T) {
 			t.Fatalf("line %d: %v", i+2, pt)
 		}
 	}
-	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "25.5000" {
-		t.Fatalf("type %s, book %s", cost, book)
+	if cost, linked := typeCost(f, gift); cost != "25.5000" || linked != book {
+		t.Fatalf("type %s, book %s", cost, linked)
+	}
+	if n := count(f, "filaments"); n != 1 {
+		t.Fatalf("%d price book rows", n)
 	}
 	if got := costPerKgs(f, invoice); len(got) != 3 || got[2] != "0.0000" {
 		t.Fatalf("%v", got)

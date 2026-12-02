@@ -84,6 +84,53 @@ describe('NewTag (#7273)', () => {
     }
   })
 
+  // #8472: the owner's lavender Bambu tag, unbound from spool #57.
+  it('says no spool holds a Bambu tag, lists its last spool first, then its Bambu fields', () => {
+    const last = {
+      spool_id: '57575757-5757-4757-8757-575757575757',
+      number: 57,
+      material: 'PLA',
+      colour_name: 'Translucent Lavender',
+      rgba: '#B8ACD680',
+      reasons: ['last_bound', 'tray_uuid_seen', 'same_colour'],
+      unbound_at: '2026-11-28T05:19:42Z',
+      in_tray: null,
+    }
+    const result = {
+      tag: null,
+      spool: null,
+      decoded: null,
+      draft: null,
+      next: 'bind_or_create',
+      bambu: { filament_type: 'PLA', detailed_filament_type: 'PLA Translucent', material_id: 'GFA17', color: '#B8ACD680' },
+      candidates: [last],
+    } as unknown as TagReadResult
+    renderPage(<NewTag uid="9CC69CE300000100" records={[]} result={result} onBound={() => {}} />)
+    expect(screen.getByText('No spool holds this tag.')).toBeInTheDocument()
+    expect(screen.queryByText(/holds no spool data/)).toBeNull()
+    const candidates = screen.getByRole('list', { name: 'Spools this tag may belong to' })
+    const fields = screen.getByRole('region', { name: 'On the Bambu tag' })
+    expect(candidates.compareDocumentPosition(fields) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(candidates).getByRole('button', { name: 'This is spool #57' })).toBeInTheDocument()
+    const search = screen.getByRole('searchbox', { name: 'Find a spool' })
+    expect(candidates.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows the fields of an OpenPrintTag tag no spool holds (#8067)', () => {
+    const openprinttag = { format: 'openprinttag', decoder_version: 1, main: { brand_name: 'Prusament', material_name: 'PLA Prusa Galaxy Black' }, aux: {} }
+    const result = { tag: null, spool: null, decoded: null, draft: null, next: 'bind_or_create', openprinttag } as unknown as TagReadResult
+    renderPage(<NewTag uid="BC6F2F66080104E0" records={[]} result={result} onBound={() => {}} />)
+    expect(screen.getByRole('region', { name: 'On the OpenPrintTag tag' })).toHaveTextContent('Prusament PLA Prusa Galaxy Black')
+    expect(screen.queryByText(/holds no spool data/)).toBeNull()
+  })
+
+  it('says a tag with no data and no Bambu fields holds no spool data', () => {
+    const result = { tag: null, spool: null, decoded: null, draft: null, next: 'bind_or_create' } as unknown as TagReadResult
+    renderPage(<NewTag uid="04C10001" records={[]} result={result} onBound={() => {}} />)
+    expect(screen.getByText('No spool holds this tag.')).toBeInTheDocument()
+    expect(screen.getByText('The tag holds no spool data ScadBuddy can read.')).toBeInTheDocument()
+  })
+
   it('links to a hand-made spool when the tag names no known material', async () => {
     const uid = '04:01:02:03:04:05:07'
     const result = await postTagRead({ uid, records: [] })

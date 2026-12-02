@@ -28,6 +28,7 @@ from scadbuddy.bambuddy.filaments3mf import UnreadableFilamentsError
 from scadbuddy.core.settings import Settings
 from scadbuddy.filament.bb_sync_nudge import FilamentSyncNudger
 from scadbuddy.flows.agent_tools import AgentTools, AgentToolsUnavailableError
+from scadbuddy.inventory.component import INVENTORY
 from scadbuddy.main import create_app
 from scadbuddy.render import submit as submit_module
 from scadbuddy.render.bambu3mf import PLATE_THUMBNAIL
@@ -44,6 +45,8 @@ from tests.support.deployment import (
     BUILD_SERVES_TIMEOUT,
     wait_until_build_serves,
 )
+from tests.support.inventory_core import CostUnavailable
+from tests.support.print_batch_workflow import PrintBatchDouble
 from tests.support.sb_rows import seed_app_sb_spools
 from tests.support.store import content, pool, s3  # noqa: F401
 from tests.support.temporal import (
@@ -162,6 +165,9 @@ def settings(
             "temporal_task_queue_library": f"{queue}-library",
             "temporal_task_queue_projects": f"{queue}-projects",
             "temporal_task_queue_slicer": f"{queue}-slicer",
+            # Core's library-run queue (#9479): no Go process runs here, so a batch's
+            # Queue all goes to the library queue, where `print_batch_double` serves it.
+            "temporal_task_queue_filament_presets": f"{queue}-library",
             "temporal_worker_inprocess": True,
             # No sweep Schedule: its trigger at start would run every sweep once,
             # beside the test's own (#1095 CI). A test of the sweeps sets its interval.
@@ -232,6 +238,15 @@ def agent_tools(monkeypatch: pytest.MonkeyPatch) -> FakeAgentTools:
     monkeypatch.setattr(AgentTools, "tool_tiers", tool_tiers)
     monkeypatch.setattr(AgentTools, "tool_names", tool_names)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def print_batch_double(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#9479: the app's in-process ``library`` worker also runs the stand-in for core's
+    workflow ``PrintBatch``, which `settings` sends Queue all to."""
+    monkeypatch.setattr(
+        main_module, "LIBRARY_WORKFLOWS", (*main_module.LIBRARY_WORKFLOWS, PrintBatchDouble)
+    )
 
 
 @pytest.fixture
@@ -344,6 +359,12 @@ def _clients_wait_for_the_render_build(
     def entered(self: TestClient) -> TestClient:
         test_client = enter(self)
         state = getattr(getattr(self.app, "state", None), STATE_ATTR, None)
+        # #9301: no Go worker serves the costing here, so a read that asks it is unpriced
+        # at once; a test that checks values installs `install_go_rule`, which replaces
+        # the core.
+        if isinstance(state, AppState):
+            inventory_core = state.components.get(INVENTORY).core
+            inventory_core._temporal = CostUnavailable(inventory_core._temporal)
         settings = state.settings if isinstance(state, AppState) else None
         if settings is None or not settings.temporal_worker_inprocess:
             return test_client

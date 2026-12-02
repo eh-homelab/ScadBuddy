@@ -4,7 +4,7 @@ import { useBambuddyResources } from '../bambuddyResources'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { api } from '../../../api/client'
 import { useAsync } from '../../../lib/useAsync'
@@ -18,9 +18,16 @@ import {
 } from '../values'
 
 export const id = 'print-watcher'
-export const area: AreaId = 'printing'
+export const group: GroupId = 'printing'
+export const page = 'print-watcher'
 export const title = 'Print watcher'
 export const order = 15
+export const fieldIds = {
+  print_auto_import: 'print-auto-import',
+  print_auto_import_sources: 'print-auto-import-sources',
+  print_auto_import_skip_printers: 'print-auto-import-skip',
+  print_auto_import_skip_lan_printers: 'print-auto-import-skip-lan',
+} as const
 
 const SOURCE_LABEL: Record<AutoImportSource, string> = {
   archive: "The archive's file",

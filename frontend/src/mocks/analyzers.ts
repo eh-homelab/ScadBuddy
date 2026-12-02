@@ -77,20 +77,19 @@ export const overhangDiagnostic: AnalyzerDiagnostic = {
       id: 'enable-support',
       title: 'Turn on supports',
       description:
-        'Slice with a process preset derived from the resolved one, with supports on. The threshold angle is left at the base preset\'s.',
+        'Slice with supports on, as a process override over the resolved preset. The threshold angle is left at the preset\'s.',
       changes: [
         {
-          target: 'derived_process_preset',
+          target: 'process_overrides',
           setting: 'enable_support',
           base: null,
           base_known: false,
           base_note:
-            'Bambuddy exposes no preset contents; every BBL system process preset inherits "enable_support": "0" from fdm_process_common.json.',
+            'Every BBL system process preset inherits "enable_support": "0" from fdm_process_common.json.',
           proposed: '1',
           sources: [PROCESS_COMMON_SUPPORT],
-          verified: false,
-          to_verify:
-            "Whether Bambuddy's /local-presets/ can create a process preset that inherits from a base preset plus a diff, and slice with it (AI spec §3.2).",
+          verified: true,
+          to_verify: null,
           outward: true,
         },
       ],
@@ -246,9 +245,8 @@ export function resolveDecision(
 }
 
 /**
- * A test double, not a bundled rule: every bundled fix targets something still on the AI
- * spec's §3.2 list, so none can be applied (#461). #461's own tests apply a verified
- * `print_options` fix the same way.
+ * A test double, not a bundled rule: a verified `print_options` fix, which #461's own
+ * tests apply.
  */
 export const verifiedFixDiagnostic: AnalyzerDiagnostic = {
   id: 'SB9901',

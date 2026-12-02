@@ -38,7 +38,7 @@ function nozzleText(nozzle: NozzleView, twoNozzles: boolean): string {
 /**
  * #8948 — one printer on the Printers page: its name, activity, link and model, its nozzles, and
  * each AMS unit and external holder with a swatch per slot, from `usePrinterAms`. A printer with
- * no LAN link shows no slots, only the reason and a link to Settings → Printers. A failed read
+ * no LAN link shows no slots, only the reason and a link to Settings › Printers. A failed read
  * shows its detail in an alert, beside the last good slots when there are any. An AMS unit's
  * heading has a rename button: the label names the unit and its place in ScadBuddy.
  *
@@ -124,7 +124,7 @@ export function PrinterCard({
         <p className="mt-3 text-[12.5px] text-muted-foreground">
           ScadBuddy has no LAN link to this printer, so it cannot read its slots.{' '}
           <Link to={filamentLinks.printers} className="font-medium text-primary underline-offset-4 hover:underline">
-            Link it in Settings → Printers
+            Link it in Settings › Printers
           </Link>
         </p>
       )}

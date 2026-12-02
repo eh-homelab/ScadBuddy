@@ -92,7 +92,8 @@ async def test_a_native_copy_is_uploaded_and_reused(
     )
 
     assert first == again and is_native_id(first)
-    assert fetches.count == 1
+    # Each call lays the file out, so a copy is reused only for the same bytes.
+    assert fetches.count == 2
     assert [f.id for f in await native.library_listing(folder_id=folder)] == [first]
     [copy] = await uploads.for_output(KEY, native=True)
     assert (copy.id, copy.folder_id) == (first, folder)
@@ -103,6 +104,36 @@ async def test_a_native_copy_is_uploaded_and_reused(
     # A per-print copy, not the output's filed one: nothing names an output on it.
     row = await native._file(first)
     assert (row.output_id, row.filed) == (None, False)
+
+
+async def test_a_copy_laid_out_otherwise_is_not_reused(
+    native: NativeLibrary,
+    uploads: BambuddyUploadStore,
+    fetches: _Fetches,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy is reused only when its bytes are what this build lays out. Library file
+    1000001853's copy of 2026-11-29 kept the author's tower on its objects: that build
+    could not read the file's paint codes (#8985), so it moved nothing. Every later
+    preview slice reused that copy under the same target key and failed with "gcode
+    path conflicts found between WipeTower and" the objects (job 539, 2026-12-02), while
+    the print check judged a fresh layout, whose tower stood clear."""
+    from scadbuddy.print_library import copies
+
+    monkeypatch.setattr(copies, "_laid_out_for", lambda payload, _target: payload)
+    old = await ensure_native_copy(native, uploads, fetches.printable(), target=H2D, folder_id=None)
+    monkeypatch.undo()
+
+    fresh = await ensure_native_copy(
+        native, uploads, fetches.printable(), target=H2D, folder_id=None
+    )
+    again = await ensure_native_copy(
+        native, uploads, fetches.printable(), target=H2D, folder_id=None
+    )
+
+    assert fresh != old and again == fresh
+    laid_out = _laid_out_for(fetches.payload, H2D)
+    assert (await native.library_file(fresh)).file_hash == hashlib.sha256(laid_out).hexdigest()
 
 
 async def test_another_target_uploads_another_copy(

@@ -297,9 +297,9 @@ interface Props {
   /**
    * #284 — the accepted fixes the report holds for this print, by decision id: what the
    * dialog's Print sends as `accepted_fixes`. Called again whenever they change, and with
-   * none once the panel unmounts.
+   * null while there is no report (loading or failed) and once the panel unmounts.
    */
-  onAcceptedFixes?: (decisionIds: string[]) => void
+  onAcceptedFixes?: (decisionIds: string[] | null) => void
 }
 
 /**
@@ -307,15 +307,21 @@ interface Props {
  * dialog. Advisory throughout: no finding disables Print (`lib/analyzers.ts`). The
  * nozzle verdict passed as `children` is not an analyzer finding, and its errors do.
  */
-export function AnalyzerPanel({ target, request, allPlates = false, children, onAcceptedFixes }: Props) {
+export function AnalyzerPanel({
+  target,
+  request,
+  allPlates = false,
+  children,
+  onAcceptedFixes,
+}: Props) {
   const { report, error, checking, reload } = useAnalysis(target, request)
-  const acceptedKey = [...new Set((report?.accepted_changes ?? []).map((row) => row.decision_id))]
-    .sort()
-    .join(',')
+  const acceptedKey = report
+    ? [...new Set((report.accepted_changes ?? []).map((row) => row.decision_id))].sort().join(',')
+    : null
   useEffect(() => {
-    onAcceptedFixes?.(acceptedKey ? acceptedKey.split(',') : [])
+    onAcceptedFixes?.(acceptedKey === null ? null : acceptedKey ? acceptedKey.split(',') : [])
   }, [acceptedKey, onAcceptedFixes])
-  useEffect(() => () => onAcceptedFixes?.([]), [onAcceptedFixes])
+  useEffect(() => () => onAcceptedFixes?.(null), [onAcceptedFixes])
   const { shown, setAside } = partition(report?.diagnostics ?? [])
   const skipped = report?.skipped ?? []
   /** Decisions are stored in Postgres; without it the run says why (`decisions_reason`). */
@@ -381,7 +387,7 @@ export function AnalyzerPanel({ target, request, allPlates = false, children, on
         // backend/scadbuddy/analyzers/apply.py: a print that names its accepted fixes is
         // checked against them again and sends them with it.
         <p data-testid="accepted-changes" className="mt-1.5 text-[12px] text-faint">
-          {accepted} accepted {accepted === 1 ? 'change goes' : 'changes go'} with this print.
+          {`${accepted} accepted ${accepted === 1 ? 'change goes' : 'changes go'} with this print.`}
         </p>
       )}
 

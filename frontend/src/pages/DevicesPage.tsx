@@ -156,7 +156,7 @@ const parsePlaces = (text: string) => [...new Set(text.split(/[,\n]/).map((one) 
 
 /**
  * #8574 — whether this phone shows and answers the flow questions its owner may answer, and
- * at which places. Off cuts the phone off without unpairing it; Settings → Flows' questions
+ * at which places. Off cuts the phone off without unpairing it; Settings › Assistant › Flow answerers' questions
  * turns it off for every phone.
  */
 function FlowQuestions({ device, onChanged }: { device: Device; onChanged: () => void }) {

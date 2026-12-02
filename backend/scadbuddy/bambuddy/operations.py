@@ -22,11 +22,9 @@ from scadbuddy.bambuddy.archive_cache import ArchiveCache
 from scadbuddy.bambuddy.client import client_for, maybe_client
 from scadbuddy.bambuddy.component import ARCHIVE_CACHE
 from scadbuddy.bambuddy.linking import owned_queue_items
-from scadbuddy.bambuddy.models import QueueItemCreate
-from scadbuddy.bambuddy.options import PrintOptions, options_scope
 from scadbuddy.bambuddy.output_reader import LocalOutputs, OutputReader, invalid_meta, require
 from scadbuddy.bambuddy.preview import start_preview
-from scadbuddy.bambuddy.print_links import PrintLinkStore, PrintReprint, ReprintRecorder
+from scadbuddy.bambuddy.print_links import PrintLinkStore
 from scadbuddy.bambuddy.print_run import (
     PrintRunRequest,
     resolve_project,
@@ -44,7 +42,6 @@ from scadbuddy.bambuddy.projects import (
 from scadbuddy.bambuddy.send import (
     delete_inbox_copies,
     register_sidebar,
-    resolve_print_options,
     send_output,
 )
 from scadbuddy.bambuddy.subject import PrintSubject
@@ -70,9 +67,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Bambuddy's queue page, as a reprint answers it.
-QUEUE_PAGE = "/queue"
-
 
 def _json(model: Any) -> dict[str, Any]:
     dumped: dict[str, Any] = model.model_dump(mode="json")
@@ -87,7 +81,6 @@ def bambuddy_kinds(core: Core, components: Components) -> list[OperationKind]:
         outputs=LocalOutputs(core.outputs, core.catalogue),
         uploads=core.uploads,
         links=core.print_links,
-        reprints=core.print_links,
         archive_cache=components.get(ARCHIVE_CACHE),
         library=components.get(PRINT_LIBRARY).serving_native,
         native_slices=components.get(SLICING).store,
@@ -104,7 +97,6 @@ def bambuddy_kinds_over(
     outputs: OutputReader,
     uploads: BambuddyUploadStore,
     links: PrintLinkStore,
-    reprints: ReprintRecorder,
     archive_cache: ArchiveCache,
     printers: PrinterStore | None,
     reports: PrinterReportStore | None,
@@ -117,9 +109,7 @@ def bambuddy_kinds_over(
     reads its outputs (#1060) and native library files (#3827) through the API.
     ``printers`` and ``reports`` are the registry the background slice decides its run's
     path from (plan 2026-10-18 D2); required, so neither process can leave a native
-    printer's slice on Bambuddy's path by omission. ``reprints`` records the queue item a
-    reprint queued (#3741): the API's own store, or the print worker's CRUD route, so
-    the worker writes no SQL for it (#5295); required for the same reason. ``sb_spools``
+    printer's slice on Bambuddy's path by omission. ``sb_spools``
     reads the SB spool in each tray of a native printer's background slice and their
     presets (#6262): the API's Postgres, or the print worker's CRUD routes; required too,
     so no process slices a held spool on the tray's preset by omission."""
@@ -242,89 +232,6 @@ def bambuddy_kinds_over(
                 f"archive {archive_id} is not a print of any ScadBuddy output",
             )
         return linked
-
-    async def reprint_check(request: dict[str, Any]) -> dict[str, Any]:
-        archive_id: int = request["archive_id"]
-        link = await _linked(archive_id)
-        # Off the loop, and before the wait on Bambuddy: a slow Postgres read is not its.
-        settings = await asyncio.to_thread(settings_store.load)
-        async with waiting_on_bambuddy(), client_for(settings) as client:
-            archive = await cache.archive(client, archive_id)
-        if archive is None:
-            raise ApiError(
-                status.HTTP_409_CONFLICT,
-                f"archive {archive_id} was deleted in Bambuddy, so it cannot be printed again",
-            )
-        printer_id = archive.printer_id if archive.printer_id is not None else link.printer_id
-        if printer_id is None:
-            raise ApiError(
-                status.HTTP_409_CONFLICT,
-                f"no printer is known for archive {archive_id}; queue it from Bambuddy",
-            )
-        plate_id = archive.plate_id if archive.plate_id is not None else link.plate_id
-        # Whose remembered print options apply, as for a print from the dialog: the
-        # output's model, or the library file's own (#976, #1754).
-        subject = PrintSubject.parse(link.subject)
-        slug = (
-            link.slug if link.output_id is None else (await require(outputs, link.output_id)).slug
-        )
-        return {
-            "printer_id": printer_id,
-            "plate_id": plate_id,
-            "options_scope": options_scope(subject, slug),
-            # What an image from before #1754 reads, should it run this check's run.
-            "slug": slug,
-            # Whose reprint the queued item is (#3741).
-            "subject": subject.key,
-        }
-
-    async def _record_reprint(checked: dict[str, Any], archive_id: int, queue_item_id: int) -> None:
-        """Record the reprint's queue item for the archive's subject (#3741), so the
-        Prints page marks it as ScadBuddy's, as it marks a run's items. It is a reprint,
-        not a send: no run queued it, and the archive is linked already, so nothing that
-        reads a subject's sends waits on it. Best effort, as `print_source.record_sends`:
-        the item is queued, and failing the reprint over its record would tell the user
-        it was not. A check from before #3741 names no subject, and its item is not
-        recorded."""
-        subject = checked.get("subject")
-        if subject is None:
-            return
-        reprint = PrintReprint(queue_item_id=queue_item_id, archive_id=archive_id)
-        try:
-            await reprints.record_reprint(PrintSubject.parse(subject), reprint)
-        except (psycopg.Error, CrudUnavailableError, CrudRefusedError) as exc:
-            logger.warning("could not record the reprint: %s", type(exc).__name__)
-
-    async def reprint_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
-        archive_id: int = request["archive_id"]
-        settings = await asyncio.to_thread(settings_store.load)
-        # The remembered options (#1329): global, the printer's, the model's, as a run
-        # applies them (#88). One copy, and no project: those are the dialog's own
-        # controls, as `enqueue_plate` leaves them.
-        # A check from before #1754 named the model as ``slug``.
-        scope = checked.get("options_scope", checked.get("slug"))
-        remembered = resolve_print_options(
-            settings, scope, checked["printer_id"], PrintOptions()
-        ).queue_fields()
-        remembered.pop("quantity", None)
-        remembered.pop("project_id", None)
-        async with client_for(settings) as client:
-            item = await client.enqueue(
-                QueueItemCreate(
-                    **remembered,
-                    archive_id=archive_id,
-                    printer_id=checked["printer_id"],
-                    plate_id=checked["plate_id"],
-                )
-            )
-            # The archive gains a run once the item prints; read it afresh then.
-            cache.forget(client, archive_id)
-            await _record_reprint(checked, archive_id, item.id)
-            return {
-                "queue_item_id": item.id,
-                "printer_id": checked["printer_id"],
-                "bambuddy_url": client.config.web_url(QUEUE_PAGE),
-            }
 
     async def timelapse_check(request: dict[str, Any]) -> dict[str, Any]:
         archive_id: int = request["archive_id"]
@@ -480,7 +387,6 @@ def bambuddy_kinds_over(
         OperationKind("project_file", project_file_check, project_file_run, run_attempts=3),
         OperationKind("create_project", no_check, create_project_run),
         OperationKind("attach_project", attach_check, attach_run),
-        OperationKind("reprint", reprint_check, reprint_run),
         OperationKind("timelapse_pull", timelapse_check, timelapse_run),
         OperationKind("register_sidebar", no_check, sidebar_run, run_attempts=3),
         OperationKind("assign_tray_spool", no_check, assign_tray_run),

@@ -1,8 +1,8 @@
 import { http, HttpResponse } from 'msw'
 import type { ArchiveQuoteRequest, DensityFillRow, Filament, FilamentInput, FilamentSpool, FilamentPatch, OrderEstimate, PolicyUpdate, PriceBook, PricingPolicy, Quote, QuoteLine, SliceQuoteRequest, SpoolImportRow } from '../../../api/types'
 import { mockSettings, setMockSettings } from '../../handlers'
-// A module cycle (`filament/index.ts` imports `linkTypeFilament` from here): use it only inside functions.
-import { inventoryRows } from '../filament'
+// A module cycle (`filament/index.ts` imports `typeFilament` from here): use them only inside functions.
+import { bookTypes, inventoryRows, linkBookType, type BookType } from '../filament'
 import { acceptOperation } from '../operations'
 import { DERIVED, FilamentsRefused, FULFILLABLE, event, itemOf, lock, notEnded, quotesOf, rederive, requoteOpen, refused, SETTLED, TAKES_ITEMS, withFilaments } from './orders'
 import { machineRateFor } from './machineRates'
@@ -101,6 +101,13 @@ function book(includeArchived = false): PriceBook {
 
 /** `orders/spool_import.py` over ScadBuddy's spools' mock (#4253 §8.3, #6262 Task 9). */
 function importSpools(): SpoolImportRow[] {
+  const rows = importGroups()
+  const held = new Set(rows.flatMap((row) => (row.filament_id ? [row.filament_id] : [])))
+  return [...rows, ...typePass(held)]
+}
+
+/** The rows of the spools' groups. */
+function importGroups(): SpoolImportRow[] {
   const groups = new Map<string, FilamentSpool[]>()
   for (const { spool } of inventoryRows()) {
     if (spool.archived_at || !spool.names?.material) continue
@@ -185,54 +192,102 @@ function identity(f: Pick<Filament, 'material' | 'subtype' | 'brand' | 'colour'>
   return [f.material, f.subtype ?? '', f.brand ?? '', recordRgba(f)].map((part) => part.toUpperCase()).join('|')
 }
 
+/** A type's identity, as the book's. */
+function typeIdentity(type: Pick<BookType, 'material' | 'subtype' | 'brand' | 'rgba'>): string {
+  return identity({ material: type.material, subtype: type.subtype, brand: type.brand, colour: type.rgba.slice(0, 7), alpha: Number.parseInt(type.rgba.slice(7, 9), 16) })
+}
+
 /**
- * #6262 — a spool type's price book row (`filament/types.py` `_link_price_book`), for the
- * filament mock: the unarchived row of its names and `#RRGGBBAA` takes the type's cost,
- * else a new row is made with its alpha, colour stops and effect. Its id is the type's
- * `filament_id`.
+ * #9301 — the price book row of a spool type's identity (`filament/types.py` `_link_book`,
+ * `orders/store.py` `existing_filament`): the unarchived row of its names and `#RRGGBBAA`,
+ * `null` for none. It writes nothing.
  */
-export function linkTypeFilament(type: {
-  material: string
-  subtype: string | null
-  brand: string | null
-  effect: string | null
-  colour_name: string | null
-  rgba: string
-  extra_colours: string[] | null
-  cost_per_kg: string
-}): string {
-  const colour = type.rgba.slice(0, 7)
-  const alpha = Number.parseInt(type.rgba.slice(7, 9), 16)
-  const cost = Number(type.cost_per_kg).toFixed(4)
-  const key = identity({ material: type.material, subtype: type.subtype, brand: type.brand, colour, alpha })
-  const found = state.filaments.find((f) => !f.archived_at && identity(f) === key)
-  if (found) {
-    if (found.cost_source === 'import' && Number(found.cost_per_kg) !== Number(cost)) Object.assign(found, { cost_per_kg: cost, updated_at: now() })
-    return found.id
-  }
-  const effect = type.effect?.trim().toLowerCase().replace(/ /g, '-') ?? null
-  const made: Filament = {
-    id: newId('f'),
-    material: type.material,
-    subtype: type.subtype,
-    brand: type.brand,
-    colour_name: type.colour_name,
-    colour,
-    alpha,
-    extra_colours: (type.extra_colours ?? []).slice(0, 8),
-    effect: BOOK_EFFECTS.has(effect ?? '') ? (effect as Filament['effect']) : null,
-    colour_source: 'manual',
-    cost_source: 'import',
-    spool_linked: false,
-    cost_per_kg: cost,
-    density_g_cm3: null,
-    density_profile: null,
-    archived_at: null,
-    created_at: now(),
-    updated_at: now(),
-  }
-  state.filaments.push(made)
-  return made.id
+export function typeFilament(type: Pick<BookType, 'material' | 'subtype' | 'brand' | 'rgba'>): string | null {
+  const key = typeIdentity(type)
+  return state.filaments.find((f) => !f.archived_at && identity(f) === key)?.id ?? null
+}
+
+/**
+ * #9301 — the import's type pass (`orders/spool_import.py` `_type_pass`): every unarchived
+ * type names its identity's row; a priced type the book has no row for gets one with the
+ * newest type's look, and a row no group of this run holds takes the types' cost, unless a
+ * person set it. The mock's Go answers by `newest`: the highest-numbered priced type's cost.
+ */
+function typePass(held: ReadonlySet<string>): SpoolImportRow[] {
+  const byKey = new Map<string, BookType[]>()
+  for (const type of bookTypes()) byKey.set(typeIdentity(type), [...(byKey.get(typeIdentity(type)) ?? []), type])
+  return [...byKey.keys()].sort().flatMap((key): SpoolImportRow[] => {
+    const kinds = byKey.get(key) ?? []
+    const newest = kinds.at(-1)
+    if (!newest) return []
+    let found = typeFilament(newest)
+    const priced = kinds.filter((kind) => kind.cost_per_kg != null && Number(kind.cost_per_kg) > 0)
+    const out: SpoolImportRow[] = []
+    if (priced.length > 0 && (found === null || !held.has(found))) {
+      const cost = String(Number(priced.at(-1)?.cost_per_kg))
+      const effect = newest.effect?.trim().toLowerCase().replace(/ /g, '-') ?? null
+      const row: SpoolImportRow = {
+        action: 'created',
+        material: newest.material,
+        subtype: newest.subtype,
+        brand: newest.brand,
+        colour_name: newest.colour_name,
+        colour: newest.rgba.slice(0, 7).toUpperCase(),
+        alpha: Number.parseInt(newest.rgba.slice(7, 9), 16),
+        extra_colours: (newest.extra_colours ?? []).slice(0, 8),
+        effect: BOOK_EFFECTS.has(effect ?? '') ? (effect as Filament['effect']) : null,
+        spool_ids: [],
+        type_ids: priced.map((kind) => kind.id),
+      }
+      const record = state.filaments.find((f) => f.id === found)
+      if (!record) {
+        const made: Filament = {
+          id: newId('f'),
+          material: row.material,
+          subtype: row.subtype ?? null,
+          brand: row.brand ?? null,
+          colour_name: row.colour_name ?? null,
+          colour: row.colour ?? '#000000',
+          alpha: row.alpha ?? 255,
+          extra_colours: row.extra_colours ?? [],
+          effect: row.effect ?? null,
+          colour_source: 'manual',
+          cost_source: 'import',
+          spool_linked: false,
+          cost_per_kg: cost,
+          density_g_cm3: null,
+          density_profile: null,
+          archived_at: null,
+          created_at: now(),
+          updated_at: now(),
+        }
+        state.filaments.push(made)
+        found = made.id
+        out.push({ ...row, filament_id: made.id, colour_source: 'manual', cost_source: 'import', cost_per_kg: cost })
+      } else {
+        const previous = record.cost_per_kg
+        const kept = record.cost_source === 'manual'
+        const changed = !kept && Number(previous) !== Number(cost)
+        if (changed) Object.assign(record, { cost_per_kg: cost, updated_at: now() })
+        out.push({
+          ...row,
+          action: changed ? 'updated' : 'unchanged',
+          colour: record.colour,
+          alpha: record.alpha,
+          filament_id: record.id,
+          colour_source: record.colour_source,
+          cost_source: record.cost_source,
+          cost_kept: kept ? 'kept_manual' : null,
+          cost_per_kg: record.cost_per_kg,
+          previous_cost_per_kg: previous,
+          density_g_cm3: record.density_g_cm3,
+          density_profile: record.density_profile ?? null,
+        })
+      }
+    }
+    for (const kind of kinds) if (kind.filament_id !== found) linkBookType(kind.id, found)
+    return out
+  })
 }
 
 /** The price book's `effect` values (`orders/models.py` `FilamentEffect`). */

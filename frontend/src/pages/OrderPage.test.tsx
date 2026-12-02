@@ -187,8 +187,8 @@ describe('OrderPage (#4249)', () => {
 
   // #4673, #5832: a slice request is used once (`onSliceOpened`). Reopening the drawer, from
   // the row or from the address (Back and Forward, a link), never opens the slice dialog
-  // again; a new Slice… does.
-  it('reopens the drawer without the slice dialog, and Slice… still opens it', async () => {
+  // again; a new Quote from a slice… does.
+  it('reopens the drawer without the slice dialog, and Quote from a slice… still opens it', async () => {
     const { user } = renderPage(
       <Routes>
         <Route
@@ -209,7 +209,7 @@ describe('OrderPage (#4249)', () => {
     const sliceDialog = () => screen.queryByRole('dialog', { name: 'Quote from a slice', hidden: true })
     const slice = async () => {
       fireEvent.keyDown(within(row()).getByRole('button', { name: 'Row actions', hidden: true }), { key: 'Enter' })
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Slice…', hidden: true }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Quote from a slice…', hidden: true }))
       return screen.findByRole('dialog', { name: 'Quote from a slice', hidden: true })
     }
     const cancel = async (dialog: HTMLElement) => {
@@ -334,7 +334,7 @@ describe('OrderPage (#4249)', () => {
     let drawer = await screen.findByRole('dialog', { name: approved.title })
     // Accepted: the price is pinned, and a new design goes through the confirm.
     expect(within(drawer).getByLabelText('Quantity')).toBeDisabled()
-    expect(within(drawer).queryByRole('button', { name: 'Slice…' })).toBeNull()
+    expect(within(drawer).queryByRole('button', { name: 'Quote from a slice…' })).toBeNull()
     expect(within(drawer).queryByRole('button', { name: 'Record and accept' })).toBeNull()
     first.unmount()
 
@@ -343,7 +343,7 @@ describe('OrderPage (#4249)', () => {
     drawer = await screen.findByRole('dialog', { name: approved.title })
     await within(drawer).findByTestId('revised-after-acceptance')
     // `priceOpen`: the new design takes a quote (its filaments with it) and more revisions, as the backend allows.
-    expect(within(drawer).getByRole('button', { name: 'Slice…' })).toBeEnabled()
+    expect(within(drawer).getByRole('button', { name: 'Quote from a slice…' })).toBeEnabled()
     expect(within(drawer).getByRole('button', { name: 'Record and accept' })).toBeInTheDocument()
     expect(within(drawer).getByRole('button', { name: 'New revision' })).toBeEnabled()
     // The quantity stays pinned: it would reprice the old quote.
@@ -406,9 +406,9 @@ describe('OrderPage (#4249)', () => {
     })
   })
 
-  // #6324 — an item with a design and no render (a storefront item): one Slice… press renders
+  // #6324 — an item with a design and no render (a storefront item): one Quote from a slice… press renders
   // it, then the print dialog opens by itself on the new output.
-  describe('Slice… of an item with a design and no output (#6324)', () => {
+  describe('Quote from a slice… of an item with a design and no output (#6324)', () => {
     afterEach(() => vi.restoreAllMocks())
     const unrendered = (name = 'Reagan') => {
       const draft = state.items.find((i) => i.id === ITEM_DRAFT)!
@@ -430,7 +430,7 @@ describe('OrderPage (#4249)', () => {
       expect(state.items.find((i) => i.id === ITEM_DRAFT)?.output_id).not.toBeNull()
     })
 
-    it('starts one render when the row’s Slice… is pressed twice while it renders', async () => {
+    it('starts one render when the row’s Quote from a slice… is pressed twice while it renders', async () => {
       unrendered()
       // A render that is still running: accepted, never answered.
       const renderItem = vi.spyOn(api, 'renderItem').mockImplementation(() => new Promise(() => undefined))
@@ -439,7 +439,7 @@ describe('OrderPage (#4249)', () => {
       const row = () => screen.getByTestId(`order-item-${ITEM_DRAFT}`)
       const slice = async () => {
         fireEvent.keyDown(within(row()).getByRole('button', { name: 'Row actions', hidden: true }), { key: 'Enter' })
-        fireEvent.click(await screen.findByRole('menuitem', { name: 'Slice…', hidden: true }))
+        fireEvent.click(await screen.findByRole('menuitem', { name: 'Quote from a slice…', hidden: true }))
       }
       await slice()
       expect(await within(row()).findByText('Rendering…')).toBeInTheDocument()

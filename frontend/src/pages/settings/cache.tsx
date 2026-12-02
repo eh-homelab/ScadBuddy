@@ -66,7 +66,7 @@ const CacheContext = createContext<SettingsCache | null>(null)
 type Begun = readonly (readonly [Seeder, Edits])[]
 
 /**
- * #2171 — the one `GET /settings` every Settings area reads, and how it follows changes
+ * #2171 — the one `GET /settings` every Settings page reads, and how it follows changes
  * made elsewhere (#269): an untouched page follows them; while any section holds unsaved
  * edits the page is never overwritten, and says so. Inside {@link SettingsDirtyProvider}.
  */

@@ -13,7 +13,7 @@ import trimesh
 
 from scadbuddy.bambuddy import send
 from scadbuddy.bambuddy import tower_check as tower_check_module
-from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice
+from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice, no_sparse_asked, tower_overrides
 from scadbuddy.bambuddy.print_run import PrintRunRequest, check_tower
 from scadbuddy.bambuddy.print_source import PrintSource
 from scadbuddy.bambuddy.tower_check import chosen_tower, judge_towers, tower_check
@@ -55,12 +55,19 @@ def test_no_sparse_layers_chosen_in_the_dialog_finds_the_keep_out_and_a_free_spo
     tmp_path: Path,
 ) -> None:
     """The file's own settings pass the send (#6691), so the send keeps the tower 10 mm
-    from the cat. "No sparse layers" chosen in the dialog needs about 100 mm."""
+    from the cat. "No sparse layers" chosen in the dialog needs about 100 mm: the send
+    moves the file's tower out of that keep-out (``send.Target.no_sparse_layers``), so
+    the check, which lays the file out as the send does, finds no conflict there. A place
+    the process overrides give stays where they put it, and the check finds the keep-out
+    and a free spot."""
     payload = _author_file(tmp_path, ("200", "150"))
     by_file = tower_check(payload, H2C, choice=None, overrides={}, template={}, plates=None)
     assert by_file is not None and by_file.conflicts == []
+    sent = tower_check(payload, H2C, choice=NO_SPARSE, overrides={}, template={}, plates=None)
+    assert sent is not None and sent.conflicts == []
 
-    check = tower_check(payload, H2C, choice=NO_SPARSE, overrides={}, template={}, plates=None)
+    near = {"wipe_tower_x": "200", "wipe_tower_y": "150"}
+    check = tower_check(payload, H2C, choice=NO_SPARSE, overrides=near, template={}, plates=None)
 
     assert check is not None
     [conflict] = check.conflicts
@@ -100,6 +107,27 @@ def test_a_free_spot_sent_back_is_never_judged_unreachable(tmp_path: Path) -> No
         payload, H2C, choice=None, overrides=dict(check.fix), template={}, plates=None
     )
     assert fixed is not None and fixed.conflicts == [] and fixed.fix is None
+
+
+def test_the_files_own_no_sparse_layers_is_not_what_the_slice_uses(tmp_path: Path) -> None:
+    """The slice loads a process preset, whose ``wipe_tower_no_sparse_layers`` replaces
+    the file's, and every BBL process preset states "0" (``fdm_process_common.json``).
+    Library file 1000001853 states "1"; preview slice job 576 (prod, 2026-12-02) put its
+    tower 140 mm from its 50.4 mm objects on X but in their Y band, which "No sparse
+    layers" refuses (job 578), and it sliced. So the check judges the option only as the
+    print, the template or the overrides set it."""
+    payload = _author_file(tmp_path, ("200", "150"))
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        settings = json.loads(archive.read(PROJECT_SETTINGS_NAME))
+    settings["wipe_tower_no_sparse_layers"] = "1"
+    stated = rezipped(payload, {PROJECT_SETTINGS_NAME: json.dumps(settings).encode()})
+    near = {"wipe_tower_x": "200", "wipe_tower_y": "150"}
+
+    check = tower_check(stated, H2C, choice=None, overrides=near, template={}, plates=None)
+    assert check is not None and check.conflicts == []
+
+    asked = tower_check(stated, H2C, choice=NO_SPARSE, overrides=near, template={}, plates=None)
+    assert asked is not None and [c.reason for c in asked.conflicts] == ["keep-out"]
 
 
 def test_a_tower_on_the_objects_is_said_to_stand_on_them(tmp_path: Path) -> None:
@@ -239,14 +267,14 @@ def test_a_second_check_of_the_same_file_and_printer_does_not_lay_it_out_again(
 def test_the_laid_out_files_kept_are_bounded(tmp_path: Path) -> None:
     """The cache keeps at most `LAID_OUT_KEPT` files and `LAID_OUT_BYTES` in all."""
     for n in range(tower_check_module.LAID_OUT_KEPT + 3):
-        tower_check_module._keep_laid_out((str(n), H2C, False), b"x")
+        tower_check_module._keep_laid_out((str(n), H2C, False, False), b"x")
     assert len(tower_check_module._LAID_OUT) == tower_check_module.LAID_OUT_KEPT
     big = b"x" * (tower_check_module.LAID_OUT_BYTES // 2 + 1)
-    tower_check_module._keep_laid_out(("a", H2C, False), big)
-    tower_check_module._keep_laid_out(("b", H2C, False), big)
-    assert list(tower_check_module._LAID_OUT) == [("b", H2C, False)]
-    tower_check_module._keep_laid_out(("c", H2C, False), big + big)
-    assert ("c", H2C, False) not in tower_check_module._LAID_OUT
+    tower_check_module._keep_laid_out(("a", H2C, False, False), big)
+    tower_check_module._keep_laid_out(("b", H2C, False, False), big)
+    assert list(tower_check_module._LAID_OUT) == [("b", H2C, False, False)]
+    tower_check_module._keep_laid_out(("c", H2C, False, False), big + big)
+    assert ("c", H2C, False, False) not in tower_check_module._LAID_OUT
 
 
 def test_an_explicit_override_wins_over_the_choice_and_the_template() -> None:
@@ -286,7 +314,10 @@ async def test_the_check_judges_the_tower_the_request_chooses(tmp_path: Path) ->
     """The dialog's check (`PrintCheck.prime_tower`) and the agent read this: the
     request's `prime_tower` and `process_overrides`, on the printer's plate."""
     source = cast(PrintSource, _Source(_author_file(tmp_path, ("200", "150"))))
-    chosen = _request(prime_tower={"enabled": True, "no_sparse_layers": True})
+    chosen = _request(
+        prime_tower={"enabled": True, "no_sparse_layers": True},
+        process_overrides={"wipe_tower_x": "200", "wipe_tower_y": "150"},
+    )
 
     check = await check_tower(None, source, chosen, "H2C")
 
@@ -300,3 +331,39 @@ async def test_the_check_judges_the_tower_the_request_chooses(tmp_path: Path) ->
     assert await check_tower(None, source, chosen, None) is None
     sliced = cast(PrintSource, _Source(b"", sliced=True))
     assert await check_tower(None, sliced, chosen, "H2C") is None
+
+
+@pytest.mark.parametrize(
+    ("choice", "overrides", "template", "compacted"),
+    [
+        # Off unless something the slice loads turns it on; the file is never read.
+        (None, {}, {}, False),
+        (NO_SPARSE, {}, {}, True),
+        (None, {}, {"wipe_tower_no_sparse_layers": "1"}, True),
+        (NO_SPARSE, {"wipe_tower_no_sparse_layers": "0"}, {}, False),
+        # The slicer compacts no tower with a smooth timelapse, clumping detection or by
+        # object (`wipe_tower_sparse_layers_skipped`, `compacted_wipe_tower_clearance_valid`).
+        (NO_SPARSE, {"timelapse_type": "1"}, {}, False),
+        (NO_SPARSE, {"timelapse_type": "0"}, {}, True),
+        (NO_SPARSE, {"enable_wrapping_detection": "1"}, {}, False),
+        (NO_SPARSE, {}, {"print_sequence": "by object"}, False),
+        (NO_SPARSE, {"print_sequence": "by layer"}, {"print_sequence": "by object"}, True),
+    ],
+)
+def test_no_sparse_layers_is_what_the_slice_compacts(
+    choice: PrimeTowerChoice | None,
+    overrides: dict[str, str],
+    template: dict[str, str],
+    compacted: bool,
+) -> None:
+    assert no_sparse_asked(choice, overrides, template) is compacted
+
+
+def test_the_requests_print_sequence_reaches_the_tower_keys() -> None:
+    """``print_sequence`` is a shorthand beside the process overrides; the slice gets it
+    as one, so a by-object print compacts no tower."""
+    tower = {"enabled": True, "no_sparse_layers": True}
+    by_layer = _request(prime_tower=tower)
+    by_object = _request(prime_tower=tower, print_sequence="by object")
+    assert no_sparse_asked(by_layer.prime_tower, tower_overrides(by_layer), {})
+    assert not no_sparse_asked(by_object.prime_tower, tower_overrides(by_object), {})

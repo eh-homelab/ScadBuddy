@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { Loader2Icon } from "lucide-react";
 import { api } from "../api/client";
@@ -7,18 +7,27 @@ import type {
   ActivityFacets,
   ActivityPage as ActivityPageData,
 } from "../api/types";
+import { ACTIVITY_STATUSES } from "../components/activity/labels";
 import { ActivityDrawer } from "../components/activity/ActivityDrawer";
-import { ActivityFilters } from "../components/activity/ActivityFilters";
 import { ActivityTable } from "../components/activity/ActivityTable";
 import { NeedsYouSection } from "../components/activity/NeedsYou";
-import { sinceTime } from "../components/activity/labels";
+import { QueryBox } from "../components/activity/QueryBox";
+import { activityFields } from "../components/activity/queryFields";
+import { HeldFacets } from "../components/activity/renderers/prints";
+import { TimeRangePicker } from "../components/activity/TimeRangePicker";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  isActivityFiltered,
+  joinList,
   parseActivityQuery,
+  rangeParams,
+  splitList,
   toActivityParams,
   type ActivityQuery,
 } from "../lib/activityQuery";
+import { queryFromText, textFromQuery } from "../lib/queryTokens";
+import type { TimeRange } from "../lib/timeRange";
 import { useAsync } from "../lib/useAsync";
 import { getRealtime } from "../lib/realtime";
 
@@ -30,9 +39,30 @@ const FACETS_EVERY_MS = 3000;
 const LIST_DEBOUNCE_MS = 500;
 const LIST_MAX_WAIT_MS = 2000;
 
-/** The query as the API takes it: `since` is a time, the URL keeps its token. */
-function wire(query: ActivityQuery): ActivityQuery {
-  return { ...query, since: sinceTime(query.since) };
+/** The facets' time window for a `from|to` key. */
+function factsRange(rangeKey: string): { since?: string; until?: string } {
+  const [from = "", to = ""] = rangeKey.split("|");
+  return rangeParams({ from, to });
+}
+
+/**
+ * The typed query without a status the API does not know (it answers 422), nor a kind
+ * the facets do not list once they loaded: a value being typed (`status:fai`) filters
+ * nothing until it is whole. The box keeps the text.
+ */
+function knownOnly(
+  query: ActivityQuery,
+  facets: ActivityFacets | undefined,
+): ActivityQuery {
+  const statuses = new Set<string>(facets?.statuses ?? ACTIVITY_STATUSES);
+  const kinds = facets ? new Set(facets.kinds.map((k) => k.key)) : null;
+  return {
+    ...query,
+    status: joinList(splitList(query.status).filter((s) => statuses.has(s))),
+    kind: kinds
+      ? joinList(splitList(query.kind).filter((k) => kinds.has(k)))
+      : query.kind,
+  };
 }
 
 export function ActivityPage() {
@@ -54,15 +84,16 @@ export function ActivityPage() {
     undefined,
   );
   const gate = useRef<{
-    since: string | null;
+    range: string | null;
     loaded: boolean;
     last: number;
     pending: Promise<ActivityFacets> | null;
     timer: ReturnType<typeof setTimeout> | undefined;
-  }>({ since: null, loaded: false, last: 0, pending: null, timer: undefined });
-  const sinceRef = useRef(query.since);
+  }>({ range: null, loaded: false, last: 0, pending: null, timer: undefined });
+  const rangeKey = `${query.from}|${query.to}`;
+  const rangeRef = useRef(rangeKey);
   useEffect(() => {
-    sinceRef.current = query.since;
+    rangeRef.current = rangeKey;
   });
   // A query change drops the pages appended under the old one.
   const [seenKey, setSeenKey] = useState(key);
@@ -76,15 +107,15 @@ export function ActivityPage() {
       const g = gate.current;
       const read = () =>
         api
-          .activityFacets(sinceTime(sinceRef.current) || undefined)
+          .activityFacets(factsRange(rangeRef.current))
           .then((f) => {
             g.loaded = true;
             return f;
           });
       // Only a live re-read is throttled; a first read (until one lands: a mount's effect
-      // can run twice), or one for another `since`, is not.
-      if (g.since !== query.since || !g.loaded) {
-        g.since = query.since;
+      // can run twice), or one for another range, is not.
+      if (g.range !== rangeKey || !g.loaded) {
+        g.range = rangeKey;
         clearTimeout(g.timer);
         g.pending = null;
         g.last = Date.now();
@@ -104,9 +135,12 @@ export function ActivityPage() {
       });
       return g.pending;
     },
-    [query.since],
+    [rangeKey],
     ["activity"],
   );
+  // When the rows on screen were read: an older page reads the same window, so a relative
+  // range (`now-7d`) does not move between pages.
+  const readAt = useRef(new Date());
   const list = useAsync(() => {
     if (want.current.key !== key) {
       want.current = { key, count: PAGE };
@@ -115,7 +149,8 @@ export function ActivityPage() {
     const kept = dataRef.current;
     if (olderRef.current?.key === key && kept?.key === key)
       return Promise.resolve(kept.data);
-    return api.listActivity(wire(query), { limit: want.current.count });
+    readAt.current = new Date();
+    return api.listActivity(query, { limit: want.current.count, now: readAt.current });
   }, [key]);
   // The list re-reads on `activity` signals, but a burst (every render writes several) is
   // read once: signals within LIST_DEBOUNCE_MS merge, and none waits past LIST_MAX_WAIT_MS.
@@ -162,11 +197,47 @@ export function ActivityPage() {
     };
   }, []);
 
-  const onChange = useCallback(
-    (next: ActivityQuery, options?: { typing?: boolean }) =>
-      setParams(toActivityParams(next), { replace: options?.typing === true }),
-    [setParams],
+  // The box's text as typed, with the URL it was typed on (`from`) and the URL it produced
+  // (`key`). While the URL is either, the box shows the text as typed: a half-typed `status:`
+  // filters nothing, the caret stays, and the router applies the navigation as a transition,
+  // after the text. Any other URL (a link, back to another query, Clear) shows `textFromQuery`.
+  const [typed, setTyped] = useState<{ text: string; from: string; key: string } | null>(null);
+  const boxText =
+    typed && (typed.key === key || typed.from === key) ? typed.text : textFromQuery(query);
+  // Memoized: the box re-reads an open list when its fields change identity.
+  const fields = useMemo(
+    () => activityFields(facets.data, splitList(query.kind)),
+    [facets.data, query.kind],
   );
+
+  function onText(text: string, { typing }: { typing: boolean }) {
+    // The facets that are keys are those of the kind the text selects; before the facets
+    // load, those the URL already holds (any other facet token joins `q` until then).
+    const kinds = splitList(queryFromText(text, new Set(), query).kind);
+    const names = new Set(
+      facets.data
+        ? activityFields(facets.data, kinds).map((f) => f.key)
+        : Object.keys(query.facets),
+    );
+    const next = toActivityParams(
+      knownOnly(queryFromText(text, names, query), facets.data),
+    );
+    setTyped({ text, from: key, key: next.toString() });
+    setParams(next, { replace: typing });
+  }
+
+  function onRange(range: TimeRange) {
+    const next = toActivityParams({ ...query, ...range });
+    setTyped((t) =>
+      t && (t.key === key || t.from === key) ? { text: t.text, from: key, key: next.toString() } : null,
+    );
+    setParams(next);
+  }
+
+  function clear() {
+    setTyped(null);
+    setParams(new URLSearchParams());
+  }
 
   const held = older?.key === key ? older : null;
   const base = list.data?.items ?? [];
@@ -204,7 +275,7 @@ export function ActivityPage() {
     // Freeze before asking, so a live re-read cannot move the base past the cursor.
     const before = held;
     keepOlder({ key, items: before?.items ?? [], cursor });
-    api.listActivity(wire(query), { cursor, limit: PAGE }).then(
+    api.listActivity(query, { cursor, limit: PAGE, now: readAt.current }).then(
       (page) => {
         keepOlder({
           key,
@@ -235,7 +306,30 @@ export function ActivityPage() {
         <h1 className="text-xl font-semibold tracking-tight">Activity</h1>
         {/* #6399 — everything waiting on the person (#4813: what an MCP client prepared among it). */}
         <NeedsYouSection />
-        <ActivityFilters query={query} facets={facets.data} onChange={onChange} />
+        <div
+          role="search"
+          aria-label="Activity filters"
+          className="flex flex-wrap items-center gap-2"
+        >
+          <div className="w-full min-w-0 sm:w-auto sm:flex-1">
+            <QueryBox
+              value={boxText}
+              fields={fields}
+              onChange={onText}
+              label="Search activity"
+              placeholder="Search, or key:value"
+            />
+          </div>
+          <TimeRangePicker
+            value={{ from: query.from, to: query.to }}
+            onChange={onRange}
+          />
+          {isActivityFiltered(query) && (
+            <Button type="button" variant="ghost" size="sm" onClick={clear}>
+              Clear
+            </Button>
+          )}
+        </div>
         {list.error ? (
           <p role="alert" className="text-[13px] text-warn">
             Could not load activity: {list.error.message}
@@ -279,7 +373,11 @@ export function ActivityPage() {
           </div>
         )}
         {/* Keyed: each row's drawer captures its own opener for focus return. */}
-        {open && <ActivityDrawer key={open} id={open} onClose={() => setOpen(null)} />}
+        {open && (
+          <HeldFacets.Provider value={facets.data}>
+            <ActivityDrawer key={open} id={open} onClose={() => setOpen(null)} />
+          </HeldFacets.Provider>
+        )}
       </div>
     </div>
   );

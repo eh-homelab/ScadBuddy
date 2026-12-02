@@ -1,6 +1,7 @@
 import { HttpResponse, http } from 'msw'
 import type { PrinterNow, PrintersNow } from '../../api/types'
 import { pngResponse } from './library'
+import { pictureResponse } from '../picture'
 import { printersState } from './printers'
 
 /**
@@ -153,10 +154,10 @@ export const handlers = [
     HttpResponse.json({ printers: printersNowState() } satisfies PrintersNow),
   ),
   http.get('/api/v1/farm/library/:id/thumbnail', () => pngResponse()),
-  http.get('/api/v1/farm/archives/:id/thumbnail', () => pngResponse()),
+  http.get('/api/v1/farm/archives/:id/thumbnail', () => pictureResponse()),
   http.get('/api/v1/farm/printers/:id/cover', () => pngResponse()),
-  // Any other output's thumbnail falls through to the handlers that know it.
+  // Any other output's thumbnail is a picture.
   http.get('/api/v1/outputs/:id/thumbnail', ({ params }) =>
-    PICTURED_OUTPUTS.has(String(params.id)) ? pngResponse() : undefined,
+    PICTURED_OUTPUTS.has(String(params.id)) ? pngResponse() : pictureResponse(),
   ),
 ]

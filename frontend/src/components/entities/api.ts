@@ -16,6 +16,8 @@ export type EntityLinkPatch = Schemas['LinkPatch']
 export type EntityProperty = Schemas['EntityProperty']
 export type PropertyChange = Schemas['PropertyChange']
 export type PropertyValue = EntityProperty['value']
+/** #8070 — a value's unit, test method and basis; `null` is not known. */
+export type PropertyDetail = Schemas['PropertyDetail']
 export type KindPropertySchema = Schemas['KindPropertySchema']
 
 /** The kinds whose files are written on the order routes (409 `use_order_route`). */
@@ -86,11 +88,21 @@ export const entityApi = {
     request<{ properties: EntityProperty[] }>(`${base(entity)}/properties`, { method: 'PATCH', body: JSON.stringify({ set }) }).then(
       (body) => body.properties,
     ),
+  /** #8070 — replaces each key's unit, test method and basis. The key must have a value (422 `bad_property_value`). */
+  setDetails: (entity: string, detail: Record<string, PropertyDetail>) =>
+    request<{ properties: EntityProperty[] }>(`${base(entity)}/properties`, { method: 'PATCH', body: JSON.stringify({ detail }) }).then(
+      (body) => body.properties,
+    ),
   /** Every entity of the kind that has properties: its ref to its keys and values. */
   kindProperties: (kind: string) =>
     request<{ properties: Record<string, Record<string, PropertyValue>> }>(`/entity-kinds/${encodeURIComponent(kind)}/properties`).then(
       (body) => body.properties,
     ),
+  /** #8071 — `kindProperties` and each value's detail by ref and key (`?detail=true`); a value with no detail has none. */
+  kindPropertiesDetailed: (kind: string) =>
+    request<{ properties: Record<string, Record<string, PropertyValue>>; details?: Record<string, Record<string, PropertyDetail>> | null }>(
+      `/entity-kinds/${encodeURIComponent(kind)}/properties?detail=true`,
+    ).then((body) => ({ values: body.properties, details: body.details ?? {} })),
   /** #6949 — each set and remove of the entity's keys (only `key`'s when given), newest first. */
   propertyHistory: (entity: string, key?: string) =>
     request<{ changes: PropertyChange[] }>(`${base(entity)}/properties/history${key === undefined ? '' : `?key=${encodeURIComponent(key)}`}`).then(

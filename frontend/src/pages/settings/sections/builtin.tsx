@@ -7,14 +7,23 @@ import { SourceCard } from '../../../components/capabilities/SourceCard'
 import { useCapabilities } from '../../../components/capabilities/useCapabilities'
 import { SwitchField } from '../../../components/settings/form'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 
 export const id = 'builtin'
-export const area: AreaId = 'tools'
+export const group: GroupId = 'tools'
+export const page = 'builtin'
 export const title = 'Built-in'
 export const order = 10
+export const entries = [
+  { title: 'Built-in tools', help: 'Switch each built-in source\'s tools on or off.' },
+  { title: 'AI headless browser', help: 'Where the assistant\'s browser may go.' },
+  { title: 'Opens without asking', help: 'Sites the headless browser may open at once.' },
+  { title: 'Never opens', help: 'Sites the headless browser must never open.' },
+  { title: 'Approved in chats', help: 'Sites you approved while chatting.' },
+  { title: 'This browser’s agent (WebMCP)', help: 'Let this browser’s built-in agent use ScadBuddy tools.' },
+] as const
 
 /**
  * The built-in sources this section shows, in order: ScadBuddy's own plugin's skills and

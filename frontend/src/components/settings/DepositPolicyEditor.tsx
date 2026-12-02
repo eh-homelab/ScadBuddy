@@ -50,7 +50,7 @@ function ruleOf(row: Row, n: number, exponent: number): DepositRule | string {
 }
 
 /**
- * #5281 (storefront spec §8) — Settings → Orders' deposit policy (`orders_deposit_policy`):
+ * #5281 (storefront spec §8) — Settings › Shop › Orders' deposit policy (`orders_deposit_policy`):
  * rules of a criterion (a design request, a total above a threshold, the customer's first
  * order) and a percent of the order's total or a fixed amount in the shop's currency. The
  * largest amount of the rules that apply is the deposit. Saved on its own.
@@ -78,7 +78,7 @@ export function DepositPolicyEditor() {
 
   return (
     <section aria-label="Deposit policy" className="space-y-2 rounded-md border p-3">
-      <h4 className="text-sm font-medium">Deposit policy</h4>
+      <h4 id="deposit-policy" className="text-sm font-medium">Deposit policy</h4>
       <p className="text-xs text-muted-foreground">
         What an order asks before production. Of the rules that apply, the largest amount is the deposit. A percent is of the order's total; a fixed amount and a threshold are in{' '}
         {currency} and apply only to an order in it. "Use the policy" on an order sets its deposit from these rules.

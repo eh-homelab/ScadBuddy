@@ -3,14 +3,21 @@ import { DepositPolicyEditor } from '../../../components/settings/DepositPolicyE
 import { CustomerMessaging } from '../../../components/settings/CustomerMessaging'
 import { ShippingOptionsEditor } from '../../../components/settings/ShippingOptionsEditor'
 import { RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { fieldsOf } from '../values'
 
 export const id = 'orders'
-export const area: AreaId = 'printing'
+export const group: GroupId = 'shop'
+export const page = 'orders'
 export const title = 'Orders'
 export const order = 40
+export const keys = ['orders_deposit_policy', 'storefront_shipping_options', 'orders_customer_messaging'] as const
+export const fieldIds = {
+  orders_deposit_policy: 'deposit-policy',
+  storefront_shipping_options: 'shipping-options',
+  orders_customer_messaging: 'customer-messaging',
+} as const
 
 /** #4249, #4250 — what a new order records and how a quote is priced; #5281 — tax, deposits and shipping. */
 export function Component() {

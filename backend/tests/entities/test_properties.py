@@ -16,6 +16,7 @@ from scadbuddy.entities.properties import (
     BadPropertyValue,
     EntityPropertyStore,
     MissingRequiredProperties,
+    PropertyDetail,
     PropertyPatch,
     SchemaOwnedByKind,
     check_schema,
@@ -476,6 +477,108 @@ def test_the_seeded_schemas(props: EntityPropertyStore) -> None:
     }
     for kind in ("spool", "spool_type"):
         check_schema(props.schema(kind))
+
+
+def test_the_seeded_material_keys(props: EntityPropertyStore) -> None:
+    """#8070: the usual datasheet values, each a number. #8071: the use flags, each a
+    boolean, which the material filters read."""
+    schema = props.schema("material")
+    check_schema(schema, allow_required=True)
+    assert {key: sub["type"] for key, sub in schema["properties"].items()} == {
+        "tensile_strength": "number",
+        "elongation_at_break": "number",
+        "flexural_strength": "number",
+        "flexural_modulus": "number",
+        "heat_deflection_temp": "number",
+        "impact_strength": "number",
+        "fibre_reinforced": "boolean",
+        "flame_retardant": "boolean",
+        "esd_safe": "boolean",
+        "soluble": "boolean",
+        "food_contact": "boolean",
+        "uv_resistant": "boolean",
+    }
+    assert all(sub.get("title") for sub in schema["properties"].values())
+
+
+def _material(pool: PgPool) -> EntityRef:
+    with pool.connection() as conn:
+        row = conn.execute("SELECT id FROM filament_materials WHERE name = 'PLA'").fetchone()
+    assert row is not None
+    return EntityRef("material", str(row["id"]))
+
+
+def _details(props: EntityPropertyStore, ref: EntityRef) -> dict[str, tuple[Any, ...]]:
+    return {p.key: (p.value, p.unit, p.method, p.basis) for p in props.list(ref)}
+
+
+def test_of_kind_detailed_leaves_out_a_value_with_no_detail(
+    pg_pool: PgPool, props: EntityPropertyStore
+) -> None:
+    """#8071: one read gives the values and, for each value that has one, its detail."""
+    pla = _material(pg_pool)
+    iso = PropertyDetail(unit="MPa", method="ISO 527", basis="datasheet")
+    patch = PropertyPatch(
+        set={"tensile_strength": 48, "food_contact": True}, detail={"tensile_strength": iso}
+    )
+    props.apply(pla, patch, BY)
+
+    values, details = props.of_kind_detailed("material")
+    assert values[pla.ref] == {"food_contact": True, "tensile_strength": 48}
+    assert details[pla.ref] == {"tensile_strength": iso}
+    assert values == props.of_kind("material")
+
+
+def test_a_detail_stays_with_its_value_and_a_new_value_clears_it(
+    pg_pool: PgPool, props: EntityPropertyStore
+) -> None:
+    """#8070: a value's unit, method and basis."""
+    pla = _material(pg_pool)
+    iso = PropertyDetail(unit="MPa", method="ISO 527", basis="datasheet")
+    both = PropertyPatch(set={"tensile_strength": 48}, detail={"tensile_strength": iso})
+    props.apply(pla, both, BY)
+    assert _details(props, pla) == {"tensile_strength": (48, "MPa", "ISO 527", "datasheet")}
+
+    # The same value again keeps the detail; a detail alone replaces it.
+    props.apply(pla, _patch({"tensile_strength": 48}), BY)
+    assert _details(props, pla)["tensile_strength"] == (48, "MPa", "ISO 527", "datasheet")
+    guess = PropertyDetail(unit="MPa", basis="approximate")
+    props.apply(pla, PropertyPatch(detail={"tensile_strength": guess}), BY)
+    assert _details(props, pla)["tensile_strength"] == (48, "MPa", None, "approximate")
+
+    # A new value with no detail clears the old one, for any writer (Go's item writes too).
+    props.apply(pla, _patch({"tensile_strength": 50}), BY)
+    assert _details(props, pla)["tensile_strength"] == (50, None, None, None)
+    props.apply(pla, PropertyPatch(detail={"tensile_strength": iso}), BY)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE entity_properties SET value = '52' WHERE key = 'tensile_strength'")
+    assert _details(props, pla)["tensile_strength"] == (52, None, None, None)
+
+
+def test_a_detail_needs_a_value(pg_pool: PgPool, props: EntityPropertyStore) -> None:
+    pla = _material(pg_pool)
+    detail = PropertyDetail(unit="°C")
+
+    with pytest.raises(BadPropertyValue) as caught:
+        props.apply(pla, PropertyPatch(detail={"heat_deflection_temp": detail}), BY)
+    assert caught.value.key == "heat_deflection_temp"
+
+    props.apply(pla, _patch({"flexural_modulus": 2700}), BY)
+    with pytest.raises(BadPropertyValue):
+        props.apply(pla, PropertyPatch(detail={"heat_deflection_temp": detail}), BY)
+    with pytest.raises(BadPropertyValue) as removed:
+        props.apply(
+            pla,
+            PropertyPatch(set={"flexural_modulus": None}, detail={"flexural_modulus": detail}),
+            BY,
+        )
+    assert removed.value.reason == "a key this patch removes takes no detail"
+    assert _details(props, pla) == {"flexural_modulus": (2700, None, None, None)}
+
+
+def test_a_patch_sends_set_or_detail() -> None:
+    with pytest.raises(ValueError, match="send `set`, `detail` or both"):
+        PropertyPatch()
 
 
 def test_apply_on_a_missing_owner_raises_entity_not_found(

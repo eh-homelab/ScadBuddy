@@ -80,7 +80,7 @@ const FIELDS: { id: keyof Form; label: string; hint: string }[] = [
 ]
 
 /**
- * #5660 (spec 2026-11-08-order-notify-customer-design.md §4) — Settings → Orders' customer
+ * #5660 (spec 2026-11-08-order-notify-customer-design.md §4) — Settings › Shop › Orders' customer
  * messages: the one messaging plugin tool the assistant sends an order's messages through
  * (`orders_customer_messaging`). Save checks the binding against the plugin's tool first
  * (the agent's check route) and saves only one that fits; "Send a test" sends one real message
@@ -130,7 +130,7 @@ export function CustomerMessaging() {
 
   return (
     <section aria-label="Customer messages" className="space-y-2 rounded-md border p-3">
-      <h4 className="text-sm font-medium">Customer messages</h4>
+      <h4 id="customer-messaging" className="text-sm font-medium">Customer messages</h4>
       <p className="text-xs text-muted-foreground">
         The messaging plugin tool that sends an order&rsquo;s messages to its customer. {bound ? `Bound to ${bound.source} ${bound.tool}.` : 'None is bound: the assistant composes the text for you to send by hand.'}{' '}
         Put no secret here; the plugin&rsquo;s own sign-in holds it.

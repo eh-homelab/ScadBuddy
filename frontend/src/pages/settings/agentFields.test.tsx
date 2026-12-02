@@ -17,7 +17,7 @@ import { SettingsDirtyProvider, useReportDirty } from './dirty'
 import type { SettingsSection } from './registry'
 import { baseline } from './values'
 
-// The real wait, watched: a test can make one move to another area outlast its timeout.
+// The real wait, watched: a test can make one move to another page outlast its timeout.
 vi.mock('../../agent/highlight', async (importOriginal) => {
   const real = await importOriginal<typeof Highlight>()
   return { ...real, committed: vi.fn(real.committed), touchAfterRender: vi.fn(real.touchAfterRender) }
@@ -41,7 +41,7 @@ function Here() {
   )
 }
 
-/** The Preview section's stand-in, in another area: binds the display unit. */
+/** The Preview section's stand-in, in another page: binds the display unit. */
 function There() {
   const settings = useLoadedSettings()
   const [unit, setUnit] = useState(() => baseline(settings, 'display_unit'))
@@ -61,8 +61,8 @@ function There() {
 }
 
 const fakes: readonly SettingsSection[] = [
-  { id: 'connection', area: 'general', title: 'Connection', order: 0, Component: Here },
-  { id: 'preview', area: 'library', title: 'Preview', order: 0, Component: There },
+  { id: 'connection', group: 'bambuddy', page: 'connection', title: 'Connection', order: 0, Component: Here },
+  { id: 'preview', group: 'library', page: 'rendering', title: 'Preview', order: 0, Component: There },
 ]
 
 function Where() {
@@ -85,7 +85,7 @@ function renderShell() {
         </SettingsCacheProvider>
       </SettingsDirtyProvider>
     </SettingsCollapseProvider>,
-    { route: '/settings/general' },
+    { route: '/settings/bambuddy/connection' },
   )
   return view
 }
@@ -98,7 +98,7 @@ afterEach(() => {
 })
 
 describe('the settings agent scope', () => {
-  it('set_field in another area navigates there, unfolds it and keeps other drafts', async () => {
+  it('set_field in another page navigates there, unfolds it and keeps other drafts', async () => {
     localStorage.setItem('scadbuddy.settings.collapsed', JSON.stringify(['preview']))
     const { user } = renderShell()
     await user.type(await screen.findByLabelText('Bambuddy URL'), '/x')
@@ -108,7 +108,7 @@ describe('the settings agent scope', () => {
       ok: true,
       result: { field: 'display_unit', value: 'in', saved: false, note: 'The user saves each section with its own Save button.' },
     })
-    expect(screen.getByTestId('where')).toHaveTextContent('/settings/library')
+    expect(screen.getByTestId('where')).toHaveTextContent('/settings/library/rendering')
     await waitFor(() => expect(screen.getByLabelText('Show dimensions in')).toBeVisible())
     expect(screen.getByLabelText('Bambuddy URL')).toHaveValue('https://bambuddy.internal.nullreference.io/x')
     expect(await bridge.call('get_form', {})).toMatchObject({
@@ -117,10 +117,10 @@ describe('the settings agent scope', () => {
     })
   })
 
-  it('sets the field before the slow move to its area, and gives that move 10 s (#2171)', async () => {
+  it('sets the field before the slow move to its page, and gives that move 10 s (#2171)', async () => {
     const real = vi.mocked(committed).getMockImplementation()!
     vi.mocked(committed).mockImplementation((check, what, timeout) =>
-      what?.endsWith('settings to open')
+      what?.endsWith(' to open')
         ? Promise.reject(new AgentToolError('timeout', `Gave up after ${timeout} ms waiting for ${what}.`))
         : real(check, what, timeout),
     )
@@ -131,8 +131,8 @@ describe('the settings agent scope', () => {
       expect(!slow.ok && slow.error.code).toBe('timeout')
       // It says the edit stands, so the agent does not set the field again blindly.
       expect(!slow.ok && slow.error.message).toContain('display_unit was made in its section')
-      expect(committed).toHaveBeenCalledWith(expect.any(Function), 'the library settings to open', 10_000)
-      // The edit was made in the hidden area before the move, so it stands, and is outlined.
+      expect(committed).toHaveBeenCalledWith(expect.any(Function), '/settings/library/rendering to open', 10_000)
+      // The edit was made in the hidden page before the move, so it stands, and is outlined.
       await waitFor(() => expect(screen.getByLabelText('Show dimensions in')).toHaveValue('in'))
       expect(touchAfterRender).toHaveBeenCalled()
     } finally {
@@ -140,7 +140,7 @@ describe('the settings agent scope', () => {
     }
   })
 
-  it('outlines the field once its area shows, not while it is still hidden (#2171)', async () => {
+  it('outlines the field once its page shows, not while it is still hidden (#2171)', async () => {
     const real = vi.mocked(touchAfterRender).getMockImplementation()!
     const seenAt: string[] = []
     vi.mocked(touchAfterRender).mockImplementation((find) => {
@@ -151,7 +151,7 @@ describe('the settings agent scope', () => {
       renderShell()
       await screen.findByLabelText('Show dimensions in')
       expect(await bridge.call('set_field', { field: 'display_unit', value: 'in' })).toMatchObject({ ok: true })
-      expect(seenAt).toEqual(['/settings/library'])
+      expect(seenAt).toEqual(['/settings/library/rendering'])
       expect(touchAfterRender).toHaveBeenLastCalledWith(expect.any(Function))
       expect(vi.mocked(touchAfterRender).mock.lastCall![0]()).toBe(document.getElementById('display-unit'))
     } finally {
@@ -178,7 +178,7 @@ describe('the settings agent scope', () => {
       message: '"cubits" is not a choice for display_unit: "mm", "in".',
     })
     expect(screen.getByLabelText('Show dimensions in')).toHaveValue('mm')
-    expect(screen.getByTestId('where')).toHaveTextContent('/settings/general')
+    expect(screen.getByTestId('where')).toHaveTextContent('/settings/bambuddy/connection')
   })
 
   it('reads a field with no binding from the saved settings', async () => {
@@ -223,14 +223,14 @@ describe('the settings agent scope', () => {
     expect(testStored).not.toHaveBeenCalled()
   })
 
-  it('refuses test_connection while a section in another area is unsaved', async () => {
+  it('refuses test_connection while a section in another page is unsaved', async () => {
     renderShell()
     await screen.findByLabelText('Bambuddy URL')
     await bridge.call('set_field', { field: 'display_unit', value: 'in' })
     const unsaved = await bridge.call('test_connection', {})
     expect(!unsaved.ok && unsaved.error.code).toBe('refused')
     expect(testStored).not.toHaveBeenCalled()
-    expect(screen.getByTestId('where')).toHaveTextContent('/settings/library')
+    expect(screen.getByTestId('where')).toHaveTextContent('/settings/library/rendering')
   })
 
   it('answers a failed test as failed', async () => {

@@ -3,6 +3,7 @@ import type { BambuddyStatus, Settings, StorefrontSliceProfile } from '../../api
 import * as fixtures from '../fixtures'
 import { state as orders } from './orders/state'
 import { profileTypes } from './filament'
+import { mockSessionPrincipal } from './auth'
 import { forgetMockProjectTarget, forgetMockRemembered, mockRemembered, mockSettings, problem, setMockSettings } from '../handlers'
 
 /**
@@ -86,6 +87,7 @@ const NULLABLE = new Set([
   'default_plate',
   'google_fonts_api_key',
   'temporal_ui_url',
+  'trace_url_template',
   'filament_default_cost_per_kg',
   'filament_drying_temp_c',
   'filament_drying_hours',
@@ -258,7 +260,11 @@ function putSettings(body: Record<string, unknown>) {
       name === 'fleet_capture_logins' ||
       name === 'fleet_forget_any_machine' ||
       name === 'fleet_rescan_any_machine' ||
-      name === 'front_door_identity'
+      name === 'front_door_identity' ||
+      name === 'fleet_remote_control_after_rotation' ||
+      name === 'fleet_tmux_spawn' ||
+      name === 'fleet_tmux_send' ||
+      name === 'fleet_tmux_any_person'
     ) {
       next[name] = value ?? false
       continue
@@ -268,10 +274,29 @@ function putSettings(body: Record<string, unknown>) {
       continue
     }
     // #9412 — stored only, sorted and once each; a null puts back the default (nobody).
+    // #9453 — naming `anonymous` stores the caller's own principal, as `api/settings.py`
+    // `_person_routes_by_a_person` does (403 `person_only` while signed out); any other
+    // value clears it.
     if (name === 'person_routes_also_allow') {
-      next[name] = [...new Set((value as string[] | null) ?? [])].sort()
+      const also = [...new Set((value as string[] | null) ?? [])].sort()
+      const principal = also.includes('anonymous') ? mockSessionPrincipal() : null
+      if (also.includes('anonymous') && principal === null) {
+        return HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/person_only',
+            title: 'Forbidden',
+            status: 403,
+            detail: 'Sign in yourself to let anonymous callers act as you: an anonymous caller acts as the person who turns this on.',
+          },
+          { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+        )
+      }
+      next[name] = also
+      next.person_routes_anonymous_as = principal
       continue
     }
+    // #9453 — never the client's: a value sent is ignored.
+    if (name === 'person_routes_anonymous_as') continue
     if (!envSeeded.has(name)) {
       next[name] =
         name === 'display_unit'
@@ -367,6 +392,14 @@ function putSettings(body: Record<string, unknown>) {
     }
     if (name === 'temporal_ui_url' && typeof value === 'string' && !/^https?:\/\//.test(value)) {
       return refused(name, `Value error, ${envName(name)} must be an http(s) URL, not '${value}'`)
+    }
+    if (name === 'trace_url_template' && typeof value === 'string') {
+      if (!/^https?:\/\//.test(value)) {
+        return refused(name, `Value error, ${envName(name)} must be an http(s) URL, not '${value}'`)
+      }
+      if (!value.includes('{trace_id}')) {
+        return refused(name, `Value error, ${envName(name)} must contain {trace_id}, where the trace id goes`)
+      }
     }
     if (typeof value === 'number') {
       if (AT_LEAST_ONE.has(name) && value < 1) return refused(name, `Value error, ${envName(name)} must be at least 1, not ${value}`)

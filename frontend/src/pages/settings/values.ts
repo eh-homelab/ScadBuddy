@@ -53,7 +53,8 @@ const ID_FIELDS: readonly FieldName[] = ['library_folder_id', 'last_project_id']
 
 /** The fields each section saves. The runtime ones come from `RUNTIME_FIELDS`. */
 export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
-  connection: ['bambuddy_url', 'bambuddy_web_urls', 'bambuddy_api_key', 'bambuddy_render_api_key', 'public_url'],
+  connection: ['bambuddy_url', 'bambuddy_web_urls', 'bambuddy_api_key', 'bambuddy_render_api_key'],
+  'server-address': ['public_url'],
   printing: ['default_printer', 'print_run_retention_seconds', 'operation_retention_seconds'],
   // #4699 — the print watcher's settings; only a person saves them (403 `person_only`).
   // #6041 — and the LAN-only printers it leaves alone, by registry id.
@@ -107,24 +108,23 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'front_door_people',
     // #9412 — who besides a person signed in themselves passes core's fleet person routes (none by default).
     'person_routes_also_allow',
+    // #9413 — fleetd's tmux: /remote-control after a rotation, start and type (stored only, off by default).
+    'fleet_remote_control_after_rotation',
+    'fleet_tmux_spawn',
+    'fleet_tmux_send',
+    'fleet_tmux_any_person',
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
   uploads: ['asset_fetch_domains'],
-  // #6262, #6264 — what moves between ScadBuddy and Bambuddy: spools and weights in, tags out.
-  // #6625 — and the nozzles a 3DFP preset fetch exports.
-  // #6868 — and whether an empty spool adds its type to the shopping list (stored only).
+  // #6265 — which way each kind of filament data moves between ScadBuddy and Bambuddy.
   // #6905 — and how long the sync's pass history is kept (stored only), beside that history.
+  // #7176 — and whether ScadBuddy's filament presets are copied to Bambuddy (stored only).
   // #7156 — and whether ScadBuddy holds Bambuddy's auto-add of unknown RFID spools off (stored only).
+  'bambuddy-sync': ['filament_sync', 'filament_preset_mirror', 'filament_sync_pass_ttl_days', 'filament_auto_add_unknown_rfid'],
+  // #6625 — the nozzles a 3DFP preset fetch exports.
+  // #6868 — and whether an empty spool adds its type to the shopping list (stored only).
   // #7170 — and the CUPS server the Labels page prints to (stored only, a person's session saves it).
-  filament: [
-    'filament_sync',
-    'profile_fetch_nozzles',
-    'filament_preset_mirror',
-    'filament_shopping_auto_add_empty',
-    'filament_sync_pass_ttl_days',
-    'filament_auto_add_unknown_rfid',
-    'filament_label_server_url',
-  ],
+  filament: ['profile_fetch_nozzles', 'filament_shopping_auto_add_empty', 'filament_label_server_url'],
 }
 
 /** #7156 — the drying defaults' bounds (`core/settings.py`): empty offers none. */
@@ -155,12 +155,18 @@ export function syncValue(sync: Partial<FilamentSync> | null | undefined): strin
 
 export const SPECS: Record<string, FieldSpec> = Object.fromEntries(RUNTIME_FIELDS.map((spec) => [spec.name, spec]))
 
+/** #9591 — env-seeded fields a component saves on its own, outside the section forms. */
+const OWN_EDITOR: readonly string[] = [
+  // Shop → Pricing, `components/settings/StorefrontMaterials.tsx` (#6258).
+  'storefront_materials',
+]
+
 /**
  * An env-seeded field this page has no control for yet is still shown and editable, in
  * Diagnostics, so no setting the server takes is out of reach (#322).
  */
 export function extraSpecs(settings: Settings | undefined): FieldSpec[] {
-  const known = new Set<string>([...Object.values(HAND_LAID).flat(), ...Object.keys(SPECS)])
+  const known = new Set<string>([...Object.values(HAND_LAID).flat(), ...Object.keys(SPECS), ...OWN_EDITOR])
   return Object.keys(settings?.sources ?? {})
     .filter((name) => !known.has(name))
     .map((name) => {
@@ -264,6 +270,10 @@ export function baseline(settings: Settings, name: FieldName): string {
   if (name === 'fleet_capture_logins') return settings.fleet_capture_logins === true ? 'true' : 'false'
   if (name === 'fleet_forget_any_machine') return settings.fleet_forget_any_machine === true ? 'true' : 'false'
   if (name === 'fleet_rescan_any_machine') return settings.fleet_rescan_any_machine === true ? 'true' : 'false'
+  if (name === 'fleet_remote_control_after_rotation') return settings.fleet_remote_control_after_rotation === true ? 'true' : 'false'
+  if (name === 'fleet_tmux_spawn') return settings.fleet_tmux_spawn === true ? 'true' : 'false'
+  if (name === 'fleet_tmux_send') return settings.fleet_tmux_send === true ? 'true' : 'false'
+  if (name === 'fleet_tmux_any_person') return settings.fleet_tmux_any_person === true ? 'true' : 'false'
   // #7156 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_auto_add_unknown_rfid') return settings.filament_auto_add_unknown_rfid === false ? 'false' : 'true'
   if (name === 'flow_answerers') return answerersValue(settings.flow_answerers ?? [])
@@ -287,6 +297,7 @@ export function baseline(settings: Settings, name: FieldName): string {
     const domains = settings.asset_fetch_domains ?? []
     return domains.length === 0 ? FETCH_NOWHERE : domains.join('\n')
   }
+  if (name === 'event_log_retention_kinds') return JSON.stringify(settings.event_log_retention_kinds ?? {})
   if (RETENTIONS.includes(name)) {
     const seconds = settings[name as 'print_run_retention_seconds' | 'operation_retention_seconds']
     return seconds == null ? '' : String(seconds / DAY_SECONDS)
@@ -299,6 +310,8 @@ export type Problem = { problem: string }
 /** The form value for `name`, as `PUT /settings` takes it, or a problem to show. */
 export function toPatchValue(name: FieldName, raw: string, settings: Settings): unknown {
   if (ID_FIELDS.includes(name)) return raw === '' ? null : Number(raw)
+  // #9591 — a JSON object of kind prefix to seconds; empty keeps no kind apart.
+  if (name === 'event_log_retention_kinds') return retentionKinds(raw)
   if (
     name === 'display_unit' ||
     name === 'destination_sort' ||
@@ -317,6 +330,10 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'fleet_forget_any_machine' ||
     name === 'fleet_rescan_any_machine' ||
     name === 'front_door_identity' ||
+    name === 'fleet_remote_control_after_rotation' ||
+    name === 'fleet_tmux_spawn' ||
+    name === 'fleet_tmux_send' ||
+    name === 'fleet_tmux_any_person' ||
     name === 'device_task_answers'
   )
     return raw === 'true'
@@ -417,6 +434,32 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
   }
   // Text: empty clears it, which beats the deployment's value until it is reset.
   return raw === '' ? null : raw
+}
+
+/** `event_log_retention_kinds` from the form: `{"job": 3600}`, each value 0 or more seconds. */
+/** The backend's `core/settings.py` `KIND_PREFIX`: dotted lowercase segments. */
+const KIND_PREFIX = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/
+
+function retentionKinds(raw: string): Record<string, number> | Problem {
+  if (raw.trim() === '') return {}
+  const problem = { problem: 'Enter a JSON object of kind prefix to seconds, such as {"job.progress": 3600}.' }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return problem
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return problem
+  const entries = Object.entries(parsed)
+  if (
+    entries.some(
+      ([prefix, seconds]) =>
+        !KIND_PREFIX.test(prefix) || typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0,
+    )
+  ) {
+    return problem
+  }
+  return Object.fromEntries(entries) as Record<string, number>
 }
 
 export function isProblem(value: unknown): value is Problem {

@@ -24,6 +24,7 @@ from temporalio.worker import Worker
 
 from scadbuddy import worker as worker_module
 from scadbuddy.core.settings import Settings
+from scadbuddy.workflows import sdk_metrics
 from scadbuddy.workflows.sdk_metrics import metrics_config, sdk_runtime
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
 from tests.support.temporal import temporal_client
@@ -239,8 +240,8 @@ def test_an_unusable_variable_leaves_the_worker_without_sdk_metrics(
 ) -> None:
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
     monkeypatch.setenv(name, value)
-    with caplog.at_level(logging.WARNING, logger=worker_module.__name__):
-        assert worker_module._sdk_runtime(f"scadbuddy-test-{uuid.uuid4().hex[:8]}") is None
+    with caplog.at_level(logging.WARNING, logger=sdk_metrics.__name__):
+        assert sdk_metrics.worker_runtime(f"scadbuddy-test-{uuid.uuid4().hex[:8]}") is None
     assert "exporting no Temporal SDK metrics" in caplog.text
 
 
@@ -266,7 +267,7 @@ async def test_a_worker_exports_only_from_a_client_it_connected(
         return built
 
     monkeypatch.setattr(worker_module, "connect", fake_connect)
-    monkeypatch.setattr(worker_module, "sdk_runtime", fake_runtime)
+    monkeypatch.setattr(sdk_metrics, "sdk_runtime", fake_runtime)
     service = "scadbuddy-render"
 
     handed = cast(Client, "handed")

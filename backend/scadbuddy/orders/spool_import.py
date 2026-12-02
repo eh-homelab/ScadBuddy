@@ -20,6 +20,17 @@ colour, alpha, stops and effect unless a person set them (``colour_source``
 name, or with no cost from its spools, their types or the default cost per kg, is reported
 and left alone: a record needs a ``#RRGGBB`` and a price.
 
+After the groups, in the same transaction, the type pass (:func:`_type_pass`, #9301)
+covers every unarchived spool type, priced or not. A type names the record of its identity
+(its material, subtype and brand names and ``#RRGGBBAA``, `OrderStore.existing_filament`,
+which sees this run's writes) in ``filament_id``, or none when the book has no such record;
+an archived type keeps the link it has. The types of an identity with a ``cost_per_kg``
+above 0 are one type query to Go (:func:`book_costs`, with the record's cost as ``keep``).
+When the book has no record of that identity, one is made with the newest type's look
+(``colour_source`` ``manual``) at Go's answer; a record no group matched in this run takes
+Go's answer unless a person set its cost. A record a group matched is priced by its spools
+only. Saving a type writes no record.
+
 A record with no density gets the one its spools give (#6136, `orders/density.py`
 `resolve`). A density a record has is never changed. :func:`fill_densities` does the
 same for every record of the book with none (``POST …/price-book/fill-densities``), and
@@ -33,12 +44,16 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Literal, Protocol, cast, get_args
 from uuid import UUID
 
+from psycopg import Connection
+from psycopg.rows import DictRow
+
 from scadbuddy.core.problems import DATABASE_ERRORS
+from scadbuddy.filament.catalog import catalog_key
 from scadbuddy.filament.models import EffectivePreset, FilamentInventorySpool
 from scadbuddy.inventory.core_client import CostAnswer
 from scadbuddy.orders.density import DensityTable, ProfileDensity, density_text, resolve
@@ -58,10 +73,14 @@ from scadbuddy.orders.models import (
     SpoolImportRow,
 )
 from scadbuddy.orders.spools import link_rgba
-from scadbuddy.orders.store import ImportRecord, OrderStore
+from scadbuddy.orders.store import ImportRecord, ImportType, OrderStore
 from scadbuddy.slicing.own_presets import OwnPresets, sb_id, sb_ref
 
 SkipReason = Literal["no_colour", "too_long"]
+#: A spool type's identity: material, subtype and brand (upper-cased, not trimmed) and
+#: ``#RRGGBBAA``.
+TypeKey = tuple[str, str, str, str]
+Conn = Connection[DictRow]
 
 #: ``filaments.cost_per_kg``'s ``numeric(12,4)``.
 PLACES = Decimal("0.0001")
@@ -374,13 +393,208 @@ def _look(group: SpoolGroup, colour: str) -> dict[str, object]:
     }
 
 
-def book_costs(store: OrderStore, groups: list[SpoolGroup]) -> list[Decimal | None]:
+@dataclass(frozen=True)
+class TypeQuery:
+    """The priced spool types of one identity (``key``), and the ``cost_per_kg`` of the
+    book's record of it as ``keep`` (``None`` for no record): one type `CostQuery`."""
+
+    key: TypeKey
+    type_ids: list[UUID]
+    keep: Decimal | None
+
+
+@dataclass(frozen=True)
+class BookCosts:
+    """What the import asks Go: each group's ``keep``, in the groups' order, and one
+    `TypeQuery` per identity of the priced types."""
+
+    groups: list[Decimal | None]
+    types: list[TypeQuery]
+
+
+def _type_key(kind: ImportType) -> TypeKey:
+    """The identity `OrderStore.existing_filament` matches on: names upper-cased, never
+    trimmed."""
+    return (
+        kind.material.upper(),
+        (kind.subtype or "").upper(),
+        (kind.brand or "").upper(),
+        kind.rgba.upper(),
+    )
+
+
+def _identities(kinds: Iterable[ImportType]) -> dict[TypeKey, list[ImportType]]:
+    """The types by identity, in key order; each list by number."""
+    out: dict[TypeKey, list[ImportType]] = defaultdict(list)
+    for kind in kinds:
+        out[_type_key(kind)].append(kind)
+    return {key: out[key] for key in sorted(out)}
+
+
+def _priced(kinds: Iterable[ImportType]) -> list[ImportType]:
+    return [k for k in kinds if k.cost_per_kg is not None and k.cost_per_kg > 0]
+
+
+def _existing(store: OrderStore, conn: Conn, kind: ImportType) -> str | None:
+    """The book's record of ``kind``'s identity, on ``conn``."""
+    return store.existing_filament(
+        conn,
+        kind.material,
+        kind.subtype,
+        kind.brand,
+        kind.rgba[:7],
+        int(kind.rgba[7:9], 16),
+    )
+
+
+def book_costs(store: OrderStore, groups: list[SpoolGroup]) -> BookCosts:
     """Each group's matched record's ``cost_per_kg`` (:func:`_matches`), ``None`` for a
-    group no record matches: the ``keep`` each group's `CostQuery` sends Go (#9301).
-    Blocking: call it in a thread."""
+    group no record matches: the ``keep`` each group's `CostQuery` sends Go (#9301). And
+    one `TypeQuery` per identity of the unarchived types with a ``cost_per_kg`` above 0,
+    except an identity whose record a group matches (the type pass leaves it to the
+    group). Blocking: call it in a thread."""
     with store.transaction() as conn:
-        matched = _matches(groups, store.import_records(conn))
-    return [None if (r := matched.get(i)) is None else r.cost_per_kg for i in range(len(groups))]
+        records = store.import_records(conn)
+        matched = _matches(groups, records)
+        costs = {r.id: r.cost_per_kg for r in records}
+        held = {r.id for r in matched.values()}
+        types = []
+        for key, kinds in _identities(store.import_types(conn)).items():
+            priced = _priced(kinds)
+            if priced:
+                found = _existing(store, conn, kinds[-1])
+                if found in held:
+                    continue
+                keep = None if found is None else costs.get(found)
+                types.append(TypeQuery(key, [k.id for k in priced], keep))
+    keeps = [None if (r := matched.get(i)) is None else r.cost_per_kg for i in range(len(groups))]
+    return BookCosts(keeps, types)
+
+
+def _book_effect(keys: Sequence[str]) -> FilamentEffect | None:
+    """The book's ``effect`` for a type's effect: the book value whose key is one of the
+    effect's name keys (canonical first, #6706: ``Dual Color`` and an alias
+    ``dual-color`` are ``dual-color``); ``None`` when none is."""
+    by_key = {catalog_key(value): value for value in get_args(FilamentEffect)}
+    return next((cast(FilamentEffect, by_key[k]) for k in keys if k in by_key), None)
+
+
+def _type_pass(
+    store: OrderStore,
+    conn: Conn,
+    held: set[str],
+    type_costs: Mapping[TypeKey, CostAnswer],
+) -> list[SpoolImportRow]:
+    """Link every unarchived type to its identity's record, and make or price the records
+    only priced types hold (the module's docstring). One row per identity Go answered
+    whose record no group of this run holds."""
+    out: list[SpoolImportRow] = []
+    for key, kinds in _identities(store.import_types(conn, lock=True)).items():
+        newest = kinds[-1]
+        found = _existing(store, conn, newest)
+        answered = type_costs.get(key)
+        priced = _priced(kinds)
+        if priced and answered is not None and found not in held:
+            row = _type_row(store, conn, newest, [k.id for k in priced], found, answered)
+            out.append(row)
+            found = row.filament_id
+        for kind in kinds:
+            if kind.filament_id != found:
+                store.link_type(conn, kind.id, found)
+    return out
+
+
+def _type_row(
+    store: OrderStore,
+    conn: Conn,
+    newest: ImportType,
+    type_ids: list[UUID],
+    found: str | None,
+    answered: CostAnswer,
+) -> SpoolImportRow:
+    """Make or price the record of ``newest``'s identity from Go's answer for the priced
+    types ``type_ids``; ``found`` is the record, ``None`` for none."""
+    colour, alpha = newest.rgba[:7].upper(), int(newest.rgba[7:9], 16)
+    stops, effect = newest.extra_colours[:8], _book_effect(newest.effect_keys)
+    row = SpoolImportRow(
+        action="skipped",
+        material=newest.material,
+        subtype=newest.subtype,
+        brand=newest.brand,
+        colour_name=newest.colour_name,
+        colour=colour,
+        alpha=alpha,
+        extra_colours=stops,
+        effect=effect,
+        spool_ids=[],
+        type_ids=type_ids,
+    )
+    price = _price(answered.cost_per_kg)
+    if found is None:
+        names = (newest.material, newest.subtype, newest.brand, newest.colour_name)
+        if any(name is not None and len(name) > MAX_NAME for name in names):
+            return row.model_copy(update={"reason": "too_long"})
+        if price is None:
+            return row.model_copy(update={"reason": "no_price"})
+        made = store.insert_filament(
+            FilamentInput(
+                material=newest.material,
+                subtype=newest.subtype,
+                brand=newest.brand,
+                colour_name=newest.colour_name,
+                colour=colour,
+                cost_per_kg=_text(price),
+                alpha=alpha,
+                extra_colours=stops,
+                effect=effect,
+            ),
+            conn=conn,
+            colour_source="manual",
+            cost_source="import",
+        )
+        return row.model_copy(
+            update={
+                "action": "created",
+                "filament_id": made.id,
+                "colour_source": made.colour_source,
+                "cost_source": made.cost_source,
+                "cost_per_kg": made.cost_per_kg,
+            }
+        )
+    current = store.filament(found, conn=conn)
+    assert current is not None
+    cost_kept: Literal["kept_manual", "no_answer"] | None = (
+        "kept_manual" if current.cost_source == "manual" else "no_answer" if price is None else None
+    )
+    changed = cost_kept is None and price is not None and Decimal(current.cost_per_kg) != price
+    if changed:
+        assert price is not None
+        store.update_filament(
+            found,
+            FilamentPatch(cost_per_kg=_text(price), cost_source="import"),
+            conn=conn,
+        )
+    return row.model_copy(
+        update={
+            "action": "updated" if changed else "unchanged",
+            "material": current.material,
+            "subtype": current.subtype,
+            "brand": current.brand,
+            "colour_name": current.colour_name,
+            "colour": current.colour,
+            "alpha": current.alpha,
+            "extra_colours": current.extra_colours,
+            "effect": current.effect,
+            "filament_id": found,
+            "colour_source": current.colour_source,
+            "cost_source": "import" if changed else current.cost_source,
+            "cost_per_kg": _text(price) if changed and price is not None else current.cost_per_kg,
+            "cost_kept": cost_kept,
+            "previous_cost_per_kg": current.cost_per_kg,
+            "density_g_cm3": current.density_g_cm3,
+            "density_profile": current.density_profile,
+        }
+    )
 
 
 def import_spools(
@@ -388,6 +602,7 @@ def import_spools(
     groups: list[SpoolGroup],
     costs: Sequence[CostAnswer],
     densities: DensityTable | None = None,
+    type_costs: Mapping[TypeKey, CostAnswer] | None = None,
 ) -> SpoolImport:
     """Make or update one record per group, in one transaction, filling an empty
     density by :func:`~scadbuddy.orders.density.resolve` (``densities`` is the image's
@@ -396,7 +611,9 @@ def import_spools(
     stops and effect unless a person set them (``colour_source`` ``manual``, #6209), and
     keeps the link to the group's spools. ``costs[i]`` is Go's answer for ``groups[i]``
     (#9301): a record takes its ``cost_per_kg`` unless a person set the record's cost
-    (``cost_source`` ``manual``) or the answer has none. Blocking: call it in a thread."""
+    (``cost_source`` ``manual``) or the answer has none. Then the type pass
+    (:func:`_type_pass`): ``type_costs`` is Go's answer for each `TypeQuery`, by its key;
+    an identity with no answer is linked and not priced. Blocking: call it in a thread."""
     if len(costs) != len(groups):
         raise ValueError(f"{len(costs)} costs for {len(groups)} groups")
     rows: dict[int, SpoolImportRow] = {}
@@ -568,8 +785,12 @@ def import_spools(
                     density_profile=None if found is None else found.profile,
                 )
             rows[index] = row.model_copy(update={**update, "action": "updated"})
+        held = {r.filament_id for r in rows.values() if r.filament_id is not None}
+        typed = _type_pass(store, conn, held, type_costs or {})
+    answers = [*costs, *(type_costs or {}).values()]
     return SpoolImport(
-        rows=[rows[i] for i in sorted(rows)], method=costs[0].method if costs else None
+        rows=[*(rows[i] for i in sorted(rows)), *typed],
+        method=answers[0].method if answers else None,
     )
 
 

@@ -33,6 +33,9 @@ const BADGE: Record<SettingSource, string> = {
   cleared: 'border-warn/40 bg-warn/10 text-warn',
 }
 
+/** The class of an inline link in a description or note. */
+export const LINK = 'underline underline-offset-2 hover:text-foreground'
+
 /** The label of the field a badge sits in (#2456): what its Reset button is named after. */
 const FieldLabel = createContext<string | null>(null)
 
@@ -372,9 +375,8 @@ export function Section({
       <section id={id} data-collapsible="" aria-labelledby={headingId} className="mt-4 scroll-mt-14 first:mt-0">
         <Card className="gap-0 py-0">
         <div className={cn('flex min-h-11 items-center gap-2 px-4 py-1.5', open && 'border-b')}>
-          {/* #2346 — focusable from script only: a section link moves focus here. */}
-          {/* h3: under the area's own heading (SettingsShell). */}
-          <h3 id={headingId} tabIndex={-1} className="font-heading text-sm font-medium outline-none">
+          {/* h3: under the page's own h2 (SettingsShell). */}
+          <h3 id={headingId} className="font-heading text-sm font-medium">
             <CollapsibleTrigger aria-controls={`${id}-body`} className="flex min-h-6 items-center gap-1.5 text-left">
               <ChevronRightIcon
                 aria-hidden="true"

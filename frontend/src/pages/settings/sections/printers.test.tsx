@@ -18,26 +18,28 @@ function Where() {
 
 const withWhere: readonly SettingsSection[] = [
   ...SECTION_REGISTRY,
-  { id: 'where', area: 'printing', title: 'Where', order: 999, Component: Where },
+  { id: 'where', group: 'printers', page: 'printers', title: 'Where', order: 999, Component: Where },
+  { id: 'where-shop', group: 'shop', page: 'orders', title: 'Where', order: 999, Component: Where },
 ]
 
-const where = () => screen.getByTestId('where').textContent
+/** The address, from the Where section on the page shown. */
+const where = () => screen.getAllByTestId('where')[0]?.textContent
 
 describe('Printers', () => {
   it('has a Printers section with the registry (#3823)', async () => {
-    renderSettingsSection(<Printers />, { route: '/settings/printing' })
+    renderSettingsSection(<Printers />, { route: '/settings/printers/printers' })
     const section = await screen.findByRole('region', { name: 'Printers' })
     expect(await within(section).findByRole('listitem', { name: 'Printer Garage' })).toBeInTheDocument()
   })
 
   it('opens the Printers and Orders sections from their old anchors', async () => {
     const first = renderSettingsShell(withWhere, { route: '/settings#printers' })
-    await waitFor(() => expect(where()).toBe('/settings/printing#printers'))
+    await waitFor(() => expect(where()).toBe('/settings/printers/printers#printers'))
     expect(await screen.findByRole('region', { name: 'Printers' })).toBeInTheDocument()
     first.unmount()
 
     renderSettingsShell(withWhere, { route: '/settings#orders' })
-    await waitFor(() => expect(where()).toBe('/settings/printing#orders'))
+    await waitFor(() => expect(where()).toBe('/settings/shop/orders#orders'))
     expect(await screen.findByRole('region', { name: 'Orders' })).toBeInTheDocument()
   })
 })

@@ -27,10 +27,13 @@ from scadbuddy.api.params import schema_of
 from scadbuddy.api.print_history import FINISHED_STATUSES, UNFINISHED_STATUSES
 from scadbuddy.bambuddy import linking
 from scadbuddy.bambuddy.component import ARCHIVE_CACHE
-from scadbuddy.bambuddy.models import ArchiveDetail, ArchiveRun
+from scadbuddy.bambuddy.filaments import FilamentPlan
+from scadbuddy.bambuddy.models import ArchiveDetail, ArchiveRun, NozzleChoice, SlotChoice
+from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.part_settings import PartSettings
 from scadbuddy.bambuddy.print_links import LanArchiveLink, PrintLink, PrintLinkStore, PrintSend
-from scadbuddy.bambuddy.print_run import PrintRunResult
+from scadbuddy.bambuddy.print_run import PrintRunResult, RecordedChoices
+from scadbuddy.bambuddy.resolver import PrintChoices
 from scadbuddy.bambuddy.subject import PrintSubject, library_slug
 from scadbuddy.bambuddy.uploads import LibraryCopy, SlicedCopy
 from scadbuddy.core.paths import DataPaths
@@ -1031,6 +1034,155 @@ def test_the_detail_lists_the_part_settings_its_run_set(client: TestClient, mode
 
     # Only what is set: a request (the agent's `print_output`) takes it as it is.
     assert body["part_settings"] == {"2": {"top_shell_layers": 8}}
+
+
+def queued_run(client: TestClient, output_id: str, slug: str, result: PrintRunResult) -> None:
+    """A succeeded run of the output that queued item 7, plate 1, on printer 1."""
+    subject = PrintSubject.output(output_id)
+    runs = state(client).print_runs.store
+    asyncio.run(
+        runs.insert_accepted(
+            "run-9480",
+            subject=subject,
+            key="key-9480",
+            slug=slug,
+            workflow_id="print-key-9480",
+            workflow_run_id="wf-run",
+            retention=None,
+        )
+    )
+    asyncio.run(runs.succeed("run-9480", slug, result))
+    asyncio.run(
+        state(client).print_links.record_sends(
+            subject, [PrintSend(queue_item_id=7, plate_id=1, printer_id=1, run_id="run-9480")]
+        )
+    )
+
+
+#: What a run of #9480 records of its request besides its result's own fields.
+CHOSEN = RecordedChoices(
+    filament_plan=FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=9)], ids="sb"),
+    choices=PrintChoices(nozzles=[NozzleChoice(size="0.6")], tier="fine"),
+    options=PrintOptions(timelapse=True),
+    print_sequence="by object",
+)
+
+
+@respx.mock
+def test_print_again_opens_on_the_output_with_what_its_run_chose(
+    client: TestClient, model: str
+) -> None:
+    """#9480: Print again opens the print dialog on the output, seeded with this print's
+    printer and plate, one copy, and the run's spools, nozzles, quality, options, project
+    and settings. Bambuddy no longer has the archive, and it is still offered."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1, queue_item_id=7, plate_id=1)
+    queued_run(
+        client,
+        output_id,
+        model,
+        PrintRunResult(
+            library_file_id=1,
+            copies=3,
+            queue_item_ids=[7],
+            project_id=4,
+            process_overrides={"wall_loops": "3"},
+            request=CHOSEN,
+        ),
+    )
+    respx.get(f"{API}/archives/35").mock(return_value=httpx.Response(404))
+    respx.get(f"{API}/archives/35/runs").mock(return_value=httpx.Response(404))
+    mock_bambuddy_lists()
+
+    again = client.get("/api/v1/prints/35").json()["print_again"]
+
+    assert again["output_id"] == output_id
+    assert (again["library_file_id"], again["sliced"]) == (None, False)
+    seed = again["seed"]
+    assert (seed["printer_id"], seed["plate_id"], seed["copies"], seed["project_id"]) == (
+        1,
+        1,
+        1,
+        4,
+    )
+    assert seed["filament_plan"]["slots"] == [{"slot_id": 1, "spool_id": 9}]
+    assert seed["choices"]["nozzles"] == [{"size": "0.6", "flow": "standard"}]
+    assert seed["choices"]["tier"] == "fine"
+    assert seed["options"]["timelapse"] is True
+    assert seed["print_sequence"] == "by object"
+    assert seed["process_overrides"] == {"wall_loops": "3"}
+
+
+@pytest.mark.parametrize("kept", [True, False])
+@respx.mock
+def test_print_again_opens_on_the_runs_sliced_file_while_the_library_has_it(
+    client: TestClient, model: str, kept: bool
+) -> None:
+    """#9480: the print's own sliced file (#2671), queued as it was sliced; once the
+    library no longer has it, the output it came from."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1, queue_item_id=7, plate_id=1)
+    queued_run(
+        client,
+        output_id,
+        model,
+        PrintRunResult(
+            library_file_id=1,
+            copies=1,
+            queue_item_ids=[7],
+            sliced_library_file_id=77,
+            request=CHOSEN,
+        ),
+    )
+    respx.get(f"{API}/library/files/77").mock(
+        return_value=(
+            httpx.Response(
+                200,
+                json={"id": 77, "filename": "sign.gcode.3mf", "file_type": "gcode.3mf"},
+            )
+            if kept
+            else httpx.Response(404)
+        )
+    )
+    respx.get(f"{API}/archives/35").mock(return_value=httpx.Response(404))
+    respx.get(f"{API}/archives/35/runs").mock(return_value=httpx.Response(404))
+    mock_bambuddy_lists()
+
+    again = client.get("/api/v1/prints/35").json()["print_again"]
+
+    if kept:
+        assert (again["library_file_id"], again["library_file_name"], again["sliced"]) == (
+            77,
+            "sign.gcode.3mf",
+            True,
+        )
+        assert again["output_id"] is None
+    else:
+        assert (again["output_id"], again["library_file_id"]) == (output_id, None)
+    assert again["seed"]["filament_plan"]["slots"] == [{"slot_id": 1, "spool_id": 9}]
+
+
+@respx.mock
+def test_print_again_of_a_print_no_run_names_seeds_its_printer_and_plate(
+    client: TestClient, model: str
+) -> None:
+    """#9480: with no run recorded, the seed is the print's printer and plate alone; the
+    dialog keeps its own choice for every null field."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1, queue_item_id=7, plate_id=2)
+    respx.get(f"{API}/archives/35").mock(return_value=httpx.Response(404))
+    respx.get(f"{API}/archives/35/runs").mock(return_value=httpx.Response(404))
+    mock_bambuddy_lists()
+
+    seed = client.get("/api/v1/prints/35").json()["print_again"]["seed"]
+
+    assert (seed["printer_id"], seed["plate_id"], seed["copies"]) == (1, 2, 1)
+    assert seed["printer"] is None
+    assert seed["filament_plan"] is None and seed["choices"] is None
+    assert seed["options"] is None and seed["process_overrides"] is None
 
 
 @respx.mock

@@ -8,12 +8,16 @@ import { tokensCardMounted, useMintedMcpToken, useTokensCard } from '../../../li
 import { useAsync } from '../../../lib/useAsync'
 import { useLoadedSettings } from '../cache'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'mcp-connect'
-export const area: AreaId = 'mcp'
+export const group: GroupId = 'access'
+export const page = 'mcp'
 export const title = 'Connect snippet'
 export const order = 40
+export const entries = [
+  { title: 'Connect Claude', help: 'The command or config that connects Claude Code or Claude Desktop.' },
+] as const
 export const hideWhenEmpty = true
 
 /** Read in a child, so nothing is asked of the agent while the assistant is unavailable. */

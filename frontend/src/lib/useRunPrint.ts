@@ -33,7 +33,7 @@ const NO_WARNINGS: FilamentWarning[] = []
  * the warnings that say in plain words why the run failed. Only an entry with a kind and a
  * message is kept.
  */
-function problemWarnings(problem: Problem): FilamentWarning[] {
+export function problemWarnings(problem: Problem): FilamentWarning[] {
   const { warnings } = problem
   if (!Array.isArray(warnings)) return NO_WARNINGS
   return warnings.filter(
@@ -368,7 +368,7 @@ export function useRunPrint({
           rackPosition,
           rackAlgorithm,
         }),
-        // Not in `printRunBody`: Queue all's batch run applies no fixes (#284).
+        // Not in `printRunBody`: the run and a batch step add them (#284, #9479).
         ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
         // One per press: the same choices printed again are a new print, while
         // runPrint's own retries of this press re-attach to its run (#470).
@@ -407,5 +407,6 @@ export function useRunPrint({
     setUnanswered(null)
   }
 
-  return { run, running, runError, runWarnings, refused, result, unanswered, reset }
+  // #9476: a batch step remembers the model's choices at Next, and an item's print the bed type.
+  return { run, running, runError, runWarnings, refused, result, unanswered, reset, rememberChoices, rememberBedType }
 }

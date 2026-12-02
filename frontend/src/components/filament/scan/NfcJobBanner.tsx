@@ -1,20 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../../../api/client'
 import { cancelNfcJob, claimNfcJob, getNfcJob, listPendingNfcJobs, postNfcJobResult, type NfcJob } from '../../../api/filament'
+import { askOverwrite, type OverwriteAsk, type TagHolds } from '../../../lib/tagGuard'
 import { headlineOf, writeWithBackup, type WriteOutcome, type WriteStep } from '../../../lib/tagWrite'
 import { chipFields, decodeText, notWritable, posterRecords, recordsSha256, visibleText, type NfcSession, type PosterRecord, type WireRecord } from '../../../lib/webNfc'
+import { OverwriteQuestion, UncheckedNote } from './OverwriteQuestion'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 /** How often the page asks for pending jobs, while it is on screen (Global Constraints). */
 const JOB_POLL_MS = 2_000
 
-type Phase = 'arming' | 'tap' | WriteStep
+/** `asking`: the write guard's question is open (#8068); nothing is written while it is. */
+type Phase = 'arming' | 'tap' | 'asking' | WriteStep
 
 const PHASE_TEXT: Record<Phase, string> = {
   arming: 'Arming…',
   tap: 'Hold a tag to the phone',
   backing_up: 'Backing up the tag…',
+  asking: 'Answer the question to go on.',
+  checking_tag: 'Keep the tag on the phone: ScadBuddy checks that it is the same tag.',
+  tap_to_write: 'Lift the tag and tap it again to write it.',
   writing: 'Writing…',
   reading_back: 'Hold the tag still to check it.',
   tap_again: 'Lift the tag and tap it again to check it.',
@@ -36,9 +42,15 @@ const ENDED = 'ended'
 /** The reason a run is stopped with when the server ended a begun write `no_read_back` (no read-back within 10 minutes of its backup). */
 const NO_READ_BACK = 'no_read_back'
 const NO_READ_BACK_TEXT = 'No read-back came in time. The tag may hold the new records; its backup can restore it.'
+/** #8068: the end of a job whose backup exists but whose write never started (the guard's question was open). */
+const UNWRITTEN_NO_READ_BACK_TEXT = 'The job ran out of time before the write. Nothing was written.'
+const UNWRITTEN_EXPIRED_TEXT = 'Expired before the write. Nothing was written.'
+const UNWRITTEN_EXPIRED_ERROR = 'the job expired before the write; nothing was written'
 /**
  * The steps from the backup on: the write has begun (or its backup may already be kept), so 0:00 stops
- * nothing and the server takes the result whenever it comes (#7419 review).
+ * nothing and the server takes the result whenever it comes (#7419 review). The guard's question and
+ * the check after it (`asking`, `checking_tag`, `tap_to_write`) are not here: nothing is written in
+ * them, so 0:00 stops the run, and the page ends the job (#8068).
  */
 const WRITE_BEGUN: ReadonlySet<Phase> = new Set(['backing_up', 'writing', 'reading_back', 'tap_again'])
 /** How many bytes of a record the page shows as hex; it says how many more there are. */
@@ -164,6 +176,11 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
   const [now, setNow] = useState(() => Date.now())
   /** The job whose cancel waits for its answer: only that job's buttons are held. */
   const [cancelling, setCancelling] = useState<string | null>(null)
+  /** #8068: the write guard's open question for the running job. */
+  const [question, setQuestion] = useState<OverwriteAsk | null>(null)
+  const ask = (holds: TagHolds, signal: AbortSignal) => askOverwrite(holds, signal, setQuestion)
+  /** #9566: the id of the job whose write went to a blank tag whose raw memory the reader could not read. */
+  const [unchecked, setUnchecked] = useState<string | null>(null)
   /** The running job's id and the controller that stops its run. */
   const stop = useRef<{ id: string; controller: AbortController } | null>(null)
   const announce = useRef(onAnnounce)
@@ -236,6 +253,7 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
     if (expired && run) stop.current?.controller.abort(EXPIRED)
   }, [expired, run])
 
+  const setPhase = (target: NfcJob, phase: Phase) => setRun((shown) => (shown?.job.id === target.id ? { ...shown, phase } : { job: target, phase }))
   const drop = (id: string) => setGone((now) => [...now, id])
   const say = (text: string) => {
     setNotice(text)
@@ -275,6 +293,7 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
     stop.current = { id: target.id, controller }
     const { signal } = controller
     setNotice(null)
+    setUnchecked(null)
     setRun({ job: target, phase: 'arming' })
     // One consumer at a time: a read job holds the session itself, a write through `writeWithBackup`.
     const release = session.claim()
@@ -327,21 +346,39 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
 
     // A job whose records Web NFC would refuse is never armed (`refused`).
     const records = target.records ?? []
+    /** Whether the run reached the write: before it, an end says nothing was written. */
+    let wrote = false
     const outcome = await writeWithBackup({
       session,
       reason: 'agent_write',
       jobId: target.id,
       prepare: async () => records,
       confirm: (_now, backupId, _sent, back) => postNfcJobResult(target.id, { uid: back.uid, records: back.records, backup_id: backupId }).then(() => null),
-      onStep: (phase) => !signal.aborted && setRun((shown) => (shown?.job.id === target.id ? { ...shown, phase } : { job: target, phase })),
+      onStep: (phase) => {
+        if (phase === 'writing') wrote = true
+        if (!signal.aborted) setPhase(target, phase)
+      },
       signal,
+      confirmOverwrite: (holds) => {
+        if (!signal.aborted) setPhase(target, 'asking')
+        return ask(holds, signal)
+      },
+      onUnchecked: () => {
+        if (!signal.aborted) setUnchecked(target.id)
+      },
     })
     if (outcome.status === 'checked') {
       end(target.id, `Agent job done: ${headlineOf(outcome, 'write')}`)
       return
     }
     if (signal.reason === NO_READ_BACK) {
-      end(target.id, NO_READ_BACK_TEXT)
+      end(target.id, wrote ? NO_READ_BACK_TEXT : UNWRITTEN_NO_READ_BACK_TEXT)
+      return
+    }
+    // A job whose backup exists never expires on the server (`expire_jobs`): the page ends it.
+    if (signal.reason === EXPIRED && !wrote && outcome.status === 'failed' && outcome.backupId !== null) {
+      await fail(target.id, UNWRITTEN_EXPIRED_ERROR)
+      end(target.id, UNWRITTEN_EXPIRED_TEXT)
       return
     }
     if (signal.reason === EXPIRED) {
@@ -367,6 +404,7 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
 
   async function decline(target: NfcJob, sha: string | null) {
     setNotice(null)
+    setUnchecked(null)
     setRun({ job: target, phase: 'arming' })
     if (!(await claim(target, sha))) return
     await fail(target.id, 'declined by the person')
@@ -419,6 +457,8 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
           )}
         </div>
       )}
+      {/* #9566: the note stays with the ended job's notice until the next job is armed or the notice is dismissed. */}
+      {notice && !run && unchecked !== null && <UncheckedNote />}
       {job && (
         <>
           <div className="flex items-baseline justify-between gap-3">
@@ -428,7 +468,9 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
             </span>
           </div>
           <h2 className="text-base font-semibold tracking-tight">{job.kind === 'read' ? 'Agent wants to read a tag' : `Agent wants to write ${count} ${count === 1 ? 'record' : 'records'}`}</h2>
-          {job.records && (
+          {/* #8068: while ScadBuddy asks, the agent's text is hidden, so it cannot tell the person what to press. */}
+          {job.records && question && <p className="text-muted-foreground">The agent’s records are hidden while ScadBuddy asks.</p>}
+          {job.records && !question && (
             <ul aria-label="Records to write" className="flex flex-col gap-2">
               {job.records.map((record, at) => {
                 const preview = previewOf(record)
@@ -465,8 +507,13 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
             </ul>
           )}
           {refused && !run && <p className="font-medium text-warn">This job cannot be written from this page: {refused}. Cancel or decline it to tell the agent.</p>}
-          {run ? (
-            <p className="text-base font-medium">{PHASE_TEXT[run.phase]}</p>
+          {run && question ? (
+            <OverwriteQuestion holds={question.holds} onAnswer={question.answer} />
+          ) : run ? (
+            <>
+              <p className="text-base font-medium">{PHASE_TEXT[run.phase]}</p>
+              {unchecked === run.job.id && <UncheckedNote />}
+            </>
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <Button type="button" className="h-11" disabled={!ready || refused !== null || cancelling === job.id} onClick={() => void arm(job, sha)}>

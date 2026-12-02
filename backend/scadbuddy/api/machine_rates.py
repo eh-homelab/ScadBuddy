@@ -1,6 +1,6 @@
 """A registry printer's machine rate (#4625, order operations spec 2026-11-07 §6): its
 inputs, replaced whole, and the rate they give now with each part. A slice quote for the
-printer is priced at that rate (``orders/quote.py``); Settings → Pricing shows it."""
+printer is priced at that rate (``orders/quote.py``); Settings > Shop > Pricing shows it."""
 
 from __future__ import annotations
 

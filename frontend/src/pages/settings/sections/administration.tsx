@@ -7,7 +7,7 @@ import { safeHttpUrl } from '../../../lib/safeUrl'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { Advanced, RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { ACTIVITY_REPAIR, ACTIVITY_TTL, CREDENTIAL_RETENTION, fieldsOf, personAlsoValue } from '../values'
 
@@ -15,6 +15,7 @@ import { ACTIVITY_REPAIR, ACTIVITY_TTL, CREDENTIAL_RETENTION, fieldsOf, personAl
 const PERSON_ALSO = [
   { entry: 'delegated', label: "The assistant's browser, for its person" },
   { entry: 'write_token', label: 'A write access token, for its person' },
+  { entry: 'anonymous', label: 'A browser that is not signed in, acting as you' },
 ] as const
 
 /** #9444 — the front door's text settings, each with an example of its value. */
@@ -28,9 +29,19 @@ const FRONT_DOOR_TEXT = [
 ] as const
 
 export const id = 'administration'
-export const area: AreaId = 'system'
+export const group: GroupId = 'system'
+export const page = 'administration'
 export const title = 'Administration'
 export const order = 20
+/** Shown here read-only; the form does not save it. */
+export const keys = ['person_routes_anonymous_as'] as const
+
+export const fieldIds = {
+  activity_follow: 'activity-follow',
+  activity_ttl_seconds: 'activity-ttl',
+  activity_repair_window_seconds: 'activity-repair',
+  service_credential_retention_days: 'credential-retention',
+} as const
 
 /**
  * Who the activity bell follows, how long activity and ended service credentials are kept
@@ -183,7 +194,7 @@ export function Component() {
         {...docOf(form.settings, 'person_routes_also_allow')}
         error={errors.person_routes_also_allow}
       >
-        <div className="grid gap-2">
+        <div id="setting-person_routes_also_allow" className="grid gap-2">
           {PERSON_ALSO.map(({ entry, label }) => (
             <SwitchField
               key={entry}
@@ -231,6 +242,70 @@ export function Component() {
           placeholder="you@example.com=user:break-glass#break-glass"
           value={value('front_door_people')}
           onChange={(event) => setField('front_door_people', event.target.value)}
+        />
+      </FieldRow>
+      <FieldRow id="setting-person_routes_anonymous_as" {...docOf(form.settings, 'person_routes_anonymous_as')}>
+        <output id="setting-person_routes_anonymous_as" className="font-mono text-sm">
+          {form.settings.person_routes_anonymous_as ?? 'No one'}
+        </output>
+      </FieldRow>
+      {personAlso.includes('anonymous') && (
+        <p role="alert" className="text-sm text-destructive">
+          Anyone who reaches ScadBuddy past the front door gets your fleet powers: fleet logins, your
+          machines, your sessions’ transcripts and files. Saving needs you signed in yourself; the
+          browser that is not signed in then acts as you.
+        </p>
+      )}
+      <FieldRow
+        id="setting-fleet_remote_control_after_rotation"
+        {...docOf(form.settings, 'fleet_remote_control_after_rotation')}
+        error={errors.fleet_remote_control_after_rotation}
+      >
+        <SwitchField
+          id="setting-fleet_remote_control_after_rotation"
+          label="Type /remote-control after a login rotation"
+          userOnly={false}
+          checked={value('fleet_remote_control_after_rotation') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_remote_control_after_rotation', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
+        id="setting-fleet_tmux_spawn"
+        {...docOf(form.settings, 'fleet_tmux_spawn')}
+        error={errors.fleet_tmux_spawn}
+      >
+        <SwitchField
+          id="setting-fleet_tmux_spawn"
+          label="Let people start fleet tmux sessions"
+          userOnly={false}
+          checked={value('fleet_tmux_spawn') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_tmux_spawn', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
+        id="setting-fleet_tmux_send"
+        {...docOf(form.settings, 'fleet_tmux_send')}
+        error={errors.fleet_tmux_send}
+      >
+        <SwitchField
+          id="setting-fleet_tmux_send"
+          label="Let people type into fleet tmux sessions"
+          userOnly={false}
+          checked={value('fleet_tmux_send') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_tmux_send', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
+        id="setting-fleet_tmux_any_person"
+        {...docOf(form.settings, 'fleet_tmux_any_person')}
+        error={errors.fleet_tmux_any_person}
+      >
+        <SwitchField
+          id="setting-fleet_tmux_any_person"
+          label="Let anyone use any fleet machine's tmux"
+          userOnly={false}
+          checked={value('fleet_tmux_any_person') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_tmux_any_person', checked ? 'true' : 'false')}
         />
       </FieldRow>
       <RuntimeRows form={form} section="administration" />

@@ -13,14 +13,23 @@ import { useBambuddyResources } from '../bambuddyResources'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { FieldBadge, RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { fieldsOf, ofLimit, storeChoice } from '../values'
 
 export const id = 'projects'
-export const area: AreaId = 'library'
+export const group: GroupId = 'library'
+export const page = 'projects'
 export const title = 'Projects & files'
 export const order = 10
+export const fieldIds = {
+  library_folder_id: 'library-folder',
+  last_project_id: 'default-project',
+  destination_sort: 'destination-sort',
+  store_backend: 'store-backend',
+  library_backend: 'library-backend',
+  slicer_backend: 'slicer-backend',
+} as const
 
 /** Where sends are filed, the blob store (#426) and its S3 settings, the print library and the slicer. */
 export function Component() {

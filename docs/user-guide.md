@@ -131,7 +131,7 @@ if (overlay_file != "")
 - An uploaded file is kept while a saved output, a preset or a render uses it. One
   that nothing uses is removed after a week (the server's
   `SCADBUDDY_ASSET_SWEEP_GRACE`). The server also caps how many uploaded files it
-  keeps and their total size; **Settings → Uploaded files** shows both.
+  keeps and their total size; **Settings › Library › Uploads › Uploaded files** shows both.
 - If OpenSCAD can't open the file, the model still renders without it, and the
   render shows a warning.
 - OpenSCAD itself sees an ordinary string, so the model still works in the OpenSCAD
@@ -194,9 +194,9 @@ stored on ScadBuddy's server and is never sent to the browser.
 
 2. Open **Settings** in ScadBuddy. Under **Connection**, enter the **Bambuddy URL**
    and the **API key**, then press **Test connection**.
-3. Also under **Connection**, enter **ScadBuddy's own URL** (the address Bambuddy
-   should link to; ScadBuddy can't work it out from behind a proxy) and press the
-   section's **Save**. Then press **Add to Bambuddy sidebar**. This creates an External
+3. Under **System › Server address**, enter **ScadBuddy's own URL** (the address Bambuddy
+   should link to; ScadBuddy can't work it out from behind a proxy) and press
+   **Save Server address**. Then, back in **Bambuddy › Connection**, press **Add to Bambuddy sidebar**. This creates an External
    Link called "ScadBuddy" with "open in new tab" turned off, so ScadBuddy opens inside
    Bambuddy in a sandboxed frame. Pressing it again updates the existing entry instead
    of adding a second one.
@@ -267,7 +267,7 @@ so it shows exactly what the 3MF will contain, with the bounding box in mm. Then
 
   These are only defaults for the next filing. Which outputs and prints a project holds
   is on the project's own page in Bambuddy; ScadBuddy keeps no second list of it. Each
-  remembered project is listed in **Settings → Remembered choices** as "Project" with
+  remembered project is listed in **Settings › Printing › Remembered choices** as "Project" with
   its own **Forget**, and **Forget all** clears them. Deleting a model or a saved preset
   forgets its entries too.
 - **Download 3MF** downloads that output. When the template declares default slicer
@@ -441,7 +441,7 @@ project, the same as an output's.
   volume. You can diff two revisions, **Customize this version** (render an old
   revision without restoring it), or **Restore this version** (restoring adds a new
   commit and never rewrites history).
-- **Off-box history** (Settings → Library) pushes that repository, and the flow
+- **Off-box history** (Settings › Library › Off-box history) pushes that repository, and the flow
   scripts' own, to a git remote you name: models to its `models` branch, flows to
   `flows`. Each commit is pushed once it lands, without holding up the save, and a
   housekeeping pass retries every five minutes what did not land. When the remote
@@ -584,7 +584,7 @@ when it has no item yet, set the packs and a note, and click **Add to list**. Ma
 purchased when you buy it; purchased rows sort below the rest. **Clear purchased** and
 **Clear all** ask before they remove rows. When a spool runs out, its spool type goes on
 the list by itself, unless the type is already on it and not yet purchased. Turn that
-off in Settings → Filament.
+off in Settings › Filament.
 
 ### Metrics
 
@@ -607,7 +607,7 @@ ScadBuddy has an AI assistant, Claude, that can customize, author and print mode
 way you would, and that other Claude clients can reach over MCP. It runs in the agent
 sidecar. The operator's side (deploying it, the key-encryption key, routing) is in
 [Operating the agent sidecar](ai/operating.md), and what it may and may not do is in
-[AI security](ai/security.md). Everything below is in **Settings → Assistant** or the
+[AI security](ai/security.md). Everything below is in **Settings › Assistant** or the
 assistant panel.
 
 ### Adding the Claude credential
@@ -616,7 +616,7 @@ The assistant panel, MCP access **Tokens** and plugins show only once a credenti
 ([operating.md §4](ai/operating.md#4-setting-up-the-claude-credential),
 [AI README](ai/README.md#what-the-ai-integration-is-today)).
 
-1. Open **Settings → Assistant → Claude credentials**.
+1. Open **Settings › Assistant › Status & model › Claude credentials**.
 2. Choose the kind: **Anthropic API** (an `sk-ant-api03-…` key), **Claude Code OAuth
    token** (run `claude setup-token` on a machine signed in to your Claude subscription
    and paste the `sk-ant-oat01-…` token it prints), or **Gateway (base URL and token)**.
@@ -633,12 +633,12 @@ key is encrypted on the server and never sent back to the browser.
 
 The same section sets **Assistant chat limits** (each new chat's budget in USD and its
 turns per reply) and **Assistant images**. The assistant's HTTP request tool is the
-**Make an HTTP request** row (`http_request`) of **Settings → Tools & plugins → Built-in**,
+**Make an HTTP request** row (`http_request`) of **Settings › Tools & plugins → Built-in**,
 on its **HTTP requests** card: **By call (default)** runs GET and HEAD at once and waits
 for your approval on anything else, and **Enabled** turns the tool off or on (see
-[Tool access](#tool-access)). **AI activity** is the log of what the assistant did, under **Settings → Audits**.
+[Tool access](#tool-access)). **AI activity** is the log of what the assistant did, under **Settings › Access & security › Audit log**.
 
-**Settings → Assistant → Runtime** tunes how replies run
+**Settings › Assistant › Sessions & limits › Runtime** tunes how replies run
 ([operating.md §1.2](ai/operating.md#12-where-a-sessions-turns-run)). **Park hold** is how
 long a reply that waits for you keeps its place (default 5 minutes). **Warm processes per
 replica** and **Warm process idle time** keep chats quick to answer between messages.
@@ -731,13 +731,13 @@ Assistant setting. Asked to press one, the assistant is told to ask you instead
 ### Connecting Claude Code or Claude Desktop
 
 Other Claude clients reach ScadBuddy's tools at `https://<your ScadBuddy>/mcp` (plain
-HTTP is refused, except on loopback). They sign in with a token from **Settings → MCP access →
+HTTP is refused, except on loopback). They sign in with a token from **Settings › Access & security › MCP access ›
 Tokens** ([operating.md §4.1](ai/operating.md#41-mcp-access-tokens)),
 or through your identity provider when the operator has turned on **OIDC sign-in** ([operating.md §6a](ai/operating.md#6a-mcp-sign-in-with-oidc)).
-**Settings → MCP access → Connect snippet** gives the commands below with your address
+**Settings › Access & security › MCP access › Connect snippet** gives the commands below with your address
 (and a token just created) filled in (#781, #1910).
 
-1. Under **Settings → MCP access → Tokens**, give the token a name ("Claude Desktop on my laptop"),
+1. Under **Settings › Access & security › MCP access › Tokens**, give the token a name ("Claude Desktop on my laptop"),
    an **Access** level (Read, Write or Outward) and an expiry, and press **Create
    token**. Copy it then: it is shown once. **Revoke** ends it. Outward actions still
    wait for a human's approval in ScadBuddy, whatever the token allows.
@@ -823,7 +823,7 @@ and when it last changed.
 - **Delete** asks once more, then removes the file for the assistant too.
 
 Uploads and deletes are for your own chats that are not archived; anyone's chat can be
-listed and downloaded. Settings → **Assistant workspace** sets the caps (25 MiB a file
+listed and downloaded. Settings › Assistant › Sessions & limits (**Workspace**) sets the caps (25 MiB a file
 and 200 MiB a chat by default), and they apply to uploads as to the assistant's own
 files ([operating.md §13](ai/operating.md#13-the-workspace-2329)).
 
@@ -836,7 +836,7 @@ are set ([headless-browser.md](ai/headless-browser.md)).
 
 ### Tool access
 
-**Settings → Tools & plugins** lists every tool the assistant can use, by where it
+**Settings › Tools & plugins** lists every tool the assistant can use, by where it
 comes from. **Built-in** has a card per source: **ScadBuddy tools**, **Your browser
 tab** (with the sites the assistant's own browser may visit) and **HTTP requests**, then
 **This browser's agent (WebMCP)**. **Remote MCP plugins** has a card per plugin endpoint.
@@ -860,7 +860,7 @@ changed. A card with more than eight tools has a **Filter**.
 
 ### Plugins
 
-**Settings → Tools & plugins → Packages** adds to what the assistant can do
+**Settings › Tools & plugins → Packages** adds to what the assistant can do
 ([operating.md §9](ai/operating.md#9-plugin-packages-297),
 [security.md](ai/security.md#plugin-packages)). ScadBuddy's own plugin is built in, with
 **Enable**/**Disable**.
@@ -875,14 +875,14 @@ changed. A card with more than eight tools has a **Filter**.
   vetting rules and listed; the only way past is to approve loading the package as it
   is, which runs its code with the assistant service's own access. A newer commit or
   file is **Fetch re-pin**, approved the same way.
-- **Hosted plugins** (**Settings → Tools & plugins → Hosted plugins**). Write a plugin's
+- **Hosted plugins** (**Settings › Tools & plugins → Hosted plugins**). Write a plugin's
   skills, agents and commands in ScadBuddy, as a draft of files (at most 499 files,
   2 MiB a file and 20 MiB in all), and press **Publish**. Each publish is a numbered
   version that never changes. It is offered to the assistant as a package (an install,
   then a re-pin for each later version), and it loads only once you approve that
   version, as above. The assistant can write a draft too; its publish asks you first,
   and it publishes only the draft you approved.
-- **The plugin feed** (**Settings → MCP access → Plugin feed**). Claude Code sessions
+- **The plugin feed** (**Settings › Access & security › MCP access › Plugin feed**). Claude Code sessions
   outside ScadBuddy can install the approved packages you add to the feed, from its
   `marketplace.json`, with the same access token (or OIDC sign-in) as `/mcp`. The feed
   works on the LAN host and from outside it, as `/mcp` does. Copy the setup snippet the section shows into

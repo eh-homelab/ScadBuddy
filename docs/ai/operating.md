@@ -275,8 +275,8 @@ main on 2026-11-01:
   alive between turns, each closed after `warm_idle_seconds` idle
   ([`agent/src/sessions/warm.ts`](../../agent/src/sessions/warm.ts) `WarmSessions`, spec
   §5.3). A turn reuses its session's process (`hit`), starts one (`miss`), or replaces one
-  whose assembly, transcript tail or budget changed (`recycle`). Settings → Assistant →
-  Runtime sets these four values (`GET`/`PUT /api/v1/ai/settings/session-runtime`,
+  whose assembly, transcript tail or budget changed (`recycle`). Settings › Assistant ›
+  Sessions & limits (Runtime) sets these four values (`GET`/`PUT /api/v1/ai/settings/session-runtime`,
   [`agent/src/routes/sessionRuntime.ts`](../../agent/src/routes/sessionRuntime.ts)): Park
   hold (`park_hold_seconds`, default 300, 30 to 3600), Warm processes per replica (default
   8, 0 to 32; 0 makes every turn cold), Warm process idle time (default 600 s) and Longest
@@ -298,7 +298,7 @@ main on 2026-11-01:
     with the whole registry went from 334,793 bytes (283 tool definitions) to 47,990. A remote
     plugin's tools are deferred too: the forwarder marks each `_meta['anthropic/alwaysLoad']:
     false`, while the server keeps `alwaysLoad: true` so the first turn waits for it.
-  - Each ScadBuddy tool's loading (#838) is set in Settings → Tools & plugins beside its
+  - Each ScadBuddy tool's loading (#838) is set in Settings › Tools & plugins beside its
     access, not in this section: **Sent every turn** (`base`, `alwaysLoad`) or **Found by
     search** (`searchable`). `UPFRONT_TOOLS` are `base` by default, every other tool
     `searchable`; a searchable tool is still callable by name. Off is the tool's access. The
@@ -421,6 +421,20 @@ explicit (above). Only the backend client sends `traceparent`; plugins, `http_re
 and Anthropic never get one. Design:
 `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md` §5.4.
 
+Metrics (#9464) read the Go services' variables (`tools/go/telemetry/setup.go`
+`Endpoint`), in [`agent/src/telemetry/signals.ts`](../../agent/src/telemetry/signals.ts):
+`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` (used as is) or `OTEL_EXPORTER_OTLP_ENDPOINT` with
+`/v1/metrics` appended turns them on; `OTEL_METRICS_EXPORTER=none`, a value without `otlp`
+(with one warning), an endpoint that is not a URL (with one warning) or
+`OTEL_SDK_DISABLED=true` turns them off. They are OTLP/HTTP protobuf,
+always cumulative (Prometheus's OTLP receiver refuses delta), every
+`OTEL_METRIC_EXPORT_INTERVAL` milliseconds (default 60000). With
+`SCADBUDDY_TEMPORAL_ADDRESS` set, `main.ts` installs the Temporal runtime with the same URL
+and the same `OTEL_EXPORTER_OTLP_METRICS_HEADERS` or `OTEL_EXPORTER_OTLP_HEADERS`
+(`temporalRuntimeOptions`, `metricsHeaders`: Temporal's Core reads neither), so the SDK's own `temporal_*` metrics are exported too, with
+durations in seconds and `service.name` `scadbuddy-agent` and `service.instance.id` the host
+name on their resource.
+
 ## 3. The key-encryption key
 
 The Claude credential is stored with envelope encryption (spec §9; see
@@ -460,7 +474,7 @@ kubectl -n scadbuddy create secret generic scadbuddy-kek \
   hash nothing included, and no agent Temporal worker polls, so no turn runs. That is
   deliberate: every tool call's audit row carries a hash of its input made with that key, and
   a call that cannot be audited does not run (#5299 step 12). The data routes still answer,
-  so Settings → Assistant lists the credentials and says why saving is not possible
+  so Settings › Assistant › Status & model lists the credentials and says why saving is not possible
   (`cannot_save_reason`). Give the API its KEK.
 - **Keep a copy.** Each stored row records the KEK's id (the first 16 hex characters of
   SHA-256 over the key). A credential sealed under a lost key cannot be opened. `/healthz`
@@ -590,7 +604,7 @@ the query read, so a query that started with an old secret cannot disable a new 
 The routes are in `registerCredentialRoutes()` in
 [`agent/src/routes/credentials.ts`](../../agent/src/routes/credentials.ts). Error
 bodies are `{ "detail": "…" }`, plus `code` on the no-database `503`. The normal way
-to use them is Settings → Assistant → **Claude credentials** (`AiCredentialSection`,
+to use them is Settings › Assistant › Status & model › **Claude credentials** (`AiCredentialSection`,
 [`frontend/src/components/assistant/AiCredentialSection.tsx`](../../frontend/src/components/assistant/AiCredentialSection.tsx),
 #1000, #1093), a list over the `/entries` and `/order` routes in the order queries try
 the credentials.
@@ -661,7 +675,7 @@ match `SCADBUDDY_PUBLIC_URL`.
 ### 4.1 MCP access tokens
 
 An outside MCP client authenticates to `/mcp` with a bearer token (`bearer` auth mode,
-spec §8.3). Tokens are managed in Settings → MCP access → **Tokens**, which calls the
+spec §8.3). Tokens are managed in Settings › Access & security › MCP access › **Tokens**, which calls the
 routes in `registerMcpTokenRoutes()` in
 [`agent/src/routes/mcpTokens.ts`](../../agent/src/routes/mcpTokens.ts). Tokens are
 stored in `ai_mcp_tokens` (§7). The Settings section renders only where
@@ -856,7 +870,7 @@ OIDC access tokens also read the plugin feed (§9,
   MCP client with its redirect URI (Claude Code uses a loopback redirect), and give the
   client ID to the MCP client's configuration.
 
-**In ScadBuddy.** Settings → MCP access → **OIDC sign-in** (the section appears where the agent
+**In ScadBuddy.** Settings › Access & security › MCP access › **OIDC sign-in** (the section appears where the agent
 service is available), or the API it uses:
 
 ```bash
@@ -910,8 +924,8 @@ classes named below are the agent's `Crud…` clients:
 - `ai_settings`: non-secret key/value settings. `SettingsStore` in `credentials.ts`
   (area `settings`).
   The keys read today are `model`, the Claude model every turn and the connection test
-  use (`SETTING_MODEL`; unset or `null` is Claude Code's default), which Settings →
-  Assistant model writes through `PUT /api/v1/ai/settings/model`
+  use (`SETTING_MODEL`; unset or `null` is Claude Code's default), which Settings ›
+  Assistant › Status & model writes through `PUT /api/v1/ai/settings/model`
   ([`agent/src/routes/model.ts`](../../agent/src/routes/model.ts), #1917); `session_max_turns` and
   `session_max_budget_usd` (`SETTING_SESSION_MAX_TURNS` and
   `SETTING_SESSION_BUDGET_USD` in [`agent/src/sessions/manager.ts`](../../agent/src/sessions/manager.ts)),
@@ -920,21 +934,21 @@ classes named below are the agent's `Crud…` clients:
   `approval_expiry_seconds` (`SETTING_APPROVAL_EXPIRY_SECONDS` in
   [`agent/src/approvals/service.ts`](../../agent/src/approvals/service.ts));
   `mcp_auth_mode` and `mcp_anonymous_cap` ([§10](#10-mcp-auth-mode)); `browser_origins`, the headless browser's allow and deny
-  lists (`{ allow, deny }`, the defaults when unset), which Settings → Tools & plugins → AI headless browser writes
+  lists (`{ allow, deny }`, the defaults when unset), which Settings › Tools & plugins → AI headless browser writes
   through `PUT /api/v1/ai/settings/browser-origins`
   ([headless-browser.md](headless-browser.md#where-it-may-go-the-allow-and-deny-lists-982), #982);
   `image_long_edge`, the long edge in pixels the
   assistant panel scales an attached image to (default 1568, the Messages API's
   standard-tier edge; 200 to 2576, the high-resolution tier's edge for Claude 4.7 and
-  later), which Settings → Assistant images writes through
+  later), which Settings › Assistant › Sessions & limits (Images) writes through
   `PUT /api/v1/ai/settings/images` ([`agent/src/routes/imageSettings.ts`](../../agent/src/routes/imageSettings.ts));
   `tool_image_inline_max_bytes`, the largest image a tool shows the model at once (default
   512 KiB, 16 KiB to the largest image block, 3.75 MiB; larger ones go to the session's
   workspace, #7745), which the same route writes
   ([`agent/src/tools/imageLimits.ts`](../../agent/src/tools/imageLimits.ts));
   `memory_recall_max_query_chars`, the longest automatic Hindsight recall query in
-  characters (default 800, 0 for no cut, at most 100000), which Settings → Assistant →
-  Hindsight memory writes through `PUT /api/v1/ai/settings/memory`
+  characters (default 800, 0 for no cut, at most 100000), which Settings › Assistant ›
+  Memory & notifications (Memory) writes through `PUT /api/v1/ai/settings/memory`
   ([§11](#11-automatic-hindsight-memory));
   and `mcp_oidc`, the
   OIDC configuration for `/mcp` (#262; see [§6a](#6a-mcp-sign-in-with-oidc)), which
@@ -1022,7 +1036,7 @@ Every harness query gets `maxTurns` (default 25) and `maxBudgetUsd` (default 1 U
 from `ai_settings` when they start, and spend the budget across the whole session (PR
 #377 body, "Budget and turns"): each turn gets what is left as `maxBudgetUsd`.
 
-Settings → Assistant → **Assistant chat limits** sets both (#790): "Session budget
+Settings › Assistant › Sessions & limits › **Session limits** sets both (#790): "Session budget
 (USD)", 0.01 to 100, stored in cents, and "Max turns per reply", 1 to 200
 (`GET`/`PUT /api/v1/ai/settings/session-limits`,
 [`agent/src/routes/sessionLimits.ts`](../../agent/src/routes/sessionLimits.ts), behind
@@ -1136,7 +1150,7 @@ path" ([Agent SDK plugins](https://code.claude.com/docs/en/agent-sdk/plugins)).
   `SCADBUDDY_TEMPORAL_ADDRESS`) the same job runs in the agent's own process, one per pin
   at a time, never awaited by the load; a load still never fetches git.
 - **A hosted plugin loads from its version** (#6934, spec 2026-11-21 §6.5). A `hosted`
-  source is a plugin published under Settings → Tools & plugins → Hosted plugins. It is
+  source is a plugin published under Settings › Tools & plugins → Hosted plugins. It is
   always installed at its latest published version, read with its zip through the API's
   CRUD area `hosted-plugins` (`agent/src/plugins/packages/hosted.ts`), never over the
   network. The zip must hash to the version's `zip_sha256`, its files to the version's
@@ -1246,7 +1260,7 @@ data over the API's CRUD areas `plugin-feeds`, `hosted-plugins` and `package-mir
 | `GET /api/v1/ai/plugin-feeds/{feed}/marketplace.json` | `/mcp`'s auth | The feed's `marketplace.json`: each package at its current approved pin. `Cache-Control: private, max-age=60`. |
 | `GET …/{feed}/plugins/{name}/versions/{N}/{zip_sha256}.zip` | `/mcp`'s auth | A hosted package's listed version, only when the URL's number and sha256 are the listed ones and the bytes hash to it (else 404, or 502 for bytes that differ). `immutable`. |
 | `GET …/{feed}/plugins/{name}/archives/{sha256}.zip` | `/mcp`'s auth | An archive or npm pin's zip, made from ScadBuddy's mirror and named by the served zip's sha256. `immutable`. |
-| `GET /api/v1/ai/plugin-feeds/{feed}` | Read guard | Settings → MCP access → **Plugin feed**: the feed's `marketplace_url`, the auth mode, and each package with whether it is listed and why not. |
+| `GET /api/v1/ai/plugin-feeds/{feed}` | Read guard | Settings › Access & security › MCP access › **Plugin feed**: the feed's `marketplace_url`, the auth mode, and each package with whether it is listed and why not. |
 | `PUT`, `DELETE /api/v1/ai/plugin-feeds/{feed}/packages/{name}` | UI only | Adds a package to the feed (201, or 200 when it was in it) or takes it out (204). |
 
 **The feed follows `/mcp`'s auth.** Each request passes the same transport gates and
@@ -1312,7 +1326,7 @@ package's folder with `PATH`, `HOME` and its declared `env`.
 
 **Claude Code's own built-ins** (plan 2026-10-13 Step 9.6, decisions Q2 to Q4). Every
 session's Claude Code process offers its own built-ins, each an item of the access source
-`builtin:claude-code` in Settings → Tools & plugins
+`builtin:claude-code` in Settings › Tools & plugins
 ([`agent/src/access/nativeBuiltins.ts`](../../agent/src/access/nativeBuiltins.ts)):
 
 | Tool | Default access |
@@ -1537,7 +1551,7 @@ is shared again at its next turn.
 Each part of a package is an item of its capabilities source `package:<name>`, with its
 own `ai_access` row (spec
 [§4.2](../superpowers/specs/2026-10-18-settings-and-tool-access-design.md), §4.4). The
-user sets them in Settings → Tools & plugins → Packages
+user sets them in Settings › Tools & plugins → Packages
 ([`frontend/src/components/settings/PluginPackages.tsx`](../../frontend/src/components/settings/PluginPackages.tsx)).
 
 - **Item ids come from the source**, as the runtime keys them
@@ -1643,7 +1657,7 @@ and "Plugins", the list of `/api/v1/ai/plugins`
 ([`RemotePlugins.tsx`](../../frontend/src/components/settings/RemotePlugins.tsx)): ScadBuddy's
 own tool set first (#1953, `built_in: true`; `scadbuddy` is every registry tool, from
 [`agent/src/plugins/builtInTools.ts`](../../agent/src/plugins/builtInTools.ts)), then the
-remote MCP plugins. A built-in tool's access is changed in Settings → Tools & plugins
+remote MCP plugins. A built-in tool's access is changed in Settings › Tools & plugins
 (`/api/v1/ai/capabilities`, below); `PATCH /plugins/{name}` takes none of it (#4828). The overrides are
 `ai_access` rows (`builtin:scadbuddy`, or `builtin:browser` for the browser tools; see
 "Tool access" below), applied at the
@@ -1682,7 +1696,7 @@ A value outside those lists fails closed: `bearer`, or a `read` cap. While the m
 `disabled`, the agent logs `mcp auth: MCP auth is DISABLED ...` with the cap. It logs
 this once, and again after any change to either key.
 
-Change them in Settings → MCP access → **Auth mode** (shown where AI is available, beside
+Change them in Settings › Access & security › MCP access › **Auth mode** (shown where AI is available, beside
 the access tokens), which calls `GET`/`PUT /api/v1/ai/mcp/auth`
 ([`agent/src/routes/mcpAuthMode.ts`](../../agent/src/routes/mcpAuthMode.ts)). The
 choice is "Require an access token" (`bearer`) or "Allow calls without a token"
@@ -1736,7 +1750,7 @@ with the forwarder).
   `recallMaxQueryChars` characters (code points, so a non-BMP character is never split),
   800 by default and `0` for all of it. This is the Claude Code Hindsight plugin's
   setting of the same name (env `HINDSIGHT_RECALL_MAX_QUERY_CHARS`, `query[:max]`).
-  Settings → Assistant → Hindsight memory writes it to `ai_settings`
+  Settings › Assistant › Memory & notifications (Memory) writes it to `ai_settings`
   `memory_recall_max_query_chars` through `PUT /api/v1/ai/settings/memory`
   ([`agent/src/routes/memorySettings.ts`](../../agent/src/routes/memorySettings.ts)), and
   every turn reads it. The bank's own limit is in tokens,
@@ -1765,7 +1779,7 @@ agent with these hooks, as above. The retired Python turn's `memory_recall` and
 ## Tool access (`ai_access`, #2171)
 
 One table holds what the user set for every tool, hook, skill and subagent the assistant
-can use ([spec §4](../superpowers/specs/2026-10-18-settings-and-tool-access-design.md), §4.1 to §4.3). The user sets it in Settings → Tools & plugins.
+can use ([spec §4](../superpowers/specs/2026-10-18-settings-and-tool-access-design.md), §4.1 to §4.3). The user sets it in Settings › Tools & plugins.
 
 - One row per (`source`, `item`). The sources are `builtin:scadbuddy`, `builtin:browser`,
   `builtin:http`, `builtin:own-plugin`, `remote:<name>`, `package:<name>` and
@@ -1824,12 +1838,12 @@ can use ([spec §4](../superpowers/specs/2026-10-18-settings-and-tool-access-des
   and [`20261101T1527Z_access_drop_columns.sql`](../../backend/scadbuddy/migrations_agent/20261101T1527Z_access_drop_columns.sql).
 - The printer camera is the access of `get_printer_camera` (`builtin:scadbuddy`): `off`
   replaces the old switch (spec §4.2, #1911). The old route `/api/v1/ai/settings/printer-camera`
-  is gone (#4828): change it in Settings → Tools & plugins, or with
+  is gone (#4828): change it in Settings › Tools & plugins, or with
   `PUT /api/v1/ai/capabilities/builtin:scadbuddy/items/get_printer_camera`.
 
 ### The capabilities API
 
-Settings → Tools & plugins reads and writes `ai_access` through seven agent routes
+Settings › Tools & plugins reads and writes `ai_access` through seven agent routes
 ([`agent/src/routes/capabilities.ts`](../../agent/src/routes/capabilities.ts), over
 `agent/src/access/capabilities.ts` and `agent/src/access/providers.ts`; spec §4.6):
 
@@ -1881,7 +1895,7 @@ Settings → Tools & plugins reads and writes `ai_access` through seven agent ro
 ## 12. The HTTP request tool (#827)
 
 Session turns get an `http_request` tool ("curl"; `agent/src/harness/httpRequest.ts`)
-unless Settings → Tools & plugins turns it off. It is on by default; the
+unless Settings › Tools & plugins turns it off. It is on by default; the
 switch is the `ai_access` row (`builtin:http`, `*`) (`off` turns it off),
 written by `PUT /api/v1/ai/capabilities/builtin:http`
 ([`agent/src/routes/capabilities.ts`](../../agent/src/routes/capabilities.ts)); the old
@@ -1910,7 +1924,7 @@ call (`agent/src/access/live.ts`), so `off` refuses a call in a turn under way.
   replica that ran the call, under `durable-turns/flow-<id>/http/`, removed by every
   pod's hourly sweep after 7 days (#2496); that sweep also clears a `durable-turns/<id>/`
   directory a pod left before #2374.
-- Every request is listed in Settings → Audits → **AI activity** under **HTTP requests**, with
+- Every request is listed in Settings › Access & security › Audit log › **AI activity** under **HTTP requests**, with
   its method, host, status and size. A request whose body was saved has a **View /
   download body** link (#1292): plain text and JSON open as text, anything else
   downloads. It works while the body is among the session's 10 newest, on the replica
@@ -2054,8 +2068,8 @@ files ([`agent/src/workspace/store.ts`](../../agent/src/workspace/store.ts), too
   10 minutes, `WORKSPACE_SWEEP_MS`).
 - Caps: 25 MiB a file, 200 MiB and 5,000 files a workspace by default (the file count is
   fixed, `WORKSPACE_MAX_FILES`), the byte caps the `ai_settings` keys
-  `workspace_file_max_bytes` and `workspace_max_bytes` (bytes), which Settings →
-  Assistant workspace writes through `PUT /api/v1/ai/settings/workspace`
+  `workspace_file_max_bytes` and `workspace_max_bytes` (bytes), which Settings ›
+  Assistant › Sessions & limits (Workspace) writes through `PUT /api/v1/ai/settings/workspace`
   `{file_max_bytes, workspace_max_bytes}` (1 MiB to 100 MiB a file, 1 MiB to 2 GiB a
   workspace, the file cap no larger; both in one transaction, each a `settings` audit row;
   [`agent/src/routes/workspaceSettings.ts`](../../agent/src/routes/workspaceSettings.ts)).
@@ -2249,7 +2263,7 @@ on whichever slicer is set when its run is planned.
 
 A remote MCP plugin can use a short-lived OAuth token in place of a static header, as
 the [MCP authorization spec, revision 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/index.md)
-describes. In Settings → Tools & plugins → Plugins, a plugin with no header shows
+describes. In Settings › Tools & plugins → Plugins, a plugin with no header shows
 **Sign in**. It opens a new window, where you sign in at the plugin's authorization
 server. When you come back, the card reads "Signed in with …".
 
@@ -2332,8 +2346,8 @@ approve:
   from the browser, so it is checked strictly
   ([`agent/src/notify/pushEgress.ts`](../../agent/src/notify/pushEgress.ts)), when it is
   stored and again at every push. It must use https, and its host must be on the push-service
-  allowlist (`push_service_hosts` in `ai_settings`, edited in Settings → Assistant →
-  Notifications). The default list is `fcm.googleapis.com`, `updates.push.services.mozilla.com`,
+  allowlist (`push_service_hosts` in `ai_settings`, edited in Settings › Assistant ›
+  Memory & notifications). The default list is `fcm.googleapis.com`, `updates.push.services.mozilla.com`,
   `*.notify.windows.com`, `*.push.apple.com` and `web.push.apple.com`. Every address the host
   resolves to must be public: never loopback, RFC 1918 or ULA, CGNAT, link-local or multicast.
   The push connects to the checked address and follows no redirect. An endpoint another person
@@ -2341,8 +2355,8 @@ approve:
   at most four pushes in flight and stops starting them after 30 s. The pod must be able to
   reach the allowed push services. The VAPID `sub` is `SCADBUDDY_PUBLIC_URL`.
 - **Notification channels** for when nobody is at a browser
-  ([`agent/src/notify/channels.ts`](../../agent/src/notify/channels.ts), Settings →
-  Assistant → Notifications, `ai_notify_channels`). The two kinds are an
+  ([`agent/src/notify/channels.ts`](../../agent/src/notify/channels.ts), Settings ›
+  Assistant › Memory & notifications, `ai_notify_channels`). The two kinds are an
   [ntfy](https://docs.ntfy.sh/publish/) topic URL (`https://ntfy.sh/<topic>` or a self-hosted
   server, with an optional access token) and a Home Assistant
   [notify service](https://www.home-assistant.io/integrations/notify/) (its URL, the service

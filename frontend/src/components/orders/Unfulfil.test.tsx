@@ -116,8 +116,8 @@ describe('Unfulfil', () => {
     render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Unfulfil…' })).toBeDisabled())
     const reason = screen.getByTestId('unfulfil-blocked')
-    expect(reason).toHaveTextContent('Turned off in Settings → Orders.')
-    expect(within(reason).getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings/printing#orders')
+    expect(reason).toHaveTextContent('Turned off in Settings › Shop › Orders.')
+    expect(within(reason).getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings/shop/orders#orders')
   })
 
   it('disables the row menu entry when the setting is off', async () => {
@@ -128,7 +128,7 @@ describe('Unfulfil', () => {
     await user.click(within(row()).getByRole('button', { name: 'Row actions' }))
     const entry = await screen.findByRole('menuitem', { name: 'Unfulfil…' })
     await waitFor(() => expect(entry).toHaveAttribute('data-disabled'))
-    expect(screen.getByRole('menuitem', { name: 'Open Settings → Orders' })).toHaveAttribute('href', '/settings/printing#orders')
+    expect(screen.getByRole('menuitem', { name: 'Open Settings › Shop › Orders' })).toHaveAttribute('href', '/settings/shop/orders#orders')
   })
 
   it('the mock refuses with unfulfil_disabled when the setting is off', async () => {

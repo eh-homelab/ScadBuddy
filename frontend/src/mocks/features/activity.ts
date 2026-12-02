@@ -1,6 +1,7 @@
 import { HttpResponse, http } from 'msw'
 import type { Activity, ActivityFacets } from '../../api/types'
 import { CURSOR_HEADER } from '../../lib/readCursor'
+import { printedRun, renderedJob } from '../fixtures'
 
 /**
  * The activity list, its facets and one row (backend/scadbuddy/api/activity.py), over an
@@ -12,7 +13,7 @@ const LIST_PARAMS = new Set([
   'kind', 'status', 'principal', 'session', 'via_tool', 'subject', 'since', 'until',
   'parent', 'q', 'cursor', 'limit', 'advanced',
 ])
-const ADVANCED_FIELDS = ['workflow_id', 'run_id', 'traceparent', 'source', 'source_id', 'facets'] as const
+const ADVANCED_FIELDS = ['workflow_id', 'run_id', 'traceparent', 'source'] as const
 const ADVANCED_DETAIL = new Set(['request', 'result', 'error'])
 
 /**
@@ -73,6 +74,83 @@ function defaultRows(): Activity[] {
       updated_at: '2026-10-09T10:00:20Z',
       finished_at: '2026-10-09T10:00:20Z',
     }),
+    // Operations on an output, a library file and a print archive, a week older than the
+    // rest like the print rows, so the page tests' counts hold.
+    row('operation:send-1', {
+      kind: 'operation.send',
+      status: 'succeeded',
+      title: 'Send an output to Bambuddy',
+      principal: 'token:t1',
+      subject: 'a'.repeat(32),
+      created_at: '2026-10-02T07:00:00Z',
+      updated_at: '2026-10-02T07:00:05Z',
+      finished_at: '2026-10-02T07:00:05Z',
+    }),
+    row('operation:library_print-1', {
+      kind: 'operation.library_print',
+      status: 'succeeded',
+      title: 'Print a library file',
+      principal: 'token:t1',
+      subject: 'library:140',
+      created_at: '2026-10-02T06:00:00Z',
+      updated_at: '2026-10-02T06:00:05Z',
+      finished_at: '2026-10-02T06:00:05Z',
+    }),
+    row('operation:reprint-1', {
+      kind: 'operation.reprint',
+      status: 'succeeded',
+      title: 'Reprint an archive',
+      principal: 'token:t1',
+      subject: 'archive:35',
+      created_at: '2026-10-02T05:00:00Z',
+      updated_at: '2026-10-02T05:00:05Z',
+      finished_at: '2026-10-02T05:00:05Z',
+    }),
+    // A finished render with its job in the job mocks, so its detail shows the preview.
+    row(`render:${renderedJob.id}`, {
+      kind: 'render',
+      status: 'succeeded',
+      title: `Render ${renderedJob.slug}`,
+      subject: renderedJob.slug,
+      source: 'render_jobs',
+      source_id: renderedJob.id,
+      facets: { slug: renderedJob.slug, model_version: renderedJob.model_version },
+      workflow_id: renderedJob.workflow_id,
+      created_at: renderedJob.created_at,
+      updated_at: renderedJob.finished_at ?? renderedJob.created_at,
+      finished_at: renderedJob.finished_at ?? null,
+    }),
+    // A print of output `a…a` with its run in the print mocks, so its detail shows the
+    // sliced plate, the settings and how it was made. It and the import below are a week
+    // older than the rest, outside the page tests' default range (`ActivityPage.test.tsx`
+    // `NOW`), so those tests' counts hold.
+    row(`print_run:${printedRun.id}`, {
+      kind: 'print_run',
+      status: 'succeeded',
+      title: 'Print name-keychain',
+      subject: printedRun.subject,
+      source: 'print_runs',
+      source_id: printedRun.id,
+      facets: { subject: printedRun.subject, may_have_queued: false, printer: printedRun.printer },
+      created_at: printedRun.created_at,
+      updated_at: printedRun.finished_at ?? printedRun.created_at,
+      finished_at: printedRun.finished_at ?? null,
+    }),
+    // Archive 35 (a print of `a…a` in the print mocks), which the watcher linked to its model.
+    row('print_auto_import:35', {
+      kind: 'print_auto_import',
+      status: 'succeeded',
+      title: 'Imported print Reagan onto name-keychain',
+      principal: null,
+      subject: 'model:name-keychain',
+      source: 'print_auto_imports',
+      source_id: '35',
+      facets: { state: 'linked', source: 'archive', matched_by: 'job_name' },
+      detail: { archive_id: 35, bambuddy_printer_id: 1, filename: 'name-keychain-reagan.3mf', reason: null, suggested: [] },
+      created_at: '2026-10-02T08:00:00Z',
+      updated_at: '2026-10-02T08:00:00Z',
+      finished_at: '2026-10-02T08:00:00Z',
+    }),
   ]
 }
 
@@ -81,6 +159,15 @@ function defaultFacets(): ActivityFacets {
     kinds: [
       { key: 'render', label: 'Render', facets: [{ name: 'slug', type: 'keyword', label: 'Template', filterable: true }] },
       { key: 'operation.model_import', label: 'Import a model', facets: [] },
+      {
+        key: 'print_run',
+        label: 'Print',
+        facets: [
+          { name: 'subject', type: 'keyword', label: 'Subject', filterable: true },
+          // The backend fills a printer facet's options from the printer registry.
+          { name: 'printer', type: 'keyword', label: 'Printer', filterable: true, options: [{ value: printedRun.printer!, label: 'H2C' }] },
+        ],
+      },
       { key: 'agent.plugin_package_install', label: 'Install a plugin package', facets: [] },
       // A kind the client has no code for.
       { key: 'operation.font_install', label: 'Install a font', facets: [] },
@@ -162,7 +249,7 @@ function shape(item: Activity, advanced: boolean): Activity {
 export const handlers = [
   http.get('/api/v1/activity/facets', ({ request }) => {
     const url = new URL(request.url)
-    for (const name of url.searchParams.keys()) if (name !== 'since') return unknownParameter(request, name)
+    for (const name of url.searchParams.keys()) if (name !== 'since' && name !== 'until') return unknownParameter(request, name)
     return HttpResponse.json(facets)
   }),
   http.get('/api/v1/activity/:id', ({ request, params }) => {

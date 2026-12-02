@@ -11,6 +11,7 @@ import type {
   CustomizerSchema,
   FontFamily,
   CatalogueLibrary,
+  Job,
   ManifestObject,
   MediaView,
   ModelSummary,
@@ -20,6 +21,7 @@ import type {
   ParamPreset,
   Plate,
   PrintDetail,
+  PrintRun,
   TimelapseFrames,
   PrintProgress,
   PrintSummary,
@@ -1046,6 +1048,65 @@ export const outputs: Output[] = outputsSeed.map((entry) => ({
 }))
 
 /**
+ * The finished render that output `a…a` (Reagan) was saved from: `GET /jobs/:id` answers
+ * it from the start, and the Activity mocks list its row (`features/activity.ts`).
+ */
+export const renderedJob: Job = {
+  id: 'b'.repeat(32),
+  slug: 'name-keychain',
+  status: 'done',
+  model_version: versionIds.raised,
+  created_at: '2026-10-09T09:58:00Z',
+  started_at: '2026-10-09T09:58:01Z',
+  finished_at: '2026-10-09T09:58:12Z',
+  params: outputsSeed[0]!.params ?? {},
+  inputs: { params: outputsSeed[0]!.params ?? {} },
+  log_tail: [],
+  bbox_mm: bbox(95.7, 34.6, 6.8),
+  colors: ['#1B6CA8', '#E8532F'],
+  outputs: [{ index: 0, name: 'Reagan', bom: [], files: [] }],
+  preview_url: `/api/v1/jobs/${'b'.repeat(32)}/preview.glb`,
+  workflow_id: `render-${'b'.repeat(32)}`,
+}
+
+/**
+ * A finished print of output `a…a` (Reagan) by the slice-and-queue route: its 3MF copied
+ * to library file 140 and sliced to 142 (`features/library.ts`), with the slice settings
+ * the dialog sent. The activity mocks list it as a `print_run` row.
+ */
+export const printedRun: PrintRun = {
+  id: 'run-activity-1',
+  subject: `output:${'a'.repeat(32)}`,
+  output_id: 'a'.repeat(32),
+  status: 'succeeded',
+  printer: '00000000-0000-4000-8000-0000000000b1',
+  created_at: '2026-10-02T09:00:00Z',
+  finished_at: '2026-10-02T09:01:10Z',
+  error: null,
+  may_have_queued: false,
+  repeated: false,
+  result: {
+    route: 'slice_queue',
+    path: 'bambuddy',
+    library_file_id: 140,
+    printer_id: 1,
+    slice_job_id: 31,
+    sliced_library_file_id: 142,
+    queue_item_ids: [4471],
+    copies: 1,
+    warnings: [],
+    project_id: null,
+    folder_id: 14,
+    bambuddy_url: 'https://bambuddy.internal.nullreference.io/queue',
+    rack_picks: [],
+    lan_awaiting_clear: false,
+    process_overrides: { layer_height: '0.16', sparse_infill_density: '20%', enable_support: '0' },
+    filament_settings: { '1': { nozzle_temperature: ['220'] } },
+    part_settings: { '1': { wall_loops: 3 } },
+  },
+}
+
+/**
  * #322 — the runtime settings' built-in defaults, as `core/config.py` has them, and what
  * this mock deployment sets through `SCADBUDDY_*`. A reset goes back to the deployment's
  * value, else the default.
@@ -1172,6 +1233,7 @@ export const settingsDefaults = {
   event_log_retention_rows: 0,
   log_level: 'INFO',
   temporal_ui_url: null,
+  trace_url_template: null,
 } as const satisfies Partial<Settings>
 
 export const settingsDeployment: Record<string, unknown> = {
@@ -1305,6 +1367,13 @@ export const settings: Settings = {
   front_door_people: [],
   // #9412 — who else passes core's fleet person routes; stored only, nobody by default.
   person_routes_also_allow: [],
+  // #9453 — the principal an anonymous caller acts as on those routes; stored only, none by default.
+  person_routes_anonymous_as: null,
+  // #9413 — fleetd's tmux switches; stored only, off by default.
+  fleet_remote_control_after_rotation: false,
+  fleet_tmux_spawn: false,
+  fleet_tmux_send: false,
+  fleet_tmux_any_person: false,
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,
   has_git_remote_token: false,
@@ -1930,6 +1999,31 @@ function printOf(
     part_settings: null,
     // #4698: a print a person imported onto a model; none here.
     imported: null,
+    // #9480: Print again opens the dialog on the output, on this print's printer and plate.
+    print_again: {
+      output_id: output.id,
+      library_file_id: null,
+      library_file_name: null,
+      sliced: false,
+      seed: {
+        printer_id: summary.printer_id,
+        printer: null,
+        plate_id: 1,
+        copies: 1,
+        project_id: null,
+        folder_id: null,
+        filament_plan: null,
+        choices: null,
+        options: null,
+        print_sequence: null,
+        filament_profiles: null,
+        supports: null,
+        prime_tower: null,
+        part_settings: null,
+        process_overrides: null,
+        filament_settings: null,
+      },
+    },
     // The summary's own fields went in above; these are the detail's, a disjoint set.
     ...detail,
     // #2998: the run's process settings; none here.

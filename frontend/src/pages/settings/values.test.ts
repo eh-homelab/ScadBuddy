@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Settings } from '../../api/types'
 import { mockSettings } from '../../mocks/handlers'
-import { baseline, fieldsOf, ofLimit, storeChoice, toPatchValue } from './values'
+import { baseline, extraSpecs, fieldsOf, isProblem, ofLimit, storeChoice, toPatchValue } from './values'
 
 const settings = mockSettings()
 
@@ -23,13 +23,30 @@ describe('settings values', () => {
       'bambuddy_web_urls',
       'bambuddy_api_key',
       'bambuddy_render_api_key',
-      'public_url',
     ])
+    expect(fieldsOf('server-address', settings)).toEqual(['public_url'])
     expect(fieldsOf('fonts', settings)).toEqual(['google_fonts_api_key', 'fonts_catalogue_ttl'])
   })
   it('puts an env-seeded field with no control in Diagnostics (#322)', () => {
     const extra = { ...settings, sources: { ...settings.sources, made_up_knob: 'env' } } as Settings
     expect(fieldsOf('diagnostics', extra)).toContain('made_up_knob')
+  })
+  it('gives every env-seeded field a section of its own, so Diagnostics holds only the log level (#9591)', () => {
+    expect(extraSpecs(settings).map((spec) => spec.name)).toEqual([])
+    expect(fieldsOf('diagnostics', settings)).toEqual(['log_level'])
+  })
+  it('saves the event kinds as a JSON object of seconds, and refuses anything else (#9591)', () => {
+    expect(baseline({ ...settings, event_log_retention_kinds: { job: 3600 } }, 'event_log_retention_kinds')).toBe(
+      '{"job":3600}',
+    )
+    expect(toPatchValue('event_log_retention_kinds', '{"job": 3600, "job.progress": 0}', settings)).toEqual({
+      job: 3600,
+      'job.progress': 0,
+    })
+    expect(toPatchValue('event_log_retention_kinds', '', settings)).toEqual({})
+    for (const raw of ['job: 3600', '[1]', '{"job": -1}', '{"job": "1"}', '{"Job": 1}', '{"job.": 1}']) {
+      expect(isProblem(toPatchValue('event_log_retention_kinds', raw, settings)), raw).toBe(true)
+    }
   })
   it('chooses the S3 store only once it is saved, and never the Bambuddy library (#7257)', () => {
     const s3 = (n: string) => (n === 'store_backend' ? 's3' : '')

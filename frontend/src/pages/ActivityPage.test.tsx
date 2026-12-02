@@ -10,7 +10,7 @@ import { seedActivity, setActivityFacets, setActivityListCursor } from "../mocks
 import { resetMockState } from "../mocks/handlers";
 import { renderPage } from "../test/utils";
 import type { Activity } from "../api/types";
-import { CHIPS_SHOWN, principalLabel, sinceTime } from "../components/activity/labels";
+import { principalLabel } from "../components/activity/labels";
 import { ActivityPage } from "./ActivityPage";
 
 function Location() {
@@ -23,11 +23,20 @@ function Location() {
 function Back() {
   const navigate = useNavigate();
   return (
-    <button type="button" onClick={() => void navigate(-1)}>
-      Go back
-    </button>
+    <>
+      <button type="button" onClick={() => void navigate(-1)}>
+        Go back
+      </button>
+      <button type="button" onClick={() => void navigate("/activity?kind=render")}>
+        Open renders
+      </button>
+    </>
   );
 }
+
+const box = () =>
+  screen.getByRole("combobox", { name: "Search activity" }) as HTMLInputElement;
+const location = () => screen.getByTestId("location").textContent;
 
 // A role query walks every row; with 250 of them it alone outlasts a loaded runner.
 const button = (name: string) => screen.getByText(name, { selector: "button" });
@@ -85,30 +94,25 @@ describe("labels", () => {
     expect(principalLabel("Zo%C3%AB")).toBe("Zoë");
     expect(principalLabel("100%")).toBe("100%");
   });
-
-  it("turns a since token into a time, and an unknown one into none", () => {
-    const now = Date.parse("2026-10-09T12:00:00Z");
-    expect(sinceTime("24h", now)).toBe("2026-10-08T12:00:00.000Z");
-    expect(sinceTime("7d", now)).toBe("2026-10-02T12:00:00.000Z");
-    expect(sinceTime("bogus", now)).toBe("");
-    expect(sinceTime("", now)).toBe("");
-  });
 });
+
+/** The seeded rows are from 2026-10-09: the default seven-day range holds them at this time. */
+const NOW = new Date("2026-10-10T00:00:00Z");
 
 describe("ActivityPage", () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
     resetMockState();
     window.localStorage.clear();
   });
   afterEach(() => vi.useRealTimers());
 
-  it("builds its filter chips from the facets, including a kind it has no code for", async () => {
-    render();
+  it("completes the facets' kinds in the box, including a kind it has no code for", async () => {
+    const { user } = render();
+    await user.type(box(), "kind:");
     expect(
-      await screen.findByRole("button", { name: "Install a font" }),
+      await screen.findByRole("option", { name: /Install a font/ }),
     ).toBeInTheDocument();
-    // Started by takes one value: its chips are radios.
-    expect(screen.getByRole("radio", { name: /^You/ })).toBeInTheDocument();
   });
 
   it("is its own scroll container, so rows below the filters can be reached (#3747)", async () => {
@@ -117,64 +121,64 @@ describe("ActivityPage", () => {
     expect(screen.getByTestId("activity-page")).toHaveClass("h-full", "overflow-y-auto");
   });
 
-  it("shows the most frequent subjects, keeps a chosen one, and shows the rest on asking (#3747)", async () => {
-    const subjects = Array.from({ length: CHIPS_SHOWN + 5 }, (_, i) => ({
-      value: `subject-${String(i).padStart(2, "0")}`,
-      count: 100 - i,
-    }));
-    const facets = await (await fetch("/api/v1/activity/facets")).json();
-    setActivityFacets({ ...facets, subjects });
-    const { user } = render(`/activity?subject=subject-${CHIPS_SHOWN + 3}`);
-    const group = await screen.findByLabelText("Subject");
-    await waitFor(() => expect(within(group).getAllByRole("radio")).toHaveLength(CHIPS_SHOWN + 1));
-    expect(within(group).getByRole("radio", { name: /^subject-00/ })).toBeInTheDocument();
-    expect(within(group).getByRole("radio", { name: /^subject-13/, checked: true })).toBeInTheDocument();
-    expect(within(group).queryByRole("radio", { name: /^subject-14/ })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Subject: show 4 more" }));
-    expect(within(group).getAllByRole("radio")).toHaveLength(CHIPS_SHOWN + 5);
-    await user.click(screen.getByRole("button", { name: "Subject: show fewer" }));
-    expect(within(group).getAllByRole("radio")).toHaveLength(CHIPS_SHOWN + 1);
-  });
-
-  it("names a subject chip, and filters by its reference (#3856)", async () => {
+  it("names a subject by its label, and filters by its reference (#3856)", async () => {
     const facets = await (await fetch("/api/v1/activity/facets")).json();
     setActivityFacets({
       ...facets,
       subjects: [
         { value: "keychain", count: 4, label: "Name Keychain" },
         { value: "library:89", count: 3 },
-        { value: "project:7", count: 2 },
-        { value: `output:${"a".repeat(32)}`, count: 1 },
       ],
     });
     const { user } = render();
-    const group = await screen.findByLabelText("Subject");
-    const names = await waitFor(() => {
-      const radios = within(group).getAllByRole("radio");
-      expect(radios).toHaveLength(4);
-      return radios.map((r) => r.textContent);
-    });
-    expect(names).toEqual(["Name Keychain4", "Library file 893", "Project 72", "Output aaaaaaaa1"]);
-    await user.click(within(group).getByRole("radio", { name: /^Library file 89/ }));
-    expect(screen.getByTestId("location").textContent).toContain("subject=library%3A89");
+    await screen.findAllByTestId(/^activity-row-/);
+    await user.type(box(), "subject:");
+    await user.click(await screen.findByRole("option", { name: /Library file 89/ }));
+    await waitFor(() => expect(location()).toContain("subject=library%3A89"));
+    expect(box()).toHaveValue("subject:library:89 ");
   });
 
-  it("filters by status and keeps it in the URL", async () => {
+  it("filters by a status typed in the box, and keeps it in the URL", async () => {
     const { user } = render();
-    await user.click(await screen.findByRole("button", { name: "Failed" }));
+    await screen.findAllByTestId(/^activity-row-/);
+    await user.type(box(), "status:fail");
+    await screen.findByRole("option", { name: /Failed/ });
+    await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(1),
     );
-    expect(screen.getByTestId("location").textContent).toContain(
-      "status=failed",
-    );
+    expect(location()).toBe("/activity?status=failed");
   });
 
-  it("shows a kind’s own facets once the kind is selected", async () => {
+  it("leaves a half-typed status or kind out of the read, and keeps the table", async () => {
+    const list = vi.spyOn(api, "listActivity");
     const { user } = render();
-    expect(screen.queryByLabelText("Template")).toBeNull();
-    await user.click(await screen.findByRole("button", { name: "Render" }));
-    expect(await screen.findByLabelText("Template")).toBeInTheDocument();
+    const rows = (await screen.findAllByTestId(/^activity-row-/)).length;
+    await user.type(box(), "status:fai");
+    expect(box()).toHaveValue("status:fai");
+    expect(location()).toBe("/activity");
+    await user.keyboard("{Escape}");
+    await user.type(box(), " kind:rend");
+    expect(location()).toBe("/activity");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(rows);
+    for (const [query] of list.mock.calls) {
+      expect(query.status).toBe("");
+      expect(query.kind).toBe("");
+    }
+  });
+
+  it("offers a kind’s own facets once the kind is selected", async () => {
+    const { user } = render();
+    await screen.findAllByTestId(/^activity-row-/);
+    await user.click(box());
+    await user.keyboard("{Control>} {/Control}");
+    await screen.findByRole("option", { name: /Kind/ });
+    expect(screen.queryByRole("option", { name: /Template/ })).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.type(box(), "kind:render ");
+    await user.keyboard("{Control>} {/Control}");
+    expect(await screen.findByRole("option", { name: /Template/ })).toBeInTheDocument();
   });
 
   it("offers a facet's named values by name, and filters by the value (#4442 review)", async () => {
@@ -183,7 +187,7 @@ describe("ActivityPage", () => {
     setActivityFacets({
       ...facets,
       kinds: [
-        ...facets.kinds,
+        ...facets.kinds.filter((k: { key: string }) => k.key !== "print_run"),
         {
           key: "print_run",
           label: "Print",
@@ -200,30 +204,122 @@ describe("ActivityPage", () => {
       ],
     });
     const { user } = render("/activity?kind=print_run");
-    await user.click(
-      await screen.findByRole("combobox", { name: "Printer" }, { timeout: 5000 }),
-    );
-    expect(screen.queryByRole("option", { name: garage })).toBeNull();
-    await user.click(await screen.findByRole("option", { name: "Garage" }));
+    expect(box()).toHaveValue("kind:print_run");
+    await screen.findByText("No activity matches.");
+    await user.type(box(), " printer:");
+    await user.click(await screen.findByRole("option", { name: /Garage/ }));
+    await waitFor(() => expect(location()).toContain(`facet.printer=${garage}`));
+    expect(box()).toHaveValue(`kind:print_run printer:${garage} `);
+  });
+
+  it("keeps the text as typed while the URL catches up", async () => {
+    const { user } = render();
+    await screen.findAllByTestId(/^activity-row-/);
+    await user.type(box(), "status:");
+    // A key with no value filters nothing; the box still shows it, caret at the end.
+    expect(location()).toBe("/activity");
+    expect(box()).toHaveValue("status:");
+    expect(box().selectionStart).toBe("status:".length);
+    await user.keyboard("{Escape}");
+    await user.type(box(), "failed  boxes");
+    expect(location()).toBe("/activity?status=failed&q=boxes");
+    expect(box()).toHaveValue("status:failed  boxes");
+  });
+
+  it("shows the URL's query when the URL changes from outside", async () => {
+    const { user } = render();
+    await screen.findAllByTestId(/^activity-row-/);
+    await user.type(box(), "status:");
+    await user.click(screen.getByRole("button", { name: "Open renders" }));
+    await waitFor(() => expect(box()).toHaveValue("kind:render"));
+  });
+
+  it("replaces the history entry while typing, and adds one on an accept", async () => {
+    const { user } = render();
+    await user.click(screen.getByRole("button", { name: "Open renders" }));
+    await screen.findAllByTestId(/^activity-row-/);
+    await user.type(box(), " boxes");
+    expect(location()).toBe("/activity?kind=render&q=boxes");
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() => expect(location()).toBe("/activity"));
+    await user.type(box(), "status:fail");
+    await screen.findByRole("option", { name: /Failed/ });
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(location()).toBe("/activity?status=failed"));
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    // `status:fail` is no status: it never reached the URL.
+    await waitFor(() => expect(location()).toBe("/activity"));
+  });
+
+  it("sets the range from the picker, and Back restores it", async () => {
+    const { user } = render();
+    await screen.findAllByTestId(/^activity-row-/);
+    await user.click(screen.getByRole("button", { name: "Last 7 days" }));
+    await user.click(screen.getByRole("button", { name: "Last 24 hours" }));
+    await waitFor(() => expect(location()).toBe("/activity?from=now-24h"));
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() => expect(location()).toBe("/activity"));
+  });
+
+  it("reads a range that does not resolve as the default range", async () => {
+    const facets = vi.spyOn(api, "activityFacets");
+    const { user } = render("/activity?from=garbage");
+    await screen.findAllByTestId(/^activity-row-/);
+    expect(screen.getByRole("button", { name: "Last 7 days" })).toBeInTheDocument();
+    expect(facets).toHaveBeenLastCalledWith({
+      since: new Date(NOW.getTime() - 7 * 86_400_000).toISOString(),
+    });
+    await user.type(box(), "boxes");
+    expect(location()).toBe("/activity?q=boxes");
+  });
+
+  it("drops the typed text on a range change once the URL came from elsewhere", async () => {
+    const { user } = render();
+    await screen.findAllByTestId(/^activity-row-/);
+    await user.type(box(), "status:failed");
+    await user.click(screen.getByRole("button", { name: "Open renders" }));
+    await waitFor(() => expect(box()).toHaveValue("kind:render"));
+    await user.click(screen.getByRole("button", { name: "Last 7 days" }));
+    await user.click(screen.getByRole("button", { name: "Last 24 hours" }));
+    await waitFor(() => expect(location()).toBe("/activity?kind=render&from=now-24h"));
+    expect(box()).toHaveValue("kind:render");
+  });
+
+  it("still filters by a legacy since=24h", async () => {
+    seedActivity([
+      activity("recent", "2026-10-09T12:00:00Z"),
+      activity("old", "2026-10-08T12:00:00Z"),
+    ]);
+    const facets = vi.spyOn(api, "activityFacets");
+    render("/activity?since=24h");
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toContain(
-        `facet.printer=${garage}`,
-      ),
+      expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(1),
     );
-    expect(screen.getByRole("combobox", { name: "Printer" })).toHaveTextContent(
-      "Garage",
-    );
-    await user.click(screen.getByRole("combobox", { name: "Printer" }));
-    await user.click(await screen.findByRole("option", { name: "Any" }));
-    await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).not.toContain(
-        "facet.printer",
-      ),
-    );
+    expect(screen.getByTestId("activity-row-recent")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Last 24 hours" })).toBeInTheDocument();
+    expect(facets).toHaveBeenLastCalledWith({
+      since: new Date(NOW.getTime() - 24 * 3_600_000).toISOString(),
+    });
+  });
+
+  it("reads the facets for the range as it stands at each read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
+    const realtime = fakeRealtime();
+    const facets = vi.spyOn(api, "activityFacets");
+    render("/activity?from=now-1h");
+    await screen.findByText("No activity matches.");
+    await vi.advanceTimersByTimeAsync(7000);
+    await realtime.signal("activity", "activity.changed");
+    const first = Date.parse(facets.mock.calls[0]?.[0]?.since ?? "");
+    expect(first).toBe(NOW.getTime() - 3_600_000);
+    await waitFor(() => expect(facets.mock.calls.length).toBeGreaterThan(1));
+    // The window moved with the clock: `now` is resolved again at each read.
+    const last = Date.parse(facets.mock.lastCall?.[0]?.since ?? "");
+    expect(last - first).toBeGreaterThanOrEqual(7000);
   });
 
   it("updates live when an activity changes", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();
     render();
     await screen.findAllByTestId(/^activity-row-/);
@@ -251,7 +347,7 @@ describe("ActivityPage", () => {
   });
 
   it("loads more, and a live insert loses no row", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();
     seedActivity(many(60));
     const { user } = render();
@@ -273,29 +369,19 @@ describe("ActivityPage", () => {
     expect(screen.getByTestId("activity-row-r059")).toBeInTheDocument();
   });
 
-  it("restores chips and a facet input from a deep link", async () => {
+  it("shows a deep link's query in the box", async () => {
     render("/activity?kind=render&facet.slug=box");
-    expect(
-      await screen.findByRole(
-        "button",
-        { name: "Render", pressed: true },
-        { timeout: 5000 },
-      ),
-    ).toBeInTheDocument();
-    expect(
-      await screen.findByLabelText("Template", {}, { timeout: 5000 }),
-    ).toHaveValue("box");
+    expect(box()).toHaveValue("kind:render slug:box");
+    await screen.findAllByTestId(/^activity-row-/);
   });
 
   it("shows an applied value the facets do not list, and clears it", async () => {
-    const { user } = render("/activity?principal=ghost");
-    expect(
-      await screen.findByRole("radio", { name: "ghost", checked: true }),
-    ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Clear filters" }));
-    await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/activity"),
-    );
+    const { user } = render("/activity?principal=ghost&from=now-24h");
+    expect(box()).toHaveValue("by:ghost");
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(location()).toBe("/activity"));
+    expect(box()).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
   });
 
   it("nests a child under its parent when both are loaded", async () => {
@@ -342,8 +428,34 @@ describe("ActivityPage", () => {
     expect(button("Load more")).toBeEnabled();
   });
 
+  it("reads an older page over the same window as the rows it follows", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
+    seedActivity(many(260));
+    const seen: { cursor: string | null; since: string | null }[] = [];
+    server.events.on("request:start", ({ request }) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/v1/activity")
+        seen.push({ cursor: url.searchParams.get("cursor"), since: url.searchParams.get("since") });
+    });
+    const { user } = render();
+    for (const n of [50, 100, 150, 200]) {
+      if (n > 50) await user.click(button("Load more"));
+      await waitFor(() =>
+        expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(n),
+      );
+    }
+    const base = seen.filter((r) => r.cursor === null).at(-1)!;
+    vi.setSystemTime(new Date(Date.now() + 3_600_000));
+    await user.click(button("Load more"));
+    await waitFor(() =>
+      expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(250),
+    );
+    server.events.removeAllListeners("request:start");
+    expect(seen.find((r) => r.cursor !== null)?.since).toBe(base.since);
+  });
+
   it("pauses live updates past the cap, and Show latest brings them back", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();
     seedActivity(many(260));
     const { user } = render();
@@ -376,7 +488,7 @@ describe("ActivityPage", () => {
   }, 60_000);
 
   it("reads the list once for a burst of signals", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();
     const list = vi.spyOn(api, "listActivity");
     render();
@@ -391,7 +503,7 @@ describe("ActivityPage", () => {
   });
 
   it("re-reads the facets at most once per throttle window", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();
     const facets = vi.spyOn(api, "activityFacets");
     render();
@@ -418,14 +530,10 @@ describe("ActivityPage", () => {
       );
     }
     expect(screen.getByText(/Live updates paused/)).toBeInTheDocument();
-    await user.click(
-      within(screen.getByLabelText("Activity filters")).getByRole("button", {
-        name: "Running",
-      }),
-    );
+    await user.click(screen.getByRole("button", { name: "Open renders" }));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toContain(
-        "status=running",
+        "kind=render",
       ),
     );
     await user.click(screen.getByRole("button", { name: "Go back" }));
@@ -468,7 +576,7 @@ describe("ActivityPage's first read and the subscription's confirmation (#1039)"
   }
 
   it("reads the list once when its first read saw the server's last event", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     fakeRealtime({ confirmation: { last: "e5" } });
     const check = vi.spyOn(getRealtime(), "check");
     const reads = countLists();
@@ -479,7 +587,7 @@ describe("ActivityPage's first read and the subscription's confirmation (#1039)"
   });
 
   it("asks the server otherwise, and reads again only when it names the topic", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     fakeRealtime({ confirmation: { last: "e9" } });
     const check = vi.spyOn(getRealtime(), "check").mockResolvedValue([]);
     const reads = countLists();
@@ -490,7 +598,7 @@ describe("ActivityPage's first read and the subscription's confirmation (#1039)"
   });
 
   it("reads again when the server names the topic", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     fakeRealtime({ confirmation: { last: "e9" } });
     vi.spyOn(getRealtime(), "check").mockResolvedValue(["activity"]);
     const reads = countLists();

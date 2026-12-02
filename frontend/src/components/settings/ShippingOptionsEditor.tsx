@@ -32,7 +32,7 @@ function optionOf(row: Row, n: number, exponent: number): ShippingOption | strin
 }
 
 /**
- * #5281 (storefront spec §8) — Settings → Orders' shipping options
+ * #5281 (storefront spec §8) — Settings › Shop › Orders' shipping options
  * (`storefront_shipping_options`): an id, the label the customer sees, a fixed price in the
  * shop's currency, and whether it ships. One that ships needs the order's shipping address; a
  * pickup does not. Saved on its own.
@@ -60,7 +60,7 @@ export function ShippingOptionsEditor() {
 
   return (
     <section aria-label="Shipping options" className="space-y-2 rounded-md border p-3">
-      <h4 className="text-sm font-medium">Shipping options</h4>
+      <h4 id="shipping-options" className="text-sm font-medium">Shipping options</h4>
       <p className="text-xs text-muted-foreground">
         How an order reaches its customer, at a fixed price in {currency}. Choosing one on an order writes its shipping charge. An option that ships needs the order's shipping address; a pickup does
         not.

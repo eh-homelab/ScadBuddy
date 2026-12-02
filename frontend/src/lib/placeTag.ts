@@ -26,11 +26,17 @@ export function writePlaceTag(session: NfcSession, place: LocationDetail, base: 
     onStep: hooks.onStep,
     onClaimed: hooks.onClaimed,
     signal: hooks.signal,
-    // The reads of a write are lookups, not taps: no scan history row (#8148).
+    target: { kind: 'location', id: place.id },
+    confirmOverwrite: hooks.confirmOverwrite,
+    onUnchecked: hooks.onUnchecked,
+    // The reads of a write are lookups, not taps: no scan history row (#8148). The write guard
+    // uses this read, so a tag that holds data is read once.
     precheck: async (now) => {
       if (place.archived_at) throw new WriteRefusedError(`${place.code} is archived. Restore it first. Nothing was written.`)
-      const held = heldBy(await postTagRead({ uid: now.uid, records: now.records, tap: false }))
+      const read = await postTagRead({ uid: now.uid, records: now.records, tap: false })
+      const held = heldBy(read)
       if (held) throw new WriteRefusedError(`${held} Nothing was written.`)
+      return read
     },
     prepare: async () => records,
     confirm: async (_now, _backup, _sent, back) => {

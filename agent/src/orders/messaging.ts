@@ -109,7 +109,7 @@ export function pluginMessaging(deps: MessagingDeps): CustomerMessaging {
       }
       if (plugin.disabledTools.includes(tool)) {
         forwarded.release()
-        throw new MessagingUnavailableError(`${source}'s tool ${tool} is switched off in Settings → Tools & plugins`)
+        throw new MessagingUnavailableError(`${source}'s tool ${tool} is switched off in Settings › Tools & plugins`)
       }
       let client: Client
       try {

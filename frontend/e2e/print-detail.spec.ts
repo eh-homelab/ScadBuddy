@@ -77,13 +77,14 @@ test.describe('print detail', () => {
     expect(JSON.parse(Buffer.concat(chunks).toString('utf8'))).toMatchObject({ name: 'Reagan' })
   })
 
-  test('prints again behind a confirmation', async ({ page }) => {
+  // #9480 — Print again is the print dialog on the print's file, seeded with its choices.
+  test('prints again through the print dialog', async ({ page }) => {
     await page.goto('/prints/35')
     await page.getByRole('button', { name: 'Print again' }).click()
     const dialog = page.getByRole('dialog', { name: 'Print again' })
-    await expect(dialog).toContainText('3DP-31B-598')
-    await dialog.getByRole('button', { name: 'Queue' }).click()
-    await expect(dialog).toContainText('Queued as #200')
+    await expect(dialog).toContainText('It opens on what this print chose')
+    await dialog.getByRole('button', { name: 'Print', exact: true }).click()
+    await expect(dialog.getByTestId('queued-items')).toBeVisible()
   })
 
   test('customizes from the print', async ({ page }) => {
@@ -96,7 +97,8 @@ test.describe('print detail', () => {
     await page.goto('/prints/38')
     await expect(page.getByRole('status')).toContainText('deleted in Bambuddy')
     await expect(page.getByRole('region', { name: 'Files' }).getByRole('listitem')).toHaveCount(2)
-    await expect(page.getByRole('button', { name: 'Print again' })).toHaveCount(0)
+    // #9480: Print again needs nothing of the archive, only the output.
+    await expect(page.getByRole('button', { name: 'Print again' })).toHaveCount(1)
     await expect(page.getByRole('button', { name: 'Open in Bambuddy' })).toHaveCount(0)
   })
 
@@ -125,9 +127,7 @@ test.describe('print detail', () => {
     expect(bambuddy.url()).toBe('https://bambuddy.example/archives')
 
     await frame.getByRole('button', { name: 'Print again' }).click()
-    const dialog = frame.getByRole('dialog', { name: 'Print again' })
-    await dialog.getByRole('button', { name: 'Queue' }).click()
-    await expect(dialog).toContainText('Queued as #')
+    await expect(frame.getByRole('dialog', { name: 'Print again' })).toContainText('It opens on what this print chose')
   })
 })
 

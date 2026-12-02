@@ -138,7 +138,7 @@ describe('ProfileFetchPanel (#6625)', () => {
     await user.click(fetchButton())
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('No printer has a model, so there is nothing to fetch presets for. Set a model in Printers.')
-    expect(within(alert).getByRole('link', { name: 'Set a model in Printers' })).toHaveAttribute('href', expect.stringContaining('/settings/printing#printers'))
+    expect(within(alert).getByRole('link', { name: 'Set a model in Printers' })).toHaveAttribute('href', expect.stringContaining('/settings/printers/printers#printers'))
   })
 
   it("refuses a start for a type the mock has no 3DFP id for with the API's code", async () => {
@@ -153,7 +153,7 @@ describe('ProfileFetchPanel (#6625)', () => {
     show()
     await screen.findByRole('status', { name: 'Last fetch' })
     expect(fetchButton()).toHaveAccessibleDescription(
-      "Keeps a preset for each printer model and nozzle in ScadBuddy, with a copy in Bambuddy when Settings → Printing asks for one, and sets it here. It replaces this type's presets for the nozzles chosen in Settings → Printing.",
+      "Keeps a preset for each printer model and nozzle in ScadBuddy, with a copy in Bambuddy when Settings › Bambuddy › Filament sync asks for one, and sets it here. It replaces this type's presets for the nozzles chosen in Settings › Filament.",
     )
   })
 

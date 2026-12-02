@@ -689,6 +689,10 @@ class Settings(BaseSettings):
     # inventory's writes as activities (#6949 K1, design §6.1a); the API starts each write
     # of a person or the agent on it (`inventory/core_client.py`).
     temporal_task_queue_inventory: str = "inventory"
+    # SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS: the queue of scadbuddy-core's
+    # library-run worker, core's own variable of the same name. The API starts a batch
+    # print's Queue all there, as core's workflow `PrintBatch` (#9479).
+    temporal_task_queue_filament_presets: str = "filament-presets"
     # The nozzle diameters one profile fetch exports for each printer model (#6625), each
     # one of the resolver's sizes. A JSON list: SCADBUDDY_PROFILE_FETCH_NOZZLES='["0.4"]'.
     profile_fetch_nozzles: list[NozzleSize] = Field(
@@ -744,9 +748,12 @@ class Settings(BaseSettings):
     # SCADBUDDY_SLICER_PROFILES_DIR: Bambu Studio's BBL vendor profiles and the image's
     # BAMBU_STUDIO_VERSION, which the native slicer's preset files are built from (#3822).
     slicer_profiles_dir: Path = Path("/opt/slicer-profiles")
-    # SCADBUDDY_TEMPORAL_UI_URL: the Temporal web UI, which Settings → Administration
+    # SCADBUDDY_TEMPORAL_UI_URL: the Temporal web UI, which Settings > System > Administration
     # links to (#668). Empty (the default) shows no link.
     temporal_ui_url: str | None = None
+    # SCADBUDDY_TRACE_URL_TEMPLATE: a link to one trace, with {trace_id} where the trace
+    # id goes. Empty (the default) shows no link.
+    trace_url_template: str | None = None
 
     @field_validator("api_internal_url")
     @classmethod
@@ -841,6 +848,25 @@ class Settings(BaseSettings):
             raise ValueError(f"SCADBUDDY_TEMPORAL_UI_URL must be an http(s) URL, not {value!r}")
         return value
 
+    @field_validator("trace_url_template")
+    @classmethod
+    def _trace_url_template_is_http_with_a_trace_id(cls, value: str | None) -> str | None:
+        # It becomes a link on the Activity page, so only an http(s) URL is one.
+        if value is None or not value.strip():
+            return None
+        parts = urlsplit(value)
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.netloc
+            or any(char.isspace() for char in value)
+        ):
+            raise ValueError(f"SCADBUDDY_TRACE_URL_TEMPLATE must be an http(s) URL, not {value!r}")
+        if "{trace_id}" not in value:
+            raise ValueError(
+                "SCADBUDDY_TRACE_URL_TEMPLATE must contain {trace_id}, where the trace id goes"
+            )
+        return value
+
     @field_validator(
         "temporal_address",
         "temporal_namespace",
@@ -853,6 +879,7 @@ class Settings(BaseSettings):
         "temporal_task_queue_customer_files",
         "temporal_task_queue_profile_fetch",
         "temporal_task_queue_inventory",
+        "temporal_task_queue_filament_presets",
     )
     @classmethod
     def _temporal_without_whitespace(cls, value: str, info: ValidationInfo) -> str:
@@ -914,8 +941,9 @@ class Settings(BaseSettings):
     # _FILAMENT_DEFAULT_COST_PER_KG (#6262 Task 13): the Filament section's settings.
     # `filament_sync` sets a direction per data type (`FilamentSync`); a spool that sets
     # no low-stock percentage is low under `filament_low_stock_pct` of its label weight;
-    # `filament_default_cost_per_kg`, in the shop's `orders_currency`, values a spool with
-    # no cost in the inventory summary (`filament/spools.py` `summary`).
+    # `filament_default_cost_per_kg`, in the shop's `orders_currency`, prices a spool whose
+    # own cost and type's cost are not above 0; Go's costing reads it
+    # (`tools/go/core/internal/costing`).
     filament_sync: FilamentSync = Field(default_factory=FilamentSync)
     filament_low_stock_pct: int = Field(default=20, ge=0, le=100)
     filament_default_cost_per_kg: Decimal | None = Field(default=None, ge=0)
@@ -1198,6 +1226,10 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
             "Paired with the Temporal address: the API starts the inventory's writes on it,"
             " and scadbuddy-core's worker must name the same queue."
         ),
+        "temporal_task_queue_filament_presets": (
+            "Paired with the Temporal address: the API starts a batch print's Queue all on"
+            " it, and scadbuddy-core's library-run worker must name the same queue."
+        ),
         "core_crud_url": (
             "Where the API reaches scadbuddy-core's CRUD port in its own pod, which the"
             " deployment lays out."
@@ -1318,6 +1350,7 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "public_url": "live",
         # Read from the store by every GET /settings.
         "temporal_ui_url": "live",
+        "trace_url_template": "live",
         "default_plate": "live",
         # The upload gate asks for the value in effect on every request.
         "media_upload_max_bytes": "live",

@@ -3,14 +3,18 @@ import { SwitchField } from '../../../components/settings/form'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { answerersValue, fieldsOf } from '../values'
 
 export const id = 'flow-answerers'
-export const area: AreaId = 'assistant'
+export const group: GroupId = 'assistant'
+export const page = 'flow-answerers'
 export const title = "Flows' questions"
 export const order = 120
+export const fieldIds = {
+  flow_answerers: 'flow-answerers-who',
+} as const
 
 /**
  * #7471 — who besides a person may answer a flow's question (`AnswerersPicker`). Empty is

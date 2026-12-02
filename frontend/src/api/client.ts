@@ -90,7 +90,6 @@ import type {
   NewBatchFile,
   BatchChoice,
   PrintBatch,
-  BatchQueueProgress,
   ModelFacets,
   ModelSummary,
   ReadmeImage,
@@ -113,7 +112,6 @@ import type {
   PrinterRackAlgorithm,
   PrinterRackUsage,
   RackAlgorithm,
-  PrintAgain,
   PrintAttachment,
   PrintDetail,
   LibraryFileSuggestion,
@@ -365,6 +363,9 @@ export type ThumbnailKeyed = Pick<
   'slug' | 'version' | 'thumbnail_source' | 'thumbnail_output_id' | 'thumbnail_preview_id'
 >
 
+/** `backend/scadbuddy/render/thumbnail.py` `ViewName`: the views `GET /jobs/{id}/views/{view}.png` draws. */
+export type JobView = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom'
+
 /** #1289 — `GET /jobs/{id}/colours.png`: tile `i` shows where `colours[i]` goes. */
 export interface ColourBreakdown {
   image: Blob
@@ -418,7 +419,7 @@ export const MODELS_PAGE_LIMIT = 500
 export const ACTIVITY_SUBJECTS = 200
 /** A slice quote's activity subject is `order_item:<id>`. */
 const ORDER_ITEM = 'order_item:'
-/** #6324 — a slice quote's activity kinds: the quote, and the render "Slice…" starts first for
+/** #6324 — a slice quote's activity kinds: the quote, and the render "Quote from a slice…" starts first for
  * an item with a design and no output. */
 export const RENDER_KIND = 'operation.order_item_render'
 const SLICE_KINDS = ['operation.order_item_quote', RENDER_KIND]
@@ -747,6 +748,9 @@ export const printRunPoll = {
    */
   printerCommandFollowMs: 120_000,
 }
+
+/** #9479 — how often the batch print dialog reads a batch again while its Queue all runs. */
+export const batchQueuePoll = { intervalMs: 1000 }
 
 /**
  * How long the print dialog waits for one rack-algorithm save before counting it as
@@ -1975,6 +1979,9 @@ export const api = {
 
   previewUrl: (jobId: string) => `${API_BASE}/jobs/${seg(jobId)}/preview.glb`,
 
+  /** The job's preview drawn from a named view (`GET /jobs/{id}/views/{view}.png`), at the route's own size. */
+  jobViewUrl: (jobId: string, view: JobView = 'iso') => `${API_BASE}/jobs/${seg(jobId)}/views/${view}.png`,
+
   /**
    * #1289 — the job drawn once per colour (`GET /jobs/{id}/colours.png`): the grid, and
    * its tiles' colours row by row with the grid's width, from the route's own headers.
@@ -2226,9 +2233,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ slug }),
     }),
-
-  /** #311 — "Print again": queues the archive on its printer (Bambuddy's reprint is gone). */
-  reprint: (archiveId: number) => command<PrintAgain>(`/prints/${archiveId}/reprint`, { method: 'POST' }),
 
   /** #311 — attaches a timelapse still on the printer to the print. */
   pullTimelapse: (archiveId: number, filename: string) =>
@@ -2762,9 +2766,10 @@ export const api = {
   },
   /** The activity list, newest first, a page at a time; `cursor` is the last page's
    * `next_cursor`. A `kind` or `status` of several comma-joined values is sent repeated. */
-  listActivity: (query: ActivityQuery, page: { cursor?: string | null; limit?: number } = {}) => {
+  /** `page.now` is the instant a relative range is read at; a later page passes its first page's. */
+  listActivity: (query: ActivityQuery, page: { cursor?: string | null; limit?: number; now?: Date } = {}) => {
     const search = new URLSearchParams()
-    for (const [key, value] of Object.entries(apiParams(query))) {
+    for (const [key, value] of Object.entries(apiParams(query, page.now))) {
       if (key === 'kind' || key === 'status') {
         for (const one of splitList(value)) search.append(key, one)
       } else search.set(key, value)
@@ -2774,8 +2779,13 @@ export const api = {
     const suffix = search.size > 0 ? `?${search.toString()}` : ''
     return request<ActivityPage>(`/activity${suffix}`)
   },
-  activityFacets: (since?: string) =>
-    request<ActivityFacets>(`/activity/facets${since ? `?since=${encodeURIComponent(since)}` : ''}`),
+  activityFacets: (range: { since?: string; until?: string } = {}) => {
+    const search = new URLSearchParams()
+    if (range.since) search.set('since', range.since)
+    if (range.until) search.set('until', range.until)
+    const suffix = search.size > 0 ? `?${search.toString()}` : ''
+    return request<ActivityFacets>(`/activity/facets${suffix}`)
+  },
   getActivity: (id: string, advanced: boolean) =>
     request<ActivityDetail>(`/activity/${seg(id)}${advanced ? '?advanced=1' : ''}`),
 
@@ -2929,7 +2939,7 @@ export const api = {
   /** #5281 — "Ship without full payment", for `reason`, once accepted. */
   waiveBalance: (orderId: string, reason: string) =>
     request<Order>(`/orders/${seg(orderId)}/balance/waive`, { method: 'POST', body: JSON.stringify({ reason }) }),
-  /** #5281 — the order's one shipping charge from Settings → Orders' options (null removes it). */
+  /** #5281 — the order's one shipping charge from Settings › Shop › Orders' options (null removes it). */
   setShippingOption: (orderId: string, option_id: string | null) =>
     request<Order>(`/orders/${seg(orderId)}/shipping-option`, { method: 'PUT', body: JSON.stringify({ option_id }) }),
   cancelPaymentRequest: (orderId: string, requestId: string) =>
@@ -3069,7 +3079,7 @@ export const api = {
       onAccepted,
     ),
   /** #6324 — the `order_item_render` operation: the item's design rendered (a finished render
-   * of its key reused), its output saved and set on the item, so "Slice…" has an output to open
+   * of its key reused), its output saved and set on the item, so "Quote from a slice…" has an output to open
    * the print dialog on. Followed to the item as every command is. */
   renderItem: (orderId: string, itemId: string, onAccepted?: (operation: OperationAccepted) => void, signal?: AbortSignal) =>
     command<OrderItem>(`/orders/${seg(orderId)}/items/${seg(itemId)}/render`, { method: 'POST', signal }, undefined, undefined, onAccepted),
@@ -3378,6 +3388,8 @@ export const api = {
     command<LibraryFolderDeleteResult>(`/print/library/folders/${folderId}/delete`, { method: 'POST' }),
 
   libraryThumbnailUrl: (fileId: number) => `${API_BASE}/print/library/${fileId}/thumbnail`,
+  /** A Bambuddy archive's thumbnail (`GET /farm/archives/{id}/thumbnail`). */
+  farmArchiveThumbnailUrl: (archiveId: number) => `${API_BASE}/farm/archives/${archiveId}/thumbnail`,
   /** #5321 — one library file by id, whatever its type, with its folder's path. */
   getLibraryFile: (fileId: number) => request<LibraryFileEntry>(`/print/library/${fileId}`),
   /** #6395 — a library file's associations, both ways, with the implied ones (`id` null). */
@@ -3475,31 +3487,12 @@ export const api = {
     }),
 
   /**
-   * #2672 — starts each chosen file's library run and says what happened to each. A
-   * request answers in time rather than for every file: a 202 says where to go on from,
-   * and this follows it to the end (#2951), handing each step's batch to `onProgress`.
+   * #9479 — starts Queue all, which runs on the server as a workflow: each chosen file's
+   * library run in turn. Answers once it has started (`queueing` true); read the batch
+   * again until `queueing` is false. Sent again while it runs, it joins that run.
    */
-  queuePrintBatch: async (
-    batchId: string,
-    onProgress?: (batch: PrintBatch) => void,
-    signal?: AbortSignal,
-  ): Promise<PrintBatch> => {
-    let from = 0
-    for (;;) {
-      // Aborted (the dialog closed): send none of the rest; the next Queue all does.
-      signal?.throwIfAborted()
-      const query = from === 0 ? '' : `?from_position=${from}`
-      const answer = await requestWithStatus<PrintBatch | BatchQueueProgress>(
-        `/print/batches/${seg(batchId)}/queue${query}`,
-        { method: 'POST', signal },
-      )
-      if (answer.status !== 202) return answer.body as PrintBatch
-      const progress = answer.body as BatchQueueProgress
-      // Not once the dialog is gone, though the 202 arrived (#2718 review).
-      if (!signal?.aborted) onProgress?.(progress.batch)
-      from = progress.next_position
-    }
-  },
+  queuePrintBatch: (batchId: string, signal?: AbortSignal) =>
+    request<PrintBatch>(`/print/batches/${seg(batchId)}/queue`, { method: 'POST', signal }),
 
   /** #2672 — forgets the batch; whatever it queued stays queued. */
   deletePrintBatch: (batchId: string) =>

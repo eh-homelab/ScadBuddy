@@ -584,6 +584,29 @@ class StoredSettings(BambuddyIds):
     #: (`tools/go/core/internal/auth/person.go` ``PersonAlsoSetting``). A person's to change
     #: (`api/settings.py`).
     person_routes_also_allow: list[PersonAlso] | None = None
+    #: #9453: the principal an anonymous caller acts as on core's fleet routes while
+    #: ``person_routes_also_allow`` names ``anonymous``. ``None`` or empty lets no anonymous
+    #: caller through. Read by core only (`tools/go/core/internal/auth/person.go`
+    #: ``PersonAnonymousAsSetting``). Never the client's: the settings route stores the
+    #: principal of the person who turns ``anonymous`` on (`api/settings.py`).
+    person_routes_anonymous_as: str | None = None
+    #: #9413: whether fleetd types /remote-control into a rotated config dir's tmux sessions.
+    #: Off by default. Stored only: fleetd reads it at start and at each rescan
+    #: (`tools/go/core/internal/fleet/files.go` `settings`). Only a person changes it.
+    fleet_remote_control_after_rotation: bool = False
+    #: #9413: whether a person may ask a fleet machine for a new tmux session. Off by default.
+    #: Stored only: core reads the row on every request and claim
+    #: (`tools/go/core/internal/fleet/tmux.go`, 409 `tmux-off` while off). Only a person
+    #: changes it.
+    fleet_tmux_spawn: bool = False
+    #: #9413: whether a person may send text to a fleet machine's tmux session: remote code
+    #: execution on the machine by design. Off by default; stored only, read as
+    #: `fleet_tmux_spawn`. Only a person changes it.
+    fleet_tmux_send: bool = False
+    #: #9413: whether every person may spawn and send on any fleet machine. Off by default: only
+    #: the person whose token registered a machine does (`tmux.go` `mayCommand`, 403
+    #: `tmux-not-allowed`). Only a person changes it.
+    fleet_tmux_any_person: bool = False
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -989,6 +1012,17 @@ class SettingsPatch(BaseModel):
     #: #9412: the callers besides a person signed in themselves that pass core's fleet
     #: ``person`` routes; ``null`` or ``[]`` puts back the default (none). A person's to change.
     person_routes_also_allow: list[PersonAlso] | None = Field(default=None, max_length=4)
+    #: #9453: the principal an anonymous caller acts as on core's fleet routes. The settings
+    #: route drops a value sent here and stores the principal of the person who turns
+    #: ``anonymous`` on (`api/settings.py` ``_person_routes_by_a_person``).
+    person_routes_anonymous_as: (
+        Annotated[str, StringConstraints(pattern=r"^[\x21-\x7e]{0,300}$")] | None
+    ) = None
+    #: #9413: the fleet's tmux switches; ``null``: the default (off). Only a person sets them.
+    fleet_remote_control_after_rotation: bool | None = None
+    fleet_tmux_spawn: bool | None = None
+    fleet_tmux_send: bool | None = None
+    fleet_tmux_any_person: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )
@@ -1112,6 +1146,7 @@ class SettingsPatch(BaseModel):
     filament_tag_format: Literal["openspool", "opentag3d"] | None = None
     log_level: str | None = None
     temporal_ui_url: str | None = None
+    trace_url_template: str | None = None
 
     #: Where blobs live (spec 2026-09-27 §6.2) and the store's caps: read at start, so a
     #: change applies at the next one; a reset puts one back on the deployment's value.
@@ -1254,6 +1289,11 @@ class SettingsPatch(BaseModel):
     @classmethod
     def _person_also_once(cls, also: list[PersonAlso] | None) -> list[PersonAlso] | None:
         return None if also is None else sorted(set(also))
+
+    @field_validator("person_routes_anonymous_as")
+    @classmethod
+    def _anonymous_as_or_none(cls, principal: str | None) -> str | None:
+        return principal or None
 
     @field_validator("profile_fetch_nozzles")
     @classmethod

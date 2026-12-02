@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { filamentPresetClient } from '../api/filamentPresets.js'
 import type { components } from '../api/schema.js'
+import { labelDraftClient } from '../api/labelDrafts.js'
+import { tagReadClient } from '../api/tagReads.js'
 import { unknownTrayClient } from '../api/unknownTrays.js'
 import { ok } from './call.js'
 import { command } from './command.js'
@@ -23,6 +25,7 @@ import {
   typeSkus,
 } from './filamentSearch.js'
 import { defineTool, idempotencyKey, json, ToolError, type Tool } from './registry.js'
+import { rawUploadInit, workspaceFile, workspacePathInput, workspaceShaInput } from './workspaceUploads.js'
 
 // ScadBuddy's own filament inventory (#6261, epic #6260): the catalogs a spool type or a
 // spool picks from, the spool types, and the spools with their tags and ledger. Write
@@ -102,6 +105,55 @@ async function resolveOk<T>(pending: Promise<{ data?: T; error?: unknown; respon
   if (!result.response.ok && code !== undefined) {
     const extra = code === 'resolve_pending' ? ' It may still finish: read filament_unknown_trays before you send it again.' : ''
     throw new ToolError(`${what} failed (HTTP ${status}, ${code}).${extra}`, status, typeof problem?.detail === 'string' ? problem.detail : undefined, code)
+  }
+  return ok(Promise.resolve(result), what)
+}
+
+/** The scan routes' problem reasons (`tools/go/core/internal/scan`), #8069. */
+const SCAN_REASONS = new Set([
+  'image_not_found',
+  'image_not_supported',
+  'not_configured',
+  'scan_busy',
+  'store_unavailable',
+  'store_object_mismatch',
+])
+
+/**
+ * #8069: a scan route's answer, or a ToolError whose summary names the route's reason. A 404 with
+ * no reason is Python's: this server's core does not serve the route yet.
+ */
+async function scanOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
+  const result = await pending
+  const status = result.response.status
+  const problem = result.error as { reason?: unknown; detail?: unknown } | undefined
+  if (status === 404 && typeof problem?.reason !== 'string') {
+    throw new ToolError(`${what} failed (HTTP 404): this server does not serve the label draft yet (core area scan)`, status)
+  }
+  const reason = typeof problem?.reason === 'string' && SCAN_REASONS.has(problem.reason) ? problem.reason : undefined
+  if (!result.response.ok && reason !== undefined) {
+    throw new ToolError(`${what} failed (HTTP ${status}, ${reason}).`, status, typeof problem?.detail === 'string' ? problem.detail : undefined, reason)
+  }
+  return ok(Promise.resolve(result), what)
+}
+
+/** The read history's problem codes (`tools/go/core/internal/tagreads/history.go`), #8271. */
+const TAG_READ_CODES = new Set(['tag_not_found', 'tag_read_not_found', 'store_not_configured'])
+
+/**
+ * #8271: a read history route's answer, or a ToolError whose summary names the route's code. A 404
+ * with no code is Python's: this server's core does not serve the read history yet.
+ */
+async function tagReadOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
+  const result = await pending
+  const status = result.response.status
+  const problem = result.error as { code?: unknown; detail?: unknown } | undefined
+  if (status === 404 && typeof problem?.code !== 'string') {
+    throw new ToolError(`${what} failed (HTTP 404): this server does not serve the read history yet (core area filament-tag-reads)`, status)
+  }
+  const code = typeof problem?.code === 'string' && TAG_READ_CODES.has(problem.code) ? problem.code : undefined
+  if (!result.response.ok && code !== undefined) {
+    throw new ToolError(`${what} failed (HTTP ${status}, ${code}).`, status, typeof problem?.detail === 'string' ? problem.detail : undefined, code)
   }
   return ok(Promise.resolve(result), what)
 }
@@ -405,7 +457,7 @@ const tools: Tool[] = [
     description:
       'The spool types, by code. A type is a product: what a maker sells under one code (brand, material, ' +
       'subtype, colour `#RRGGBBAA`, label weight, print values a spool inherits, `cost_per_kg`, `filament_id` of ' +
-      'its price book row). Archived types only with `include_archived`. `q` keeps the types whose code, brand, ' +
+      'the price book row of its identity, `null` until the price book has one). Archived types only with `include_archived`. `q` keeps the types whose code, brand, ' +
       'material, subtype, colour name, hex, supplier SKU or a property value (a GTIN, an MPN) match it. ' +
       'A `key:value` token (such as `gtin:06975337041234`) also matches a property of that key whose whole value equals it; ' +
       'two values of 8 to 14 digits are equal when they are equal padded to 14 digits.',
@@ -458,8 +510,9 @@ const tools: Tool[] = [
       '`subtype_name` (#8228) are the other way to give `brand_id`, `material_id` and `subtype_id` (one or the other, ' +
       'not both): the catalog row of that name or alias, else a new row added unchecked with the type (a subtype of ' +
       "the type's material), which a refused type does not add. An effect is never added. " +
-      'With a `cost_per_kg` it also keeps the price ' +
-      'book row of its material, subtype, brand, colour and alpha in step; a new row takes its stops and effect. ' +
+      'A type writes no price book row: a save that sets its cost or identity names the row of its material, ' +
+      'subtype, brand, colour and alpha in `filament_id` (`null` for none), and the price book import adds and ' +
+      "prices a priced type's row, with its stops and effect. " +
       '`lead_time_days` and `safety_margin_days` (days, `null` clears) set the type\'s own reorder timing. ' +
       '`archived: true` takes a type off the lists and frees its code. `tdfp_id` (a positive integer below 2^31, `null` ' +
       "clears it) is the type's filament id on 3dfilamentprofiles.com, which filament_type_fetch_profiles " +
@@ -996,7 +1049,8 @@ const tools: Tool[] = [
       '`basis` of `grams_left` (the anchor reading and the deltas taken off it), and `in_use` (it has printed, so ' +
       'it can be archived but not deleted), the `invoice` it was bought on (number, date, supplier, line and ' +
       '`unit_cost`; `null` if none), `type_suppliers` (the unarchived products of its type from unarchived suppliers, each with its ' +
-      'newest price and price per kg), and `drying_defaults`: the `temp_c` and `hours` a drying records when it leaves them out ' +
+      "newest price, price per kg and that price's `currency`; `prices_unknown` is true when the cost service did not " +
+      'answer and those prices are `null`), and `drying_defaults`: the `temp_c` and `hours` a drying records when it leaves them out ' +
       "(filament_spool_add_event), each from the spool's own `drying_temp_c`/`drying_hours`, else its type's, else its " +
       "subtype's, else its material's, else the Settings default (`filament_drying_temp_c`, `filament_drying_hours`), " +
       'with `temp_from` and `hours_from` naming the level (`spool`, `type`, `subtype`, `material`, `setting`; `null` when ' +
@@ -1448,6 +1502,40 @@ const tools: Tool[] = [
   }),
 
   defineTool({
+    name: 'filament_tag_reads',
+    label: 'Read a spool tag’s scans',
+    description:
+      "A tag's scans (#8271): each time a phone, the ScadBuddy app or an agent read the tag. Give `tag_id` for the tag's " +
+      'reads, newest first: up to `limit` (default 20, at most 200); pass the last `id` as `before` for the next page. ' +
+      "Give `read_id` (an `id` from that list, or a tag read's `tag_read_id`) for one read with `decoded`, the fields " +
+      "the server decoded from a Bambu tag's MIFARE blocks or an OpenPrintTag record (`format` `openprinttag`). Each read has `at`, `source` (`phone`, `app`, `agent`, " +
+      "`ams`), `actor`, `uid`, `tray_uuid`, `records` (NDEF), `dump_key` (a MIFARE read's raw dump, or an OpenPrintTag read's record payload), `image` (the " +
+      'photo taken with the read, `{key, media_type}`) and `location` (`{lat, lon, accuracy_m, at}`). This tool never ' +
+      'sees a photo or a place: `withheld` true means the read has one, which only the person who made it sees. 404 `tag_not_found`, ' +
+      '`tag_read_not_found`. Reads ScadBuddy only.',
+    input: z.object({
+      tag_id: z.string().uuid().optional().describe("A tag's `id` from filament_tag_list: list its reads"),
+      read_id: z.string().uuid().optional().describe("A read's `id`: get that one read"),
+      limit: z.number().int().min(1).max(200).default(20),
+      before: z.string().uuid().optional().describe('A read id: return the reads older than it'),
+    }),
+    risk: 'read',
+    source: 'NDEF records and MIFARE blocks read from a physical tag, which anyone holding the tag could have written',
+    // Go's routes (`tools/go/core/internal/tagreads/history.go`), which Python's OpenAPI lacks.
+    routes: [],
+    handler: async ({ tag_id, read_id, limit, before }, { backend }) => {
+      if ((tag_id === undefined) === (read_id === undefined)) throw new ToolError('Give `tag_id` or `read_id`, not both and not neither.')
+      const client = tagReadClient(backend)
+      if (read_id !== undefined) {
+        return json(await tagReadOk(client.GET('/api/v1/filament/tag-reads/{id}', { params: { path: { id: read_id } } }), `read tag read ${read_id}`))
+      }
+      const id = tag_id as string
+      const query = before === undefined ? { limit } : { limit, before }
+      return json(await tagReadOk(client.GET('/api/v1/filament/tags/{id}/reads', { params: { path: { id }, query } }), `list the reads of tag ${id}`))
+    },
+  }),
+
+  defineTool({
     name: 'filament_ledger_list',
     label: 'Read the filament ledger',
     description:
@@ -1481,8 +1569,9 @@ const tools: Tool[] = [
     name: 'filament_summary',
     label: 'Summarise the filament inventory',
     description:
-      "The unarchived spools in total: their number, grams left, the value of those grams at each spool's cost " +
-      'per kg (`null` when none has a cost), the stock by material, how many sit in an AMS tray, how many are ' +
+      "The unarchived spools in total: their number, grams left, the value of those grams at " +
+      "Go's cost (the spool's own cost per kg above 0, else its type's, else the default cost per kg); `null` when none has a cost, or when `value_unknown` is true (the cost service did not answer; never estimate one). " +
+      'The summary also gives the stock by material, how many sit in an AMS tray, how many are ' +
       'low on stock, and how many still need a type.',
     input: z.object({}),
     risk: 'read',
@@ -1537,7 +1626,7 @@ const tools: Tool[] = [
     name: 'filament_metrics',
     label: 'Read stock, consumption and waste',
     description:
-      "The unarchived spools' stock (spools, grams left, value) by `dimension`, the grams used and wasted " +
+      "The unarchived spools' stock (spools, grams left, value at Go's cost, `null` with `value_unknown` true: never estimate one) by `dimension`, the grams used and wasted " +
       '(`wasted_g`: failed and cancelled plates) per `bucket` and dimension, and the waste by material, type and ' +
       'printer. Filament thrown away off the printer (an archive, a box replacement) is apart: `non_print_waste_g` ' +
       'is its total and `non_print_waste` its rows by material and type. It is in no `used_g` or `wasted_g`. ' +
@@ -1568,7 +1657,7 @@ const tools: Tool[] = [
     description:
       "Per material number (a spool type's `code`, which Bambuddy calls `material_number`, case folded; " +
       '`key` null for untyped spools): every type of that code with `archived`, the unarchived spools, their ' +
-      "grams left and value at cost (in `currency`, the shop's), and `used_g` and `wasted_g`, the plates' " +
+      "grams left and value at Go's cost (the spool's own cost per kg above 0, else its type's, else the default cost per kg) (in `currency`, the shop's; `null` when none has a cost, or when `value_unknown` is true: never estimate one), and `used_g` and `wasted_g`, the plates' " +
       'grams from `since` to `until` counted as `filament_metrics` counts consumption. `since` and `until` ' +
       'are dates (`YYYY-MM-DD`), both included; default the 180 days before today. 422 when `since` is ' +
       'after `until` or the range is over 1096 days.',
@@ -2052,6 +2141,67 @@ const tools: Tool[] = [
     routes: ['GET /api/v1/codes/{code}'],
     handler: async ({ code }, { backend }) =>
       json(await ok(backend.GET('/api/v1/codes/{code}', { params: { path: { code } } }), `resolve code ${code}`)),
+  }),
+
+  defineTool({
+    name: 'filament_label_draft',
+    label: 'Draft a spool from its label',
+    description:
+      "Make a spool draft from a photo of a spool's label (#8069). Read the label in the photo yourself, and give what it " +
+      'says: `brand`, `material`, `variant` (Basic, Matte, Silk), `colour_name`, `rgba` (a hex the label prints), ' +
+      "`weight_g` (the filament's net weight), `diameter_mm` and the temperatures. Leave out what the label does not say; " +
+      'do not guess. To read a QR code or a barcode on the label, give the photo as `workspace_path` with its ' +
+      '`workspace_sha256`: ScadBuddy decodes it and keeps the photo as a scan. A photo sent in the chat is not in your ' +
+      "workspace: ask the person to add it in the panel's Files, or give the text of a code you can read as `codes`. " +
+      "A code's JSON (OpenSpool's, for example) takes the place of the text you read; a URL is answered as it is and is " +
+      'not opened. ScadBuddy matches each name to the filament catalog with a fuzzy match, and finds a spool type by its ' +
+      'colour. The answer: `draft` (the spool, as `fields` of filament_spool_upsert; null when no material matched), ' +
+      "`matches` (each name's row, its `score` from 0 to 1, and `others` to choose from), `existing` (the spool that a " +
+      'ScadBuddy code on the label names: it is in the inventory already), `codes`, `unmatched` (names no row matched) ' +
+      'and `scan_id`. When `matches.type` is not `exact` and lists `others`, the label fits those spool types too: ' +
+      'show them with the draft and ask which one it is. A second call with the same photo within five minutes of the first answers the same `scan_id`. ' +
+      'This tool never makes a spool. Show the draft to the person and ask them to confirm it ' +
+      '(AskUserQuestion when you have it). Make the spool with filament_spool_upsert only after they say yes, with any ' +
+      'change they ask for. Writes ScadBuddy only: a photo is kept as a scan.',
+    input: z.object({
+      brand: z.string().trim().min(1).max(128).optional().describe('The maker, as the label prints it'),
+      material: z.string().trim().min(1).max(128).optional().describe('e.g. "PLA", "PETG-CF", "PLA Basic"'),
+      variant: z.string().trim().min(1).max(128).optional().describe('The subtype: "Basic", "Matte", "Silk"'),
+      colour_name: z.string().trim().min(1).max(128).optional(),
+      rgba: z.string().trim().min(1).max(32).optional().describe('A hex colour the label prints, "#RRGGBB"'),
+      weight_g: z.number().positive().max(100_000).optional().describe("The filament's net weight in grams"),
+      diameter_mm: z.number().positive().max(100).optional(),
+      nozzle_temp_min: z.number().min(0).max(1000).optional(),
+      nozzle_temp_max: z.number().min(0).max(1000).optional(),
+      bed_temp_min: z.number().min(0).max(1000).optional(),
+      bed_temp_max: z.number().min(0).max(1000).optional(),
+      drying_temp_c: z.number().min(0).max(1000).optional(),
+      drying_hours: z.number().min(0).max(1000).optional(),
+      codes: z.array(z.string().min(1).max(4096)).max(16).optional().describe('The text of codes on the label, read elsewhere'),
+      workspace_path: workspacePathInput.optional().describe("The label's photo in your workspace, for its codes"),
+      workspace_sha256: workspaceShaInput.optional(),
+    }),
+    risk: 'write',
+    source: SOURCE,
+    // Go's routes (`POST /api/v1/scan/images`, `POST /api/v1/scan/label-drafts`), which Python's OpenAPI lacks.
+    routes: [],
+    summarize: ({ brand, material, colour_name, workspace_path }) =>
+      `Draft a spool from its label: ${[brand, material, colour_name].filter(Boolean).join(' ') || 'its codes'}` +
+      (workspace_path ? ` (photo ${workspace_path})` : ''),
+    handler: async ({ codes, workspace_path, workspace_sha256, ...label }, ctx) => {
+      if ((workspace_path === undefined) !== (workspace_sha256 === undefined)) {
+        throw new ToolError('`workspace_path` and `workspace_sha256` go together: give both, or neither')
+      }
+      const client = labelDraftClient(ctx.backend)
+      let key: string | undefined
+      if (workspace_path !== undefined && workspace_sha256 !== undefined) {
+        const info = await workspaceFile(ctx, { path: workspace_path, sha256: workspace_sha256 }, 'filament_label_draft')
+        const stored = await scanOk(client.POST('/api/v1/scan/images', { body: {}, ...rawUploadInit(ctx, info) }), `send the photo ${info.path}`)
+        key = stored.key
+      }
+      const body = { label, ...(codes === undefined ? {} : { codes }), ...(key === undefined ? {} : { key }) }
+      return json(await scanOk(client.POST('/api/v1/scan/label-drafts', { body }), 'draft a spool from its label'))
+    },
   }),
 
   defineTool({

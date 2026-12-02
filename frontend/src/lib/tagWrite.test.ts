@@ -5,7 +5,8 @@ import { getTag, spoolTagRecords, spoolTagWritten } from '../api/filament'
 import { spoolId, TAG } from '../mocks/features/filament/seed'
 import { server } from '../mocks/server'
 import { installNdefStub, type NdefStub, type StubReading } from '../test/ndefStub'
-import { clearTag, writeWithBackup, type WriteStep } from './tagWrite'
+import type { TagHolds } from './tagGuard'
+import { clearTag, TAP_AGAIN_MS, writeWithBackup, type WriteStep } from './tagWrite'
 import { ndefMessageBytes, NfcSession, type WireRecord } from './webNfc'
 
 const SPOOL = spoolId(3)
@@ -261,6 +262,249 @@ describe('writeWithBackup (#7273)', () => {
     expect(seen).toEqual([])
     stub.tap({ serialNumber: UID, records: [] })
     expect(seen).toEqual([UID])
+  })
+})
+
+describe('the write guard (#8068)', () => {
+  let stub: NdefStub
+  let session: NfcSession
+  beforeEach(async () => {
+    stub = installNdefStub()
+    session = new NfcSession()
+    await session.start()
+  })
+  afterEach(() => {
+    session.stop()
+    stub.restore()
+  })
+
+  const hexOf = (text: string) => Array.from(new TextEncoder().encode(text), (b) => b.toString(16).padStart(2, '0')).join('')
+  /** An OpenSpool record, which the mock read decodes. */
+  const openSpool: WireRecord = { record_type: 'mime', media_type: 'application/json', data_hex: hexOf('{"protocol":"openspool","version":"1.0","type":"PLA"}') }
+  const openPrintTag: WireRecord = { record_type: 'mime', media_type: 'application/vnd.openprinttag', data_hex: 'a100' }
+
+  /** A spool write, as "Write tag" runs it, of spool `id`, asking `confirmOverwrite` when given. */
+  const writeSpool = (id: string, confirmOverwrite?: (holds: TagHolds) => Promise<boolean>, signal?: AbortSignal) => {
+    const steps: WriteStep[] = []
+    const outcome = writeWithBackup({
+      session,
+      reason: 'spool_write',
+      target: { kind: 'spool', id },
+      confirmOverwrite,
+      signal,
+      prepare: (now, backupId) => spoolTagRecords(id, { uid: now.uid, records: now.records, backup_id: backupId }).then((answer) => answer.records),
+      confirm: (now, backupId, records, back) => spoolTagWritten(id, { uid: now.uid, backup_id: backupId, sent: records, read_back: back.records }),
+      onStep: (step) => steps.push(step),
+    })
+    return { outcome, steps }
+  }
+
+  it('refuses a tag that holds OpenPrintTag data when no one can be asked', async () => {
+    const log = sent()
+    try {
+      const { outcome } = writeSpool(SPOOL)
+      stub.tap(tapOf(UID, [openPrintTag]))
+      const done = await outcome
+      expect(done).toEqual({ status: 'failed', message: 'This tag holds OpenPrintTag data. Nothing was written.', backupId: expect.any(String) })
+      expect(stub.writes).toEqual([])
+      // The records name the format: no read of the tag is needed.
+      expect(log.lines).not.toContain('POST /api/v1/filament/tags/reads')
+    } finally {
+      log.off()
+    }
+  })
+
+  it('writes over the data once the person says yes and the same tag answers again', async () => {
+    const asked: TagHolds[] = []
+    const { outcome, steps } = writeSpool(SPOOL, async (holds) => {
+      asked.push(holds)
+      return true
+    })
+    stub.tap(tapOf(UID, [openPrintTag]))
+    // After the yes, nothing is written until the tag asked about answers again.
+    await waitFor(() => expect(steps).toContain('checking_tag'))
+    expect(asked).toEqual([{ kind: 'openprinttag' }])
+    expect(stub.writes).toEqual([])
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('reading_back'))
+    stub.tap(tapOf(UID, lastWrite(stub)))
+    expect((await outcome).status).toBe('checked')
+  })
+
+  it('writes nothing when a different tag answers after the yes', async () => {
+    const { outcome, steps } = writeSpool(SPOOL, async () => true)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('checking_tag'))
+    stub.tap(tapOf('04:99:88:77:66:55:44', []))
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'A different tag answered after the question. Nothing was written. Keep the same tag on the phone.', backupId: expect.any(String) })
+    expect(stub.writes).toEqual([])
+  })
+
+  it('writes nothing when the tag holds other records after the yes', async () => {
+    const { outcome, steps } = writeSpool(SPOOL, async () => true)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('checking_tag'))
+    stub.tap(tapOf(UID, [openSpool]))
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'The tag changed after the question. Nothing was written. Write the tag again.', backupId: expect.any(String) })
+    expect(stub.writes).toEqual([])
+  })
+
+  it('writes nothing when the run stops as the confirming tap lands (#9585)', async () => {
+    const controller = new AbortController()
+    const { outcome, steps } = writeSpool(SPOOL, async () => true, controller.signal)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('checking_tag'))
+    // The tap's reading comes first, then the stop, before the run goes on.
+    stub.tap(tapOf(UID, [openPrintTag]))
+    controller.abort('expired')
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'Stopped. Nothing was written.', backupId: expect.any(String) })
+    expect(steps).not.toContain('writing')
+    expect(stub.writes).toEqual([])
+  })
+
+  it('asks for a second tap when the tag does not answer again after the yes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { outcome, steps } = writeSpool(SPOOL, async () => true)
+      stub.tap(tapOf(UID, [openPrintTag]))
+      await vi.waitFor(() => expect(steps).toContain('checking_tag'))
+      await vi.advanceTimersByTimeAsync(TAP_AGAIN_MS + 100)
+      expect(steps.at(-1)).toBe('tap_to_write')
+      stub.tap(tapOf(UID, [openPrintTag]))
+      await vi.waitFor(() => expect(steps).toContain('reading_back'))
+      stub.tap(tapOf(UID, lastWrite(stub)))
+      expect((await outcome).status).toBe('checked')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the tag as it is when the person says no', async () => {
+    const { outcome } = writeSpool(SPOOL, async () => false)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'This tag holds OpenPrintTag data. The tag keeps it. Nothing was written.', backupId: expect.any(String) })
+    expect(stub.writes).toEqual([])
+  })
+
+  it("asks before it writes over another spool's record", async () => {
+    const asked: TagHolds[] = []
+    const { outcome } = writeSpool(spoolId(5), async (holds) => {
+      asked.push(holds)
+      return false
+    })
+    // Spool #3 holds this tag in the seed.
+    stub.tap(tapOf(UID, [openSpool]))
+    const done = await outcome
+    expect(asked).toEqual([{ kind: 'other_spool', spool: 'spool #3' }])
+    expect(done.status === 'failed' && done.message).toBe('This tag holds the record of spool #3. The tag keeps it. Nothing was written.')
+    expect(stub.writes).toEqual([])
+  })
+
+  it("writes a spool's own tag again without a question", async () => {
+    const log = sent()
+    try {
+      const { outcome, steps } = writeSpool(SPOOL, () => Promise.reject(new Error('asked')))
+      stub.tap(tapOf(UID, [openSpool]))
+      await waitFor(() => expect(steps).toContain('reading_back'))
+      stub.tap(tapOf(UID, lastWrite(stub)))
+      expect((await outcome).status).toBe('checked')
+      // The read that finds the tag's spool is a lookup, after the records and before the write.
+      expect(log.lines.slice(0, 3)).toEqual(['POST /api/v1/filament/tags/backups', `POST /api/v1/filament/spools/${SPOOL}/tag-records`, 'POST /api/v1/filament/tags/reads'])
+    } finally {
+      log.off()
+    }
+  })
+
+  it('writes nothing, asks nothing and keeps the backup when the tag cannot be looked up', async () => {
+    server.use(http.post('/api/v1/filament/tags/reads', () => HttpResponse.json({ title: 'Internal Server Error', status: 500, detail: 'the store is down' }, { status: 500 })))
+    const asked: TagHolds[] = []
+    const { outcome } = writeSpool(SPOOL, async (holds) => {
+      asked.push(holds)
+      return true
+    })
+    stub.tap(tapOf(UID, [openSpool]))
+    const done = await outcome
+    // The backup was taken before the guard's read, so its id stays with the outcome.
+    expect(done).toEqual({ status: 'failed', message: 'ScadBuddy could not read what the tag holds, so nothing was written: the store is down', backupId: expect.any(String) })
+    expect(asked).toEqual([])
+    expect(stub.writes).toEqual([])
+  })
+
+  describe('a tag that reads as blank (#9566)', () => {
+    /** A spool write, as "Write tag" runs it, that records each question and each "cannot check" note. */
+    const writeBlank = (answer?: boolean) => {
+      const asked: TagHolds[] = []
+      let unchecked = 0
+      const steps: WriteStep[] = []
+      const outcome = writeWithBackup({
+        session,
+        reason: 'spool_write',
+        target: { kind: 'spool', id: SPOOL },
+        confirmOverwrite:
+          answer === undefined
+            ? undefined
+            : async (holds) => {
+                asked.push(holds)
+                return answer
+              },
+        onUnchecked: () => void (unchecked += 1),
+        prepare: (now, backupId) => spoolTagRecords(SPOOL, { uid: now.uid, records: now.records, backup_id: backupId }).then((records) => records.records),
+        confirm: (now, backupId, records, back) => spoolTagWritten(SPOOL, { uid: now.uid, backup_id: backupId, sent: records, read_back: back.records }),
+        onStep: (step) => steps.push(step),
+      })
+      return { outcome, steps, asked, unchecked: () => unchecked }
+    }
+
+    it('says it cannot check a blank tag in a browser, and writes it with no question', async () => {
+      const { outcome, steps, asked, unchecked } = writeBlank(true)
+      stub.tap({ serialNumber: UID, records: [] })
+      await waitFor(() => expect(steps).toContain('reading_back'))
+      expect(unchecked()).toBe(1)
+      expect(asked).toEqual([])
+      stub.tap(tapOf(UID, lastWrite(stub)))
+      expect((await outcome).status).toBe('checked')
+    })
+
+    it("asks before it writes over data the app found outside an NDEF message", async () => {
+      const { outcome, steps, asked, unchecked } = writeBlank(false)
+      stub.tap({ serialNumber: UID, records: [], tag: { tech: 'ndef_formatable', raw_memory: 'data' } })
+      const done = await outcome
+      expect(asked).toEqual([{ kind: 'raw_data' }])
+      expect(unchecked()).toBe(0)
+      expect(done.status === 'failed' && done.message).toBe("This tag holds data outside an NDEF message, maybe another app's. The tag keeps it. Nothing was written.")
+      expect(steps).not.toContain('writing')
+      expect(stub.writes).toEqual([])
+    })
+
+    it('refuses such a tag when no one can be asked', async () => {
+      const { outcome } = writeBlank()
+      stub.tap({ serialNumber: UID, records: [], tag: { tech: 'ndef_formatable', raw_memory: 'data' } })
+      const done = await outcome
+      expect(done.status === 'failed' && done.message).toBe("This tag holds data outside an NDEF message, maybe another app's. Nothing was written.")
+      expect(stub.writes).toEqual([])
+    })
+
+    it('writes with no note when the app found the memory blank', async () => {
+      const { outcome, steps, asked, unchecked } = writeBlank(true)
+      stub.tap({ serialNumber: UID, records: [], tag: { tech: 'ndef', raw_memory: 'blank' } })
+      await waitFor(() => expect(steps).toContain('reading_back'))
+      stub.tap(tapOf(UID, lastWrite(stub)))
+      expect((await outcome).status).toBe('checked')
+      expect(asked).toEqual([])
+      expect(unchecked()).toBe(0)
+    })
+  })
+
+  it('does not guard a restore, which puts a backup back by choice', async () => {
+    const outcome = writeWithBackup({ session, reason: 'restore', prepare: async () => [openSpool], confirm: async () => null, onStep: () => {} })
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(stub.writes).toHaveLength(1))
+    stub.tap(tapOf(UID, lastWrite(stub)))
+    expect((await outcome).status).toBe('checked')
   })
 })
 

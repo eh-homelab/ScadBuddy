@@ -6,14 +6,20 @@ import { useAsync } from '../../../lib/useAsync'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { RETENTION_MAX_DAYS, fieldsOf } from '../values'
 
 export const id = 'printing'
-export const area: AreaId = 'printing'
+export const group: GroupId = 'printing'
+export const page = 'defaults'
 export const title = 'Printing defaults'
 export const order = 10
+export const fieldIds = {
+  default_printer: 'printer',
+  print_run_retention_seconds: 'print-run-retention',
+  operation_retention_seconds: 'operation-retention',
+} as const
 
 /**
  * The printer a print starts on, and how long finished print runs and operations are kept.

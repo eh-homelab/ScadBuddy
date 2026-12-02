@@ -2,11 +2,11 @@ import { Fragment, Suspense, lazy, useMemo, useRef, useState, type ReactNode } f
 import { ChevronRightIcon, ExternalLinkIcon, PackageIcon, PrinterIcon, SlidersHorizontalIcon, TriangleAlertIcon } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 import { api, ApiError } from '../api/client'
-import type { Job, PrintDetail, PrinterMedia } from '../api/types'
+import type { Job, PrintAgain, PrintDetail, PrinterMedia, PrintRunRequest } from '../api/types'
 import { MediaCarousel } from '../components/media/MediaCarousel'
 import { MediaLightbox } from '../components/media/MediaLightbox'
 import type { Slide } from '../components/media/slides'
-import { PrintAgainDialog } from '../components/PrintAgainDialog'
+import { PrintPicker } from '../components/PrintPicker'
 import { PrintAttachments } from '../components/prints/PrintAttachments'
 import { ParamsTable, PrintFiles } from '../components/prints/PrintFiles'
 import { libraryPrintsPath, printerLabel } from '../components/prints/prints'
@@ -26,6 +26,7 @@ import { AttachToOrderItem } from '../components/orders/AttachToOrderItem'
 import { bambuddyLink } from '../lib/bambuddyLinks'
 import { isEmbedded, openExternal } from '../lib/embed'
 import { formatBytes, formatDuration } from '../lib/format'
+import type { PrintSource } from '../lib/printSource'
 import { useAsync } from '../lib/useAsync'
 import { fineLength, useDisplayUnit } from '../lib/units'
 
@@ -33,6 +34,19 @@ import { fineLength, useDisplayUnit } from '../lib/units'
 const Preview = lazy(async () => ({ default: (await import('../components/Preview')).Preview }))
 
 type Run = PrintDetail['outcome']['runs'][number]
+
+/** #9480 — the file Print again opens the print dialog on. */
+function againSource(print: PrintDetail, again: PrintAgain): PrintSource | undefined {
+  if (again.library_file_id !== null)
+    return { kind: 'library', file: { id: again.library_file_id, filename: again.library_file_name ?? `File ${again.library_file_id}` } }
+  if (again.output_id !== null) return { kind: 'output', output: { id: again.output_id, slug: print.slug ?? '' } }
+  return undefined
+}
+
+/** #9480 — what Print again seeds the dialog with: a null field was not recorded, so it is left out. */
+function againSeed(again: PrintAgain): Partial<PrintRunRequest> {
+  return Object.fromEntries(Object.entries(again.seed).filter(([, value]) => value !== null)) as Partial<PrintRunRequest>
+}
 
 function formatWhen(iso: string | null | undefined): string | null {
   if (!iso) return null
@@ -147,6 +161,11 @@ export function PrintDetailPage() {
 function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }) {
   const deleted = print.status === DELETED_STATUS
   const [reprinting, setReprinting] = useState(false)
+  // #9480: a print run on the print's own file; it needs nothing of Bambuddy's archive,
+  // so a print deleted in Bambuddy is printed again too.
+  const again = print.print_again
+  const againFrom = useMemo(() => (again ? againSource(print, again) : undefined), [print, again])
+  const seed = useMemo(() => (again ? { seed: againSeed(again) } : undefined), [again])
   const [attaching, setAttaching] = useState(false)
   const title = print.output_name ?? `Print ${print.archive_id}`
 
@@ -185,7 +204,7 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
               </Button>
             )}
             {/* #2736 — not while it is still going: its outcome is not known yet. */}
-            {!deleted && !isUnfinished(print.status) && (
+            {againFrom && !isUnfinished(print.status) && (
               <Button onClick={() => setReprinting(true)}>
                 <PrinterIcon aria-hidden="true" />
                 Print again
@@ -234,8 +253,8 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
               {/* #1860 — say why there is none, rather than leave the section out. */}
               <p className="text-[13px] text-muted-foreground" data-testid="print-provenance">
                 {print.imported
-                  ? // #4698 — a print a person linked to the model, from the file they chose.
-                    `Imported onto ${print.imported.slug} from ${IMPORT_SOURCE[print.imported.source]} ${print.imported.filename}. ScadBuddy did not print it, so there are no parameters.`
+                  ? // #4698 — a print a person linked to the model or library file, from the file they chose.
+                    `Imported${importedOnto(print)} from ${IMPORT_SOURCE[print.imported.source]} ${print.imported.filename}. ScadBuddy did not print it, so there are no parameters.`
                   : print.library_file_id !== null
                     ? 'Printed from a Bambuddy library file, not a ScadBuddy template: there is no template, revision or parameters.'
                     : 'The ScadBuddy output this print came from is not known.'}
@@ -247,8 +266,15 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
           <FilesSection print={print} />
         </div>
       </div>
-      {!deleted && (
-        <PrintAgainDialog open={reprinting} print={print} onClose={() => setReprinting(false)} />
+      {againFrom && (
+        <PrintPicker
+          open={reprinting}
+          source={againFrom}
+          again={seed}
+          onClose={() => setReprinting(false)}
+          // The run is a new print: this one's record does not change.
+          onRan={() => undefined}
+        />
       )}
       {!deleted && (
         <AttachToOrderItem open={attaching} archiveId={print.archive_id} printStatus={print.status} onClose={() => setAttaching(false)} />
@@ -761,6 +787,16 @@ const IMPORT_SOURCE: Record<NonNullable<PrintDetail['imported']>['source'], stri
   archive_source: "the archive's slicer project",
   library: 'the library file',
   printer: "the printer's file",
+}
+
+/** #8296 — what an import linked the print to: its model, or its library file (#6394). */
+function importedOnto(print: PrintDetail): string {
+  const imported = print.imported
+  if (!imported) return ''
+  if (imported.slug !== null) return ` onto ${imported.slug}`
+  const fileId = imported.library_file_id ?? print.library_file_id
+  if (fileId === null) return ''
+  return ` onto the library file ${print.library_file_name ?? `#${fileId}`}`
 }
 
 function ProvenanceSection({ provenance }: { provenance: NonNullable<PrintDetail['provenance']> }) {

@@ -390,8 +390,9 @@ opens every one and seals it again byte for byte).
   `src/api/schema.d.ts`.
   Tracing (#988): `src/telemetry.ts` is the `node --import` entry (Dockerfile `CMD`,
   `pnpm start`) that registers the OTel ESM hook, then `src/telemetry/setup.ts` starts
-  the SDK (standard `OTEL_*` variables only; incoming HTTP only). `main.ts` imports
-  only the SDK-free `src/telemetry/runtime.ts`, so with `OTEL_SDK_DISABLED=true` no SDK
+  the SDK (standard `OTEL_*` variables only; incoming HTTP only; metrics too, with the
+  Temporal runtime's, by `src/telemetry/signals.ts`'s rules, #9464). `main.ts` imports
+  only the SDK-free `src/telemetry/runtime.ts` and `signals.ts`, so with `OTEL_SDK_DISABLED=true` no SDK
   package is loaded (#1351).
   `src/telemetry/scrub.ts` strips exception messages, query strings and user agents
   before export; `src/telemetry/turn.ts` (`TurnTrace`) ends a turn's spans at every
@@ -611,7 +612,7 @@ opens every one and seals it again byte for byte).
     A template the storefront mails to the order itself (the check's `storefront_mail`) is
     refused `storefront_mail` before it parks unless `also_when_storefront_mails` is set (the
     approval line then says so), and a claim that comes back `skipped` sends nothing.
-    `routes/messagingBinding.ts` checks a binding for Settings → Orders and sends a test
+    `routes/messagingBinding.ts` checks a binding for Settings › Shop › Orders and sends a test
     message (a person's session only, kept in the audit log as `messaging.test_send`).
     `routes/orderMessages.ts` is the order page's "Send again": a preview answers the message
     composed now and its digest, and the send takes only the template, `resend_of`,

@@ -1,9 +1,10 @@
 import { AccessTokens } from '../../../components/auth/AccessTokens'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'access-tokens'
-export const area: AreaId = 'system'
+export const group: GroupId = 'access'
+export const page = 'tokens'
 export const title = 'Access tokens'
 export const order = 16.5
 

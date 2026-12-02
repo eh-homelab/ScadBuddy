@@ -13,22 +13,44 @@ import { cn } from '@/lib/utils'
 import { Spinner } from '../../../components/ui/spinner'
 import { bambuddyLink } from '../../../lib/bambuddyLinks'
 import { syncSummary } from '../../../lib/printerRegistry'
+import { AppLink } from '../../../components/AppLink'
 import { useSettingsConnectionAgent, useSettingsAgentField } from '../agentFields'
+import { groupOf, pageHref, pageOf, type PageRef } from '../areas'
 import { useBambuddyResources } from '../bambuddyResources'
 import { useSettingsCache } from '../cache'
-import { FieldRow } from '../controls'
+import { FieldRow, LINK } from '../controls'
 import { docOf } from '../fields'
 import { FieldBadge, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { fieldsOf } from '../values'
 
 export const id = 'connection'
-export const area: AreaId = 'general'
+export const group: GroupId = 'bambuddy'
+export const page = 'connection'
 export const title = 'Connection'
 export const order = 10
+export const fieldIds = {
+  bambuddy_url: 'bambuddy-url',
+  bambuddy_web_urls: 'bambuddy-web-urls',
+  bambuddy_api_key: 'bambuddy-key',
+  bambuddy_render_api_key: 'bambuddy-render-key',
+} as const
 
-/** How ScadBuddy reaches Bambuddy and Bambuddy reaches ScadBuddy, its test and the sidebar entry. */
+/**
+ * The choices between Bambuddy and ScadBuddy's own that stay with the feature they change.
+ * `key` names a setting whose title (`docs`) is the link's text.
+ */
+type Elsewhere = { page: PageRef; section: string } & ({ key: string } | { label: string })
+
+const ELSEWHERE: readonly Elsewhere[] = [
+  { key: 'library_backend', page: { group: 'library', page: 'projects' }, section: 'projects' },
+  { key: 'slicer_backend', page: { group: 'library', page: 'projects' }, section: 'projects' },
+  { key: 'print_auto_import_sources', page: { group: 'printing', page: 'print-watcher' }, section: 'print-watcher' },
+  { label: "A printer's Bambuddy link", page: { group: 'printers', page: 'printers' }, section: 'printers' },
+]
+
+/** How ScadBuddy reaches Bambuddy, its test, the sidebar entry, and links to the Bambuddy choices on other pages. */
 export function Component() {
   const cache = useSettingsCache()
   const { connected, targets, projects, status } = useBambuddyResources()
@@ -57,10 +79,6 @@ export function Component() {
   useSettingsAgentField('bambuddy_url', {
     value: () => value('bambuddy_url'),
     set: (next) => setField('bambuddy_url', next),
-  })
-  useSettingsAgentField('public_url', {
-    value: () => value('public_url'),
-    set: (next) => setField('public_url', next),
   })
   useSettingsConnectionAgent({
     // Test connection minus its save: the agent tests only with nothing unsaved.
@@ -134,7 +152,7 @@ export function Component() {
       form={form}
       id={id}
       title={title}
-      description="How ScadBuddy reaches Bambuddy, and how Bambuddy reaches ScadBuddy."
+      description="How ScadBuddy reaches Bambuddy."
     >
       {error && (
         <p role="alert" className="text-sm text-warn">
@@ -237,22 +255,6 @@ export function Component() {
             </Button>
           )}
         </div>
-      </FieldRow>
-
-      <FieldRow
-        id="public-url"
-        {...docOf(form.settings, 'public_url')}
-        badge={<FieldBadge form={form} name="public_url" />}
-        error={errors.public_url}
-      >
-        <Input
-          id="public-url"
-          type="url"
-          value={value('public_url')}
-          onChange={(event) => setField('public_url', event.target.value)}
-          placeholder="https://scadbuddy.internal.example"
-          className="sb-num"
-        />
       </FieldRow>
 
       <div className="space-y-2">
@@ -373,8 +375,11 @@ export function Component() {
       <div className="border-t pt-4">
         <p className="text-sm text-muted-foreground">
           Adds ScadBuddy to Bambuddy&rsquo;s sidebar as an External Link called &ldquo;ScadBuddy&rdquo;,
-          opening inside Bambuddy rather than a new tab, at ScadBuddy&rsquo;s own URL. Running it again
-          updates the existing entry.
+          opening inside Bambuddy rather than a new tab, at ScadBuddy&rsquo;s own URL (
+          <AppLink href={pageHref({ group: 'system', page: 'server-address' }, 'server-address')} className={LINK}>
+            Server address
+          </AppLink>
+          ). Running it again updates the existing entry.
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <Button variant="outline" onClick={() => void addSidebar()} disabled={registering} aria-busy={registering} {...USER_ONLY}>
@@ -389,8 +394,32 @@ export function Component() {
           )}
         </div>
       </div>
+
+      <div className="border-t pt-4">
+        <p className="text-sm text-muted-foreground">
+          These choices between Bambuddy and ScadBuddy&rsquo;s own stay with the feature they change:
+        </p>
+        <ul aria-label="Bambuddy choices on other pages" className="mt-2 space-y-1.5 text-sm">
+          {ELSEWHERE.map((choice) => {
+            const label = 'key' in choice ? docOf(settings, choice.key).label : choice.label
+            return (
+              <li key={label}>
+                <AppLink href={pageHref(choice.page, choice.section)} className={LINK}>
+                  {label}
+                </AppLink>
+                <span className="text-muted-foreground"> in {placeOf(choice.page)}</span>
+              </li>
+            )
+          })}
+        </ul>
+      </div>
     </SavedSection>
   )
+}
+
+/** "Group › Page" for a page. */
+function placeOf(ref: PageRef): string {
+  return `${groupOf(ref.group).title} › ${pageOf(ref)?.title ?? ref.page}`
 }
 
 /** #1542 — what Bambuddy itself answered a failed connection test, as it said it. */

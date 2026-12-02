@@ -40,6 +40,9 @@ public static class Telemetry
 	/// <summary>The NFC bridge's logger. It is the no-op one until the app is built.</summary>
 	public static ILogger Nfc { get; private set; } = NullLogger.Instance;
 
+	/// <summary>The task service's logger (TaskService). It is the no-op one until the app is built.</summary>
+	public static ILogger Tasks { get; private set; } = NullLogger.Instance;
+
 	/// <summary>The collector's base URL, or "" when telemetry is off.</summary>
 	public static string Endpoint => Preferences.Get(EndpointKey, DefaultEndpoint).Trim();
 
@@ -80,6 +83,7 @@ public static class Telemetry
 	{
 		services = built;
 		Nfc = built.GetRequiredService<ILoggerFactory>().CreateLogger("ScadBuddy.Nfc");
+		Tasks = built.GetRequiredService<ILoggerFactory>().CreateLogger("ScadBuddy.Tasks");
 	}
 
 	/// <summary>

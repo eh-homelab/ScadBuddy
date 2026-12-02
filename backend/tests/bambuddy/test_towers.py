@@ -9,9 +9,21 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
+import pytest
 import trimesh
+from opentelemetry import trace
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from scadbuddy.bambuddy.send import _tower_on, objects_within_reach, towers_within_reach
+from scadbuddy.bambuddy.send import (
+    Target,
+    _laid_out_for,
+    _tower_on,
+    objects_within_reach,
+    towers_within_reach,
+)
+from scadbuddy.bambuddy.tower_check import tower_check
+from scadbuddy.core.problems import ApiError
+from scadbuddy.render import objects3mf
 from scadbuddy.render.bambu3mf import (
     MAX_SETTINGS_BYTES,
     MODEL_SETTINGS_NAME,
@@ -354,17 +366,57 @@ def test_a_tower_inside_the_no_sparse_keep_out_is_moved_out_of_it(tmp_path: Path
     """#6735: with "No sparse layers" the slicer refuses a tower within about 100 mm of
     an object taller than 4 mm, "relative position of the model and the prime tower".
     (160, 20) clears the 20 mm plate's objects, so it stays without the option; with it,
-    the tower moves to where the keep-out holds."""
+    the tower moves to where the keep-out holds. The option is the print's: a file that
+    states it alone keeps its tower, since the slice's process preset replaces the
+    file's value."""
     payload = _one_plate_on_the_h2c(tmp_path, 20.0, ("160", "20"))
     assert towers_within_reach(payload, H2C) is payload
 
     no_sparse = _stated(payload, wipe_tower_no_sparse_layers="1")
-    moved = _towers(towers_within_reach(no_sparse, H2C))[0]
+    assert towers_within_reach(no_sparse, H2C) is no_sparse
+    moved = _towers(towers_within_reach(payload, H2C, no_sparse_layers=True))[0]
 
     asked = TowerSettings(no_sparse_layers=True)
     assert moved != (160.0, 20.0)
     assert tower_reaches(moved, H2C, 20.0, asked)
-    assert _clear_of_its_objects(no_sparse, moved, 20.0, asked)
+    assert _clear_of_its_objects(payload, moved, 20.0, asked)
+
+
+def test_a_tower_on_tall_objects_moves_clear_of_them_when_no_spot_keeps_the_keep_out(
+    tmp_path: Path,
+) -> None:
+    """A file with its tower on its tall objects (library file 1000001853, 2026-12-02).
+    The tower moves clear of the objects. When the print asks for "No sparse layers" and
+    no spot keeps its keep-out, the tower still moves clear of them: the slicer refuses
+    a tower on them whatever the option says, and the print check names the option."""
+    deep = trimesh.creation.box(extents=(180, 300, 50.4))
+    eye = trimesh.creation.box(extents=(4, 4, 4))
+    out = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [
+            PlateParts(
+                (ColourPart(1, "Body", "#D3CFB5", deep), ColourPart(2, "Eye", "#27272C", eye)),
+                (1, 2),
+            )
+        ],
+        ["#D3CFB5", "#27272C"],
+        out,
+        thumbnails=None,
+        plate=H2C,
+    )
+    payload = _stated(
+        out.read_bytes(),
+        wipe_tower_x=["160"],
+        wipe_tower_y=["140"],
+        wipe_tower_no_sparse_layers="1",
+    )
+
+    for asked in (False, True):
+        moved = _towers(towers_within_reach(payload, H2C, no_sparse_layers=asked))[0]
+
+        assert moved != (160.0, 140.0)
+        assert tower_reaches(moved, H2C, 50.4)
+        assert _clear_of_its_objects(payload, moved, 50.4)
 
 
 def test_a_tower_with_its_rib_wall_off_is_judged_at_the_files_width(tmp_path: Path) -> None:
@@ -523,3 +575,69 @@ def test_a_file_whose_objects_do_not_read_keeps_their_place(tmp_path: Path) -> N
     settings["padding"] = "x" * MAX_SETTINGS_BYTES
     padded = rezipped(payload, {PROJECT_SETTINGS_NAME: json.dumps(settings).encode()})
     assert objects_within_reach(padded, H2C) is padded
+
+
+def test_the_send_lays_out_with_the_prints_no_sparse_layers(tmp_path: Path) -> None:
+    """The send keeps the "No sparse layers" keep-out and rod band only when the print
+    asks for the option (``Target.no_sparse_layers``), never for the file's own "1",
+    which the slice's process preset replaces. The two are laid out apart, so their
+    copies have other keys."""
+    tall = trimesh.creation.box(extents=(100, 300, 50.4))
+    eye = trimesh.creation.box(extents=(4, 4, 4))
+    out = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [
+            PlateParts(
+                (ColourPart(1, "Body", "#D3CFB5", tall), ColourPart(2, "Eye", "#27272C", eye)),
+                (1, 2),
+            )
+        ],
+        ["#D3CFB5", "#27272C"],
+        out,
+        thumbnails=None,
+        plate=H2C,
+    )
+    payload = _stated(out.read_bytes(), wipe_tower_no_sparse_layers="1")
+
+    _laid_out_for(payload, Target(H2C))
+    with pytest.raises(ApiError, match="gantry rod") as refused:
+        _laid_out_for(payload, Target(H2C, no_sparse_layers=True))
+    assert refused.value.status == 409
+    assert Target(H2C).key != Target(H2C, no_sparse_layers=True).key
+
+
+def test_a_files_plate_boxes_are_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#9455: a print check reads one file's boxes in the send's layout and again in its
+    tower check, and the dialog checks on every setting change. The answer is kept by the
+    payload's digest, read-only, so only new bytes parse the meshes again."""
+    payload = _one_plate_on_the_h2c(tmp_path, 20.0, ("160", "140"))
+    real = objects3mf._plate_boxes
+    calls: list[object] = []
+
+    def counted(archive: object) -> objects3mf.PlateBoxes:
+        calls.append(archive)
+        return real(archive)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(objects3mf, "_plate_boxes", counted)
+
+    first = plate_boxes(payload)
+    again = plate_boxes(payload)
+    assert again is first and len(calls) == 1
+    assert not first.boxes[1].flags.writeable
+    plate_boxes(towers_within_reach(payload, H2C))
+    assert len(calls) == 2
+
+
+def test_the_tower_check_says_its_layout_and_boxes_as_spans(
+    tmp_path: Path, spans: InMemorySpanExporter
+) -> None:
+    """#9455: the check's layout and its read of the boxes are spans, the layout saying
+    whether it was kept, so a slow check's trace names the step."""
+    payload = _one_plate_on_the_h2c(tmp_path, 20.0, ("160", "140"))
+    spans.clear()
+    with trace.get_tracer("t").start_as_current_span("check"):
+        for _ in range(2):
+            tower_check(payload, H2C, choice=None, overrides={}, template={}, plates=None)
+    layouts = [s for s in spans.get_finished_spans() if s.name == "tower_check.layout"]
+    assert [(s.attributes or {}).get("scadbuddy.cache.hit") for s in layouts] == [False, True]
+    assert sum(s.name == "tower_check.plate_boxes" for s in spans.get_finished_spans()) == 2

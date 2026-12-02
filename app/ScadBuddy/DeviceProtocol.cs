@@ -383,13 +383,82 @@ public static partial class DeviceProtocol
 	public static string? UnsentRead(bool classic, string? lostError) =>
 		lostError is null || classic ? null : "tag_lost: the tag moved before its records were read";
 
-	/// <summary>The last tap an nfc.write saw before its deadline.</summary>
-	public enum WriteTap { None, Classic, Lost, Written }
+	/// <summary>
+	/// The last tap an nfc.write saw before its deadline. <c>Guarded</c>: the screen asked whether to
+	/// write over a tag's data, and the person did not say yes (#8068). <c>Confirmed</c>: the person
+	/// pressed "Write over it", and the tag was not tapped again.
+	/// </summary>
+	public enum WriteTap { None, Classic, Lost, Written, Guarded, Confirmed }
+
+	/// <summary>
+	/// #8068: what an nfc.write does with one tap (<see cref="OverwriteConsent.Tap"/>). <c>Write</c>
+	/// writes it; <c>Ask</c> shows the question; <c>WaitForAnswer</c> and <c>OtherTag</c> write
+	/// nothing and wait for the next tap; <c>Kept</c> ends the call <see cref="OverwriteKept"/>.
+	/// </summary>
+	public enum OverwriteStep { Write, Ask, WaitForAnswer, OtherTag, Kept }
+
+	/// <summary>
+	/// The tap an nfc.write names at its deadline. An open question, not yet answered with "Write
+	/// over it", is <c>Guarded</c>. When the last tap was the tap asked about (<c>Guarded</c>) and the
+	/// person then pressed "Write over it" (<paramref name="confirmed"/>), it is <c>Confirmed</c>.
+	/// </summary>
+	public static WriteTap LastWriteTap(bool written, bool waiting, bool confirmed, WriteTap last) =>
+		written ? WriteTap.Written
+		: waiting ? WriteTap.Guarded
+		: confirmed && last == WriteTap.Guarded ? WriteTap.Confirmed
+		: last;
+
+	/// <summary>The error of an nfc.write that the person stopped with "Keep the tag".</summary>
+	public const string OverwriteKept = "overwrite_not_confirmed: the person chose to keep the tag's data on the phone; nothing was written";
+
+	/// <summary>What the phone's screen says after "Write over it".</summary>
+	public const string OverwriteTapAgain = "Lift the tag and tap the same tag again to write it.";
+
+	/// <summary>
+	/// What an nfc.write would replace on a tag (#8068). <c>RawData</c> (#9566): the tag reads as
+	/// blank, but its memory holds data outside an NDEF message (<see cref="TagMemory"/>).
+	/// </summary>
+	public enum WriteHolds { None, OpenPrintTag, OtherData, RawData }
+
+	/// <summary>The OpenPrintTag record's media type (tools/go/core/internal/openprinttag <c>MediaType</c>).</summary>
+	public const string OpenPrintTagMedia = "application/vnd.openprinttag";
+
+	/// <summary>
+	/// #8068: what a tag holds that an nfc.write would replace. <paramref name="records"/> are the
+	/// tag's records as NfcBridge reads them (<c>NdefWire.Parse</c>), and <paramref name="wanted"/> is
+	/// the records to write, read the same way, as JSON. A blank tag (no record, or only empty ones)
+	/// and a tag that already holds the records to write are <c>None</c>. Core sends records only, so
+	/// the app cannot know which spool a record is of: any other record is data the write replaces.
+	/// A blank tag whose raw memory holds other data (<paramref name="rawData"/>,
+	/// <see cref="TagMemory.HoldsRawData"/>) is <c>RawData</c> (#9566).
+	/// </summary>
+	public static WriteHolds WriteGuard(JsonArray records, string wanted, bool rawData = false)
+	{
+		if (records.ToJsonString() == wanted) return WriteHolds.None;
+		static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+		var held = records.Where(r => r is not JsonObject o || Str(o["recordType"]) != "empty").ToList();
+		if (held.Count == 0) return rawData ? WriteHolds.RawData : WriteHolds.None;
+		var openPrintTag = held.Any(r => r is JsonObject o && string.Equals(Str(o["mediaType"])?.Trim(), OpenPrintTagMedia, StringComparison.OrdinalIgnoreCase));
+		return openPrintTag ? WriteHolds.OpenPrintTag : WriteHolds.OtherData;
+	}
+
+	/// <summary>
+	/// The question the phone's screen asks, with the buttons "Write over it" and "Keep the tag", when a tag holds data.
+	/// The backup holds the tag's records only, so for <c>RawData</c> it says the backup does not keep that data.
+	/// </summary>
+	public static string OverwriteAsk(WriteHolds holds) => holds switch
+	{
+		WriteHolds.OpenPrintTag => "This tag holds OpenPrintTag data. Its backup is kept.",
+		WriteHolds.RawData => "This tag holds data outside an NDEF message, maybe another app's. Its backup does not keep that data.",
+		_ => "This tag holds data that the write would replace. Its backup is kept.",
+	} + " Write over it, or keep the tag as it is?";
 
 	/// <summary>The error of an nfc.write whose deadline came: what its last tap was says why.</summary>
 	public static string WriteTimedOut(WriteTap last) => last switch
 	{
 		WriteTap.Written => "no_read_back: the tag was written, but not read back before the deadline",
+		WriteTap.Guarded => "overwrite_not_confirmed: the tag holds data, and the person did not choose to write over it on the phone; nothing was written",
+		WriteTap.Confirmed => "overwrite_not_tapped: the person chose to write over the tag on the phone, but the tag was not tapped again before the deadline; nothing was written",
 		WriteTap.Classic => "bambu_tag: the last tag tapped was MIFARE Classic, such as a Bambu spool's; ScadBuddy never writes one",
 		WriteTap.Lost => "tag_lost: the tag moved before it was written",
 		_ => "no_tag: no tag was tapped before the deadline",
@@ -515,6 +584,99 @@ public sealed class CatchUpGate
 			return false;
 		}
 	}
+}
+
+/// <summary>
+/// #8068: the person's consent to an nfc.write over a tag's data. Only the button "Write over it"
+/// on the call's screen is consent; a second tap is not, so a tag that leaves the field and comes
+/// back is never written by chance. Once the screen asked about a tag, every other tag is refused,
+/// and the tag asked about is written only after "Write over it" and only while it holds the
+/// records the person was asked about. "Keep the tag" ends the call. The screen's buttons answer on
+/// the UI thread while the call's loop taps on another, so every member takes the lock.
+/// </summary>
+public sealed class OverwriteConsent
+{
+	readonly object gate = new();
+	string? askedUid, askedRecords;
+	bool confirmed, kept;
+
+	/// <summary>True while the screen asks and the person has not answered "Write over it".</summary>
+	public bool Waiting
+	{
+		get { lock (gate) return askedUid is not null && !confirmed && !kept; }
+	}
+
+	/// <summary>True once the person answered "Write over it" to the open question about the tag's records.</summary>
+	public bool Confirmed
+	{
+		get { lock (gate) return askedUid is not null && confirmed && !kept; }
+	}
+
+	/// <summary>True once the person answered "Keep the tag".</summary>
+	public bool Kept
+	{
+		get { lock (gate) return kept; }
+	}
+
+	/// <summary>True when the screen asked about another tag than <paramref name="uid"/>: the call reads nothing of it.</summary>
+	public bool Refuses(string uid)
+	{
+		lock (gate) return askedUid is not null && uid != askedUid;
+	}
+
+	/// <summary>
+	/// The step for a tap of <paramref name="uid"/> whose records (as JSON) are
+	/// <paramref name="records"/> and hold <paramref name="holds"/> (<see cref="DeviceProtocol.WriteGuard"/>).
+	/// </summary>
+	public DeviceProtocol.OverwriteStep Tap(string uid, string records, DeviceProtocol.WriteHolds holds)
+	{
+		lock (gate)
+		{
+			if (kept) return DeviceProtocol.OverwriteStep.Kept;
+			if (askedUid is null)
+			{
+				if (holds == DeviceProtocol.WriteHolds.None) return DeviceProtocol.OverwriteStep.Write;
+				(askedUid, askedRecords) = (uid, records);
+				return DeviceProtocol.OverwriteStep.Ask;
+			}
+			if (uid != askedUid) return DeviceProtocol.OverwriteStep.OtherTag;
+			if (records != askedRecords)
+			{
+				// The tag changed since the question: the answer was about other data.
+				(askedRecords, confirmed) = (records, false);
+				return holds == DeviceProtocol.WriteHolds.None ? DeviceProtocol.OverwriteStep.Write : DeviceProtocol.OverwriteStep.Ask;
+			}
+			return confirmed ? DeviceProtocol.OverwriteStep.Write : DeviceProtocol.OverwriteStep.WaitForAnswer;
+		}
+	}
+
+	/// <summary>The person's answer: true is "Write over it", false is "Keep the tag". With no open question, or after "Keep the tag", it changes nothing.</summary>
+	public void Answer(bool yes)
+	{
+		lock (gate)
+		{
+			if (askedUid is null || kept) return;
+			if (yes) confirmed = true;
+			else kept = true;
+		}
+	}
+}
+
+/// <summary>
+/// #9585: the backup an nfc.write took, a <c>tag_dump</c> upload. A tap of the same UID whose records
+/// did not change uses that backup again, so the taps while the screen asks, and the tap that writes
+/// after "Write over it", upload no more dumps. A tap of another UID, or a tag whose records changed,
+/// needs a backup of its own. <c>DeviceMethods.NfcWrite</c>'s call loop uses it.
+/// </summary>
+public sealed class WriteBackup
+{
+	string? uid, records, key;
+
+	/// <summary>The key of the backup of <paramref name="uid"/> that holds <paramref name="records"/> (as JSON), or null when the tap needs a new backup.</summary>
+	public string? KeyFor(string uid, string records) => uid == this.uid && records == this.records ? key : null;
+
+	/// <summary>Keeps <paramref name="key"/> as the backup of <paramref name="uid"/> that holds <paramref name="records"/>.</summary>
+	public void Took(string uid, string records, string key) => (this.uid, this.records, this.key) = (uid, records, key);
 }
 
 /// <summary>A pairing: the origin it belongs to, the device's id, its token and its hard cap.</summary>

@@ -106,6 +106,18 @@ func TestParseRotateFlags(t *testing.T) {
 	}
 }
 
+func TestParseNoTmuxFlag(t *testing.T) {
+	var stderr bytes.Buffer
+	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)
+	if err != nil || cfg.NoTmux {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	cfg, err = parse([]string{"run", "--token-file", "/t", "--no-tmux"}, &stderr)
+	if err != nil || !cfg.NoTmux {
+		t.Fatalf("flags: %+v %v", cfg, err)
+	}
+}
+
 func TestParseNoUploadFlag(t *testing.T) {
 	var stderr bytes.Buffer
 	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)
@@ -555,5 +567,31 @@ func TestStartRotatorKeepsARescansCaptureWhenTheStartReadEndsLate(t *testing.T) 
 	defer core.mu.Unlock()
 	if len(core.other) > 0 {
 		t.Fatalf("the rotator called core routes this test does not expect: %v", core.other)
+	}
+}
+
+// When the rotator's state does not read, the tmux commands never run: startRotator logs that
+// once, so a machine whose spawns and sends all expire says why.
+func TestStartRotatorLogsThatTmuxCommandsAreOffWithTheRotator(t *testing.T) {
+	logs := &logRecorder{}
+	prev, out, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(logs))
+	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(out); log.SetFlags(flags) })
+
+	// A file where the state directory should be: the rotator's state does not read.
+	state := filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(state, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(context.Context) (registry.Settings, error) { return registry.Settings{}, nil }
+	opts := rotator.Options{Core: &captureCore{}, StateDir: state, Commands: func(context.Context, int64) {}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var rotating sync.WaitGroup
+	if rot, _ := startRotator(ctx, opts, read, make(chan []discover.Row), time.Hour, &rotating); rot != nil {
+		t.Fatal("the rotator started on a state directory that is a file")
+	}
+	if !logs.has(tmuxCommandsOff) {
+		t.Fatalf("no %q line in %v", tmuxCommandsOff, logs.msgs)
 	}
 }

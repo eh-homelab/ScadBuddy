@@ -3,7 +3,7 @@ import { HttpResponse, delay, http } from 'msw'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, printRunPoll, rackAlgorithmSave } from '../api/client'
-import type { AnalysisRequest, Output, PrinterRow, PrintRunResult } from '../api/types'
+import type { AnalysisRequest, Output, PrinterRow, PrintRunRequest, PrintRunResult } from '../api/types'
 import { analysisReport, openEdgesDiagnostic } from '../mocks/analyzers'
 import { choicesView, queuedResult } from '../mocks/choices'
 import * as fixtures from '../mocks/fixtures'
@@ -2847,6 +2847,17 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     expect(bodies[0]).toMatchObject({ print_sequence: 'by layer' })
   })
 
+  // #9463 review: plate fit reads "No sparse layers" with the sequence, as the send does.
+  it('sends the chosen sequence with the plate fit analysis', async () => {
+    const analyses = watch('POST', '/run', '/api/v1/analyzers/')
+    const { user } = renderPicker()
+    await loaded()
+    await showAdvanced()
+
+    await pick(user, screen.getByLabelText('Print sequence'), 'by object')
+    await waitFor(() => expect(analyses.bodies.at(-1)).toMatchObject({ request: { print_sequence: 'by object' } }))
+  })
+
   it('checks and reslices for the chosen sequence, as the run will slice it (#2367)', async () => {
     const checks = watch('POST', '/check')
     const previews = watch('POST', '/preview-slice')
@@ -5119,6 +5130,20 @@ describe('PrintPicker · Slicer defaults from the template (#1294)', () => {
     expect(value()).toHaveTextContent(/^by layer$/)
   })
 
+  // #9476 — History, an arranged output and an order item pass none: the dialog reads them.
+  it("reads them from the output's model when the caller passes none", async () => {
+    server.use(
+      http.get('/api/v1/models/:slug', ({ params }) =>
+        params['slug'] === output.slug ? HttpResponse.json({ slug: output.slug, name: 'Model', print_settings: SETTINGS }) : undefined,
+      ),
+    )
+    renderPicker()
+    await loaded()
+    await showAdvanced()
+    const list = await screen.findByRole('region', { name: 'Slicer defaults from this template' })
+    expect(within(list).getByText('ironing_type').nextElementSibling).toHaveTextContent('top')
+  })
+
   it('shows nothing for a template with none', async () => {
     renderPicker({ printSettings: {} })
     await loaded()
@@ -5170,6 +5195,24 @@ describe('PrintPicker · a sliced library file (#2671)', () => {
     expect(previews.urls).toEqual([])
     // #4433: a sliced file is never sliced again, so the pane offers no Reslice.
     expect(screen.queryByRole('button', { name: 'Reslice' })).toBeNull()
+  })
+
+  // #9476 — Quote is held for a sliced file, and the footer says why.
+  it('holds Quote for a sliced file and says why', async () => {
+    renderPage(
+      <PrintPicker
+        open
+        source={SLICED}
+        onClose={vi.fn()}
+        onRan={vi.fn()}
+        quote={{ orderId: 'o', itemId: 'i', filaments: {}, start: vi.fn() }}
+      />,
+    )
+    await loaded()
+    expect(await screen.findByTestId('footer-blocking')).toHaveTextContent(
+      'This file is sliced already, so it cannot be sliced again here.',
+    )
+    expect(screen.getByTestId('run-quote')).toBeDisabled()
   })
 
   it('never sends a remembered print sequence it does not show (#4970)', async () => {
@@ -5524,8 +5567,8 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     )
     const links = within(said).getAllByRole('link', { name: 'Settings' })
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
-      '/settings/library#projects',
-      '/settings/printing#printers',
+      '/settings/library/projects#projects',
+      '/settings/printers/printers#printers',
     ])
   })
 
@@ -5846,5 +5889,54 @@ describe('PrintPicker · the registry printer it names', () => {
     await loaded()
     await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(0))
     for (const body of checks.bodies) expect(body).not.toHaveProperty('printer')
+  })
+})
+
+/** #9480 — Print again: the dialog on a past print's file, seeded with what it chose. */
+describe('PrintPicker · Print again', () => {
+  function renderAgain(seed: Partial<PrintRunRequest>) {
+    return renderPage(
+      <PrintPicker open source={{ kind: 'output', output }} again={{ seed }} onClose={vi.fn()} onRan={vi.fn()} />,
+    )
+  }
+
+  it("opens on the print's choices and prints them", async () => {
+    const { bodies } = watch('POST', '/run')
+    const { user } = renderAgain({
+      printer_id: 1,
+      plate_id: 1,
+      copies: 1,
+      filament_plan: { slots: [{ slot_id: 1, spool_id: 21 }], force_colour_match: false, ids: 'sb' },
+      print_sequence: 'by object',
+      process_overrides: { wall_loops: '3' },
+    })
+    const dialog = await screen.findByRole('dialog', { name: 'Print again' })
+    expect(dialog).toHaveTextContent('It opens on what this print chose')
+    await loaded()
+
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+
+    expect(bodies[0]).toMatchObject({
+      printer_id: 1,
+      plate_id: 1,
+      filament_plan: { force_colour_match: false },
+      print_sequence: 'by object',
+      process_overrides: { wall_loops: '3' },
+    })
+  })
+
+  it('keeps the choices the print did not record', async () => {
+    const { bodies } = watch('POST', '/run')
+    const registry = watch('GET', '/printers', '/api/v1/printers')
+    const { user } = renderAgain({ printer_id: 1, plate_id: 1, copies: 1 })
+    await loaded()
+    await waitFor(() => expect(registry.answered).toBeGreaterThan(0))
+
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+
+    // No profiles recorded: the suggested Silk profile stays on, as a plain Print has it.
+    expect(bodies[0]).toMatchObject({ plate_id: 1, filament_profiles: ['silk-pla'] })
   })
 })

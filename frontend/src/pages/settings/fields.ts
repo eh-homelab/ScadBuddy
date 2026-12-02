@@ -6,6 +6,8 @@ import type { Settings, SettingsUpdate } from '../../api/types'
  */
 export type SectionId =
   | 'connection'
+  | 'server-address'
+  | 'bambuddy-sync'
   | 'printing'
   | 'print-watcher'
   | 'flow-answerers'
@@ -18,8 +20,10 @@ export type SectionId =
   | 'git-remote'
   | 'storefront-mail'
   | 'storefront-pricing'
+  | 'storefront'
   | 'preview'
   | 'diagnostics'
+  | 'live-updates'
   | 'administration'
 
 /** How a field is edited. Every value travels as a string in the form. */
@@ -175,13 +179,18 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'administration',
     kind: 'url',
   },
-  // #6262 Task 13 — the Filament section: the numbers a spool falls back on. Its sync choices
-  // (`filament_sync`) are laid out by hand in the section (`HAND_LAID`).
+  {
+    name: 'trace_url_template',
+    section: 'administration',
+    kind: 'url',
+  },
+  // How often Bambuddy's spools are pulled, beside the sync's directions (`HAND_LAID`).
   {
     name: 'spool_overlay_refresh_seconds',
-    section: 'filament',
+    section: 'bambuddy-sync',
     kind: 'seconds',
   },
+  // #6262 Task 13 — the Filament section: the numbers a spool falls back on.
   {
     name: 'filament_low_stock_pct',
     section: 'filament',
@@ -457,20 +466,78 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'diagnostics',
     kind: 'level',
   },
+  // #9591 — the live-update event log and sockets, on the Administration page.
   {
     name: 'event_log_retention_seconds',
-    section: 'diagnostics',
+    section: 'live-updates',
     kind: 'seconds',
   },
   {
     name: 'event_log_retention_rows',
-    section: 'diagnostics',
+    section: 'live-updates',
     kind: 'count',
+  },
+  // A JSON object of kind prefix to seconds (`values.ts` `toPatchValue`).
+  {
+    name: 'event_log_retention_kinds',
+    section: 'live-updates',
+    kind: 'text',
   },
   {
     name: 'realtime_sockets',
-    section: 'diagnostics',
+    section: 'live-updates',
     kind: 'count',
+  },
+  // #9591 — the storefront's visitors: design requests, idle carts and render limits.
+  {
+    name: 'storefront_requests_enabled',
+    section: 'storefront',
+    kind: 'bool',
+  },
+  {
+    name: 'storefront_draft_ttl_days',
+    section: 'storefront',
+    kind: 'count',
+  },
+  {
+    name: 'storefront_renders_per_minute',
+    section: 'storefront',
+    kind: 'count',
+  },
+  {
+    name: 'storefront_renders_per_day',
+    section: 'storefront',
+    kind: 'count',
+  },
+  {
+    name: 'storefront_render_concurrency',
+    section: 'storefront',
+    kind: 'count',
+  },
+  {
+    name: 'storefront_prepare_cap',
+    section: 'storefront',
+    kind: 'count',
+  },
+  // #9591 — the blob store's caps, beside the store choice.
+  {
+    name: 'store_max_total_bytes',
+    section: 'projects',
+    kind: 'bytes',
+    advanced: true,
+  },
+  {
+    name: 'store_max_count',
+    section: 'projects',
+    kind: 'count',
+    advanced: true,
+  },
+  // #9591 — a render worker's own disk cache.
+  {
+    name: 'worker_cache_max_bytes',
+    section: 'rendering',
+    kind: 'bytes',
+    advanced: true,
   },
 ]
 

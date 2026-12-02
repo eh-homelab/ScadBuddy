@@ -173,7 +173,7 @@ async def _in_tx[T](state: Any, fn: Callable[[psycopg.Connection[Any]], T]) -> T
 
 
 def _announce(state: Any, name: str) -> None:
-    """A committed change of the hosted plugin ``name``, told to Settings → Tools & plugins
+    """A committed change of the hosted plugin ``name``, told to Settings > Tools & plugins
     (#7460): the editor and the Packages row read it again, wherever it was made."""
     emit(state.events, PluginPackagesChanged(name=name))
 

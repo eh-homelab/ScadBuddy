@@ -22,6 +22,7 @@ from scadbuddy.bambuddy.prime_tower import (
     PrimeTowerChoice,
     file_tower_overrides,
     prime_tower_overrides,
+    slice_no_sparse,
     tower_asked,
 )
 from scadbuddy.bambuddy.print_run import PrintRunRequest
@@ -258,6 +259,49 @@ def test_a_file_that_states_no_tower_off_is_laid_out_as_before(
     assert replated == [False]
 
 
+def _replated_no_sparse(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Each ``no_sparse_layers`` the send lays a copy out with (:func:`replate_3mf`)."""
+    seen: list[bool] = []
+
+    def replate(payload: bytes, plate: Any, **kwargs: Any) -> bytes:
+        seen.append(kwargs.get("no_sparse_layers", False))
+        return replate_3mf(payload, plate, **kwargs)
+
+    monkeypatch.setattr(send, "replate_3mf", replate)
+    return seen
+
+
+def _state_no_sparse(path: Path) -> None:
+    with zipfile.ZipFile(path) as archive:
+        entries = {info.filename: archive.read(info.filename) for info in archive.infolist()}
+    settings = json.loads(entries["Metadata/project_settings.config"])
+    settings["wipe_tower_no_sparse_layers"] = "1"
+    entries["Metadata/project_settings.config"] = json.dumps(settings).encode()
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+
+
+@respx.mock
+def test_the_copy_keeps_the_keep_out_the_print_asks_for_not_the_files(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slice's process preset replaces the file's "No sparse layers" (every BBL
+    preset states "0"), so the copy is laid out with the keep-out only when the print
+    asks for it, as the print check judges it (``tower_check.chosen_tower``)."""
+    output_id = prepared(client, model)
+    rewrite_model(client, output_id, _state_no_sparse)
+    replated = _replated_no_sparse(monkeypatch)
+    routes()
+    preset_values(PRESET)
+
+    assert run_print(client, output_id, json=body()).status_code == 200
+    asked = {**body(), "prime_tower": {"enabled": True, "no_sparse_layers": True}}
+    assert run_print(client, output_id, json=asked).status_code == 200
+
+    assert replated == [False, True]
+
+
 @pytest.mark.parametrize(
     ("stated_off", "choice", "request_overrides", "wanted"),
     [
@@ -320,6 +364,26 @@ def test_the_analysis_judges_the_runs_tower(
     refuses."""
     tower = analysis_request(PrintRunRequest.model_validate({**body(), **extra})).prime_tower
     assert (None if tower is None else (tower.enabled, tower.no_sparse_layers)) == wanted
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"process_overrides": {"wipe_tower_no_sparse_layers": "0"}},
+        {"print_sequence": "by object"},
+        {"prime_tower": {"enabled": True, "no_sparse_layers": False}},
+        {"process_overrides": {"enable_prime_tower": "0"}},
+    ],
+)
+def test_the_analysis_judges_no_sparse_layers_as_the_send(extra: dict[str, Any]) -> None:
+    """Plate fit (SB4001) gets the run's print sequence and process overrides, so with
+    the template's "No sparse layers" it lays the tower out as the send does."""
+    run = PrintRunRequest.model_validate({**body(), **extra})
+    template = {"wipe_tower_no_sparse_layers": "1"}
+    analysis = analysis_request(run)
+    assert slice_no_sparse(analysis, template) == slice_no_sparse(run, template)
+    assert slice_no_sparse(analysis, template) is (extra == {})
 
 
 @pytest.mark.parametrize(

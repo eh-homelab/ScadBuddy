@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -48,6 +48,15 @@ describe('ActivityDrawer', () => {
     } as typeof settings)
   })
 
+  it('says the status, who started it and when in one line under the title', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-09T12:00:00Z') })
+    renderPage(<ActivityDrawer id="operation:o1" onClose={() => {}} />)
+    const meta = await screen.findByTestId('activity-meta')
+    expect(within(meta).getByText('Failed')).toBeInTheDocument()
+    expect(meta).toHaveTextContent('token:t1')
+    expect(meta).toHaveTextContent(/Started .*, took 30s/)
+  })
+
   it('Simple shows status, stages and the error in words; Advanced adds ids and raw JSON', async () => {
     const { user } = renderPage(<ActivityDrawer id="operation:o1" onClose={() => {}} />)
     expect(await screen.findByText('Failed')).toBeInTheDocument()
@@ -56,13 +65,50 @@ describe('ActivityDrawer', () => {
     expect(screen.queryByText(/op-model_import/)).toBeNull()
     await user.click(screen.getByRole('switch', { name: 'Advanced' }))
     expect(await screen.findByText(/op-model_import/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Temporal/ })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'op-model_import-1' })).toHaveAttribute(
       'href',
-      expect.stringContaining('op-model_import'),
+      expect.stringContaining('/workflows/op-model_import-1'),
     )
+    expect(screen.queryByText(/Temporal UI/)).toBeNull()
     // ScadBuddy's own tools' tier and disable tables are in the Remote MCP plugins section (#2171).
-    expect(screen.getByRole('link', { name: 'import_model' })).toHaveAttribute('href', '/settings/tools#remote')
-    expect(screen.getByText(/"url": "https:\/\/x"/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'import_model' })).toHaveAttribute('href', '/settings/tools/remote#remote')
+    expect(screen.getByText('"https://x"')).toBeInTheDocument()
+  })
+
+  it('links the trace through the template, and shows a malformed traceparent as text', async () => {
+    const id = '4bf92f3577b34da6a3ce929d0e0e4736'
+    setMockSettings({ ...mockSettings(), trace_url_template: 'https://g/explore?q={trace_id}' } as ReturnType<typeof mockSettings>)
+    seedActivity([failedImport({ traceparent: `00-${id}-00f067aa0ba902b7-01` })])
+    const { user, unmount } = renderPage(<ActivityDrawer id="operation:o1" onClose={() => {}} />)
+    await screen.findByText('Failed')
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    expect(await screen.findByRole('link', { name: id })).toHaveAttribute('href', `https://g/explore?q=${id}`)
+    unmount()
+
+    seedActivity([failedImport({ id: 'operation:o2', traceparent: 'nonsense' })])
+    renderPage(<ActivityDrawer id="operation:o2" onClose={() => {}} />)
+    await screen.findByText('Failed')
+    expect(screen.getByRole('switch', { name: 'Advanced' })).toBeChecked()
+    expect(await screen.findByText('nonsense')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'nonsense' })).toBeNull()
+  })
+
+  it('highlights JSON keys', async () => {
+    const { user } = renderPage(<ActivityDrawer id="operation:o1" onClose={() => {}} />)
+    await screen.findByText('Failed')
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    await screen.findByText('"https://x"')
+    expect(document.body.querySelector('[data-token="key"]')).not.toBeNull()
+  })
+
+  it('shows the facets as highlighted JSON in Advanced', async () => {
+    seedActivity([failedImport({ facets: { slug: 'box' } })])
+    const { user } = renderPage(<ActivityDrawer id="operation:o1" onClose={() => {}} />)
+    await screen.findByText('Failed')
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    const facets = await screen.findByRole('button', { name: 'Copy facets' })
+    const block = facets.parentElement!
+    expect(block.querySelector('[data-token="key"]')?.textContent).toBe('"slug"')
   })
 
   it('links a remote plugin tool to Remote MCP plugins', async () => {
@@ -70,7 +116,7 @@ describe('ActivityDrawer', () => {
     const { user } = renderPage(<ActivityDrawer id="operation:o1" onClose={() => {}} />)
     await screen.findByText('Failed')
     await user.click(screen.getByRole('switch', { name: 'Advanced' }))
-    expect(await screen.findByRole('link', { name: 'hindsight__recall' })).toHaveAttribute('href', '/settings/tools#remote')
+    expect(await screen.findByRole('link', { name: 'hindsight__recall' })).toHaveAttribute('href', '/settings/tools/remote#remote')
   })
 
   it('closes on Escape and returns focus', async () => {
@@ -122,6 +168,16 @@ describe('ActivityDrawer', () => {
     seedActivity([failedImport({ status: 'succeeded', detail: {} })])
     await live.signal('activity:operation:o1')
     expect(await screen.findByText('Succeeded')).toBeInTheDocument()
+  })
+
+  it('shows only the generic view for a kind with no renderer', async () => {
+    seedActivity([failedImport({ id: 'agent:a1', kind: 'agent.plugin_package_install' })])
+    renderPage(<ActivityDrawer id="agent:a1" onClose={() => {}} />)
+    expect(await screen.findByText('Fetch')).toBeInTheDocument()
+    expect(screen.getByText('could not fetch')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'How it was made' })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('img')).toBeNull()
   })
 
   it('treats an /api path as a same-origin anchor and drops an unsafe link', async () => {
