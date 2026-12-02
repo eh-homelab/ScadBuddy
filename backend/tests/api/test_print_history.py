@@ -2290,8 +2290,9 @@ def test_a_print_group_lists_its_one_print(client: TestClient, model: str) -> No
     items = client.get("/api/v1/prints", params={"group": "print:35"}).json()["items"]
 
     assert [item["archive_id"] for item in items] == [35]
-    other = client.get("/api/v1/prints", params={"group": "print:99"}).json()
-    assert other["items"] == []
+    unlinked = client.get("/api/v1/prints", params={"group": "print:99"})
+    assert unlinked.status_code == 200, unlinked.text
+    assert unlinked.json() == {"items": [], "next_cursor": None}
 
 
 @respx.mock
@@ -2323,3 +2324,25 @@ def test_a_group_with_a_slug_is_rejected(client: TestClient, other: dict[str, An
     response = client.get("/api/v1/prints", params={"group": "print:35", **other})
 
     assert response.status_code == 422, response.text
+
+
+@respx.mock
+def test_a_library_group_looks_for_reprints_made_inside_bambuddy(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As ``library_file_id`` does (#1755), so a stack and its copies agree."""
+    configure(client)
+    scans: list[int] = []
+
+    async def scan(_client: Any, _uploads: Any, _links: Any, file_id: int) -> None:
+        scans.append(file_id)
+
+    monkeypatch.setattr(print_history, "scan_library_by_hash", scan)
+    mock_bambuddy_lists()
+
+    for key in ("file:library:89", "family:library:90"):
+        assert client.get("/api/v1/prints", params={"group": key}).status_code == 200
+    assert client.get("/api/v1/prints", params={"library_file_id": 91}).status_code == 200
+    assert client.get("/api/v1/prints", params={"group": "file:output:abc"}).status_code == 200
+
+    assert scans == [89, 90, 91]

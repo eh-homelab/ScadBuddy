@@ -1105,11 +1105,15 @@ async def list_prints(
     subjects: list[PrintSubject] | None = None
     #: The one archive a ``print:`` group lists.
     only: int | None = None
+    #: The library file whose reprints made inside Bambuddy the first page looks for.
+    scanned_file = library_file_id
     if group is not None:
         try:
             key = parse_group_key(group)
         except ValueError as error:
             raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+        if key.kind == "library":
+            scanned_file = int(key.id)
         if key.kind == "print":
             only = int(key.id)
             owner = await links.linked(only)
@@ -1166,12 +1170,12 @@ async def list_prints(
             # leaves every library print out (#1663). The other filters can show
             # one, so they still link.
             await link_library_prints(client, links, uploads=uploads)
-            if library_file_id is not None:
+            if scanned_file is not None:
                 # A reprint made inside Bambuddy has no queue item of ScadBuddy's; only
                 # its hash names it (#1755), as an output's progress read finds one.
-                await scan_library_by_hash(client, uploads, links, library_file_id)
+                await scan_library_by_hash(client, uploads, links, scanned_file)
         while True:
-            wanted = min(limit, MAX_SCANNED - scanned)
+            wanted = 1 if only is not None else min(limit, MAX_SCANNED - scanned)
             batch = await links.page(limit=wanted, before=before, subjects=subjects)
             scanned += len(batch)
             date_from, date_to = _window(batch)
