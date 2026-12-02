@@ -30,6 +30,15 @@ describe('the Catalog tab', () => {
     expect((await listCatalog('materials')).some((row) => row.name === 'Wood')).toBe(false)
   })
 
+  it('shows the material finder over Materials only (#8071)', async () => {
+    const { user } = renderPage(<CatalogTab />)
+    await list('Materials')
+    expect(screen.getByRole('region', { name: 'Find a material' })).toBeInTheDocument()
+    await user.click(screen.getByRole('link', { name: 'Brands' }))
+    await list('Brands')
+    expect(screen.queryByRole('region', { name: 'Find a material' })).not.toBeInTheDocument()
+  })
+
   it('restores an archived row', async () => {
     const wood = await upsertCatalog('materials', { name: 'Wood' })
     await upsertCatalog('materials', { archived: true }, wood.id)
