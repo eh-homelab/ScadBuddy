@@ -143,7 +143,8 @@ public static class NfcVTag
 	/// <summary>
 	/// At a tap, the journal of a write to this tag that did not end: drops it when every block
 	/// holds its new bytes or every block its old ones, else writes the old bytes back and drops
-	/// it once they read back. Answers what it found, null when there is no journal.
+	/// it once they read back. Answers what it found (<see cref="JournalOutcome.StillTorn"/> when
+	/// the old bytes did not all read back, and the journal stays), null when there is no journal.
 	/// </summary>
 	public static JournalOutcome? Settle(Tag tag)
 	{
@@ -173,7 +174,7 @@ public static class NfcVTag
 				foreach (var w in NfcVMemory.Rollback(journal, now))
 					Send(v, NfcVMemory.Write(uid, w.Block, w.Old));
 				// Kept until every block reads back old: the next tap tries again.
-				if (NfcVMemory.Resolve(journal, Now()) != JournalOutcome.NotWritten) return outcome;
+				if (NfcVMemory.Resolve(journal, Now()) != JournalOutcome.NotWritten) return JournalOutcome.StillTorn;
 			}
 			Preferences.Remove(key);
 			Android.Util.Log.Info("ScadBuddyNfc", $"nfcv journal {hex} {outcome}");

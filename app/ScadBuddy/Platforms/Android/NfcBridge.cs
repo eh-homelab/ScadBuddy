@@ -405,9 +405,12 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			// below sees the tag as it was before it.
 			try
 			{
-				cacheStale = NfcVTag.Settle(tag) == JournalOutcome.Torn;
-				if (cacheStale && progress is null)
+				var settled = NfcVTag.Settle(tag);
+				cacheStale = settled is JournalOutcome.Torn or JournalOutcome.StillTorn;
+				if (progress is null && settled == JournalOutcome.Torn)
 					Toast("The tag's last weight write stopped part way. Its old weight is back.");
+				else if (progress is null && settled == JournalOutcome.StillTorn)
+					Toast("The tag's last weight write stopped part way, and its old weight did not go back. Tap the tag again.");
 			}
 			catch (Exception error)
 			{

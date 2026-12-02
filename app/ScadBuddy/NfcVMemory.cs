@@ -21,6 +21,11 @@ public enum JournalOutcome
 	NotWritten,
 	/// <summary>A mix: the write stopped part way, and the old bytes go back.</summary>
 	Torn,
+	/// <summary>
+	/// A torn write whose old bytes did not all read back after the rollback: the journal stays
+	/// for the next tap. Only <c>NfcVTag.Settle</c> gives it; <see cref="NfcVMemory.Resolve"/> never does.
+	/// </summary>
+	StillTorn,
 }
 
 /// <summary>
