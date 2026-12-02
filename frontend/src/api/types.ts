@@ -430,6 +430,8 @@ export type PrinterPatch = Schemas['PrinterPatch']
 export type PrintPath = PrinterRow['preferred_path']
 /** #3823 — a registry printer no run reaches natively, and the server's reasons why. */
 export type LanBlock = Schemas['LanBlock']
+export type VirtualTarget = Schemas['VirtualTarget']
+export type HandedOver = Schemas['HandedOver']
 export type DiscoveredPrinter = Schemas['DiscoveredPrinter']
 /** #4439, #4747 — the Bambuddy printer sync's summary, and what Bambuddy reports per row. */
 export type PrinterSyncResult = Schemas['PrinterSyncResult']
