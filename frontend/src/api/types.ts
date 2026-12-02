@@ -654,7 +654,7 @@ export type SliceQuoteRequest = Schemas['ItemSliceQuoteRequest']
  * sends the quote's own, so the body matches the background slice's; the server refuses
  * others (`requote_needed`), and a body with none prints with the quote's. `process_overrides`
  * (#2998) the same. The rack choice (#9476) is the dialog's; the server does not compare it. The tower, supports and
- * sequence (#9476) are compared as `choices` is. */
+ * sequence (#9476) are compared as `choices` is, and so are `accepted_fixes` (#9492): none sent applies the quote's. */
 export type OrderItemPrintRequest = Pick<
   RegistryRunRequest,
   | 'printer'
@@ -669,6 +669,7 @@ export type OrderItemPrintRequest = Pick<
   | 'prime_tower'
   | 'supports'
   | 'print_sequence'
+  | 'accepted_fixes'
 >
 export type OrderEstimate = Schemas['OrderEstimate']
 /** #5328, job cost spec §6.3 — `GET /orders/history/unit-cost`: the quote warning's history. */
