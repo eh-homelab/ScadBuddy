@@ -1223,6 +1223,26 @@ finite number above 0 and at most 1e6 g (`consumed.go` `fullWeightMax`), else th
 `block_size`, `aux_first_block`, `aux_last_block` and `writes` (`block`, `old_hex`,
 `new_hex`). No writes means that the tag already holds the weight. The write is not in the
 tag's history. With the area off, Python answers the route 404.
+`POST /api/v1/filament/tags/reads/slot` (`slot.go`, the same area, class `api`, #7905) records
+the tag that an AMS slot reports as a read. The body is `printer_id`, `ams_id` (0 to 253; the
+external holders have no AMS tray) and `tray_id` (0 to 3), at most 1 KiB, with no other member.
+Any other body is a 422 `slot_invalid`. Core reads the printer's `printer_reports` row (409
+`no_report` when there is none) and finds the tray in its `ams.ams[].tray[]` with the shape
+checks of `candidates.go` `traySeen`: it skips a unit or a tray of another shape (404
+`slot_not_found` when no tray matches). It cleans the tray's `tray_uuid` and `tag_uid`
+(`cleanTray`, `CleanUID`); 409 `no_tag` when both are empty. The tag is the tag of the tray
+UUID, else the tag of the UID (`filament_tag_uids`); 404 `tag_not_found` when neither names a
+tag. Then core appends one `filament_tag_reads` row: source `ams`, the caller's `actor`, the
+cleaned `uid` and `tray_uuid`, `printer_id`, `ams_id`, `tray_id`, and `decoded`. `decoded` holds
+`format` `ams_report`, `decoder_version` 1, `reported_at` (the report's `seen_at`), `bambu` (a
+JSON boolean, true when the tray reports a tray UUID), each of the tray's `tray_info_idx`,
+`tray_type`, `tray_sub_brands`, `tray_color`, `tray_weight`, `tray_diameter`,
+`nozzle_temp_min`, `nozzle_temp_max`, `tag_uid` and `tray_uuid` that is a string (cut to
+`slot.go` `slotTextMax` runes), and `remain` when it is a number. The route writes nothing
+else: no tag, no change to a tag's kind, no `raw_blob` and no blob hold. An AMS report gives no
+blocks, so a slot read has no dump: its `dump_key` is null, and its dump route answers 404
+`no_dump`. The answer is 201 with the one-read answer of the read history (below), so `id` is
+the new read's id. With the area off, Python has no such route.
 
 The area also serves the read history (#8271, `history.go`, `Reads.History`), class `api`, GET
 only: `/api/v1/filament/tags/{id}/reads` (a tag's `filament_tag_reads` rows, newest first, at most
