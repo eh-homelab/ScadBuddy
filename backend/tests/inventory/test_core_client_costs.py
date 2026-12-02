@@ -14,13 +14,15 @@ from uuid import UUID
 import pytest
 from temporalio.client import ActivityFailureError
 from temporalio.common import ActivityIDReusePolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, TimeoutType
+from temporalio.exceptions import TimeoutError as ActivityTimeout
 
 from scadbuddy.core.problems import ApiError
 from scadbuddy.inventory.core_client import (
     CostAnswer,
     CostQuery,
     CostRefusedError,
+    GoUnreachableError,
     NewestPrice,
 )
 from tests.support.inventory_core import FakeHandle, FakeTemporal, core
@@ -160,6 +162,30 @@ async def test_a_start_that_hangs_is_bounded_by_the_deadline() -> None:
 
     assert refused.value.status == 503
     assert refused.value.extensions["code"] == "inventory_unavailable"
+    assert not isinstance(refused.value, GoUnreachableError)
+
+
+async def test_a_run_that_timed_out_is_not_go_unreachable() -> None:
+    timed_out = ActivityFailureError(
+        cause=ActivityTimeout(
+            "schedule to close", type=TimeoutType.SCHEDULE_TO_CLOSE, last_heartbeat_details=[]
+        )
+    )
+    temporal = FakeTemporal(answers=[timed_out])
+
+    with pytest.raises(ApiError) as failed:
+        await core(temporal).costs([CostQuery(spool_ids=[A])])
+
+    assert failed.value.status == 503
+    assert not isinstance(failed.value, GoUnreachableError)
+
+
+async def test_temporal_out_of_reach_is_go_unreachable() -> None:
+    with pytest.raises(GoUnreachableError) as failed:
+        await core(FakeTemporal(refuse=True)).costs([CostQuery(spool_ids=[A])])
+
+    assert failed.value.status == 503
+    assert failed.value.extensions["code"] == "inventory_unavailable"
 
 
 def _point(offer: UUID, kg: str | None = "10.7000") -> dict[str, object]:

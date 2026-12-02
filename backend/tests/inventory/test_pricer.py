@@ -20,7 +20,7 @@ from scadbuddy.inventory.core_client import (
     NewestPrice,
     unavailable,
 )
-from scadbuddy.inventory.pricer import spool_pricer
+from scadbuddy.inventory.pricer import forget_go_down, spool_pricer
 
 
 def _point(offer: UUID) -> NewestPrice:
@@ -40,11 +40,17 @@ class Offers:
     """Go's newest points of ``priced``; ``None`` for any other offer."""
 
     def __init__(
-        self, priced: Sequence[UUID], *, down: bool = False, refuses: bool = False
+        self,
+        priced: Sequence[UUID],
+        *,
+        down: bool = False,
+        refuses: bool = False,
+        timed_out: bool = False,
     ) -> None:
         self.priced = set(priced)
         self.down = down
         self.refuses = refuses
+        self.timed_out = timed_out
         self.calls: list[list[UUID]] = []
         self.deadlines: list[timedelta | None] = []
 
@@ -52,7 +58,9 @@ class Offers:
         self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
     ) -> list[CostAnswer]:
         if self.down:
-            raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+            raise unavailable(
+                "ScadBuddy's costing service did not answer. Try again.", unreachable=True
+            )
         return []
 
     async def newest_prices(
@@ -62,8 +70,12 @@ class Offers:
         self.deadlines.append(schedule_to_close)
         if self.refuses:
             raise CostRefusedError(500, "the inventory activity failed: no queries")
-        if self.down:
+        if self.timed_out:
             raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+        if self.down:
+            raise unavailable(
+                "ScadBuddy's costing service did not answer. Try again.", unreachable=True
+            )
         return [_point(i) if i in self.priced else None for i in offer_ids]
 
 
@@ -117,3 +129,31 @@ async def test_go_refusing_offers_is_not_asked_again_in_the_request() -> None:
     await asyncio.to_thread(prices, [CostQuery(spool_ids=[uuid4()], grams=Decimal(1))])
 
     assert len(go.calls) == 1
+
+
+async def test_a_started_run_that_timed_out_is_not_remembered_by_other_pricers() -> None:
+    """One slow run is a 503 for its request, but the process's memo is for Go out of
+    reach: another pricer still asks Go."""
+    forget_go_down()
+    slow = Offers([], timed_out=True)
+    with pytest.raises(ApiError) as raised:
+        await asyncio.to_thread(spool_pricer(slow).newest, [uuid4()])
+    assert raised.value.status == 503
+    go = Offers([])
+
+    await asyncio.to_thread(spool_pricer(go).newest, [uuid4()])
+
+    assert len(go.calls) == 1
+
+
+async def test_go_unreachable_is_remembered_by_other_pricers() -> None:
+    forget_go_down()
+    with pytest.raises(ApiError):
+        await asyncio.to_thread(spool_pricer(Offers([], down=True)).newest, [uuid4()])
+    go = Offers([])
+
+    with pytest.raises(ApiError) as raised:
+        await asyncio.to_thread(spool_pricer(go).newest, [uuid4()])
+
+    assert raised.value.status == 503
+    assert go.calls == []
