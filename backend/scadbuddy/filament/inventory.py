@@ -57,7 +57,7 @@ from scadbuddy.filament.models import (
     TrayPlace,
     TrayView,
 )
-from scadbuddy.filament.presets import PoolSpoolPresets, effective_presets
+from scadbuddy.filament.presets import PoolSpoolPresets, effective_presets_of
 from scadbuddy.filament.spools import FilamentDefaults, FilamentSpoolStore
 from scadbuddy.filament.unknown_tray_rows import clear_on
 from scadbuddy.printers.models import PrinterRow
@@ -466,7 +466,7 @@ class FilamentInventory:
                 row["spool_id"]: row["bb_spool_id"]
                 for row in conn.execute("SELECT spool_id, bb_spool_id FROM filament_bb_links")
             }
-            presets = {spool.id: effective_presets(conn, spool.id) for spool in spools}
+            presets = effective_presets_of(conn, [spool.id for spool in spools])
         printers = {row.id: row for row in PrinterStore(self._pool, None).list()}
         places: dict[UUID, TrayPlace] = {}
         reported = self._reported(printers)

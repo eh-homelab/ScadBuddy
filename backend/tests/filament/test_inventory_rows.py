@@ -6,8 +6,10 @@ Bambuddy spool; and the reads that turn a Bambuddy spool id into an SB number
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
+import psycopg
 import pytest
 
 from scadbuddy.bambuddy.models import SpoolAssignment
@@ -216,6 +218,30 @@ def test_a_row_carries_its_spools_effective_presets(pg_pool: PgPool) -> None:
     assert [(p.nozzle_diameter, p.slicer_filament_name) for p in found.presets] == [
         ("0.4", "Generic PLA")
     ]
+
+
+def test_the_rows_read_every_spools_presets_in_one_pass(
+    pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prod's print check read the presets once per spool (trace
+    8ad693c3f43f04e0433be3f9c7ab1904: 142 spools, 546 SELECTs): one read of each preset
+    table, whatever the number of spools."""
+    spools = [_spool(pg_pool) for _ in range(3)]
+    statements: list[str] = []
+    execute = psycopg.Cursor.execute
+
+    def recording(self: psycopg.Cursor[Any], query: Any, *args: Any, **kwargs: Any) -> Any:
+        statements.append(query if isinstance(query, str) else repr(query))
+        return execute(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", recording)
+    rows = FilamentInventory(pg_pool).rows()
+    monkeypatch.undo()
+
+    assert set(spools) <= {row.spool.id for row in rows}
+    for table in ("filament_spool_presets", "filament_spool_type_presets"):
+        assert len([s for s in statements if f"FROM {table} " in s]) <= 1, table
+    assert len([s for s in statements if "FROM filament_spool_presets " in s]) == 1
 
 
 def test_a_spool_in_an_untyped_tray_is_loaded_there(pg_pool: PgPool) -> None:
