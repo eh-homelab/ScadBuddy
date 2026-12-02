@@ -253,3 +253,83 @@ func (h *harness) newTag() string {
 	// A tag needs a uid or a tray UUID (filament_tags' check); each test tag has its own.
 	return h.one("INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', 'TEST-' || gen_random_uuid()::text) RETURNING id::text").(string)
 }
+
+// readWithDecoded adds a read row of tag with decoded (a JSON string, or "" for none).
+func (h *harness) readWithDecoded(tag, decoded string) string {
+	h.t.Helper()
+	var d any
+	if decoded != "" {
+		d = decoded
+	}
+	return h.one(`INSERT INTO filament_tag_reads (tag_id, source, records, decoded)
+ VALUES ($1::uuid, 'phone', '[{"record_type":"text"}]'::jsonb, $2::jsonb) RETURNING id::text`, tag, d).(string)
+}
+
+func TestOneReadNamesItsTagKindAndTheSpoolThatHoldsIt(t *testing.T) {
+	h := newHarness(t)
+	status, answer := h.post(mifareRead(uidA, block0A+" "+shared))
+	if status != http.StatusOK {
+		t.Fatal(status, answer)
+	}
+	read := answer["tag_read_id"].(string)
+	tag := h.tagOf(uidA + "00000100")
+	spool := h.spool(nil)
+	number := h.one("SELECT number::bigint FROM filament_spools WHERE id = $1::uuid", spool).(int64)
+	h.exec("INSERT INTO filament_tag_bindings (tag_id, spool_id) VALUES ($1::uuid, $2::uuid)", tag, spool)
+	status, body, _ := h.history()("/api/v1/filament/tag-reads/" + read)
+	got := decodeJSON(t, body)
+	if status != http.StatusOK || got["tag_kind"] != "bambu_mifare" || got["bambu"] != true || got["records"] != nil {
+		t.Fatalf("%d %s", status, body)
+	}
+	held, ok := got["spool"].(map[string]any)
+	if !ok || held["id"] != spool || int64(held["number"].(float64)) != number {
+		t.Errorf("spool %v, want %v number %d", got["spool"], spool, number)
+	}
+}
+
+func TestAReadOfABambuDecodeIsBambuOnAnOtherTag(t *testing.T) {
+	h := newHarness(t)
+	get := h.history()
+	for decoded, want := range map[string]bool{
+		`{"guide_commit":"abc"}`:                         true,
+		`{"guide_commit":null}`:                          true,
+		`{"guide_commit":"abc","format":1}`:              true,
+		`{"guide_commit":"abc","bambu":"x","format":[]}`: true,
+		`{"format":"ams_report","bambu":true}`:           true,
+		`{"format":"ams_report","bambu":false}`:          false,
+		`{"format":"ams_report","bambu":"yes"}`:          false,
+		`{"format":1,"bambu":true}`:                      false,
+		`{"material_id":"GFA17"}`:                        false,
+	} {
+		read := h.readWithDecoded(h.newTag(), decoded)
+		status, body, _ := get("/api/v1/filament/tag-reads/" + read)
+		got := decodeJSON(t, body)
+		if status != http.StatusOK || got["tag_kind"] != "other" || got["bambu"] != want || (got["records"] == nil) != want {
+			t.Errorf("%s: %d %s", decoded, status, body)
+		}
+	}
+}
+
+func TestAnNDEFReadIsNotBambuAndKeepsItsRecords(t *testing.T) {
+	h := newHarness(t)
+	read := h.readWithDecoded(h.newTag(), "")
+	status, body, _ := h.history()("/api/v1/filament/tag-reads/" + read)
+	got := decodeJSON(t, body)
+	records, _ := got["records"].([]any)
+	if status != http.StatusOK || got["bambu"] != false || len(records) != 1 || got["spool"] != nil {
+		t.Errorf("%d %s", status, body)
+	}
+}
+
+func TestTheListRowsCarryNoTagFields(t *testing.T) {
+	h := newHarness(t)
+	tag := h.newTag()
+	h.readWithDecoded(tag, "")
+	status, body, _ := h.history()("/api/v1/filament/tags/" + tag + "/reads")
+	row := decodeJSON(t, body)["reads"].([]any)[0].(map[string]any)
+	for _, key := range []string{"tag_kind", "bambu", "spool"} {
+		if _, ok := row[key]; ok || status != http.StatusOK {
+			t.Errorf("list row has %s: %d %s", key, status, body)
+		}
+	}
+}

@@ -75,8 +75,13 @@ type tagRead struct {
 	AmsID        *int32          `json:"ams_id"`
 	TrayID       *int32          `json:"tray_id"`
 	JobID        *string         `json:"job_id"`
-	// The one-read route fills these three (withTag); the list leaves them empty.
-	TagKind string      `json:"tag_kind,omitempty"`
+}
+
+// oneTagRead is the answer of the one-read route: the read, its tag's kind, whether it is
+// Bambu and the spool that holds its tag.
+type oneTagRead struct {
+	tagRead
+	TagKind string      `json:"tag_kind"`
 	Bambu   bool        `json:"bambu"`
 	Spool   *boundSpool `json:"spool"`
 }
@@ -242,15 +247,16 @@ func (s *Reads) getRead(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.withTag(r.Context(), &one); err != nil {
+	answer := oneTagRead{tagRead: one}
+	if err := s.withTag(r.Context(), &answer); err != nil {
 		return nil, err
 	}
-	return one, nil
+	return answer, nil
 }
 
 // withTag sets one's TagKind, Bambu and Spool from its tag row and the tag's open binding. A
 // Bambu read has no records: its answer holds JSON null there.
-func (s *Reads) withTag(ctx context.Context, one *tagRead) error {
+func (s *Reads) withTag(ctx context.Context, one *oneTagRead) error {
 	var (
 		id     *string
 		number *int64
@@ -278,15 +284,19 @@ func isBambu(kind string, decoded json.RawMessage) bool {
 	if kind == "bambu_mifare" {
 		return true
 	}
-	var fields struct {
-		GuideCommit json.RawMessage `json:"guide_commit"`
-		Format      string          `json:"format"`
-		Bambu       bool            `json:"bambu"`
-	}
-	if len(decoded) == 0 || json.Unmarshal(decoded, &fields) != nil {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(decoded, &fields) != nil {
 		return false
 	}
-	return fields.GuideCommit != nil || (fields.Format == "ams_report" && fields.Bambu)
+	if _, ok := fields["guide_commit"]; ok {
+		return true
+	}
+	var (
+		format string
+		bambu  bool
+	)
+	return json.Unmarshal(fields["format"], &format) == nil && format == "ams_report" &&
+		json.Unmarshal(fields["bambu"], &bambu) == nil && bambu
 }
 
 // readImage answers a read's photo with its media type. 404 no_image for a read with no
