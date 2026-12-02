@@ -7,6 +7,7 @@ import {
   metricExportIntervalMs,
   metricsEndpoint,
   SERVICE_NAME,
+  metricsHeaders,
   temporalRuntimeOptions,
 } from '../src/telemetry/signals.js'
 
@@ -58,6 +59,16 @@ describe('telemetry signals', () => {
   it('gives the Temporal runtime no metrics without an endpoint', () => {
     expect(temporalRuntimeOptions({})).toEqual({ shutdownSignals: [] })
     expect(temporalRuntimeOptions({ ...base, OTEL_SDK_DISABLED: 'true' })).toEqual({ shutdownSignals: [] })
+  })
+
+  it('passes the metrics headers to the Temporal runtime, which does not read them itself', () => {
+    expect(metricsHeaders({ OTEL_EXPORTER_OTLP_HEADERS: 'x-shared=1' })).toEqual({ 'x-shared': '1' })
+    expect(
+      metricsHeaders({ OTEL_EXPORTER_OTLP_HEADERS: 'x-shared=1', OTEL_EXPORTER_OTLP_METRICS_HEADERS: 'x-scope-orgid=a%20b, x-two=2' }),
+    ).toEqual({ 'x-scope-orgid': 'a b', 'x-two': '2' })
+    expect(metricsHeaders({ OTEL_EXPORTER_OTLP_HEADERS: 'novalue,=x' })).toEqual({})
+    const options = temporalRuntimeOptions({ ...base, OTEL_EXPORTER_OTLP_METRICS_HEADERS: 'authorization=Bearer%20t' })
+    expect(options.telemetryOptions?.metrics).toMatchObject({ otel: { headers: { authorization: 'Bearer t' } } })
   })
 
   it('installs the Temporal runtime with cumulative OTLP/HTTP metrics named as the agent', () => {

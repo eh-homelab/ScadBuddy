@@ -6,14 +6,17 @@ import type { RuntimeOptions } from '@temporalio/worker'
 // Which OTLP signals are on, read from the standard OTEL_* variables, with no
 // OpenTelemetry SDK import: main.ts imports this for the Temporal runtime's
 // metrics (temporalRuntimeOptions), and setup.ts for the SDK's traces and
-// metrics. The rules are the Go services' (tools/go/telemetry/setup.go
-// `Endpoint`):
+// metrics. The variables are the Go services' (tools/go/telemetry/setup.go
+// `Endpoint`); a value that is not a URL turns metrics off here with one
+// warning, where Go hands it to its exporter, which then fails:
 //   OTEL_SDK_DISABLED=true             every signal off
 //   OTEL_TRACES_EXPORTER,              unset or a comma list that names otlp: on;
 //   OTEL_METRICS_EXPORTER              none: off; any other value: off, with a warning
 //   OTEL_EXPORTER_OTLP_METRICS_ENDPOINT the metrics URL as is; else
 //   OTEL_EXPORTER_OTLP_ENDPOINT        its base URL plus /v1/metrics; neither: metrics off
 //   OTEL_METRIC_EXPORT_INTERVAL        milliseconds between metric exports, default 60000
+//   OTEL_EXPORTER_OTLP_METRICS_HEADERS the metrics' request headers (`k=v,k2=v2`, each
+//   OTEL_EXPORTER_OTLP_HEADERS         URL-decoded); else the shared ones
 
 export const SERVICE_NAME = 'scadbuddy-agent'
 
@@ -82,10 +85,30 @@ export function metricExportIntervalMs(env: Env = process.env): number {
 }
 
 /**
+ * The metrics' request headers: OTEL_EXPORTER_OTLP_METRICS_HEADERS, else
+ * OTEL_EXPORTER_OTLP_HEADERS, as the OpenTelemetry exporters read them (a comma
+ * list of `key=value`, each part URL-decoded). The OTel JS exporter reads them
+ * itself; Temporal's Core does not, so temporalRuntimeOptions passes them on.
+ */
+export function metricsHeaders(env: Env = process.env): Record<string, string> {
+  const raw = present(env.OTEL_EXPORTER_OTLP_METRICS_HEADERS)
+    ? env.OTEL_EXPORTER_OTLP_METRICS_HEADERS
+    : env.OTEL_EXPORTER_OTLP_HEADERS
+  const headers: Record<string, string> = {}
+  for (const pair of (raw ?? '').split(',')) {
+    const at = pair.indexOf('=')
+    if (at <= 0) continue
+    const key = decodeURIComponent(pair.slice(0, at).trim())
+    if (key !== '') headers[key] = decodeURIComponent(pair.slice(at + 1).trim())
+  }
+  return headers
+}
+
+/**
  * The Temporal runtime's options (main.ts `Runtime.install`). With metrics on,
  * the SDK's own metrics (worker polls, task latencies, slots) go to the same
- * OTLP/HTTP URL, cumulative (Prometheus's OTLP receiver refuses delta), with
- * durations in seconds. Core puts its global tags on the metrics' resource
+ * OTLP/HTTP URL with the same headers (`metricsHeaders`), cumulative
+ * (Prometheus's OTLP receiver refuses delta), with durations in seconds. Core puts its global tags on the metrics' resource
  * (@temporalio/core-bridge 1.27.0 sdk-core `telemetry/otel.rs`
  * `default_resource`), so `service.name` and `service.instance.id` match the
  * resource setup.ts gives the agent's own signals.
@@ -93,6 +116,7 @@ export function metricExportIntervalMs(env: Env = process.env): number {
 export function temporalRuntimeOptions(env: Env = process.env, warn: (message: string) => void = warnOnce): RuntimeOptions {
   const url = metricsEndpoint(env, warn)
   if (!url) return { shutdownSignals: [] }
+  const headers = metricsHeaders(env)
   return {
     shutdownSignals: [],
     telemetryOptions: {
@@ -100,6 +124,7 @@ export function temporalRuntimeOptions(env: Env = process.env, warn: (message: s
         globalTags: { 'service.name': SERVICE_NAME, 'service.instance.id': os.hostname() },
         otel: {
           url,
+          ...(Object.keys(headers).length > 0 ? { headers } : {}),
           http: true,
           metricsExportInterval: metricExportIntervalMs(env),
           temporality: 'cumulative',
