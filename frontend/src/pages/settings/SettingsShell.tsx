@@ -258,9 +258,9 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
           </ul>
         </nav>
 
-        <div className="mx-auto max-w-2xl px-4 py-6">
+        <div className="mx-auto max-w-page px-4 py-6">
           <h1 className="font-heading text-xl font-semibold tracking-tight">Settings</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <p className="mt-1 max-w-prose text-sm text-muted-foreground">
             Each setting says where its value comes from. A value saved here beats the deployment&rsquo;s{' '}
             <span className="sb-num">SCADBUDDY_*</span> variable until it is reset. The API keys are stored on
             the server and never sent back to the browser.
@@ -298,16 +298,24 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
                 areaSections.length > 0 &&
                 areaSections.every((s) => s.hideWhenEmpty && collapse?.empty.has(s.id))
               return (
-                <div key={area.id} data-area={area.id} hidden={area.id !== target.area} className="space-y-4">
+                // #9469: the sections fill the width in columns of at least 36rem, each at most
+                // 48rem wide so a lone column keeps its line length. They stay in order row by
+                // row, so `sectionInView` still reads them top to bottom.
+                <div
+                  key={area.id}
+                  data-area={area.id}
+                  hidden={area.id !== target.area}
+                  className="grid grid-cols-[repeat(auto-fill,minmax(min(36rem,100%),1fr))] items-start gap-4 [&>*]:max-w-3xl"
+                >
                   {/* Announces the area on a switch; the page's h1 stays "Settings". */}
                   <h2 className="sr-only">{area.title}</h2>
                   {area.servedByAgent && down && (
-                    <p role="status" className="text-sm text-muted-foreground">
+                    <p role="status" className="col-span-full text-sm text-muted-foreground">
                       The assistant service is not answering: the settings it serves are hidden until it does.
                     </p>
                   )}
                   {nothingToShow && (
-                    <p role="status" className="text-sm text-muted-foreground">
+                    <p role="status" className="col-span-full text-sm text-muted-foreground">
                       Nothing here until the assistant service is set up.{' '}
                       <Link to="/settings/assistant#assistant-credentials" className="underline">
                         Status &amp; credentials
