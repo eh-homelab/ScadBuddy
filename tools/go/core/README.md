@@ -807,7 +807,9 @@ counted again.
 Each commit (a transcript chunk or a file) publishes the bus event `fleet.session_files`
 `{session_id, path, generation, uploaded_bytes}` on the topic `fleet:session:<session_id>`,
 after the commit. The realtime socket (`internal/realtime/fleet.go`) lets a person signed in
-themselves follow that topic for a session of theirs only, read at each subscribe; a token's or
+themselves follow that topic for a session of theirs only, read at each subscribe, and, while
+the person routes' `anonymous` entry is on ("The person class"), an anonymous socket from
+ScadBuddy's own origin the stored principal's sessions; a token's or
 a device's socket follows none. It counts against the same per-frame cap as a device call's
 topic (`MaxCallTopics`).
 
@@ -834,8 +836,11 @@ route that sets `PersonAlso`, and only when the request carries `X-ScadBuddy-Req
 route is a scriptless GET, so another site's page cannot act as it. The `fleet.transcripts` read
 routes (`Files.Public`'s reads) set `PersonAlso` too, and `fleet` `readers` takes their reader
 from `auth.FleetReader`: a person signed in themselves, their `transcripts` token, or that
-anonymous caller. `Resolver.AnonymousAs` reads the same two settings for a check that no gated route
-makes. Anyone who reaches core past the front
+anonymous caller. The realtime socket reads the same two settings with `Resolver.AnonymousAs`
+for an anonymous handshake whose `Origin` is ScadBuddy's own (a socket carries no request
+header; `realtime.Socket.anonymousReader`), and again at each `settings.changed` and resync,
+when a changed or withdrawn principal drops every `fleet:session:` topic it followed
+(`anonymousReaderLive`). Anyone who reaches core past the front
 door then has that principal's fleet powers; nothing else changes for an anonymous caller. The rule is `internal/auth/person.go` (`PassesPerson`, read by `WouldRefuse`), held to
 Python's `auth/routes.py` `would_refuse` by `backend/tests/fixtures/auth-vectors.json`
 (`person_also`). The gate reads the setting only for the caller of a route that sets
