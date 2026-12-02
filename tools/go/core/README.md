@@ -1227,7 +1227,10 @@ tag's history. With the area off, Python answers the route 404.
 The area also serves the read history (#8271, `history.go`, `Reads.History`), class `api`, GET
 only: `/api/v1/filament/tags/{id}/reads` (a tag's `filament_tag_reads` rows, newest first, at most
 `limit`, default 50, 1 to 200, those older than the read `before`; `{"reads": [...]}` without
-`decoded`; 404 `tag_not_found`), `/api/v1/filament/tag-reads/{id}` (one read with `decoded`; 404
+`decoded`; 404 `tag_not_found`), `/api/v1/filament/tag-reads/{id}` (one read with `decoded`, its tag's `tag_kind`, `bambu` and
+`spool` (`id`, `number`: the spool of the tag's open binding, else null); `bambu` is true when
+`tag_kind` is `bambu_mifare`, when `decoded` holds `guide_commit`, or when `decoded.format` is
+`ams_report` with `decoded.bambu` true (the owner, 2026-11-26), and then `records` is null; 404
 `tag_read_not_found`), `/api/v1/filament/tag-reads/{id}/image` (its photo, the `scan_image` blob
 `image_key` names, with its media type; scriptless, for an `<img>`; 404 `no_image`) and
 `/api/v1/filament/tag-reads/{id}/dump` (its `tag_dump` blob, as stored; 404 `no_dump`). A
