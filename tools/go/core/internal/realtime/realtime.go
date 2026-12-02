@@ -247,10 +247,16 @@ func (s *Socket) anonymousReader(r *http.Request, c auth.Caller) (string, bool) 
 }
 
 // ownOrigin says whether the handshake names an Origin and originAllowed takes it: a page on
-// ScadBuddy's own origin. A request with no Origin is not one (#9453).
+// ScadBuddy's own origin (#9453): the normalised Origin equals the public URL's origin or a
+// SCADBUDDY_ALLOWED_ORIGINS entry exactly. Unlike originAllowed it takes no loopback origin
+// but one those name, and no request without an Origin.
 func (s *Socket) ownOrigin(r *http.Request) bool {
 	values := r.Header["Origin"]
-	return len(values) > 0 && values[0] != "" && s.originAllowed(r)
+	if len(values) == 0 || values[0] == "" {
+		return false
+	}
+	norm, ok := normalisedOrigin(values[0])
+	return ok && s.namedOrigin(r, norm)
 }
 
 func (s *Socket) originAllowed(r *http.Request) bool {
@@ -266,6 +272,15 @@ func (s *Socket) originAllowed(r *http.Request) bool {
 	if host := hostOf(norm); host == "localhost" || host == "127.0.0.1" || host == "[::1]" {
 		return true
 	}
+	if s.namedOrigin(r, norm) {
+		return true
+	}
+	return s.refused(r, origin)
+}
+
+// namedOrigin says whether norm, a normalised origin, is the public URL's (the setting's
+// value, else SCADBUDDY_PUBLIC_URL) or one of SCADBUDDY_ALLOWED_ORIGINS.
+func (s *Socket) namedOrigin(r *http.Request, norm string) bool {
 	public := s.PublicURL
 	if stored, found, err := setting(r.Context(), s.Pool, "public_url"); err != nil {
 		slog.WarnContext(r.Context(), "could not read the public URL", "error", err.Error())
@@ -278,7 +293,7 @@ func (s *Socket) originAllowed(r *http.Request) bool {
 			return true
 		}
 	}
-	return s.refused(r, origin)
+	return false
 }
 
 func (s *Socket) refused(r *http.Request, origin string) bool {

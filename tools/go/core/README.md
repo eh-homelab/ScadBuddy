@@ -837,7 +837,8 @@ route is a scriptless GET, so another site's page cannot act as it. The `fleet.t
 routes (`Files.Public`'s reads) set `PersonAlso` too, and `fleet` `readers` takes their reader
 from `auth.FleetReader`: a person signed in themselves, their `transcripts` token, or that
 anonymous caller. The realtime socket reads the same two settings with `Resolver.AnonymousAs`
-for an anonymous handshake whose `Origin` is ScadBuddy's own (a socket carries no request
+for an anonymous handshake whose `Origin` is exactly the public URL's origin or a
+`SCADBUDDY_ALLOWED_ORIGINS` entry (`ownOrigin`; the socket's loopback shortcut does not apply; a socket carries no request
 header; `realtime.Socket.anonymousReader`), and again at each `settings.changed` and resync,
 when a changed or withdrawn principal drops every `fleet:session:` topic it followed
 (`anonymousReaderLive`). Anyone who reaches core past the front

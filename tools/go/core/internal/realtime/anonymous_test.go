@@ -45,12 +45,29 @@ func TestAnAnonymousSocketReadsTheStoredPrincipalsSessionsFromItsOwnOriginOnly(t
 	if reader, ok := handshake("https://sb.example"); reader != "alice" || !ok {
 		t.Fatalf("own origin: %q %v", reader, ok)
 	}
-	// Another site's page, or a handshake with no Origin, gets nothing.
-	for _, origin := range []string{"https://evil.example", ""} {
+	// Another site's page, a loopback page while the public URL is not loopback, or a
+	// handshake with no Origin, gets nothing.
+	for _, origin := range []string{"https://evil.example", "", "http://localhost:5173", "http://127.0.0.1",
+		"http://[::1]:8080", "https://sb.example:8443"} {
 		if reader, ok := handshake(origin); reader != "" || ok {
 			t.Fatalf("origin %q: %q %v", origin, reader, ok)
 		}
 	}
+	// An explicit SCADBUDDY_ALLOWED_ORIGINS entry is ScadBuddy's own.
+	s.AllowedOrigins = []string{"https://lan.sb.example"}
+	if reader, ok := handshake("https://lan.sb.example"); reader != "alice" || !ok {
+		t.Fatalf("allowed origin: %q %v", reader, ok)
+	}
+	s.AllowedOrigins = nil
+	// A loopback origin passes only when it is the public URL's, port included.
+	s.PublicURL = "http://localhost:8000"
+	if reader, ok := handshake("http://localhost:8000"); reader != "alice" || !ok {
+		t.Fatalf("loopback public URL: %q %v", reader, ok)
+	}
+	if _, ok := handshake("http://localhost:5173"); ok {
+		t.Fatal("another loopback port passed")
+	}
+	s.PublicURL = "https://sb.example"
 	// A signed-in or token caller never takes the stored principal.
 	r := httptest.NewRequest("GET", Path, nil)
 	r.Header.Set("Origin", "https://sb.example")
