@@ -326,18 +326,20 @@ public sealed record TapSettle(JournalOutcome? Outcome, bool Failed)
 /// </summary>
 public sealed class TapSettles<TTap> where TTap : class
 {
-	readonly object gate = new();
-	readonly ConditionalWeakTable<TTap, TapSettle> settled = new();
+	readonly ConditionalWeakTable<TTap, Lazy<TapSettle>> settled = new();
 
-	/// <summary>The settle of <paramref name="tap"/>: the kept one, else the one <paramref name="settle"/> runs now.</summary>
-	public TapSettle Once(TTap tap, Func<TapSettle> settle)
+	/// <summary>
+	/// The settle of <paramref name="tap"/>: the kept one, else the one <paramref name="settle"/> runs now.
+	/// The table finds a tap's entry without a wait; the settle runs in that entry's own
+	/// <see cref="Lazy{T}"/>, so one tap settles once and two taps never wait on each other. A settle
+	/// that throws is kept as a failed settle, so a tap never settles twice.
+	/// </summary>
+	public TapSettle Once(TTap tap, Func<TapSettle> settle) =>
+		settled.GetValue(tap, _ => new Lazy<TapSettle>(() => Run(settle), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+
+	static TapSettle Run(Func<TapSettle> settle)
 	{
-		lock (gate)
-		{
-			if (settled.TryGetValue(tap, out var kept)) return kept;
-			var now = settle();
-			settled.Add(tap, now);
-			return now;
-		}
+		try { return settle(); }
+		catch (Exception) { return new TapSettle(null, Failed: true); }
 	}
 }
