@@ -132,7 +132,9 @@ public static class NfcVTag
 						: "The tag did not answer the write. The write may not have finished: read the tag again.");
 			foreach (var w in plan.Writes)
 				if (!Block(v, uid, w.Block).AsSpan().SequenceEqual(w.New))
-					throw new NfcVError("NetworkError", "The tag did not read back what was written. Tap it again: the app puts its old weight back.");
+					throw new NfcVError("NetworkError", plan.Writes.Count > 1
+						? "The tag did not read back what was written. Tap it again: the app puts its old weight back."
+						: "The tag did not read back what was written. The write may not have finished: read the tag again.");
 			Preferences.Remove(key);
 			Android.Util.Log.Info("ScadBuddyNfc", $"nfcv wrote {hex} blocks={plan.Writes.Count}");
 			return plan.Writes.Count;
