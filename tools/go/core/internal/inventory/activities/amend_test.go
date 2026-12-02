@@ -288,11 +288,13 @@ func TestAnAmendedZeroCostLineNeedsItsValues(t *testing.T) {
 }
 
 // With its values an added $0 line's price point is the offer value, its type takes the cost
-// per kg, and its stock keeps cost 0.
+// per kg and names the price book row of its identity, and its stock keeps cost 0. No price
+// book row is written.
 func TestAnAmendedZeroCostLineTakesItsValues(t *testing.T) {
 	f := newFixture(t)
 	invoice, _ := microCenter(f)
 	gift := spoolType(f, "PLA-GLD", "Gold", 500)
+	book := bookRow(f, "PLA PLA-GLD", "#FF0000")
 	ream := item(f, "general_consumable", "A4 ream")
 	lines := linesOf(amend(f, invoice, giftAmend(gift, ream, zeroCost(2, 1250, "25.5"), zeroCost(3, 499, ""))))
 	if len(lines) != 3 {
@@ -303,10 +305,10 @@ func TestAnAmendedZeroCostLineTakesItsValues(t *testing.T) {
 			t.Fatalf("line %d: %v", i+2, pt)
 		}
 	}
-	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "<nil>" {
-		t.Fatalf("type %s, book %s", cost, book)
+	if cost, linked := typeCost(f, gift); cost != "25.5000" || linked != book {
+		t.Fatalf("type %s, book %s", cost, linked)
 	}
-	if n := count(f, "filaments"); n != 0 {
+	if n := count(f, "filaments"); n != 1 {
 		t.Fatalf("%d price book rows", n)
 	}
 	if got := costPerKgs(f, invoice); len(got) != 3 || got[2] != "0.0000" {

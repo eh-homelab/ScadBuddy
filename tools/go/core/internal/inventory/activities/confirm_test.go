@@ -1102,6 +1102,18 @@ func typeCost(f *fixture, typeID string) (string, string) {
 	return text(cost), text(book)
 }
 
+// bookRow inserts a price book row of the identity (material, colour; no subtype or brand,
+// opaque) at cost 30 and answers its id.
+func bookRow(f *fixture, material, colour string) string {
+	f.t.Helper()
+	var id string
+	if err := f.pool.QueryRow(context.Background(), `INSERT INTO filaments (material, colour, cost_per_kg, cost_source)
+		VALUES ($1, $2, 30, 'import') RETURNING id`, material, colour).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
 // giftInvoice is a bought spool line, a free spool of another type, a free ream of paper
 // and a free proposed spool type.
 func giftInvoice(f *fixture) (invoice map[string]any, white, gift string) {
@@ -1141,11 +1153,13 @@ func TestAZeroCostLineNeedsItsValues(t *testing.T) {
 }
 
 // With its values a $0 line's price point is the offer value, its type takes the person's
-// cost per kg, and its stock keeps cost 0. Go writes no price book row and names none: the
-// price book import does both. The bought line confirms as before.
+// cost per kg and names the price book row of its identity, else none, and its stock keeps
+// cost 0. Go writes no price book row: the price book import prices it. The bought line
+// confirms as before.
 func TestAZeroCostLineConfirmsWithItsValues(t *testing.T) {
 	f := newFixture(t)
 	invoice, white, gift := giftInvoice(f)
+	book := bookRow(f, "pla pla-gld", "#ff0000")
 	done := linesOf(f.call("inventory.InvoiceConfirm", 200, p("invoice_id", id(invoice)),
 		zeroBody(zeroCost(2, 1250, "25.5"), zeroCost(3, 499, ""), zeroCost(4, 2000, "20"))))
 	want := []string{"20.0000", "12.5000", "4.9900", "20.0000"}
@@ -1157,14 +1171,15 @@ func TestAZeroCostLineConfirmsWithItsValues(t *testing.T) {
 			t.Fatalf("line %d: %v", i+1, l)
 		}
 	}
-	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "<nil>" {
-		t.Fatalf("type %s, book %s", cost, book)
+	if cost, linked := typeCost(f, gift); cost != "25.5000" || linked != book {
+		t.Fatalf("type %s, book %s", cost, linked)
 	}
-	if cost, book := typeCost(f, str(done[3]["item_id"])); cost != "20.0000" || book != "<nil>" {
-		t.Fatalf("new type %s, book %s", cost, book)
+	if cost, linked := typeCost(f, str(done[3]["item_id"])); cost != "20.0000" || linked != "<nil>" {
+		t.Fatalf("new type %s, book %s", cost, linked)
 	}
-	if n := count(f, "filaments"); n != 0 {
-		t.Fatalf("%d price book rows", n)
+	if rows := jsonRows(f, `SELECT jsonb_build_object('cost', cost_per_kg::text, 'touched', updated_at > created_at)
+		FROM filaments`); len(rows) != 1 || rows[0]["cost"] != "30.0000" || rows[0]["touched"] != false {
+		t.Fatalf("%v", rows)
 	}
 	if cost, _ := typeCost(f, white); cost != "<nil>" {
 		t.Fatalf("a bought line's type took a cost: %s", cost)

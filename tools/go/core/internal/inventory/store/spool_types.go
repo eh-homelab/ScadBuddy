@@ -217,10 +217,10 @@ func resolveOrAdd(ctx context.Context, tx pgx.Tx, kind, name string, material *s
 
 // CreateSpoolType is types.py create_on for a proposed spool type body (models.py
 // SpoolTypeCreate), with its filament item. It answers the type's id, which is its item's
-// id. It writes no price book row and names none (filament_id stays null): the price book
-// import links and prices the type (orders/spool_import.py). A body that SpoolTypeCreate
-// refuses, a duplicate type or a catalog row that does not exist is refused, 409
-// spool_type_refused.
+// id. The type names the price book row of its identity, else none (linkBook); it writes
+// no price book row: the price book import prices the type (orders/spool_import.py). A
+// body that SpoolTypeCreate refuses, a duplicate type or a catalog row that does not exist
+// is refused, 409 spool_type_refused.
 func (Stock) CreateSpoolType(ctx context.Context, tx pgx.Tx, body json.RawMessage, by Actor) (string, error) {
 	var in spoolTypeIn
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -375,5 +375,28 @@ func (Stock) CreateSpoolType(ctx context.Context, tx pgx.Tx, body json.RawMessag
 		WHERE t.id = $1::uuid`, typeID, string(by)); err != nil {
 		return "", err
 	}
+	if err := linkBook(ctx, tx, typeID); err != nil {
+		return "", err
+	}
 	return typeID, nil
+}
+
+// linkBook is types.py _link_book with changed true: the type's filament_id becomes the id
+// of the price book row of its identity, else null. The identity is the type's material,
+// subtype and brand names, the #RRGGBB of its rgba and its alpha byte
+// (orders/store.py existing_filament). It reads the price book and writes only the type.
+func linkBook(ctx context.Context, tx pgx.Tx, typeID string) error {
+	var target *string
+	if err := tx.QueryRow(ctx, `SELECT (SELECT f.id FROM filaments f
+		WHERE upper(f.material) = upper(m.name) AND upper(coalesce(f.subtype, '')) = upper(coalesce(s.name, ''))
+		AND upper(coalesce(f.brand, '')) = upper(coalesce(b.name, '')) AND upper(f.colour) = upper(substr(t.rgba, 1, 7))
+		AND f.alpha = ('x' || substr(t.rgba, 8, 2))::bit(8)::int AND f.archived_at IS NULL ORDER BY f.alpha DESC, f.id LIMIT 1)
+		FROM filament_spool_types t JOIN filament_materials m ON m.id = t.material_id
+		LEFT JOIN filament_subtypes s ON s.id = t.subtype_id LEFT JOIN filament_brands b ON b.id = t.brand_id
+		WHERE t.id = $1::uuid`, typeID).Scan(&target); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE filament_spool_types SET filament_id = $2 WHERE id = $1::uuid
+		AND filament_id IS DISTINCT FROM $2`, typeID, target)
+	return err
 }
