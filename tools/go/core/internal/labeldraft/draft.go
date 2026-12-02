@@ -315,7 +315,7 @@ type picked struct {
 // pickType is the type a code names, else the best type of the material (and of the brand
 // and subtype, when they matched) whose colour name matches or whose colour is within
 // closeColour of rgba. Ties go to the label's weight, then the closer name, then the
-// closer colour. Types that still tie are the match's others (at most othersMax), and the
+// closer colour, each closer as shown (rounded as the match's score is). Types that still tie are the match's others (at most othersMax), and the
 // match is then not exact: the person chooses.
 func pickType(all []Type, codeType, material, brand, subtype *string, colourName string, rgba *string, weightG *float64) *picked {
 	if codeType != nil {
