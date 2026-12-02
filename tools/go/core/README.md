@@ -687,7 +687,9 @@ reads them on the `fleet-rotator` routes: the rescan read answers `commands`, th
 pending ones; `GET …/machines/{machine_id}/commands` lists them with no text; `POST
 …/commands/{id}/claim` moves a pending one to `claimed` and answers a send's text once, clearing
 it from the row (409 `not-pending` for any other; 409 `tmux-off`, and the command `failed`, when
-its setting went off meanwhile); `POST …/commands/{id}/result {result, reason, tmux_session}`
+its setting went off meanwhile; 403 `tmux-not-allowed`, and the command `failed`, when the person
+who asked no longer passes the person check: their token no longer registered the machine and
+`fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session}`
 records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`). An
 expired send's text is cleared at each enqueue and at each list of its machine.
 

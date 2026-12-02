@@ -224,6 +224,25 @@ func TestAClaimAfterTheSettingWentOffFailsTheCommand(t *testing.T) {
 		AND text IS NULL`), 1)
 }
 
+// A command another person queued while fleet_tmux_any_person was on is failed at the claim once
+// the setting is off: the claim checks again who asked, not only the kind's setting.
+func TestAClaimAfterAnyPersonWentOffFailsAnotherPersonsCommand(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	l.settingOn("fleet_tmux_any_person")
+	s := uuid()
+	l.inTmux(s)
+	id := l.sendText(l.person(bob), s, "hi").body["id"].(string)
+	mine := l.sendText(l.cookie, s, "mine").body["id"].(string)
+	l.sql(`DELETE FROM settings WHERE name = 'fleet_tmux_any_person'`)
+	got := l.rotator("POST", "/machines/"+machineID+"/commands/"+id+"/claim", "", 403)
+	expect(t, []any{got.body["reason"], got.body["text"]}, []any{"tmux-not-allowed", nil})
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE id = $1 AND state = 'failed'
+		AND reason = 'tmux-not-allowed' AND text IS NULL`, id), 1)
+	// The machine's own person's command still runs.
+	expect(t, l.rotator("POST", "/machines/"+machineID+"/commands/"+mine+"/claim", "", 200).body["text"], "mine")
+}
+
 func TestAnExpiredCommandIsNeitherListedNorClaimedAndLosesItsText(t *testing.T) {
 	l := newLogins(t)
 	l.settingOn("fleet_tmux_send")

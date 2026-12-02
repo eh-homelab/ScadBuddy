@@ -165,19 +165,25 @@ func mayCommand(ctx context.Context, tx pgx.Tx, id, principal, setting string) e
 	if !on {
 		return httpx.WithReason(http.StatusConflict, "the setting "+setting+" is off", "tmux-off")
 	}
-	if mine {
-		return nil
-	}
-	anyone, err := SettingOn(ctx, tx, TmuxAnyPersonSetting)
+	may, err := personMay(ctx, tx, mine)
 	if err != nil {
 		return err
 	}
-	if !anyone {
+	if !may {
 		return httpx.WithReason(http.StatusForbidden,
 			"your token did not register that machine: only its person gives it tmux commands, unless the setting "+
 				TmuxAnyPersonSetting+" is on", "tmux-not-allowed")
 	}
 	return nil
+}
+
+// personMay is whether a person may command a machine: mine (their token registered it) or
+// TmuxAnyPersonSetting is on.
+func personMay(ctx context.Context, tx pgx.Tx, mine bool) (bool, error) {
+	if mine {
+		return true, nil
+	}
+	return SettingOn(ctx, tx, TmuxAnyPersonSetting)
 }
 
 // enqueue writes a pending command for machine after it checked the queue's bound, and clears the
@@ -494,9 +500,10 @@ type claimed struct {
 }
 
 // claim moves one of the machine's pending commands to claimed and answers it with its text, once:
-// a command that is not pending, or expired, is 409 not-pending, and one whose kind's setting went
-// off since it was asked is failed with reason tmux-off and 409 tmux-off. So a command runs at
-// most once.
+// a command that is not pending, or expired, is 409 not-pending; one whose kind's setting went
+// off since it was asked is failed with reason tmux-off and 409 tmux-off; and one whose asker
+// (requested_by) no longer passes mayCommand's person check is failed with reason
+// tmux-not-allowed and 403 tmux-not-allowed. So a command runs at most once.
 func (s *tmuxCommands) claim(r *http.Request, p crud.Params) (any, error) {
 	machine, err := p.Match("machine_id", machinePattern)
 	if err != nil {
@@ -513,9 +520,12 @@ func (s *tmuxCommands) claim(r *http.Request, p crud.Params) (any, error) {
 			return err
 		}
 		var kind, state string
-		var fresh bool
-		err := tx.QueryRow(ctx, `SELECT kind, state, requested_at >= now() - $3::interval FROM fleet_machine_commands
-			WHERE id = $1 AND machine_id = $2 FOR UPDATE`, id, machine, commandAge).Scan(&kind, &state, &fresh)
+		var fresh, mine bool
+		err := tx.QueryRow(ctx, `SELECT c.kind, c.state, c.requested_at >= now() - $3::interval,
+				EXISTS (SELECT 1 FROM fleet_machines m JOIN personal_access_tokens k ON k.id = m.token_id
+					WHERE m.id = c.machine_id AND k.principal = c.requested_by)
+			FROM fleet_machine_commands c
+			WHERE c.id = $1 AND c.machine_id = $2 FOR UPDATE OF c`, id, machine, commandAge).Scan(&kind, &state, &fresh, &mine)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.WithReason(http.StatusNotFound, "this machine has no command of that id", "unknown-command")
 		}
@@ -538,6 +548,15 @@ func (s *tmuxCommands) claim(r *http.Request, p crud.Params) (any, error) {
 			// its own statement after this transaction (below).
 			return errTmuxOff
 		}
+		// Who asked is checked again too: the machine's owner may have changed, or
+		// TmuxAnyPersonSetting gone off, since the command was queued.
+		may, err := personMay(ctx, tx, mine)
+		if err != nil {
+			return err
+		}
+		if !may {
+			return errTmuxNotAllowed
+		}
 		var text *string
 		err = tx.QueryRow(ctx, `WITH old AS (SELECT text FROM fleet_machine_commands WHERE id = $1)
 			UPDATE fleet_machine_commands c SET state = 'claimed', claimed_at = now(), text = NULL
@@ -556,13 +575,24 @@ func (s *tmuxCommands) claim(r *http.Request, p crud.Params) (any, error) {
 		}
 		return nil, httpx.WithReason(http.StatusConflict, "the setting for this command went off since it was asked", "tmux-off")
 	}
+	if errors.Is(err, errTmuxNotAllowed) {
+		if _, werr := s.Pool.Exec(ctx, `UPDATE fleet_machine_commands SET state = 'failed', reason = 'tmux-not-allowed',
+			done_at = now(), text = NULL WHERE id = $1 AND state = 'pending'`, id); werr != nil {
+			return nil, werr
+		}
+		return nil, httpx.WithReason(http.StatusForbidden,
+			"the person who asked for this command may no longer give this machine tmux commands", "tmux-not-allowed")
+	}
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-var errTmuxOff = errors.New("tmux-off")
+var (
+	errTmuxOff        = errors.New("tmux-off")
+	errTmuxNotAllowed = errors.New("tmux-not-allowed")
+)
 
 // result records how a claimed command ended: {result: done|failed, reason, tmux_session}. It is
 // idempotent: the same result again changes nothing, and a command that is not claimed is 409.

@@ -141,3 +141,4 @@ session, which may run tools. The boundary is:
 | No fleetd poll in 5 minutes | the command reads as `expired`; its text is cleared |
 | Remote Control was still connected after the rotation | `/remote-control` opens its disconnect choice in that session; a person answers it with Send |
 | Setting turned off while a command waits | core refuses the claim (409 `tmux-off`), the command fails |
+| `fleet_tmux_any_person` turned off, or the machine's owner changed, while another person's command waits | core refuses the claim (403 `tmux-not-allowed`), the command fails |

@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils'
 /** The most characters a send types: core's `sendTextMax`. */
 export const SEND_TEXT_MAX = 8000
 
-/** Why fleetd did not run a command, by the reason code it reported (`tools/go/fleetd/internal/tmuxcmd`). */
+/** Why a command did not run, by the reason code fleetd reported (`tools/go/fleetd/internal/tmuxcmd`) or core's claim wrote (`tools/go/core/internal/fleet/tmux.go` `claim`). */
 const REASON_TEXT: Record<string, string> = {
   'not-in-tmux': 'the session is not in a tmux pane',
   'pane-gone': 'the tmux pane is gone',
@@ -25,6 +25,7 @@ const REASON_TEXT: Record<string, string> = {
   'outside-home': 'the directory is outside the home directory or is gone',
   'no-claude': 'Claude Code is not installed on the machine',
   'tmux-off': 'tmux commands are off on the machine or in Settings',
+  'tmux-not-allowed': 'the person who asked may no longer give this machine tmux commands',
 }
 
 /** A command's state as a short sentence, and the tone it shows in. */
