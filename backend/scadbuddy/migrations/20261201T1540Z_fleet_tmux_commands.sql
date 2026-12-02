@@ -13,8 +13,9 @@ ALTER TABLE fleet_rotations
 
 -- A person's command to one machine's fleetd: spawn (a new tmux session in dir) or send (text
 -- to a session's tmux pane). fleetd claims a pending command once, runs it, and reports the
--- result. text is a send's text: it is kept only until the claim (or the expiry), and
--- text_length and text_sha256 stay for the record. requested_by is the person (a principal).
+-- result. text is a send's text: the claim clears it; once the command has expired, the next
+-- command write (any machine) or the next list of its machine clears it. text_length and
+-- text_sha256 stay for the record. requested_by is the person (a principal).
 CREATE TABLE fleet_machine_commands (
     id uuid PRIMARY KEY,
     machine_id text NOT NULL REFERENCES fleet_machines ON DELETE CASCADE,
