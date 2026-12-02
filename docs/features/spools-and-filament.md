@@ -1031,7 +1031,10 @@ decodes the photo, records it as a scan (source `file`), and resolves each code.
 fills the label in place of the text the assistant read; a URL is answered as it is; a ScadBuddy
 code that names a spool answers `existing`. Each name is matched to the catalog with a fuzzy match,
 and a spool type of the matched material, brand and subtype is found by its colour. The answer
-shows each match with its score and the other rows to choose from.
+shows each match with its score and the other rows to choose from. When the label fits more than
+one spool type equally, the type match is not exact and lists the other types; the tool's
+description tells the assistant to show them. A second draft of the same photo by the same person
+soon after the first answers the same scan, so a retry records no second scan (#9511).
 
 Nothing makes the spool until the person says yes. The tool's description tells the assistant to
 show the draft, ask the person, and only then call `filament_spool_upsert` with the draft as its

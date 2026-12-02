@@ -2158,7 +2158,9 @@ const tools: Tool[] = [
       'colour. The answer: `draft` (the spool, as `fields` of filament_spool_upsert; null when no material matched), ' +
       "`matches` (each name's row, its `score` from 0 to 1, and `others` to choose from), `existing` (the spool that a " +
       'ScadBuddy code on the label names: it is in the inventory already), `codes`, `unmatched` (names no row matched) ' +
-      'and `scan_id`. This tool never makes a spool. Show the draft to the person and ask them to confirm it ' +
+      'and `scan_id`. When `matches.type` is not `exact` and lists `others`, the label fits those spool types too: ' +
+      'show them with the draft and ask which one it is. A second call with the same photo answers the same `scan_id`. ' +
+      'This tool never makes a spool. Show the draft to the person and ask them to confirm it ' +
       '(AskUserQuestion when you have it). Make the spool with filament_spool_upsert only after they say yes, with any ' +
       'change they ask for. Writes ScadBuddy only: a photo is kept as a scan.',
     input: z.object({

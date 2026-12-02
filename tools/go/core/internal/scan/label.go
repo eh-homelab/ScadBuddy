@@ -11,9 +11,17 @@ import (
 // labelCodesMax is the most code texts a label draft takes.
 const labelCodesMax = maxCodes
 
-// labelBodyMax bounds a label draft's body: its texts and up to labelCodesMax codes of
-// maxText bytes each.
-const labelBodyMax = 96 << 10
+// escapedMax is the most bytes JSON can write one character in: a character outside the
+// Basic Multilingual Plane as two \uXXXX escapes. The route counts a text's length in
+// characters, so a text it takes can be escapedMax times its length on the wire.
+const escapedMax = 12
+
+// labelBodyMax bounds a label draft's body from the longest body the route takes: up to
+// labelCodesMax codes of maxText characters, each with its quotes and comma; the label's
+// texts and the key; and room for the names, the numbers and white space. Each character
+// is counted at escapedMax bytes, so a body whose codes pass the validator gets its 422,
+// never a 413.
+const labelBodyMax = labelCodesMax*(maxText*escapedMax+3) + (4*128+32+128)*escapedMax + 16<<10
 
 // keyPattern is a scan_image blob's key.
 var keyPattern = regexp.MustCompile(`^` + Kind + `-[0-9a-f]{64}$`)
@@ -29,8 +37,9 @@ type LabelDraft struct {
 // labelDraft is POST /api/v1/scan/label-drafts (#8069): {label, codes?, key?}. label is what
 // the spool's label says, as the assistant read it; codes are code texts read elsewhere; key
 // is a scan_image blob of the label's photo, decoded and recorded as a scan (source file) as
-// POST /api/v1/scan/codes does. It answers a spool draft for the person to confirm and writes
-// no spool.
+// POST /api/v1/scan/codes does. A draft of the same photo by the same caller within
+// reuseWindow answers that scan again (Input.Reuse), so a retry records no second scan. It
+// answers a spool draft for the person to confirm and writes no spool.
 func (s *Scans) labelDraft(r *http.Request) (any, error) {
 	body, err := crud.ReadBody(r, "label", "codes", "key")
 	if err != nil {
@@ -59,7 +68,7 @@ func (s *Scans) labelDraft(r *http.Request) (any, error) {
 	var found []labeldraft.Code
 	answer := LabelDraft{}
 	if key != nil {
-		sc, err := s.Decode(ctx, *key, Input{Source: "file", Actor: actorOf(ctx)})
+		sc, err := s.Decode(ctx, *key, Input{Source: "file", Actor: actorOf(ctx), Reuse: true})
 		if err != nil {
 			return nil, err
 		}
