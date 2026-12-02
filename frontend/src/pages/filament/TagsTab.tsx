@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { TD, TH, when } from '../../components/filament/formClasses'
 import { KINDS } from '../../components/filament/tagKinds'
 import { EntityLink } from '../../components/filament/EntityLink'
+import { TagDumpView } from '../../components/filament/TagDumpView'
 import { FilamentSearchBox } from '../../components/filament/FilamentSearchBox'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { matchesSearch, parseSearch } from '../../lib/filamentSearch'
@@ -132,7 +133,7 @@ const keyOf = (tag: Pick<TagRow, 'tag_uid' | 'tray_uuid'>) => tag.tag_uid ?? tag
 /**
  * #6262 — the Tags tab: every RFID tag the spools have had, the spool each is on now, since
  * when, and whether it was taken over from another spool. A row opens the tag's history,
- * newest first. The kind and bound filters are in the URL, and so is the search (#7151):
+ * newest first, and the raw dump of a tag that has one (#8271). The kind and bound filters are in the URL, and so is the search (#7151):
  * `q=` finds a tag by its UID or tray UUID, as a reader prints it, or by its spool's number.
  */
 export function TagsTab() {
@@ -330,6 +331,8 @@ export function TagsTab() {
               </li>
             ))}
           </ul>
+          {/* #8271: the raw dump a complete read stored, as hex. */}
+          {open.raw_blob && <TagDumpView key={open.id} tagId={open.id} tagKey={keyOf(open)} />}
         </section>
       )}
     </div>

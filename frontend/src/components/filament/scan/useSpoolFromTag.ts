@@ -30,7 +30,8 @@ export function useSpoolFromTag(uid: string, records: NdefRecord[], draft: TagRe
     setFieldErrors(undefined)
     let spool = made
     try {
-      const properties = propertiesPatch(schema, {}, defined)
+      // The draft's own properties (a Bambu tag's colour_code, #8271) stay beside the person's.
+      const properties = { ...draft!.properties, ...propertiesPatch(schema, {}, defined) }
       spool ??= await createSpool(Object.keys(properties).length > 0 ? { ...draft!, properties } : draft!)
     } catch (cause) {
       const refused = fieldErrorsOf(cause)

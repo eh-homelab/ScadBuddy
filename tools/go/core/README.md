@@ -1034,7 +1034,12 @@ trailer, decodes the tag with `internal/bambutag`, stores the dump as a `tag_dum
 transaction finds or makes the tag by tray UUID and UID (`filament_tag_uids`), folds a UID-only
 tag of the same tray into it, and appends a `filament_tag_reads` row. Then it forwards a UID-only
 read to Python, which writes the last-seen, the bind and the answer, and adds `bambu`,
-`tag_read_id`, `dump_key` and, for a tag with no spool, `draft` and `candidates` (#8633). Any other body goes to Python
+`tag_read_id`, `dump_key` and, for a tag with no spool, `draft` and `candidates` (#8633).
+The draft carries the tag's Bambu colour code (#8271): core asks Python's `GET
+/api/v1/filament/bambu-colour-codes?fila_id=&rgba=` (the table is a file of the API's image)
+for the one code of the tag's material ID whose colours begin with the tag's colours, alpha
+dropped, and puts it in the draft's `properties.colour_code`, with the table's name as
+`colour_name`. Any answer but a 200 with a code leaves both out. Any other body goes to Python
 unchanged (with `image` and `location` taken off), and an answered tag gets its history row after
 and, when Python answers `bind_or_create`, `candidates` from Python's `decoded` material and
 `rgba` and its `draft` (#8472).
@@ -1072,6 +1077,12 @@ printer id, printer name and `TrayLabel` slot of the AMS tray that is the spool'
 null). A failed read of them is logged, and the answer has no `candidates`.
 `Reads.RecordMifare(ctx, body, actor, source)` is the same write for a Go caller (#8157). With
 the area off, Python answers a MIFARE read 503 `mifare_needs_core`.
+`GET /api/v1/filament/tags/{id}/dump` (class `api`, #8271) answers the tag's raw dump, the
+`tag_dump` blob its `raw_blob` names, as stored: JSON of the UID and the data blocks as hex
+(format `scadbuddy.mifare_classic_1k.v1`). It opens only that key, and only a blob of kind
+`tag_dump`: 404 `tag_not_found` for no tag, 404 `no_dump` for a tag with no dump (or a
+`raw_blob` that names another kind), 503 `store_not_configured` when the store is not S3. With
+the area off, Python has no such route (404).
 A body with a `read_id` that is not null (#8244) names a paired device's read in place of `uid`, `tag_type`,
 `records` and `mifare_blocks` (with any of them not null, or a `records` that is not empty, it is a 422 `device_read_invalid`, as is a photo read). Core loads the
 read (`devices.Store.OwnRead`: a read of a device the caller does not own is a 404

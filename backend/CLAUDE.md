@@ -1176,7 +1176,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The invoice import (#6267, plan `docs/superpowers/plans/2026-11-18-filament-invoice-import.md`):
   `colour_codes.py` (`ColourCodes`, Bambu Studio's `filaments_color_codes.json` read from
   `slicer_profiles_dir`/`BBL/filament/`, cached per process; `GET /filament/bambu-colour-codes?code=`
-  answers 404 for an unknown code and 503 for a missing table), the candidates (`GET
+  answers 404 for an unknown code and 503 for a missing table; with `fila_id` and `rgba` in place
+  of `code` it is `ColourCodes.find`, the one code of a Bambu tag's material ID and colours, which
+  core's tag draft asks for, #8271), the candidates (`GET
   /filament/invoices/{id}/candidates`, Go's: per line, the spools of its material and colour that
   no invoice line received, uncosted and costed), and `InvoicePatch.import_run_id` with the
   conditional `if_import_run_id`.
