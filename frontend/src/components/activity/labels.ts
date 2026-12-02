@@ -38,16 +38,3 @@ export function subjectLabel(subject: { value: string; label?: string | null }, 
   if (subject.value === 'library-files') return 'Library files'
   return subject.value
 }
-
-/** The quick time choices of the filter select; `value` follows `now-` in the URL's `from`. */
-export const SINCE_OPTIONS = [
-  { value: '24h', label: 'Last 24 hours' },
-  { value: '7d', label: 'Last 7 days' },
-  { value: '30d', label: 'Last 30 days' },
-] as const
-
-/**
- * #3747 — how many chips a filter group shows until its "Show more": every kind there
- * is, and every subject seen in the window, buried the list under its own filters.
- */
-export { CHIPS_SHOWN } from '../records/filterChips'

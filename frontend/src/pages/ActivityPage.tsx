@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { Loader2Icon } from "lucide-react";
 import { api } from "../api/client";
@@ -8,17 +8,22 @@ import type {
   ActivityPage as ActivityPageData,
 } from "../api/types";
 import { ActivityDrawer } from "../components/activity/ActivityDrawer";
-import { ActivityFilters } from "../components/activity/ActivityFilters";
 import { ActivityTable } from "../components/activity/ActivityTable";
 import { NeedsYouSection } from "../components/activity/NeedsYou";
+import { QueryBox } from "../components/activity/QueryBox";
+import { activityFields } from "../components/activity/queryFields";
+import { TimeRangePicker } from "../components/activity/TimeRangePicker";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  isActivityFiltered,
   parseActivityQuery,
   rangeParams,
-  type ActivityQuery,
+  splitList,
   toActivityParams,
 } from "../lib/activityQuery";
+import { queryFromText, textFromQuery } from "../lib/queryTokens";
+import type { TimeRange } from "../lib/timeRange";
 import { useAsync } from "../lib/useAsync";
 import { getRealtime } from "../lib/realtime";
 
@@ -164,11 +169,44 @@ export function ActivityPage() {
     };
   }, []);
 
-  const onChange = useCallback(
-    (next: ActivityQuery, options?: { typing?: boolean }) =>
-      setParams(toActivityParams(next), { replace: options?.typing === true }),
-    [setParams],
+  // The box's text as typed, with the URL it produced. Until that URL is shown (the router
+  // applies a navigation as a transition, after the text) and while it stays, the box shows
+  // the text as typed: a half-typed `status:` filters nothing, and the caret stays. Another
+  // URL (a link, back to another query, Clear) shows `textFromQuery`.
+  const [typed, setTyped] = useState<{ text: string; key: string; shown: boolean } | null>(null);
+  if (typed && !typed.shown && typed.key === key) setTyped({ ...typed, shown: true });
+  const boxText =
+    typed && (typed.key === key || !typed.shown) ? typed.text : textFromQuery(query);
+  // Memoized: the box re-reads an open list when its fields change identity.
+  const fields = useMemo(
+    () => activityFields(facets.data, splitList(query.kind)),
+    [facets.data, query.kind],
   );
+
+  function onText(text: string, { typing }: { typing: boolean }) {
+    // The facets that are keys are those of the kind the text selects; before the facets
+    // load, those the URL already holds.
+    const kinds = splitList(queryFromText(text, new Set(), query).kind);
+    const names = new Set(
+      facets.data
+        ? activityFields(facets.data, kinds).map((f) => f.key)
+        : Object.keys(query.facets),
+    );
+    const next = toActivityParams(queryFromText(text, names, query));
+    setTyped({ text, key: next.toString(), shown: false });
+    setParams(next, { replace: typing });
+  }
+
+  function onRange(range: TimeRange) {
+    const next = toActivityParams({ ...query, ...range });
+    setTyped((t) => t && { text: t.text, key: next.toString(), shown: false });
+    setParams(next);
+  }
+
+  function clear() {
+    setTyped(null);
+    setParams(new URLSearchParams());
+  }
 
   const held = older?.key === key ? older : null;
   const base = list.data?.items ?? [];
@@ -237,7 +275,30 @@ export function ActivityPage() {
         <h1 className="text-xl font-semibold tracking-tight">Activity</h1>
         {/* #6399 — everything waiting on the person (#4813: what an MCP client prepared among it). */}
         <NeedsYouSection />
-        <ActivityFilters query={query} facets={facets.data} onChange={onChange} />
+        <div
+          role="search"
+          aria-label="Activity filters"
+          className="flex flex-wrap items-center gap-2"
+        >
+          <div className="w-full min-w-0 sm:w-auto sm:flex-1">
+            <QueryBox
+              value={boxText}
+              fields={fields}
+              onChange={onText}
+              label="Search activity"
+              placeholder="Search, or key:value"
+            />
+          </div>
+          <TimeRangePicker
+            value={{ from: query.from, to: query.to }}
+            onChange={onRange}
+          />
+          {isActivityFiltered(query) && (
+            <Button type="button" variant="ghost" size="sm" onClick={clear}>
+              Clear
+            </Button>
+          )}
+        </div>
         {list.error ? (
           <p role="alert" className="text-[13px] text-warn">
             Could not load activity: {list.error.message}
