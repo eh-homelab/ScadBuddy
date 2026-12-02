@@ -105,6 +105,8 @@ func Routes(pool *pgxpool.Pool) []crud.Route {
 		{Method: "PUT", Path: "/channels/{name}/members/{session_id}", Handle: f.join},
 		{Method: "DELETE", Path: "/channels/{name}/members/{session_id}", Handle: f.leave},
 		{Method: "GET", Path: "/agents/{session_id}/channels", Handle: f.channels},
+		{Method: "GET", Path: "/channels", Handle: f.allChannels},
+		{Method: "GET", Path: "/channels/{name}/messages", Handle: f.channelMessages},
 		{Method: "POST", Path: "/messages", Handle: f.send, MaxBody: messageBodyMax},
 		{Method: "GET", Path: "/agents/{session_id}/inbox", Handle: f.inbox},
 		{Method: "PUT", Path: "/agents/{session_id}/cursor", Handle: f.rewind, MaxBody: smallBodyMax},
@@ -144,7 +146,7 @@ func notMember(channel string) error {
 // are the same rule, both held to tools/go/fleetchat/testdata/channel-vectors.json.
 const segmentPrefix = "~"
 
-// channelOf is a join's or leave's channel, from the path's {name} segment.
+// channelOf is a route's channel, from the path's {name} segment.
 func channelOf(p crud.Params) (string, error) {
 	loc := []string{"path", "name"}
 	name := p["name"]

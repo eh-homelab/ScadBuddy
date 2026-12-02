@@ -84,12 +84,12 @@ test.describe('print dialog', () => {
     })
     await expect(source).toHaveAttribute('target', '_blank')
 
-    // Its fix previews as a diff; every bundled fix still waits on a §3.2 item, so no Apply.
+    // Its fix previews as a diff that lands in the print's process settings.
     await overhang.getByRole('button', { name: 'Preview fix: Turn on supports' }).click()
     const fix = overhang.getByTestId('fix-preview-enable-support')
-    await expect(fix.getByTestId('change-enable_support')).toContainText('Derived process preset')
-    await expect(fix.getByTestId('fix-blockers')).toContainText('/local-presets/')
-    await expect(fix.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    await expect(fix.getByTestId('change-enable_support')).toContainText('Process settings')
+    await expect(fix.getByTestId('fix-blockers')).toHaveCount(0)
+    await expect(fix.getByRole('button', { name: 'Apply' })).toBeEnabled()
     await fix.getByRole('button', { name: 'Close' }).click()
 
     // Suppressed at a scope, with the reason a suppression requires.
@@ -118,7 +118,7 @@ test.describe('print dialog', () => {
 
     await dialog.getByRole('switch', { name: 'Advanced' }).click()
     await choose(page, dialog.getByLabel('Process'), '0.24mm Standard @BBL H2C')
-    await choose(page, dialog.getByLabel('Preset for slot 1'), 'Bambu ABS @BBL H2C')
+    await choose(page, dialog.getByLabel('Filament preset for slot 1'), 'Bambu ABS @BBL H2C')
     // High Flow is offered per side, and sliced as High Flow (#484): nothing says otherwise.
     await dialog.getByRole('radio', { name: 'Left High Flow' }).check()
     await expect(dialog.getByText(/slices this as Standard flow/)).toHaveCount(0)

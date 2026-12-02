@@ -747,6 +747,60 @@ def test_the_generic_confirm_answers_the_new_types(
     assert started == [[UUID(new_type)]]
 
 
+@pytest.mark.parametrize("prefix", [URL, "/api/v1/inventory"])
+def test_a_confirm_forwards_the_zero_cost_values(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """#9301: both confirm routes pass the $0 lines' values to Go as they came; a confirm
+    with none sends no body, as before."""
+    _fetches(monkeypatch)
+    made = answer("InvoiceConfirm")
+    go.temporal.answers += [done(200, made), done(200, made)]
+    zero = [
+        {"position": 2, "offer_value_minor": 1250, "type_cost_per_kg": "25.5"},
+        {"position": 3, "offer_value_minor": 499, "type_cost_per_kg": None},
+    ]
+
+    sent = client.post(
+        f"{prefix}/invoices/{made['id']}/confirm", json={"zero_cost": zero}, headers=press()
+    )
+    bare = client.post(f"{prefix}/invoices/{made['id']}/confirm", headers=press())
+
+    assert (sent.status_code, bare.status_code) == (200, 200), sent.text
+    first, second = go.temporal.starts
+    assert first.arg["body"] == {"zero_cost": zero}
+    assert second.arg["body"] is None
+
+
+@pytest.mark.parametrize("prefix", [URL, "/api/v1/inventory"])
+def test_a_zero_cost_line_without_values_is_gos_409(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    go.temporal.answers.append(
+        refusal(409, "zero_cost_line_needs_value", positions=[2, 3], type_cost_positions=[2])
+    )
+    refused = client.post(f"{prefix}/invoices/{MISSING}/confirm", headers=press())
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "zero_cost_line_needs_value"
+    assert (refused.json()["positions"], refused.json()["type_cost_positions"]) == ([2, 3], [2])
+
+
+@pytest.mark.parametrize("prefix", [URL, "/api/v1/inventory"])
+def test_a_zero_cost_entry_that_fits_no_line_stays_gos_422(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    """#9301: Go's 422 for a bad `zero_cost` entry names the lines in `positions`, not
+    `position`, so the confirm's rewrite of a line's 422 to a 409 leaves it a 422."""
+    go.temporal.answers.append(refusal(422, "bad_input", positions=[1, 3]))
+    refused = client.post(
+        f"{prefix}/invoices/{MISSING}/confirm",
+        json={"zero_cost": [{"position": 1, "offer_value_minor": 100}]},
+        headers=press(),
+    )
+    assert refused.status_code == 422, refused.text
+    assert (refused.json()["code"], refused.json()["positions"]) == ("bad_input", [1, 3])
+
+
 # -- the generic /inventory purchasing routes ---------------------------------------------
 
 INVENTORY = "/api/v1/inventory"
@@ -1294,6 +1348,37 @@ def test_a_missing_table_is_503(
     assert "nowhere" in refused.text
 
 
+def test_a_tags_material_and_colours_find_its_code(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#8271: core's tag draft asks by the tag's material ID and colours, alpha dropped."""
+    _table(client, monkeypatch, _profiles(tmp_path))
+    found = client.get(
+        f"{URL}/bambu-colour-codes",
+        params=[("fila_id", "GFA05"), ("rgba", "#FF0000FF"), ("rgba", "#0000ffff")],
+    )
+    assert found.status_code == 200, found.text
+    assert found.json()["code"] == "14500"
+    translucent = client.get(
+        f"{URL}/bambu-colour-codes", params={"fila_id": "GFA17", "rgba": "#F4EE2AFF"}
+    )
+    assert translucent.status_code == 200, translucent.text
+    assert translucent.json()["code"] == "13100"
+
+
+def test_a_tag_lookup_with_no_one_code_is_404_and_a_bad_one_422(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _table(client, monkeypatch, _profiles(tmp_path))
+    url = f"{URL}/bambu-colour-codes"
+    assert client.get(url, params={"fila_id": "GFA00", "rgba": "#123456FF"}).status_code == 404
+    assert client.get(url, params={"fila_id": "GFA00"}).status_code == 422
+    assert client.get(url, params={"rgba": "#000000FF"}).status_code == 422
+    assert client.get(url, params={"fila_id": "GFA00", "rgba": "nope"}).status_code == 422
+    five = [("fila_id", "GFA00")] + [("rgba", "#000000FF")] * 5
+    assert client.get(url, params=five).status_code == 422
+
+
 # -- the amend and the back-fill's review (#9006 K3, plan Task 10) ------------------------
 
 _AMEND = {"subtotal": "4159.92", "tax": "291.20", "shipping": "25", "total": "4476.12"}
@@ -1359,6 +1444,42 @@ def test_the_generic_amend_answers_gos_body(client: TestClient, go: Go) -> None:
     assert {key: sent[key] for key in _AMEND} == _AMEND
     assert sent["respread"] is False
     assert [{key: one[key] for key in line} for one in sent["lines"]] == [line]
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amend_forwards_the_zero_cost_values(client: TestClient, go: Go, prefix: str) -> None:
+    """#9301: both amend routes pass the $0 lines' values to Go; an amend with none sends no
+    `zero_cost`."""
+    made = answer("InvoiceAmend")
+    go.temporal.answers += [done(200, made), done(200, made)]
+    zero = [{"position": 2, "offer_value_minor": 1250, "type_cost_per_kg": "25.5"}]
+
+    sent = client.post(
+        f"{prefix}/invoices/{made['id']}/amend",
+        json=_AMEND | {"zero_cost": zero},
+        headers=press(),
+    )
+    bare = client.post(f"{prefix}/invoices/{made['id']}/amend", json=_AMEND, headers=press())
+
+    assert (sent.status_code, bare.status_code) == (200, 200), sent.text
+    first, second = go.temporal.starts
+    assert first.arg["body"]["zero_cost"] == zero
+    assert "zero_cost" not in second.arg["body"]
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amended_zero_cost_line_without_values_is_gos_409(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    go.temporal.answers.append(
+        refusal(409, "zero_cost_line_needs_value", positions=[2], type_cost_positions=[2])
+    )
+    refused = client.post(f"{prefix}/invoices/{MISSING}/amend", json=_AMEND, headers=press())
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["positions"]) == (
+        "zero_cost_line_needs_value",
+        [2],
+    )
 
 
 @pytest.mark.parametrize("prefix", [URL, INVENTORY])

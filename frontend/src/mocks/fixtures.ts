@@ -1155,6 +1155,8 @@ export const settingsDefaults = {
   filament_sync: { spools: 'bb_to_sb', weights: 'bb_to_sb', tags: 'bb_to_sb', presets: 'bb_to_sb', suppliers: 'off', locations: 'off' },
   filament_low_stock_pct: 20,
   filament_default_cost_per_kg: null,
+  price_book_spool_cost: 'average',
+  price_book_auto_update: true,
   // #7682 — the drift notice threshold.
   filament_weighing_drift_notice_g: 10,
   // #7684 — what counts as empty for the archive dialog's notices.
@@ -1295,6 +1297,21 @@ export const settings: Settings = {
   fleet_forget_any_machine: false,
   // #9297 — who may ask a fleet machine for a rescan; stored only, off by default.
   fleet_rescan_any_machine: false,
+  // #9444 — Pomerium's signed identity; stored only, off and unset by default.
+  front_door_identity: false,
+  front_door_issuer: null,
+  front_door_audience: null,
+  front_door_jwks_url: null,
+  front_door_people: [],
+  // #9412 — who else passes core's fleet person routes; stored only, nobody by default.
+  person_routes_also_allow: [],
+  // #9453 — the principal an anonymous caller acts as on those routes; stored only, none by default.
+  person_routes_anonymous_as: null,
+  // #9413 — fleetd's tmux switches; stored only, off by default.
+  fleet_remote_control_after_rotation: false,
+  fleet_tmux_spawn: false,
+  fleet_tmux_send: false,
+  fleet_tmux_any_person: false,
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,
   has_git_remote_token: false,

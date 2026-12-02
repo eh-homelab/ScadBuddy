@@ -185,6 +185,19 @@ class InvoiceConfirmed(InventoryInvoice):
     new_type_ids: list[UUID] = Field(default_factory=list)
 
 
+#: The confirm's and the amend's values for a $0 line; the filament contract's amend takes
+#: it too, so it lives there.
+ZeroCostValue = pm.ZeroCostValue
+
+
+class InvoiceConfirm(BaseModel):
+    """A confirm's body: the values of the invoice's $0 lines (`ZeroCostValue`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    zero_cost: list[ZeroCostValue] = Field(default_factory=list)
+
+
 class InvoiceList(BaseModel):
     invoices: list[pm.Invoice]
 
@@ -348,6 +361,7 @@ class InventoryInvoiceAmend(BaseModel):
     total: pm.Money | None = None
     lines: list[InvoiceLineInput] = Field(default_factory=list)
     respread: bool = False
+    zero_cost: list[ZeroCostValue] = Field(default_factory=list)
 
 
 class InventoryInvoiceAmended(InvoiceConfirmed):

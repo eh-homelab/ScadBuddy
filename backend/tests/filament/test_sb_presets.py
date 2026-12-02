@@ -4,6 +4,7 @@ Bambuddy owns."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Collection
 from pathlib import Path
@@ -146,6 +147,43 @@ async def test_a_binding_names_only_a_preset_that_exists(pg_pool: PgPool, tmp_pa
         (made, "PLA", "#FFFFFF", ["Bambu Lab H2C 0.4 nozzle"])
     ]
     assert await store.documents([made, 999]) == {made: doc}
+
+
+class _SlowBlobs(LocalBlobStore):
+    """A store whose every read waits, counting how many are under way at once."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.reading = 0
+        self.most = 0
+
+    async def read_file(self, key: str, name: str) -> bytes | None:
+        self.reading += 1
+        self.most = max(self.most, self.reading)
+        try:
+            await asyncio.sleep(0.01)
+            return await super().read_file(key, name)
+        finally:
+            self.reading -= 1
+
+
+async def test_documents_are_read_at_once_up_to_the_bound(pg_pool: PgPool, tmp_path: Path) -> None:
+    """A catalogue's first build asks for every preset (prod trace
+    6b77b64b35685cae2db4bf13074d41da: 123 cold reads one after another, 65 s): the store
+    reads them `DOCUMENT_READS` at a time, never one by one, never all at once."""
+    blobs = _SlowBlobs(tmp_path / "blobs")
+    docs: dict[int, dict[str, Any]] = {}
+    for n in range(sb_presets.DOCUMENT_READS * 2 + 1):
+        doc = _doc(f"P{n}")
+        key, sha256 = await keep_document(blobs, document_bytes(doc))
+        with pg_pool.connection() as conn, conn.transaction():
+            made = create_on(
+                conn, name=f"P{n}", source="manual", key=key, sha256=sha256, doc=doc, made_by="t"
+            )
+        docs[made] = doc
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    assert await store.documents([*docs, 999]) == docs
+    assert blobs.most == sb_presets.DOCUMENT_READS
 
 
 async def test_a_new_document_is_a_new_version_of_the_same_preset(

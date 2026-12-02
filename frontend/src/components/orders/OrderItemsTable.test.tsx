@@ -265,7 +265,7 @@ describe('OrderItemsTable · unit price', () => {
     expect(within(drawer).getByTestId('quote-from-slice')).toBeDisabled()
   })
 
-  it('shows an item still rendering for Slice… after a reload, and offers no second (#6324)', async () => {
+  it('shows an item still rendering for Quote from a slice… after a reload, and offers no second (#6324)', async () => {
     const at = new Date().toISOString()
     const subject = `order_item:${ITEM_DRAFT}`
     const draft = state.items.find((i) => i.id === ITEM_DRAFT)
@@ -551,24 +551,24 @@ describe('OrderItemsTable · the items card (#4955)', () => {
     expect(screen.getByTestId(`item-source-${ITEM_DRAFT}`)).toHaveTextContent(/^(model|output)$/)
   })
 
-  it("offers a draft item's actions, and opens the drawer at its quote with Slice…", async () => {
+  it("offers a draft item's actions, and opens the drawer at its quote with Quote from a slice…", async () => {
     const { user } = render(ORDER_DRAFT)
     await screen.findByRole('heading', { name: 'ORD-2026-3' })
     await user.click(within(row(ITEM_DRAFT)).getByRole('button', { name: 'Row actions' }))
     const names = (await screen.findAllByRole('menuitem')).map((m) => m.textContent)
-    expect(names).toEqual(['Open details', 'Slice…', 'Duplicate', 'Delete item'])
-    await user.click(screen.getByRole('menuitem', { name: 'Slice…' }))
+    expect(names).toEqual(['Open details', 'Quote from a slice…', 'Duplicate', 'Delete item'])
+    await user.click(screen.getByRole('menuitem', { name: 'Quote from a slice…' }))
     // #4673: the drawer opens at the item's print setups, with the slice dialog on top.
     expect(await screen.findByRole('dialog', { name: 'Quote from a slice' })).toBeInTheDocument()
     const drawer = screen.getByRole('dialog', { name: 'Name Keychain', hidden: true })
     expect(within(drawer).getByTestId('item-section-quote')).toBeInTheDocument()
   })
 
-  it('opens the slice dialog again on a second Slice… of the open item (#4673)', async () => {
+  it('opens the slice dialog again on a second Quote from a slice… of the open item (#4673)', async () => {
     const { user } = render(ORDER_DRAFT)
     await screen.findByRole('heading', { name: 'ORD-2026-3' })
     await user.click(within(row(ITEM_DRAFT)).getByRole('button', { name: 'Row actions' }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Slice…' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Quote from a slice…' }))
     const slicing = await screen.findByRole('dialog', { name: 'Quote from a slice' })
     // Beside the assistant the dialogs are not modal (#798): Cancel by its click.
     fireEvent.click(await within(slicing).findByRole('button', { name: 'Cancel', hidden: true }))
@@ -578,7 +578,7 @@ describe('OrderItemsTable · the items card (#4955)', () => {
     // Beside the drawer the row's menu stays reachable (#798).
     const trigger = within(row(ITEM_DRAFT)).getByRole('button', { name: 'Row actions', hidden: true })
     fireEvent.keyDown(trigger, { key: 'Enter' })
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Slice…', hidden: true }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Quote from a slice…', hidden: true }))
     expect(await screen.findByRole('dialog', { name: 'Quote from a slice', hidden: true })).toBeInTheDocument()
   })
 
@@ -600,7 +600,7 @@ describe('OrderItemsTable · the items card (#4955)', () => {
       const { user } = render(ORDER_DRAFT)
       await screen.findByRole('heading', { name: 'ORD-2026-3' })
       await user.click(within(row(ITEM_DRAFT)).getByRole('button', { name: 'Row actions' }))
-      await user.click(await screen.findByRole('menuitem', { name: 'Slice…' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Quote from a slice…' }))
       await screen.findByRole('dialog', { name: 'Name Keychain' })
       await waitFor(() => expect(scrolled).toContain('item-section-quote'))
       await user.keyboard('{Escape}')
@@ -633,7 +633,7 @@ describe('OrderItemsTable · the items card (#4955)', () => {
       const { user } = render(ORDER_DRAFT)
       await screen.findByRole('heading', { name: 'ORD-2026-3' })
       await user.click(within(row(ITEM_DRAFT)).getByRole('button', { name: 'Row actions' }))
-      await user.click(await screen.findByRole('menuitem', { name: 'Slice…' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Quote from a slice…' }))
       await screen.findByRole('dialog', { name: 'Name Keychain' })
       await waitFor(() => expect(scrolled).toContain('item-section-quote'))
       scrolled.length = 0

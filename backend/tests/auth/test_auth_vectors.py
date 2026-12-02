@@ -30,6 +30,7 @@ from starlette.websockets import WebSocketDisconnect
 from scadbuddy.auth import check
 from scadbuddy.auth.check import auth_check, refusal
 from scadbuddy.auth.component import AUTH
+from scadbuddy.auth.front_door import HEADER as FRONT_DOOR_HEADER
 from scadbuddy.auth.gate import SESSION_COOKIE, AuthGate
 from scadbuddy.auth.models import (
     ANONYMOUS,
@@ -48,6 +49,8 @@ from scadbuddy.auth.store import SessionStore
 from scadbuddy.core.metrics import Metrics
 from scadbuddy.core.problems import install_problem_handlers
 from scadbuddy.core.settings import Settings
+from tests.auth.front_door_vectors import LIVE as FRONT_DOOR_LIVE
+from tests.auth.front_door_vectors import front_door_vectors, vector_front_door
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS, PgPool
 
 pytestmark = pytest.mark.requires_postgres
@@ -298,6 +301,26 @@ CALLER_CASES: list[tuple[str, dict[str, str]]] = [
         "a malformed credential hides the cookie",
         {"authorization": f"Bearer {C['agent']}=", "cookie": f"{COOKIE}={S['live']}"},
     ),
+    # Pomerium's signed identity (#9444), with the front door's test settings and keys.
+    ("the front door's identity", {FRONT_DOOR_HEADER: FRONT_DOOR_LIVE}),
+    (
+        "a live session wins over the front door",
+        {FRONT_DOOR_HEADER: FRONT_DOOR_LIVE, "cookie": f"{COOKIE}={S['delegated']}"},
+    ),
+    (
+        "a revoked session leaves the front door",
+        {FRONT_DOOR_HEADER: FRONT_DOOR_LIVE, "cookie": f"{COOKIE}={S['revoked']}"},
+    ),
+    (
+        "a token wins over the front door",
+        {FRONT_DOOR_HEADER: FRONT_DOOR_LIVE, "authorization": f"Bearer {P['read']}"},
+    ),
+    (
+        "a malformed token hides the front door",
+        {FRONT_DOOR_HEADER: FRONT_DOOR_LIVE, "authorization": f"Bearer {P['read']}x"},
+    ),
+    ("a forged front door header", {FRONT_DOOR_HEADER: FRONT_DOOR_LIVE[:-2] + "AA"}),
+    ("an unsigned front door header", {FRONT_DOOR_HEADER: FRONT_DOOR_LIVE.rsplit(".", 1)[0] + "."}),
 ]
 
 #: The callers of the mode cases, as request headers.
@@ -353,6 +376,7 @@ REFUSE_CALLERS = {
     "person-login": Person(_session("login")),
     "person-delegated": Person(_session("delegated")),
     "person-break_glass": Person(_session("break_glass")),
+    "person-front_door": Person(_session("front_door")),
     "token-read": PersonalToken("0000000000000001", f"user:{ISSUER}#alice", "read"),
     "token-write": PersonalToken("0000000000000002", f"user:{ISSUER}#alice", "write"),
     "token-fleet": PersonalToken("0000000000000006", f"user:{ISSUER}#alice", "fleet"),
@@ -512,6 +536,7 @@ def _caller_vectors(pool: PgPool) -> list[dict[str, Any]]:
         sessions=lambda: SessionStore(pool),
         credentials=lambda: ServiceCredentialStore(pool),
         tokens=lambda: PersonalTokenStore(pool),
+        front_door=vector_front_door,
     )
     cases = []
     for name, headers in CALLER_CASES:
@@ -553,8 +578,11 @@ def _mode_vectors(pool: PgPool, monkeypatch: pytest.MonkeyPatch) -> list[dict[st
     parts: dict[Any, Any] = {AUTH: SimpleNamespace(would_refuse=WouldRefuse(metrics))}
     settings = SimpleNamespace(auth_mode="off")
     app = FastAPI(dependencies=[Depends(auth_check)])
+    # `person_routes_also_allow` at its default (#9412); `person_also` holds it set.
     app.state.scadbuddy = SimpleNamespace(
-        settings=settings, components=SimpleNamespace(get=lambda key: parts[key])
+        settings=settings,
+        components=SimpleNamespace(get=lambda key: parts[key]),
+        settings_store=SimpleNamespace(get=lambda _setting: []),
     )
 
     async def answer() -> dict[str, bool]:
@@ -576,6 +604,7 @@ def _mode_vectors(pool: PgPool, monkeypatch: pytest.MonkeyPatch) -> list[dict[st
         sessions=lambda: SessionStore(pool),
         credentials=lambda: ServiceCredentialStore(pool),
         tokens=lambda: PersonalTokenStore(pool),
+        front_door=vector_front_door,
     )
     client = TestClient(app)
 
@@ -646,6 +675,38 @@ def _would_refuse_vectors() -> dict[str, Any]:
     return {
         "callers": {name: describe(c) for name, c in REFUSE_CALLERS.items()},
         "columns": ["class", "caller", "method", "request_header", "header_needed", "reason"],
+        "rows": rows,
+    }
+
+
+#: The values of `person_routes_also_allow` (#9412) the `person_also` rows take.
+PERSON_ALSO_SETS: list[list[str]] = [
+    [],
+    ["delegated"],
+    ["write_token"],
+    ["delegated", "write_token"],
+]
+
+
+def _person_also_vectors() -> dict[str, Any]:
+    """The `person` class with the setting `person_routes_also_allow` at each value: the
+    callers of `would_refuse`'s rows, by name."""
+    rows = []
+    for also in PERSON_ALSO_SETS:
+        for name, caller in REFUSE_CALLERS.items():
+            for method in ("GET", "post"):
+                for request_header in (False, True):
+                    reason = would_refuse(
+                        "person",
+                        caller,
+                        request_header=request_header,
+                        header_needed=True,
+                        method=method,
+                        person_also=also,
+                    )
+                    rows.append([also, name, method, request_header, reason])
+    return {
+        "columns": ["person_also", "caller", "method", "request_header", "reason"],
         "rows": rows,
     }
 
@@ -737,9 +798,11 @@ def test_the_shared_vectors(pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch) ->
         "mode_callers": MODE_CALLERS,
         "modes": _mode_vectors(pg_pool, monkeypatch),
         "would_refuse": _would_refuse_vectors(),
+        "person_also": _person_also_vectors(),
         "refusals": _refusal_vectors(),
         "mode_settings": _mode_settings(monkeypatch),
         "metric": _metric(),
+        "front_door": front_door_vectors(),
     }
     text = _dump(doc)
     assert json.loads(text) == json.loads(json.dumps(doc))

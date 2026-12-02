@@ -14,6 +14,12 @@ type MarginView = Pick<Costs, 'margin_minor' | 'margin_percent' | 'margin_state'
 
 const PART: Record<string, string> = { prints: 'prints', labour: 'labour', parts: 'parts' }
 const FIGURE: Record<string, string> = { grams: 'grams', seconds: 'time', filament: 'filament price', machine: 'machine rate' }
+/** #9301: what priced an attempt's filament, as its tag and the tag's tooltip. */
+const FILAMENT_BASIS: Record<NonNullable<AttemptCost['filament_basis']>, { text: string; title: string }> = {
+  spools: { text: 'spools', title: 'From the spools that printed it' },
+  quote: { text: 'quote', title: 'At the quote’s price per gram' },
+  book: { text: 'price book', title: 'At the price book’s cost per kg' },
+}
 
 /** A loss row is red, a thin one amber; an unknown one is never tinted as safe. */
 export function marginTint(state: MarginView['margin_state']): string {
@@ -59,7 +65,20 @@ function AttemptLine({ a, money }: { a: AttemptCost; money: (minor: number) => s
   const figures: ReactNode[] = [
     a.grams != null ? `${a.grams} g` : null,
     a.seconds != null ? formatDuration(a.seconds) : null,
-    a.filament_minor != null ? `filament ${money(a.filament_minor)}` : null,
+    a.filament_minor != null ? (
+      <Fragment key="filament">
+        filament {money(a.filament_minor)}
+        {a.filament_basis && (
+          <>
+            {' ('}
+            <span title={FILAMENT_BASIS[a.filament_basis].title} className="cursor-help underline decoration-dotted underline-offset-2">
+              {FILAMENT_BASIS[a.filament_basis].text}
+            </span>
+            {')'}
+          </>
+        )}
+      </Fragment>
+    ) : null,
     a.machine_minor != null ? (
       <Fragment key="machine">
         machine {money(a.machine_minor)}

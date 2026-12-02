@@ -116,7 +116,7 @@ func TestTheConfigNeedsAnAddressAndHasItsDefaults(t *testing.T) {
 		DevicesQueue: "d"}) {
 		t.Fatalf("%+v %v", c, err)
 	}
-	if _, err := Client(c, nil); err != nil {
+	if _, err := Client(c, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }

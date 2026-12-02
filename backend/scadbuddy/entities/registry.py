@@ -146,8 +146,10 @@ def repoint_entity(conn: Conn, kind: str, gone: str, kept: str, by: Actor) -> No
         "UPDATE entity_links SET entity_id = %s WHERE entity_id = %s", (ids[kept], ids[gone])
     )
     conn.execute(
-        "INSERT INTO entity_properties (entity_id, key, value, source, updated_at, updated_by)"
-        " SELECT %s, key, value, source, updated_at, updated_by FROM entity_properties"
+        "INSERT INTO entity_properties"
+        " (entity_id, key, value, source, updated_at, updated_by, unit, method, basis)"
+        " SELECT %s, key, value, source, updated_at, updated_by, unit, method, basis"
+        " FROM entity_properties"
         " WHERE entity_id = %s ON CONFLICT (entity_id, key) DO NOTHING",
         (ids[kept], ids[gone]),
     )

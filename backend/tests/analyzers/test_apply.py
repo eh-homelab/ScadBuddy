@@ -113,6 +113,23 @@ def test_a_fix_that_no_longer_holds_refuses_the_print(
     assert stale.startswith(DECISION_ID) and reason in stale
 
 
+def test_a_process_fix_lands_in_the_requests_process_overrides() -> None:
+    request = _request().model_copy(
+        update={"process_overrides": {"enable_support": "0", "wall_loops": "3"}}
+    )
+    changes = [
+        change("process_overrides", "enable_support", "1", sources=[SOURCE]),
+        change("process_overrides", "outer_wall_speed", 50, sources=[SOURCE]),
+    ]
+    assert all(item.verified for item in changes)
+    amended = amend(request, changes)
+    assert amended.process_overrides == {
+        "enable_support": "1",
+        "outer_wall_speed": "50",
+        "wall_loops": "3",
+    }
+
+
 def test_an_unverified_target_is_refused_never_dropped() -> None:
     changes = [
         change("print_options", "timelapse", True, sources=[SOURCE]),

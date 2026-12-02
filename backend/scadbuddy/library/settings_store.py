@@ -53,6 +53,7 @@ from typing import (
     get_args,
     get_origin,
 )
+from urllib.parse import urlsplit
 
 from psycopg import Connection
 from psycopg.rows import DictRow
@@ -71,6 +72,8 @@ from pydantic import (
     model_validator,
 )
 
+from scadbuddy.auth.front_door import FrontDoorSettings, ascii_lower
+from scadbuddy.auth.routes import PersonAlso
 from scadbuddy.bambuddy.models import (
     DEFAULT_ALGORITHM,
     NozzleChoice,
@@ -565,6 +568,45 @@ class StoredSettings(BambuddyIds):
     #: reads the row on every request (`tools/go/core/internal/fleet/rescan.go` `request`, 403
     #: `rescan-not-allowed` while off).
     fleet_rescan_any_machine: bool = False
+    #: #9444: whether a request with no session is a person when Pomerium's signed identity
+    #: header verifies (`auth/front_door.py`; Go's `internal/auth/frontdoor.go`). Off by
+    #: default. It takes effect only with the issuer, the audience and the JWKS URL set,
+    #: and passes only the emails ``front_door_people`` lists (``email`` or
+    #: ``email=principal``). A person's to change (`api/settings.py`).
+    front_door_identity: bool = False
+    front_door_issuer: str | None = None
+    front_door_audience: str | None = None
+    front_door_jwks_url: str | None = None
+    front_door_people: list[str] | None = None
+    #: #9412: the callers besides a person signed in themselves that pass core's fleet
+    #: ``person`` routes (`auth/routes.py` ``PERSON_ALSO``). Empty by default: a person signed
+    #: in themselves only. Read by core only, for a route that sets ``auth.Route.PersonAlso``
+    #: (`tools/go/core/internal/auth/person.go` ``PersonAlsoSetting``). A person's to change
+    #: (`api/settings.py`).
+    person_routes_also_allow: list[PersonAlso] | None = None
+    #: #9453: the principal an anonymous caller acts as on core's fleet routes while
+    #: ``person_routes_also_allow`` names ``anonymous``. ``None`` or empty lets no anonymous
+    #: caller through. Read by core only (`tools/go/core/internal/auth/person.go`
+    #: ``PersonAnonymousAsSetting``). Never the client's: the settings route stores the
+    #: principal of the person who turns ``anonymous`` on (`api/settings.py`).
+    person_routes_anonymous_as: str | None = None
+    #: #9413: whether fleetd types /remote-control into a rotated config dir's tmux sessions.
+    #: Off by default. Stored only: fleetd reads it at start and at each rescan
+    #: (`tools/go/core/internal/fleet/files.go` `settings`). Only a person changes it.
+    fleet_remote_control_after_rotation: bool = False
+    #: #9413: whether a person may ask a fleet machine for a new tmux session. Off by default.
+    #: Stored only: core reads the row on every request and claim
+    #: (`tools/go/core/internal/fleet/tmux.go`, 409 `tmux-off` while off). Only a person
+    #: changes it.
+    fleet_tmux_spawn: bool = False
+    #: #9413: whether a person may send text to a fleet machine's tmux session: remote code
+    #: execution on the machine by design. Off by default; stored only, read as
+    #: `fleet_tmux_spawn`. Only a person changes it.
+    fleet_tmux_send: bool = False
+    #: #9413: whether every person may spawn and send on any fleet machine. Off by default: only
+    #: the person whose token registered a machine does (`tmux.go` `mayCommand`, 403
+    #: `tmux-not-allowed`). Only a person changes it.
+    fleet_tmux_any_person: bool = False
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -950,6 +992,37 @@ class SettingsPatch(BaseModel):
     fleet_forget_any_machine: bool | None = None
     #: #9297: whether every person may ask any fleet machine for a rescan; ``null``: the default.
     fleet_rescan_any_machine: bool | None = None
+    #: #9444: Pomerium's signed identity; ``null`` puts each back to its default (off,
+    #: unset, nobody). A person's to change.
+    front_door_identity: bool | None = None
+    front_door_issuer: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=253)]
+        | None
+    ) = None
+    front_door_audience: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=253)]
+        | None
+    ) = None
+    front_door_jwks_url: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048)] | None
+    ) = None
+    front_door_people: list[Annotated[str, StringConstraints(max_length=512)]] | None = Field(
+        default=None, max_length=50
+    )
+    #: #9412: the callers besides a person signed in themselves that pass core's fleet
+    #: ``person`` routes; ``null`` or ``[]`` puts back the default (none). A person's to change.
+    person_routes_also_allow: list[PersonAlso] | None = Field(default=None, max_length=4)
+    #: #9453: the principal an anonymous caller acts as on core's fleet routes. The settings
+    #: route drops a value sent here and stores the principal of the person who turns
+    #: ``anonymous`` on (`api/settings.py` ``_person_routes_by_a_person``).
+    person_routes_anonymous_as: (
+        Annotated[str, StringConstraints(pattern=r"^[\x21-\x7e]{0,300}$")] | None
+    ) = None
+    #: #9413: the fleet's tmux switches; ``null``: the default (off). Only a person sets them.
+    fleet_remote_control_after_rotation: bool | None = None
+    fleet_tmux_spawn: bool | None = None
+    fleet_tmux_send: bool | None = None
+    fleet_tmux_any_person: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )
@@ -1058,6 +1131,8 @@ class SettingsPatch(BaseModel):
     filament_sync: FilamentSync | None = None
     filament_low_stock_pct: int | None = Field(default=None, ge=0, le=100)
     filament_default_cost_per_kg: Decimal | None = Field(default=None, ge=0)
+    price_book_spool_cost: Literal["average", "newest"] | None = None
+    price_book_auto_update: bool | None = None
     filament_weighing_drift_notice_g: int | None = Field(default=None, ge=0, le=100000)
     filament_weighing_finished_left_g: int | None = Field(default=None, ge=0, le=100000)
     filament_drying_temp_c: int | None = Field(default=None, ge=1, le=150)
@@ -1176,10 +1251,48 @@ class SettingsPatch(BaseModel):
     def _server_url(cls, url: str | None) -> str | None:
         return None if url is None else server_url(url)
 
+    @field_validator("front_door_jwks_url")
+    @classmethod
+    def _jwks_url(cls, url: str | None) -> str | None:
+        if url is None:
+            return None
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+            raise ValueError("the JWKS URL must be an https URL without credentials")
+        return url
+
+    @field_validator("front_door_people")
+    @classmethod
+    def _front_door_people(cls, entries: list[str] | None) -> list[str] | None:
+        """Each ``email`` or ``email=principal``, the email in lower case, once each."""
+        if entries is None:
+            return None
+        out: dict[str, str] = {}
+        for entry in entries:
+            email, sep, principal = entry.partition("=")
+            email = ascii_lower(email.strip())
+            principal = principal.strip()
+            if "@" not in email or any(c.isspace() for c in email):
+                raise ValueError(f"{email!r} is not an email address")
+            if sep and (not principal or any(c.isspace() for c in principal)):
+                raise ValueError(f"the principal for {email} is empty or has a space")
+            out[email] = f"{email}={principal}" if principal else email
+        return list(out.values())
+
     @field_validator("flow_answerers")
     @classmethod
     def _answerers_once(cls, rules: list[str] | None) -> list[str] | None:
         return None if rules is None else list(dict.fromkeys(rules))
+
+    @field_validator("person_routes_also_allow")
+    @classmethod
+    def _person_also_once(cls, also: list[PersonAlso] | None) -> list[PersonAlso] | None:
+        return None if also is None else sorted(set(also))
+
+    @field_validator("person_routes_anonymous_as")
+    @classmethod
+    def _anonymous_as_or_none(cls, principal: str | None) -> str | None:
+        return principal or None
 
     @field_validator("profile_fetch_nozzles")
     @classmethod
@@ -1261,6 +1374,12 @@ PUBLIC_URL: Setting[str | None] = Setting("public_url")
 DEFAULT_PLATE: Setting[str | None] = Setting("default_plate")
 LAN_REQUIRE_PLATE_CLEAR: Setting[bool] = Setting("lan_require_plate_clear")
 LAN_QUEUE_WHEN_BUSY: Setting[bool] = Setting("lan_queue_when_busy")
+FRONT_DOOR_IDENTITY: Setting[bool] = Setting("front_door_identity")
+FRONT_DOOR_ISSUER: Setting[str | None] = Setting("front_door_issuer")
+FRONT_DOOR_AUDIENCE: Setting[str | None] = Setting("front_door_audience")
+FRONT_DOOR_JWKS_URL: Setting[str | None] = Setting("front_door_jwks_url")
+FRONT_DOOR_PEOPLE: Setting[list[str] | None] = Setting("front_door_people")
+PERSON_ROUTES_ALSO_ALLOW: Setting[list[PersonAlso] | None] = Setting("person_routes_also_allow")
 
 
 @dataclass(frozen=True)
@@ -2127,3 +2246,16 @@ def _solid_concurrency(values: Mapping[str, Any], defaults: Settings) -> int:
     except ValueError:
         return defaults.solid_concurrency
     return int(value)
+
+
+def front_door_settings(store: SettingsStore) -> FrontDoorSettings:
+    """The settings `auth/front_door.py` `FrontDoor` reads (#9444), from the cache while
+    the store follows its listener."""
+    people: list[str] | None = store.get(FRONT_DOOR_PEOPLE)
+    return FrontDoorSettings(
+        enabled=store.get(FRONT_DOOR_IDENTITY),
+        issuer=store.get(FRONT_DOOR_ISSUER),
+        audience=store.get(FRONT_DOOR_AUDIENCE),
+        jwks_url=store.get(FRONT_DOOR_JWKS_URL),
+        people=tuple(people or ()),
+    )

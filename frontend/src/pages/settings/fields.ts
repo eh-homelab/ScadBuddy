@@ -204,6 +204,20 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'filament',
     kind: 'text',
   },
+  {
+    name: 'price_book_spool_cost',
+    section: 'filament',
+    kind: 'select',
+    choices: [
+      { value: 'average', label: 'Average, by grams left' },
+      { value: 'newest', label: 'Newest spool' },
+    ],
+  },
+  {
+    name: 'price_book_auto_update',
+    section: 'filament',
+    kind: 'bool',
+  },
   // #7156 — the drying a spool is offered when the catalog sets none; empty offers none.
   {
     name: 'filament_drying_temp_c',

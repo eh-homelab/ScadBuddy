@@ -487,7 +487,7 @@ describe('useSliceQuotes (#4693)', () => {
 })
 
 // #6324 review — a render that landed keeps its run until the reload shows the output, so
-// Slice… stays held in between and no second render starts.
+// Quote from a slice… stays held in between and no second render starts.
 describe('useSliceQuotes · an item’s render (#6324)', () => {
   afterEach(() => vi.restoreAllMocks())
 

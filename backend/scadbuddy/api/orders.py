@@ -61,6 +61,8 @@ from scadbuddy.api.operations import (
 from scadbuddy.api.runtime import apply_runtime
 from scadbuddy.bambuddy.print_source import printable
 from scadbuddy.core.problems import DATABASE_ERRORS, ApiError
+from scadbuddy.inventory.component import InventoryDep
+from scadbuddy.inventory.pricer import Pricer, spool_pricer
 from scadbuddy.library.outputs import OutputStore, require_output
 from scadbuddy.library.settings_store import SettingsPatch, SettingsStore
 from scadbuddy.operations.component import OperationsDep
@@ -76,7 +78,7 @@ from scadbuddy.orders.costs import (
     order_costs,
     order_margins,
 )
-from scadbuddy.orders.density import DensityTable, ProfileDensity, used_density
+from scadbuddy.orders.density import ProfileDensity, used_density
 from scadbuddy.orders.estimate import EstimatedPart, OrderEstimate, filament_estimate
 from scadbuddy.orders.history import UnitCostHistory, unit_cost_history
 from scadbuddy.orders.integrations import SpoolGroup
@@ -145,6 +147,11 @@ from scadbuddy.orders.operations import (
     ORDER_ITEM_RENDER,
 )
 from scadbuddy.orders.past_prints import NativeArchiveCopies, copied_file, quote_from_archive
+from scadbuddy.orders.price_book_activity import (
+    SpoolsUnreadableError,
+    run_price_book_import,
+    vendor_densities,
+)
 from scadbuddy.orders.printing import ItemPrintRequest, print_request_id
 from scadbuddy.orders.problems import PROBLEMS, refused
 from scadbuddy.orders.projects import ensure_projects
@@ -167,7 +174,6 @@ from scadbuddy.orders.revisions import RevisionAnswerInput, RevisionInput
 from scadbuddy.orders.served_library import ServedLibrary
 from scadbuddy.orders.spool_import import density_for, inventory_groups
 from scadbuddy.orders.spool_import import fill_densities as fill_densities_in
-from scadbuddy.orders.spool_import import import_spools as import_spools_into
 from scadbuddy.orders.stock_start import WorkflowAccepted, accepted_response
 from scadbuddy.orders.store import (
     UNSET,
@@ -188,7 +194,6 @@ from scadbuddy.payments.models import PaymentRequestView
 from scadbuddy.payments.store import requests_for_order
 from scadbuddy.print_library.component import PrintLibrary, PrintLibraryDep
 from scadbuddy.print_library.ids import is_native_id
-from scadbuddy.slicing.profiles import ProfileError
 
 logger = logging.getLogger(__name__)
 
@@ -742,6 +747,7 @@ def _order_page(
     cursor: str | None,
     limit: int,
     rates: CostRates,
+    prices: Pricer,
 ) -> OrderPage:
     """A page of rows. With ``margin_state``, the store's pages are read in turn and
     each order's margin computed until ``limit`` orders match, none are left, or
@@ -750,13 +756,13 @@ def _order_page(
     have a ``next_cursor``."""
     if not margin_state:
         orders, next_cursor = store.orders(filters, cursor, limit)
-        margins = order_margins(store, orders, rates)
+        margins = order_margins(store, orders, rates, prices)
         return OrderPage(items=[_row(o, margins[o.id]) for o in orders], next_cursor=next_cursor)
     wanted = set(margin_state)
     found: list[OrderRow] = []
     for _ in range(MAX_SCAN_PAGES):
         orders, more = store.orders(filters, cursor, SCAN_PAGE_SIZE)
-        margins = order_margins(store, orders, rates)
+        margins = order_margins(store, orders, rates, prices)
         for order in orders:
             if margins[order.id].margin_state not in wanted:
                 continue
@@ -776,6 +782,7 @@ async def list_orders(
     request: Request,
     orders: OrdersDep,
     settings: SettingsStoreDep,
+    inventory: InventoryDep,
     status_: Annotated[list[OrderStatus] | None, Query(alias="status")] = None,
     customer_id: str | None = None,
     q: str | None = None,
@@ -801,8 +808,10 @@ async def list_orders(
     ``created_at`` (#7722); ``from`` and ``to`` bound that time too. ``status``
     may be repeated, for orders of any of them (#5276). Each row carries its margin
     (``margin_minor``, ``margin_percent``, ``margin_state``, ``margin_estimated``): the
-    figures ``GET /orders/{id}/costs`` gives the order, read from Postgres only (job cost
-    spec §6.2, §8). ``margin_state`` may be repeated, for orders in any of those states
+    figures ``GET /orders/{id}/costs`` gives the order, read from Postgres, with one Go call
+    a page for the spools that printed its attempts, and one per attempt more when Go
+    refuses the call (job cost spec §6.2, §8).
+    ``margin_state`` may be repeated, for orders in any of those states
     (``margin_state=loss&margin_state=thin`` is the list's "Loss or thin"). An order with
     no charged figure has no state and never matches it. A ``margin_state`` request reads
     a bounded number of orders, so its page can be short or empty while ``next_cursor``
@@ -854,7 +863,14 @@ async def list_orders(
             raise ApiError(400, "cursor is not a next_cursor", type_=BAD_CURSOR) from None
     rates = await asyncio.to_thread(_cost_rates, settings, orders)
     return await asyncio.to_thread(
-        _order_page, orders.store, filters, margin_state, cursor, limit, rates
+        _order_page,
+        orders.store,
+        filters,
+        margin_state,
+        cursor,
+        limit,
+        rates,
+        spool_pricer(inventory.core),
     )
 
 
@@ -944,17 +960,6 @@ async def put_price_book(
 DENSITY_LOOKUP_TIMEOUT = 10.0
 
 
-async def _vendor_densities(orders: OrdersComponent) -> DensityTable | None:
-    """The image's vendor densities; ``None``, logged, when the image's tree cannot be
-    read (a :class:`ProfileError`, or an ``OSError`` such as a tree with no ``VERSION``
-    file), so the add, the import and the fill go on with the spools' other sources."""
-    try:
-        return await asyncio.to_thread(orders.densities)
-    except (ProfileError, OSError) as error:
-        logger.warning("no densities from the image's vendor presets: %s", error)
-        return None
-
-
 async def _hand_density(body: FilamentInput, orders: OrdersComponent) -> ProfileDensity | None:
     """The density ScadBuddy's spools of ``body``'s identity give (its colour at its
     alpha); ``None`` when they cannot be read."""
@@ -963,7 +968,7 @@ async def _hand_density(body: FilamentInput, orders: OrdersComponent) -> Profile
     except DATABASE_ERRORS as error:
         logger.warning("a filament was added with no density: %s", type(error).__name__)
         return None
-    densities = await _vendor_densities(orders)
+    densities = await vendor_densities(orders)
     return density_for(
         groups, densities, body.material, body.subtype, body.brand, body.colour, body.alpha
     )
@@ -1063,22 +1068,31 @@ async def unarchive_filament(filament_id: str, orders: OrdersDep) -> Filament:
         " every unarchived spool of the same effective material, subtype, brand and"
         " `#RRGGBBAA`, so an opaque and a translucent spool of one hue are two records"
         " (#6316). A record is made when the book has none of that identity, else given the"
-        " most recent priced spool's `cost_per_kg` (the highest number); a row's"
-        " `min_cost_per_kg` and `max_cost_per_kg` show the spread when its spools' prices"
-        " differ, and its `spool_ids` are SB spool numbers. A filament known only by its"
-        " colour's name, or with no priced spool, is `skipped` with its `reason`. Run on"
-        " click only: no quote reads the spools (Ruling 3). A record with no density gets"
+        " cost per kg scadbuddy-core answers for the group's spools by the method of the"
+        " setting `price_book_spool_cost` (#9301; `method` names it); an answer less than a"
+        " cent per kg from the record's cost keeps the record's. A record whose cost a"
+        " person set (`cost_source` `manual`) keeps it (`cost_kept` `kept_manual`), as does"
+        " one core gives no cost for (`no_answer`). A row's `min_cost_per_kg` and"
+        " `max_cost_per_kg` show the spread when its spools' own prices differ, and its"
+        " `spool_ids` are SB spool numbers. A filament known only by its colour's name, or"
+        " with no cost from its spools, their types or the default cost per kg, is `skipped`"
+        " with its `reason`. No quote reads the spools"
+        " (Ruling 3). A record with no density gets"
         " the newest spool's own density, else the one its slicer preset gives, else the"
         " one its tray's reported preset gives (#6136, `orders/density.py`); a density a"
         " record has is never changed. Needs no Bambuddy. 503 when ScadBuddy's spools"
-        " cannot be read."
+        " cannot be read, and 503 `inventory_unavailable` when scadbuddy-core does not"
+        " answer; then nothing is written."
     ),
 )
-async def import_spools(orders: OrdersDep) -> SpoolImport:
-    groups = await _spool_groups(orders)
-    densities = await _vendor_densities(orders)
+async def import_spools(orders: OrdersDep, inventory: InventoryDep) -> SpoolImport:
     try:
-        return await asyncio.to_thread(import_spools_into, orders.store, groups, densities)
+        return await run_price_book_import(orders, inventory.core)
+    except SpoolsUnreadableError as error:
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "ScadBuddy's spools could not be read; try again",
+        ) from error
     except FilamentExistsError as error:
         raise _filament_exists(error) from None
 
@@ -1111,7 +1125,7 @@ async def _spool_groups(orders: OrdersComponent) -> list[SpoolGroup]:
 )
 async def fill_densities(orders: OrdersDep) -> DensityFill:
     groups = await _spool_groups(orders)
-    densities = await _vendor_densities(orders)
+    densities = await vendor_densities(orders)
     return await asyncio.to_thread(fill_densities_in, orders.store, densities, groups)
 
 
@@ -1209,6 +1223,7 @@ async def estimate(
 async def unit_cost(
     orders: OrdersDep,
     settings: SettingsStoreDep,
+    inventory: InventoryDep,
     slug: Annotated[str, Query(min_length=1, max_length=200)],
     currency: Annotated[str | None, Query(pattern=r"^[A-Z]{3}$")] = None,
     unit_price_minor: Annotated[int | None, Query(ge=0)] = None,
@@ -1244,6 +1259,7 @@ async def unit_cost(
         currency=currency,
         unit_price_minor=unit_price_minor,
         parts_unit_minor=parts_unit,
+        prices=spool_pricer(inventory.core),
     )
     answer.parts_unknown = parts_unknown
     return answer
@@ -1272,6 +1288,7 @@ async def profit(
     request: Request,
     orders: OrdersDep,
     settings: SettingsStoreDep,
+    inventory: InventoryDep,
     from_: Annotated[datetime | None, Query(alias="from")] = None,
     to: datetime | None = None,
     group: ReportGroup = "model",
@@ -1286,7 +1303,10 @@ async def profit(
     if since >= until:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "from must be before to")
     rates = await asyncio.to_thread(_cost_rates, settings, orders)
-    return await asyncio.to_thread(profit_report, orders.store, rates, since=since, until=until)
+    prices = spool_pricer(inventory.core)
+    return await asyncio.to_thread(
+        lambda: profit_report(orders.store, rates, since=since, until=until, prices=prices)
+    )
 
 
 @router.get("/{order_id}", response_model=OrderDetail, summary="One order, whole")
@@ -1413,11 +1433,13 @@ async def order_events(order_id: str, orders: OrdersDep) -> list[OrderEvent]:
     ),
 )
 async def get_order_costs(
-    order_id: str, orders: OrdersDep, settings: SettingsStoreDep
+    order_id: str, orders: OrdersDep, settings: SettingsStoreDep, inventory: InventoryDep
 ) -> OrderCosts:
     check_path(order_id)
     rates = await asyncio.to_thread(_cost_rates, settings, orders)
-    costs = await order_costs(orders.store, orders.integrations, order_id, rates)
+    costs = await order_costs(
+        orders.store, orders.integrations, order_id, rates, spool_pricer(inventory.core)
+    )
     if costs is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"no order {order_id!r}")
     return costs
@@ -2795,6 +2817,11 @@ async def quote_item(
     ``order_not_open`` and ``item_not_open``, 422 ``filaments`` (a slot with no
     filament, or one archived) and ``price_book`` (a book that prices nothing).
 
+    ``accepted_fixes`` (#9492) are checked again and laid over the slice as
+    ``POST /print/outputs/{id}/run`` lays them, and recorded with the quote's setup: one
+    that no longer applies fails the operation (409 ``analyzer-fix-stale``,
+    ``analyzer-fix-unverified`` or ``analyzer-fix-unapplicable``).
+
     With ``inputs`` or ``commit`` that differ from the item's (#4673, order operations
     spec §5.1) it first makes a revision of them, as ``POST …/revisions`` does, or as
     ``…/revisions/after-acceptance`` does for an item with an accepted quote on an
@@ -2813,10 +2840,12 @@ async def quote_item(
     check_path(order_id, item_id)
     kind = ops.kinds[ORDER_ITEM_QUOTE]
     subject = subject_of(item_id)
+    # No accepted fixes named is left out (#9492), so the request keys as one without them.
+    left_out = {"inputs", "commit"} | (set() if body.accepted_fixes else {"accepted_fixes"})
     request: dict[str, Any] = {
         "order_id": order_id,
         "item_id": item_id,
-        "request": body.model_dump(mode="json", exclude={"inputs", "commit"}),
+        "request": body.model_dump(mode="json", exclude=left_out),
         # Ruling 12: who it is for comes from the author header, never the body.
         "by": current_actor().model_dump(mode="json"),
         "revision_id": None,
@@ -3001,8 +3030,10 @@ async def print_item(
 ) -> Fulfilment | JSONResponse:
     """The ``order_item_print`` operation (#4719, §5.4): a print run of the item's output
     with the accepted quote's print setup (#4673: its printer, path, choices, tower,
-    supports, sequence and spools; each the body leaves out is the quote's, so ``{}``
-    prints what was quoted), started as ``POST /print/outputs/{id}/run`` starts one,
+    supports, sequence, accepted analyzer fixes and spools; each the body leaves out is
+    the quote's, so ``{}`` prints what was quoted), started as
+    ``POST /print/outputs/{id}/run`` starts one, its accepted fixes checked and applied as
+    there,
     for every plate and the quantity still to print (the body's ``copies``, plates and
     ``request_id`` are the item's, not the caller's). Answers with the attempt it
     recorded, the item `queued`; the item then follows the run (`printing`, `printed` or
@@ -3018,9 +3049,9 @@ async def print_item(
     test print), and ``requote_needed`` (no accepted quote, its output gone,
     or a slice quote whose sliced file is gone or no longer the file it priced, or a
     ``part_settings``, ``printer_id``, ``printer``, ``choices``, ``prime_tower``,
-    ``supports``, ``print_sequence`` or ``process_overrides`` sent that the quote was not
-    sliced with; each one omitted, and an omitted ``path``, is the quote's, #5571, #4673,
-    #2998; another ``path``
+    ``supports``, ``print_sequence``, ``process_overrides`` or ``accepted_fixes`` sent
+    that the quote was not sliced with; each one omitted, and an omitted ``path``, is the
+    quote's, #5571, #4673, #2998, #9492; another ``path``
     slices again on its route, #5352); 422 ``print_setup_missing`` when the quote records
     no setup (manual, archive) and the body sends no ``choices`` or ``filament_plan``;
     and the print run's own refusals, as the print route answers them."""
@@ -3074,9 +3105,9 @@ async def test_print_item(
     print), and ``requote_needed`` (no slice quote of the revision,
     its sliced file gone or no longer the file it priced, the output gone, or a
     ``part_settings``, ``printer_id``, ``printer``, ``choices``, ``prime_tower``,
-    ``supports``, ``print_sequence`` or ``process_overrides`` sent that the quote was not
-    sliced with; each one omitted, and an omitted ``path``, is the quote's, #5571, #4673,
-    #2998; another ``path``
+    ``supports``, ``print_sequence``, ``process_overrides`` or ``accepted_fixes`` sent
+    that the quote was not sliced with; each one omitted, and an omitted ``path``, is the
+    quote's, #5571, #4673, #2998, #9492; another ``path``
     slices again on its route, #5352); 422 ``print_setup_missing`` as ``POST …/print``
     answers it; and the print run's own refusals, as the print route answers them."""
     check_path(order_id, item_id, revision_id)

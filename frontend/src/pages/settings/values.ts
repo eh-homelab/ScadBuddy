@@ -99,6 +99,19 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'fleet_forget_any_machine',
     // #9297 — whether every person may ask any fleet machine for a rescan (stored only, off by default).
     'fleet_rescan_any_machine',
+    // #9444 — Pomerium's signed identity as a person signed in (stored only, off by default).
+    'front_door_identity',
+    'front_door_issuer',
+    'front_door_audience',
+    'front_door_jwks_url',
+    'front_door_people',
+    // #9412 — who besides a person signed in themselves passes core's fleet person routes (none by default).
+    'person_routes_also_allow',
+    // #9413 — fleetd's tmux: /remote-control after a rotation, start and type (stored only, off by default).
+    'fleet_remote_control_after_rotation',
+    'fleet_tmux_spawn',
+    'fleet_tmux_send',
+    'fleet_tmux_any_person',
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
   uploads: ['asset_fetch_domains'],
@@ -235,6 +248,11 @@ export function answerersValue(rules: readonly string[]): string {
   return answerersOrder(rules).join(',')
 }
 
+/** #9412 — `person_routes_also_allow` as the form holds it: sorted, once each, comma-joined. */
+export function personAlsoValue(entries: readonly string[]): string {
+  return [...new Set(entries)].sort().join(',')
+}
+
 /** #6041 — the form's value for a list of registry printer ids (uuids): sorted, comma-joined. */
 export function registryIdsValue(ids: readonly string[]): string {
   return [...new Set(ids)].sort().join(',')
@@ -251,9 +269,14 @@ export function baseline(settings: Settings, name: FieldName): string {
   if (name === 'fleet_capture_logins') return settings.fleet_capture_logins === true ? 'true' : 'false'
   if (name === 'fleet_forget_any_machine') return settings.fleet_forget_any_machine === true ? 'true' : 'false'
   if (name === 'fleet_rescan_any_machine') return settings.fleet_rescan_any_machine === true ? 'true' : 'false'
+  if (name === 'fleet_remote_control_after_rotation') return settings.fleet_remote_control_after_rotation === true ? 'true' : 'false'
+  if (name === 'fleet_tmux_spawn') return settings.fleet_tmux_spawn === true ? 'true' : 'false'
+  if (name === 'fleet_tmux_send') return settings.fleet_tmux_send === true ? 'true' : 'false'
+  if (name === 'fleet_tmux_any_person') return settings.fleet_tmux_any_person === true ? 'true' : 'false'
   // #7156 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_auto_add_unknown_rfid') return settings.filament_auto_add_unknown_rfid === false ? 'false' : 'true'
   if (name === 'flow_answerers') return answerersValue(settings.flow_answerers ?? [])
+  if (name === 'person_routes_also_allow') return personAlsoValue(settings.person_routes_also_allow ?? [])
   // #8574 — on until the settings say otherwise, as the backend's default.
   if (name === 'device_task_answers') return settings.device_task_answers === false ? 'false' : 'true'
   if (name === 'print_auto_import_sources') return sourcesValue(settings.print_auto_import_sources ?? [])
@@ -267,6 +290,8 @@ export function baseline(settings: Settings, name: FieldName): string {
     const follow = settings.activity_follow
     return follow == null ? '' : follow.length === 0 ? FOLLOW_NOBODY : follow.join(', ')
   }
+  // #9444 — one person a line; empty lets nobody in.
+  if (name === 'front_door_people') return (settings.front_door_people ?? []).join('\n')
   if (name === 'asset_fetch_domains') {
     const domains = settings.asset_fetch_domains ?? []
     return domains.length === 0 ? FETCH_NOWHERE : domains.join('\n')
@@ -300,6 +325,11 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'fleet_capture_logins' ||
     name === 'fleet_forget_any_machine' ||
     name === 'fleet_rescan_any_machine' ||
+    name === 'front_door_identity' ||
+    name === 'fleet_remote_control_after_rotation' ||
+    name === 'fleet_tmux_spawn' ||
+    name === 'fleet_tmux_send' ||
+    name === 'fleet_tmux_any_person' ||
     name === 'device_task_answers'
   )
     return raw === 'true'
@@ -325,6 +355,8 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
   if (name === 'filament_sync') return syncParts(raw)
   // #7471 — an empty list is people only.
   if (name === 'flow_answerers') return raw === '' ? [] : raw.split(',')
+  // #9412 — an empty list is a person signed in themselves only.
+  if (name === 'person_routes_also_allow') return raw === '' ? [] : raw.split(',')
   // #4699 — an empty list allows no source (each print goes to Unsorted imports) or skips no printer.
   if (name === 'print_auto_import_sources') return raw === '' ? [] : raw.split(',')
   if (name === 'print_auto_import_skip_printers') return raw === '' ? [] : raw.split(',').map(Number)
@@ -348,6 +380,8 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     if (items.length === 1 && items[0] === FOLLOW_NOBODY) return []
     return items
   }
+  // #9444 — one person a line (`email` or `email=principal`); none lets nobody in.
+  if (name === 'front_door_people') return raw.split('\n').map((one) => one.trim()).filter((one) => one !== '')
   if (name === 'asset_fetch_domains') {
     const items = [...new Set(raw.split(/[\s,]+/).filter((one) => one !== ''))]
     if (items.length === 0) return null

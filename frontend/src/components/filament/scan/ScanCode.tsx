@@ -7,7 +7,9 @@ import { codeLabel } from '../../../lib/resolvedCode'
 import { scanSearchPath, searchesSpools } from '../../../lib/scanSearch'
 import { waitedCode, waitingTaskPath } from '../../../lib/waitingTask'
 import { CodeCard } from './CodeCard'
+import { SaveCode } from './SaveCode'
 import { formatName, useScanCamera } from './scanCamera'
+import { spoolOfResolved, useScanSpool } from './scanSpool'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -61,6 +63,14 @@ export function ScanCode() {
       latest.current = 0
     }
   }, [])
+  // #8470: a spool that the opened scan names is the page's open spool.
+  const openSpool = useScanSpool()?.open
+  const named = spoolOfResolved(camera?.scans.find((one) => one.id === openId)?.codes.find((one) => one.resolved?.kind === 'spool')?.resolved)
+  const namedId = named?.id
+  const namedNumber = named?.number
+  useEffect(() => {
+    if (openSpool && namedId && namedNumber) openSpool({ id: namedId, number: namedNumber })
+  }, [openSpool, namedId, namedNumber])
   if (!camera) return null
   const { state, reason, scans, start, stop, bindVideo, capture, scanFile, replace, forget } = camera
 
@@ -241,7 +251,11 @@ function ScanDetail({ scan, onChange, onGone }: { scan: CodeScan; onChange: (sca
   )
 }
 
-/** A code that names a thing opens it; any other text shows with its format, and an https address opens only on a tap. */
+/**
+ * A code that names a thing opens it; any other text shows with its format, and an https address
+ * opens only on a tap. A text that searches the spools can also be added to the page's open spool
+ * (#8470, `SaveCode`).
+ */
 function ScannedCodeView({ code }: { code: ScannedCode }) {
   if (code.resolved) return <CodeCard resolved={code.resolved} />
   const link = httpsLink(code.text)
@@ -261,6 +275,7 @@ function ScannedCodeView({ code }: { code: ScannedCode }) {
           <SearchIcon className="size-4 shrink-0" /> Search spools for {code.text}
         </Link>
       )}
+      {searchable && <SaveCode text={code.text} />}
     </div>
   )
 }

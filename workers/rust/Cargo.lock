@@ -1433,6 +1433,7 @@ dependencies = [
  "rand 0.9.5",
  "thiserror",
  "tokio",
+ "tokio-stream",
 ]
 
 [[package]]
@@ -2183,6 +2184,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde_json",
  "temporalio-client",
+ "temporalio-common",
  "temporalio-sdk",
  "tokio",
  "tracing",
@@ -2575,10 +2577,14 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
  "parking_lot",
  "prometheus",
  "prost",
  "prost-types",
+ "reqwest 0.13.5",
  "ringbuf",
  "serde",
  "serde_json",

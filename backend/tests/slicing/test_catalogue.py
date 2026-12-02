@@ -388,6 +388,24 @@ async def test_warming_starts_the_build_without_waiting_on_it(
     assert native._built[(profiles.root, profiles.version)] is native_catalogue(profiles)
 
 
+async def test_warming_reads_the_own_presets_so_a_check_reads_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first check after a start read every own preset's blob (prod trace
+    6b77b64b35685cae2db4bf13074d41da): the warm reads them instead, and the check asks
+    for no document."""
+    monkeypatch.setattr(native, "_flattens", {})
+    own = MemoryOwn({12: SILK})
+    profiles = Profiles(PROFILES, own=own)
+    task = warm_catalogue(profiles, lambda: True)
+    assert task is not None
+    await asyncio.wait_for(task, 10)
+    assert own.asked == [[12]]
+    catalogue = await catalogue_for(None, native=profiles)
+    assert own.asked == [[12]]
+    assert [c.ref.id for c in catalogue.filament if c.ref.source == "local"] == ["sb-12"]
+
+
 def test_warming_without_a_tree_does_nothing() -> None:
     assert warm_catalogue(None, lambda: True) is None
 

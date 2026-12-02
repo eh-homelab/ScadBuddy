@@ -60,7 +60,7 @@ export function ShippingOptionsEditor() {
 
   return (
     <section aria-label="Shipping options" className="space-y-2 rounded-md border p-3">
-      <h4 className="text-sm font-medium">Shipping options</h4>
+      <h4 id="shipping-options" className="text-sm font-medium">Shipping options</h4>
       <p className="text-xs text-muted-foreground">
         How an order reaches its customer, at a fixed price in {currency}. Choosing one on an order writes its shipping charge. An option that ships needs the order's shipping address; a pickup does
         not.

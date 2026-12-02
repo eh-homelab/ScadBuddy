@@ -8,6 +8,7 @@ import { libraryFiles, setMockPrintBatchOutcome } from '../mocks/features/librar
 import { resetMockState } from '../mocks/handlers'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
+import { openPicker } from '../test/projectPicker'
 import { BatchPrintDialog } from './BatchPrintDialog'
 
 vi.mock('./print/PlateScene', () => ({ PlateScene: () => <div data-testid="plate-scene" /> }))
@@ -117,6 +118,52 @@ describe('BatchPrintDialog (#2672)', () => {
     await step(2, 2)
     expect(saved[0]?.step).toBe(1)
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // #9476 — a step keeps the folder chosen in place of a project, as Print sends it.
+  it('saves a library folder chosen in place of a project', async () => {
+    const saved = watchItems()
+    const batch = await newBatch(89, 91)
+    const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
+    await step(1, 2)
+    await loaded()
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    const list = await openPicker(user, await screen.findByTestId('project-select'))
+    await user.click(within(list).getByTestId('folder-option-1'))
+    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
+    await user.click(screen.getByTestId('batch-next'))
+
+    await step(2, 2)
+    expect(saved[0]?.request).toMatchObject({ folder_id: 1 })
+    expect(saved[0]?.request).not.toHaveProperty('project_id')
+
+    // Back on the step, the folder is still the one chosen.
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    await step(1, 2)
+    await loaded()
+    if (screen.getByRole('switch', { name: 'Advanced' }).getAttribute('aria-checked') !== 'true')
+      await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    await waitFor(() => expect(screen.getByTestId('project-select')).toHaveTextContent('Folder: MakerWorld'))
+  })
+
+  // #9476 — a step remembers the file's choices at Next; Queue all, the printer's plate.
+  it("remembers the file's choices at Next and the printer's plate once queued", async () => {
+    const remembered = vi.spyOn(api, 'putLibraryChoices')
+    const plate = vi.spyOn(api, 'putPrinterBedType')
+    const batch = await newBatch(89)
+    const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
+    await step(1, 1)
+    await loaded()
+    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
+    await user.click(screen.getByTestId('batch-next'))
+    await screen.findByRole('dialog', { name: 'Review 1 files' })
+    await waitFor(() => expect(remembered).toHaveBeenCalledWith(89, expect.objectContaining({ tier: expect.any(String) })))
+    expect(plate).not.toHaveBeenCalled()
+
+    await user.click(screen.getByTestId('batch-queue-all'))
+    await screen.findByRole('dialog', { name: 'Batch print queued' })
+    await waitFor(() => expect(plate).toHaveBeenCalledTimes(1))
+    expect(plate.mock.calls[0]![1]).toEqual(expect.any(String))
   })
 
   it('opens a file whose slots differ on its own suggestion', async () => {

@@ -12,6 +12,7 @@ import { definedKeys, fieldErrorsOf, isIncomplete, propertiesPatch, refusalText,
 import { KindKeysForm } from '../entities/KindKeysForm'
 import { LinksPanel } from '../entities/LinksPanel'
 import { PropertiesPanel } from '../entities/PropertiesPanel'
+import { ValueSources } from '../entities/ValueSources'
 import { AliasChips, AliasList } from './AliasChips'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -58,6 +59,8 @@ const draftOf = (fields: Field[], row?: Row): Draft => ({
   values: Object.fromEntries(
     fields.map((field) => {
       const have = row?.[field.name]
+      // A new row's choice starts at the field's first value.
+      if (field.kind === 'choice' && have == null) return [field.name, field.choices?.[0]?.value ?? null]
       return [field.name, field.kind === 'bool' ? have === true : Array.isArray(have) ? have.join(', ') : have == null ? null : typeof have === 'string' ? have : String(have)]
     }),
   ),
@@ -65,9 +68,14 @@ const draftOf = (fields: Field[], row?: Row): Draft => ({
 
 /** A field's value as the body sends it: `null` for an empty box, a number for a whole number. */
 function sent(field: Field, value: Value): unknown {
-  if (field.kind === 'bool' || field.kind === 'rgba' || field.kind === 'ref') return value === '' ? null : value
+  if (field.kind === 'bool' || field.kind === 'rgba' || field.kind === 'ref' || field.kind === 'choice') return value === '' ? null : value
   const textual = typeof value === 'string' ? value.trim() : ''
   if (textual === '') return null
+  if (field.kind === 'hex') {
+    const parsed = parseRgba(textual)
+    if (parsed === null) throw new Error(`${field.label}: "${textual}" is not a colour. Use #RRGGBB or #RRGGBBAA.`)
+    return parsed
+  }
   if (field.kind === 'rgbalist') {
     const colours = textual.split(/[\s,]+/).filter(Boolean).map((one) => {
       const parsed = parseRgba(one)
@@ -90,6 +98,7 @@ function details(fields: Field[], row: Row, names: ReadonlyMap<string, string>):
     if (field.kind === 'bool') parts.push(field.label)
     else if (field.kind === 'ref') parts.push(`${field.label}: ${names.get(String(have)) ?? ''}`)
     else if (field.kind === 'rgba') parts.push(String(have))
+    else if (field.kind === 'choice') parts.push(field.choices?.find((one) => one.value === have)?.label ?? String(have))
     else if (Array.isArray(have)) parts.push(`${field.label}: ${have.join(' ')}`)
     else parts.push(`${field.label}: ${String(have)}`)
   }
@@ -99,7 +108,8 @@ function details(fields: Field[], row: Row, names: ReadonlyMap<string, string>):
 /**
  * #6262 — one catalog as a dense table: add, rename, re-order (`sort_order`), archive and
  * restore a row, and edit its value columns. Archived rows show only with "Show archived"
- * (`?archived=true`). Colours use `RgbaColourField`; an insert type's Bambuddy catalog id
+ * (`?archived=true`). Colours use `RgbaColourField`; a colour's swatch is dashed when its
+ * hex is approximate, and its row says how the hex is known (#8070). An insert type's Bambuddy catalog id
  * is read only (the pull sets it). A material, subtype, brand, category or effect shows
  * its aliases under its name, and its edit form adds and removes them (`AliasChips`,
  * #6706); the pickers elsewhere list names only. Under a saved row's edit form are its
@@ -226,6 +236,8 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
         const before = was ? sent(field, draftOf(spec.fields, was).values[field.name] ?? null) : null
         if (was ? JSON.stringify(value) !== JSON.stringify(before) : value !== null && value !== false) body[field.name] = value
       }
+      // #8070: a new hex goes with the basis the form shows, so a hex is never saved with a stale basis.
+      if (kind === 'colours' && 'rgba' in body) body.rgba_basis = draft.values.rgba_basis ?? 'approximate'
       const properties = propertiesPatch(schema, definedBefore, defined)
       if (Object.keys(properties).length > 0) body.properties = properties
       if (was) {
@@ -304,8 +316,34 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
           return (
             <div key={field.name} className="flex flex-col gap-1 sm:col-span-2">
               {field.label}
-              <RgbaColourField value={typeof value === 'string' ? value : null} onChange={set} />
+              <RgbaColourField
+                value={typeof value === 'string' ? value : null}
+                onChange={(next) => {
+                  // #8070: a new hex is approximate until the person says how it is known.
+                  const shown = rows?.find((row) => row.id === draft.id)?.rgba_basis ?? 'approximate'
+                  const picked = 'rgba_basis' in draft.values && draft.values.rgba_basis !== shown
+                  setDraft({ ...draft, values: { ...draft.values, [field.name]: next, ...('rgba_basis' in draft.values && !picked ? { rgba_basis: 'approximate' } : {}) } })
+                }}
+              />
             </div>
+          )
+        if (field.kind === 'choice')
+          return (
+            <label key={field.name} className="flex flex-col gap-1">
+              {field.label}
+              <Select value={typeof value === 'string' ? value : undefined} onValueChange={set}>
+                <SelectTrigger aria-label={field.label} className="w-full text-[13px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(field.choices ?? []).map((one) => (
+                    <SelectItem key={one.value} value={one.value}>
+                      {one.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
           )
         if (field.kind === 'ref')
           return (
@@ -330,9 +368,9 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
           <label key={field.name} className="flex flex-col gap-1">
             {field.label}
             <Input
-              type={field.kind === 'text' || field.kind === 'rgbalist' ? 'text' : 'number'}
+              type={field.kind === 'text' || field.kind === 'rgbalist' || field.kind === 'hex' ? 'text' : 'number'}
               step={field.kind === 'decimal' ? 'any' : undefined}
-              placeholder={field.kind === 'rgbalist' ? '#RRGGBB, #RRGGBBAA' : undefined}
+              placeholder={field.kind === 'rgbalist' ? '#RRGGBB, #RRGGBBAA' : field.kind === 'hex' ? '#RRGGBB' : undefined}
               required={field.required}
               value={typeof value === 'string' ? value : ''}
               onChange={(event) => set(event.target.value)}
@@ -458,7 +496,7 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
                   <tr key={row.id} data-name={row.name} className="border-t">
                     <td className={TD}>
                       <span className="inline-flex items-center gap-2">
-                        {typeof row.rgba === 'string' && <RgbaSwatch rgba={row.rgba} size="md" />}
+                        {typeof row.rgba === 'string' && <RgbaSwatch rgba={row.rgba} size="md" approximate={row.rgba_basis === 'approximate'} />}
                         <span className={gone ? 'text-muted-foreground line-through' : 'font-medium'}>{row.name}</span>
                         {gone && <span className="text-[12px] text-muted-foreground">Archived</span>}
                         <IncompleteMark row={row} />
@@ -510,6 +548,8 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
                                 <AttachmentsPanel entity={`${spec.entity}:${row.id}`} />
                                 <div className="flex flex-col gap-6">
                                   <LinksPanel entity={`${spec.entity}:${row.id}`} />
+                                  {/* #8070: a material's datasheet values with their units, tests and sources. */}
+                                  {kind === 'materials' && <ValueSources entity={`${spec.entity}:${row.id}`} schema={schema} />}
                                   <PropertiesPanel entity={`${spec.entity}:${row.id}`} hideKeys={definedKeys(schema)} />
                                 </div>
                               </section>

@@ -30,7 +30,7 @@
 #     (prometheus_client's exposition names), so a `_total` on a
 #     gauge or a bare counter is an error, not an empty panel
 #   - every `temporal_*` series is one of the Temporal SDK's that this lint lists
-#     with its labels (#3788): the SDK declares them in its Rust core
+#     with its labels (#3788, #9385): the SDK declares them in its Rust core
 #   - every label a PromQL target's `by (...)`/`without (...)` or `{{label}}` legend
 #     names is one a series in that query declares in its constructor's label list
 #     (`le` comes with a `_bucket`), or one the scrape adds (namespace, pod,
@@ -224,19 +224,21 @@ if [ -z "$exposed" ] || grep -qx 'NO_CORE_DECLARATIONS' <<< "$exposed"; then
 fi
 exposed=$(grep -v -e '^MALFORMED_ROW ' -e '^NO_CORE_DECLARATIONS$' <<< "$exposed" || true)
 
-# The Temporal SDK's own series, which each worker's /metrics appends (#3788,
+# The Temporal SDK's own series, which each worker pushes over OTLP (#3788, #9385,
 # workflows/sdk_metrics.py). The SDK declares them in its Rust core, out of this
 # lint's reach, so the ones a dashboard may read are listed here with the labels
-# the exporter gives them (seen on temporalio 1.34). Its `namespace` is the
-# Temporal namespace, which Prometheus keeps as `exported_namespace`.
+# they reach Prometheus with: the unit `s` gives the `_seconds` suffix (Prometheus's
+# OTLP translation_strategy UnderscoreEscapingWithSuffixes), and the attributes are
+# the ones temporalio 1.37 sends. Their `namespace` is the Temporal namespace; the
+# pod's namespace is on `target_info` (`k8s_namespace_name`), joined by job and instance.
 sdk_histogram() { # name labels... -> its exposition lines
   local name=$1; shift
   printf '%s\n' "${name}_bucket $* le" "${name}_sum $*" "${name}_count $*"
 }
 exposed+=$'\n'$(
-  sdk_histogram temporal_workflow_task_execution_latency exported_namespace service_name task_queue workflow_type
-  sdk_histogram temporal_workflow_task_schedule_to_start_latency exported_namespace service_name task_queue workflow_type
-  sdk_histogram temporal_activity_schedule_to_start_latency exported_namespace service_name task_queue activity_type
+  sdk_histogram temporal_workflow_task_execution_latency_seconds namespace service_name task_queue workflow_type
+  sdk_histogram temporal_workflow_task_schedule_to_start_latency_seconds namespace service_name task_queue
+  sdk_histogram temporal_activity_schedule_to_start_latency_seconds namespace service_name task_queue activity_type
 )
 series_labels() { # series -> its declared labels on one line; fails when undeclared
   awk -v s="$1" '$1 == s { $1 = ""; print; found = 1 } END { exit !found }' <<< "$exposed"

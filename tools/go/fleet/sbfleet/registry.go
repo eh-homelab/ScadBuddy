@@ -41,10 +41,13 @@ type Credential struct {
 // machines at once: Hosts has one entry per machine, the most recently seen first, and
 // LastSeen is the newest host's. Handle is nil for a session that fleet chat has not seen.
 type Session struct {
-	SessionID string    `json:"session_id"`
-	Handle    *string   `json:"handle"`
-	LastSeen  time.Time `json:"last_seen"`
-	Hosts     []Host    `json:"hosts"`
+	SessionID string  `json:"session_id"`
+	Handle    *string `json:"handle"`
+	// Summary is what the session says it works on (#8613), nil when it has none.
+	Summary          *string    `json:"summary"`
+	SummaryUpdatedAt *time.Time `json:"summary_updated_at"`
+	LastSeen         time.Time  `json:"last_seen"`
+	Hosts            []Host     `json:"hosts"`
 }
 
 // Host is where a session runs on one machine: the machine, process, paths, git facts and
@@ -142,8 +145,8 @@ func (c chatRegistry) Sessions(ctx context.Context, limit int) ([]fleetchat.Sess
 	}
 	out := make([]fleetchat.SessionInfo, 0, len(list))
 	for _, s := range list {
-		info := fleetchat.SessionInfo{SessionID: s.SessionID, Handle: s.Handle,
-			Hosts: make([]fleetchat.HostInfo, 0, len(s.Hosts))}
+		info := fleetchat.SessionInfo{SessionID: s.SessionID, Handle: s.Handle, Summary: s.Summary,
+			SummaryUpdatedAt: s.SummaryUpdatedAt, Hosts: make([]fleetchat.HostInfo, 0, len(s.Hosts))}
 		for _, h := range s.Hosts {
 			if !h.Live {
 				continue

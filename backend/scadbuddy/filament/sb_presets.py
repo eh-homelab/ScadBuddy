@@ -73,6 +73,11 @@ HOLDER: Final = "filament_preset"
 LOCK: Final = "scadbuddy:filament:presets"
 #: The binding tables, each with the column of its owner.
 BINDINGS: Final = ("filament_spool_type_presets", "filament_spool_presets")
+#: How many preset documents `FilamentPresetStore.documents` reads from the blob store at
+#: once. Each cold read pays its own round trips (the index row, then the object), so
+#: the native catalogue's first build (`slicing/catalogue.py`
+#: `_own_choices`) asks for every preset at once.
+DOCUMENT_READS: Final = 8
 
 
 class PresetSource(Protocol):
@@ -412,12 +417,17 @@ class FilamentPresetStore:
                 ).fetchall()
             return {row["id"]: row["blob_key"] for row in rows}
 
-        out: dict[int, dict[str, Any]] = {}
-        for preset_id, key in (await asyncio.to_thread(keys)).items():
-            doc = await self.read(key)
-            if doc is not None:
-                out[preset_id] = doc
-        return out
+        bound = asyncio.Semaphore(DOCUMENT_READS)
+
+        async def read(key: str) -> dict[str, Any] | None:
+            async with bound:
+                return await self.read(key)
+
+        found = await asyncio.to_thread(keys)
+        docs = await asyncio.gather(*(read(key) for key in found.values()))
+        return {
+            preset_id: doc for preset_id, doc in zip(found, docs, strict=True) if doc is not None
+        }
 
     async def read(self, key: str) -> dict[str, Any] | None:
         """The document kept as blob ``key``, without print-host credential keys;

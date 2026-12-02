@@ -13,11 +13,19 @@ endpoint that refuses agents (``browser_only``) that is not ``person``.
 from __future__ import annotations
 
 import re
-from typing import Literal
+from collections.abc import Collection
+from typing import Literal, get_args
 
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
-from scadbuddy.auth.models import Anonymous, Caller, Person, PersonalToken, Service
+from scadbuddy.auth.models import (
+    Anonymous,
+    Caller,
+    Person,
+    PersonalToken,
+    Service,
+    signed_in_themselves,
+)
 from scadbuddy.auth.personal_tokens import PERSON_SCOPES
 
 RouteClass = Literal[
@@ -60,6 +68,41 @@ Reason = Literal[
 
 #: What a ``read`` access token may send (RFC 9110 §9.2.1's safe methods).
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+#: The callers besides a person signed in themselves (``signed_in_themselves``: a ``login``,
+#: ``break_glass`` or ``front_door`` session) that the stored setting
+#: ``person_routes_also_allow`` may let through a ``person`` route of core's that opts in
+#: (#9412, Go ``auth.Route.PersonAlso``, the fleet routes): a ``delegated`` session (the
+#: browser the assistant drives), a person's access token of scope ``write``, and
+#: ``anonymous`` (#9453): a caller with no credential, which core lets act as the principal
+#: the setting ``person_routes_anonymous_as`` names, and which no caller here ever is
+#: (:func:`person_entry`). Go's `internal/auth/person.go` names the same. Python's own
+#: ``person`` routes never take them: ``auth/check.py`` ``auth_check`` passes no
+#: ``person_also``.
+PersonAlso = Literal["anonymous", "delegated", "write_token"]
+PERSON_ALSO: tuple[PersonAlso, ...] = get_args(PersonAlso)
+
+
+def person_entry(caller: Caller) -> PersonAlso | None:
+    """``caller``'s entry in ``person_routes_also_allow``, or ``None`` for a caller that no
+    entry names: an anonymous caller, a service, a read, fleet or transcripts token, and a
+    caller with no principal."""
+    if isinstance(caller, Person) and caller.session.kind == "delegated" and caller.principal:
+        return "delegated"
+    if isinstance(caller, PersonalToken) and caller.scope == "write" and caller.principal:
+        return "write_token"
+    return None
+
+
+def passes_person(caller: Caller, person_also: Collection[str] = ()) -> bool:
+    """Whether ``caller`` passes the ``person`` class while the setting holds
+    ``person_also``."""
+    if signed_in_themselves(caller):
+        return True
+    entry = person_entry(caller)
+    return entry is not None and entry in person_also
+
+
 #: The class of core's routes for fleetd, the only ones a ``fleet`` token reaches (#8041).
 FLEET_ROTATOR_CLASS = "crud.fleet-rotator"
 #: The class of core's fleet read routes, the only ones a ``transcripts`` token reaches (#8612).
@@ -294,9 +337,12 @@ def would_refuse(
     request_header: bool,
     header_needed: bool,
     method: str = "GET",
+    person_also: Collection[str] = (),
 ) -> Reason | None:
     """Why ``enforce`` would refuse this request, or ``None`` (§8.1, §5.3).
-    ``header_needed`` is false for a socket and for a scriptless GET."""
+    ``header_needed`` is false for a socket and for a scriptless GET. ``person_also`` is
+    what the setting ``person_routes_also_allow`` holds (:data:`PERSON_ALSO`) on a route
+    that takes it; ``auth_check`` passes none."""
     if route_cls in ("public", "transfer", "exchange"):
         return None
     # A fleet token (#8041, #8179) is fleetd's: core's rotator routes and nothing else. A
@@ -335,12 +381,12 @@ def would_refuse(
     # A person's access token (§7.5): the api routes only, and writes with `write` only.
     if isinstance(caller, PersonalToken):
         if route_cls == "person":
-            return "not_a_person"
+            return None if passes_person(caller, person_also) else "not_a_person"
         if caller.scope != "write" and method.upper() not in SAFE_METHODS:
             return "out_of_scope"
         return None
     if route_cls == "person" and not (
-        isinstance(caller, Person) and caller.session.kind in ("login", "break_glass")
+        isinstance(caller, Person) and passes_person(caller, person_also)
     ):
         return "not_a_person"
     if isinstance(caller, Person) and header_needed and not request_header:

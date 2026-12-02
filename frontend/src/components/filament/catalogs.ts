@@ -1,6 +1,6 @@
-import type { CatalogKind } from '../../api/filament'
+import type { CatalogKind, CatalogRows } from '../../api/filament'
 
-type FieldKind = 'text' | 'int' | 'decimal' | 'bool' | 'ref' | 'rgba' | 'rgbalist'
+type FieldKind = 'text' | 'int' | 'decimal' | 'bool' | 'ref' | 'rgba' | 'rgbalist' | 'hex' | 'choice'
 
 export interface Field {
   name: string
@@ -10,7 +10,22 @@ export interface Field {
   ref?: CatalogKind
   /** The route refuses a row without it. */
   required?: boolean
+  /** A `choice` field's values and their words; the first is a new row's. */
+  choices?: readonly { value: string; label: string }[]
 }
+
+/** #8070 — how a catalog colour's hex is known (`filament/models.py` `ColourBasis`). */
+export type ColourBasis = CatalogRows['colours']['rgba_basis']
+
+/** Each basis in words. `official`, `measured` and `corrected` are exact. */
+export const COLOUR_BASES: readonly { value: ColourBasis; label: string }[] = [
+  { value: 'approximate', label: 'Approximate' },
+  { value: 'official', label: "Exact: the maker's own hex" },
+  { value: 'measured', label: 'Exact: measured from a printed sample' },
+  { value: 'corrected', label: "Exact: corrected, the maker's hex is wrong" },
+]
+
+export const basisLabel = (basis: unknown): string | null => COLOUR_BASES.find((one) => one.value === basis)?.label ?? null
 
 const text = (name: string, label: string): Field => ({ name, label, kind: 'text' })
 const int = (name: string, label: string, required = false): Field => ({ name, label, kind: 'int', required })
@@ -67,6 +82,11 @@ export const CATALOGS: { kind: CatalogKind; title: string; entity: string; field
     kind: 'colours',
     title: 'Colours',
     entity: 'colour',
-    fields: [text('manufacturer', 'Manufacturer'), { name: 'rgba', label: 'Colour', kind: 'rgba', required: true }, { name: 'extra_colours', label: 'Extra colours', kind: 'rgbalist' }, ref('material_id', 'Material', 'materials'), text('material_name', 'Material as the maker names it'), ref('effect_id', 'Effect', 'effects')],
+    fields: [
+      text('manufacturer', 'Manufacturer'),
+      { name: 'rgba', label: 'Colour', kind: 'rgba', required: true },
+      { name: 'rgba_basis', label: 'How the colour is known', kind: 'choice', choices: COLOUR_BASES },
+      { name: 'vendor_rgba', label: "The maker's wrong hex", kind: 'hex' },
+      { name: 'extra_colours', label: 'Extra colours', kind: 'rgbalist' }, ref('material_id', 'Material', 'materials'), text('material_name', 'Material as the maker names it'), ref('effect_id', 'Effect', 'effects')],
   },
 ]

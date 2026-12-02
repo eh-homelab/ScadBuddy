@@ -87,7 +87,7 @@ export function UiGalleryPage() {
   const [volume, setVolume] = useState([40])
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto flex max-w-5xl flex-col gap-8 p-6">
+      <div className="mx-auto flex max-w-page flex-col gap-8 p-6">
         <header>
           <h1 className="text-2xl font-semibold tracking-tight">Components</h1>
           <p className="text-sm text-muted-foreground">shadcn/ui on Radix, in ScadBuddy’s theme.</p>

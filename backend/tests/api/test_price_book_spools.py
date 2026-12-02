@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import itertools
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 import psycopg
+import pytest
 import respx
 from fastapi.testclient import TestClient
 
@@ -23,9 +26,17 @@ from scadbuddy.orders.component import ORDERS
 from scadbuddy.orders.spools import fill_plan, shelf_spools
 from tests.api.test_price_book import BOOK, add_filament
 from tests.api.test_send import API, configure
+from tests.support.costing import install_newest_costs, newest
+from tests.support.inventory_core import FakeTemporal, install_go
 from tests.support.sb_rows import seed_sb_spools
 
 IMPORT = f"{BOOK}/import-spools"
+
+
+@pytest.fixture(autouse=True)
+def _go_costs(client: TestClient) -> None:
+    """Go's `inventory.Cost`, by the newest priced spool (`tests/support/costing.py`)."""
+    install_newest_costs(client)
 
 
 def spool(spool_id: int, **fields: Any) -> dict[str, Any]:
@@ -87,8 +98,24 @@ def test_the_import_needs_no_bambuddy(client: TestClient) -> None:
     assert (row["action"], list(_ids(row)), row["cost_per_kg"]) == ("created", [3], "24")
 
 
+def test_the_route_answers_503_and_writes_nothing_when_go_is_out_of_reach(
+    client: TestClient,
+) -> None:
+    """#9301: every cost comes from Go; with Go out of reach the import changes nothing."""
+    _inventory(client, spool(3, cost_per_kg=24.0))
+    install_go(client, FakeTemporal(refuse=True))
+
+    response = client.post(IMPORT)
+
+    assert response.status_code == 503, response.text
+    assert response.json()["code"] == "inventory_unavailable"
+    assert client.get(BOOK).json()["filaments"] == []
+
+
 def test_spools_make_and_update_the_records(client: TestClient) -> None:
     priced = add_filament(client, brand="BAMBU", subtype="basic", cost_per_kg="10")
+    # Handed to the import (#9301): a cost a person set stays.
+    client.patch(f"{BOOK}/filaments/{priced['id']}", json={"cost_source": "import"})
     _inventory(
         client,
         # Matched to `priced` by identity, in any case; the newest spool's price.
@@ -99,7 +126,7 @@ def test_spools_make_and_update_the_records(client: TestClient) -> None:
         spool(4, material="PETG", color_name="Green", rgba="00ae42ff", cost_per_kg=20),
         # Only a colour's name: no record can carry it.
         spool(6, color_name="Grey", rgba=None, cost_per_kg=18),
-        # No price anywhere.
+        # No price anywhere, and the fake Go has no default: no answer.
         spool(7, rgba="000000FF", color_name="Black"),
     )
 
@@ -132,6 +159,53 @@ def test_spools_make_and_update_the_records(client: TestClient) -> None:
 
     again = client.post(IMPORT).json()["rows"]
     assert {row["action"] for row in again if row["reason"] is None} == {"unchanged"}
+
+
+def test_a_cost_that_moves_by_less_than_a_cent_is_not_rewritten(client: TestClient) -> None:
+    """#9301: the import sends each matched record's cost as its group's ``keep``, and Go
+    answers it unchanged when its own answer is less than a cent per kg from it
+    (`costing.KeepTolerance`, tested in Go); the record is then left alone."""
+    _inventory(client, spool(3, cost_per_kg=24.0))
+    [made] = client.post(IMPORT).json()["rows"]
+    assert (made["action"], made["cost_per_kg"]) == ("created", "24")
+    before = {f["id"]: f for f in client.get(BOOK).json()["filaments"]}[made["filament_id"]]
+
+    state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    queries: list[dict[str, Any]] = []
+
+    def respond(activity: str, arg: Any) -> Any:
+        assert activity == "inventory.Cost", activity
+        queries.extend(arg["queries"])
+        spools = {
+            row.spool.id: (row.spool.number, row.spool.effective.cost_per_kg)
+            for row in state.components.get(FILAMENT).inventory.rows()
+        }
+        answers = []
+        for query in arg["queries"]:
+            got = newest(spools[UUID(i)] for i in query["spool_ids"])
+            keep = query.get("keep")
+            if (
+                keep is not None
+                and got.cost_per_kg is not None
+                and abs(got.cost_per_kg - Decimal(keep)) < Decimal("0.01")
+            ):
+                got = got.model_copy(update={"cost_per_kg": Decimal(keep)})
+            answers.append(got.model_dump(mode="json"))
+        return {"answers": answers}
+
+    install_go(client, FakeTemporal(respond=respond))
+    _inventory(client, spool(3, cost_per_kg=24.004))
+
+    [row] = client.post(IMPORT).json()["rows"]
+
+    assert [q.get("keep") for q in queries] == ["24.0000"]
+    assert (row["action"], row["cost_per_kg"], row["previous_cost_per_kg"]) == (
+        "unchanged",
+        "24",
+        "24",
+    )
+    after = {f["id"]: f for f in client.get(BOOK).json()["filaments"]}[made["filament_id"]]
+    assert (after["cost_per_kg"], after["updated_at"]) == ("24", before["updated_at"])
 
 
 def test_two_alphas_of_one_colour_are_two_records(client: TestClient) -> None:
@@ -330,8 +404,8 @@ def test_the_rgba_link_migration_keeps_a_stand_ins_clear_spools(
     blue = add_filament(client, colour="#0000FF", cost_per_kg="20")
     with psycopg.connect(pg_conninfo, autocommit=True) as conn:
         conn.execute(
-            "UPDATE filaments SET id = %s, colour_source = 'manual', spool_colour = '#000000',"
-            " spool_ids = '{}' WHERE id = %s",
+            "UPDATE filaments SET id = %s, colour_source = 'manual', cost_source = 'import',"
+            " spool_colour = '#000000', spool_ids = '{}' WHERE id = %s",
             (stand_in, made["id"]),
         )
         conn.execute("UPDATE filaments SET spool_colour = '#FF0000' WHERE id = %s", (red["id"],))
@@ -364,7 +438,8 @@ def test_an_old_7_char_link_reads_with_the_records_alpha(
     made = add_filament(client, colour="#123456", cost_per_kg="20")
     with psycopg.connect(pg_conninfo, autocommit=True) as conn:
         conn.execute(
-            "UPDATE filaments SET colour_source = 'manual', spool_colour = '#00FF00' WHERE id = %s",
+            "UPDATE filaments SET colour_source = 'manual', cost_source = 'import',"
+            " spool_colour = '#00FF00' WHERE id = %s",
             (made["id"],),
         )
     green = {"rgba": "00FF00FF", "color_name": "Green"}
@@ -460,7 +535,8 @@ def test_a_record_from_before_the_link_follows_a_colour_fix(
     with psycopg.connect(pg_conninfo, autocommit=True) as conn:
         # The row as the new columns' defaults left it, then the migration's updates.
         conn.execute(
-            "UPDATE filaments SET colour_source = 'import', spool_colour = NULL WHERE id = %s",
+            "UPDATE filaments SET colour_source = 'import', cost_source = 'import',"
+            " spool_colour = NULL WHERE id = %s",
             (made["id"],),
         )
         sql = "\n".join(

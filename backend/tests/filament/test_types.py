@@ -307,6 +307,25 @@ def test_a_patch_without_price_or_identity_leaves_the_row_alone(pg_pool: PgPool)
 
 
 @pg
+def test_the_type_link_does_not_overwrite_a_manual_cost(pg_pool: PgPool) -> None:
+    """#9301: a book row a person priced keeps its cost when its type's cost changes; a
+    row the type made stays the import's."""
+    store = SpoolTypeStore(pg_pool)
+    orders = OrderStore(pg_pool)
+    made = store.create(_body(pg_pool, cost_per_kg="10"))
+    assert made.filament_id is not None
+    book = orders.filament(made.filament_id)
+    assert book is not None and book.cost_source == "import"
+    orders.update_filament(made.filament_id, FilamentPatch(cost_per_kg="15"))
+
+    store.update(made.id, SpoolTypePatch(cost_per_kg=Decimal("30")), actor="ann")
+
+    kept = orders.filament(made.filament_id)
+    assert kept is not None
+    assert (Decimal(kept.cost_per_kg), kept.cost_source) == (Decimal("15"), "manual")
+
+
+@pg
 def test_a_failure_after_the_price_book_write_rolls_back_the_type(
     pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch
 ) -> None:

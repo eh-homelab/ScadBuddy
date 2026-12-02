@@ -52,30 +52,12 @@ from scadbuddy.filament.bb_sync_models import (
 )
 from scadbuddy.filament.colour import canonical_colours, canonical_rgba
 from scadbuddy.filament.component import Filament
-from scadbuddy.filament.invoice_money import price_per_kg
 from scadbuddy.filament.presets import effective_k_values_of, effective_presets_of
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import OVERRIDABLE
+from scadbuddy.inventory.pricer import NewestPrices, newest_by_offer
 
 Conn = Connection[DictRow]
-
-
-def _newest_per_kg(conn: Conn, offer_ids: Sequence[UUID]) -> dict[UUID, Decimal]:
-    """Each filament offer's newest price point (by date, then by when it was written), per
-    kg of its spool type's label weight."""
-    if not offer_ids:
-        return {}
-    rows = conn.execute(
-        "SELECT DISTINCT ON (pp.offer_id) pp.offer_id, pp.price, o.pack_size, t.label_weight_g"
-        " FROM offer_price_points pp JOIN supplier_offers o ON o.id = pp.offer_id"
-        " JOIN filament_spool_types t ON t.item_id = o.item_id"
-        " WHERE pp.offer_id = ANY(%s)"
-        " ORDER BY pp.offer_id, pp.on_date DESC, pp.created_at DESC, pp.id",
-        (list(offer_ids),),
-    ).fetchall()
-    return {
-        r["offer_id"]: price_per_kg(r["price"], r["pack_size"], r["label_weight_g"]) for r in rows
-    }
 
 
 #: A spool field's data type (Decision 14), by Bambuddy's names; a field not listed is a
@@ -282,9 +264,15 @@ def is_printer_place(location: m.Location | Mapping[str, Any]) -> bool:
 # -- what SB wants Bambuddy to hold ---------------------------------------------------
 
 
-def desired_spool(conn: Conn, spool_id: UUID, refs: BbRefs, sync: FilamentSync) -> dict[str, Any]:
+def desired_spool(
+    conn: Conn,
+    spool_id: UUID,
+    refs: BbRefs,
+    sync: FilamentSync,
+    prices: NewestPrices | None = None,
+) -> dict[str, Any]:
     """The spool as Bambuddy should hold it: `desired_and_unmapped`'s values."""
-    return desired_and_unmapped(conn, spool_id, refs, sync)[0]
+    return desired_and_unmapped(conn, spool_id, refs, sync, prices=prices)[0]
 
 
 @dataclass(frozen=True)
@@ -292,7 +280,9 @@ class SpoolFacts:
     """What `desired_and_unmapped` reads of SB for a set of spools, read in a fixed number
     of queries whatever their number (#6902: per spool, the plan made about 20 queries a
     spool and timed out on prod's 110 spools). Only the data types ``sync`` pushes are
-    read."""
+    read. The products' newest prices are Go's (`inventory/pricer.py`): one ``prices`` call
+    for every product read; when the call fails, or there is no ``prices``,
+    ``prices_unknown`` is set and `desired_and_unmapped` leaves ``suppliers`` out."""
 
     spools: Mapping[UUID, m.Spool]
     codes: Mapping[UUID, str]
@@ -302,7 +292,8 @@ class SpoolFacts:
     k_values: Mapping[UUID, list[m.EffectiveKValue]]
     #: Each type's unarchived products of unarchived suppliers, by ``upper(sku)``, id.
     products: Mapping[UUID, list[dict[str, Any]]]
-    #: Each product's newest price point, per kg.
+    #: Each product's newest price point per kg, by Go's rule; a product with no point,
+    #: or none per kg, is not in it.
     prices: Mapping[UUID, Decimal]
     #: The unarchived supplier of each spool's invoice.
     bought: Mapping[UUID, UUID]
@@ -310,10 +301,18 @@ class SpoolFacts:
     #: source ``bb``) after its link, read while ``weights`` push (#7149 R-7149-5,
     #: R-7149-11).
     resets: Mapping[UUID, UUID] = field(default_factory=dict)
+    #: The products' prices could not be read from Go, while ``suppliers`` push.
+    prices_unknown: bool = False
 
     @classmethod
     def read(
-        cls, conn: Conn, spool_ids: Iterable[UUID], sync: FilamentSync, *, resets: bool = True
+        cls,
+        conn: Conn,
+        spool_ids: Iterable[UUID],
+        sync: FilamentSync,
+        *,
+        resets: bool = True,
+        prices: NewestPrices | None = None,
     ) -> SpoolFacts:
         ids = list(dict.fromkeys(spool_ids))
         spools = FilamentSpoolStore.read_many(conn, ids)
@@ -361,7 +360,8 @@ class SpoolFacts:
             presets = effective_presets_of(conn, found)
             k_values = effective_k_values_of(conn, found)
         products: dict[UUID, list[dict[str, Any]]] = {}
-        prices: dict[UUID, Any] = {}
+        per_kg: dict[UUID, Decimal] = {}
+        unknown = False
         bought: dict[UUID, UUID] = {}
         if pushes(sync.suppliers):
             if type_ids:
@@ -375,7 +375,15 @@ class SpoolFacts:
                     (type_ids,),
                 ).fetchall():
                     products.setdefault(row["type_id"], []).append(row)
-            prices = _newest_per_kg(conn, [r["id"] for rs in products.values() for r in rs])
+            # Inside the sync's transaction: the Pricer waits at most
+            # COST_READ_SCHEDULE_TO_CLOSE, and not at all within GO_DOWN_MEMO of Go down.
+            points = newest_by_offer(prices, [r["id"] for rs in products.values() for r in rs])
+            unknown = points is None
+            per_kg = {
+                offer: point.price_per_kg
+                for offer, point in (points or {}).items()
+                if point is not None and point.price_per_kg is not None
+            }
             if found:
                 bought = {
                     row["id"]: row["supplier_id"]
@@ -412,9 +420,10 @@ class SpoolFacts:
             presets,
             k_values,
             products,
-            prices,
+            per_kg,
             bought,
             newest_resets,
+            unknown,
         )
 
 
@@ -424,6 +433,8 @@ def desired_and_unmapped(
     refs: BbRefs,
     sync: FilamentSync,
     facts: SpoolFacts | None = None,
+    *,
+    prices: NewestPrices | None = None,
 ) -> tuple[dict[str, Any], int]:
     """The spool as Bambuddy should hold it, by BB's names, for the data types that push
     (Decision 14), in SB's own forms (`compare_form` and `body_value` turn them into the
@@ -434,9 +445,12 @@ def desired_and_unmapped(
     weight or no grams left. ``archived_at`` is the archive state. Also the number of K
     values left out for a printer with no Bambuddy id (``unmapped_k``, Decision 14).
     ``facts`` is what a caller read once for many spools (`SpoolFacts`, read under the same
-    ``sync``); without it the one spool's are read."""
+    ``sync``); without it the one spool's are read, priced by ``prices``. ``suppliers`` is
+    left out when Go's prices are unknown (`SpoolFacts.prices_unknown`), as when suppliers
+    do not push: no supplier write is planned and no seen value is taken for it, and a
+    later pass pushes it."""
     if facts is None:
-        facts = SpoolFacts.read(conn, [spool_id], sync)
+        facts = SpoolFacts.read(conn, [spool_id], sync, prices=prices)
     spool = facts.spools.get(spool_id)
     if spool is None:
         raise LookupError(f"no spool {spool_id}")
@@ -518,7 +532,7 @@ def desired_and_unmapped(
             for k in k_values
             if k.printer_id in refs.printers
         ]
-    if pushes(sync.suppliers):
+    if pushes(sync.suppliers) and not facts.prices_unknown:
         out["suppliers"] = _supplier_links(spool, refs, facts)
     if pushes(sync.locations) and (place is None or not is_printer_place(place)):
         out["location_id"] = (
@@ -541,10 +555,11 @@ def _preset(
 
 
 def _supplier_links(spool: m.Spool, refs: BbRefs, facts: SpoolFacts) -> list[dict[str, Any]]:
-    """One link per supplier of a product of the spool's type (its newest priced product,
-    else its first by SKU): the SKU and the newest per-kg price; the supplier of the
-    spool's invoice is the purchase source, linked on its own when it has no such
-    product (Decision 14). Archived suppliers and products are left out."""
+    """One link per supplier of a product of the spool's type (its first product by SKU
+    that has a price per kg, else its first by SKU): the SKU and that product's newest
+    per-kg price (`SpoolFacts.prices`); the supplier of the spool's invoice is the purchase
+    source, linked on its own when it has no such product (Decision 14). Archived
+    suppliers and products are left out."""
     rows = [] if spool.type_id is None else facts.products.get(spool.type_id, [])
     source = facts.bought.get(spool.id)
     chosen: dict[UUID, dict[str, Any]] = {}
@@ -829,6 +844,8 @@ class _Planner:
     limit: int = field(kw_only=True)
     #: Every spool's SB data, read once by `spools` (#6902).
     facts: SpoolFacts | None = None
+    #: The products' newest prices (`SpoolFacts.read`).
+    prices: NewestPrices | None = field(default=None, kw_only=True)
     #: Stops the plan between spools when its caller went away (#6902).
     cancel: CancelToken | None = field(default=None, kw_only=True)
 
@@ -1208,7 +1225,9 @@ class _Planner:
         ).fetchall()
         linked = {row["bb_spool_id"] for row in rows if row["bb_spool_id"] is not None}
         unlinked_bb = [bb for bb in good if bb.id not in linked]
-        self.facts = SpoolFacts.read(self.conn, [row["id"] for row in rows], self.sync)
+        self.facts = SpoolFacts.read(
+            self.conn, [row["id"] for row in rows], self.sync, prices=self.prices
+        )
         for row in rows:
             check(self.cancel)
             if row["bb_spool_id"] is not None:
@@ -1822,6 +1841,7 @@ def plan(
     interval_s: float,
     limit: int = 200,
     cancel: CancelToken | None = None,
+    prices: NewestPrices | None = None,
 ) -> SyncPlan:
     """The writes SB wants Bambuddy to take next, from what ``snap`` read, at most
     ``limit`` (Decision 11), in this order: suppliers, locations, insert types and
@@ -1838,7 +1858,9 @@ def plan(
     One plan or results call of an instance's sync runs at a time (`hold_sync`, #6902):
     another is `SyncBusyError`. ``cancel`` stops the plan, which then writes nothing,
     unless it had already passed its last check, just before the commit (`core/cancel.py`).
-    A plan sent again finds the intents a committed one recorded."""
+    A plan sent again finds the intents a committed one recorded. ``prices`` reads the
+    products' newest prices from Go (`SpoolFacts.read`): without them no supplier list
+    is planned."""
     empty = SyncPlan(writes=[], deferred=0, directions=sync, interval_s=interval_s)
     if not pushes_anything(sync):
         return empty
@@ -1858,7 +1880,16 @@ def plan(
             ).fetchall()
         }
         planner = _Planner(
-            conn, snap, sync, BbRefs.read(conn), intents, sent, errors, limit=limit, cancel=cancel
+            conn,
+            snap,
+            sync,
+            BbRefs.read(conn),
+            intents,
+            sent,
+            errors,
+            limit=limit,
+            cancel=cancel,
+            prices=prices,
         )
         planner.rows("supplier", _suppliers(conn), snap.suppliers, sync.suppliers, _SUPPLIER_FIELDS)
         planner.rows("location", _locations(conn), snap.locations, sync.locations, _LOCATION_FIELDS)

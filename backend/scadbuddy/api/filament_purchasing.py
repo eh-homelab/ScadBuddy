@@ -21,10 +21,11 @@ runtime (``api/components.py``).
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
-from typing import Any
+from functools import partial
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -46,7 +47,7 @@ from scadbuddy.inventory.component import InventoryComponent, InventoryDep
 from scadbuddy.inventory.confirm_fetches import not_fetched_since
 from scadbuddy.inventory.core_client import Done, operation_key
 from scadbuddy.inventory.problems import problem
-from scadbuddy.inventory.purchasing_models import InvoiceConfirmed
+from scadbuddy.inventory.purchasing_models import InvoiceConfirm, InvoiceConfirmed
 from scadbuddy.operations.store import OperationAccepted
 from scadbuddy.orders import attachments
 from scadbuddy.orders.actor import current_actor
@@ -551,6 +552,10 @@ async def invoice_candidates(
     return proj.candidates(found, {s.id: s for s in spools})
 
 
+#: The most colours a tag's lookup names (a Bambu tag gives two at most).
+_TAG_COLOURS_MAX = 4
+
+
 @router.get(
     "/bambu-colour-codes",
     response_model=ColourCode,
@@ -558,18 +563,40 @@ async def invoice_candidates(
     description=(
         "Bambu Studio's colour table, by the `code` digits of a Bambu spool's SKU: its "
         "`name`, its `rgba` list (`#RRGGBBAA`, one per colour; a translucent colour keeps "
-        "its alpha, e.g. `80`), `fila_type` and `fila_id`. 404 for a code the table does "
-        "not have, 503 when the image has no table (the body names the path)."
+        "its alpha, e.g. `80`), `fila_type` and `fila_id`. Without `code`, by a Bambu tag's "
+        "`fila_id` (its material ID, e.g. `GFA00`) and its colours (`rgba`, once per colour, "
+        f"at most {_TAG_COLOURS_MAX}): the one code of that `fila_id` whose colours begin "
+        "with them, each compared without its alpha (core's tag draft, #8271). 404 for a "
+        "code the table does not have, or when no code or more than one matches; 422 "
+        "without `code` or both `fila_id` and `rgba`, or for a colour that is not hex; 503 "
+        "when the image has no table (the body names the path)."
     ),
 )
-async def bambu_colour_code(state: StateDep, code: str) -> ColourCode:
+async def bambu_colour_code(
+    state: StateDep,
+    code: str | None = None,
+    fila_id: Annotated[str | None, Query(max_length=32)] = None,
+    rgba: Annotated[list[str] | None, Query()] = None,
+) -> ColourCode:
     table = colour_codes(state.settings.slicer_profiles_dir)
+    if code is not None:
+        look = partial(table.lookup, code)
+    elif fila_id and rgba and len(rgba) <= _TAG_COLOURS_MAX:
+        look = partial(table.find, fila_id, rgba)
+    else:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"give a code, or a fila_id and 1 to {_TAG_COLOURS_MAX} rgba colours",
+        )
     try:
-        found = await asyncio.to_thread(table.lookup, code)
+        found = await asyncio.to_thread(look)
     except ColourTableMissingError as exc:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
+    except ValueError as exc:
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
     if found is None:
-        raise ApiError(status.HTTP_404_NOT_FOUND, f"no Bambu colour code {code}")
+        named = code if code is not None else f"for {fila_id} {', '.join(rgba or [])}"
+        raise ApiError(status.HTTP_404_NOT_FOUND, f"no Bambu colour code {named}")
     return found
 
 
@@ -673,9 +700,29 @@ async def delete_invoice(
 CONFIRM_REFUSALS = (
     409,
     "`invoice_no_lines`, `invoice_supplier_archived`, `invoice_currency`, "
-    "`invoice_not_reconciled` (with `difference`) or `invoice_line_refused`; a refusal of "
-    "one line's step keeps its own code, and its message names the line",
+    "`invoice_not_reconciled` (with `difference`), `invoice_line_refused`, or "
+    "`zero_cost_line_needs_value` (with `positions`, the $0 lines with no values in "
+    "`zero_cost`, and `type_cost_positions`, those of them that need `type_cost_per_kg`); a "
+    "refusal of one line's step keeps its own code, and its message names the line",
 )
+
+#: How the confirm routes describe their body.
+CONFIRM_BODY = (
+    " A line whose `line_total` is 0 (a gift, a free sample) needs an entry in `zero_cost`: "
+    "`offer_value_minor`, what one pack of its offer is worth in minor units of the "
+    "invoice's currency, becomes its price point instead of 0, and for a line of a spool "
+    "type `type_cost_per_kg` becomes the type's `cost_per_kg`. The line and its stock keep "
+    "cost 0. 422 `bad_input` (with `positions`) for an entry that fits no $0 line, and for "
+    "two $0 lines of one spool type (an existing one, or one proposed by the same code) "
+    "with different `type_cost_per_kg`."
+)
+
+
+def confirm_body(body: InvoiceConfirm | None) -> dict[str, Any] | None:
+    """The confirm's body for Go: none when it has no `zero_cost` values."""
+    if body is None or not body.zero_cost:
+        return None
+    return body.model_dump(mode="json")
 
 
 async def confirm_with_go(
@@ -741,7 +788,7 @@ async def confirm_with_go(
         "line that cannot be confirmed (the message names the line). After the commit it "
         "starts a 3DFP preset fetch for each new type that has a `tdfp_id` (`POST "
         "/filament/types/{type_id}/profile-fetch`); a fetch that cannot start never "
-        "fails the confirm."
+        "fails the confirm." + CONFIRM_BODY
     ),
     responses=write_codes((404, "`invoice_not_found`"), CONFIRM_REFUSALS),
 )
@@ -751,9 +798,12 @@ async def confirm_invoice(
     inventory: InventoryDep,
     caller: CallerDep,
     invoice_id: UUID,
+    body: InvoiceConfirm | None = None,
     idempotency_key: IdempotencyKey = None,
 ) -> Response:
-    done = await confirm_with_go(state, inventory, caller, invoice_id, idempotency_key)
+    done = await confirm_with_go(
+        state, inventory, caller, invoice_id, idempotency_key, body=confirm_body(body)
+    )
     return await _shown_detail(filament, done)
 
 
@@ -764,7 +814,8 @@ AMEND_REFUSALS = (
     "(with `difference`), `invoice_supplier_archived`, `invoice_currency` or "
     "`invoice_line_refused`; a refusal of one new line's step keeps its own code, and its "
     "message names the line; `invoice_line_over_adopted` (with `line_id`) for a line that "
-    "adopts more stock than it received",
+    "adopts more stock than it received; `zero_cost_line_needs_value` (with `positions` and "
+    "`type_cost_positions`) for a $0 line it adds or changes with no values in `zero_cost`",
 )
 
 AMEND_DESCRIPTION = (
@@ -777,8 +828,17 @@ AMEND_DESCRIPTION = (
     'and `changed` lists them for "Re-cost past uses". `allocations` is each line\'s '
     "allocated cost before and after. Nothing is written unless the total is within 0.05 of "
     "the lines plus shipping and of the lines' allocations. A 3DFP preset fetch starts for "
-    "each spool type a new line made, as after a confirm."
+    "each spool type a new line made, as after a confirm. A line the amend adds, or whose "
+    "`line_total` a re-spread changes, that costs 0 takes its values in `zero_cost`, as the "
+    "confirm's do."
 )
+
+
+def amend_body(sent: dict[str, Any]) -> dict[str, Any]:
+    """The amend's body for Go: without `zero_cost` when it has no values."""
+    if not sent.get("zero_cost"):
+        sent.pop("zero_cost", None)
+    return sent
 
 
 @router.post(
@@ -800,7 +860,13 @@ async def amend_invoice(
     sent = body.model_dump(mode="json", exclude_none=True)
     sent["lines"] = [proj.line_input(line) for line in body.lines]
     done = await confirm_with_go(
-        state, inventory, caller, invoice_id, idempotency_key, name="InvoiceAmend", body=sent
+        state,
+        inventory,
+        caller,
+        invoice_id,
+        idempotency_key,
+        name="InvoiceAmend",
+        body=amend_body(sent),
     )
     if isinstance(done, JSONResponse):
         return done

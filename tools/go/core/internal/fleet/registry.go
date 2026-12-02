@@ -41,6 +41,8 @@ var (
 	// machinePattern is a machine's id: the SHA-256, in hex, of its /etc/machine-id and the
 	// OS user. A raw machine id (32 hex characters) does not match.
 	machinePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// panePattern is a tmux pane id, as TMUX_PANE names it (#9413).
+	panePattern = regexp.MustCompile(`^%[0-9]{1,9}$`)
 	// plainPattern is a text with no control character (C0, DEL or C1).
 	plainPattern = regexp.MustCompile(`^[^\x00-\x1f\x7f\x{80}-\x{9f}]+$`)
 	// absolutePattern is an absolute path with no control character.
@@ -412,7 +414,7 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "pid", "proc_start", "cwd", "config_dir",
 		"transcript_path", "git_remote", "git_branch", "worktree_root", "git_head", "cc_version",
 		"kind", "entrypoint", "name", "status", "credential_id", "account_uuid",
-		"last_rate_limit_at", "last_reset_at", "live", "continued_in_session_id")
+		"last_rate_limit_at", "last_reset_at", "live", "continued_in_session_id", "tmux_pane")
 	if err != nil {
 		return nil, err
 	}
@@ -450,6 +452,11 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 	status := b.OptText("status", 1, 40, plainPattern)
 	credential := b.OptText("credential_id", 1, 64, plainPattern)
 	account := b.OptUUID("account_uuid")
+	// A live session's tmux pane (#9413); a row of an ended session has none.
+	pane := b.OptText("tmux_pane", 2, 10, panePattern)
+	if !live {
+		pane = nil
+	}
 	rateLimited := b.Datetime("last_rate_limit_at", true)
 	reset := b.Datetime("last_reset_at", true)
 	if err := b.Err(); err != nil {
@@ -495,7 +502,7 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 				worktree_root = $10, git_head = $11, cc_version = $12, kind = $13, entrypoint = $14,
 				name = $15, status = $16, credential_id = $17, account_uuid = $18,
 				last_rate_limit_at = $19::timestamptz, last_reset_at = $20::timestamptz, live = true,
-				continued_in_session_id = $22`
+				continued_in_session_id = $22, tmux_pane = $23`
 		if !live {
 			update = `pid = COALESCE($3, h.pid), proc_start = COALESCE($4, h.proc_start),
 				cwd = COALESCE($5, h.cwd), config_dir = $6, transcript_path = COALESCE($7, h.transcript_path),
@@ -507,22 +514,22 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 				account_uuid = COALESCE($18, h.account_uuid),
 				last_rate_limit_at = COALESCE($19::timestamptz, h.last_rate_limit_at),
 				last_reset_at = COALESCE($20::timestamptz, h.last_reset_at), live = false,
-				continued_in_session_id = COALESCE($22, h.continued_in_session_id)`
+				continued_in_session_id = COALESCE($22, h.continued_in_session_id), tmux_pane = $23`
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO fleet_session_hosts AS h (session_id, machine_id, pid, proc_start,
 				cwd, config_dir, transcript_path, git_remote, git_branch, worktree_root, git_head, cc_version,
 				kind, entrypoint, name, status, credential_id, account_uuid, last_rate_limit_at,
-				last_reset_at, previous_session_id, live, continued_in_session_id)
+				last_reset_at, previous_session_id, live, continued_in_session_id, tmux_pane)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 				$19::timestamptz, $20::timestamptz,
 				(SELECT p.session_id FROM fleet_session_hosts p
 				 WHERE $21 AND p.machine_id = $2 AND p.pid = $3 AND p.proc_start = $4 AND p.session_id <> $1
-				 ORDER BY p.created_at DESC LIMIT 1), $21, $22)
+				 ORDER BY p.created_at DESC LIMIT 1), $21, $22, $23)
 			ON CONFLICT (session_id, machine_id) DO UPDATE SET `+update+`,
 				last_seen = CASE WHEN $21 THEN now() ELSE h.last_seen END, updated_at = now()`,
 			session, machineID, pid, proc, cwd, configDir, transcript, remote, branch, worktree, head,
 			ccVersion, kind, entrypoint, name, status, credential, account, rateLimited, reset, live,
-			continuedIn)
+			continuedIn, pane)
 		return err
 	})
 	if err != nil {
@@ -584,16 +591,21 @@ type sessionHost struct {
 	// Handle is the session's fleet chat handle; null for a session that was never live
 	// here and that fleet chat has not seen (#8612).
 	Handle *string `json:"handle"`
+	// Summary is what the session says it works on (#8613, summary.go); null when none.
+	Summary          *string    `json:"summary"`
+	SummaryUpdatedAt *crud.Time `json:"summary_updated_at"`
 	host
 }
 
 // session is a session with its hosts, one per machine it runs on, the most recently seen
 // first. LastSeen is the newest host's.
 type session struct {
-	SessionID string    `json:"session_id"`
-	Handle    *string   `json:"handle"`
-	LastSeen  wire.Time `json:"last_seen"`
-	Hosts     []host    `json:"hosts"`
+	SessionID        string     `json:"session_id"`
+	Handle           *string    `json:"handle"`
+	Summary          *string    `json:"summary"`
+	SummaryUpdatedAt *crud.Time `json:"summary_updated_at"`
+	LastSeen         wire.Time  `json:"last_seen"`
+	Hosts            []host     `json:"hosts"`
 }
 
 // sessionsOf groups rows ordered by session, then host, into sessions.
@@ -601,7 +613,8 @@ func sessionsOf(rows []sessionHost) []session {
 	out := []session{}
 	for _, row := range rows {
 		if n := len(out); n == 0 || out[n-1].SessionID != row.SessionID {
-			out = append(out, session{SessionID: row.SessionID, Handle: row.Handle, LastSeen: row.LastSeen})
+			out = append(out, session{SessionID: row.SessionID, Handle: row.Handle, Summary: row.Summary,
+				SummaryUpdatedAt: row.SummaryUpdatedAt, LastSeen: row.LastSeen})
 		}
 		last := &out[len(out)-1]
 		last.Hosts = append(last.Hosts, row.host)
@@ -612,16 +625,17 @@ func sessionsOf(rows []sessionHost) []session {
 // hostOrder orders a session's hosts: the most recently seen first.
 const hostOrder = `h.last_seen DESC, h.machine_id`
 
-// sessionSelect reads a session row with its agent's handle, its machine and the
+// sessionSelect reads a session row with its agent's handle, its summary, its machine and the
 // credential's non-secret columns. ai_credentials is joined by id: no secret column is read.
-const sessionSelect = `SELECT h.session_id::text, a.handle, h.pid, h.proc_start, h.cwd, h.config_dir,
+const sessionSelect = `SELECT h.session_id::text, a.handle, o.summary, o.summary_updated_at, h.pid, h.proc_start, h.cwd, h.config_dir,
 		h.transcript_path, h.git_remote, h.git_branch, h.worktree_root, h.git_head, h.cc_version,
 		h.kind, h.entrypoint, h.name, h.status, h.credential_id, c.id, c.name, c.kind, c.last4,
 		h.account_uuid::text, h.last_rate_limit_at, h.last_reset_at, h.last_seen,
 		h.previous_session_id::text, h.live, h.continued_in_session_id::text, h.archived_at,
 		h.created_at, h.updated_at, ` + machineColumns + `
 	FROM fleet_session_hosts h
-	LEFT JOIN fleet_agents a USING (session_id)
+	JOIN fleet_session_owners o ON o.session_id = h.session_id
+	LEFT JOIN fleet_agents a ON a.session_id = h.session_id
 	JOIN fleet_machines m ON m.id = h.machine_id
 	LEFT JOIN ai_credentials c ON c.id = h.credential_id`
 
@@ -631,9 +645,9 @@ func scanSession(row pgx.CollectableRow) (sessionHost, error) {
 		credID, credKind, last4 *string
 		credName                *string
 		rateLimited, reset      *time.Time
-		archived                *time.Time
+		archived, summarised    *time.Time
 	)
-	targets := []any{&s.SessionID, &s.Handle, &s.PID, &s.ProcStart, &s.Cwd, &s.ConfigDir,
+	targets := []any{&s.SessionID, &s.Handle, &s.Summary, &summarised, &s.PID, &s.ProcStart, &s.Cwd, &s.ConfigDir,
 		&s.TranscriptPath, &s.GitRemote, &s.GitBranch, &s.WorktreeRoot, &s.GitHead, &s.CCVersion,
 		&s.Kind, &s.Entrypoint, &s.Name, &s.Status, &s.CredentialID, &credID, &credName, &credKind,
 		&last4, &s.AccountUUID, &rateLimited, &reset, &s.LastSeen, &s.PreviousSessionID,
@@ -646,6 +660,7 @@ func scanSession(row pgx.CollectableRow) (sessionHost, error) {
 	}
 	s.LastRateLimitAt, s.LastResetAt = crud.TimeOf(rateLimited), crud.TimeOf(reset)
 	s.ArchivedAt = crud.TimeOf(archived)
+	s.SummaryUpdatedAt = crud.TimeOf(summarised)
 	return s, nil
 }
 

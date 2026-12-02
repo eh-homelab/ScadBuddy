@@ -1,7 +1,7 @@
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { server } from '../mocks/server'
-import { continueFleet, FleetAbsentError, FleetContinueTooSoonError, FleetReadError, FleetUnknownTargetError } from './fleet'
+import { continueFleet, readSessions, trimSummary, FleetAbsentError, FleetContinueTooSoonError, FleetReadError, FleetUnknownTargetError } from './fleet'
 
 const PATH = '/fleet/api/continue'
 const PROBLEM = { 'Content-Type': 'application/problem+json' }
@@ -72,5 +72,35 @@ describe('continueFleet', () => {
   it('passes a network failure on as a rejection, not as an answer', async () => {
     answer(() => HttpResponse.error())
     await expect(continueFleet({ all: true })).rejects.toBeInstanceOf(TypeError)
+  })
+})
+
+describe('the request header', () => {
+  // Core's forward (`tools/go/core/fleet_proxy.go`) refuses a request without it.
+  it('goes with every read and every continue', async () => {
+    const seen: (string | null)[] = []
+    server.use(
+      http.get('/fleet/api/sessions', ({ request }) => {
+        seen.push(request.headers.get('X-ScadBuddy-Request'))
+        return HttpResponse.json({ sessions: [], more: false })
+      }),
+      http.post(PATH, ({ request }) => {
+        seen.push(request.headers.get('X-ScadBuddy-Request'))
+        return HttpResponse.json({ told: [] })
+      }),
+    )
+    await readSessions(5)
+    await continueFleet({ all: true })
+    expect(seen).toEqual(['1', '1'])
+  })
+})
+
+describe('trimSummary', () => {
+  it('trims exactly what Go’s strings.TrimSpace trims', () => {
+    const goSpace = '\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000'
+    expect(trimSummary(`${goSpace}a b${goSpace}`)).toBe('a b')
+    // No space to Go: U+FEFF (JavaScript's trim() takes it), U+001C to U+001F (Python's strip() takes them), U+200B.
+    for (const kept of ['\ufeff', '\u001c', '\u001f', '\u200b']) expect(trimSummary(`${kept}a${kept}`)).toBe(`${kept}a${kept}`)
+    expect(trimSummary(' \u0085 ')).toBe('')
   })
 })

@@ -19,6 +19,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
+from uuid import UUID
 
 from fastapi import status
 from pydantic import BaseModel, Field
@@ -62,6 +63,8 @@ class SpoolGroup(BaseModel):
     #: ``(SB spool number, cost_per_kg)`` of each spool, by number; a spool with no
     #: effective price has ``None``. A higher number is a spool made later.
     spools: list[tuple[int, Decimal | None]] = Field(default_factory=list)
+    #: The spools' ids, in the order of ``spools``: what Go costs the group by (#9301).
+    spool_uuids: list[UUID] = Field(default_factory=list)
     #: What gives a record its density (#6136, `orders/density.py` `resolve`): the
     #: newest spool's effective preset id that names one (its H2C 0.4 preset first);
     #: ``None`` when no spool names one.

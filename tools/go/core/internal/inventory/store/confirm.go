@@ -83,15 +83,18 @@ type confirmRun struct {
 	by       Actor
 	made     map[string]string
 	newTypes []string
+	// zero is each $0 line's values, by position (zeroCostValues).
+	zero map[int]wire.ZeroCostValue
 }
 
 // Confirm is invoices.py confirm for an invoice of any lines. In order: the header, FOR
 // UPDATE (a confirmed invoice answers itself, made false, with no writes); the refusals
 // invoice_no_lines, invoice_supplier_archived, invoice_currency and invoice_not_reconciled
-// (with difference); one sorted lock of every adopted spool, unit and lot; then each line
-// by position (Confirmer.line); then the invoice's status. A refusal of a line names its
-// position, and the caller's savepoint (Write) rolls back everything before it.
-func (c Confirmer) Confirm(ctx context.Context, tx pgx.Tx, invoiceID, shop string, by Actor) (wire.InvoiceConfirmed, bool, error) {
+// (with difference); the $0 lines' values (zeroCostValues); one sorted lock of every
+// adopted spool, unit and lot; then each line by position (Confirmer.line); then the
+// invoice's status. A refusal of a line names its position, and the caller's savepoint
+// (Write) rolls back everything before it.
+func (c Confirmer) Confirm(ctx context.Context, tx pgx.Tx, invoiceID, shop string, zero []wire.ZeroCostValue, by Actor) (wire.InvoiceConfirmed, bool, error) {
 	var h confirmHead
 	if !uuidText.MatchString(invoiceID) {
 		return wire.InvoiceConfirmed{}, false, invoiceNotFound(invoiceID)
@@ -142,10 +145,14 @@ func (c Confirmer) Confirm(ctx context.Context, tx pgx.Tx, invoiceID, shop strin
 				money.String(diff), money.String(money.Tolerance)),
 			Fields: map[string]any{"difference": money.String(diff)}}
 	}
+	values, err := zeroCostValues(ctx, tx, lines, zero)
+	if err != nil {
+		return wire.InvoiceConfirmed{}, false, err
+	}
 	if err := lockAdopted(ctx, tx, lines); err != nil {
 		return wire.InvoiceConfirmed{}, false, err
 	}
-	run := &confirmRun{head: h, shop: shop, by: by, made: map[string]string{}, newTypes: []string{}}
+	run := &confirmRun{head: h, shop: shop, by: by, made: map[string]string{}, newTypes: []string{}, zero: values}
 	for _, l := range lines {
 		if err := c.line(ctx, tx, run, l); err != nil {
 			return wire.InvoiceConfirmed{}, false, atLine(l.Position, err)
@@ -184,7 +191,8 @@ func lockAdopted(ctx context.Context, tx pgx.Tx, lines []wire.InvoiceLine) error
 // offer (lineOffer), then by kind: a stock or asset line's adopted rows (adopt) and the
 // rest received through the item's receive step (receive); an expense line's consumer
 // rows (WriteConsumers). Then the line's price point, when it has an offer, and its item
-// and offer.
+// and offer. A $0 line's price point is the offer value the person gave, and its type
+// takes the cost per kg they gave (setTypeCost); its stock keeps cost 0.
 func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.InvoiceLine) error {
 	if l.Kind == "expense" && len(l.AdoptIDs) > 0 {
 		return lineRefused(l.Position, "an expense line adopts no stock")
@@ -238,6 +246,11 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 	price, err := linePrice(l, billed, offerPack)
 	if err != nil {
 		return err
+	}
+	if v, ok := run.zero[l.Position]; ok {
+		if price, err = zeroPrice(ctx, tx, run.by, run.head.currency, itemID, v); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO offer_price_points (offer_id, price, currency, on_date, source, invoice_line_id)
 		VALUES ($1::uuid, $2::numeric, $3, $4::date, 'invoice', $5::uuid)`,

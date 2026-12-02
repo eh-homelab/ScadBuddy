@@ -6,6 +6,10 @@ export const id = 'session-limits'
 export const area: AreaId = 'assistant'
 export const title = 'Session limits'
 export const order = 30
+export const entries = [
+  { title: 'Session budget (USD)', help: 'What one assistant chat may spend.' },
+  { title: 'Max turns per reply' },
+] as const
 export const hideWhenEmpty = true
 
 /** Saves on its own; hidden without the agent's database. */

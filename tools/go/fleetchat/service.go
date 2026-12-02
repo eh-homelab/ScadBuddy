@@ -85,6 +85,8 @@ type Service struct {
 	registry  Registry
 	rotations Rotations
 	continuer Continuer
+	summaries Summaries
+	chat      ChatReader
 	now       func() time.Time
 }
 

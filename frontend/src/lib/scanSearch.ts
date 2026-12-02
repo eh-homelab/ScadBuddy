@@ -9,9 +9,13 @@ export function scanSearchQuery(text: string): string {
   return /^\d{8,14}$/.test(trimmed) ? `gtin:${trimmed}` : trimmed
 }
 
-/** The Spools tab, searching for the code. `from=scan` makes the tab open a single match. */
+/**
+ * The Spools tab, searching for the code. `from=scan` makes the tab open a single match. The
+ * highest spool number comes first, which is the newest spool: a lot is often on many spools
+ * (#8470).
+ */
 export function scanSearchPath(text: string): string {
-  return `${filamentLinks.spools}?q=${encodeURIComponent(scanSearchQuery(text))}&from=scan`
+  return `${filamentLinks.spools}?q=${encodeURIComponent(scanSearchQuery(text))}&sort=-number&from=scan`
 }
 
 /** Whether the text has the shape of a ScadBuddy code, such as `S-142`, `L-4` or `K-3`. */

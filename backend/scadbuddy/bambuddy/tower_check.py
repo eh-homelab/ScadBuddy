@@ -40,6 +40,7 @@ from scadbuddy.bambuddy.send import (
     file_tower,
 )
 from scadbuddy.core.problems import ApiError
+from scadbuddy.core.tracing import span
 from scadbuddy.render.bambu3mf import (
     layout_of,
     plate_origin,
@@ -50,6 +51,7 @@ from scadbuddy.render.objects3mf import UnreadableObjectsError, plate_boxes
 from scadbuddy.render.plate import (
     PlateGeometry,
     Rect,
+    TowerFootprint,
     TowerSettings,
     tower_beside,
     tower_footprint,
@@ -100,15 +102,18 @@ def forget_laid_out() -> None:
 def _laid_out(payload: bytes, plate: PlateGeometry, tower_on: bool) -> bytes:
     """``send._laid_out_for`` for the check, kept by :data:`_LAID_OUT`. The check sets
     only ``plate`` and ``tower_on`` of the target."""
-    key = (hashlib.sha256(payload).hexdigest(), plate, tower_on)
-    with _LAID_OUT_LOCK:
-        kept = _LAID_OUT.get(key)
+    with span("tower_check.layout") as current:
+        key = (hashlib.sha256(payload).hexdigest(), plate, tower_on)
+        with _LAID_OUT_LOCK:
+            kept = _LAID_OUT.get(key)
+            if kept is not None:
+                _LAID_OUT.move_to_end(key)
+        current.set_attribute("scadbuddy.cache.hit", kept is not None)
         if kept is not None:
-            _LAID_OUT.move_to_end(key)
             return kept
-    laid = _laid_out_for(payload, Target(plate, tower_on=tower_on))
-    _keep_laid_out(key, laid)
-    return laid
+        laid = _laid_out_for(payload, Target(plate, tower_on=tower_on))
+        _keep_laid_out(key, laid)
+        return laid
 
 
 class TowerConflict(BaseModel):
@@ -119,8 +124,8 @@ class TowerConflict(BaseModel):
     #: The tower's ``wipe_tower_x``/``_y`` now.
     x: float
     y: float
-    #: A free spot for it (:func:`~scadbuddy.render.plate.tower_beside`), or ``None``
-    #: when no edge of the plate has room.
+    #: A free spot for it (:func:`~scadbuddy.render.plate.tower_beside`, as the fix
+    #: writes it), or ``None`` when no edge of the plate has room.
     move_x: float | None = None
     move_y: float | None = None
     message: str
@@ -230,6 +235,26 @@ def _message(plate_id: int, reason: ConflictReason, keep_out: float, move: objec
     return f"Plate {plate_id}: {what}. {fix}"
 
 
+def _free_spot(
+    objects: Rect,
+    plate: PlateGeometry,
+    height: float,
+    tower: TowerSettings,
+    footprint: TowerFootprint,
+) -> tuple[float, float] | None:
+    """:func:`~scadbuddy.render.plate.tower_beside`'s spot as the fix writes it (rounded
+    by ``send._tower_value``), or ``None`` when that rounded spot fails a test that
+    :func:`judge_towers` judges a tower by. The fix sent back is judged again, so a spot
+    that failed would be offered for ever (2026-12-01: x 31.032445072, sent as 31.032)."""
+    spot = tower_beside(objects, plate, height, tower)
+    if spot is None:
+        return None
+    written = (float(_tower_value(spot[0])), float(_tower_value(spot[1])))
+    if not tower_reaches(written, plate, height, tower) or _tower_on(written, footprint, objects):
+        return None
+    return written
+
+
 def judge_towers(
     laid_out: bytes,
     plate: PlateGeometry,
@@ -257,7 +282,8 @@ def judge_towers(
         return TowerCheck()
     tower = asked or file_tower(settings)
     try:
-        read = plate_boxes(laid_out)
+        with span("tower_check.plate_boxes"):
+            read = plate_boxes(laid_out)
     except UnreadableObjectsError:
         return TowerCheck()
     source = PlateGeometry(
@@ -286,7 +312,7 @@ def judge_towers(
             reason = "keep-out"
         else:
             continue
-        spot = tower_beside(objects, plate, height, tower)
+        spot = _free_spot(objects, plate, height, tower, footprint)
         if spot is not None:
             moved[index - 1] = spot
         conflicts.append(

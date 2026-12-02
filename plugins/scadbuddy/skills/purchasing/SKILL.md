@@ -131,6 +131,18 @@ Tools, in the order you use them:
    wait for a yes.
 8. If the person corrects a line in the chat or on the page, read the draft again with
    `invoice_get`, then edit the same draft.
+9. **A line that costs 0** (a gift, a free sample) stays 0 on the invoice and on its stock.
+   The confirm, and an amend that adds such a line, needs two values for it in `zero_cost`
+   (#9301), and refuses without them (409 `zero_cost_line_needs_value`, with the lines in
+   `positions` and the spool-type lines in `type_cost_positions`). Ask the person for each:
+   - what one pack is worth (`offer_value_minor`, in minor units: 12.50 USD is 1250). It
+     becomes the offer's price point, so prices never read the gift as free. Offer the
+     offer's newest price, if it has one.
+   - for a spool type, the type's price per kg (`type_cost_per_kg`). Offer the type's
+     current cost, else the pack's worth over its label kg. It becomes the type's cost,
+     which costing uses for a spool that cost 0.
+
+   Never make the values up.
 
 ### Check at the end
 
@@ -160,6 +172,8 @@ kept out of a filament invoice). Propose each amend to the person; amend only on
 
 - The tolerance, the money rules and the confirm's handlers are the Go code and its tests:
   `tools/go/core/internal/inventory/money`, `tools/go/core/internal/inventory/store/confirm.go`
-  and `amend.go`, and the K3 plan's Tasks 4, 8 and 10.
+  and `amend.go`, and the K3 plan's Tasks 4, 8 and 10. A line that costs 0 is
+  `store/zero_cost.go` and its tests (`activities/confirm_test.go`, `TestAZeroCost*`;
+  `activities/amend_test.go`, `TestAnAmendedZeroCost*`).
 - The candidate rule ("uncosted", a costed spool with no invoice line) is the K3 plan's
   ruling R-K3-13 on [#9006](https://github.com/eh-homelab/ScadBuddy/issues/9006).
