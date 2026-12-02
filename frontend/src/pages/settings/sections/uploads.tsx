@@ -14,6 +14,9 @@ export const id = 'uploads'
 export const area: AreaId = 'library'
 export const title = 'Uploads'
 export const order = 20
+export const fieldIds = {
+  asset_fetch_domains: 'asset-fetch-domains',
+} as const
 
 /** #296 — the upload caps, and how much the upload store holds against them. */
 export function Component() {

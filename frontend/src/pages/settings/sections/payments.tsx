@@ -21,6 +21,11 @@ export const id = 'payments'
 export const area: AreaId = 'system'
 export const title = 'Payments'
 export const order = 18
+export const keys = ['payment_webhook_retention_days', 'storefront_payment_instructions'] as const
+export const fieldIds = {
+  payment_webhook_retention_days: 'payment-webhook-retention',
+  storefront_payment_instructions: 'payment-instructions',
+} as const
 
 const KEK_MISSING = 'https://scadbuddy.dev/problems/payments/kek_missing'
 

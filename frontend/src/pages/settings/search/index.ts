@@ -2,6 +2,7 @@ import type { Settings } from '../../../api/types'
 import { RUNTIME_FIELDS } from '../fields'
 import { AREAS, type SettingsSection } from '../registry'
 import { HAND_LAID } from '../values'
+import { EDITED_ELSEWHERE } from './coverage'
 
 export type SearchEntry = {
   kind: 'setting' | 'control' | 'section' | 'elsewhere'
@@ -70,6 +71,17 @@ export function buildIndex(
         href,
       })
     }
+  }
+  for (const [key, place] of Object.entries(EDITED_ELSEWHERE)) {
+    const doc = docs?.[key]
+    index.push({
+      kind: 'elsewhere',
+      title: doc?.title ?? key,
+      help: doc?.description ? `${doc.description} ${place.reason}` : place.reason,
+      key,
+      where: place.where,
+      href: place.href,
+    })
   }
   return index
 }
