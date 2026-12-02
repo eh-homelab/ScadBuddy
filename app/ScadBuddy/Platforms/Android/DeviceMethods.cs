@@ -75,7 +75,7 @@ static class DeviceMethods
 		var taps = Taps();
 		Action<Tag> onTap = tag => taps.Writer.TryWrite(tag);
 		await using var screen = await CallScreen.Show("Write a tag", "Tap the tag to write on the back of the phone. ScadBuddy never writes a Bambu spool's tag.", call);
-		NfcBridge.Instance.StartCall(onTap);
+		NfcBridge.Instance.StartCall(onTap, writes: true);
 		try
 		{
 			string? written = null;

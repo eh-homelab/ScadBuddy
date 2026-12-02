@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MainActivity's TECH_DISCOVERED filter (#9550): a tag matches when it has every tech of one
+     tech-list (https://developer.android.com/develop/connectivity/nfc/nfc#tech-disc). A Bambu
+     spool's MIFARE Classic, any NFC-A tag, and any NDEF tag open the app. -->
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+	<tech-list>
+		<tech>android.nfc.tech.MifareClassic</tech>
+	</tech-list>
+	<tech-list>
+		<tech>android.nfc.tech.NfcA</tech>
+	</tech-list>
+	<tech-list>
+		<tech>android.nfc.tech.Ndef</tech>
+	</tech-list>
+</resources>

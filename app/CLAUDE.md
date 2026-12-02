@@ -171,6 +171,15 @@ That stays until a release key signs every build (the #8376 follow-up).
     `TaskForm.PhotoRefusal`).
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.
+- `TagLaunch.cs` (pure, tested) and `MainActivity`'s `TECH_DISCOVERED` filter
+  (`Platforms/Android/Resources/xml/nfc_tech_filter.xml`: MIFARE Classic, NFC-A, NDEF; #9550):
+  a tag tapped while the app is closed or behind opens it, and `NfcBridge.Launched` sends it
+  where a reader-mode tap goes (`TagLaunch.RouteOf`): a call that reads (`StartCall` without
+  `writes`), else the page's scan. It is never written: a writing call or a waiting page write
+  drops it, and it never becomes the page write's `lastTag`. With no reader waiting, it is held
+  for `TagLaunch.HoldFor` and goes to the next `StartCall` that reads or the page's next scan. A
+  launching intent delivered again (from recents, or to a recreated activity) is not read again
+  (`TagLaunch.Reads`). In front, reader mode takes every tap first.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the
   [RFID Tag Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide)'s HKDF), NDEF
   reads and writes, and the bridge to `Resources/Raw/nfc-polyfill.js` (Web NFC's `NDEFReader`).

@@ -53,17 +53,37 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 
 	// The running device call's taps (DeviceMethods): while one is set, every tap goes to it.
 	Action<Tag>? callTaps;
+	bool callWrites;
+	// A tag that opened the app with no reader waiting (#9550), for the next reader.
+	readonly TagHold<Tag> launched = new(TagLaunch.HoldFor);
 
-	/// <summary>Sends every tap to <paramref name="taps"/> until <see cref="EndCall"/>: the page's scan and write get none meanwhile.</summary>
-	public void StartCall(Action<Tag> taps)
+	/// <summary>
+	/// Sends every tap to <paramref name="taps"/> until <see cref="EndCall"/>: the page's scan and
+	/// write get none meanwhile. A call that only reads also gets a held launch tag;
+	/// <paramref name="writes"/> marks one that writes, which never gets a launch tag.
+	/// </summary>
+	public void StartCall(Action<Tag> taps, bool writes = false)
 	{
-		lock (gate) callTaps = taps;
+		Tag? held = null;
+		lock (gate)
+		{
+			callTaps = taps;
+			callWrites = writes;
+			if (!writes) held = launched.Take(DateTimeOffset.UtcNow);
+		}
+		if (held is not null) Task.Run(() => taps(held));
 	}
 
 	public void EndCall(Action<Tag> taps)
 	{
-		lock (gate) if (callTaps == taps) callTaps = null;
+		lock (gate) if (callTaps == taps) { callTaps = null; callWrites = false; }
 	}
+
+	/// <summary>
+	/// A tag in the intent that started or resumed <c>MainActivity</c> (#9550): it goes the way a
+	/// reader-mode tap goes (<see cref="TagLaunch.RouteOf"/>), but is never written.
+	/// </summary>
+	public void Launched(Tag tag) => Task.Run(() => Route(tag, launch: true));
 
 	public void Resume(Activity resumed)
 	{
@@ -109,8 +129,10 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 				case "scan":
 					if (activity is not null && NfcAdapter.GetDefaultAdapter(activity) is { IsEnabled: false })
 						throw new BridgeError("NotReadableError", "NFC is off on this phone. Turn it on in Android's settings.");
-					lock (gate) scanning = true;
+					Tag? held;
+					lock (gate) { scanning = true; held = launched.Take(DateTimeOffset.UtcNow); }
 					Reply(id, true);
+					if (held is not null) Task.Run(() => Route(held, launch: true));
 					break;
 				case "stopScan":
 					lock (gate) scanning = false;
@@ -146,17 +168,37 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 	public void OnTagDiscovered(Tag? tag)
 	{
 		if (tag is null) return;
-		PendingWrite? pending;
-		bool reading;
+		Route(tag, launch: false);
+	}
+
+	void Route(Tag tag, bool launch)
+	{
 		Action<Tag>? call;
-		lock (gate) { lastTag = tag; pending = write; reading = scanning; call = callTaps; }
-		if (call is not null)
+		TagRoute route;
+		lock (gate)
 		{
-			call(tag);
-			return;
+			call = callTaps;
+			var kind = call is null ? TagCall.None : callWrites ? TagCall.Writes : TagCall.Reads;
+			route = TagLaunch.RouteOf(kind, write is not null, scanning, launch);
+			if (launch)
+			{
+				// Not lastTag: the page's next write takes lastTag at once, and a launch tag is never written.
+				if (route == TagRoute.Hold) launched.Put(tag, DateTimeOffset.UtcNow);
+			}
+			else
+			{
+				lastTag = tag;
+				launched.Clear();
+			}
 		}
-		if (pending is not null) { TryWrite(tag, fromTap: true); return; }
-		if (!reading) return;
+		if (launch) Telemetry.Nfc.LogInformation("nfc launch tag {Route}", route);
+		switch (route)
+		{
+			case TagRoute.Call: call!(tag); return;
+			case TagRoute.Write: TryWrite(tag, fromTap: true); return;
+			case TagRoute.Scan: break;
+			default: return;
+		}
 		var read = ReadTagFor(tag, null, out var ndefFailed);
 		// A tag whose NDEF read failed is Web NFC's `readingerror`, never a reading with no records:
 		// a write's read-back would take that for an empty tag (#8362).
