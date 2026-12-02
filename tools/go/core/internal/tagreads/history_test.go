@@ -250,5 +250,6 @@ func TestTheHistoryRefusals(t *testing.T) {
 // newTag makes an NDEF tag and answers its id.
 func (h *harness) newTag() string {
 	h.t.Helper()
-	return h.one("INSERT INTO filament_tags (kind) VALUES ('other') RETURNING id::text").(string)
+	// A tag needs a uid or a tray UUID (filament_tags' check); each test tag has its own.
+	return h.one("INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', 'TEST-' || gen_random_uuid()::text) RETURNING id::text").(string)
 }
