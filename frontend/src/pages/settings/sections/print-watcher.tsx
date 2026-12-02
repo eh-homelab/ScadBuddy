@@ -21,6 +21,12 @@ export const id = 'print-watcher'
 export const area: AreaId = 'printing'
 export const title = 'Print watcher'
 export const order = 15
+export const fieldIds = {
+  print_auto_import: 'print-auto-import',
+  print_auto_import_sources: 'print-auto-import-sources',
+  print_auto_import_skip_printers: 'print-auto-import-skip',
+  print_auto_import_skip_lan_printers: 'print-auto-import-skip-lan',
+} as const
 
 const SOURCE_LABEL: Record<AutoImportSource, string> = {
   archive: "The archive's file",

@@ -162,7 +162,7 @@ export function OrderPage() {
   const [adding, setAdding] = useState(false)
   // #4955 — the drawer section a row's ⋯ action opened an item at, scrolled to once. Kept
   // with the item's id, so it never reaches another item's drawer. `n` counts the clicks, so
-  // a second Slice… of the open item opens its dialog again (#4673).
+  // a second Quote from a slice… of the open item opens its dialog again (#4673).
   const [section, setSection] = useState<{ item: string; at: ItemSection; n: number } | null>(null)
   const [cancelling, setCancelling] = useState(false)
   const [reason, setReason] = useState('')
@@ -183,7 +183,7 @@ export function OrderPage() {
     readOrder()
   }
 
-  /** `failed` hears a failed read of the order (a landed render then stops holding Slice…). */
+  /** `failed` hears a failed read of the order (a landed render then stops holding Quote from a slice…). */
   function readOrder(failed?: () => void) {
     view.refresh(undefined, failed)
     events.refresh()
@@ -678,7 +678,7 @@ function ItemDrawer({
   unfulfilAllowed: boolean
   /** #4955 — the section a row's ⋯ action opened the drawer at: scrolled into view. */
   section?: ItemSection | null
-  /** #4673 — each row Slice… of this item, counted: a new count opens the slice dialog. */
+  /** #4673 — each row Quote from a slice… of this item, counted: a new count opens the slice dialog. */
   sliceAsked?: number
   onSliceOpened?: () => void
   onClose: () => void
@@ -711,7 +711,7 @@ function ItemDrawer({
   // after this component's own effects run), and scrolled to; another section's attaches in its
   // place, so a second ⋯ section for this item scrolls again.
   const [target, setTarget] = useState<HTMLDivElement | null>(null)
-  // Slice… (#4673) opens the quote's section with its dialog.
+  // Quote from a slice… (#4673) opens the quote's section with its dialog.
   const sectionRef = (name: ItemSection) => (name === section || (name === 'quote' && section === 'slice') ? setTarget : undefined)
   useEffect(() => {
     target?.scrollIntoView?.({ block: 'start' })

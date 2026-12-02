@@ -1,0 +1,120 @@
+package labeldraft
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
+)
+
+func ptr[T any](v T) *T { return &v }
+
+var catalog = Catalog{
+	Materials: materials,
+	Brands:    brands,
+	Subtypes: []Name{
+		{ID: "basic", Name: "Basic", Key: "BASIC", Scope: "pla"},
+		{ID: "matte", Name: "Matte", Key: "MATTE", Scope: nilScope},
+		{ID: "hf", Name: "HF", Key: "HF", Scope: "petg"},
+	},
+	Types: []Type{
+		{ID: "t-jade", Code: "10100", ColourName: "Jade White", Rgba: "#FFFFFFFF", MaterialID: "pla",
+			BrandID: ptr("bambu"), SubtypeID: ptr("basic"), LabelWeightG: 1000, DiameterMM: 1.75,
+			NozzleTempMin: ptr(190), NozzleTempMax: ptr(230)},
+		{ID: "t-jade-small", Code: "10101", ColourName: "Jade White", Rgba: "#FFFFFFFF", MaterialID: "pla",
+			BrandID: ptr("bambu"), SubtypeID: ptr("basic"), LabelWeightG: 250, DiameterMM: 1.75},
+		{ID: "t-green", Code: "10501", ColourName: "Bambu Green", Rgba: "#00AE42FF", MaterialID: "pla",
+			BrandID: ptr("bambu"), SubtypeID: ptr("basic"), LabelWeightG: 1000, DiameterMM: 1.75},
+	},
+	Colours: []Colour{{ID: "c-jade", Name: "Jade White", Rgba: "#FFFFFFFF"}, {ID: "c-black", Name: "Black", Rgba: "#000000FF"}},
+}
+
+func TestADraftNamesTheTypeAndOnlyWhatDiffers(t *testing.T) {
+	a := Build(catalog, Label{Brand: ptr("Bambu Lab"), Material: ptr("PLA Basic"), ColourName: ptr("jade white"),
+		WeightG: ptr(1000.0), DiameterMM: ptr(1.75), NozzleTempMin: ptr(190.0), NozzleTempMax: ptr(240.0)}, nil)
+	if a.Draft == nil || a.Draft.TypeID == nil || *a.Draft.TypeID != "t-jade" {
+		t.Fatalf("the 1 kg type: %+v", a.Matches.Type)
+	}
+	got, _ := json.Marshal(a.Draft)
+	if string(got) != `{"type_id":"t-jade","nozzle_temp_max":240}` {
+		t.Fatalf("only the values that differ from the type's: %s", got)
+	}
+	if a.Matches.Subtype == nil || *a.Matches.Subtype.ID != "basic" || a.Matches.Colour == nil || *a.Matches.Colour.ID != "c-jade" {
+		t.Fatalf("%+v", a.Matches)
+	}
+}
+
+func TestADraftFindsTheTypeByItsColourAndWeight(t *testing.T) {
+	a := Build(catalog, Label{Brand: ptr("Bambu"), Material: ptr("PLA"), Variant: ptr("Basic"), Rgba: ptr("#00ae43"), WeightG: ptr(1000.0)}, nil)
+	if a.Draft == nil || a.Draft.TypeID == nil || *a.Draft.TypeID != "t-green" || *a.Draft.Rgba != "#00AE43FF" {
+		t.Fatalf("a colour within the close distance: %+v %+v", a.Draft, a.Matches.Type)
+	}
+	small := Build(catalog, Label{Material: ptr("PLA"), ColourName: ptr("Jade White"), WeightG: ptr(250.0)}, nil)
+	if small.Draft == nil || *small.Draft.TypeID != "t-jade-small" {
+		t.Fatalf("the label's weight picks the 250 g type: %+v", small.Draft)
+	}
+}
+
+func TestADraftWithNoTypeCarriesTheLabel(t *testing.T) {
+	a := Build(catalog, Label{Brand: ptr("Polymaker"), Material: ptr("PETG"), Variant: ptr("Glow"), ColourName: ptr("Black"),
+		WeightG: ptr(1000.4), DiameterMM: ptr(2.85), NozzleTempMin: ptr(260.0), NozzleTempMax: ptr(230.0),
+		BedTempMin: ptr(70.0), BedTempMax: ptr(80.0), DryingTempC: ptr(65.0), DryingHours: ptr(8.0)}, nil)
+	got, _ := json.Marshal(a.Draft)
+	want := `{"material_id":"petg","brand_id":"poly","colour_name":"Black","rgba":"#000000FF","diameter_mm":2.85,` +
+		`"bed_temp_min":70,"bed_temp_max":80,"drying_temp_c":65,"drying_hours":8,"label_weight_g":1000}`
+	if string(got) != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	if len(a.Unmatched) != 1 || a.Unmatched[0] != "variant" {
+		t.Fatalf("the variant matched no subtype of PETG: %v", a.Unmatched)
+	}
+}
+
+func TestNoMaterialIsNoDraft(t *testing.T) {
+	a := Build(catalog, Label{Brand: ptr("Overture"), Material: ptr("Nylon")}, nil)
+	if a.Draft != nil {
+		t.Fatalf("%+v", a.Draft)
+	}
+	if len(a.Unmatched) != 2 || a.Unmatched[0] != "material" || a.Unmatched[1] != "brand" {
+		t.Fatalf("%v", a.Unmatched)
+	}
+	if a.Codes == nil || a.Unmatched == nil {
+		t.Fatal("lists are empty, never null")
+	}
+}
+
+func TestACodeNamesASpoolOrAType(t *testing.T) {
+	reads := Classify([]Code{
+		{Text: "S-12", Resolved: &codes.Resolved{Kind: "spool", ID: "s12"}},
+		{Text: "T-3", Resolved: &codes.Resolved{Kind: "spool_type", ID: "t-green"}},
+	})
+	a := Build(catalog, Label{}, reads)
+	if a.Existing == nil || a.Existing.ID != "s12" {
+		t.Fatalf("the spool a label names: %+v", a.Existing)
+	}
+	if a.Draft == nil || *a.Draft.TypeID != "t-green" || !a.Matches.Type.Exact {
+		t.Fatalf("the type a code names: %+v", a.Draft)
+	}
+}
+
+func TestAValueOutOfRangeIsLeftOut(t *testing.T) {
+	a := Build(catalog, Label{Material: ptr("ABS"), Rgba: ptr("red"), WeightG: ptr(0.2), DiameterMM: ptr(0.001),
+		NozzleTempMin: ptr(0.0), DryingHours: ptr(1000.0)}, nil)
+	got, _ := json.Marshal(a.Draft)
+	if string(got) != `{"material_id":"abs"}` {
+		t.Fatalf("%s", got)
+	}
+}
+
+func TestRgbaOfTakesEachHexForm(t *testing.T) {
+	for in, want := range map[string]string{"#00ae42": "#00AE42FF", "00AE4280": "#00AE4280", "0x00AE42": "#00AE42FF"} {
+		if got := rgbaOf(in); got == nil || *got != want {
+			t.Errorf("rgbaOf(%q) = %v, want %s", in, got, want)
+		}
+	}
+	for _, in := range []string{"red", "#00AE4", "#00AE42F"} {
+		if got := rgbaOf(in); got != nil {
+			t.Errorf("rgbaOf(%q) = %s", in, *got)
+		}
+	}
+}

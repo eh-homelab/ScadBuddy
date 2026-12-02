@@ -1,0 +1,66 @@
+/**
+ * #9413 — fleet tmux sessions: core's `GET /api/v1/fleet/tmux`,
+ * `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions` and
+ * `POST /api/v1/fleet/sessions/{session_id}/tmux-send` (`tools/go/core/internal/fleet/tmux.go`).
+ * Python does not serve them, so they are not in `schema.d.ts`. Only a person signed in
+ * themselves may call them. Each write is a command that the machine's fleetd runs at its next
+ * read; core never answers a command's text back.
+ */
+import { request } from './client'
+
+/** A command's state. `expired`: fleetd did not take it in time. `lost`: fleetd took it and sent no result. */
+export type TmuxCommandState = 'pending' | 'claimed' | 'done' | 'failed' | 'expired' | 'lost'
+
+export interface TmuxCommand {
+  id: string
+  machine_id: string
+  kind: 'spawn' | 'send'
+  session_id: string | null
+  dir: string | null
+  tmux_session: string | null
+  /** A send's length in characters; never its text. */
+  text_length: number | null
+  requested_at: string
+  state: TmuxCommandState | string
+  claimed_at: string | null
+  done_at: string | null
+  reason: string | null
+}
+
+/** What fleetd did with `/remote-control` for one session after a rotation. */
+export interface RemoteControlResult {
+  session_id: string
+  result: 'sent' | 'not-in-tmux' | 'failed' | string
+  at: string | null
+}
+
+export interface FleetTmux {
+  /** Whether the settings `fleet_tmux_spawn` and `fleet_tmux_send` are on. */
+  spawn: boolean
+  send: boolean
+  /** The directories a spawn may use on each machine, newest first. */
+  machines: { machine_id: string; dirs: string[] }[]
+  /** The live sessions in a tmux pane. */
+  panes: { machine_id: string; session_id: string; pane: string }[]
+  /** The newest commands, newest first. */
+  commands: TmuxCommand[]
+  /** The last week's rotations with a Remote Control result. */
+  remote_control: { rotation_id: string; sessions: RemoteControlResult[] }[]
+}
+
+export function readFleetTmux(signal?: AbortSignal): Promise<FleetTmux> {
+  return request('/fleet/tmux', { signal })
+}
+
+/** Asks the machine's fleetd to start Claude Code in a new tmux session in `dir`, a known directory. */
+export function spawnFleetSession(machineId: string, dir: string): Promise<TmuxCommand> {
+  return request(`/fleet/machines/${encodeURIComponent(machineId)}/tmux-sessions`, { method: 'POST', body: JSON.stringify({ dir }) })
+}
+
+/** Asks the machine's fleetd to type `text` into the session's tmux pane and press Enter. */
+export function sendFleetText(sessionId: string, machineId: string, text: string): Promise<TmuxCommand> {
+  return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/tmux-send`, {
+    method: 'POST',
+    body: JSON.stringify({ machine_id: machineId, text }),
+  })
+}

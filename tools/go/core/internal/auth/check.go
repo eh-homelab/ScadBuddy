@@ -110,6 +110,14 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 	case class == "flow.host" && service && c.Service.Has("flow.host"):
 		return ""
 	case c.Kind == KindAnonymous:
+		// An anonymous caller passes a fleet route only as PersonAnonymousAsSetting's principal,
+		// which the gate gives it on a route that sets PersonAlso (#9453).
+		if (class == "person" || class == TranscriptsClass) && passesPerson(c, also) {
+			if headerNeeded && !requestHeader {
+				return NoRequestHeader
+			}
+			return ""
+		}
 		return SignedOut
 	case (class == "api" || class == "flow.host") && service && !c.Service.Has("api"):
 		return OutOfScope
@@ -172,9 +180,10 @@ type Route struct {
 	// Class is the route's class in auth/routes.py: "api" for a public area's routes,
 	// "person" for what a person signed in themselves may do.
 	Class string
-	// PersonAlso lets a "person" route also take the callers PersonAlsoSetting names. Gate
-	// reads the setting only for a route that sets it; any other "person" route takes a
-	// person signed in themselves whatever the setting holds.
+	// PersonAlso lets a "person" route also take the callers PersonAlsoSetting names, and a
+	// "person" or fleet.transcripts route an anonymous caller acting as
+	// PersonAnonymousAsSetting's principal. Gate reads the settings only for a route that sets
+	// it; any other route takes its callers whatever the settings hold.
 	PersonAlso bool
 	// Template is the route as Starlette writes it: the log names it, never the path.
 	Template string
@@ -248,8 +257,8 @@ func (g *Gate) Wrap(route Route, next http.Handler) http.Handler {
 		if route.Template != "" {
 			telemetry.SetRoute(r.Context(), route.Template)
 		}
-		c := g.Resolver.Caller(withSource(r.Context(), r.RemoteAddr), r.Header)
-		also := g.Resolver.personAlso(r.Context(), route, c)
+		c, also := g.Resolver.personCaller(r.Context(), route,
+			g.Resolver.Caller(withSource(r.Context(), r.RemoteAddr), r.Header), r.Header.Get(RequestHeader) == "1")
 		r = r.WithContext(WithPersonAlso(WithCaller(r.Context(), c), also))
 		if c.IsFleetToken() {
 			// Refused in every mode where enforce would refuse it (auth/check.py auth_check,

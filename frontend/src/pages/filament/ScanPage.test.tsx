@@ -1,8 +1,10 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { listTags } from '../../api/filament'
+import { entityMock } from '../../mocks/features/entities'
 import { L, M, spoolId } from '../../mocks/features/filament/seed'
 import { seedNfcJob } from '../../mocks/features/filament/tags'
+import { queueScanCodes } from '../../mocks/features/scan'
 import { server } from '../../mocks/server'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
@@ -689,5 +691,40 @@ describe('the scan page (#7273)', () => {
     expect(stub.scanning).toBe(true)
     unmount()
     expect(stub.scanning).toBe(false)
+  })
+})
+
+describe('a scanned code onto the spool a tag read opened (#8470)', () => {
+  let stub: NdefStub
+  beforeEach(() => {
+    // "Open what I scan at once" off: the read stays on this page.
+    localStorage.removeItem(OPEN_AT_ONCE_KEY)
+    stub = installNdefStub()
+    // jsdom draws nothing: a canvas that "draws" and makes a small JPEG.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: () => undefined } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback: BlobCallback) {
+      callback(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }))
+    })
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 400, height: 300, close: () => undefined }))
+  })
+  afterEach(() => {
+    stub.restore()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it("offers a scanned lot to the spool the last tag read opened, as the spool's lot number", async () => {
+    const { user } = open()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+    stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await screen.findByRole('region', { name: 'Spool #3' })
+    queueScanCodes([{ format: 'code_128', text: '01560625Z' }])
+    await user.click(screen.getByRole('button', { name: 'Start camera' }))
+    await user.upload(screen.getByLabelText('Photo of a code'), new File(['jpeg'], 'a.jpg', { type: 'image/jpeg' }))
+    const offer = await screen.findByRole('region', { name: 'Add 01560625Z to Spool #3' })
+    await user.click(await within(offer).findByRole('button', { name: 'Lot number' }))
+    expect(await within(offer).findByRole('status')).toHaveTextContent('Added 01560625Z to Spool #3 as Lot number.')
+    expect(entityMock.propertyPatches).toEqual([{ entity: `spool:${spoolId(3)}`, set: { lot_number: '01560625Z' } }])
   })
 })

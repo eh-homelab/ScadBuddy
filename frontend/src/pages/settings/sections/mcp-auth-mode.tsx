@@ -8,6 +8,11 @@ export const id = 'mcp-auth-mode'
 export const area: AreaId = 'mcp'
 export const title = 'Auth mode'
 export const order = 10
+export const entries = [
+  { title: 'MCP authentication', help: 'Whether an MCP client needs an access token.' },
+  { title: 'Require an access token', help: 'The default. A call without a valid token is refused.' },
+  { title: 'Allow calls without a token', help: 'Only for a network you trust.' },
+] as const
 export const hideWhenEmpty = true
 
 /**

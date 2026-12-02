@@ -418,7 +418,7 @@ export const MODELS_PAGE_LIMIT = 500
 export const ACTIVITY_SUBJECTS = 200
 /** A slice quote's activity subject is `order_item:<id>`. */
 const ORDER_ITEM = 'order_item:'
-/** #6324 — a slice quote's activity kinds: the quote, and the render "Slice…" starts first for
+/** #6324 — a slice quote's activity kinds: the quote, and the render "Quote from a slice…" starts first for
  * an item with a design and no output. */
 export const RENDER_KIND = 'operation.order_item_render'
 const SLICE_KINDS = ['operation.order_item_quote', RENDER_KIND]
@@ -3069,7 +3069,7 @@ export const api = {
       onAccepted,
     ),
   /** #6324 — the `order_item_render` operation: the item's design rendered (a finished render
-   * of its key reused), its output saved and set on the item, so "Slice…" has an output to open
+   * of its key reused), its output saved and set on the item, so "Quote from a slice…" has an output to open
    * the print dialog on. Followed to the item as every command is. */
   renderItem: (orderId: string, itemId: string, onAccepted?: (operation: OperationAccepted) => void, signal?: AbortSignal) =>
     command<OrderItem>(`/orders/${seg(orderId)}/items/${seg(itemId)}/render`, { method: 'POST', signal }, undefined, undefined, onAccepted),

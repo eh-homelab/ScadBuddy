@@ -14,6 +14,10 @@ export const id = 'preview'
 export const area: AreaId = 'library'
 export const title = 'Preview'
 export const order = 60
+export const fieldIds = {
+  display_unit: 'display-unit',
+  default_plate: 'default-plate',
+} as const
 
 /** The unit dimensions are shown in, and the plate the customizer falls back to (#81). */
 export function Component() {
