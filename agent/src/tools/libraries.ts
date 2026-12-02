@@ -280,7 +280,7 @@ export const libraryTools: Tool[] = [
     handler: async ({ slug, name, ref }, ctx) => json(await repin(ctx, slug, name, ref)),
   }),
 
-  // The library upgrade flow (#169; Settings > Libraries, LibraryUpgrade.tsx), for the
+  // The library upgrade flow (#169; Settings › Library › Libraries, LibraryUpgrade.tsx), for the
   // agent (#1914): who pins a library, whether each would still parse at a candidate
   // ref, then repin_library per model. The check clones the candidate from the URL the
   // model's pin records, exactly as a re-pin does, so it is tiered as the re-pin is.

@@ -378,7 +378,7 @@ class SettingsView(BaseModel):
     filament_safety_margin_days: int = 3
     filament_tag_format: Literal["openspool", "opentag3d"] = "openspool"
     log_level: str
-    #: The Temporal web UI, which Settings → Administration links to (#668).
+    #: The Temporal web UI, which Settings > System > Administration links to (#668).
     temporal_ui_url: str | None = None
 
     #: Where each env-seeded field's value comes from.

@@ -127,8 +127,8 @@ function describe(e: Entry, deletes: ReadonlyMap<string, number>): { name: strin
     case 'print_archive':
       return { name: `print ${id}`, to: page(`/prints/${encodeURIComponent(id)}`) }
     case 'library':
-      // A model's pin goes to the model; the shared checkout, to Settings' Libraries.
-      return { name: `${id}${on}`, to: page(e.model ? modelPath(e.model) : '/settings/library#libraries') }
+      // A model's pin goes to the model; the shared checkout, to Settings › Library › Libraries.
+      return { name: `${id}${on}`, to: page(e.model ? modelPath(e.model) : '/settings/library/libraries#libraries') }
     case 'font':
       return { name: id, to: null }
     case 'setting':

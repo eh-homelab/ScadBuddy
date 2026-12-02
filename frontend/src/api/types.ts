@@ -582,7 +582,7 @@ export type OrderMail = Schemas['OrderMail']
 export type MessagingBinding = Schemas['MessagingBinding']
 export type PaymentRequestCreate = Partial<Omit<Schemas['PaymentRequestCreate'], 'provider'>> & { provider?: string | null }
 export type PaymentCreate = Defaulted<Schemas['PaymentCreate'], 'notes' | 'method' | 'reference' | 'received_at'>
-/** #5281 — the shop's money rules (Settings → Orders): a rule of the deposit policy, and a
+/** #5281 — the shop's money rules (Settings › Shop › Orders): a rule of the deposit policy, and a
  * way an order reaches its customer at a fixed price. */
 export type DepositRule = Schemas['DepositRule']
 export type ShippingOption = Schemas['ShippingOption']

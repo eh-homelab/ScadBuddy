@@ -229,8 +229,8 @@ still win.
    person. Do not hide a `partial` run, and do not set a preset by hand to
    hide a gap.
 5. **Know the refusals.** 422 `no_tdfp_id` (set the id), 422 `no_printer_models`
-   (no printer has a model: tell the person to set one in Settings → Printing →
-   Printers), 503 (the fetch could not be started: say so, and try again later).
+   (no printer has a model: tell the person to set one in Settings › Printers),
+   503 (the fetch could not be started: say so, and try again later).
    A run that no worker serves ends `failed` with "no profile-fetch worker picked
    the fetch up". Tell the person; the worker is a Deployment they run. A run
    still open after 25 h ends `failed` with "the fetch did not end within 25 h;

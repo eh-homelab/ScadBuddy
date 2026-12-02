@@ -1,7 +1,7 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test'
 import { bambuddyFrame } from './bambuddyFrame'
 
-// Settings → MCP access → Tokens (#251), against the msw stand-in for the agent
+// Settings › Access & security › MCP access › Tokens (#251), against the msw stand-in for the agent
 // service's /api/v1/ai/mcp-tokens (src/mocks/features/mcpTokens.ts).
 
 type Scope = Page | FrameLocator
@@ -32,7 +32,7 @@ test.describe('Tokens (MCP access)', () => {
     baseURL,
   }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: baseURL })
-    await page.goto('/settings/mcp')
+    await page.goto('/settings/access/mcp')
     const { section, panel, token } = await createToken(page, 'Claude Code')
 
     await panel.getByRole('button', { name: 'Copy token' }).click()
@@ -57,7 +57,7 @@ test.describe('Tokens (MCP access)', () => {
   })
 
   test('the Connect snippet section fills in a token just minted, until Done (#1910, #781)', async ({ page }) => {
-    await page.goto('/settings/mcp')
+    await page.goto('/settings/access/mcp')
     const snippet = page.locator('#mcp-connect').getByTestId('mcp-snippet-claude-code')
     await expect(snippet).toContainText('<your token>')
     const { panel, token } = await createToken(page, 'Snippet')
@@ -69,13 +69,13 @@ test.describe('Tokens (MCP access)', () => {
 
   test('copies the token inside Bambuddy’s sandboxed frame', async ({ page, baseURL }) => {
     // No allow="clipboard-write" on Bambuddy's frame: the async Clipboard API is not granted to it.
-    const frame = await bambuddyFrame(page, baseURL, '/settings/mcp')
+    const frame = await bambuddyFrame(page, baseURL, '/settings/access/mcp')
     const { panel, token } = await createToken(frame, 'In the frame')
 
     await panel.getByRole('button', { name: 'Copy token' }).click()
     // Either the fallback copy worked, or the token is selected for Ctrl+C.
     await expect(panel.getByRole('status')).toHaveText(/Copied to the clipboard\.|press Ctrl\+C/)
-    const app = page.frames().find((candidate) => candidate.url().endsWith('/settings/mcp'))
+    const app = page.frames().find((candidate) => candidate.url().endsWith('/settings/access/mcp'))
     if (!app) throw new Error('the ScadBuddy frame is not loaded')
     const status = await panel.getByRole('status').textContent()
     if (status?.includes('Ctrl+C')) {

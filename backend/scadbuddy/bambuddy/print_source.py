@@ -956,8 +956,9 @@ class ReadOutOfMemoryError(Exception):
 
     def __init__(self) -> None:
         super().__init__(
-            "ScadBuddy ran out of memory reading it; set a triangle limit under Settings →"
-            " Projects & files (SCADBUDDY_READ_MAX_TRIANGLES) or give the server more memory"
+            "ScadBuddy ran out of memory reading it; set a triangle limit under Settings >"
+            " Library > Projects & files (SCADBUDDY_READ_MAX_TRIANGLES) or give the server"
+            " more memory"
         )
 
 

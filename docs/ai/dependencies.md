@@ -24,7 +24,7 @@ covered by a tool or by an entry in `agent/src/tools/coverage.ts`.
 
 A pin is a revision of the model's `model.json` (`libraries`), so every pin change is a
 commit in the model's history (`backend/scadbuddy/library/libraries.py`, module
-docstring). The upgrade flow (#169, Settings > Libraries) is, for an agent,
+docstring). The upgrade flow (#169, Settings › Library › Libraries) is, for an agent,
 `list_library_users`, then `check_library_candidate` for each model, then
 `repin_library` for the ones that parse.
 

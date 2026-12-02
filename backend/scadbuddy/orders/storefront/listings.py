@@ -1214,7 +1214,7 @@ def check_sliceable(
             "listing_material_unsliceable",
             "the shop slice profile has no filament type for "
             + ", ".join(missing)
-            + ": add one in Settings → Storefront pricing",
+            + ": add one in Settings > Shop > Pricing",
             materials=missing,
         )
 

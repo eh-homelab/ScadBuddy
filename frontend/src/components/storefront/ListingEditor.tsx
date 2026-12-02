@@ -658,8 +658,8 @@ function DesignPickers({ draft, onChange, models, versions }: Pick<ListingEditor
   )
 }
 
-/** Where the shop's default materials are set (Settings → Printing → Storefront pricing). */
-export const SHOP_MATERIALS_PATH = '/settings/printing#storefront-pricing'
+/** Where the shop's default materials are set (Settings › Shop › Pricing). */
+export const SHOP_MATERIALS_PATH = '/settings/shop/pricing#storefront-pricing'
 
 /**
  * #6258 — "Materials allowed": the materials a print of this listing may be made of, first

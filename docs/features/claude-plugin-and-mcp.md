@@ -25,7 +25,7 @@ skills are copied into the agent image for the in-app assistant. See
 - Plugin: `plugins/scadbuddy/` (`.claude-plugin/plugin.json`, `skills/`, `agents/`,
   `.mcp.json`); [`plugins/CLAUDE.md`](../../plugins/CLAUDE.md). The agent image copies it at
   `Dockerfile:214-215`.
-- UI: Settings → MCP (`frontend/src/pages/settings/sections/`, the `mcp-*` sections).
+- UI: Settings › Access & security › MCP access (`frontend/src/pages/settings/sections/`, the `mcp-*` sections).
 
 ## Data
 

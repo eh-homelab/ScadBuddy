@@ -17,7 +17,7 @@ async function fill(user: ReturnType<typeof renderSettingsSection>['user']) {
   await enter(user, screen.getByLabelText('Signing secret'), 's3cret')
 }
 
-describe('Settings → Payments (#4957)', () => {
+describe('Settings › Shop › Payments (#4957)', () => {
   beforeEach(() => resetMockState())
 
   it('connects a provider and never shows its secret again', async () => {
@@ -192,7 +192,7 @@ describe('Settings → Payments (#4957)', () => {
   })
 })
 
-describe('Settings → Payments, paying by hand (#5281)', () => {
+describe('Settings › Shop › Payments, paying by hand (#5281)', () => {
   beforeEach(() => resetMockState())
 
   it('saves the payment instructions as plain text', async () => {
@@ -214,7 +214,7 @@ describe('Settings → Payments, paying by hand (#5281)', () => {
 })
 
 
-describe('Settings → Payments, the webhook address (#8676)', () => {
+describe('Settings › Shop › Payments, the webhook address (#8676)', () => {
   beforeEach(() => resetMockState())
 
   it('shows the address ScadBuddy expects and says nothing more while the provider uses it', async () => {
@@ -240,7 +240,7 @@ describe('Settings → Payments, the webhook address (#8676)', () => {
   })
 })
 
-describe('Settings → Payments, webhook retention (#8675)', () => {
+describe('Settings › Shop › Payments, webhook retention (#8675)', () => {
   beforeEach(() => resetMockState())
 
   it('saves the days and puts back the default when emptied', async () => {

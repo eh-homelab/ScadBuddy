@@ -91,7 +91,7 @@ export async function agentTypes(dir?: string): Promise<string[]> {
   return Object.keys(await loadAgentDefinitions(dir))
 }
 
-/** What decides whether a subagent type may run: Settings → Tools & plugins, and the own plugin it is from. */
+/** What decides whether a subagent type may run: Settings › Tools & plugins, and the own plugin it is from. */
 type TypeAccess = { access?: Pick<AccessResolver, 'rows'> | undefined; ownPlugin?: string | undefined }
 
 /**
@@ -106,7 +106,7 @@ async function typeRefused(type: string, deps: TypeAccess): Promise<string | und
   try {
     rows = await deps.access.rows([plugin.source])
   } catch {
-    return `Agent type '${type}' is refused: its Settings → Tools & plugins entry cannot be read`
+    return `Agent type '${type}' is refused: its Settings › Tools & plugins entry cannot be read`
   }
   const off = offCallItem('Agent', { subagent_type: type }, [plugin], rows)
   return off ? offItemReason(off) : undefined

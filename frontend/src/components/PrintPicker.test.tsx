@@ -5567,8 +5567,8 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     )
     const links = within(said).getAllByRole('link', { name: 'Settings' })
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
-      '/settings/library#projects',
-      '/settings/printing#printers',
+      '/settings/library/projects#projects',
+      '/settings/printers/printers#printers',
     ])
   })
 

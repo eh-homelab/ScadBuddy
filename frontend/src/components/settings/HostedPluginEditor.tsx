@@ -52,8 +52,8 @@ import { announcePackagesChanged, PACKAGES_TOPIC, usePackagesTopic } from './pac
 
 const HostedFileEditor = lazy(() => import('./HostedFileEditor'))
 
-/** Where Packages lists a package for review (Settings → Tools & plugins → Packages). */
-export const PACKAGES_HREF = '/settings/tools#packages'
+/** Where Packages lists a package for review (Settings › Tools & plugins › Packages). */
+export const PACKAGES_HREF = '/settings/tools/packages#packages'
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)

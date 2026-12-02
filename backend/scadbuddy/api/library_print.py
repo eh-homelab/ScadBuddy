@@ -330,7 +330,7 @@ async def get_library_names(
     ids: Annotated[list[Annotated[int, Field(ge=1)]], Query(min_length=1, max_length=NAMES_MAX)],
 ) -> list[LibraryFileName]:
     """Each file's name and folder, in the order asked (a repeated id once), read from
-    Bambuddy one file at a time, so a page that labels a few ids (Settings → Remembered
+    Bambuddy one file at a time, so a page that labels a few ids (Settings > Printing > Remembered
     choices, #2349) need not list the whole library. A file Bambuddy no longer has is
     ``name: null``; any other failure is the route's, and cancels the other reads before
     the client closes. When several files are asked and Bambuddy has none of them, that

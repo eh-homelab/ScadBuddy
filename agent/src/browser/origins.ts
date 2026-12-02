@@ -360,7 +360,7 @@ export function withheldText(judgement: Exclude<Judgement, { kind: 'allowed' }>)
   if (judgement.kind === 'denied') {
     return (
       `ScadBuddy withheld this result: the browser is now on ${judgement.origin}, which the deny rule "${judgement.rule}" ` +
-      'refuses (Settings → Assistant → AI headless browser). Nothing the page said is shown. Do not try to open it.'
+      'refuses (Settings › Tools & plugins › Built-in (AI headless browser)). Nothing the page said is shown. Do not try to open it.'
     )
   }
   return (
@@ -406,7 +406,7 @@ export function unplacedText(tool: string): string {
 /** The refusal a navigation the lists refuse gets. */
 export function refusalText(judgement: Extract<Judgement, { kind: 'refused' | 'denied' }>): string {
   return judgement.kind === 'denied'
-    ? `${judgement.origin} is refused by the deny rule "${judgement.rule}" (Settings → Assistant → AI headless browser), ` +
+    ? `${judgement.origin} is refused by the deny rule "${judgement.rule}" (Settings › Tools & plugins › Built-in (AI headless browser)), ` +
         'so the browser was not sent there. An approval cannot open it; do not retry.'
     : `The browser was not sent there: ${judgement.reason}.`
 }

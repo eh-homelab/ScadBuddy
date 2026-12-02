@@ -6,12 +6,13 @@ import { useAsync } from '../../../lib/useAsync'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { fieldsOf, ofLimit } from '../values'
 
 export const id = 'uploads'
-export const area: AreaId = 'library'
+export const group: GroupId = 'library'
+export const page = 'uploads'
 export const title = 'Uploads'
 export const order = 20
 export const fieldIds = {

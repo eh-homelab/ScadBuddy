@@ -78,7 +78,7 @@ to a model when it is sure. It puts every other print in **Unsorted imports** on
 Prints page. The code is in `backend/scadbuddy/print_watch/`.
 
 **It is off by default** (`print_auto_import`, `backend/scadbuddy/api/settings.py`).
-Switch it on in Settings → Printing → **Print watcher**
+Switch it on in Settings › Printing › **Print watcher**
 (`frontend/src/pages/settings/sections/print-watcher.tsx`). Only a person can change
 these settings. The API refuses a change from the assistant with 403 `person_only`
 (`api/settings.py` `PRINT_WATCH`), because the watcher reads Bambuddy, and can read the
@@ -574,14 +574,14 @@ The login's configuration:
 - `SCADBUDDY_AUTH_OIDC_ISSUER`: the issuer URL (https; its
   `/.well-known/openid-configuration` is read). The deployment's, never a setting.
 - `SCADBUDDY_AUTH_OIDC_CLIENT_ID`: ScadBuddy's client at that issuer, a confidential
-  client whose redirect URI is `<public URL>/api/v1/auth/callback` (Settings → System →
+  client whose redirect URI is `<public URL>/api/v1/auth/callback` (Settings › Access & security ›
   Sign-in shows it).
 - `SCADBUDDY_AUTH_OIDC_PRIVATE_NETWORK=true` when the issuer is on a private address
   (inside the cluster or on the LAN). Without it every fetch to the issuer (discovery,
   keys, token) goes to public addresses only.
 - `SCADBUDDY_SECRET_KEY_FILE` (the KEK): the client secret and the login's own cookie
   are sealed under it.
-- In **Settings → System → Sign-in**: the client secret, who may sign in (a list of
+- In **Settings › Access & security › Sign-in**: the client secret, who may sign in (a list of
   subjects, or a group claim and value; one of them is required), and whether signing
   out also ends the issuer's session. Switching sign-in on runs discovery first and
   saves nothing if it fails, so a typo cannot lock anyone out.
@@ -673,7 +673,7 @@ once, for its own amount, when Stripe says it succeeded. A recorded refund that 
 or is cancelled ([failed refunds](https://docs.stripe.com/refunds#failed-refunds)) gets a
 payment that cancels it, so the balance owed goes back up; one that fails before it
 succeeded writes nothing. Then, in
-Settings → Payments, connect Stripe with a secret key (`sk_…`) or a restricted key
+Settings › Shop › Payments, connect Stripe with a secret key (`sk_…`) or a restricted key
 (`rk_…`) and the endpoint's signing secret (`whsec_…`). A restricted key needs write
 access to Checkout Sessions and read access to PaymentIntents and balance transactions
 ([restricted keys](https://docs.stripe.com/keys/restricted-api-keys)). Each payment
@@ -690,7 +690,7 @@ with the URL `https://<public host>/api/v1/payments/webhooks/paypal` and these e
 `CHECKOUT.ORDER.APPROVED`, `PAYMENT.CAPTURE.COMPLETED`, `PAYMENT.CAPTURE.PENDING`,
 `PAYMENT.CAPTURE.DECLINED` and `PAYMENT.CAPTURE.REFUNDED`
 ([event names](https://developer.paypal.com/api/rest/webhooks/event-names/)). Then, in
-Settings → Payments, connect PayPal with the environment (`sandbox` or `live`), the app's
+Settings › Shop › Payments, connect PayPal with the environment (`sandbox` or `live`), the app's
 client ID and secret, the webhook's ID, and Venmo `off` or `on` (below). ScadBuddy checks the credentials and that the
 webhook sends those events. The page then shows "Connected as PayPal app … (sandbox)" or
 "(live)". Each payment request is a PayPal order for the request's amount. The customer
@@ -744,7 +744,7 @@ add a webhook subscription with the notification URL
 `https://<public host>/api/v1/payments/webhooks/square` and the events `payment.created`,
 `payment.updated`, `refund.created` and `refund.updated`
 ([webhooks](https://developer.squareup.com/docs/webhooks/overview)). Then, in
-Settings → Payments, connect Square with the environment (`sandbox` or `production`), the
+Settings › Shop › Payments, connect Square with the environment (`sandbox` or `production`), the
 location ID that takes the payments, the notification URL exactly as the subscription
 has it, the access token and the subscription's signature key. Square signs each webhook
 over that URL and the body, so a URL that differs by one character refuses every webhook
@@ -810,7 +810,7 @@ savings account; reading its deposits and matching them to orders is a later ste
 #4961, which is why Link asks for the Transactions product
 ([Transactions](https://plaid.com/docs/transactions/)). In the Plaid Dashboard, get the
 client ID and the Sandbox or Production secret
-([quickstart](https://plaid.com/docs/quickstart/)). In Settings → Payments, under
+([quickstart](https://plaid.com/docs/quickstart/)). In Settings › Shop › Payments, under
 "Bank account (Plaid)", save them with their environment; Plaid checks them before they
 are kept, sealed under the key file. Then "Link a bank account" opens Plaid Link, where
 the shop picks one checking or savings account
@@ -865,7 +865,7 @@ above. On the deployment, besides that login's variables (`SCADBUDDY_AUTH_MODE`,
 service that calls the API presents a **service credential** (`Authorization: Bearer
 sbsvc_…`): the agent sidecar, the print worker (`--queue bambuddy`) and the flow runs'
 worker (`--queue projects`). None of them reads a credential view: each exchanges a proof
-(below), and needs no KEK for it (#5298, #5299 step 12). Settings → System → Service
+(below), and needs no KEK for it (#5298, #5299 step 12). Settings › Access & security › Service
 credentials lists and revokes them, and rotates the agent's sealed one, which the API still
 issues (`service_credentials_agent`) although the agent no longer reads it.
 
@@ -964,7 +964,7 @@ the zones: [docs/security/trust-boundaries.md](docs/security/trust-boundaries.md
 [eh-homelab/clusters](https://github.com/eh-homelab/clusters):
 
 1. In `off`: set the issuer and client id, register the redirect URI at the issuer,
-   save the client secret and the sign-in rule in Settings → System → Sign-in, and sign
+   save the client secret and the sign-in rule in Settings › Access & security › Sign-in, and sign
    in once to check it.
 2. Give each caller its proof (`SCADBUDDY_SERVICE_TOKEN_FILE`, above) and roll them, so
    every caller presents its credential.
@@ -1533,7 +1533,7 @@ Agent-written flows run as `ProjectWorkflow`s on the `projects` task queue
 - **`tool`, `agent`, `ask_session`** run on the agent's `agent-tools` queue
   (`SCADBUDDY_TEMPORAL_TASK_QUEUE_AGENT_TOOLS`, read by the API when it starts a run).
 - **Tool tiers come from the agent** (#2704), as its own turns resolve them (the tool's
-  definition and its access in Settings → Tools & plugins, `off` included), never from a
+  definition and its access in Settings › Tools & plugins, `off` included), never from a
   file in the image. Each `tool(...)` call first asks the activity `flow_tool_tier` on
   `agent-tools`, and the answer is the tier, raised or lowered from the one the run
   started with (#2171, behind `workflow.patched("flow-access-2171")` in
@@ -1614,7 +1614,7 @@ Agent-written flows run as `ProjectWorkflow`s on the `projects` task queue
 ### Blob store and render workers (#426)
 
 Everything a render reads or writes (rendered pieces, template snapshots, uploaded SVGs
-and PNGs, downloaded fonts) lives in the blob store. Settings → **Blob store** picks
+and PNGs, downloaded fonts) lives in the blob store. Settings › Library › Projects & files › **Blob store** picks
 where. The choice is read at start, so it takes effect only when the API and the
 workers restart.
 
@@ -1720,7 +1720,7 @@ workers restart.
 - **`s3`**: an S3-compatible object store, the multi-worker backend (design:
   `docs/superpowers/specs/2026-10-16-own-store-slicer-rust-workers-design.md` §4). The
   workers need no shared volume ("Render workers on `s3`" above: an `emptyDir` at
-  `/data`, the cache and sweep settings). Settings → **Blob store** takes seven
+  `/data`, the cache and sweep settings). Settings › Library › Projects & files › **Blob store** takes seven
   values, each seeded by the `SCADBUDDY_<FIELD>` variable of the same name and applied
   at restart:
 
@@ -1804,8 +1804,8 @@ On a node-local `emptyDir`, the download cache's free-space reserve (1 GiB) is r
 Size the piece cache's `emptyDir` (`SCADBUDDY_BLOB_CACHE_DIR`) for its cap and its overshoot. A write trims it to `SCADBUDDY_WORKER_CACHE_MAX_BYTES` (10 GiB by default), but a piece used within the activity timeout (`SCADBUDDY_RENDER_TIMEOUT` plus a margin) is kept past the cap, and each unpack under way writes the new copy before the old one is removed, so it holds a piece twice for a moment. A trim may also leave crash-left staging directories (follow-up #8). So set the `sizeLimit` to the cap plus the pieces read within one activity timeout plus slack: for the API, 12 GiB for the default 10 GiB cap, or set a smaller cap with a smaller volume. A miss holds the piece in memory while it unpacks, as before. Watch `scadbuddy_worker_cache_bytes` against the cap; the kubelet evicts a pod whose `emptyDir` passes its `sizeLimit` ([Kubernetes: emptyDir](https://kubernetes.io/docs/concepts/storage/volumes/#emptydir)).
 
 The caps are checked, not reserved, so concurrent puts can overshoot them by one blob
-each. **GET `/api/v1/store/usage`** and **Blob store usage** in Settings →
-*Projects & files* show the count and size against them.
+each. **GET `/api/v1/store/usage`** and **Blob store usage** in Settings ›
+Library › *Projects & files* show the count and size against them.
 
 **Metrics:**
 - `scadbuddy_store_*`: `operations_total{op,outcome}`, `blobs`, `bytes{kind}`,
@@ -1840,7 +1840,7 @@ set `SCADBUDDY_STORE_BACKEND=local` instead.
 
 ### Choosing ScadBuddy's own print library
 
-**Print library** in Settings → *Projects & files* (`library_backend`, seeded by
+**Print library** in Settings › Library › *Projects & files* (`library_backend`, seeded by
 `SCADBUDDY_LIBRARY_BACKEND`) picks where print files live: `bambuddy` (the default) or
 `native`, ScadBuddy's own library of folders and files over the blob store. It applies
 when the API restarts; no worker needs a restart, since `library_backend` is not among
@@ -1986,7 +1986,7 @@ the backend on `http://127.0.0.1:8080` (§4.3).
   `/mcp` and the agent's data routes answer `503`.
 - The Claude credentials (Anthropic API keys, Claude Code OAuth tokens from
   `claude setup-token`, or gateway base URLs plus tokens) are set in
-  Settings → Assistant → **Claude credentials**, a list in the order the
+  Settings › Assistant › Status & model › **Claude credentials**, a list in the order the
   assistant tries them (#1000, #1093). Each shows whether it is active, rate
   limited until a time, or disabled and why, and can be moved, tested, reset,
   renamed, given a new key or deleted. Each can have an optional name (#3710),
@@ -2038,7 +2038,7 @@ the backend on `http://127.0.0.1:8080` (§4.3).
 - **Plugin packages (#297, #4757)**: a Claude plugin (skills, subagents, hooks,
   `.mcp.json`) fetched from git at a pinned commit and approved by exact commit and
   content hash. You install, approve and re-pin a package, and set its items, in
-  Settings → Tools & plugins → Packages: its switch, each hook, skill (its commands
+  Settings › Tools & plugins → Packages: its switch, each hook, skill (its commands
   among them) and subagent `on` or `off`, each built-in an allowed package names, and
   each of its MCP servers with its tools. A change applies from the next call, in every
   turn; a hook changes from the next turn. See
@@ -2076,7 +2076,7 @@ the backend on `http://127.0.0.1:8080` (§4.3).
     value again. No route returns it; views show the header name and the last
     four characters.
   - **Every tool is `outward`, so it needs approval, until you set its access.**
-    In Settings → Tools & plugins (#2171) each listed tool has one select:
+    In Settings › Tools & plugins (#2171) each listed tool has one select:
     `off`, `read`, `write` or `outward`. `off` removes the tool from the
     model's view and refuses a call to it. Choosing `outward` (the default)
     resets the tool. MCP annotations such as `readOnlyHint` are shown as the
@@ -2102,7 +2102,7 @@ the backend on `http://127.0.0.1:8080` (§4.3).
   | `PATCH /api/v1/ai/plugins/{name}` | change `url`, `auth_header` or `secret` (`secret: null` removes the header) |
   | `DELETE /api/v1/ai/plugins/{name}` | remove |
   | `POST /api/v1/ai/plugins/{name}/test` | through the forwarder: connect, one `tools/list` (10 s timeout), and report each tool with its harness name and tier |
-  | `/api/v1/ai/capabilities` and its six sub-routes | Settings → Tools & plugins (#2171): every source with its tools and their access; a source's switch, a tool's access, its reset, its details, and `POST …/{source}/refresh` (the test above, which also stores the listing). See [`docs/ai/operating.md`, "The capabilities API"](docs/ai/operating.md#the-capabilities-api) |
+  | `/api/v1/ai/capabilities` and its six sub-routes | Settings › Tools & plugins (#2171): every source with its tools and their access; a source's switch, a tool's access, its reset, its details, and `POST …/{source}/refresh` (the test above, which also stores the listing). See [`docs/ai/operating.md`, "The capabilities API"](docs/ai/operating.md#the-capabilities-api) |
 
   Writes and the test go through the same guard as credential writes (next
   bullet). Reads are guarded too (`uiReadProblem`): HTTPS through the trusted
@@ -2309,7 +2309,7 @@ What the API side needs for `slicer_backend` `native` (spec §5.2–§5.4, #3822
    image build runs it too); its `/healthz` answers on `9090`.
 3. With `slicer_backend` still `bambuddy`, slice one plate in the print dialog, so the
    deploy itself is known good before the switch.
-4. In Settings → Projects & files, set **Slicer** to "ScadBuddy's slicer (Bambu Studio
+4. In Settings › Library › Projects & files, set **Slicer** to "ScadBuddy's slicer (Bambu Studio
    CLI)". It applies at once, no restart: the next dialog slice and the next print run
    use it (a run already planned keeps the slicer it planned with). Slice a plate in the
    dialog (its progress shows as a percentage), then print one. The "Native slicer" row
@@ -2332,13 +2332,13 @@ checked per run from the settings as they are then (`printers/hot_path.py`
    `native` one (#5298 Task 33). Only `s3` counts as native
    (`printers/hot_path.py` `NATIVE_STORES`): the API no longer starts on `bambuddy`
    (#7257). The real-stack check below runs on it.
-2. **`library_backend` `native`** (Settings → *Projects & files*, restart; "Choosing
+2. **`library_backend` `native`** (Settings › Library › *Projects & files*, restart; "Choosing
    ScadBuddy's own print library" above). A native run files its laid-out copy in the
    native library; a project is a Bambuddy path's, so a native run refuses a
    `project_id`.
 3. **`slicer_backend` `native`** (live; "Rolling out the native slicer" above), with the
    slicer worker and the print worker on the same build as the API.
-4. **The printer**: Settings → Printers, link the printer by LAN (host and access code)
+4. **The printer**: Settings › Printers, link the printer by LAN (host and access code)
    and set `preferred_path` to `native` (or `auto`, which picks the LAN when it
    answers).
 
@@ -2348,7 +2348,7 @@ spools into ScadBuddy's own (the print worker reads Bambuddy for it and the API 
 rows, #6772; the `scadbuddy-spool-providers-<queue>` Schedule,
 `spool_overlay_refresh_seconds` (restart), 300 s by default; it is also the timer of the
 sync's full pass to Bambuddy, which takes a change after its next pass, not at a restart, and
-0 leaves that pass to filament changes and Sync now; Settings → Printing → Filament, where
+0 leaves that pass to filament changes and Sync now; Settings › Filament, where
 a `filament_sync` with no data type set to `bb_to_sb` or `two_way` turns the pull off, #6265), on their own traces, and
 any run whose printer's path is `bambuddy`. The
 dialog's filament step reads the loaded trays from the LAN report, each with the
@@ -2356,7 +2356,7 @@ ScadBuddy spool it holds (found by its RFID tag or a person's tray link, #6262).
 The dialog offers, and the native slicer slices, Bambu Studio's presets and ScadBuddy's
 own filament presets (`sb-<id>`); it reads no Bambuddy local preset (#7244). Bambuddy's
 presets come into ScadBuddy's own through the same refresh while `filament_sync.presets`
-pulls, or once with "Import presets from Bambuddy now" (Settings → Printing → Filament).
+pulls, or once with "Import presets from Bambuddy now" (Settings › Filament).
 Bambu Cloud user presets are not offered on a native run.
 To go back, set `preferred_path` to `bambuddy` (or `slicer_backend`/`library_backend`
 back); a Bambuddy print is unchanged.
@@ -2558,7 +2558,7 @@ holds the manifests (the clusters PR, plan Task 11, applies the pod settings bel
   `filament_preset_mirror` is on, the mirror copies the written presets to Bambuddy's local
   presets (`filament/preset_mirror.py`); nothing is imported into Bambuddy. The worker
   never calls Bambuddy and never has a Bambuddy key. The nozzles are the remembered setting
-  `profile_fetch_nozzles` (Settings → Printing → Filament; default 0.2, 0.4, 0.6, 0.8). The
+  `profile_fetch_nozzles` (Settings › Filament; default 0.2, 0.4, 0.6, 0.8). The
   printer models are the models of ScadBuddy's printers.
 - **Search and add (#7025).** The same worker and browser service also search 3DFP
   (`POST /api/v1/filament/tdfp/search`, agent `filament_tdfp_search`) and add a filament it

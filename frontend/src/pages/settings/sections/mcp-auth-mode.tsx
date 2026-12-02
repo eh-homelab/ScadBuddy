@@ -2,10 +2,11 @@ import { useAiAvailability } from '../../../agent/chat/availability'
 import { McpAuthSection } from '../../../components/McpAuthSection'
 import { mcpAuthChanged } from '../../../lib/mcpAuthChanges'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'mcp-auth-mode'
-export const area: AreaId = 'mcp'
+export const group: GroupId = 'access'
+export const page = 'mcp'
 export const title = 'Auth mode'
 export const order = 10
 export const entries = [

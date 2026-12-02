@@ -1,11 +1,12 @@
 import { StorefrontMailPassword } from '../../../components/settings/StorefrontMailPassword'
 import { RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { fieldsOf } from '../values'
 
 export const id = 'storefront-mail'
-export const area: AreaId = 'system'
+export const group: GroupId = 'shop'
+export const page = 'customer-mail'
 export const title = 'Storefront mail'
 export const order = 19
 

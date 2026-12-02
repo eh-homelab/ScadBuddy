@@ -63,7 +63,7 @@ function rig() {
   return { app, peer, rows, access, standIn, handler, svc, lower }
 }
 
-describe('access set in Settings → Tools & plugins, at every gate (#2171)', () => {
+describe('access set in Settings › Tools & plugins, at every gate (#2171)', () => {
   it('a tool lowered in Settings runs over /mcp without a pending approval', async () => {
     const { standIn, handler, svc, lower } = rig()
     const ctx = { ...svc, principal: { id: 'token:1', kind: 'bearer' as const, tiers: tiersUpTo('outward') }, progress: async () => {}, signal }

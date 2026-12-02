@@ -14,7 +14,7 @@ import { jsonBodyLimit, uiReadProblem, uiRequestProblem } from './guard.js'
 import { ready, type RouteModule } from './module.js'
 import { pluginTestDeps, testAndList } from './plugins.js'
 
-// /api/v1/ai/capabilities (#2171, spec §4): Settings → Tools & plugins' tree of every
+// /api/v1/ai/capabilities (#2171, spec §4): Settings › Tools & plugins' tree of every
 // source the agent's tools come from (access/capabilities.ts), and the user's writes to it.
 //
 //   GET    /api/v1/ai/capabilities                          { sources }

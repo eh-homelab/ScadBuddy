@@ -45,7 +45,7 @@ type config struct {
 	StateDir     string
 	Mountpoint   string
 	Telemetry    telemetry.Config
-	// TokenFile holds a personal access token (ScadBuddy Settings → Access tokens), or "".
+	// TokenFile holds a personal access token (ScadBuddy Settings › Access & security › Tokens), or "".
 	TokenFile string
 }
 
@@ -75,7 +75,7 @@ func newFlagSet(cfg *config) *flag.FlagSet {
 	set := flag.NewFlagSet("mount", flag.ContinueOnError)
 	set.SetOutput(io.Discard)
 	set.StringVar(&cfg.API, "api", defaultAPI(), "ScadBuddy's API root, like http://host/api/v1 (default $BAMBUDDY_FS_API, else the deployed ScadBuddy)")
-	set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("BAMBUDDY_FS_TOKEN_FILE"), "a file holding a personal access token from ScadBuddy's Settings → Access tokens, sent on every call (default $BAMBUDDY_FS_TOKEN_FILE; none when unset)")
+	set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("BAMBUDDY_FS_TOKEN_FILE"), "a file holding a personal access token from ScadBuddy's Settings › Access & security › Tokens, sent on every call (default $BAMBUDDY_FS_TOKEN_FILE; none when unset)")
 	set.BoolVar(&cfg.ReadOnly, "ro", false, "refuse every write with EROFS")
 	set.BoolVar(&cfg.WriteBack, "write-back", false, "close returns once a write is queued under --state-dir, and the retrier uploads it; close no longer reports a failed upload")
 	set.BoolVar(&cfg.All, "all", false, "list every file, not only unsliced 3MFs")

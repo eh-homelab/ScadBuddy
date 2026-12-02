@@ -8,8 +8,8 @@ import { jsonBodyLimit, type RemoteAddress, uiReadProblem, uiRequestProblem } fr
 import { ready, type RouteModule } from './module.js'
 import { UUID_SEGMENT } from '../api/crudStores.js'
 
-// The out-of-browser notification channels (#815 §3, notify/channels.ts), Settings →
-// Assistant → Notifications. Only the person sets them: these routes take the UI's own
+// The out-of-browser notification channels (#815 §3, notify/channels.ts), Settings ›
+// Assistant › Memory & notifications. Only the person sets them: these routes take the UI's own
 // requests only, and no tool reaches them (tools/coverage.ts), so an agent cannot add a
 // place for the service to send to. A write is audited (app.ts, kind `settings`).
 //

@@ -60,7 +60,7 @@ def _is_api(path: str) -> bool:
 #: exfiltration by top-level navigation, window.open or WebRTC. No frame-ancestors:
 #: Bambuddy's origin, which frames this page, is not known here. The one hash in
 #: script-src is index.html's inline entry-reload handler (#4873); the frontend's
-#: src/entryReload.test.ts fails when it no longer matches. Plaid Link (#4961, Settings →
+#: src/entryReload.test.ts fails when it no longer matches. Plaid Link (#4961, Settings > Shop >
 #: Payments) adds its one script, its frame and Plaid's two API hosts, as Link's CSP
 #: section lists them (https://plaid.com/docs/link/web/); not its `'unsafe-inline'`
 #: script-src, which the nonce variant there shows is for the script tag alone. A template

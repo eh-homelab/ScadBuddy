@@ -69,8 +69,8 @@ type Client struct {
 // Option configures a Client.
 type Option func(*Client)
 
-// WithToken presents a personal access token, minted in ScadBuddy's Settings → Access
-// tokens, as Authorization: Bearer on every call to the API's host and no other.
+// WithToken presents a personal access token, minted in ScadBuddy's Settings › Access & security
+// › Tokens, as Authorization: Bearer on every call to the API's host and no other.
 func WithToken(token string) Option {
 	return func(c *Client) { c.token = strings.TrimSpace(token) }
 }

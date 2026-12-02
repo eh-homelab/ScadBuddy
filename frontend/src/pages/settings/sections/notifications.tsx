@@ -2,10 +2,11 @@ import { useAiAvailability } from '../../../agent/chat/availability'
 import { NotifyChannelsSetting } from '../../../components/NotifyChannelsSetting'
 import { PushServicesSetting } from '../../../components/PushServicesSetting'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'notifications'
-export const area: AreaId = 'assistant'
+export const group: GroupId = 'assistant'
+export const page = 'memory'
 export const title = 'Notifications'
 export const order = 110
 export const entries = [

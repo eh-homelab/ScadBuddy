@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 /**
- * #6937 — Settings → Tools & plugins → Hosted plugins (spec 2026-11-21 §6.2, §6.3), against
+ * #6937 — Settings › Tools & plugins › Hosted plugins (spec 2026-11-21 §6.2, §6.3), against
  * the msw stand-ins for the backend's `/api/v1/hosted-plugins` (`src/mocks/features/hostedPlugins.ts`)
  * and the agent's package install (`src/mocks/aiPlugins.ts`): create a plugin, add a skill and
  * edit it in Monaco, and publish, which offers the version; Packages then lists for approval.
@@ -10,7 +10,7 @@ test.describe('hosted plugins in Settings (#6937)', () => {
   test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the agent service is not in the real stack yet')
 
   test('creates, edits, publishes and offers a plugin, and Packages lists it for approval', async ({ page }) => {
-    await page.goto('/settings/tools#hosted-plugins')
+    await page.goto('/settings/tools/hosted#hosted-plugins')
     const section = page.getByRole('region', { name: 'Your plugins' })
     // The seeded plugin was published and never offered.
     await expect(section.getByRole('listitem', { name: 'Hosted plugin print-notes' }).getByText('Version 1 not offered')).toBeVisible()

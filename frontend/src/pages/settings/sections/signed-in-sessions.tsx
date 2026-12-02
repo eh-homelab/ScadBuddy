@@ -1,9 +1,10 @@
 import { SignedInSessions } from '../../../components/auth/SignedInSessions'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'signed-in-sessions'
-export const area: AreaId = 'system'
+export const group: GroupId = 'access'
+export const page = 'sessions'
 export const title = 'Signed-in sessions'
 export const order = 16
 

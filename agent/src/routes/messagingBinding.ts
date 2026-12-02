@@ -7,7 +7,7 @@ import { type CustomerMessaging, type MessagingBinding, messageArguments, openCh
 import { uiRequestProblem } from './guard.js'
 import type { RouteModule } from './module.js'
 
-// The messaging binding's two checks for Settings → Orders (#5660, spec
+// The messaging binding's two checks for Settings › Shop › Orders (#5660, spec
 // 2026-11-08-order-notify-customer-design.md §4.3). Neither writes the binding: the page
 // saves it as the person with the backend's own PUT /api/v1/settings.
 //

@@ -241,7 +241,7 @@ export const entityTools = [
     label: "See an entity's file",
     description:
       "One file kept on an entity, as entity_attachment_list lists it: a PNG, JPEG, GIF or WebP photo up to the " +
-      'inline limit (Settings → Assistant → Images, 512 KB by default) as an image you can see; a larger one kept in ' +
+      'inline limit (Settings › Assistant › Sessions & limits, 512 KB by default) as an image you can see; a larger one kept in ' +
       'your workspace and answered as `workspace_file`, which workspace_read shows (one over 5 MB as base64 cannot be ' +
       'viewed: ask for the thumbnail); any other image type (HEIC, AVIF, TIFF, ...) only as a note that you cannot ' +
       'view it; an SVG, and any other file (a PDF ' +
