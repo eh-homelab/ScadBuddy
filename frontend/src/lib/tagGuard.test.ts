@@ -91,6 +91,17 @@ describe('tagHolds (#8068)', () => {
     expect(tagHolds([url], sent, read({}), { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_format', names: null })
     expect(tagHolds([url], sent, read({ spool: holder(SPOOL, 3), next: 'open_spool' }), { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_format', names: null })
   })
+
+  it('asks before it writes over a record with no code on the tag of the spool written (#9585)', () => {
+    // The binding is the spool's, but the record is not: no code and no spool record that ScadBuddy
+    // reads as the spool's own. The write replaces it, so the person is asked, as for any other data.
+    const own = read({ spool: holder(SPOOL, 3), next: 'open_spool' })
+    for (const record of [text('Shelf B3, bin 2'), json]) {
+      const holds = tagHolds([record], sent, own, { kind: 'spool', id: SPOOL })
+      expect(holds).toEqual({ kind: 'other_format', names: null })
+      expect(holdsText(holds!)).toBe('This tag holds data in another format.')
+    }
+  })
 })
 
 describe('askOverwrite (#8068)', () => {

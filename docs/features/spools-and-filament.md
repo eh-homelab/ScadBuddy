@@ -967,7 +967,8 @@ person's paired phone when its app is in front and lists `nfc.read` or `nfc.writ
 tool makes a device call (core's `/api/v1/devices` routes), records the read as the page records
 its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`. A
 write there waits for a person's approval of core's pending action first, and the app backs the
-tag up and reads it back. The approval does not show what the tag holds, so the app guards the
+tag up and reads it back. A later tap of the same tag with the same records uses that backup
+again, so the taps while the screen asks upload no more dumps (`DeviceProtocol.cs` `WriteBackup`). The approval does not show what the tag holds, so the app guards the
 write too: core sends records only, so a tag that holds any record but an empty one, other than
 the records to write, is written only after the person presses "Write over it" on the phone's
 call screen and then taps that same tag again while it holds the same records. A second tap
@@ -977,7 +978,8 @@ and nothing is written (`DeviceProtocol.cs` `OverwriteConsent`). A call that end
 over it" with no later tap of that tag fails `overwrite_not_tapped`, and nothing is written. On the page, an agent's job asks
 the same question as "Write tag", and a "Keep the tag" ends the job with that sentence as its
 error. While the question is open, the job's records are hidden, so the agent's text cannot sit
-beside it, and the job is not yet written: at 0:00 the page ends it with nothing written. With
+beside it, and the job is not yet written: at 0:00 the page ends it with nothing written, also
+when the tag answers again as the time runs out. With
 no such phone, the tool queues an NFC job: the page shows the job
 and its records, and nothing runs until a person arms it and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
 (`ARM_SECONDS`) for the tap. Once the page has backed the tag up for a write (`write_begun`), the
