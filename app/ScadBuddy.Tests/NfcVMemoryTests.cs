@@ -98,6 +98,19 @@ public class NfcVMemoryTests
 	}
 
 	[Fact]
+	public void ThePayloadStartFollowsAnEightByteCapabilityContainer()
+	{
+		// An 8-byte container (byte 2 zero, MLEN 6 in bytes 6 and 7: 48 bytes), the NDEF TLV at
+		// byte 8, then one OpenPrintTag record (SR, TNF 2) whose 1-byte payload is at byte 41.
+		var memory = Convert.FromHexString(
+			"E240000000000006" + "0320" + "D21C01" +
+			"6170706C69636174696F6E2F766E642E6F70656E7072696E74746167" + "A0" + "FE" + "0000000000");
+		Assert.Equal(48, memory.Length);
+		Assert.Equal((int?)41, NfcVMemory.PayloadStart(memory));
+		Assert.Equal((byte)0xA0, memory[41]);
+	}
+
+	[Fact]
 	public void APlanInsideTheAuxRegionForThisTagIsTaken()
 	{
 		var plan = NfcVMemory.ParsePlan(PlanJson((69, "a0000000", "a10018fa")));
@@ -168,8 +181,12 @@ public class NfcVMemoryTests
 	}
 
 	[Fact]
-	public void ABlockThatDidNotReadCountsAsTorn() =>
-		Assert.Equal(JournalOutcome.Torn, NfcVMemory.Resolve(Journal, new Dictionary<int, byte[]> { [70] = [2, 2, 2, 2] }));
+	public void ABlockThatDidNotReadLeavesTheJournalUnread()
+	{
+		// Block 70 holds its new bytes. Block 71 did not read, and it can hold its new bytes too.
+		Assert.Equal(JournalOutcome.Unread, NfcVMemory.Resolve(Journal, new Dictionary<int, byte[]> { [70] = [2, 2, 2, 2] }));
+		Assert.Equal(JournalOutcome.Unread, NfcVMemory.Resolve(Journal, new Dictionary<int, byte[]>()));
+	}
 
 	[Fact]
 	public void AJournalRoundTripsAndABrokenOneIsNone()

@@ -145,8 +145,9 @@ public static class NfcVTag
 	/// <summary>
 	/// At a tap, the journal of a write to this tag that did not end: drops it when every block
 	/// holds its new bytes or every block its old ones, else writes the old bytes back and drops
-	/// it once they read back. Answers what it found (<see cref="JournalOutcome.StillTorn"/> when
-	/// the old bytes did not all read back, and the journal stays), null when there is no journal.
+	/// it once they read back. Answers what it found, null when there is no journal. The journal
+	/// stays when a block did not read (<see cref="JournalOutcome.Unread"/>: nothing is written),
+	/// and when the old bytes did not all read back (<see cref="JournalOutcome.StillTorn"/>).
 	/// </summary>
 	public static JournalOutcome? Settle(Tag tag)
 	{
@@ -171,6 +172,8 @@ public static class NfcVTag
 			}
 			var now = Now();
 			var outcome = NfcVMemory.Resolve(journal, now);
+			// A block that did not read can hold its new bytes: a rollback could undo a write that ended.
+			if (outcome == JournalOutcome.Unread) return outcome;
 			if (outcome == JournalOutcome.Torn)
 			{
 				foreach (var w in NfcVMemory.Rollback(journal, now))

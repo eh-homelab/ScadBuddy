@@ -1189,11 +1189,11 @@ tag's material and colour.
 the write of a spool's used weight to its tag. The phone app makes the write. The body is
 `uid` (16 hex digits, Android's order), `spool_id`, `memory_hex` (the tag's memory as the app
 read it, at most 8 KiB) and `block_size` (1 to 32). The spool must hold the tag by an open
-binding (404 `tag_not_found`, 409 `tag_not_on_spool`). The weight used is the tag's full net
-weight (actual, else nominal, else the spool's `label_weight_g`) less the spool's
-`grams_left`, in whole grams, from 0 to the full weight (409 `spool_weight_unknown`; 409
-`no_full_weight` when there is no full weight, or it is not a finite number above 0 and at
-most 1e6 g, `consumed.go` `fullWeightMax`). A tag that core cannot plan for is a 422: `openprinttag_unreadable`,
+binding (404 `tag_not_found`, 409 `tag_not_on_spool`). The weight used is the full net
+weight less the spool's `grams_left`, in whole grams, from 0 to the full weight (409
+`spool_weight_unknown`). The full net weight is the tag's (actual, else nominal) when it is a
+finite number above 0 and at most 1e6 g (`consumed.go` `fullWeightMax`), else the spool's
+`label_weight_g` under the same rule (`consumedFrom`); 409 `no_full_weight` when neither is. A tag that core cannot plan for is a 422: `openprinttag_unreadable`,
 `no_aux_region`, `aux_unreadable` or `aux_full`. A body of the wrong shape is a 422
 `openprinttag_invalid`. The answer holds `consumed_weight_g`, `previous_consumed_weight_g`,
 `block_size`, `aux_first_block`, `aux_last_block` and `writes` (`block`, `old_hex`,

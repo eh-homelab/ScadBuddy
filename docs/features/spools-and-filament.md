@@ -939,6 +939,8 @@ holds the old bytes core planned from.
 After the write, it reads every block back. A write of more than one block keeps an undo
 journal on the phone; when it stops part way, the next tap of that tag puts the old bytes back.
 When they do not all read back, the phone says so and keeps the journal for the tap after.
+When a block of the journal does not read at a tap, the phone puts nothing back, says so and
+keeps the journal for the tap after.
 The write is not in the tag's history.
 
 ### A spool draft from a photo of its label (#8069)

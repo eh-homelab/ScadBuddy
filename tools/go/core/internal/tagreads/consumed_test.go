@@ -39,6 +39,30 @@ func TestAFullWeightThatIsNoSpoolsHasNoConsumedWeight(t *testing.T) {
 	}
 }
 
+func TestATagFullWeightThatIsNoSpoolsFallsBackToTheLabelWeight(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	for _, c := range []struct {
+		name       string
+		tag, label *float64
+		want       int64
+		wantOK     bool
+	}{
+		{"the tag's weight", f(1000), f(800), 900, true},
+		{"no tag weight", nil, f(800), 700, true},
+		{"a tag weight of 0", f(0), f(800), 700, true},
+		{"a tag weight past the bound", f(fullWeightMax + 1), f(800), 700, true},
+		{"a tag weight that is not finite", f(math.NaN()), f(800), 700, true},
+		{"neither weight", f(0), nil, 0, false},
+		{"no weight at all", nil, nil, 0, false},
+		{"a label weight that is no spool's", f(-1), f(math.Inf(1)), 0, false},
+	} {
+		got, ok := consumedFrom(c.tag, c.label, 100)
+		if ok != c.wantOK || got != c.want {
+			t.Errorf("%s: consumedFrom = %d, %v, want %d, %v", c.name, got, ok, c.want, c.wantOK)
+		}
+	}
+}
+
 func TestAConsumedBodyIsChecked(t *testing.T) {
 	good := `{"uid":"bc:6f:2f:66:08:01:04:e0","spool_id":"00000000-0000-0000-0000-000000000001","memory_hex":"e1400201","block_size":4}`
 	if in, p := parseConsumed([]byte(good)); p != nil || in.uid != "BC6F2F66080104E0" || len(in.memory) != 4 || in.blockSize != 4 {

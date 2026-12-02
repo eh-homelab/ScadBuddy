@@ -393,6 +393,13 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
   )
 }
 
+/** The read's OpenPrintTag fields with the aux `consumed_weight` the app wrote to the tag (#8067). */
+function withConsumed(tag: TagReadResult['openprinttag'], grams: number): TagReadResult['openprinttag'] {
+  if (!tag) return tag
+  const aux = (tag as unknown as OpenPrintTag).aux
+  return { ...tag, aux: { ...(aux ?? {}), consumed_weight: grams } }
+}
+
 /** The opened read: screen 2 (with "Write tag", screens 5 and 6), screen 3, or a tag with no serial number. */
 function ReadView({
   entry,
@@ -414,7 +421,12 @@ function ReadView({
     return (
       <>
         {/* An OpenPrintTag tag holds the weight used; the app writes the spool's to it (#8067). */}
-        {result.openprinttag && <WriteConsumedWeight spoolId={result.spool.id} />}
+        {result.openprinttag && (
+          <WriteConsumedWeight
+            spoolId={result.spool.id}
+            onWritten={(grams) => onResult({ ...result, openprinttag: withConsumed(result.openprinttag, grams) })}
+          />
+        )}
         <KnownTag
           spool={result.spool}
           tag={result.tag}

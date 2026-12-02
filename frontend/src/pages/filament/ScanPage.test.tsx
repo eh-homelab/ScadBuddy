@@ -142,6 +142,45 @@ describe('the scan page (#7273)', () => {
     }
   })
 
+  it("shows the written used weight in the OpenPrintTag card after the app's write (#8067)", async () => {
+    const known = await postTagRead({ uid: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    const openprinttag = { format: 'openprinttag', decoder_version: 1, main: { brand_name: 'Prusament', actual_netto_full_weight: 1012 }, aux: { consumed_weight: 250 } }
+    server.use(
+      http.post('/api/v1/filament/tags/reads', () => HttpResponse.json({ ...known, openprinttag })),
+      http.post('*/api/v1/filament/tags/openprinttag/consumed-weight', () =>
+        HttpResponse.json({
+          tag_id: 't',
+          consumed_weight_g: 512,
+          previous_consumed_weight_g: 250,
+          block_size: 4,
+          aux_first_block: 69,
+          aux_last_block: 77,
+          writes: [{ block: 69, old_hex: 'a10018fa', new_hex: 'a1190200' }],
+        }),
+      ),
+    )
+    window.ScadBuddyNfc = {
+      native: true,
+      nfcv: true,
+      lastMifare: null,
+      nfcvRead: vi.fn(async () => ({ uid: 'BC6F2F66080104E0', blockSize: 4, memoryHex: 'e1402701' })),
+      nfcvWrite: vi.fn(async () => ({ written: 1 })),
+    }
+    try {
+      const { user } = open()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      const card = await screen.findByRole('region', { name: 'On the OpenPrintTag tag' })
+      expect(card).toHaveTextContent('762 of 1012 g left, by the tag')
+      await user.click(screen.getByRole('button', { name: 'Write the used weight to the tag' }))
+      expect(await screen.findByText('The tag now says 512 g used.')).toBeInTheDocument()
+      expect(screen.getByRole('region', { name: 'On the OpenPrintTag tag' })).toHaveTextContent('500 of 1012 g left, by the tag')
+    } finally {
+      delete window.ScadBuddyNfc
+    }
+  })
+
   it.each([
     { status: 503, code: 'mifare_needs_core' },
     { status: 422, code: 'mifare_unreadable' },

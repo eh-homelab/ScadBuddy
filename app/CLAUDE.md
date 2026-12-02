@@ -201,7 +201,8 @@ That stays until a release key signs every build (the #8376 follow-up).
   write core's OpenPrintTag consumed-weight plan. A write checks the lock status (GET MULTIPLE
   BLOCK SECURITY STATUS) and each block's old bytes before it writes, keeps the journal in
   `Preferences` (`scadbuddy.nfcv.journal.<UID>`) when more than one block changes, and reads
-  every block back. A torn write goes back to the old bytes at the next tap of that UID. This
+  every block back. A torn write goes back to the old bytes at the next tap of that UID. When a
+  journal block does not read at a tap, nothing goes back and the journal stays (`Unread`). This
   path is Android-only and is checked by hand on the phone with an OpenPrintTag tag.
 - `Platforms/Android/ScanChromeClient.cs`: the camera and the location, for the set origin only.
 - `Telemetry.cs`: OTLP/HTTP traces, metrics and logs (`scadbuddy-app`). Every device request

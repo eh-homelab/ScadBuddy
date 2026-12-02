@@ -17,8 +17,9 @@ function reasonOf(cause: unknown): string {
  * Writes the spool's used weight to its OpenPrintTag tag (#8067), in the ScadBuddy app only:
  * the app reads the tag's memory, core plans the aux blocks that change from the spool's weight
  * left, and the app writes them (`lib/nfcv.ts`). Nothing shows in a browser without the app.
+ * `onWritten` gets the weight the tag says after a write that the app read back.
  */
-export function WriteConsumedWeight({ spoolId }: { spoolId: string }) {
+export function WriteConsumedWeight({ spoolId, onWritten }: { spoolId: string; onWritten?: (consumedWeightG: number) => void }) {
   const [state, setState] = useState<State>({ kind: 'idle' })
   const bridge = nfcvBridge()
   if (!bridge) return null
@@ -40,6 +41,7 @@ export function WriteConsumedWeight({ spoolId }: { spoolId: string }) {
         writes: plan.writes.map((w) => ({ block: w.block, oldHex: w.old_hex, newHex: w.new_hex })),
       })
       setState({ kind: 'done', text: `The tag now says ${plan.consumed_weight_g} g used.` })
+      onWritten?.(plan.consumed_weight_g)
     } catch (cause) {
       setState({ kind: 'failed', text: reasonOf(cause) })
     }

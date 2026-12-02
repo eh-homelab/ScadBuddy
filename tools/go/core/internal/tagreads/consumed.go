@@ -95,6 +95,21 @@ func consumedOf(full, left float64) (grams int64, ok bool) {
 	return int64(math.Round(min(max(full-left, 0), full))), true
 }
 
+// consumedFrom is consumedOf from the tag's full net weight, else from the spool's label
+// weight when the tag gives none or consumedOf refuses the tag's. ok is false when neither
+// is a full weight.
+func consumedFrom(tag, label *float64, left float64) (grams int64, ok bool) {
+	for _, full := range []*float64{tag, label} {
+		if full == nil {
+			continue
+		}
+		if grams, ok = consumedOf(*full, left); ok {
+			return grams, true
+		}
+	}
+	return 0, false
+}
+
 func (s *Reads) consumed(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 4*memoryMax))
@@ -137,15 +152,7 @@ func (s *Reads) consumed(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteProblem(w, r, problem(http.StatusConflict, "spool_weight_unknown", "the spool's weight left is not known; weigh it first"))
 		return
 	}
-	full := tag.NettoFullWeight()
-	if full == nil {
-		full = label
-	}
-	var grams int64
-	ok := false
-	if full != nil {
-		grams, ok = consumedOf(*full, *left)
-	}
+	grams, ok := consumedFrom(tag.NettoFullWeight(), label, *left)
 	if !ok {
 		httpx.WriteProblem(w, r, problem(http.StatusConflict, "no_full_weight", "neither the tag nor the spool gives the full net weight"))
 		return

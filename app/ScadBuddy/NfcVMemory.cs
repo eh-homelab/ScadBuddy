@@ -26,6 +26,11 @@ public enum JournalOutcome
 	/// for the next tap. Only <c>NfcVTag.Settle</c> gives it; <see cref="NfcVMemory.Resolve"/> never does.
 	/// </summary>
 	StillTorn,
+	/// <summary>
+	/// A block of the journal did not read, so the app cannot tell what the tag holds: nothing
+	/// goes back, and the journal stays for the next tap.
+	/// </summary>
+	Unread,
 }
 
 /// <summary>
@@ -222,9 +227,13 @@ public static class NfcVMemory
 
 	static string Hex(string uid) => string.Concat(uid.Where(Uri.IsHexDigit));
 
-	/// <summary>What the tag holds of a journal's blocks: <paramref name="now"/> maps each block to its bytes.</summary>
+	/// <summary>
+	/// What the tag holds of a journal's blocks: <paramref name="now"/> maps each block that read to
+	/// its bytes. <see cref="JournalOutcome.Unread"/> when a journal block is not in it.
+	/// </summary>
 	public static JournalOutcome Resolve(IReadOnlyList<BlockWrite> journal, IReadOnlyDictionary<int, byte[]> now)
 	{
+		if (journal.Any(w => !now.ContainsKey(w.Block))) return JournalOutcome.Unread;
 		bool Holds(BlockWrite w, Func<BlockWrite, byte[]> side) => now.TryGetValue(w.Block, out var b) && b.AsSpan().SequenceEqual(side(w));
 		if (journal.All(w => Holds(w, x => x.New))) return JournalOutcome.Done;
 		if (journal.All(w => Holds(w, x => x.Old))) return JournalOutcome.NotWritten;
