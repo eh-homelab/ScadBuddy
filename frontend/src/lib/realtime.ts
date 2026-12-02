@@ -76,23 +76,25 @@ const IDLE_MS = 60_000
 /** How long a `check` waits for its answer before it counts every topic as changed. */
 export const CHECK_MS = 3_000
 /**
- * Core reads who may follow each `device:call:<id>` topic, so one subscribe frame may name at
- * most this many (core `realtime/device.go` `MaxCallTopics`); a frame with more is refused whole.
+ * Core reads who may follow each `device:call:<id>` and `fleet:session:<id>` topic (#9414), so
+ * one subscribe frame may name at most this many of them (core `realtime/device.go`
+ * `MaxCallTopics`); a frame with more is refused whole.
  */
 export const MAX_CALL_TOPICS = 8
-const CALL_TOPIC = 'device:call:'
+const CHECKED_TOPICS = ['device:call:', 'fleet:session:']
+const checked = (topic: string) => CHECKED_TOPICS.some((prefix) => topic.startsWith(prefix))
 
 /**
- * The subscribe frames that resubscribe `topics` after a reconnect: the call topics in frames
- * of at most `MAX_CALL_TOPICS`, the rest in a frame of their own, so a refused call topic never
+ * The subscribe frames that resubscribe `topics` after a reconnect: the call and fleet session
+ * topics in frames of at most `MAX_CALL_TOPICS`, the rest in a frame of their own, so a refused one never
  * takes the other topics with it. A refused frame still drops the other call topics in it; those
  * calls fall back to their deadline read. One frame per call topic would avoid that, but core
  * closes a socket that sends more than `RateBurst` (40) frames at once, and a socket may follow
  * 64 topics.
  */
 export function subscribeFrames(topics: string[]): string[][] {
-  const calls = topics.filter((topic) => topic.startsWith(CALL_TOPIC))
-  const frames = [topics.filter((topic) => !topic.startsWith(CALL_TOPIC))]
+  const calls = topics.filter(checked)
+  const frames = [topics.filter((topic) => !checked(topic))]
   for (let at = 0; at < calls.length; at += MAX_CALL_TOPICS) frames.push(calls.slice(at, at + MAX_CALL_TOPICS))
   return frames.filter((frame) => frame.length > 0)
 }

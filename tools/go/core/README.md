@@ -766,6 +766,51 @@ sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessi
 `fleet-rotator` is 422 `write-only`). fleetd never sends the mark, and nothing it does depends on it.
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
 
+#### The session page's reads (#9414)
+
+The same readers (class `fleet.transcripts`) read a session as the Fleet session page shows it
+(`internal/fleet/session.go`, `sessionlog.go`, `touches.go`). Another person's session is 404
+`unknown-session` (or `unknown-file`).
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end` |
+| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, live, last_seen}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran |
+| `GET /api/v1/fleet/sessions/{session_id}/touches/edits?file=` | `{session_id, file, edits: [{path, tool, old, new, truncated, at, source, cursor, tool_use_id}], complete}`: the changes the Edit, MultiEdit, Write and NotebookEdit calls asked for of `file`, oldest first, from their input (a Write's `old` is empty), read from the transcripts that edited it. At most 200 changes and 64 MiB of transcript; `complete` is false when it stopped early |
+
+An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
+the session was busy), `assistant` (`text`; thinking is left out), `tool_call` (`tool_use_id`,
+`name`, `summary`: the command's first line, the file, the pattern or the description; `edits`
+for an editing call), `tool_result` (`tool_use_id`, `text` capped at 2 KiB, `is_error`, and
+`subagent: {agent_id, path}` when the call started a subagent, matched by the result's
+`toolUseResult.agentId`) and `notice` (a compaction). Every other line is left out. Texts are
+capped (`truncated`) and redacted: core holds no list of a session's secrets, so `redact.go`
+`shapes` replaces the shapes credentials have (provider keys and tokens by their prefixes,
+ScadBuddy's own token prefixes, JSON Web Tokens, private key blocks, an Authorization header's
+value, and a value whose key names a secret) with `[redacted]`. A secret of another shape is not
+found; the raw bytes of `files/content` and `files/urls` are not redacted.
+
+The touches index (migration `20261201T1602Z_fleet_session_touches`) keeps, per session, each
+path a Read, Edit, Write, MultiEdit or NotebookEdit named and each file operand of a Bash
+command beyond doubt (`sessionlog.go` `bashPaths`: a command of `fileCommands`, a word with no
+quote, glob, variable or redirection, and a slash or a dot), with the tool, a count and the
+first and last time
+(`fleet_session_touches`, no file bytes), and each `owner/repo#N` or GitHub issue or pull
+request URL a person's message, the assistant's text, a Bash command or a pull-request link
+entry named (`fleet_session_refs`). Each transcript chunk is counted once, by its blob key
+(`fleet_session_indexed_chunks`): its commit counts it after it answers, off the request, and
+the touches read first counts up to 4 chunks of the session that no count reached and answers
+how many remain (`pending_chunks`). That read is the backfill of the chunks stored before the
+migration, one session at a time as it is opened. A transcript rewritten as a new generation is
+counted again.
+
+Each commit (a transcript chunk or a file) publishes the bus event `fleet.session_files`
+`{session_id, path, generation, uploaded_bytes}` on the topic `fleet:session:<session_id>`,
+after the commit. The realtime socket (`internal/realtime/fleet.go`) lets a person signed in
+themselves follow that topic for a session of theirs only, read at each subscribe; a token's or
+a device's socket follows none. It counts against the same per-frame cap as a device call's
+topic (`MaxCallTopics`).
+
 ### The person class
 
 A `person` route takes a person signed in themselves (`auth.Caller.SignedIn`: a `login` or

@@ -965,6 +965,10 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// A paired device holds the same socket with its device token (#8244).
 			sock.Devices = devices.New(pool, keys, nil, lookupEnv)
 		}
+		if transcriptsMounted {
+			// A fleet session's page follows its session's new bytes (#9414).
+			sock.FleetSessions = fleet.SessionReaders{Pool: pool}
+		}
 		return sock, nil
 	}
 	return handler, nil

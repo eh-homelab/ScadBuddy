@@ -201,6 +201,9 @@ func (f *Files) Public() []auth.Public {
 		read("GET /api/v1/fleet/sessions", crud.Serve(f.sessions, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/urls", crud.Serve(f.urls, 0)),
 		read("GET /api/v1/fleet/sessions/{session_id}/files/content", http.HandlerFunc(f.content)),
+		read("GET /api/v1/fleet/sessions/{session_id}/events", crud.Serve(f.events, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/touches", crud.Serve(f.touches, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/touches/edits", crud.Serve(f.edits, 0)),
 		person("PUT", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived", f.archive),
 		person("GET", "/api/v1/fleet/transcript-grants", f.grants),
 		person("PUT", "/api/v1/fleet/transcript-grants/{caller}", f.grant),
@@ -601,6 +604,7 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 		return nil, err
 	}
 	var out fileState
+	added := false
 	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
 		s, err := g.file(ctx, tx, transcriptMediaType)
 		if err != nil {
@@ -636,10 +640,14 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 		out = s
 		out.Generation, out.UploadedBytes = generation, offset+committed.Size
 		out.LastChunk = &chunkRef{Offset: offset, Size: committed.Size, SHA256: committed.SHA256}
+		added = true
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if added {
+		f.afterCommit(ctx, g.session, g.path, committed.Key, out.Generation, out.UploadedBytes)
 	}
 	return out, nil
 }
@@ -740,6 +748,7 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 	if err != nil {
 		return nil, err
 	}
+	f.afterCommit(ctx, g.session, g.path, "", out.Generation, out.UploadedBytes)
 	return out, nil
 }
 
@@ -886,6 +895,11 @@ func (f *Files) sessions(r *http.Request) (any, error) {
 
 // one is the readable file the request's session and ?path= name, else a 404.
 func (f *Files) one(r *http.Request) (fileInfo, int64, string, *string, error) {
+	return f.oneAt(r, r.URL.Query().Get("path"))
+}
+
+// oneAt is the readable file of the request's session at path, else a 404.
+func (f *Files) oneAt(r *http.Request, path string) (fileInfo, int64, string, *string, error) {
 	ctx := r.Context()
 	principals, err := f.readers(ctx)
 	if err != nil {
@@ -895,7 +909,6 @@ func (f *Files) one(r *http.Request) (fileInfo, int64, string, *string, error) {
 	if err != nil {
 		return fileInfo{}, 0, "", nil, err
 	}
-	path := r.URL.Query().Get("path")
 	if kindOf(path) == "" {
 		return fileInfo{}, 0, "", nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "path"}, Msg: "Input should be a session file's path"})
 	}

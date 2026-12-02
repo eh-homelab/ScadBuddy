@@ -78,6 +78,9 @@ type Socket struct {
 	// Devices is the devices area, nil when SCADBUDDY_CORE_AREAS does not name it: then every
 	// handshake on DevicePath is refused (device.go).
 	Devices DeviceTokens
+	// FleetSessions is the fleet-files area, nil when SCADBUDDY_CORE_AREAS does not name it:
+	// then every fleet session topic is refused (fleet.go).
+	FleetSessions FleetSessions
 	// slots are the sockets that may be open at once (SCADBUDDY_REALTIME_SOCKETS).
 	slots chan struct{}
 	// gated is open behind Gate.
@@ -170,6 +173,9 @@ func callerFor(c auth.Caller) caller {
 	if c.Kind == auth.KindPerson {
 		who.session, who.principal = c.SessionID, c.Principal
 	}
+	if c.SignedIn() {
+		who.reader = c.Principal
+	}
 	if c.SessionKind == auth.SessionFrontDoor {
 		who.expires = c.Expires
 	}
@@ -202,10 +208,11 @@ func (s *Socket) accepted(w http.ResponseWriter, r *http.Request, who caller) {
 // caller is a session's socket, as realtime.py _serve keeps it: session is the hex SHA-256
 // of the session's token, principal its person. Any other caller's is empty. viewer is the
 // person any person's socket is for (a session's or an access token's), "" when signed out.
-// A device's socket has its device id and the Authorization header it opened with.
+// A device's socket has its device id and the Authorization header it opened with. reader is
+// the person of a socket signed in themselves, who may follow their fleet sessions (fleet.go).
 type caller struct {
-	session, principal, viewer string
-	device, authorization      string
+	session, principal, viewer, reader string
+	device, authorization              string
 	// assertion is a front-door caller's header and expires its JWT's exp (#9444).
 	assertion string
 	expires   time.Time
@@ -625,9 +632,11 @@ func (x *session) frame(ctx context.Context, m message) error {
 	for _, t := range requested.Items {
 		// A device follows its own topic and, while it may answer tasks, the task topics
 		// (device.go); a person a device call's only when it
-		// owns the device or made the call (device.go). Each call topic is one read of the
+		// owns the device or made the call (device.go), and a fleet session's only when the
+		// session is theirs (fleet.go). Each call or fleet session topic is one read of the
 		// database, so one frame may name at most MaxCallTopics distinct ones.
-		if kind == "subscribe" && t.Kind == 's' && (callTopic.MatchString(t.Str) || x.who.device != "" && taskTopic(t)) {
+		if kind == "subscribe" && t.Kind == 's' && (callTopic.MatchString(t.Str) || fleetTopic(t) ||
+			x.who.device != "" && taskTopic(t)) {
 			ok, seen := allowed[t.Str]
 			if !seen && len(allowed) < MaxCallTopics {
 				// Past the cap a topic is refused unread, and the map stays at the cap.
