@@ -140,7 +140,7 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 					var readTag = PresentNfcV();
 					Task.Run(() => RunNfcV(id, () =>
 					{
-						var (memory, blockSize) = NfcVTag.ReadMemory(readTag);
+						var (memory, blockSize) = NfcVTag.ReadForPlan(readTag);
 						return new JsonObject { ["uid"] = NfcVTag.UidOf(readTag), ["blockSize"] = blockSize, ["memoryHex"] = Convert.ToHexString(memory).ToLowerInvariant() };
 					}));
 					break;

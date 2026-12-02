@@ -227,7 +227,9 @@ That stays until a release key signs every build (the #8376 follow-up).
   with no OpenPrintTag record, a block before the block that holds the record's payload start
   (the capability container and the NDEF headers are never written), a block outside the
   plan's aux range, a block that is not one block long, a locked block, or old bytes the tag
-  does not hold (`NfcVMemory.Refusal`, `NfcVTag.Write`).
+  does not hold (`NfcVMemory.Refusal`, `NfcVTag.Write`). While the app keeps a journal of an
+  earlier write to the tag, it refuses both `nfcvRead` and `nfcvWrite`, and the next tap
+  settles the journal first (`NfcVMemory.KeptJournalRefusal`).
 - The app announces only `nfc.read`, `nfc.write`, `code.scan` and `camera.capture`. ScadBuddy
   is not a device platform: add no other method.
 - Only the set origin's page gets the NFC bridge, the camera and the location. A pairing

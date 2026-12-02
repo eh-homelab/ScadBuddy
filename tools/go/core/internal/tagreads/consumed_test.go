@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"os"
@@ -175,5 +176,72 @@ func TestTheWritePlanNeedsAKnownTagAndWeight(t *testing.T) {
 	spool := h.boundOptSpool(nil)
 	if status, answer := h.consumedPost(spool, optImage(t)); status != http.StatusConflict || answer["code"] != "spool_weight_unknown" {
 		t.Errorf("no grams_left: %d %v", status, answer)
+	}
+}
+
+// noAuxImage is vector 01's image with a meta section that names no aux region.
+func noAuxImage(t *testing.T) []byte {
+	t.Helper()
+	image := optImage(t)
+	// Vector 01's meta a1 02 18 d2 names the aux region; a1 00 18 04 (main at 4) names none.
+	copy(image[66:70], []byte{0xA1, 0x00, 0x18, 0x04})
+	return image
+}
+
+// fullAuxImage is vector 01's image with an aux section that fills its region to the last
+// byte, {0: 0, 99: h'00…'}, so a consumed weight of 250 g (18 fa, one byte more than 00) does
+// not fit.
+func fullAuxImage(t *testing.T) []byte {
+	t.Helper()
+	image := optImage(t)
+	tag, err := openprinttag.Decode(image, nil)
+	if err != nil || tag.Regions.Aux == nil {
+		t.Fatalf("vector 01: %v %v", tag.Regions, err)
+	}
+	_, offset, err := openprinttag.Payload(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, size := offset+tag.Regions.Aux.Offset, tag.Regions.Aux.Size
+	pad := size - 7
+	if pad < 24 || pad > 255 {
+		t.Fatalf("an aux region of %d bytes", size)
+	}
+	section := append([]byte{0xA2, 0x00, 0x00, 0x18, 0x63, 0x58, byte(pad)}, make([]byte, pad)...)
+	copy(image[at:], section)
+	return image
+}
+
+func TestTheWritePlanImagesRefuseAsTheRouteNeeds(t *testing.T) {
+	// Each image decodes, so the route reaches SetConsumed and maps its error.
+	for name, c := range map[string]struct {
+		image []byte
+		want  error
+	}{
+		"no aux": {noAuxImage(t), openprinttag.ErrNoAux},
+		"full":   {fullAuxImage(t), openprinttag.ErrNoRoom},
+	} {
+		if _, err := openprinttag.Decode(c.image, nil); err != nil {
+			t.Errorf("%s: decode: %v", name, err)
+		}
+		if _, err := openprinttag.SetConsumed(c.image, 4, 250); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+}
+
+func TestTheWritePlanOfATagWithNoAuxRegionIsRefused(t *testing.T) {
+	h := newHarness(t)
+	spool := h.boundOptSpool(762.0)
+	if status, answer := h.consumedPost(spool, noAuxImage(t)); status != http.StatusUnprocessableEntity || answer["code"] != "no_aux_region" {
+		t.Errorf("%d %v", status, answer)
+	}
+}
+
+func TestTheWritePlanOfAFullAuxRegionIsRefused(t *testing.T) {
+	h := newHarness(t)
+	spool := h.boundOptSpool(762.0)
+	if status, answer := h.consumedPost(spool, fullAuxImage(t)); status != http.StatusUnprocessableEntity || answer["code"] != "aux_full" {
+		t.Errorf("%d %v", status, answer)
 	}
 }

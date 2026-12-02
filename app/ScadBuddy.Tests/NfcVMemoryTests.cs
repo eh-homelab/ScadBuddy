@@ -201,6 +201,17 @@ public class NfcVMemoryTests
 	}
 
 	[Fact]
+	public void AKeptJournalRefusesAReadForAPlanAndAWrite()
+	{
+		Assert.Contains("Tap the tag again", NfcVMemory.KeptJournalRefusal(NfcVMemory.JournalJson(Journal)));
+		// Settle drops a journal that does not parse, so it refuses nothing.
+		Assert.Null(NfcVMemory.KeptJournalRefusal(null));
+		Assert.Null(NfcVMemory.KeptJournalRefusal(""));
+		Assert.Null(NfcVMemory.KeptJournalRefusal("[]"));
+		Assert.Null(NfcVMemory.KeptJournalRefusal("{}"));
+	}
+
+	[Fact]
 	public void AJournalIsKeptByItsUID() =>
 		Assert.Equal("scadbuddy.nfcv.journal.BC6F2F66080104E0", NfcVMemory.JournalKey("bc:6f:2f:66:08:01:04:e0"));
 }
