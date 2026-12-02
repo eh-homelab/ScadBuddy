@@ -1684,19 +1684,22 @@ workers restart.
     ([render](https://github.com/eh-homelab/clusters/blob/2be8f5a75ad5c76c41a1edd1f527bd60f077faa3/clusters/prod/scadbuddy/servicemonitor-render.yaml), [print](https://github.com/eh-homelab/clusters/blob/2be8f5a75ad5c76c41a1edd1f527bd60f077faa3/clusters/prod/scadbuddy/servicemonitor-print.yaml), [projects](https://github.com/eh-homelab/clusters/blob/2be8f5a75ad5c76c41a1edd1f527bd60f077faa3/clusters/prod/scadbuddy/servicemonitor-projects.yaml)),
     so renaming a Service empties its series. The projects worker's ServiceMonitor
     arrived in clusters#2504.
-  - Every worker's `/metrics` also carries the Temporal SDK's own series (#3788):
-    `temporal_workflow_task_execution_latency`, `temporal_workflow_task_schedule_to_start_latency`,
-    `temporal_activity_schedule_to_start_latency` and the rest, in seconds. The SDK exports
-    them on loopback (`SCADBUDDY_TEMPORAL_SDK_METRICS_PORT`, 9464; 0 turns it off) and the
-    worker appends them to its own exposition, so the scrape target is unchanged. Their
-    `namespace` label is the Temporal namespace, which Prometheus keeps as
-    `exported_namespace`. A port another process holds leaves a worker without them
-    (logged once at start) rather than stopping it. The renders dashboard's "Worker
-    Temporal tasks" panel charts them for the render, print and projects workers. Of the
-    SDK's `temporal_*` series, each worker's ServiceMonitor (linked above) keeps only the three
-    histograms that panel reads, and clusters'
-    [`check-scadbuddy-keep-lists.sh`](https://github.com/eh-homelab/clusters/blob/2be8f5a75ad5c76c41a1edd1f527bd60f077faa3/.github/scripts/check-scadbuddy-keep-lists.sh)
-    keeps their lists in step.
+  - Every worker pushes the Temporal SDK's own series over OTLP (#3788, #9385;
+    `backend/scadbuddy/workflows/sdk_metrics.py`): `temporal_workflow_task_execution_latency`,
+    `temporal_workflow_task_schedule_to_start_latency`,
+    `temporal_activity_schedule_to_start_latency` and the rest, in seconds, so Prometheus
+    names them with `_seconds`. The standard `OTEL_*` variables set the exporter, as for the
+    Go services ("Tracing (#988)" below): `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, or else
+    `OTEL_EXPORTER_OTLP_ENDPOINT` plus `/v1/metrics`; `OTEL_SDK_DISABLED` and
+    `OTEL_METRICS_EXPORTER` turn it off; `http/protobuf` unless the protocol variable says
+    `grpc`; `OTEL_METRIC_EXPORT_INTERVAL` (default 60 s). With no endpoint the worker exports
+    nothing, and a variable it cannot use (a malformed URL) is logged once at start and
+    leaves the worker without them rather than stopping it. `service.name` is the worker's
+    Deployment name and `service.instance.id` its pod's host name, so a series' `job` is the
+    worker and its `instance` the pod; its `namespace` label is the Temporal namespace, and
+    the pod's namespace is on `target_info` (`k8s_namespace_name`, from the collector's
+    k8sattributes). The renders dashboard's "Worker Temporal tasks" panel charts them for
+    the render, print and projects workers. A worker's `/metrics` carries none of them.
   - Scale the Deployment freely.
 
   **Sweeps.** The API runs the store's sweep on its own `SCADBUDDY_ASSET_SWEEP_INTERVAL`.

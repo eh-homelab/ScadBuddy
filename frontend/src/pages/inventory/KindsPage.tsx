@@ -52,7 +52,7 @@ export function KindsPage() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-4xl px-4 py-6 text-[13px]">
+      <div className="mx-auto max-w-page px-4 py-6 text-[13px]">
         <Link to={inventoryPaths.list} className="mb-3 inline-flex items-center gap-1 text-muted-foreground hover:text-foreground">
           <ChevronLeftIcon className="size-3.5" /> Inventory
         </Link>

@@ -65,7 +65,7 @@ export function FleetPage() {
 
   return (
     <div className="h-full overflow-y-auto" data-testid="fleet-page">
-      <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 px-4 py-6">
+      <div className="mx-auto flex w-full max-w-page min-w-0 flex-col gap-8 px-4 py-6">
         <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div className="flex min-w-0 flex-col gap-1">
             <h1 className="text-lg font-semibold tracking-tight">Fleet</h1>

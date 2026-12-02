@@ -243,7 +243,6 @@ async def test_a_render_runs_on_a_render_worker_with_no_database(
                 openscad=fake_3mf_openscad(tmp_path / "bin"),
                 temporal_address=current_address(client),
                 temporal_namespace=client.namespace,
-                temporal_sdk_metrics_port=0,
                 temporal_task_queue_render=queue,
                 revision=f"test-{uuid.uuid4().hex[:8]}",
                 api_internal_url=api.url,

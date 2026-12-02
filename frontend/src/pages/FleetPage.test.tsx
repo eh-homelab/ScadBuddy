@@ -547,6 +547,45 @@ it('keeps a "Show more sessions" read that a summary save overtook (#9432)', asy
   expect(screen.queryByRole('button', { name: 'Show more sessions' })).not.toBeInTheDocument()
 })
 
+it('shows the later of two summary saves over a sessions read that both overtook (#9442)', async () => {
+  const all = manySessions(SESSIONS_PAGE + 10)
+  setFleetSessions(all)
+  let hold = false
+  let release: () => void = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  server.use(
+    http.get('/fleet/api/sessions', async ({ request }) => {
+      const limit = Number(new URL(request.url).searchParams.get('limit'))
+      if (!hold || limit !== SESSIONS_PAGE * 2) return undefined
+      // The fleet's answer as it stood when the read began, before either save.
+      const page = { sessions: all.slice(0, limit), more: all.length > limit }
+      await held
+      return HttpResponse.json(page)
+    }),
+  )
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  const first = () => rows(list).find((row) => heading(row) === 's000')!
+  const save = async (text: string) => {
+    await user.click(within(first()).getByRole('button', { name: 'Edit the summary of session s000' }))
+    await user.clear(within(first()).getByRole('textbox'))
+    await user.type(within(first()).getByRole('textbox'), text)
+    await user.click(within(first()).getByRole('button', { name: 'Save summary' }))
+    await waitFor(() => expect(within(first()).getByLabelText('Summary')).toHaveTextContent(text))
+  }
+
+  hold = true
+  await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  await save('first')
+  await save('second')
+
+  release()
+  await waitFor(() => expect(rows(list)).toHaveLength(SESSIONS_PAGE + 10))
+  expect(within(first()).getByLabelText('Summary')).toHaveTextContent('second')
+})
+
 it('asks a machine to check its logins again and says when fleetd ran it (#9297)', async () => {
   const { user } = renderPage(<FleetPage />)
   await sessionList()

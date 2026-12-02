@@ -817,7 +817,7 @@
       "id": 32,
       "type": "timeseries",
       "title": "Worker Temporal tasks",
-      "description": "The Temporal SDK's own latencies on each worker, per pod (#3788): the render, print and projects workers. Workflow task execution is the worker's own time on a task, schedule-to-start the wait before a worker took it. Execution near the 10 s start-to-close bound with a short schedule-to-start is a stalled worker, not a queue wait. The SDK labels its series with the Temporal namespace, which Prometheus keeps as exported_namespace.",
+      "description": "The Temporal SDK's own latencies on each worker, per pod (#3788): the render, print and projects workers. Workflow task execution is the worker's own time on a task, schedule-to-start the wait before a worker took it. Execution near the 10 s start-to-close bound with a short schedule-to-start is a stalled worker, not a queue wait. Each worker pushes these over OTLP (#9385): job is its service name, instance its pod, and the series' namespace label is the Temporal namespace, so the pod's namespace comes from target_info.",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "x": 0, "y": 92, "w": 12, "h": 8 },
       "fieldConfig": {
@@ -828,20 +828,20 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.99, sum by (pod, le) (rate(temporal_workflow_task_execution_latency_bucket{namespace=\"$namespace\", job=~\"scadbuddy-(render|print|projects)\"}[$__rate_interval])))",
-          "legendFormat": "workflow task p99 {{pod}}"
+          "expr": "histogram_quantile(0.99, sum by (instance, le) (rate(temporal_workflow_task_execution_latency_seconds_bucket{job=~\"scadbuddy-(render|print|projects)\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=~\"scadbuddy-(render|print|projects)\"})))",
+          "legendFormat": "workflow task p99 {{instance}}"
         },
         {
           "refId": "B",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.99, sum by (pod, le) (rate(temporal_workflow_task_schedule_to_start_latency_bucket{namespace=\"$namespace\", job=~\"scadbuddy-(render|print|projects)\"}[$__rate_interval])))",
-          "legendFormat": "workflow schedule-to-start p99 {{pod}}"
+          "expr": "histogram_quantile(0.99, sum by (instance, le) (rate(temporal_workflow_task_schedule_to_start_latency_seconds_bucket{job=~\"scadbuddy-(render|print|projects)\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=~\"scadbuddy-(render|print|projects)\"})))",
+          "legendFormat": "workflow schedule-to-start p99 {{instance}}"
         },
         {
           "refId": "C",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "histogram_quantile(0.99, sum by (pod, le) (rate(temporal_activity_schedule_to_start_latency_bucket{namespace=\"$namespace\", job=~\"scadbuddy-(render|print|projects)\"}[$__rate_interval])))",
-          "legendFormat": "activity schedule-to-start p99 {{pod}}"
+          "expr": "histogram_quantile(0.99, sum by (instance, le) (rate(temporal_activity_schedule_to_start_latency_seconds_bucket{job=~\"scadbuddy-(render|print|projects)\"}[$__rate_interval]) * on (job, instance) group_left () max by (job, instance) (target_info{k8s_namespace_name=\"$namespace\", job=~\"scadbuddy-(render|print|projects)\"})))",
+          "legendFormat": "activity schedule-to-start p99 {{instance}}"
         }
       ]
     }

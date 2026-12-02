@@ -62,13 +62,16 @@ type Caller struct {
 	Kind Kind
 	// Principal is the person, for KindPerson and KindToken: "user:<issuer>#<subject>".
 	Principal string
-	// SessionKind is a person's session kind: "login", "delegated" or "break_glass".
+	// SessionKind is a person's session kind: "login", "delegated", "break_glass" or
+	// SessionFrontDoor.
 	SessionKind string
 	// SessionID is a person's session row: the hex SHA-256 of its cookie (Python's
 	// id_hash.hex()), what an auth.session_revoked names. It is an id, never logged.
 	SessionID string
 	// TokenID is an access token's id, TokenScope its scope: "read", "write" or "fleet".
 	TokenID, TokenScope string
+	// Expires is a front-door caller's JWT exp (#9444); zero for every other caller.
+	Expires time.Time
 	// Service is the credential's caller and scopes, for KindService.
 	Service *Service
 }
@@ -141,15 +144,24 @@ func (r *Resolver) Caller(ctx context.Context, h http.Header) Caller {
 		}
 		return *c
 	}
-	cookie := h.Get("Cookie")
-	if cookie == "" {
+	if cookie := h.Get("Cookie"); cookie != "" {
+		if token := parseCookies(cookie)[SessionCookie]; token != "" {
+			c, err := r.session(ctx, token)
+			if err != nil {
+				r.failed(ctx, err)
+				return Caller{Kind: KindAnonymous}
+			}
+			if c != nil {
+				return *c
+			}
+		}
+	}
+	// No live session: Pomerium's signed identity (#9444, frontdoor.go), while its setting is on.
+	assertion := h.Get(FrontDoorHeader)
+	if r.FrontDoor == nil || assertion == "" {
 		return Caller{Kind: KindAnonymous}
 	}
-	token := parseCookies(cookie)[SessionCookie]
-	if token == "" {
-		return Caller{Kind: KindAnonymous}
-	}
-	c, err := r.session(ctx, token)
+	c, err := r.FrontDoor.Resolve(ctx, assertion, sourceOf(ctx))
 	if err != nil || c == nil {
 		r.failed(ctx, err)
 		return Caller{Kind: KindAnonymous}
@@ -157,11 +169,12 @@ func (r *Resolver) Caller(ctx context.Context, h http.Header) Caller {
 	return *c
 }
 
-// SignedIn says whether c is a person signed in themselves: a login or break-glass session.
-// Every check of "a person signed in themselves" uses it; passesPerson adds the setting's
-// entries to it.
+// SignedIn says whether c is a person signed in themselves: a login or break-glass session,
+// or a front-door caller (#9444), which exists only while front_door_identity is on. Every
+// check of "a person signed in themselves" uses it (auth/models.py signed_in_themselves).
 func (c Caller) SignedIn() bool {
-	return c.Kind == KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass")
+	return c.Kind == KindPerson &&
+		(c.SessionKind == "login" || c.SessionKind == "break_glass" || c.SessionKind == SessionFrontDoor)
 }
 
 func (r *Resolver) now() time.Time {

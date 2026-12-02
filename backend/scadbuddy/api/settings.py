@@ -31,6 +31,8 @@ from scadbuddy.api.operations import (
 from scadbuddy.api.printing import printer_keys
 from scadbuddy.api.runtime import apply_runtime, restart_required
 from scadbuddy.api.storefront_slice import check_profile
+from scadbuddy.auth.component import CallerDep
+from scadbuddy.auth.models import Caller, Person
 from scadbuddy.auth.routes import PersonAlso
 from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.errors import SCOPE_PROBLEM, Scope, UpstreamAnswer
@@ -264,6 +266,12 @@ class SettingsView(BaseModel):
     fleet_forget_any_machine: bool = False
     #: #9297: whether every person may ask any fleet machine for a rescan; off by default.
     fleet_rescan_any_machine: bool = False
+    #: #9444: Pomerium's signed identity as a person signed in; off by default.
+    front_door_identity: bool = False
+    front_door_issuer: str | None = None
+    front_door_audience: str | None = None
+    front_door_jwks_url: str | None = None
+    front_door_people: list[str] = Field(default_factory=list)
     #: #9412: the callers besides a person signed in themselves that pass core's fleet
     #: ``person`` routes; empty by default.
     person_routes_also_allow: list[PersonAlso] = Field(default_factory=list)
@@ -586,6 +594,11 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         fleet_capture_logins=stored.fleet_capture_logins,
         fleet_forget_any_machine=stored.fleet_forget_any_machine,
         fleet_rescan_any_machine=stored.fleet_rescan_any_machine,
+        front_door_identity=stored.front_door_identity,
+        front_door_issuer=stored.front_door_issuer,
+        front_door_audience=stored.front_door_audience,
+        front_door_jwks_url=stored.front_door_jwks_url,
+        front_door_people=stored.front_door_people or [],
         person_routes_also_allow=stored.person_routes_also_allow or [],
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
@@ -687,6 +700,7 @@ async def put_settings(
     ops: OperationsDep,
     registry: PrintersDep,
     filament: FilamentDep,
+    caller: CallerDep,
 ) -> SettingsView:
     """Saves the fields given; a ``null`` clears one and ``reset`` puts one back on the
     deployment's value. A live field applies before this answers, here and (through
@@ -701,6 +715,7 @@ async def put_settings(
     _mail_connection_by_a_person(patch)
     _print_watch_by_a_person(patch)
     _flow_access_by_a_person(patch)
+    _front_door_by_a_person(patch, caller)
     _label_printer_by_a_person(patch)
     _person_routes_by_a_person(patch)
     patch = await asyncio.to_thread(_default_printer, patch, registry)
@@ -849,6 +864,39 @@ def _print_watch_by_a_person(patch: SettingsPatch) -> None:
 #: Who may answer a flow's question (#7471). A person's to change, so that no agent widens
 #: its own access.
 FLOW_ACCESS = frozenset({"flow_answerers", "device_task_answers"})
+
+
+#: Pomerium's signed identity (#9444). Only a person signed in with a ScadBuddy session
+#: changes it (`_front_door_by_a_person`), in every auth mode, so that no anonymous caller,
+#: agent, token, service or front-door caller lets a caller in as a person.
+FRONT_DOOR = frozenset(
+    {
+        "front_door_identity",
+        "front_door_issuer",
+        "front_door_audience",
+        "front_door_jwks_url",
+        "front_door_people",
+    }
+)
+
+
+#: The session kinds that may change :data:`FRONT_DOOR`: a ScadBuddy login or break-glass
+#: session. Not ``front_door`` (the setting would vouch for itself) and not ``delegated``.
+FRONT_DOOR_CHANGERS = frozenset({"login", "break_glass"})
+
+
+def _front_door_by_a_person(patch: SettingsPatch, caller: Caller) -> None:
+    """403 ``person_only`` for a change (or reset) of the front door's settings by anyone
+    but a person signed in with a ScadBuddy session (:data:`FRONT_DOOR_CHANGERS`), whatever
+    ``SCADBUDDY_AUTH_MODE`` says: an anonymous caller never changes them."""
+    touched = (patch.model_fields_set | set(patch.reset)) & FRONT_DOOR
+    signed_in = isinstance(caller, Person) and caller.session.kind in FRONT_DOOR_CHANGERS
+    if touched and not (signed_in and by_a_person()):
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "Only a person changes who the front door signs in: " + ", ".join(sorted(touched)),
+            type_=PERSON_ONLY,
+        )
 
 
 def _flow_access_by_a_person(patch: SettingsPatch) -> None:

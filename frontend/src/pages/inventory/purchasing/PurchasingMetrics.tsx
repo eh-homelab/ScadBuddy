@@ -128,7 +128,7 @@ export function PurchasingMetrics() {
           (data.prices.length === 0 ? (
             <p className="text-[13px] text-muted-foreground">No prices were recorded in this range.</p>
           ) : (
-            <ul aria-label="Prices over time" className="grid gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
+            <ul aria-label="Prices over time" className="grid grid-cols-[repeat(auto-fill,minmax(min(22rem,100%),1fr))] gap-x-8 gap-y-5">
               {data.prices.map((series) => {
                 const kg = series.type_id !== null
                 const value = (point: (typeof series.points)[number]) => (kg ? (point.price_per_kg ?? point.price_per_unit) : point.price_per_unit)

@@ -33,7 +33,7 @@ export function PurchasingPage({ tab }: { tab: PurchasingTab }) {
   const current = PURCHASING_TABS.find((one) => one.id === tab)!
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-6xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <div className="mb-4">
           <h1 className="text-lg font-semibold tracking-tight">Purchasing</h1>
           <p className="mt-0.5 text-[13px] text-muted-foreground">{current.intro}</p>
