@@ -62,7 +62,6 @@ from scadbuddy.intake_worker.runner import (
     BOX,
     BOX_MODE,
     ID_HEADER,
-    MAX_VERDICT_BYTES,
     REQUEST_HEADER,
     SANDBOX_PORT,
     TOKEN_FILE_ENV,
@@ -73,6 +72,7 @@ from scadbuddy.intake_worker.runner import (
     read_output,
     read_token,
     run_child,
+    verdict_cap,
 )
 from scadbuddy.intake_worker.settings import FORBIDDEN_ENV, IntakeRefusal
 from scadbuddy.intake_worker.wire import MAX_PREVIEW_BYTES
@@ -459,6 +459,7 @@ class Sandbox:
                 address_space=request["address_space"],
                 cancelled=cancelled,
                 covers=self.covers,
+                kind=request["kind"],
             )
         except CheckCrashedError:
             if cancelled.is_set():
@@ -474,14 +475,12 @@ class Sandbox:
             return _error(500, "crashed", f"exit {code}")
         own = os.geteuid()
         try:
-            verdict = read_output(box_fd, VERDICT, MAX_VERDICT_BYTES, own)
+            verdict = read_output(box_fd, VERDICT, verdict_cap(request["kind"]), own)
         except CheckCrashedError:
             return _error(500, "no-verdict")
-        try:
-            os.stat(PREVIEW, dir_fd=box_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            preview = b""
-        else:
+        # A text check answers its verdict alone (`runner._read_answer`).
+        preview = b""
+        if request["kind"] == "model" and _exists(PREVIEW, box_fd):
             try:
                 preview = read_output(box_fd, PREVIEW, MAX_PREVIEW_BYTES, own)
             except CheckCrashedError:
@@ -492,6 +491,15 @@ class Sandbox:
             VERDICT_BYTES_HEADER: str(len(verdict)),
         }
         return 200, headers, verdict + preview
+
+
+def _exists(name: str, dir_fd: int) -> bool:
+    """Whether ``name`` is in the directory ``dir_fd``, never through a symlink."""
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _left(deadline: float) -> float:

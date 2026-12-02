@@ -991,7 +991,10 @@ def test_a_request_header_out_of_bounds_is_refused(header: str) -> None:
 
 
 def test_a_request_header_in_bounds_is_read() -> None:
-    assert runner.parse_request(json.dumps(_request(timeout=5))) == _request(timeout=5.0)
+    assert runner.parse_request(json.dumps(_request(timeout=5))) == {
+        **_request(timeout=5.0),
+        "kind": "model",
+    }
 
 
 def test_the_sandbox_refuses_a_token_directory_that_holds_the_spool(

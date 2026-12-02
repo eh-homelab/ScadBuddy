@@ -3,7 +3,8 @@
 It holds no database secret, no KEK and no store credential, and refuses to start with
 one (`settings.check_environment`). It exchanges its proof for an ``intake`` service
 credential (`exchange_source`), waits until the CRUD service serves its areas, then polls
-``customer-files`` for `CustomerFileCheck` runs. It imports no database code
+``customer-files`` for `CustomerFileCheck` runs and for the activity ``invoice_text_read``
+that core starts (#8774). It imports no database code
 (`tests/intake_worker/test_worker.py`); each file is parsed only in a child process.
 It is not versioned (no worker deployment), so a change to the workflow goes behind
 `workflow.patched`. ``/healthz`` on `HEALTH_PORT` answers 200 while it runs, and ``/metrics``
@@ -102,7 +103,9 @@ async def run(
             client,
             task_queue=settings.temporal_task_queue_customer_files,
             workflows=[CustomerFileCheck],
-            activities=[activities.check, activities.failed],
+            # `invoice_text` reads core's area `invoice-files`, which the start does not
+            # wait for: against a core without it, the read is `invoice_files_unserved`.
+            activities=[activities.check, activities.failed, activities.invoice_text],
             # One customer's file per pod at any moment (spec §7, the isolation rule):
             # scale with replicas, never with checks at once.
             max_concurrent_activities=1,

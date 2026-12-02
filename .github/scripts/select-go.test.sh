@@ -50,6 +50,9 @@ expect true  backend/tests/fixtures/pending-input-vectors.json
 expect true  backend/tests/fixtures/device-assertion-vectors.json
 expect true  test-fixtures/filament/tag-uid-vectors.json
 expect false test-fixtures/filament/tag-uid-vectors.jsonx
+expect true  test-fixtures/inventory/invoice-text-wire.json
+expect false test-fixtures/inventory/invoice-text-wire.jsonx
+expect false test-fixtures/inventory/ui-paths.json
 expect false agent/test/fixtures/secret-vectors.json
 expect true  backend/tests/fixtures/python-json-vectors.json
 expect true  backend/tests/fixtures/activity-title-vectors.json
