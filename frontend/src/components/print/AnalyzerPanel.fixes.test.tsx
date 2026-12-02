@@ -44,7 +44,7 @@ function renderPanel(size: Size = '0.4') {
 afterEach(() => server.events.removeAllListeners())
 
 describe('AnalyzerPanel · fixes', () => {
-  it('previews a fix as a cited diff, and holds Apply while its target is unverified', async () => {
+  it('previews a fix as a cited diff that lands in the process settings', async () => {
     const { user } = renderPanel()
     const row = await screen.findByTestId('diagnostic-SB1003')
     await user.click(within(row).getByRole('button', { name: 'Preview fix: Turn on supports' }))
@@ -54,13 +54,30 @@ describe('AnalyzerPanel · fixes', () => {
     expect(line).toHaveTextContent('enable_support')
     expect(line).toHaveTextContent('unknown')
     expect(within(line).getByTestId('change-proposed')).toHaveTextContent(/^1$/)
-    expect(line).toHaveTextContent('Derived process preset')
-    expect(preview).toHaveTextContent('every BBL system process preset inherits')
+    expect(line).toHaveTextContent('Process settings')
+    expect(preview).toHaveTextContent('Every BBL system process preset inherits')
     expect(
       within(preview).getByRole('link', { name: /fdm_process_common\.json/ }),
     ).toHaveAttribute('target', '_blank')
+    expect(within(preview).queryByTestId('fix-blockers')).not.toBeInTheDocument()
+    expect(within(preview).getByRole('button', { name: 'Apply' })).toBeEnabled()
+  })
+
+  it('holds Apply while a fix\'s target is unverified', async () => {
+    const fix = overhangDiagnostic.fixes![0]!
+    const unverified = {
+      ...fix.changes[0]!,
+      target: 'filament_overrides' as const,
+      verified: false,
+      to_verify: 'Which keys filament_overrides accepts (AI spec §3.2)',
+    }
+    setMockAnalyzerDiagnostics([{ ...overhangDiagnostic, fixes: [{ ...fix, changes: [unverified] }] }])
+    const { user } = renderPanel()
+    const row = await screen.findByTestId('diagnostic-SB1003')
+    await user.click(within(row).getByRole('button', { name: 'Preview fix: Turn on supports' }))
+    const preview = await within(row).findByTestId('fix-preview-enable-support')
     expect(within(preview).getByTestId('fix-blockers')).toHaveTextContent(
-      "Whether Bambuddy's /local-presets/ can create a process preset",
+      'Which keys filament_overrides accepts',
     )
     expect(preview).toHaveTextContent('it sends nothing')
     expect(within(preview).getByRole('button', { name: 'Apply' })).toBeDisabled()
