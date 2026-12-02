@@ -44,8 +44,9 @@ print dialog's remembered choices starts none.
   numbers, and the `scadbuddy_filament_stock_value` gauge ask Go's costing
   (`InventoryCore.costs`, a use query of each spool's grams left) once per read
   (`backend/scadbuddy/filament/values.py`). Python sums Go's answers and rounds each
-  total it shows once. An empty spool is worth 0 when it has a cost per kg. Only the hover card asks Go for an
-  empty spool's cost; the other value reads do not ask for it. When Go does
+  total it shows once. The summary and the metrics value an empty spool at 0 without
+  asking Go. A spool's hover card asks Go for its cost per kg even when it is empty, and
+  shows no value when the spool has no cost. When Go does
   not answer within `COST_READ_SCHEDULE_TO_CLOSE` (`backend/scadbuddy/inventory/core_client.py`),
   the read still answers: every value is null and the response says
   `value_unknown: true`, and the gauge has no series rather than a wrong 0.
