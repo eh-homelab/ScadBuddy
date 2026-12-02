@@ -213,9 +213,13 @@ A new migration:
   UI and `price_book_set`) sets `manual`. The import never changes the cost of a
   `manual` row; its report lists those rows as `kept_manual`. A book edit can send
   `cost_source: "import"` to hand the row back, as `colour_source` does today.
-- The type-to-book links (removed in phase 2) still write the type's cost into its row. The
-  `spool_type.changed` event they cause starts an import, which sets the row back to
-  the method's answer unless it is `manual`.
+- The import is the only automatic writer of the book (phase 2 item 5, #9301). A type
+  save writes no row: it only looks up the row of the type's identity and sets
+  `filament_id`, or nulls it. After the groups, in the same transaction, the import's type
+  pass links every unarchived type to its identity's row, makes a row for a priced type
+  the book lacks, and prices a row that only priced types hold by a `costing` type query
+  (`TypeIDs`) in the same `costs` call as the groups. A row spools matched is priced by its
+  spools.
 
 ### 6. Settings
 
@@ -272,7 +276,8 @@ item or lot, a use's cost), with its rule written once there:
 - spool value left (`filament/spools.py` `summary`, `metrics_store.py`,
   `inventory.py` `summary`);
 - the "newest price point" choosers and the cost-per-kg arithmetic copies;
-- the type-to-book links;
+- the type-to-book links (item 5: removed; the import's type pass and a `costing` type
+  query replace them);
 - the frontend helpers and mocks;
 - general inventory items and lots;
 - the ledger as a projection of the bus events.

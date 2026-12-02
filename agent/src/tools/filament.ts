@@ -435,7 +435,7 @@ const tools: Tool[] = [
     description:
       'The spool types, by code. A type is a product: what a maker sells under one code (brand, material, ' +
       'subtype, colour `#RRGGBBAA`, label weight, print values a spool inherits, `cost_per_kg`, `filament_id` of ' +
-      'its price book row). Archived types only with `include_archived`. `q` keeps the types whose code, brand, ' +
+      'the price book row of its identity, `null` until the price book has one). Archived types only with `include_archived`. `q` keeps the types whose code, brand, ' +
       'material, subtype, colour name, hex, supplier SKU or a property value (a GTIN, an MPN) match it. ' +
       'A `key:value` token (such as `gtin:06975337041234`) also matches a property of that key whose whole value equals it; ' +
       'two values of 8 to 14 digits are equal when they are equal padded to 14 digits.',
@@ -488,8 +488,9 @@ const tools: Tool[] = [
       '`subtype_name` (#8228) are the other way to give `brand_id`, `material_id` and `subtype_id` (one or the other, ' +
       'not both): the catalog row of that name or alias, else a new row added unchecked with the type (a subtype of ' +
       "the type's material), which a refused type does not add. An effect is never added. " +
-      'With a `cost_per_kg` it also keeps the price ' +
-      'book row of its material, subtype, brand, colour and alpha in step; a new row takes its stops and effect. ' +
+      'A type writes no price book row: a save that sets its cost or identity names the row of its material, ' +
+      'subtype, brand, colour and alpha in `filament_id` (`null` for none), and the price book import adds and ' +
+      "prices a priced type's row, with its stops and effect. " +
       '`lead_time_days` and `safety_margin_days` (days, `null` clears) set the type\'s own reorder timing. ' +
       '`archived: true` takes a type off the lists and frees its code. `tdfp_id` (a positive integer below 2^31, `null` ' +
       "clears it) is the type's filament id on 3dfilamentprofiles.com, which filament_type_fetch_profiles " +

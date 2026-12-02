@@ -507,18 +507,26 @@ describe('the filament mocks', () => {
     expect(await request<{ name: string }>(`/codes/T-${bare.number}`)).toMatchObject({ name: 'NEW-PLA-BARE' })
   })
 
-  it('adds a priced type with its price book row, and refuses a bad one', async () => {
+  it('adds a priced type, whose price book row the import adds, and refuses a bad one', async () => {
     const body = { code: 'BL-PLA-BASIC-CYAN', material_id: M.PLA, brand_id: B.BAMBU, rgba: '#0086d680', label_weight_g: 1000, cost_per_kg: '18.5' } as SpoolTypeCreate
+    const before = (await api.priceBook()).filaments.length
     const made = await upsertType(body)
-    expect(made.filament_id).not.toBeNull()
+    // #9301: a type save writes no book row; the price book import adds it.
+    expect(made.filament_id).toBeNull()
+    expect((await api.priceBook()).filaments).toHaveLength(before)
+    const imported = (await api.importSpools()).rows.find((row) => row.type_ids?.includes(made.id))
+    expect(imported).toMatchObject({ action: 'created', spool_ids: [], cost_per_kg: '18.5' })
     const book = await api.priceBook()
-    expect(book.filaments.find((row) => row.id === made.filament_id)).toMatchObject({
+    expect(book.filaments.find((row) => row.id === imported?.filament_id)).toMatchObject({
       material: 'PLA',
       brand: 'Bambu Lab',
       colour: '#0086D6',
       alpha: 0x80,
-      cost_per_kg: '18.5000',
+      cost_per_kg: '18.5',
+      cost_source: 'import',
+      colour_source: 'manual',
     })
+    expect((await getType(made.id)).filament_id).toBe(imported?.filament_id)
     expect(await refusal(upsertType(body))).toMatchObject({ status: 409, detail: 'a row of this catalog already has that name' })
     expect(await refusal(upsertType({ ...body, code: 'X', brand_id: M.PLA }))).toMatchObject({
       status: 422,
