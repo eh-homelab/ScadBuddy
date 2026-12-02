@@ -36,7 +36,7 @@ Child issues #8067 to #8071 are merged. #8072 (Creality and Spool Scanner format
 - A person attaches a scan, then the model answers without reading it: the note must name `filament_tag_reads` and `read_ids` exactly as the tool takes them (Task 3 and Task 4 pin both strings against each other).
 - A Bambu tag whose tag row is still kind `other` (an old phone scan made before the Go decode): `bambu` must still be true when the read's `decoded` is a Bambu decode (Task 1 test `TestAReadOfABambuDecodeIsBambuOnAnOtherTag`).
 - A message queued behind a running turn, then edited: the scans and the note must stay with it, as the page context does (Task 5 test `queued edit keeps the scan note`).
-- An AMS slot whose report is old, or whose printer has no report: the route answers 409 `no_report`, and the chip shows when the report was taken (`reported_at`) (Task 2 and Task 7 tests).
+- An AMS slot whose printer has no report: the route answers 409 `no_report`. A slot whose report is old is recorded, and the read's `reported_at` and the chip show when the report was taken (ruling T2-1; Task 2 and Task 7 tests).
 - The same tag scanned twice into one message: the panel and the agent keep it once (Task 4 test `drops a repeated read id`, Task 8 test `a second scan of the same read is not added`).
 
 ---
@@ -533,6 +533,8 @@ Each ruling is a decision this plan makes. "Cost if wrong" says what changes whe
 - **P-2.** Task 1's test makes its spool with the package's spool helper, or with an insert that meets the table's constraints. Cost if wrong: none.
 - **P-3.** The agent and the panel both use `z.uuid()` (zod 4). Cost if wrong: none.
 - **P-4.** A named test that needs Postgres or Temporal runs in CI only (`ci.yml` dispatched on the branch). Cost if wrong: a later CI fix.
+- **T2-1.** An old report is recorded (201) with its own `reported_at`; only a printer with no report gets 409 `no_report`. Why: the person picked the slot, the chip and the model see the report's age, and a printer that is off still holds its last tags. Cost if wrong: an age limit in `slot.go` and one refusal code.
+- **T2-2.** The composer's Scan sources go into `docs/features/spools-and-filament.md` in Task 8, with `frontend/CLAUDE.md`. Cost if wrong: none.
 - **P-5.** R2 stands: scan content reaches the model only through `filament_tag_reads`, inside the untrusted-data envelope. The extra tool step per message is accepted. Why: secure by default. Cost if wrong: R2's cost line.
 
 ## Open questions for the owner
