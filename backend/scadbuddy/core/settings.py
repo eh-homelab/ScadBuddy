@@ -165,9 +165,9 @@ class Settings(BaseSettings):
     # SCADBUDDY_PREVIEW_RENDERS: render a model with no thumbnail and no output at
     # its default parameters, in the background, and show that as its thumbnail.
     preview_renders: bool = True
-    # SCADBUDDY_ORDERS_BUILTIN_FLOW: register the built-in `order-fulfilment` flow at
-    # start when its name never had a version, or this build's script when the newest
-    # version is an unedited older built-in (orders spec §7.2, #4252, #4673).
+    # SCADBUDDY_ORDERS_BUILTIN_FLOW: register the built-in `order-fulfilment` and `intake`
+    # flows at start when a name never had a version, or this build's script when the
+    # newest version is an unedited older built-in (orders spec §7.2, #4252, #4673, #9484).
     orders_builtin_flow: bool = True
     # SCADBUDDY_STOREFRONT_WARM_PRICES: publish renders a listing's default variant and
     # starts its storefront slice price, and Prepare colours starts each prepared
@@ -1126,9 +1126,9 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
             " who could write it could mint a service credential."
         ),
         "orders_builtin_flow": (
-            "Whether the API registers the built-in order-fulfilment flow at its start"
-            " (#4252); the deployment's choice, read once, and nothing a running server"
-            " can undo."
+            "Whether the API registers the built-in order-fulfilment and intake flows at"
+            " its start (#4252, #9484); the deployment's choice, read once, and nothing a"
+            " running server can undo."
         ),
         "storefront_warm_prices": (
             "Whether publish and Prepare colours start the storefront's slices before a"

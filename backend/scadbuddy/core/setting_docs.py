@@ -351,9 +351,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "0 is never. A flow, or one of its runs, can set its own.",
         ),
         "orders_builtin_flow": SettingDoc(
-            "Register the built-in order-fulfilment flow",
-            "On, the API registers the built-in order-fulfilment flow at start when it has no"
-            " version, or updates an unedited older built-in version.",
+            "Register the built-in flows",
+            "On, the API registers the built-in order-fulfilment and intake flows at start"
+            " when each has no version, or updates an unedited older built-in version.",
         ),
         "storefront_warm_prices": SettingDoc(
             "Warm storefront prices",

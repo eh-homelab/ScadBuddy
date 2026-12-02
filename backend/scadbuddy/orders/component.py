@@ -30,6 +30,7 @@ from psycopg_pool import ConnectionPool
 from scadbuddy.api.components import component_dep
 from scadbuddy.core.components import Component, Components, Core, Key
 from scadbuddy.filament.component import FILAMENT
+from scadbuddy.filament.intake_flow import BUILTIN as INTAKE
 from scadbuddy.filament.inventory import FilamentInventory
 from scadbuddy.filament.sb_presets import FilamentPresetStore
 from scadbuddy.flow_triggers.store import TriggerStore
@@ -255,17 +256,25 @@ def _build(core: Core, components: Components) -> OrdersComponent:
     )
 
 
+async def _register_builtins(flows: FlowDefinitions, triggers: TriggerStore) -> None:
+    """The built-in flows: `order-fulfilment`, whose triggers (#4673, on the pool
+    `FLOW_TRIGGERS` uses) move with an upgrade, and the filament `intake` (#9484), which a
+    person starts from the scan page. Here, beside the order flow, because this component
+    runs after the flows component, whose start the registration needs."""
+    await ensure_builtin_flow(flows, triggers)
+    await ensure_builtin_flow(flows, triggers, INTAKE)
+
+
 @asynccontextmanager
 async def _run(orders: OrdersComponent) -> AsyncIterator[None]:
     # §7.2: the built-in flow, when its name never had a version or its newest is an
     # unedited older built-in (#4673). Beside the start,
     # so a slow flows repository delays nothing (review of #5682).
-    registering: asyncio.Task[bool] | None = None
+    registering: asyncio.Task[None] | None = None
     if orders.flows is not None and orders.core.settings.orders_builtin_flow:
         registering = asyncio.create_task(
-            # #4673: its triggers, on the pool `FLOW_TRIGGERS` uses, move with an upgrade.
-            ensure_builtin_flow(orders.flows, TriggerStore(orders.core.projection.pool)),
-            name="register built-in flow",
+            _register_builtins(orders.flows, TriggerStore(orders.core.projection.pool)),
+            name="register built-in flows",
         )
     # The print path's follow (#4719): an item follows the print its attempt started.
     # §8.2: a settled print's attempt copies its Bambuddy archives, then starts its

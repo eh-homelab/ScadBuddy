@@ -8,8 +8,9 @@ A trigger pins its version, so each trigger of an older built-in version then mo
 new one, its approved grant kept, only when the grant admits every call the new script
 makes that its version did not; any other trigger stays, with :data:`NEWER_NOTICE`
 (`move_triggers`). The built-in is ScadBuddy's own code in the image, and it never gets
-more than the shop approved.
-It runs on an `order.changed` trigger the shop makes, matched to `accepted`,
+more than the shop approved. The same functions register any other built-in flow, given
+as a :class:`Builtin` (#9484: the filament `intake` flow, `filament/intake_flow.py`).
+The order flow runs on an `order.changed` trigger the shop makes, matched to `accepted`,
 with a standing grant naming `queue_print`, `order_item_fulfil` and `order_attach` (an
 agent call's grant only narrows the run's); nothing here makes that trigger or approves
 that grant. With the inputs `notify` and `send` (#5660) it also sends the `ready` message
@@ -31,6 +32,7 @@ import io
 import logging
 import re
 import tokenize
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -396,10 +398,39 @@ asyncio.run(main())
 '''
 
 
+@dataclass(frozen=True)
+class Builtin:
+    """A built-in flow (#9484): what a build registers, and upgrades while the newest
+    version is still the built-in's own."""
+
+    name: str
+    display_name: str
+    description: str
+    script: str
+    inputs_schema: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def author(self) -> dict[str, Any]:
+        """Who registered it: the build, never a person or an agent."""
+        return {"kind": "builtin", "name": self.name}
+
+
+def order_builtin() -> Builtin:
+    """The `order-fulfilment` flow, from this module's values as they are at the call."""
+    return Builtin(NAME, DISPLAY_NAME, DESCRIPTION, SCRIPT, INPUTS_SCHEMA)
+
+
+#: The built-ins this process registered, by name, for :func:`move_after_approval`.
+_REGISTERED: dict[str, Builtin] = {}
+
+
 async def ensure_builtin_flow(
-    definitions: FlowDefinitions, triggers: TriggerStore | None = None
+    definitions: FlowDefinitions,
+    triggers: TriggerStore | None = None,
+    builtin: Builtin | None = None,
 ) -> bool:
-    """Register version 1 of the built-in when the name never had a version, or this
+    """Register version 1 of ``builtin`` (the order flow when None) when the name never
+    had a version, or this
     build's script as a new version when the newest is still an unedited built-in one
     with another script (#4673: an install that registered an older built-in); whether it
     wrote one. A person's version, or a deleted flow, stands. A trigger pins its version,
@@ -407,90 +438,95 @@ async def ensure_builtin_flow(
     newest, or gets :data:`NEWER_NOTICE` (:func:`move_triggers`). A failure is logged: the
     app starts either way, and the next start tries again. Without the flows' repository
     there is nowhere to put it."""
+    builtin = order_builtin() if builtin is None else builtin
+    _REGISTERED[builtin.name] = builtin
+    name = builtin.name
     if not definitions.history.available:
         return False
     try:
         # The usual start: the name has versions, so nothing to write unless the newest
         # is an older built-in. `register_new`'s locked check stays the guard (review of
         # #5682).
-        versions = await asyncio.to_thread(definitions.history.versions, NAME)
+        versions = await asyncio.to_thread(definitions.history.versions, name)
         if versions:
-            upgraded = await _upgraded(definitions, versions[0])
+            upgraded = await _upgraded(definitions, versions[0], builtin)
             if triggers is not None:
                 # Every start, so a start that stopped between the two still moves them.
-                await move_triggers(definitions, triggers)
+                await move_triggers(definitions, triggers, builtin)
             if upgraded:
                 return True
-            logger.info("the built-in %s flow was not registered: the name has versions", NAME)
+            logger.info("the built-in %s flow was not registered: the name has versions", name)
             return False
         # The check a registration route applies (review of #5682): a build whose script
         # no longer type-checks registers nothing.
-        if not await _checked(SCRIPT, "registered"):
+        if not await _checked(builtin, "registered"):
             return False
         made = await definitions.register_new(
-            NAME,
-            SCRIPT,
-            AUTHOR,
-            inputs_schema=INPUTS_SCHEMA,
-            message="Add the built-in order-fulfilment flow",
-            display_name=DISPLAY_NAME,
-            description=DESCRIPTION,
+            name,
+            builtin.script,
+            builtin.author,
+            inputs_schema=builtin.inputs_schema,
+            message=f"Add the built-in {name} flow",
+            display_name=builtin.display_name,
+            description=builtin.description,
         )
     except Exception:
-        logger.exception("could not register the built-in %s flow", NAME)
+        logger.exception("could not register the built-in %s flow", name)
         return False
     if made is None:
         # The pre-check saw no version, but `register_new`'s locked check did: another
         # replica registered it first (review of #5682).
         logger.info(
-            "the built-in %s flow was not registered: another replica registered it first", NAME
+            "the built-in %s flow was not registered: another replica registered it first", name
         )
         return False
     return True
 
 
-async def _upgraded(definitions: FlowDefinitions, newest: FlowCommit) -> bool:
+async def _upgraded(definitions: FlowDefinitions, newest: FlowCommit, builtin: Builtin) -> bool:
     """This build's script as a new version over ``newest`` when it is the built-in's own
     (`BUILTIN_TRAILER`), not deleted, and another script; whether it wrote one. Checked
     again under the history's write lock (``expect_head``), so replicas starting together
     write it once."""
-    if newest.builtin != NAME:
+    name = builtin.name
+    if newest.builtin != name:
         return False
-    state = await asyncio.to_thread(definitions.states.state, NAME)
+    state = await asyncio.to_thread(definitions.states.state, name)
     if state.deleted_at is not None:
         return False
-    script = await asyncio.to_thread(definitions.history.script_at, NAME, newest.commit)
-    if script == SCRIPT:
+    script = await asyncio.to_thread(definitions.history.script_at, name, newest.commit)
+    if script == builtin.script:
         return False
-    if not await _checked(SCRIPT, "upgraded"):
+    if not await _checked(builtin, "upgraded"):
         return False
     made = await definitions.upgrade_builtin(
-        NAME,
-        SCRIPT,
-        AUTHOR,
+        name,
+        builtin.script,
+        builtin.author,
         head=newest.commit,
-        inputs_schema=INPUTS_SCHEMA,
-        message="Update the built-in order-fulfilment flow",
+        inputs_schema=builtin.inputs_schema,
+        message=f"Update the built-in {name} flow",
     )
     return made is not None
 
 
-async def _checked(script: str, written: str) -> bool:
+async def _checked(builtin: Builtin, written: str) -> bool:
     """Whether ``script`` may be written: it type-checks, and names every tool it calls
     as a literal, the one form :func:`script_calls` reads (#5732 review), so moving a
     trigger never misses a call. A refusal is logged; nothing is ``written``."""
+    script = builtin.script
     if unread := unread_tool_calls(script):
         logger.error(
             "the built-in %s flow names a tool other than by a literal; not %s",
-            NAME,
+            builtin.name,
             written,
             extra={"calls": unread},
         )
         return False
-    if problems := await check_script(script, INPUTS_SCHEMA, stored=True):
+    if problems := await check_script(script, builtin.inputs_schema, stored=True):
         logger.error(
             "the built-in %s flow does not type-check; not %s",
-            NAME,
+            builtin.name,
             written,
             extra={"problems": len(problems)},
         )
@@ -532,7 +568,9 @@ def _admitted(call: tuple[str, str | None], rules: list[GrantRule]) -> bool:
     return any(rule.fn == fn and (fn != "tool" or rule.tool in (None, tool)) for rule in rules)
 
 
-async def move_triggers(definitions: FlowDefinitions, triggers: TriggerStore) -> int:
+async def move_triggers(
+    definitions: FlowDefinitions, triggers: TriggerStore, builtin: Builtin | None = None
+) -> int:
     """Move each trigger of the built-in's older, unedited versions to its newest (#4673),
     keeping the approved standing grant, when all of these hold: the newest version is
     the built-in's own; the trigger runs a version the built-in registered; its grant is
@@ -542,27 +580,29 @@ async def move_triggers(definitions: FlowDefinitions, triggers: TriggerStore) ->
     while it still runs the version read (another replica or a person may have moved it
     meanwhile); a trigger on the newest loses any notice. A person moves one, which
     returns its grant to `requested`. Every trigger of the flow is the shop's: a build
-    makes none. How many moved."""
-    versions = await asyncio.to_thread(definitions.history.versions, NAME)
-    if not versions or versions[0].builtin != NAME:
+    makes none. ``builtin`` is the order flow when None. How many moved."""
+    builtin = order_builtin() if builtin is None else builtin
+    name = builtin.name
+    versions = await asyncio.to_thread(definitions.history.versions, name)
+    if not versions or versions[0].builtin != name:
         return 0
     newest = versions[0]
-    builtin = {v.version_id: v for v in versions if v.builtin == NAME}
+    by_version = {v.version_id: v for v in versions if v.builtin == name}
     calls = script_calls(
-        await asyncio.to_thread(definitions.history.script_at, NAME, newest.commit)
+        await asyncio.to_thread(definitions.history.script_at, name, newest.commit)
     )
     moved = 0
-    for trigger in await triggers.list_triggers(name=NAME, limit=None):
+    for trigger in await triggers.list_triggers(name=name, limit=None):
         if trigger.definition_id == newest.version_id:
             if trigger.notice is not None:
                 await triggers.set_notice(trigger.id, None, newest.version_id)
             continue
-        if await _move(definitions, triggers, trigger, builtin, newest, calls):
+        if await _move(definitions, triggers, trigger, by_version, newest, calls, builtin):
             moved += 1
         else:
             await triggers.set_notice(trigger.id, NEWER_NOTICE, trigger.definition_id)
     if moved:
-        logger.info("moved %d trigger(s) to the built-in %s flow's newest version", moved, NAME)
+        logger.info("moved %d trigger(s) to the built-in %s flow's newest version", moved, name)
     return moved
 
 
@@ -572,12 +612,13 @@ async def move_after_approval(
     """After a person approves ``trigger``'s grant: when it is the built-in flow's, move
     its triggers now (:func:`move_triggers`), not only at the API's next start (#5732
     review). A failure is logged; the approval stands either way."""
-    if trigger.name != NAME or not definitions.history.available:
+    builtin = _REGISTERED.get(trigger.name) or (order_builtin() if trigger.name == NAME else None)
+    if builtin is None or not definitions.history.available:
         return
     try:
-        await move_triggers(definitions, triggers)
+        await move_triggers(definitions, triggers, builtin)
     except Exception:
-        logger.exception("could not move the built-in %s flow's triggers", NAME)
+        logger.exception("could not move the built-in %s flow's triggers", builtin.name)
 
 
 async def _move(
@@ -587,6 +628,7 @@ async def _move(
     builtin: dict[str, FlowCommit],
     newest: FlowCommit,
     calls: set[tuple[str, str | None]],
+    flow: Builtin,
 ) -> bool:
     old = builtin.get(trigger.definition_id)
     if old is None:
@@ -594,10 +636,12 @@ async def _move(
     grant = await triggers.current_grant(trigger.id)
     if grant is None or not grant.in_force(datetime.now(UTC)) or grant.approval_id is None:
         return False
-    before = script_calls(await asyncio.to_thread(definitions.history.script_at, NAME, old.commit))
+    before = script_calls(
+        await asyncio.to_thread(definitions.history.script_at, flow.name, old.commit)
+    )
     if not all(_admitted(call, grant.spec.rules) for call in calls - before):
         return False
     made = await triggers.move_builtin(
-        trigger.id, trigger.definition_id, newest.version_id, grant.approval_id, AUTHOR
+        trigger.id, trigger.definition_id, newest.version_id, grant.approval_id, flow.author
     )
     return made is not None

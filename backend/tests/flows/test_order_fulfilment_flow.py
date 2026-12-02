@@ -31,6 +31,7 @@ from scadbuddy.orders.builtin_flow import (
     NAME,
     NEWER_NOTICE,
     SCRIPT,
+    Builtin,
     ensure_builtin_flow,
     move_after_approval,
     move_triggers,
@@ -514,12 +515,14 @@ class _IdleMail:
 async def test_the_component_registers_it_only_when_switched_on_with_flows(
     monkeypatch: pytest.MonkeyPatch, switch: bool, flows: str | None, registered: bool
 ) -> None:
-    """Review of #5682: `_run` skips the built-in with `orders_builtin_flow` off, or
-    without flows."""
+    """Review of #5682: `_run` skips the built-ins with `orders_builtin_flow` off, or
+    without flows. #9484: switched on, it registers the order flow, then the intake."""
     calls: list[object] = []
 
-    async def ensure(definitions: object, triggers: object = None) -> bool:
-        calls.append(definitions)
+    async def ensure(
+        definitions: object, triggers: object = None, builtin: Builtin | None = None
+    ) -> bool:
+        calls.append((definitions, NAME if builtin is None else builtin.name))
         return True
 
     async def remove() -> None:
@@ -541,8 +544,9 @@ async def test_the_component_registers_it_only_when_switched_on_with_flows(
         stock_starter=_IdleMail(),
     )
     async with component._run(cast(component.OrdersComponent, orders)):
-        await asyncio.sleep(0)
-    assert calls == (["defs"] if registered else [])
+        for _ in range(3):
+            await asyncio.sleep(0)
+    assert calls == ([("defs", NAME), ("defs", "intake")] if registered else [])
 
 
 async def test_a_slow_registration_never_holds_up_the_start(
