@@ -72,7 +72,7 @@ func RescanPublic(pool *pgxpool.Pool) []auth.Public {
 	s := &rescans{Pool: pool}
 	person := func(method, path string, handle func(*http.Request) (any, error)) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, 0),
-			Route: auth.Route{Class: "person", Template: path}}
+			Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
 	}
 	return []auth.Public{
 		person("POST", "/api/v1/fleet/machines/{machine_id}/rescan", s.request),

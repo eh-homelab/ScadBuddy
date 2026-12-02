@@ -195,7 +195,7 @@ func (f *Files) Public() []auth.Public {
 	}
 	person := func(method, path string, handle func(*http.Request) (any, error)) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, filesBodyMax),
-			Route: auth.Route{Class: "person", Template: path}}
+			Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
 	}
 	return []auth.Public{
 		read("GET /api/v1/fleet/sessions", crud.Serve(f.sessions, 0)),
@@ -1109,8 +1109,8 @@ func (f *Files) content(w http.ResponseWriter, r *http.Request) {
 // --- A person's own routes ---------------------------------------------------------------
 
 // person is the caller's principal when the caller passes the class "person" (auth.PassesPerson:
-// a person signed in themselves, or a caller the setting auth.PersonAlsoSetting names), else a
-// 403 not_a_person, in any SCADBUDDY_AUTH_MODE.
+// a person signed in themselves, or, on a route that sets auth.Route.PersonAlso, a caller the
+// setting auth.PersonAlsoSetting names), else a 403 not_a_person, in any SCADBUDDY_AUTH_MODE.
 func person(ctx context.Context) (string, error) {
 	if !auth.PassesPerson(ctx) {
 		return "", httpx.WithReason(http.StatusForbidden, "only a person signed in themselves, or a caller the setting "+

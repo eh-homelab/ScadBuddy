@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from fastapi import WebSocketException, status
 from fastapi.routing import APIRoute, APIWebSocketRoute
-from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection
 
 from scadbuddy.api.deps import get_state
@@ -28,14 +27,12 @@ from scadbuddy.auth.routes import (
     REQUEST_HEADER,
     Reason,
     RouteClass,
-    person_entry,
     route_class,
     scriptless,
     would_refuse,
 )
 from scadbuddy.core.authorship import AUTHOR_REFUSAL_KEY
 from scadbuddy.core.problems import ApiError
-from scadbuddy.library.settings_store import PERSON_ROUTES_ALSO_ALLOW
 
 PROBLEMS = "https://scadbuddy.dev/problems/auth/"
 SIGNED_OUT = f"{PROBLEMS}signed-out"
@@ -46,10 +43,7 @@ UNAUTHENTICATED: frozenset[Reason] = frozenset({"signed_out", "no_credential"})
 _DETAILS: dict[Reason, str] = {
     "signed_out": "Sign in to ScadBuddy: this request carries no live session.",
     "no_credential": "This route needs a service credential with its scope.",
-    "not_a_person": (
-        "Only a person signed in themselves, or a caller the setting"
-        " person_routes_also_allow names, may do this."
-    ),
+    "not_a_person": "Only a person signed in themselves may do this.",
     "out_of_scope": "This credential's scope does not cover this request.",
     "wrong_caller": "These routes belong to another service.",
     "no_request_header": "A signed-in request from the page carries X-ScadBuddy-Request: 1.",
@@ -84,11 +78,6 @@ async def auth_check(connection: HTTPConnection) -> None:
         return
     route_cls = route_class(route)
     websocket = connection.scope["type"] == "websocket"
-    # The setting is read only for a `person` route's caller that an entry names (#9412).
-    person_also: list[str] = []
-    if route_cls == "person" and person_entry(caller) is not None:
-        stored = await run_in_threadpool(state.settings_store.get, PERSON_ROUTES_ALSO_ALLOW)
-        person_also = list(stored or [])
     reason = would_refuse(
         route_cls,
         caller,
@@ -96,7 +85,6 @@ async def auth_check(connection: HTTPConnection) -> None:
         # A browser cannot add a header to a socket's handshake; `Origin` covers it.
         header_needed=not websocket and not scriptless(route),
         method=connection.scope.get("method", "GET"),
-        person_also=person_also,
     )
     if reason is not None:
         # A fleet token is refused in every mode (#8041): it is new, so no client needs

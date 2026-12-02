@@ -99,7 +99,7 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'fleet_forget_any_machine',
     // #9297 — whether every person may ask any fleet machine for a rescan (stored only, off by default).
     'fleet_rescan_any_machine',
-    // #9412 — who besides a person signed in themselves passes the person routes (none by default).
+    // #9412 — who besides a person signed in themselves passes core's fleet person routes (none by default).
     'person_routes_also_allow',
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.

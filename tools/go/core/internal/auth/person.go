@@ -11,10 +11,11 @@ import (
 )
 
 // PersonAlsoSetting is the stored setting that names the callers, besides a person signed in
-// themselves (a login or break_glass session), that pass the "person" class (#9412): a list of
-// AlsoDelegated and AlsoWriteToken (auth/routes.py PERSON_ALSO). No row, an empty list or a
-// value that is not a list is the default: a person signed in themselves only. No entry lets
-// an anonymous caller, a service or a read, fleet or transcripts token through.
+// themselves (a login or break_glass session), that pass a "person" route whose Route sets
+// PersonAlso (#9412): a list of AlsoDelegated and AlsoWriteToken (auth/routes.py PERSON_ALSO).
+// No row, an empty list or a value that is not a list is the default: a person signed in
+// themselves only. No entry lets an anonymous caller, a service or a read, fleet or transcripts
+// token through.
 const PersonAlsoSetting = "person_routes_also_allow"
 
 // The entries PersonAlsoSetting may hold.
@@ -89,7 +90,7 @@ func WithPersonAlso(ctx context.Context, also []string) context.Context {
 }
 
 // PersonAlsoOf is what Gate read of PersonAlsoSetting for this request; nil (the default)
-// where no gate ran, or the caller is one no entry names.
+// where no gate ran, the route does not set PersonAlso, or the caller is one no entry names.
 func PersonAlsoOf(ctx context.Context) []string {
 	also, _ := ctx.Value(personAlsoKey{}).([]string)
 	return also
@@ -102,10 +103,11 @@ func PassesPerson(ctx context.Context) bool {
 	return c.Principal != "" && passesPerson(c, PersonAlsoOf(ctx))
 }
 
-// personAlso reads the setting for a "person" route's caller that an entry names; for any
-// other caller it reads nothing. A failed read is the default, and logged.
-func (r *Resolver) personAlso(ctx context.Context, class string, c Caller) []string {
-	if class != "person" || PersonEntry(c) == "" || r.Pool == nil {
+// personAlso reads the setting for the caller of a "person" route that sets PersonAlso, when
+// an entry names that caller; otherwise it reads nothing. A failed read is the default, and
+// logged.
+func (r *Resolver) personAlso(ctx context.Context, route Route, c Caller) []string {
+	if route.Class != "person" || !route.PersonAlso || PersonEntry(c) == "" || r.Pool == nil {
 		return nil
 	}
 	also, err := ReadPersonAlso(ctx, r.Pool)

@@ -23,7 +23,7 @@ export const order = 20
 
 /**
  * Who the activity bell follows, how long activity and ended service credentials are kept
- * (#8539), whether fleetd uploads session files (#8612), who else passes the person routes
+ * (#8539), whether fleetd uploads session files (#8612), who else passes the fleet person routes
  * (#9412), and the Temporal UI (#668).
  */
 export function Component() {

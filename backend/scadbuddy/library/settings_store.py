@@ -566,9 +566,9 @@ class StoredSettings(BambuddyIds):
     #: reads the row on every request (`tools/go/core/internal/fleet/rescan.go` `request`, 403
     #: `rescan-not-allowed` while off).
     fleet_rescan_any_machine: bool = False
-    #: #9412: the callers besides a person signed in themselves that pass the ``person``
-    #: route class (`auth/routes.py` ``PERSON_ALSO``). Empty by default: a person signed in
-    #: themselves only. Read by the gate (`auth/check.py` ``auth_check``) and by core
+    #: #9412: the callers besides a person signed in themselves that pass core's fleet
+    #: ``person`` routes (`auth/routes.py` ``PERSON_ALSO``). Empty by default: a person signed
+    #: in themselves only. Read by core only, for a route that sets ``auth.Route.PersonAlso``
     #: (`tools/go/core/internal/auth/person.go` ``PersonAlsoSetting``). A person's to change
     #: (`api/settings.py`).
     person_routes_also_allow: list[PersonAlso] | None = None
@@ -957,8 +957,8 @@ class SettingsPatch(BaseModel):
     fleet_forget_any_machine: bool | None = None
     #: #9297: whether every person may ask any fleet machine for a rescan; ``null``: the default.
     fleet_rescan_any_machine: bool | None = None
-    #: #9412: the callers besides a person signed in themselves that pass the ``person``
-    #: class; ``null`` or ``[]`` puts back the default (none). A person's to change.
+    #: #9412: the callers besides a person signed in themselves that pass core's fleet
+    #: ``person`` routes; ``null`` or ``[]`` puts back the default (none). A person's to change.
     person_routes_also_allow: list[PersonAlso] | None = Field(default=None, max_length=4)
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"net/http"
 	"testing"
 )
 
@@ -102,6 +103,22 @@ func TestTheSettingLetsAWriteTokenOrADelegatedSessionPassThePersonRoutes(t *test
 		alice + " | write token " + writeID + " of " + alice,
 		alice + " | delegated session of " + alice,
 	})
+}
+
+// The setting reaches only the routes that name it (auth.Route.PersonAlso): a "person" route
+// that does not, such as a session's summary, still takes a person signed in themselves
+// whatever the setting holds.
+func TestTheSettingLeavesAPersonRouteThatDoesNotNameIt(t *testing.T) {
+	l := newLogins(t)
+	write, _ := accessToken(l.api, "write")
+	delegated := l.delegated(alice)
+	l.personAlso(`["delegated", "write_token"]`)
+	path := "/api/v1/fleet/sessions/00000000-0000-4000-8000-000000000001/summary"
+	body := object("text", "x")
+	for _, header := range []func(*http.Request){bearer(write), personCookie(delegated)} {
+		got := l.do("PUT", path, body, header)
+		expect(t, []any{got.status, got.body["reason"]}, []any{403, "not_a_person"})
+	}
 }
 
 func TestTheSettingLetsAWriteTokenAddAFleetLogin(t *testing.T) {

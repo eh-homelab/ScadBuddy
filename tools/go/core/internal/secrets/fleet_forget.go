@@ -21,7 +21,7 @@ func ForgetMachineRoutes(pool *pgxpool.Pool) []auth.Public {
 	const path = "/api/v1/fleet/machines/{machine_id}"
 	return []auth.Public{{
 		Pattern: "DELETE " + path,
-		Route:   auth.Route{Class: "person", Template: path},
+		Route:   auth.Route{Class: "person", Template: path, PersonAlso: true},
 		Handler: crud.Serve(func(r *http.Request) (any, error) { return forgetMachine(r, pool) }, 0),
 	}}
 }

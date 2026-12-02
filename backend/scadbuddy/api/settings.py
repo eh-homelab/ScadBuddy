@@ -264,8 +264,8 @@ class SettingsView(BaseModel):
     fleet_forget_any_machine: bool = False
     #: #9297: whether every person may ask any fleet machine for a rescan; off by default.
     fleet_rescan_any_machine: bool = False
-    #: #9412: the callers besides a person signed in themselves that pass the ``person``
-    #: route class; empty by default.
+    #: #9412: the callers besides a person signed in themselves that pass core's fleet
+    #: ``person`` routes; empty by default.
     person_routes_also_allow: list[PersonAlso] = Field(default_factory=list)
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
@@ -863,7 +863,7 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
         )
 
 
-#: Who besides a person signed in themselves passes the `person` routes (#9412). A person's
+#: Who besides a person signed in themselves passes core's fleet `person` routes (#9412). A person's
 #: to change, so that no token, agent or delegated session lets itself through.
 PERSON_ROUTES = frozenset({"person_routes_also_allow"})
 

@@ -1,6 +1,6 @@
 """#9412: `person_routes_also_allow`, the callers besides a person signed in themselves that
-pass the `person` route class. Empty by default; only a person changes it; the gate reads it
-for a `person` route's delegated session or write token only."""
+pass core's fleet `person` routes. Empty by default; only a person changes it; Python's gate
+never reads it, so Python's own `person` routes take a person signed in themselves only."""
 
 from __future__ import annotations
 
@@ -91,17 +91,18 @@ def _app(
 WRITE = PersonalToken("0000000000000002", ALICE, "write")
 
 
-@pytest.mark.parametrize(
-    ("stored", "status"),
-    [(None, 403), ([], 403), (["delegated"], 403), (["write_token"], 200)],
-)
-def test_the_gate_lets_a_write_token_through_only_while_named(
-    monkeypatch: pytest.MonkeyPatch, stored: list[str] | None, status: int
+@pytest.mark.parametrize("stored", [None, [], ["delegated"], ["write_token"]])
+def test_a_python_person_route_ignores_the_setting(
+    monkeypatch: pytest.MonkeyPatch, stored: list[str] | None
 ) -> None:
+    """The setting reaches only core's fleet routes that name it (Go `auth.Route.PersonAlso`).
+    Python's `person` routes (the login configuration, service credentials, payments, the bank
+    link) take a person signed in themselves whatever it holds, and never read it."""
     client, reads = _app(monkeypatch, WRITE, stored)
     got = client.post("/p", headers={"authorization": "Bearer x"})
-    assert got.status_code == status
-    assert reads == [NAME]
+    assert got.status_code == 403
+    assert got.json()["type"].endswith("forbidden")
+    assert reads == []
 
 
 @pytest.mark.parametrize(

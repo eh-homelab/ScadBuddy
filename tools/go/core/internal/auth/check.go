@@ -66,7 +66,7 @@ const problems = "https://scadbuddy.dev/problems/auth/"
 var details = map[string]string{
 	SignedOut:       "Sign in to ScadBuddy: this request carries no live session.",
 	NoCredential:    "This route needs a service credential with its scope.",
-	NotAPerson:      "Only a person signed in themselves, or a caller the setting person_routes_also_allow names, may do this.",
+	NotAPerson:      "Only a person signed in themselves may do this.",
 	OutOfScope:      "This credential's scope does not cover this request.",
 	WrongCaller:     "These routes belong to another service.",
 	NoRequestHeader: "A signed-in request from the page carries X-ScadBuddy-Request: 1.",
@@ -170,9 +170,12 @@ func Refusal(class, reason string, bearer bool) *httpx.Problem {
 // Route is what Gate needs of one route.
 type Route struct {
 	// Class is the route's class in auth/routes.py: "api" for a public area's routes,
-	// "person" for what a person signed in themselves may do, and the callers the setting
-	// PersonAlsoSetting names.
+	// "person" for what a person signed in themselves may do.
 	Class string
+	// PersonAlso lets a "person" route also take the callers PersonAlsoSetting names. Gate
+	// reads the setting only for a route that sets it; any other "person" route takes a
+	// person signed in themselves whatever the setting holds.
+	PersonAlso bool
 	// Template is the route as Starlette writes it: the log names it, never the path.
 	Template string
 	// Scriptless is a GET the browser makes with no script (an <img>, a download), which
@@ -246,7 +249,7 @@ func (g *Gate) Wrap(route Route, next http.Handler) http.Handler {
 			telemetry.SetRoute(r.Context(), route.Template)
 		}
 		c := g.Resolver.Caller(r.Context(), r.Header)
-		also := g.Resolver.personAlso(r.Context(), route.Class, c)
+		also := g.Resolver.personAlso(r.Context(), route, c)
 		r = r.WithContext(WithPersonAlso(WithCaller(r.Context(), c), also))
 		if c.IsFleetToken() {
 			// Refused in every mode where enforce would refuse it (auth/check.py auth_check,

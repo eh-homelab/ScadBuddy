@@ -765,14 +765,17 @@ The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
 ### The person class
 
 A `person` route takes a person signed in themselves (a `login` or `break_glass` session cookie
-with `X-ScadBuddy-Request: 1`). The stored setting `person_routes_also_allow` (#9412, Settings →
-Administration; empty by default) may also name `delegated` (a delegated session: the browser the
-assistant drives for its person) and `write_token` (a person's access token of scope `write`).
+with `X-ScadBuddy-Request: 1`). On a route whose `auth.Route` sets `PersonAlso` (the fleet
+routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, `fleet`
+`RescanPublic` and `Files.Public`), the stored setting `person_routes_also_allow` (#9412,
+Settings → Administration; empty by default) may also name `delegated` (a delegated session: the
+browser the assistant drives for its person) and `write_token` (a person's access token of scope
+`write`). Every other `person` route, Python's among them, ignores the setting.
 No value lets an anonymous caller, a service, or a `read`, `fleet` or `transcripts` token
 through. The rule is `internal/auth/person.go` (`PassesPerson`, read by `WouldRefuse`), held to
 Python's `auth/routes.py` `would_refuse` by `backend/tests/fixtures/auth-vectors.json`
-(`person_also`). The gate reads the setting only for a `person` route's caller that an entry
-names, and puts it on the request (`PersonAlsoOf`). The fleet routes' own checks (`fleet`
+(`person_also`). The gate reads the setting only for the caller of a route that sets
+`PersonAlso` when an entry names that caller, and puts it on the request (`PersonAlsoOf`). The fleet routes' own checks (`fleet`
 `person`, `fleet_logins`, `fleet_forget`) use the same rule. The route acts for the caller's
 principal (a token's owner, the delegated session's person), and the fleet's audit rows name the
 caller in `principal_label`: the principal, `write token <id> of <principal>`, or `delegated
@@ -1148,8 +1151,8 @@ mounts its routes on the same gate there. `filament-presets` does this: it reads
   reason with the route's template. In `enforce`, it is refused with Python's problem
   (401 `…/auth/signed-out`, 403 `…/auth/forbidden`), or a WebSocket handshake with a 403.
 - `Class` is the route's class in `auth/routes.py`: `api` for most routes, `person` for
-  what a person signed in themselves may do (and the callers `person_routes_also_allow` names,
-  "The person class"). `Scriptless` marks a GET that a browser
+  what a person signed in themselves may do. `PersonAlso` lets a `person` route also take the
+  callers `person_routes_also_allow` names ("The person class"). `Scriptless` marks a GET that a browser
   makes with no script, which carries no `X-ScadBuddy-Request: 1`.
 - A handler reads `auth.CallerOf(ctx)` (the kind, the principal, the session kind, a token's
   id and scope, a service's caller and scopes) and `auth.HasScope(ctx, scope)`. A caller

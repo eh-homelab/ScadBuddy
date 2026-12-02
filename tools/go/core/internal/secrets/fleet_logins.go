@@ -123,7 +123,7 @@ func FleetLoginRoutes(pool *pgxpool.Pool, keys *seal.Keys) []auth.Public {
 	s := &Store{Pool: pool, Keys: keys}
 	return []auth.Public{{
 		Pattern: "POST /api/v1/fleet/logins",
-		Route:   auth.Route{Class: "person", Template: "/api/v1/fleet/logins"},
+		Route:   auth.Route{Class: "person", Template: "/api/v1/fleet/logins", PersonAlso: true},
 		Handler: crud.Serve(s.addFleetLogin, rotatorBodyMax),
 	}}
 }

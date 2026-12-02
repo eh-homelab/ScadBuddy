@@ -63,9 +63,11 @@ Reason = Literal[
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 #: The callers besides a person signed in themselves (a ``login`` or ``break_glass``
-#: session) that the stored setting ``person_routes_also_allow`` may let through the
-#: ``person`` class (#9412): a ``delegated`` session (the browser the assistant drives) and a
-#: person's access token of scope ``write``. Go's `internal/auth/person.go` names the same.
+#: session) that the stored setting ``person_routes_also_allow`` may let through a ``person``
+#: route of core's that opts in (#9412, Go ``auth.Route.PersonAlso``, the fleet routes): a
+#: ``delegated`` session (the browser the assistant drives) and a person's access token of
+#: scope ``write``. Go's `internal/auth/person.go` names the same. Python's own ``person``
+#: routes never take them: ``auth/check.py`` ``auth_check`` passes no ``person_also``.
 PersonAlso = Literal["delegated", "write_token"]
 PERSON_ALSO: tuple[PersonAlso, ...] = get_args(PersonAlso)
 
@@ -328,7 +330,8 @@ def would_refuse(
 ) -> Reason | None:
     """Why ``enforce`` would refuse this request, or ``None`` (§8.1, §5.3).
     ``header_needed`` is false for a socket and for a scriptless GET. ``person_also`` is
-    what the setting ``person_routes_also_allow`` holds (:data:`PERSON_ALSO`)."""
+    what the setting ``person_routes_also_allow`` holds (:data:`PERSON_ALSO`) on a route
+    that takes it; ``auth_check`` passes none."""
     if route_cls in ("public", "transfer", "exchange"):
         return None
     # A fleet token (#8041, #8179) is fleetd's: core's rotator routes and nothing else. A
