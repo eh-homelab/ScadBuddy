@@ -191,9 +191,11 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// The clearing of expired tmux sends' texts (#9527) is a Temporal activity too: with the
 	// area fleet-logins and Temporal's address, core runs the fleet worker and keeps its Schedule.
 	fleetLoginsArea := namesArea(areas, secrets.FleetLoginsArea)
+	// A person's continue (#9633) is a Temporal workflow per target on the fleet worker.
+	fleetArea := namesArea(areas, "fleet")
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
-		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea) &&
+		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea) &&
 			env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
@@ -248,6 +250,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
 		}
 		options = append(options, withLibraryRuns(libraryStarter))
+	}
+	if fleetArea && temporal != nil {
+		options = append(options, withFleetContinues(fleet.TemporalContinues{Client: temporalClient, Queue: temporal.FleetQueue}))
 	}
 	// The event stream's one LISTEN connection, which both listeners' streams share.
 	hub := bus.NewHub(pool, tel.Meter())
@@ -367,15 +372,21 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the device calls' retention does not run, " +
 			"so their uploads stay held")
 	}
-	if fleetLoginsArea && temporal != nil {
+	// The fleet worker registers both of the queue's workflows whichever fleet area is named,
+	// so a workflow task never lands on a replica that lacks its type.
+	if (fleetLoginsArea || fleetArea) && temporal != nil {
 		expiry := &fleet.TextExpiry{Pool: pool}
-		slog.Info("the expired tmux sends' texts are cleared on a Schedule",
-			"every", fleet.TextExpiryEvery.String(), "queue", temporal.FleetQueue)
+		continues := &fleet.Continues{Pool: pool}
 		stopWorkers = append(stopWorkers, startWorker(ctx, "fleet", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FleetQueue, worker.Options{})
 			fleet.RegisterTextExpiry(w, expiry)
+			fleet.RegisterContinue(w, continues)
 			return w
 		}))
+	}
+	if fleetLoginsArea && temporal != nil {
+		slog.Info("the expired tmux sends' texts are cleared on a Schedule",
+			"every", fleet.TextExpiryEvery.String(), "queue", temporal.FleetQueue)
 		// As the devices Schedule's keeper: the drain waits for it.
 		scheduled := make(chan struct{})
 		go func() {
@@ -391,6 +402,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	} else if fleetLoginsArea {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: an expired tmux send's text is cleared only " +
 			"at a command write or list, a fleetd rescan poll or a Fleet page read")
+	}
+	if fleetArea && temporal == nil {
+		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: a person's continue answers 503")
 	}
 	return serve(ctx, servers, func(drain context.Context) {
 		for _, stop := range stopWorkers {
@@ -680,6 +694,8 @@ type routerOptions struct {
 	stream      *streams
 	libraryRuns libraryrun.Starter
 	fleetProxy  []auth.Public
+	// fleetContinues starts a person's continue (#9633); none: the route answers 503.
+	fleetContinues fleet.ContinueStarter
 	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
 	jwksFetch func(ctx context.Context, url string) ([]byte, error)
 }
@@ -694,6 +710,10 @@ func withLibraryRuns(s libraryrun.Starter) routerOption {
 
 func withJWKSFetch(fetch func(ctx context.Context, url string) ([]byte, error)) routerOption {
 	return func(o *routerOptions) { o.jwksFetch = fetch }
+}
+
+func withFleetContinues(s fleet.ContinueStarter) routerOption {
+	return func(o *routerOptions) { o.fleetContinues = s }
 }
 
 func withFleetProxy(routes []auth.Public) routerOption {
@@ -819,7 +839,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.Add(fleet.VirtualCaller, fleet.VirtualRoutes(pool)...)
 			// A person's continue from the fleet chat server (#8693): a target only, never
 			// text; core writes the fixed text and allows each target once a minute.
-			router.Add(fleet.Caller, fleet.ContinueTargetRoutes(pool)...)
+			router.Add(fleet.Caller, fleet.ContinueTargetRoutes(pool, opts.fleetContinues)...)
 			// A session's summary (#8613): the session sets it through fleet chat, and the
 			// person who owns the session edits or clears it. fleetd's caller has no route to it.
 			router.Add(fleet.Caller, fleet.SummaryRoutes(pool)...)

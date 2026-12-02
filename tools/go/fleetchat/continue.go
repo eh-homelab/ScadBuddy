@@ -40,9 +40,10 @@ func (e *TooSoonError) Error() string {
 
 // Continuer sends the continue message.
 type Continuer interface {
-	// Continue tells the target's live sessions the continue message, and answers who was
-	// told: ErrUnknownTarget, ErrBadContinueTarget or a *TooSoonError when the host refuses.
-	Continue(ctx context.Context, t ContinueTarget) ([]Told, error)
+	// Continue starts telling the target's live sessions the continue message, and answers
+	// how many it tells: ErrUnknownTarget, ErrBadContinueTarget or a *TooSoonError when the
+	// host refuses. It answers once the send is started, not once it is done.
+	Continue(ctx context.Context, t ContinueTarget) (Continued, error)
 }
 
 // ContinueTarget is exactly one of All, MachineID or SessionID.
@@ -52,10 +53,11 @@ type ContinueTarget struct {
 	SessionID string
 }
 
-// Told is a session that was sent the message, and the message's seq.
-type Told struct {
-	SessionID string `json:"session_id"`
-	Seq       int64  `json:"seq"`
+// Continued is a started continue: the host's id of the send (ScadBuddy core's Temporal
+// workflow) and how many live sessions it tells.
+type Continued struct {
+	WorkflowID string `json:"workflow_id"`
+	Sessions   int    `json:"sessions"`
 }
 
 // WithContinue gives the Service the Continuer, and so NewContinueHandler's sends.
@@ -64,25 +66,19 @@ func (s *Service) WithContinue(c Continuer) *Service {
 	return s
 }
 
-// ContinueSessions sends the continue message to t's live sessions.
-func (s *Service) ContinueSessions(ctx context.Context, t ContinueTarget) ([]Told, error) {
+// ContinueSessions starts sending the continue message to t's live sessions.
+func (s *Service) ContinueSessions(ctx context.Context, t ContinueTarget) (Continued, error) {
 	if s.continuer == nil {
-		return nil, ErrNoContinue
+		return Continued{}, ErrNoContinue
 	}
-	told, err := s.continuer.Continue(ctx, t)
-	if err != nil {
-		return nil, err
-	}
-	if told == nil {
-		told = []Told{}
-	}
-	return told, nil
+	return s.continuer.Continue(ctx, t)
 }
 
 // NewContinueHandler serves POST of ContinueSessions. The body is a JSON object with exactly
 // one of "all": true, "machine_id" (64 hex characters) or "session_id" (a UUID), and no other
 // field: anything else is a 422, a body that is not one JSON object a 400. It takes no query
-// (400), and any other method is a 405. The answer is {"told": [{session_id, seq}]}. An unknown
+// (400), and any other method is a 405. The answer is {"workflow_id", "sessions"}: the send
+// is started, and it tells that many sessions. An unknown
 // machine or session is a 404, a target continued less than a minute ago a 429 with
 // Retry-After and retry_at, and a source error a 502 that names no detail (it is logged).
 func NewContinueHandler(svc *Service) http.Handler {
@@ -101,7 +97,7 @@ func NewContinueHandler(svc *Service) http.Handler {
 			problem(w, status, detail)
 			return
 		}
-		told, err := svc.ContinueSessions(r.Context(), t)
+		started, err := svc.ContinueSessions(r.Context(), t)
 		var soon *TooSoonError
 		switch {
 		case errors.Is(err, ErrNoContinue):
@@ -129,7 +125,7 @@ func NewContinueHandler(svc *Service) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]any{"told": told})
+		_ = json.NewEncoder(w).Encode(started)
 	})
 }
 

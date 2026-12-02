@@ -48,7 +48,8 @@ changed. Continue the task you were doing." from `rotator`: the body names the t
 (`{"all": true}`, `{"machine_id"}` or `{"session_id"}`), never text, and core allows each
 target once a minute (429 `continue-too-soon` with `retry_at` otherwise; a continue that told
 no session does not count). It calls core's
-`POST …/fleet/continue` with the same credential (`tools/go/core/README.md`, area `fleet`). The
+`POST …/fleet/continue` with the same credential, which starts one Temporal workflow per target
+and answers at once with how many sessions it tells (#9633; `tools/go/core/README.md`, area `fleet`). The
 Fleet page (`frontend/src/pages/FleetPage.tsx`, #7994) sends the fleet server's `POST /api/continue` after a confirmation. After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
 
 ## How it works

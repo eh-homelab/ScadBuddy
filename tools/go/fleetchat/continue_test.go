@@ -13,12 +13,12 @@ import (
 )
 
 type fakeContinuer struct {
-	told    []Told
+	told    Continued
 	err     error
 	targets []ContinueTarget
 }
 
-func (f *fakeContinuer) Continue(_ context.Context, t ContinueTarget) ([]Told, error) {
+func (f *fakeContinuer) Continue(_ context.Context, t ContinueTarget) (Continued, error) {
 	f.targets = append(f.targets, t)
 	return f.told, f.err
 }
@@ -38,10 +38,10 @@ func post(t *testing.T, url, body string) (*http.Response, string) {
 	return res, string(b)
 }
 
-// The handler passes exactly one target to the source and answers who was told; any other
+// The handler passes exactly one target to the source and answers the started send; any other
 // body, a query or another method never reaches the source.
 func TestContinueHandler(t *testing.T) {
-	c := &fakeContinuer{told: []Told{{SessionID: sidA, Seq: 7}}}
+	c := &fakeContinuer{told: Continued{WorkflowID: "fleet-continue-all", Sessions: 7}}
 	srv := httptest.NewServer(NewContinueHandler(newContinueService(c)))
 	defer srv.Close()
 	machine := strings.Repeat("ab", 32)
@@ -58,11 +58,9 @@ func TestContinueHandler(t *testing.T) {
 		if c.targets[len(c.targets)-1] != want {
 			t.Errorf("%s: the source saw %+v", body, c.targets[len(c.targets)-1])
 		}
-		var answer struct {
-			Told []map[string]any `json:"told"`
-		}
-		if err := json.Unmarshal([]byte(got), &answer); err != nil || len(answer.Told) != 1 ||
-			answer.Told[0]["session_id"] != sidA || answer.Told[0]["seq"] != float64(7) || len(answer.Told[0]) != 2 {
+		var answer map[string]any
+		if err := json.Unmarshal([]byte(got), &answer); err != nil || len(answer) != 2 ||
+			answer["workflow_id"] != "fleet-continue-all" || answer["sessions"] != float64(7) {
 			t.Errorf("%s: answer %s", body, got)
 		}
 	}

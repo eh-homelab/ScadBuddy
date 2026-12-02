@@ -143,13 +143,14 @@ MCP tool reads it.
   unknown `after` is 404; a source error is a 502 with no detail, and the error is logged.
 - `Continuer.Continue(ctx, ContinueTarget{All, MachineID, SessionID})` sends a person's
   continue (spec 2026-11-26-fleet-session-registry-and-rotator-design §6.8) to the target's
-  live sessions and gives who was told (`Told`: session id, seq). The host writes the text;
+  live sessions and answers once the send is started (`Continued`: the host's workflow id
+  and how many sessions it tells). The host writes the text;
   the target is all a caller gives. Its refusals are `ErrUnknownTarget`,
   `ErrBadContinueTarget` and `*TooSoonError` (with `RetryAt`). `WithContinue` gives the
   Service one; `ContinueSessions` without one is `ErrNoContinue`.
 - `NewContinueHandler(svc)` serves it for `POST` only (405 otherwise): a JSON body with
   exactly one of `"all": true`, `"machine_id"` or `"session_id"` and no other field (422),
-  no query parameter (400), at most 1 KiB. It answers `{"told": [{session_id, seq}]}`; an
+  no query parameter (400), at most 1 KiB. It answers `{"workflow_id", "sessions"}`; an
   unknown target is 404, `ErrBadContinueTarget` 422, a `TooSoonError` 429 with
   `Retry-After` and `retry_at` (reason `continue-too-soon`), no source 503, and any other
   source error a 502 with no detail (the error is logged).

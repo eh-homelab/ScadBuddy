@@ -16,12 +16,12 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
-| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `fleet-logins`, it is optional too: without it an expired tmux send's text is cleared only by a request. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
+| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `fleet-logins`, it is optional too: without it an expired tmux send's text is cleared only by a request. With `fleet`, it is optional too: without it a person's continue answers 503 `continue-unavailable`. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES` | `devices` | The task queue of core's devices worker, which runs the device calls' retention when the area `devices` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Retention (#8251)") |
-| `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET` | `fleet` | The task queue of core's fleet worker, which clears the texts of expired tmux sends every 5 minutes when the area `fleet-logins` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set (#9527) |
+| `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET` | `fleet` | The task queue of core's fleet worker, which runs when the area `fleet` or `fleet-logins` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set: it clears the texts of expired tmux sends every 5 minutes (with `fleet-logins`, #9527) and runs a person's continue (#9633) |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY` | `library` | Python's own variable (`core/settings.py` `temporal_task_queue_library`): the queue the preset writes' activities run on |
 | `SCADBUDDY_ORDERS_CURRENCY` | `USD` | The shop's currency when the setting `orders_currency` has no row (a lot's cost is in it) |
 
@@ -286,19 +286,25 @@ The area also serves caller `fleet` a person's continue (#8693; design
 `docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.8), which the
 fleet chat server's `POST /api/continue` calls: `POST /continue` with exactly one of
 `{"all": true}`, `{"machine_id"}` or `{"session_id"}`, and no other field (422; so no text and
-no sender). Core tells each target session that has a live registry row and a fleet agent the
-fixed text `PersonContinueText` ("The Claude login may have changed. Continue the task you were
-doing.") as a DM from `rotator` (`internal/fleet/continue_target.go`, with the same send as the
-machine's continue, `tellFromRotator`), and answers `{told: [{session_id, seq}]}`. An unknown
-machine is a 404 `unknown-machine`, a session with no registry row a 404 `unknown-session`; a
-session that is not live is told nothing. Each target (`all`, a machine, a session) is continued
-at most once a minute: the last continue of each that told a session is a row of
-`fleet_continue_limits`, read and written under the send lock in the send's transaction, so
-every fleet server replica shares it, and a second request within the minute is a 429
-`continue-too-soon` with `retry_at` and `Retry-After` that tells no one. A continue that told
-no session writes no row, so it holds the target for no time. Each continue writes the `ai_audit` row
-`fleet.continue-person` naming the target and the count told. The machine's fleet token gets
-none of it (the route takes no token).
+no sender). The route starts the target's Temporal workflow `FleetContinue`, id
+`fleet-continue-<target>` (`all`, `machine:<id>` or `session:<uuid>`), on the fleet worker's
+queue, and answers at once `{workflow_id, sessions}`: the id and how many sessions the target
+has with a live registry row and a fleet agent (#9633; `internal/fleet/continue_target.go`).
+The workflow's activity `fleet.continue_target` tells each of them the fixed text
+`PersonContinueText` ("The Claude login may have changed. Continue the task you were doing.")
+as a DM from `rotator`, in one statement under the send lock (`tellAllFromRotator`, shared
+with the machine's continue), and announces them in one transaction, one `fleet.message` event
+per chunk of recipients (`announceAll`). Each message keeps the run's id in
+`fleet_messages.continue_run`, so a retried activity tells no one twice. An unknown machine is
+a 404 `unknown-machine`, a session with no registry row a 404 `unknown-session`; a session
+that is not live is told nothing. Each target is continued at most once a minute: a workflow
+that told a session sleeps until a minute after its start, and a start while it runs (the id
+conflict policy is FAIL) is a 429 `continue-too-soon` that tells no one, with `retry_at` (the
+run's start plus a minute) and `Retry-After`. A continue that told no session ends at once,
+so it holds the target for no time. Without Temporal the route answers 503
+`continue-unavailable`. Each continue writes the `ai_audit` row `fleet.continue-person`
+naming the target and the count told. `fleet_continue_limits` is no longer read or written.
+The machine's fleet token gets none of it (the route takes no token).
 
 ## The event stream (#7768)
 
@@ -553,7 +559,8 @@ machine leases, writes back, records and rotates only for its own machines:
   to-credential's fleet name, else "another login">. Continue the task you were doing."), and
   sets its `at`. A session with no fleet agent (no live row, so no fleet chat) is set
   `unreachable`, and so is one with no row on that machine: it is never told, and the
-  rotation's other sessions are told all the same. It answers `{rotation: {id, machine_id, sessions, verified_at}, told:
+  rotation's other sessions are told all the same. The checks are one query, the messages one
+  batched write under the send lock, and their announce one transaction (#9633). It answers `{rotation: {id, machine_id, sessions, verified_at}, told:
   [{session_id, seq}]}`. A session told once is never told again. Refusals: the machine is
   not the caller's (403), the rotation is another machine's (403
   `rotation-of-another-machine`), the rotation is over an hour old (409
