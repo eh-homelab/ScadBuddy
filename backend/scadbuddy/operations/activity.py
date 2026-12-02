@@ -17,7 +17,7 @@ _STATUS: dict[str, ActivityStatus] = {
 }
 
 
-#: How much of a project's name a title shows; `/activity/facets` hands the chips the
+#: How much of a project's name a title shows; `/activity/facets` hands the query box's completion labels the
 #: same (`subject_name_chars`, #4003).
 TITLE_NAME_CHARS = 40
 #: A Bambuddy subject's prefix; the kind before it in a title already names the thing.
@@ -26,7 +26,7 @@ _ID_PREFIXES = ("library:", "library-folder:", "project:")
 
 def _subject_text(subject: str) -> str:
     """How a subject reads in a title (#3856): ``Create project “Shelf”`` rather than
-    ``Create project project-name:Shelf``; the filter chip shows the reference."""
+    ``Create project project-name:Shelf``; the query box's completion label shows the reference."""
     if subject.startswith("project-name:"):
         name = subject.removeprefix("project-name:")
         clipped = len(name) > TITLE_NAME_CHARS
