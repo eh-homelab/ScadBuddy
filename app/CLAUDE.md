@@ -182,6 +182,15 @@ That stays until a release key signs every build (the #8376 follow-up).
     `TaskForm.PhotoRefusal`).
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.
+- `Platforms/Android/TagLaunchActivity.cs` and `TagLaunch.cs` (pure, tested; #9550): a tag
+  tapped while the app is closed or behind opens the app through the activity's
+  `TECH_DISCOVERED` filter (`Platforms/Android/Resources/xml/nfc_tech_filter.xml`: MIFARE
+  Classic, NFC-A, NDEF). The activity only brings `MainActivity` forward with the launcher's
+  own intent and finishes; reader mode then takes the person's next tap. The intent's tag is
+  never read: the activity is exported, so any app can send it with a forged `EXTRA_TAG`, and
+  neither the extras nor the Tag parcel can be authenticated. None of its extras or data reach
+  `MainActivity` (`TagLaunch.Forwarded`, `TagLaunch.ForwardedData`), so no device call, task
+  scan or page scan gets a launch tag.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the
   [RFID Tag Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide)'s HKDF), NDEF
   reads and writes, and the bridge to `Resources/Raw/nfc-polyfill.js` (Web NFC's `NDEFReader`).
