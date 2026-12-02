@@ -39,6 +39,15 @@ print dialog's remembered choices starts none.
 - **Each spool's cost:** its own cost per kg when it is above 0. Else its type's default
   price. Else the setting `filament_default_cost_per_kg`. So a free spool (cost 0) does not
   make a colour free.
+- **A spool's value left uses the same cost** (#9301). The inventory summary, the spool's
+  history (cost used and value left), the hover card, the Metrics tab's stock and material
+  numbers, and the `scadbuddy_filament_stock_value` gauge ask Go's costing
+  (`InventoryCore.costs`, a use query of each spool's grams left) once per read
+  (`backend/scadbuddy/filament/values.py`). Python only sums Go's answers and rounds each
+  total it shows once. A spool with no grams left is worth 0 and is not asked. When Go does
+  not answer within `COST_READ_SCHEDULE_TO_CLOSE` (`backend/scadbuddy/inventory/core_client.py`),
+  the read still answers: every value is null and the response says
+  `value_unknown: true`, and the gauge has no series rather than a wrong 0.
 - **One filament's cost** comes from all its unarchived spools. The setting
   `price_book_spool_cost` selects the rule:
   - `average` (the default): the average of the spool costs, weighted by the grams left on
@@ -145,7 +154,7 @@ the result in the type's cost field, and Save writes it. The Metrics tab's "By m
 number" section reads `GET /filament/metrics/material-numbers`
 (`MetricsStore.material_numbers`). A material number is a type's code, case folded, which
 Bambuddy calls `material_number`; archived types of the same code count under it. Each row
-gives the types, the spools in stock, their grams and value at cost, and the grams the
+gives the types, the spools in stock, their grams and value at cost (Go's, as above), and the grams the
 range's prints used, counted as the Consumption chart counts them. The agent reads them
 with `cost_per_unit` (`filament_cost_per_kg` is its alias for one release, #9011) and
 `filament_material_number_stats`.
