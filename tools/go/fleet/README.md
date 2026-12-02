@@ -260,7 +260,8 @@ themselves to ScadBuddy, on any host, also reaches `/api/sessions`, `/api/rotati
 of any of them, as anything on the LAN may (the owner's decision of 2026-12-01). Core does not
 scope these to the person's own machines, as it scopes its rescan and forget routes. Unset, these
 routes are reached on the LAN only. They have `/mcp`'s auth: no secret, token or email,
-and a continue's text goes only to live sessions, from `rotator`. The reads take no body; `/api/sessions` takes no query parameter but `limit`, and
+and a continue's text goes only to live sessions, from `rotator`. A continue must be sent as
+`application/json` (415 otherwise), so no cross-site web page can send one. The reads take no body; `/api/sessions` takes no query parameter but `limit`, and
 `/api/rotations` none but `limit`, `after` (a rotation id) and `machine_id`
 (`tools/go/fleet/api_test.go` fails if a response holds a field named like a secret, token,
 login, refresh token or email, or a token-shaped value). `POST /api/continue` (spec §6.8)
