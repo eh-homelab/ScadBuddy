@@ -2,6 +2,7 @@ import type { Activity, ActivityFacets } from '../../api/types'
 import { formatDuration, timeAgo } from '../../lib/format'
 import { Button } from '@/components/ui/button'
 import { DataTable, type Column } from '../records/DataTable'
+import { KindIcon } from './KindIcon'
 import { principalLabel } from './labels'
 import { rendererFor } from './renderers'
 import { AssetThumb } from './renderers/Lineage'
@@ -42,7 +43,7 @@ export function ActivityTable({ items, facets, onOpen }: Props) {
       className: 'w-10',
       cell: ({ item }) => {
         const src = rendererFor(item.kind)?.thumbnail?.(item)
-        return src ? <AssetThumb src={src} alt="" size="sm" /> : null
+        return src ? <AssetThumb src={src} alt="" size="sm" kind={item.kind} /> : <KindIcon kind={item.kind} />
       },
     },
     { key: 'status', header: 'Status', cell: ({ item }) => <StatusBadge status={item.status} /> },

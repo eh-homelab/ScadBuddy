@@ -1,40 +1,17 @@
 import { Link } from 'react-router'
 import { api } from '../../../api/client'
 import { editPath, modelPath } from '../../../lib/deeplink'
-import { Skeleton } from '@/components/ui/skeleton'
 import { printPath } from '../../prints/prints'
 import { AssetThumb } from './Lineage'
-import { Fact } from './PrintFacts'
+import { Failed, Fact, HeroLayout as Layout, Loading } from './parts'
 import type { RendererProps } from './types'
 import { subjectOfOperation } from './operations'
+import { libraryFilePath } from './prints'
 import { useRowAsset } from './useRowAsset'
 
 const LINK = 'text-primary underline-offset-4 hover:underline'
 
-function Layout({ image, children }: { image: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div className="@container">
-      <div className="grid items-start gap-4 @lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        {image}
-        <dl className="flex flex-col gap-2">{children}</dl>
-      </div>
-    </div>
-  )
-}
-
-function Failed({ thing, message }: { thing: string; message: string }) {
-  return (
-    <p role="alert" className="text-[13px] text-warn">
-      Could not load the {thing}: {message}
-    </p>
-  )
-}
-
-function Loading({ what }: { what: string }) {
-  return <Skeleton role="status" aria-label={`Loading the ${what}`} className="aspect-square w-full max-w-sm rounded-lg" />
-}
-
-function OutputAsset({ id }: { id: string }) {
+function OutputAsset({ id, kind }: { id: string; kind: string }) {
   const output = useRowAsset(id, api.getOutput)
   const data = output.data ?? undefined
   if (output.error) return <Failed thing="output" message={output.error.message} />
@@ -44,7 +21,7 @@ function OutputAsset({ id }: { id: string }) {
     <Layout
       image={
         data.has_thumbnail ? (
-          <AssetThumb src={api.outputThumbnailUrl(data.id, data.thumbnail_version)} alt={`The output ${label}`} to={editPath(data.id)} size="lg" />
+          <AssetThumb src={api.outputThumbnailUrl(data.id, data.thumbnail_version)} alt={`The output ${label}`} to={editPath(data.id)} size="lg" kind={kind} />
         ) : null
       }
     >
@@ -62,15 +39,15 @@ function OutputAsset({ id }: { id: string }) {
   )
 }
 
-function LibraryAsset({ id }: { id: number }) {
+function LibraryAsset({ id, kind }: { id: number; kind: string }) {
   const file = useRowAsset(String(id), (key) => api.getLibraryFile(Number(key)))
   const data = file.data ?? undefined
   if (file.error) return <Failed thing="library file" message={file.error.message} />
   if (!data) return <Loading what="library file" />
-  const to = `/library?details=${data.id}`
+  const to = libraryFilePath(data.id)
   return (
     <Layout
-      image={data.has_thumbnail ? <AssetThumb src={api.libraryThumbnailUrl(data.id)} alt={`The library file ${data.filename}`} to={to} size="lg" /> : null}
+      image={data.has_thumbnail ? <AssetThumb src={api.libraryThumbnailUrl(data.id)} alt={`The library file ${data.filename}`} to={to} size="lg" kind={kind} /> : null}
     >
       <Fact label="File">
         <Link to={to} className={`${LINK} font-mono`}>
@@ -82,14 +59,14 @@ function LibraryAsset({ id }: { id: number }) {
   )
 }
 
-function ArchiveAsset({ id }: { id: number }) {
+function ArchiveAsset({ id, kind }: { id: number; kind: string }) {
   const print = useRowAsset(String(id), (key) => api.getPrint(Number(key)))
   const data = print.data ?? undefined
   if (print.error) return <Failed thing="print" message={print.error.message} />
   if (!data) return <Loading what="print" />
   const picture = data.media.plate_thumbnails[0]?.url ?? data.cover?.url ?? null
   return (
-    <Layout image={picture ? <AssetThumb src={picture} alt={`The print #${id}`} to={printPath(id)} size="lg" /> : null}>
+    <Layout image={picture ? <AssetThumb src={picture} alt={`The print #${id}`} to={printPath(id)} size="lg" kind={kind} /> : null}>
       <Fact label="Print">
         <Link to={printPath(id)} className={LINK}>
           Print #{id}
@@ -100,9 +77,9 @@ function ArchiveAsset({ id }: { id: number }) {
   )
 }
 
-function ModelAsset({ slug }: { slug: string }) {
+function ModelAsset({ slug, kind }: { slug: string; kind: string }) {
   return (
-    <Layout image={<AssetThumb src={api.modelThumbnailUrl({ slug })} alt={`The model ${slug}`} to={modelPath(slug)} size="lg" />}>
+    <Layout image={<AssetThumb src={api.modelThumbnailUrl({ slug })} alt={`The model ${slug}`} to={modelPath(slug)} size="lg" kind={kind} />}>
       <Fact label="Model">
         <Link to={modelPath(slug)} className={LINK}>
           {slug}
@@ -122,18 +99,18 @@ export function OperationHero({ row }: RendererProps) {
   if (!subject) return null
   switch (subject.type) {
     case 'output':
-      return <OutputAsset id={subject.id} />
+      return <OutputAsset id={subject.id} kind={row.kind} />
     case 'library':
-      return <LibraryAsset id={subject.id} />
+      return <LibraryAsset id={subject.id} kind={row.kind} />
     case 'archive':
-      return <ArchiveAsset id={subject.id} />
+      return <ArchiveAsset id={subject.id} kind={row.kind} />
     case 'model':
-      return <ModelAsset slug={subject.slug} />
+      return <ModelAsset slug={subject.slug} kind={row.kind} />
     case 'order_item':
       return (
-        <dl>
-          <Fact label="Order">Order line item {subject.id}</Fact>
-        </dl>
+        <Layout image={null}>
+          <Fact label="Line item">{subject.id}</Fact>
+        </Layout>
       )
   }
 }

@@ -3,9 +3,9 @@ import { api } from '../../../api/client'
 import type { Activity } from '../../../api/types'
 import { modelPath } from '../../../lib/deeplink'
 import { printPath } from '../../prints/prints'
-import { Skeleton } from '@/components/ui/skeleton'
 import { AssetThumb, Lineage, type LineageStep } from './Lineage'
-import { Fact, PrinterName } from './PrintFacts'
+import { Failed, Fact, HeroLayout, Loading } from './parts'
+import { PrinterName } from './PrintFacts'
 import { subjectStep } from './prints'
 import type { RendererProps } from './types'
 import { useRowAsset } from './useRowAsset'
@@ -49,7 +49,7 @@ function ImportFacts({ row }: { row: Activity }) {
   const source = text(row.facets, 'source')
   const matched = text(row.facets, 'matched_by')
   return (
-    <dl className="flex flex-col gap-2">
+    <>
       {filename && (
         <Fact label="File">
           <span className="font-mono">{filename}</span>
@@ -72,7 +72,7 @@ function ImportFacts({ row }: { row: Activity }) {
           </ul>
         </Fact>
       )}
-    </dl>
+    </>
   )
 }
 
@@ -88,21 +88,18 @@ function ArchiveImport({ row, archiveId }: { row: Activity; archiveId: number })
   ]
   return (
     <div className="flex flex-col gap-5">
-      {print.error && (
-        <p role="alert" className="text-[13px] text-warn">
-          Could not load the print: {print.error.message}
-        </p>
-      )}
-      <div className="@container">
-        <div className="grid items-start gap-4 @lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-          {print.error ? null : picture ? (
-            <AssetThumb src={picture} alt="The print" to={printPath(archiveId)} size="lg" />
+      {print.error && <Failed thing="print" message={print.error.message} />}
+      <HeroLayout
+        image={
+          print.error ? null : picture ? (
+            <AssetThumb src={picture} alt="The print" to={printPath(archiveId)} size="lg" kind={row.kind} />
           ) : data ? null : (
-            <Skeleton role="status" aria-label="Loading the print" className="aspect-square w-full max-w-sm rounded-lg" />
-          )}
-          <ImportFacts row={row} />
-        </div>
-      </div>
+            <Loading what="print" />
+          )
+        }
+      >
+        <ImportFacts row={row} />
+      </HeroLayout>
       <Lineage steps={steps} />
     </div>
   )
@@ -118,7 +115,7 @@ export function ImportedPrintHero({ row }: RendererProps) {
     const filename = text(row.detail, 'filename')
     const printer = text(row.detail, 'printer')
     return (
-      <dl className="flex flex-col gap-2">
+      <HeroLayout image={null}>
         {filename && (
           <Fact label="File">
             <span className="font-mono">{filename}</span>
@@ -129,7 +126,7 @@ export function ImportedPrintHero({ row }: RendererProps) {
             <PrinterName id={printer} />
           </Fact>
         )}
-      </dl>
+      </HeroLayout>
     )
   }
   return <ArchiveImport row={row} archiveId={archiveId} />

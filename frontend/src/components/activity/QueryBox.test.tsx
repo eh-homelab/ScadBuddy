@@ -81,7 +81,8 @@ describe('QueryBox', () => {
     await user.keyboard('{Control>} {/Control}')
     await user.keyboard('{Enter}')
     expect(box).toHaveValue('status:')
-    expect(onChange).toHaveBeenLastCalledWith('status:', { typing: false })
+    // A key filters nothing yet: it changes no URL, so it is typing, not a history entry.
+    expect(onChange).toHaveBeenLastCalledWith('status:', { typing: true })
     expect(await screen.findByRole('option', { name: /Succeeded/ })).toBeInTheDocument()
   })
 

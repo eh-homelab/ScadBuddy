@@ -1,5 +1,5 @@
 import { api } from '../../../api/client'
-import { useEffect } from 'react'
+import { createContext, useContext, useEffect } from 'react'
 import type { Activity, ActivityFacets } from '../../../api/types'
 import { editPath, modelPath } from '../../../lib/deeplink'
 import { shortId } from '../../../lib/format'
@@ -22,9 +22,9 @@ export function subjectOf(key: string): Subject | null {
   return /^[0-9a-f]{32}$/.test(key) ? { kind: 'output', id: key } : null
 }
 
-/** The library file page's link to one file. */
+/** The Library page with one file's details open: the drawer's one link to a library file. */
 export function libraryFilePath(fileId: number): string {
-  return `/library?file=${fileId}`
+  return `/library?details=${fileId}`
 }
 
 /** A subject's stored thumbnail, read with no fetch of its record. */
@@ -53,6 +53,9 @@ export function subjectStep(key: string): LineageStep | null {
   return { label: 'Model', caption: subject.id, thumb, to: modelPath(subject.id) }
 }
 
+/** The facets the Activity page already holds: a printer's name is taken from them before any read. */
+export const HeldFacets = createContext<ActivityFacets | undefined>(undefined)
+
 /** The facets read the mounted printer names share; dropped once none is mounted, or when it fails. */
 let sharedFacets: Promise<ActivityFacets> | null = null
 let printerNames = 0
@@ -68,8 +71,9 @@ function readFacets(): Promise<ActivityFacets> {
 /**
  * A registry printer's name, from the facets' `printer` options (the server lists the
  * registry's printers there, `options="printers"`); null until it is read, or when no
- * option names the id. The facets are read only when there is an id to name, once for
- * every name mounted at the same time.
+ * option names the id. The page's facets (`HeldFacets`) are used when it holds them;
+ * else they are read only when there is an id to name, once for every name mounted at the
+ * same time.
  */
 export function usePrinterName(id: string | null): string | null {
   useEffect(() => {
@@ -79,9 +83,11 @@ export function usePrinterName(id: string | null): string | null {
       if (printerNames === 0) sharedFacets = null
     }
   }, [])
-  const facets = useRowAsset(id, readFacets)
-  if (!id || !facets.data) return null
-  for (const kind of facets.data.kinds) {
+  const held = useContext(HeldFacets)
+  const read = useRowAsset(held ? null : id, readFacets)
+  const facets = held ?? read.data
+  if (!id || !facets) return null
+  for (const kind of facets.kinds) {
     for (const facet of kind.facets) {
       if (facet.name !== 'printer') continue
       const option = facet.options?.find((o) => o.value === id)

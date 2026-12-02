@@ -24,17 +24,19 @@ describe('Lineage', () => {
 })
 
 describe('AssetThumb', () => {
-  it('is a lazy image in a link, replaced by a blank tile when it fails to load', () => {
-    renderPage(<AssetThumb src="/x.png" alt="The box" to="/m/box" size="lg" />)
+  it('is a lazy image in a link, replaced by a line with the kind’s icon when it fails to load', () => {
+    renderPage(<AssetThumb src="/x.png" alt="The box" to="/m/box" size="lg" kind="render" />)
     const img = screen.getByRole('img', { name: 'The box' })
     expect(img).toHaveAttribute('loading', 'lazy')
     expect(screen.getByRole('link')).toHaveAttribute('href', '/m/box')
     fireEvent.error(img)
-    expect(screen.queryByRole('img', { name: 'The box' })?.tagName).not.toBe('IMG')
+    expect(document.querySelector('img')).toBeNull()
+    expect(screen.getByTestId('kind-icon')).toBeInTheDocument()
+    expect(screen.getByText('The box: the picture did not load.')).toBeInTheDocument()
   })
 
   it('is a plain image without a link', () => {
-    renderPage(<AssetThumb src="/x.png" alt="" size="sm" />)
+    renderPage(<AssetThumb src="/x.png" alt="" size="sm" kind="render" />)
     expect(screen.queryByRole('link')).toBeNull()
     expect(document.querySelector('img')).toHaveAttribute('src', '/x.png')
   })

@@ -83,8 +83,10 @@ describe('the operation renderer', () => {
 
   it('names an order line item and shows no link', async () => {
     await open(opRow('order_item_edit', 'order_item:7'))
-    expect(await screen.findByText('Order line item 7')).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /order line item/i })).toBeNull()
+    expect(await screen.findByText('Line item')).toBeInTheDocument()
+    expect(screen.getByText('7')).toBeInTheDocument()
+    expect(screen.queryByText(/Order line item/)).toBeNull()
+    expect(screen.queryByRole('link', { name: '7' })).toBeNull()
   })
 
   it('says why when the asset cannot be read', async () => {

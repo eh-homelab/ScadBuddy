@@ -2,6 +2,7 @@ import { useId, useState } from 'react'
 import { ChevronRightIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { safeHttpUrl } from '../../../lib/safeUrl'
+import { KindIcon } from '../KindIcon'
 
 export interface LineageStep {
   label: string
@@ -16,7 +17,7 @@ export interface LineageStep {
   current?: boolean
 }
 
-const SIZES = { sm: 'size-8 rounded', md: 'size-14 rounded-md', lg: 'w-full aspect-square rounded-lg' } as const
+const SIZES = { sm: 'size-8 rounded', md: 'size-14 rounded-md', lg: 'w-full aspect-square max-h-64 rounded-lg' } as const
 
 function To({ to, className, children, ...rest }: { to?: string; className?: string; children: React.ReactNode; 'aria-current'?: 'step' }) {
   if (to === undefined) {
@@ -40,7 +41,7 @@ function To({ to, className, children, ...rest }: { to?: string; className?: str
   )
 }
 
-/** An image of an asset, or a blank tile where there is none or it fails to load. */
+/** A lineage step's image, or a blank tile where there is none or it fails to load. */
 function Thumb({ src, alt, size, className = '' }: { src?: string | null; alt: string; size: keyof typeof SIZES; className?: string }) {
   const [broken, setBroken] = useState<string | null>(null)
   const box = `${SIZES[size]} shrink-0 border border-line bg-surface ${className}`
@@ -58,9 +59,30 @@ function Thumb({ src, alt, size, className = '' }: { src?: string | null; alt: s
   )
 }
 
-/** An asset's image, in a link to it when `to` is given. */
-export function AssetThumb({ src, alt, to, size }: { src: string; alt: string; to?: string; size: 'sm' | 'lg' }) {
-  const thumb = <Thumb src={src} alt={alt} size={size} />
+/**
+ * An asset's image, in a link to it when `to` is given. Where it fails to load, the list's
+ * small one is the kind's icon, and a hero's is a compact line with the icon that says so.
+ */
+export function AssetThumb({ src, alt, to, size, kind }: { src: string; alt: string; to?: string; size: 'sm' | 'lg'; kind: string }) {
+  const [broken, setBroken] = useState<string | null>(null)
+  if (broken === src) {
+    if (size === 'sm') return <KindIcon kind={kind} />
+    return (
+      <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
+        <KindIcon kind={kind} />
+        {alt ? `${alt}: the picture did not load.` : 'The picture did not load.'}
+      </p>
+    )
+  }
+  const thumb = (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setBroken(src)}
+      className={`${SIZES[size]} block shrink-0 border border-line bg-surface object-contain`}
+    />
+  )
   if (!to) return thumb
   return (
     <To to={to} className="block rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50">

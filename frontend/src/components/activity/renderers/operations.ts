@@ -1,4 +1,4 @@
-import { API_BASE, api } from '../../../api/client'
+import { api } from '../../../api/client'
 import type { Activity } from '../../../api/types'
 
 /** The asset an operation's subject names. */
@@ -46,7 +46,7 @@ export function operationThumbnail(row: Activity): string | null {
     case 'library':
       return api.libraryThumbnailUrl(subject.id)
     case 'archive':
-      return `${API_BASE}/farm/archives/${subject.id}/thumbnail`
+      return api.farmArchiveThumbnailUrl(subject.id)
     case 'model':
       return api.modelThumbnailUrl({ slug: subject.slug })
     default:

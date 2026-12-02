@@ -60,7 +60,8 @@ function valueItems(field: QueryField, prefix: string, list: Suggestion[]): Item
  * A search box of `key:value` tokens and free text, with IDE-style completion: Ctrl+Space,
  * or typing after `key:`, lists the keys or that key's values under the box. Arrow keys
  * move, Enter or Tab accepts, Escape closes. "/" puts the cursor in it, never while typing
- * elsewhere or behind a dialog. Typing reports `typing: true`; an accept `typing: false`.
+ * elsewhere or behind a dialog. Typing reports `typing: true`, and so does accepting a key
+ * (`status:` filters nothing yet); accepting a value reports `typing: false`.
  */
 export function QueryBox({
   value,
@@ -167,7 +168,7 @@ export function QueryBox({
     const next = before + after
     caretAfter.current = before.length
     setText(next)
-    onChange(next, { typing: false })
+    onChange(next, { typing: item.reopen })
     if (item.reopen) suggest(next, before.length, true)
     else close()
   }

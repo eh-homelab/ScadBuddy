@@ -8,7 +8,8 @@ const FOLDED_ROWS = 8
 type Setting = { group: string | null; key: string; value: string }
 
 function text(value: unknown): string {
-  return Array.isArray(value) ? value.join(', ') : String(value)
+  if (Array.isArray(value)) return value.map(text).join(', ')
+  return value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value)
 }
 
 /**

@@ -150,6 +150,24 @@ describe("ActivityPage", () => {
     expect(location()).toBe("/activity?status=failed");
   });
 
+  it("leaves a half-typed status or kind out of the read, and keeps the table", async () => {
+    const list = vi.spyOn(api, "listActivity");
+    const { user } = render();
+    const rows = (await screen.findAllByTestId(/^activity-row-/)).length;
+    await user.type(box(), "status:fai");
+    expect(box()).toHaveValue("status:fai");
+    expect(location()).toBe("/activity");
+    await user.keyboard("{Escape}");
+    await user.type(box(), " kind:rend");
+    expect(location()).toBe("/activity");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(rows);
+    for (const [query] of list.mock.calls) {
+      expect(query.status).toBe("");
+      expect(query.kind).toBe("");
+    }
+  });
+
   it("offers a kind’s own facets once the kind is selected", async () => {
     const { user } = render();
     await screen.findAllByTestId(/^activity-row-/);
@@ -229,7 +247,8 @@ describe("ActivityPage", () => {
     await user.keyboard("{Enter}");
     await waitFor(() => expect(location()).toBe("/activity?status=failed"));
     await user.click(screen.getByRole("button", { name: "Go back" }));
-    await waitFor(() => expect(location()).toBe("/activity?status=fail"));
+    // `status:fail` is no status: it never reached the URL.
+    await waitFor(() => expect(location()).toBe("/activity"));
   });
 
   it("sets the range from the picker, and Back restores it", async () => {

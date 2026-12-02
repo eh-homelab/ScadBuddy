@@ -129,4 +129,48 @@ describe('TimeRangePicker', () => {
       delete (HTMLInputElement.prototype as { showPicker?: unknown }).showPicker
     }
   })
+
+  it('shows the date input beside the text when the native picker is refused', async () => {
+    const showPicker = vi.fn(() => {
+      throw new DOMException('Cross origin', 'SecurityError')
+    })
+    Object.defineProperty(HTMLInputElement.prototype, 'showPicker', { value: showPicker, configurable: true })
+    try {
+      const { user } = await open()
+      await user.click(screen.getByRole('button', { name: 'Pick from date' }))
+      const date = screen.getByLabelText('From date')
+      expect(date).toHaveAttribute('type', 'datetime-local')
+      expect(date).not.toHaveAttribute('aria-hidden')
+      expect(date).toHaveFocus()
+      fireEvent.change(date, { target: { value: '2026-12-01T09:30' } })
+      expect(screen.getByLabelText('From')).toHaveValue('2026-12-01 09:30')
+    } finally {
+      delete (HTMLInputElement.prototype as { showPicker?: unknown }).showPicker
+    }
+  })
+
+  it('shows the date input where the browser has no native picker', async () => {
+    const { user } = await open()
+    await user.click(screen.getByRole('button', { name: 'Pick to date' }))
+    expect(screen.getByLabelText('To date')).toHaveFocus()
+  })
+
+  it('scrolls the range in force into view when it opens', async () => {
+    const scrolled: Element[] = []
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      value(this: Element) {
+        scrolled.push(this)
+      },
+      configurable: true,
+    })
+    try {
+      const user = userEvent.setup()
+      render(<TimeRangePicker value={{ from: 'now-90d', to: 'now' }} onChange={vi.fn()} />)
+      await user.click(screen.getByRole('button', { name: /Last 90 days/, expanded: false }))
+      const list = screen.getByRole('list', { name: 'Quick ranges' })
+      expect(scrolled).toContain(within(list).getByRole('button', { name: 'Last 90 days' }))
+    } finally {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
+  })
 })

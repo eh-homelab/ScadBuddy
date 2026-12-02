@@ -4,7 +4,7 @@ import { sourceIdOf } from './useRowAsset'
 
 /** A render or arrange row's job id. */
 export function jobIdOf(row: Activity): string | null {
-  return sourceIdOf(row, 'render')
+  return sourceIdOf(row)
 }
 
 /**

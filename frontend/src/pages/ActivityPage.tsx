@@ -7,20 +7,24 @@ import type {
   ActivityFacets,
   ActivityPage as ActivityPageData,
 } from "../api/types";
+import { ACTIVITY_STATUSES } from "../components/activity/labels";
 import { ActivityDrawer } from "../components/activity/ActivityDrawer";
 import { ActivityTable } from "../components/activity/ActivityTable";
 import { NeedsYouSection } from "../components/activity/NeedsYou";
 import { QueryBox } from "../components/activity/QueryBox";
 import { activityFields } from "../components/activity/queryFields";
+import { HeldFacets } from "../components/activity/renderers/prints";
 import { TimeRangePicker } from "../components/activity/TimeRangePicker";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   isActivityFiltered,
+  joinList,
   parseActivityQuery,
   rangeParams,
   splitList,
   toActivityParams,
+  type ActivityQuery,
 } from "../lib/activityQuery";
 import { queryFromText, textFromQuery } from "../lib/queryTokens";
 import type { TimeRange } from "../lib/timeRange";
@@ -39,6 +43,26 @@ const LIST_MAX_WAIT_MS = 2000;
 function factsRange(rangeKey: string): { since?: string; until?: string } {
   const [from = "", to = ""] = rangeKey.split("|");
   return rangeParams({ from, to });
+}
+
+/**
+ * The typed query without a status the API does not know (it answers 422), nor a kind
+ * the facets do not list once they loaded: a value being typed (`status:fai`) filters
+ * nothing until it is whole. The box keeps the text.
+ */
+function knownOnly(
+  query: ActivityQuery,
+  facets: ActivityFacets | undefined,
+): ActivityQuery {
+  const statuses = new Set<string>(facets?.statuses ?? ACTIVITY_STATUSES);
+  const kinds = facets ? new Set(facets.kinds.map((k) => k.key)) : null;
+  return {
+    ...query,
+    status: joinList(splitList(query.status).filter((s) => statuses.has(s))),
+    kind: kinds
+      ? joinList(splitList(query.kind).filter((k) => kinds.has(k)))
+      : query.kind,
+  };
 }
 
 export function ActivityPage() {
@@ -191,7 +215,9 @@ export function ActivityPage() {
         ? activityFields(facets.data, kinds).map((f) => f.key)
         : Object.keys(query.facets),
     );
-    const next = toActivityParams(queryFromText(text, names, query));
+    const next = toActivityParams(
+      knownOnly(queryFromText(text, names, query), facets.data),
+    );
     setTyped({ text, from: key, key: next.toString() });
     setParams(next, { replace: typing });
   }
@@ -343,7 +369,11 @@ export function ActivityPage() {
           </div>
         )}
         {/* Keyed: each row's drawer captures its own opener for focus return. */}
-        {open && <ActivityDrawer key={open} id={open} onClose={() => setOpen(null)} />}
+        {open && (
+          <HeldFacets.Provider value={facets.data}>
+            <ActivityDrawer key={open} id={open} onClose={() => setOpen(null)} />
+          </HeldFacets.Provider>
+        )}
       </div>
     </div>
   );

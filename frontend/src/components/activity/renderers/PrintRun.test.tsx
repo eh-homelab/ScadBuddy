@@ -10,6 +10,7 @@ import { server } from '../../../mocks/server'
 import { renderPage } from '../../../test/utils'
 import { api } from '../../../api/client'
 import { PrinterName } from './PrintFacts'
+import { HeldFacets } from './prints'
 import { ActivityDrawer } from '../ActivityDrawer'
 import { rendererFor } from '.'
 
@@ -80,7 +81,7 @@ describe('the print renderer', () => {
     const lineage = screen.getByRole('list', { name: 'How it was made' })
     expect(within(lineage).getByRole('link', { name: /^Output/ })).toHaveAttribute('href', `/edit/${OUTPUT}`)
     expect(within(lineage).getByText('Slice')).toBeInTheDocument()
-    expect(within(lineage).getByRole('link', { name: /^Sliced file/ })).toHaveAttribute('href', '/library?file=142')
+    expect(within(lineage).getByRole('link', { name: /^Sliced file/ })).toHaveAttribute('href', '/library?details=142')
     const print = within(lineage).getByRole('link', { name: /^Print/ })
     expect(print).toHaveAttribute('href', 'https://bambuddy.internal.nullreference.io/queue')
     expect(print).toHaveAttribute('aria-current', 'step')
@@ -106,7 +107,7 @@ describe('the print renderer', () => {
     const hero = await screen.findByRole('img', { name: 'The library file' })
     expect(hero).toHaveAttribute('src', '/api/v1/print/library/140/thumbnail')
     const lineage = screen.getByRole('list', { name: 'How it was made' })
-    expect(within(lineage).getByRole('link', { name: /^Library file/ })).toHaveAttribute('href', '/library?file=140')
+    expect(within(lineage).getByRole('link', { name: /^Library file/ })).toHaveAttribute('href', '/library?details=140')
     expect(within(lineage).queryByText('Slice')).toBeNull()
     expect(within(lineage).queryByRole('link', { name: /^Sliced file/ })).toBeNull()
     expect(within(lineage).getByText('Print').closest('[aria-current]')).toHaveAttribute('aria-current', 'step')
@@ -141,6 +142,36 @@ describe('the print renderer', () => {
     expect(await screen.findAllByText('Garage H2C')).toHaveLength(2)
     expect(read).toHaveBeenCalledTimes(1)
     read.mockRestore()
+  })
+
+  it('takes a printer name from the facets the page holds, with no read', async () => {
+    const read = vi.spyOn(api, 'activityFacets')
+    renderPage(
+      <HeldFacets.Provider value={withPrinterNamed('Held H2C')}>
+        <PrinterName id={PRINTER} />
+      </HeldFacets.Provider>,
+    )
+    expect(await screen.findByText('Held H2C')).toBeInTheDocument()
+    expect(read).not.toHaveBeenCalled()
+    read.mockRestore()
+  })
+
+  it('shows an object setting as JSON', async () => {
+    const run: PrintRun = {
+      ...printedRun,
+      id: 'run-object',
+      result: {
+        ...printedRun.result!,
+        process_overrides: { wall_loops: { min: 2, max: 3 } } as unknown as Record<string, string>,
+        filament_settings: null,
+        part_settings: null,
+      },
+    }
+    recordMockPrintRun(run)
+    seedActivity([runRow(run)])
+    renderPage(<ActivityDrawer id="print_run:run-object" onClose={() => {}} />)
+    const settings = await screen.findByRole('group', { name: 'Slice settings' })
+    expect(within(settings).getByText('{"min":2,"max":3}')).toBeInTheDocument()
   })
 
   it('folds a long list of settings behind "Show all"', async () => {

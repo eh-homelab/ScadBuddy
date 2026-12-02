@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   CalendarIcon,
   ChevronLeftIcon,
@@ -54,11 +54,23 @@ function TimeField({
   const inputId = useId()
   const errorId = useId()
   const pickerRef = useRef<HTMLInputElement>(null)
+  // Where the browser refuses the native picker (no `showPicker`, or a SecurityError in a
+  // cross-origin frame such as Bambuddy's), the date input itself shows beside the text.
+  const [shown, setShown] = useState(false)
+  const [focusShown, setFocusShown] = useState(0)
+  useEffect(() => {
+    if (focusShown) pickerRef.current?.focus()
+  }, [focusShown])
   const openPicker = () => {
     const el = pickerRef.current
     if (!el) return
-    if (typeof el.showPicker === 'function') el.showPicker()
-    else el.focus()
+    try {
+      if (typeof el.showPicker !== 'function') throw new Error('no picker')
+      el.showPicker()
+    } catch {
+      setShown(true)
+      setFocusShown((n) => n + 1)
+    }
   }
   const described = [error ? errorId : undefined, describedBy].filter(Boolean).join(' ') || undefined
   return (
@@ -78,19 +90,34 @@ function TimeField({
         <Button type="button" variant="outline" size="icon-sm" aria-label={`Pick ${label.toLowerCase()} date`} onClick={openPicker}>
           <CalendarIcon />
         </Button>
-        <input
+        {!shown && (
+          <input
+            ref={pickerRef}
+            type="datetime-local"
+            aria-hidden="true"
+            tabIndex={-1}
+            data-testid={`${edge}-date`}
+            value={toLocalInput(value, edge)}
+            onChange={(e) => {
+              if (e.target.value) onChange(e.target.value.replace('T', ' '))
+            }}
+            className="pointer-events-none absolute size-0 opacity-0"
+          />
+        )}
+      </div>
+      {shown && (
+        <Input
           ref={pickerRef}
           type="datetime-local"
-          aria-hidden="true"
-          tabIndex={-1}
+          aria-label={`${label} date`}
           data-testid={`${edge}-date`}
           value={toLocalInput(value, edge)}
           onChange={(e) => {
             if (e.target.value) onChange(e.target.value.replace('T', ' '))
           }}
-          className="pointer-events-none absolute size-0 opacity-0"
+          className="h-8 font-mono text-xs"
         />
-      </div>
+      )}
       {error && (
         <p id={errorId} role="alert" className="text-xs text-destructive">
           {error}
@@ -98,6 +125,11 @@ function TimeField({
       )}
     </div>
   )
+}
+
+/** The list scrolls: the range in force is in view as the picker opens. */
+function scrollIntoView(el: HTMLElement | null) {
+  el?.scrollIntoView?.({ block: 'nearest' })
 }
 
 export function TimeRangePicker({
@@ -159,7 +191,7 @@ export function TimeRangePicker({
             {rangeLabel(value)}
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="flex w-[min(34rem,calc(100vw-2rem))] max-h-[80vh] flex-col gap-3 overflow-y-auto sm:flex-row">
+        <PopoverContent align="end" collisionPadding={16} className="flex w-[min(34rem,calc(100vw-2rem))] max-h-[80vh] flex-col gap-3 overflow-y-auto sm:flex-row">
           <div className="flex flex-1 flex-col gap-2.5">
             <TimeField label="From" edge="from" value={from} onChange={(v) => { setFrom(v); clearSide('from') }} error={error?.side === 'from' ? error.text : null} invalid={error?.side === 'order'} describedBy={error?.side === 'order' ? orderId : undefined} />
             <TimeField label="To" edge="to" value={to} onChange={(v) => { setTo(v); clearSide('to') }} error={error?.side === 'to' ? error.text : null} invalid={error?.side === 'order'} describedBy={error?.side === 'order' ? orderId : undefined} />
@@ -205,6 +237,7 @@ export function TimeRangePicker({
                 return (
                   <li key={q.label}>
                     <button
+                      ref={active ? scrollIntoView : undefined}
                       type="button"
                       aria-pressed={active}
                       onClick={() => pick({ from: q.from, to: q.to })}

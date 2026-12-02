@@ -1978,12 +1978,8 @@ export const api = {
 
   previewUrl: (jobId: string) => `${API_BASE}/jobs/${seg(jobId)}/preview.glb`,
 
-  /**
-   * The job's preview drawn from a named view (`GET /jobs/{id}/views/{view}.png`), `size`
-   * pixels on a side (the route's own default when left out).
-   */
-  jobViewUrl: (jobId: string, view: JobView = 'iso', size?: number) =>
-    `${API_BASE}/jobs/${seg(jobId)}/views/${view}.png${size === undefined ? '' : `?size=${size}`}`,
+  /** The job's preview drawn from a named view (`GET /jobs/{id}/views/{view}.png`), at the route's own size. */
+  jobViewUrl: (jobId: string, view: JobView = 'iso') => `${API_BASE}/jobs/${seg(jobId)}/views/${view}.png`,
 
   /**
    * #1289 — the job drawn once per colour (`GET /jobs/{id}/colours.png`): the grid, and
@@ -3393,6 +3389,8 @@ export const api = {
     command<LibraryFolderDeleteResult>(`/print/library/folders/${folderId}/delete`, { method: 'POST' }),
 
   libraryThumbnailUrl: (fileId: number) => `${API_BASE}/print/library/${fileId}/thumbnail`,
+  /** A Bambuddy archive's thumbnail (`GET /farm/archives/{id}/thumbnail`). */
+  farmArchiveThumbnailUrl: (archiveId: number) => `${API_BASE}/farm/archives/${archiveId}/thumbnail`,
   /** #5321 — one library file by id, whatever its type, with its folder's path. */
   getLibraryFile: (fileId: number) => request<LibraryFileEntry>(`/print/library/${fileId}`),
   /** #6395 — a library file's associations, both ways, with the implied ones (`id` null). */

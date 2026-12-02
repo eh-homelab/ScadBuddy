@@ -3,6 +3,9 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { highlightJson, prettyJson } from '../../agent/chat/json'
 import { copyText } from '../../lib/clipboard'
+import { editPath } from '../../lib/deeplink'
+import { printPath } from '../prints/prints'
+import { libraryFilePath } from './renderers/prints'
 import { Button } from '@/components/ui/button'
 
 const LINK = 'underline underline-offset-2 hover:text-primary'
@@ -10,13 +13,14 @@ const LINK = 'underline underline-offset-2 hover:text-primary'
 /** The page for an id: by its own shape, else by the key it is the value of; null for any other value. */
 function idHref(key: string | null, value: string): string | null {
   const library = /^library:(\d+)$/.exec(value)
-  if (library) return `/library?details=${library[1]}`
+  if (library) return libraryFilePath(Number(library[1]))
   const output = /^output:(.+)$/.exec(value)
-  if (output) return `/edit/${encodeURIComponent(output[1]!)}`
+  if (output) return editPath(encodeURIComponent(output[1]!))
   if (!value) return null
-  if (key === 'output_id') return `/edit/${encodeURIComponent(value)}`
-  if (key === 'job_id' || key === 'slice_job_id') return `/api/v1/jobs/${encodeURIComponent(value)}`
-  if (key === 'archive_id') return `/prints/${encodeURIComponent(value)}`
+  if (key === 'output_id') return editPath(encodeURIComponent(value))
+  // A ScadBuddy job's id; Bambuddy's `slice_job_id` is an integer of its own.
+  if (key === 'job_id' && /^[0-9a-f]{32}$/.test(value)) return `/api/v1/jobs/${value}`
+  if (key === 'archive_id' && /^\d+$/.test(value)) return printPath(Number(value))
   return null
 }
 
