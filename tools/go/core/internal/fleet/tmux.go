@@ -192,13 +192,21 @@ func personMay(ctx context.Context, tx pgx.Tx, mine bool) (bool, error) {
 
 // clearExpiredTexts clears the text of every machine's send that expired unclaimed. Each command
 // write, each list of a machine's commands, each fleetd's rescan poll and each Fleet page read
-// runs it, so an expired text stays at most one fleetd poll interval while any fleetd runs.
-func clearExpiredTexts(ctx context.Context, q interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}) error {
-	_, err := q.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
-		WHERE text IS NOT NULL AND requested_at < now() - $1::interval`, commandAge)
+// runs it, and so does the activity TextExpiryActivity every TextExpiryEvery (text_expiry.go).
+func clearExpiredTexts(ctx context.Context, q execer) error {
+	_, err := clearTexts(ctx, q)
 	return err
+}
+
+type execer interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+// clearTexts is clearExpiredTexts, and answers how many texts it cleared.
+func clearTexts(ctx context.Context, q execer) (int64, error) {
+	tag, err := q.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
+		WHERE text IS NOT NULL AND requested_at < now() - $1::interval`, commandAge)
+	return tag.RowsAffected(), err
 }
 
 // enqueue writes a pending command for machine after it checked the queue's bound, and clears the
