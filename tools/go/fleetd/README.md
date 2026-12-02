@@ -558,8 +558,11 @@ for a row that names one, is never sent. fleetd releases the lease or use as for
 (#9413, spec `docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`.) Each session row
 fleetd sends names its tmux pane (`tmux_pane`, such as `%4`) when the session's process has
 `TMUX` and `TMUX_PANE` in `/proc/<pid>/environ`; the socket path is never sent. A core that does
-not know the field yet answers 422, and fleetd keeps that row until it changes (see "What `run`
-does"), so roll core out first.
+not know the field yet answers 422 naming `tmux_pane` ("Extra inputs are not permitted"); fleetd
+then sends the row again without it, and sends every row without it until it next sends the
+machine (at the refresh, or when core asks it to register again), when it tries the field again
+(`internal/report` `putSession`). So core and fleetd roll out in either order, and no row is held
+back.
 
 **Remote Control after a rotation.** While core's setting `fleet_remote_control_after_rotation`
 is on (read at start and at each rescan; a rescan's value wins), fleetd types `/remote-control`

@@ -220,6 +220,16 @@ func TestTheRealTmuxTakesTheTextAsTyped(t *testing.T) {
 	run("new-session", "-d", "-s", name, "-x", "120", "-y", "20", "--", "cat")
 	t.Cleanup(func() { _ = exec.Command("tmux", "-S", sock, "kill-server").Run() })
 	pid, _ := strconv.Atoi(strings.TrimSpace(run("list-panes", "-t", "="+name, "-F", "#{pane_pid}")))
+	// The pane's process exists before it execs cat; until then /proc shows tmux's own
+	// environment, with no TMUX. Wait for the exec.
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, ok := PaneOf("/proc", pid); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the pane's process never showed TMUX in its environment")
+		}
+	}
 	ctx := context.Background()
 	p, err := Find(ctx, Exec{}, "/proc", pid)
 	if err != nil || p.Socket != sock {
