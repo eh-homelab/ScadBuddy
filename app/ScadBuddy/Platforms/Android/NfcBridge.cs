@@ -325,10 +325,12 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 	/// its user memory from GET_VERSION (<see cref="TagMemory.ChipOf"/>). A tag that does not answer
 	/// GET_VERSION has no chip name. <c>raw_memory</c> (#9566) is what the raw memory of a tag whose
 	/// records read as blank holds (<see cref="TagMemory.Name"/>), null when it was not checked.
+	/// <paramref name="version"/> is the chip that a GET_VERSION in this read already gave
+	/// (<see cref="RawCheck"/>); when it is null, <see cref="ChipOf"/> sends GET_VERSION.
 	/// </summary>
-	static JsonObject InfoOf(Tag tag, int? maxSize, bool? writable, RawMemory? raw = null)
+	static JsonObject InfoOf(Tag tag, int? maxSize, bool? writable, RawMemory? raw = null, (string? Chip, int? UserBytes)? version = null)
 	{
-		var (chip, userBytes) = ChipOf(tag);
+		var (chip, userBytes) = version ?? ChipOf(tag);
 		return new JsonObject
 		{
 			["tech"] = TechOf(tag),
@@ -454,6 +456,7 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		finally { Close(ndef); }
 		// #9566: what the tag's raw memory holds, when its records read as blank (TagMemory).
 		RawMemory? raw = null;
+		(string? Chip, int? UserBytes)? version = null;
 		var rawRead = isNfcV && records.Count == 0;
 		if (rawRead)
 		{
@@ -477,7 +480,7 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			if (ndefFailed) progress?.Lost(0, "ndef: the NFC-V tag's NDEF and raw reads failed");
 		}
 		// The raw read above answers for an NFC-V tag; any other tag whose records read as blank is read now.
-		if (!rawRead && !isClassic && !ndefFailed && TagMemory.ReadsBlank(records)) raw = RawCheck(tag, isNfcV);
+		if (!rawRead && !isClassic && !ndefFailed && TagMemory.ReadsBlank(records)) raw = RawCheck(tag, isNfcV, out version);
 		if (!isClassic && !ndefFailed) progress?.Found(Convert.ToHexString(uid), TechOf(tag), 0, 0);
 		if (isClassic) mifare = ReadClassic(tag, uid, out resumed, out retries, out of, progress);
 		Android.Util.Log.Info("ScadBuddyNfc",
@@ -496,25 +499,36 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		}
 		var reading = new JsonObject { ["type"] = "reading", ["serialNumber"] = serial, ["records"] = records };
 		if (mifare is not null) reading["mifare"] = mifare;
-		else reading["tag"] = InfoOf(tag, maxSize, writable, raw);
+		else reading["tag"] = InfoOf(tag, maxSize, writable, raw, version);
 		return reading;
 	}
 
 	/// <summary>
 	/// #9566: what the user memory of a tag whose records read as blank holds (<see cref="TagMemory"/>):
 	/// an NFC-V tag's blocks, or an NTAG or Ultralight tag's pages. Null for any other tag, and when
-	/// the memory does not read.
+	/// the memory does not read. <paramref name="version"/> is the GET_VERSION result when the check
+	/// sent GET_VERSION, so that <see cref="InfoOf"/> does not send it again; else null.
 	/// </summary>
-	static RawMemory? RawCheck(Tag tag, bool isNfcV)
+	static RawMemory? RawCheck(Tag tag, bool isNfcV, out (string? Chip, int? UserBytes)? version)
 	{
+		version = null;
 		try
 		{
 			if (isNfcV) return TagMemory.OfNfcV(NfcVTag.ReadRaw(tag));
 			if (tag.GetTechList()?.Contains("android.nfc.tech.MifareUltralight") != true) return null;
 			// GET_VERSION first, never to an Ultralight C, which does not answer it: ChipOf closes its NfcA connection before ReadUltralight connects.
-			var type = MifareUltralight.Get(tag)?.Type;
-			int? chipBytes = type == MifareUltralightType.UltralightC ? null : ChipOf(tag).UserBytes;
-			return ReadUltralight(tag, chipBytes);
+			if (MifareUltralight.Get(tag)?.Type == MifareUltralightType.UltralightC) return ReadUltralight(tag, null);
+			version = ChipOf(tag);
+			if (version.Value.UserBytes is { } chipBytes) return ReadUltralight(tag, chipBytes);
+			// #9640: no answer to GET_VERSION. An original Ultralight (MF0ICU1) does not answer it, and
+			// Android types it as an Ultralight, as it types an NTAG. The command can leave it halted, so
+			// the read can fail. Then the read runs once more, without a chip size, on a fresh connect.
+			try { return ReadUltralight(tag, null); }
+			catch (Exception error)
+			{
+				Android.Util.Log.Info("ScadBuddyNfc", $"raw memory read again after no GET_VERSION answer: {error.GetType().Name}");
+				return ReadUltralight(tag, null);
+			}
 		}
 		catch (Exception error)
 		{

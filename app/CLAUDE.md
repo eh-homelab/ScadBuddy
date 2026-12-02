@@ -90,6 +90,12 @@ container as it is or clear it), and with a fresh NTAG:
    "Write over it", and says the backup does not keep that data. "Keep the tag" ends the call
    `overwrite_not_confirmed`, and the tag keeps its pages.
 4. Do steps 1 and 2 again with an NFC-V tag (an ICODE SLIX), blank and with raw blocks.
+5. Do steps 1 and 2 again with an original MIFARE Ultralight (MF0ICU1), blank and with raw
+   pages. It does not answer GET_VERSION (#9640). The read line shows `raw=blank` or `raw=data`,
+   never `raw=none`, and the tag's `chip` is null.
+6. Write raw data to an Ultralight EV1 MF0UL21 past its first 48 user bytes only (for example
+   page 0x23), with no capability container. Tap it. The read line shows `raw=data`: the read
+   takes all of the user memory that GET_VERSION names (#9607).
 
 The settle of an NFC-V tag's kept journal at a tap that a device call turns away (#9589) is
 Android-only. Check it by hand with an OpenPrintTag tag that has a kept journal (lift the tag
