@@ -1481,8 +1481,9 @@ const tools: Tool[] = [
     name: 'filament_summary',
     label: 'Summarise the filament inventory',
     description:
-      "The unarchived spools in total: their number, grams left, the value of those grams at each spool's cost " +
-      'per kg (`null` when none has a cost), the stock by material, how many sit in an AMS tray, how many are ' +
+      "The unarchived spools in total: their number, grams left, the value of those grams at " +
+      "Go's cost (the spool's own cost per kg above 0, else its type's, else the default cost per kg); `null` when none has a cost, or when `value_unknown` is true (the cost service did not answer; never estimate one). " +
+      'The summary also gives the stock by material, how many sit in an AMS tray, how many are ' +
       'low on stock, and how many still need a type.',
     input: z.object({}),
     risk: 'read',
@@ -1537,7 +1538,7 @@ const tools: Tool[] = [
     name: 'filament_metrics',
     label: 'Read stock, consumption and waste',
     description:
-      "The unarchived spools' stock (spools, grams left, value) by `dimension`, the grams used and wasted " +
+      "The unarchived spools' stock (spools, grams left, value at Go's cost, `null` with `value_unknown` true: never estimate one) by `dimension`, the grams used and wasted " +
       '(`wasted_g`: failed and cancelled plates) per `bucket` and dimension, and the waste by material, type and ' +
       'printer. Filament thrown away off the printer (an archive, a box replacement) is apart: `non_print_waste_g` ' +
       'is its total and `non_print_waste` its rows by material and type. It is in no `used_g` or `wasted_g`. ' +
@@ -1568,7 +1569,7 @@ const tools: Tool[] = [
     description:
       "Per material number (a spool type's `code`, which Bambuddy calls `material_number`, case folded; " +
       '`key` null for untyped spools): every type of that code with `archived`, the unarchived spools, their ' +
-      "grams left and value at cost (in `currency`, the shop's), and `used_g` and `wasted_g`, the plates' " +
+      "grams left and value at Go's cost (the spool's own cost per kg above 0, else its type's, else the default cost per kg) (in `currency`, the shop's; `null` when none has a cost, or when `value_unknown` is true: never estimate one), and `used_g` and `wasted_g`, the plates' " +
       'grams from `since` to `until` counted as `filament_metrics` counts consumption. `since` and `until` ' +
       'are dates (`YYYY-MM-DD`), both included; default the 180 days before today. 422 when `since` is ' +
       'after `until` or the range is over 1096 days.',
