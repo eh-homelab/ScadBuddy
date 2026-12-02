@@ -311,7 +311,7 @@ same way, `vite.config.ts`).
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
 - Fleet (#7994, epic #7972): `pages/FleetPage.tsx` at `/fleet` (nav "Fleet"). It reads the
   fleet server's own API, never core's tables: `api/fleet.ts` (types by hand from `tools/go/fleetchat`
-  `registry.go`, `rotations.go` and `continue.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
+  `registry.go`, `rotations.go`, `continue.go` and `chat.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
   has no cursor) and `/fleet/api/rotations` (paged by `after`; a refresh lays the first page over the
   pages read, `components/fleet/fleetView.ts` `mergeRotations`). The LAN host routes `/fleet/api/`
   to the fleet server (eh-homelab/clusters#4657); any other host serves it only when core has
@@ -353,6 +353,12 @@ same way, `vite.config.ts`).
   would take the send (`SessionContext.tsx` `controlsBlocked`, from the read's `send` and
   `commandable`). Mocks `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`;
   `ranTmuxCommand`, `refuseTmux`, `putInTmux`, `notAPerson`).
+  The Chat (#9465, `components/fleet/FleetChat.tsx`, `chatText.ts`) reads `/fleet/api/channels` and
+  `/fleet/api/channels/{segment}/messages` (`api/fleet.ts` `channelSegment`, fleetchat's
+  `ChannelSegment`), reads again when the page reads the fleet and on window focus, lays the newest
+  page over the older pages read, and draws each message as text (`textParts` links `owner/repo#N`).
+  A sender the registry knows links to its row (`sessionAnchor`). Mocks: `postChatMessage`,
+  `setChatAbsent`; e2e `e2e/fleet.spec.ts`.
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows

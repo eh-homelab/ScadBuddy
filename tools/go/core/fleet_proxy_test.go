@@ -65,12 +65,17 @@ func TestAPersonReadsAndContinuesTheFleetThroughCore(t *testing.T) {
 	if got.header.Get("Set-Cookie") != "" {
 		t.Errorf("the fleet server's cookie reached the page: %q", got.header.Get("Set-Cookie"))
 	}
+	// Fleet chat's reads (#9465); a reference's segment is "~" and its base64url.
+	got = a.do("GET", "/fleet/api/channels", "", personCookie(cookie))
+	expect(t, []any{got.status, got.body["path"]}, []any{200, "/root/api/channels"})
+	got = a.do("GET", "/fleet/api/channels/~ZWgtaG9tZWxhYi9zY2FkYnVkZHkjMQ/messages?before=9&limit=20", "", personCookie(cookie))
+	expect(t, []any{got.status, got.body["path"]}, []any{200, "/root/api/channels/~ZWgtaG9tZWxhYi9zY2FkYnVkZHkjMQ/messages"})
 
 	seen.mu.Lock()
 	defer seen.mu.Unlock()
-	expect(t, len(seen.reqs), 3)
-	expect(t, []any{seen.reqs[0].URL.RawQuery, seen.reqs[1].URL.RawQuery, seen.body[2]},
-		[]any{"limit=5", "limit=20&after=r1", `{"all":true}`})
+	expect(t, len(seen.reqs), 5)
+	expect(t, []any{seen.reqs[0].URL.RawQuery, seen.reqs[1].URL.RawQuery, seen.body[2], seen.reqs[4].URL.RawQuery},
+		[]any{"limit=5", "limit=20&after=r1", `{"all":true}`, "before=9&limit=20"})
 	for _, r := range seen.reqs {
 		for _, h := range []string{"Cookie", "Authorization", "X-ScadBuddy-Request", "Origin", "Referer"} {
 			if v := r.Header.Get(h); v != "" {
@@ -93,7 +98,8 @@ func TestOnlyAPersonSignedInThemselvesReachesTheFleetThroughCore(t *testing.T) {
 			r.Header.Set("Cookie", cookie)
 		},
 	} {
-		for _, call := range [][3]string{{"GET", "/fleet/api/sessions", ""}, {"GET", "/fleet/api/rotations", ""}, {"POST", "/fleet/api/continue", `{"all":true}`}} {
+		for _, call := range [][3]string{{"GET", "/fleet/api/sessions", ""}, {"GET", "/fleet/api/rotations", ""}, {"POST", "/fleet/api/continue", `{"all":true}`},
+			{"GET", "/fleet/api/channels", ""}, {"GET", "/fleet/api/channels/ops/messages", ""}} {
 			got := a.do(call[0], call[1], call[2], with)
 			if got.status != 401 && got.status != 403 {
 				t.Errorf("%s %s %s: %d %s", name, call[0], call[1], got.status, got.raw)

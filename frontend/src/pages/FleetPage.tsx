@@ -29,6 +29,8 @@ import {
 import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
 import { SessionSummary } from '../components/fleet/SessionSummary'
 import { RescanControl } from '../components/fleet/RescanControl'
+import { FleetChat } from '../components/fleet/FleetChat'
+import { sessionAnchor } from '../components/fleet/chatText'
 import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
 import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTmux'
 import { NewSessionControl, RemoteControlChips, SendControl } from '../components/fleet/TmuxControls'
@@ -57,7 +59,8 @@ export const FLEET_POLL_MS = 30_000
  * "Type" (`TmuxControls`), and a rotation shows what fleetd did with `/remote-control`. A continue
  * shows only where a session is live, because the fleet tells no session that is not live. Each
  * session's summary shows on its row, and its person edits or clears it there (`SessionSummary`,
- * #8613). Every text from the fleet is rendered as text.
+ * #8613). The Chat (`FleetChat`, #9465) shows fleet chat's channels and their messages. Every
+ * text from the fleet is rendered as text.
  */
 export function FleetPage() {
   const fleet = useFleet()
@@ -67,6 +70,16 @@ export function FleetPage() {
   useEffect(() => {
     if (fleet.absent) setAsk(null)
   }, [fleet.absent])
+
+  // A sender's link in the Chat: every machine's sessions, then the session's row in view.
+  const showSession = useCallback((sessionId: string) => {
+    setMachineId(null)
+    requestAnimationFrame(() => {
+      const row = document.getElementById(sessionAnchor(sessionId))
+      row?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      row?.focus({ preventScroll: true })
+    })
+  }, [])
 
   return (
     <div className="h-full overflow-y-auto" data-testid="fleet-page">
@@ -136,6 +149,7 @@ export function FleetPage() {
                 onCommand={fleet.addCommand}
               />
             )}
+            <FleetChat sessions={fleet.sessions?.sessions ?? []} readAt={fleet.readAt} onShowSession={showSession} />
             <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
           </>
         )}
@@ -350,7 +364,7 @@ function SessionRow({
   const panes = tmux?.send ? session.hosts.filter((host) => tmux.panes.some((pane) => pane.session_id === session.session_id && pane.machine_id === host.machine.id)) : []
   const named = session.hosts.find((host) => host.name)?.name
   return (
-    <li className="flex flex-col gap-3 p-4">
+    <li id={sessionAnchor(session.session_id)} tabIndex={-1} className="flex scroll-mt-4 flex-col gap-3 p-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h3 className="flex min-w-0 items-baseline gap-2">
           {/* #9414 — the session's page: its messages, what it touched and its files. */}
