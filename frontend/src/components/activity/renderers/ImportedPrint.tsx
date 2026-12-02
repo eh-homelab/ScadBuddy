@@ -1,3 +1,4 @@
+import { PrinterIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { api } from '../../../api/client'
 import type { Activity } from '../../../api/types'
@@ -83,7 +84,7 @@ function ArchiveImport({ row, archiveId }: { row: Activity; archiveId: number })
   const picture = data ? (data.media.plate_thumbnails[0]?.url ?? data.cover?.url ?? null) : null
   const target = row.subject ? subjectStep(row.subject) : null
   const steps: LineageStep[] = [
-    { label: 'Print', caption: `#${archiveId}`, thumb: picture, to: printPath(archiveId), current: true },
+    { label: 'Print', caption: `#${archiveId}`, thumb: picture, to: printPath(archiveId), current: true, icon: PrinterIcon },
     ...(target ? [target] : []),
   ]
   return (

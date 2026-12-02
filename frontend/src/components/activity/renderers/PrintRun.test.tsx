@@ -113,6 +113,15 @@ describe('the print renderer', () => {
     expect(within(lineage).getByText('Print').closest('[aria-current]')).toHaveAttribute('aria-current', 'step')
   })
 
+  it('lays the facts out alone when the run has nothing to picture', async () => {
+    const bare: PrintRun = { ...printedRun, id: 'run-bare', subject: '', result: null }
+    recordMockPrintRun(bare)
+    seedActivity([runRow(bare)])
+    renderPage(<ActivityDrawer id="print_run:run-bare" onClose={() => {}} />)
+    const printer = await screen.findByText('Printer')
+    expect(printer.closest('dl')?.parentElement?.className ?? '').not.toContain('grid')
+  })
+
   it('shows the sliced file and why when its plates cannot be read', async () => {
     server.use(
       http.get('/api/v1/print/library/142/plates', () =>

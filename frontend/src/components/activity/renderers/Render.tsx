@@ -1,3 +1,4 @@
+import { BoxIcon } from 'lucide-react'
 import { api } from '../../../api/client'
 import type { Job } from '../../../api/types'
 import { editPath, modelPath } from '../../../lib/deeplink'
@@ -48,15 +49,17 @@ export function RenderHero({ row }: RendererProps) {
             label: 'Model',
             caption: data.slug,
             thumb: api.modelThumbnailUrl({ slug: data.slug, version: data.model_version ?? undefined }),
+            icon: BoxIcon,
             to: data.model_version ? `${modelPath(data.slug)}?version=${encodeURIComponent(data.model_version)}` : modelPath(data.slug),
           },
         ]),
-    { label: row.kind === 'arrange' ? 'Arrange' : 'Render', caption: shortId(data.id), thumb: view, to: view ?? undefined, current: true },
+    { label: row.kind === 'arrange' ? 'Arrange' : 'Render', caption: shortId(data.id), thumb: view, to: view ?? undefined, current: true, icon: BoxIcon },
     ...made.map((o) => ({
       label: 'Output',
       caption: o.name ?? shortId(o.id),
       thumb: o.has_thumbnail ? api.outputThumbnailUrl(o.id, o.thumbnail_version) : null,
       to: editPath(o.id),
+      icon: BoxIcon,
     })),
   ]
 

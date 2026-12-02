@@ -1,3 +1,4 @@
+import { LayersIcon, LibraryIcon, PrinterIcon } from 'lucide-react'
 import { api } from '../../../api/client'
 import type { Activity, PrintRun } from '../../../api/types'
 import { bambuddyLink } from '../../../lib/bambuddyLinks'
@@ -67,11 +68,11 @@ function steps(run: PrintRun): LineageStep[] {
   const queue = url ? bambuddyLink(url) : undefined
   return [
     ...(source ? [source] : []),
-    ...(result?.slice_job_id != null ? [{ label: 'Slice', caption: `#${result.slice_job_id}`, thumb: null }] : []),
+    ...(result?.slice_job_id != null ? [{ label: 'Slice', caption: `#${result.slice_job_id}`, thumb: null, icon: LayersIcon }] : []),
     ...(sliced !== null
-      ? [{ label: 'Sliced file', caption: `#${sliced}`, thumb: api.libraryThumbnailUrl(sliced), to: libraryFilePath(sliced) }]
+      ? [{ label: 'Sliced file', caption: `#${sliced}`, thumb: api.libraryThumbnailUrl(sliced), to: libraryFilePath(sliced), icon: LibraryIcon }]
       : []),
-    { label: 'Print', thumb: null, to: queue, current: true },
+    { label: 'Print', thumb: null, to: queue, current: true, icon: PrinterIcon },
   ]
 }
 
@@ -86,9 +87,10 @@ export function PrintRunHero({ row }: RendererProps) {
 
   const result = data.result ?? null
   const printer = data.printer ?? facetText(row, 'printer')
+  const pictured = result !== null || subjectThumbnail(data.subject) !== null
   return (
     <div className="flex flex-col gap-5">
-      <HeroLayout image={<Pictures run={data} />}>
+      <HeroLayout image={pictured ? <Pictures run={data} /> : null}>
         {printer && (
           <Fact label="Printer">
             <PrinterName id={printer} />

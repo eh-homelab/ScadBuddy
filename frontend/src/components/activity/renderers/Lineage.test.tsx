@@ -21,6 +21,22 @@ describe('Lineage', () => {
     expect(links[1]).toHaveAttribute('aria-current', 'step')
     expect(links[0]).not.toHaveAttribute('aria-current')
   })
+
+  it('shows the step’s icon where it has no picture, or its picture fails to load', () => {
+    const { container } = renderPage(
+      <Lineage
+        steps={[
+          { label: 'Model', thumb: '/m.png' },
+          { label: 'Slice', thumb: null },
+        ]}
+      />,
+    )
+    const [first, second] = Array.from(container.querySelectorAll('li'))
+    expect(first!.querySelector('[data-testid="step-icon"]')).toBeNull()
+    expect(second!.querySelector('[data-testid="step-icon"]')).not.toBeNull()
+    fireEvent.error(first!.querySelector('img')!)
+    expect(first!.querySelector('[data-testid="step-icon"]')).not.toBeNull()
+  })
 })
 
 describe('AssetThumb', () => {

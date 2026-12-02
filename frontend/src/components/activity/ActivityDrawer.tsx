@@ -14,7 +14,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { principalLabel } from './labels'
 import { rendererFor } from './renderers'
-import { Generic } from './renderers/Generic'
+import { Generic, Json } from './renderers/Generic'
 import { JsonClosed } from './renderers/jsonClosed'
 import { StatusBadge } from './StatusBadge'
 
@@ -150,9 +150,6 @@ export function ActivityDrawer({ id, onClose }: Props) {
                   )}
                 </Row>
               )}
-              {row.facets && Object.keys(row.facets).length > 0 && (
-                <Row label="Facets">{JSON.stringify(row.facets)}</Row>
-              )}
               {row.via_tool && (
                 <Row label="Via tool">
                   {/* Every tool's tier and disable settings, a remote plugin's (`<server>__<tool>`)
@@ -165,6 +162,7 @@ export function ActivityDrawer({ id, onClose }: Props) {
               )}
             </dl>
           )}
+          {advanced && row.facets && Object.keys(row.facets).length > 0 && <Json label="Facets" value={row.facets} />}
           {view.data && <Generic row={row} view={view.data} advanced={advanced} onOpenChild={(child) => setIds([...ids, child])} />}
         </>
       )}

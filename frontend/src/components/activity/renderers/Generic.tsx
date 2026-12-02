@@ -56,7 +56,8 @@ function ActivityLinkItem({ link }: { link: ActivityDetail['links'][number] }) {
   return <a href={href} target="_blank" rel="noreferrer" className={LINK}>{link.label}</a>
 }
 
-function Json({ label, value }: { label: string; value: unknown }) {
+/** A JSON value, highlighted, under a heading that folds it. */
+export function Json({ label, value }: { label: string; value: unknown }) {
   const { isOpen, toggle } = useContext(JsonClosed)
   if (value === undefined) return null
   return (

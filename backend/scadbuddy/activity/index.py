@@ -818,7 +818,7 @@ class ActivityIndex:
 
     def _counts(self, since: datetime | None, until: datetime | None) -> Counts:
         start = since if since is not None else datetime.now(UTC) - FACETS_WINDOW
-        clauses = [_VISIBLE, sql.SQL("created_at >= %s")]
+        clauses: builtins.list[sql.Composable] = [_VISIBLE, sql.SQL("created_at >= %s")]
         params: list[datetime] = [start]
         if until is not None:
             clauses.append(sql.SQL("created_at < %s"))

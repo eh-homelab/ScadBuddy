@@ -1,5 +1,5 @@
-import { useId, useState } from 'react'
-import { ChevronRightIcon } from 'lucide-react'
+import { createElement, useId, useState } from 'react'
+import { ChevronRightIcon, ImageIcon, type LucideIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { safeHttpUrl } from '../../../lib/safeUrl'
 import { KindIcon } from '../KindIcon'
@@ -15,6 +15,8 @@ export interface LineageStep {
   to?: string
   /** The row's own asset, marked with the accent ring. */
   current?: boolean
+  /** Drawn in the tile where the step has no picture, or it fails to load. */
+  icon?: LucideIcon
 }
 
 const SIZES = { sm: 'size-8 rounded', md: 'size-14 rounded-md', lg: 'w-full aspect-square max-h-64 rounded-lg' } as const
@@ -41,17 +43,21 @@ function To({ to, className, children, ...rest }: { to?: string; className?: str
   )
 }
 
-/** A lineage step's image, or a blank tile where there is none or it fails to load. */
-function Thumb({ src, alt, size, className = '' }: { src?: string | null; alt: string; size: keyof typeof SIZES; className?: string }) {
+/** A lineage step's image, or its icon in the tile where there is none or it fails to load. */
+function Thumb({ src, icon = ImageIcon, size, className = '' }: { src?: string | null; icon?: LucideIcon; size: keyof typeof SIZES; className?: string }) {
   const [broken, setBroken] = useState<string | null>(null)
   const box = `${SIZES[size]} shrink-0 border border-line bg-surface ${className}`
   if (!src || broken === src) {
-    return alt ? <span role="img" aria-label={alt} className={`block ${box}`} /> : <span aria-hidden="true" className={`block ${box}`} />
+    return (
+      <span aria-hidden="true" data-testid="step-icon" className={`flex items-center justify-center text-muted-foreground ${box}`}>
+        {createElement(icon, { className: 'size-5' })}
+      </span>
+    )
   }
   return (
     <img
       src={src}
-      alt={alt}
+      alt=""
       loading="lazy"
       onError={() => setBroken(src)}
       className={`${box} object-contain`}
@@ -110,7 +116,7 @@ export function Lineage({ steps }: { steps: LineageStep[] }) {
             >
               <Thumb
                 src={step.thumb}
-                alt=""
+                icon={step.icon}
                 size="md"
                 className={step.current ? 'ring-2 ring-[var(--sb-accent)] ring-offset-2 ring-offset-background' : 'group-hover:border-line-strong'}
               />

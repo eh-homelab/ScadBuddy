@@ -1,3 +1,4 @@
+import { BoxIcon, LibraryIcon } from 'lucide-react'
 import { api } from '../../../api/client'
 import { createContext, useContext, useEffect } from 'react'
 import type { Activity, ActivityFacets } from '../../../api/types'
@@ -46,11 +47,11 @@ export function subjectStep(key: string): LineageStep | null {
   const subject = subjectOf(key)
   if (!subject) return null
   const thumb = subjectThumbnail(key)
-  if (subject.kind === 'output') return { label: 'Output', caption: shortId(subject.id), thumb, to: editPath(subject.id) }
+  if (subject.kind === 'output') return { label: 'Output', caption: shortId(subject.id), thumb, to: editPath(subject.id), icon: BoxIcon }
   if (subject.kind === 'library') {
-    return { label: 'Library file', caption: `#${subject.id}`, thumb, to: libraryFilePath(Number(subject.id)) }
+    return { label: 'Library file', caption: `#${subject.id}`, thumb, to: libraryFilePath(Number(subject.id)), icon: LibraryIcon }
   }
-  return { label: 'Model', caption: subject.id, thumb, to: modelPath(subject.id) }
+  return { label: 'Model', caption: subject.id, thumb, to: modelPath(subject.id), icon: BoxIcon }
 }
 
 /** The facets the Activity page already holds: a printer's name is taken from them before any read. */

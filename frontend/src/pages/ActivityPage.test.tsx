@@ -187,7 +187,7 @@ describe("ActivityPage", () => {
     setActivityFacets({
       ...facets,
       kinds: [
-        ...facets.kinds,
+        ...facets.kinds.filter((k: { key: string }) => k.key !== "print_run"),
         {
           key: "print_run",
           label: "Print",

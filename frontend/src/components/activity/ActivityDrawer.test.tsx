@@ -101,6 +101,16 @@ describe('ActivityDrawer', () => {
     expect(document.body.querySelector('[data-token="key"]')).not.toBeNull()
   })
 
+  it('shows the facets as highlighted JSON in Advanced', async () => {
+    seedActivity([failedImport({ facets: { slug: 'box' } })])
+    const { user } = renderPage(<ActivityDrawer id="operation:o1" onClose={() => {}} />)
+    await screen.findByText('Failed')
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    const facets = await screen.findByRole('button', { name: 'Copy facets' })
+    const block = facets.parentElement!
+    expect(block.querySelector('[data-token="key"]')?.textContent).toBe('"slug"')
+  })
+
   it('links a remote plugin tool to Remote MCP plugins', async () => {
     seedActivity([failedImport({ via_tool: 'hindsight__recall' })])
     const { user } = renderPage(<ActivityDrawer id="operation:o1" onClose={() => {}} />)

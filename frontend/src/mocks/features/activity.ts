@@ -159,6 +159,15 @@ function defaultFacets(): ActivityFacets {
     kinds: [
       { key: 'render', label: 'Render', facets: [{ name: 'slug', type: 'keyword', label: 'Template', filterable: true }] },
       { key: 'operation.model_import', label: 'Import a model', facets: [] },
+      {
+        key: 'print_run',
+        label: 'Print',
+        facets: [
+          { name: 'subject', type: 'keyword', label: 'Subject', filterable: true },
+          // The backend fills a printer facet's options from the printer registry.
+          { name: 'printer', type: 'keyword', label: 'Printer', filterable: true, options: [{ value: printedRun.printer!, label: 'H2C' }] },
+        ],
+      },
       { key: 'agent.plugin_package_install', label: 'Install a plugin package', facets: [] },
       // A kind the client has no code for.
       { key: 'operation.font_install', label: 'Install a font', facets: [] },
