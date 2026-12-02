@@ -51,11 +51,7 @@ export default tseslint.config(
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
-      'react-refresh/only-export-components': [
-        'warn',
-        // A settings section's search metadata (`pages/settings/registry.ts` `SettingsSection`).
-        { allowConstantExport: true, allowExportNames: ['keys', 'entries', 'fieldIds'] },
-      ],
+      'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
       // ScadBuddy syncs React state to things React does not own: a poll-driven
       // render job, a schema that arrives over the network, a settings form seeded
       // from the server. Those are effect-shaped, and the rule has no exception for
@@ -68,6 +64,16 @@ export default tseslint.config(
       '@typescript-eslint/consistent-type-imports': [
         'error',
         { prefer: 'type-imports', fixStyle: 'inline-type-imports' },
+      ],
+    },
+  },
+  {
+    // A settings section's search metadata (`pages/settings/registry.ts` `SettingsSection`).
+    files: ['src/pages/settings/sections/**/*.{ts,tsx}'],
+    rules: {
+      'react-refresh/only-export-components': [
+        'warn',
+        { allowConstantExport: true, allowExportNames: ['keys', 'entries', 'fieldIds'] },
       ],
     },
   },

@@ -38,12 +38,7 @@ describe('searchSettings', () => {
 
     it('matches "(" as plain text', () => {
       const hits = searchSettings(own, '(')
-      const expected = own.filter((e) =>
-        [e.title, e.help ?? '', e.key ?? '', e.where].join('\n').toLowerCase().includes('('),
-      )
-      expect(hits.length).toBeGreaterThan(0)
-      expect(hits).toHaveLength(expected.length)
-      expect(hits.every((e) => expected.includes(e))).toBe(true)
+      expect(hits.map((e) => e.title)).toEqual(['Render timeout'])
     })
 
     it.each(['.*', '   ', ''])('returns nothing for %j', (query) => {

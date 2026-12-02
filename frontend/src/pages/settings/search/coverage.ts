@@ -4,7 +4,8 @@
 
 /**
  * Keys only the deployment sets (`core/settings.py` `BOOTSTRAP_FIELDS`). About's
- * "Set by the deployment only" table lists each of them, so search sends the person there.
+ * "Set by the deployment only" table renders the settings view's `bootstrap` list, which
+ * `api/settings.py` `_bootstrap` builds from `BOOTSTRAP_FIELDS`, so search sends the person there.
  */
 const BOOTSTRAP = [
   'agent_internal_url',
@@ -110,6 +111,6 @@ export const NO_CONTROL: Readonly<Record<string, string>> = {
   storefront_draft_ttl_days: 'No control; set through the settings API.',
   storefront_prepare_cap: 'No control; set through the settings API.',
   payment_webhook_readers: 'No control; set through the settings API.',
-  printer_id: "An older client's alias of the default printer, which Printing sets.",
-  spool_picker: "Chosen in the spool picker itself; Remembered choices only lists it to forget.",
+  printer_id: 'Read only: the Bambuddy id of the default printer, which Printing sets. A save of it sets that printer.',
+  spool_picker: 'Set by the spool picker when its style or way changes; Remembered choices lists and forgets it.',
 }
