@@ -468,7 +468,7 @@ export function AssistantChat({
     chat.send(
       text,
       pageContext(pathname, { tools, dialogs, page }),
-      images.length ? images : undefined,
+      images.length ? { images } : undefined,
       active ? undefined : browserOptions(newChatBrowser),
     )
     writeDraft('')

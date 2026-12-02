@@ -534,6 +534,19 @@ describe('useAgentChat', () => {
     expect(t.chat()).toContainEqual({ v: 1, type: 'user.message', sessionId: 's1', text: 'again', context: { route: '/' } })
   })
 
+  it('sends the attached tag scans with no images key, and the attached images with no tagScans key (#7905)', () => {
+    const t = scripted()
+    const { result } = renderHook(() => useAgentChat(t.factory))
+    act(() => t.h().onOpen?.())
+    const ref = { kind: 'tag_read' as const, id: '00000000-0000-4000-8000-000000000001' }
+    act(() => result.current.send('hi', { route: '/' }, { tagScans: [ref] }))
+    expect(t.chat().at(-1)).toEqual({ v: 1, type: 'user.message', text: 'hi', context: { route: '/' }, tagScans: [ref] })
+    act(() => t.h().onFrame(frame({ type: 'session.started', sessionId: 's1', origin: 'chat', owner, title: 't' })))
+    const image = { kind: 'attachment' as const, id: '00000000-0000-4000-8000-000000000002' }
+    act(() => result.current.send('and this', { route: '/' }, { images: [image], tagScans: [] }))
+    expect(t.chat().at(-1)).toEqual({ v: 1, type: 'user.message', sessionId: 's1', text: 'and this', context: { route: '/' }, images: [image] })
+  })
+
   it('sends no browser key when the options are empty (#7027)', () => {
     const t = scripted()
     const { result } = renderHook(() => useAgentChat(t.factory))
