@@ -67,6 +67,15 @@ describe('registry', () => {
     ).toThrow('duplicate settings section id "fonts"')
   })
 
+  it('copies keys, entries and fieldIds and refuses a non-array keys or entries', () => {
+    const [loaded] = loadSections({
+      './sections/x.tsx': { ...mod('x', 'library', 1), keys: ['a'], entries: [{ title: 'T' }], fieldIds: { a: 'b' } },
+    })
+    expect(loaded).toMatchObject({ keys: ['a'], entries: [{ title: 'T' }], fieldIds: { a: 'b' } })
+    expect(() => loadSections({ './sections/x.tsx': { ...mod('x', 'library', 1), keys: 'a' } })).toThrow('keys')
+    expect(() => loadSections({ './sections/x.tsx': { ...mod('x', 'library', 1), entries: {} } })).toThrow('entries')
+  })
+
   it('orders by area, then by order', () => {
     expect(sections.map((s) => s.id)).toEqual(['connection', 'fonts', 'model', 'packages'])
   })

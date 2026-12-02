@@ -1,0 +1,255 @@
+// Package tmuxcmd runs a person's tmux commands on this machine (#9413, spec
+// 2026-12-01-fleet-tmux-sessions-design §3 and §5): spawn, Claude Code in a new detached tmux
+// session, and send, text typed into a live session's tmux pane. core's rescan read says how many
+// wait; Run lists them, claims each once (a send's text comes only in the claim's answer), runs it
+// and reports the result. A report that fails is sent again at the next poll; a command is never
+// run twice.
+package tmuxcmd
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/tmux"
+)
+
+// Command is one of core's commands for this machine. Text is set only in a claim's answer.
+type Command struct {
+	ID          string  `json:"id"`
+	Kind        string  `json:"kind"`
+	SessionID   *string `json:"session_id"`
+	Dir         *string `json:"dir"`
+	TmuxSession *string `json:"tmux_session"`
+	Text        *string `json:"text"`
+}
+
+// Result is how a command ended: Result done or failed, Reason a short code.
+type Result struct {
+	Result      string `json:"result"`
+	Reason      string `json:"reason,omitempty"`
+	TmuxSession string `json:"tmux_session,omitempty"`
+}
+
+// Core is core's command routes for this machine.
+type Core interface {
+	Commands(ctx context.Context) ([]Command, error)
+	Claim(ctx context.Context, id string) (Command, error)
+	Report(ctx context.Context, id string, r Result) error
+}
+
+// HTTPCore is Core over core's fleet-rotator routes.
+type HTTPCore struct {
+	Client    *registry.Client
+	MachineID string
+}
+
+func (c *HTTPCore) base() string { return "/machines/" + url.PathEscape(c.MachineID) + "/commands" }
+
+// Commands lists the machine's waiting commands, with no text.
+func (c *HTTPCore) Commands(ctx context.Context) ([]Command, error) {
+	var out struct {
+		Commands []Command `json:"commands"`
+	}
+	err := c.Client.Call(ctx, http.MethodGet, c.base(), nil, &out)
+	return out.Commands, err
+}
+
+// Claim takes the command, once.
+func (c *HTTPCore) Claim(ctx context.Context, id string) (Command, error) {
+	var out Command
+	err := c.Client.Call(ctx, http.MethodPost, c.base()+"/"+url.PathEscape(id)+"/claim", nil, &out)
+	return out, err
+}
+
+// Report records how the command ended.
+func (c *HTTPCore) Report(ctx context.Context, id string, r Result) error {
+	return c.Client.Call(ctx, http.MethodPost, c.base()+"/"+url.PathEscape(id)+"/result", r, nil)
+}
+
+// Options configure a Runner.
+type Options struct {
+	Core Core
+	Tmux tmux.Runner
+	// ProcRoot is /proc; a test gives a fake one.
+	ProcRoot string
+	// Home is the user's home: a spawn's directory must be in it.
+	Home string
+	// ConfigDir is fleetd's first --config-dir: a spawned session uses it, named by
+	// CLAUDE_CONFIG_DIR when it is not ~/.claude.
+	ConfigDir string
+	// Off (fleetd --no-tmux) fails every command with reason tmux-off and types nothing.
+	Off bool
+	// Rows are the live sessions of the last scan.
+	Rows func() []discover.Row
+	// LookPath finds a binary on PATH (exec.LookPath unless a test sets it).
+	LookPath func(string) (string, error)
+}
+
+// Runner runs the commands. Run is called from one goroutine.
+type Runner struct {
+	o      Options
+	unsent map[string]Result // results core has not taken yet, by command id
+}
+
+// New is a Runner.
+func New(o Options) *Runner {
+	if o.LookPath == nil {
+		o.LookPath = exec.LookPath
+	}
+	if o.ProcRoot == "" {
+		o.ProcRoot = "/proc"
+	}
+	return &Runner{o: o, unsent: map[string]Result{}}
+}
+
+// Run sends the results core has not taken, then, when waiting is above zero, lists, claims,
+// runs and reports each waiting command.
+func (r *Runner) Run(ctx context.Context, waiting int64) {
+	for id, res := range r.unsent {
+		if err := r.o.Core.Report(ctx, id, res); err == nil || !transient(err) {
+			delete(r.unsent, id)
+		}
+	}
+	if waiting <= 0 {
+		return
+	}
+	list, err := r.o.Core.Commands(ctx)
+	if err != nil {
+		slog.Warn("fleetd: listing the tmux commands failed; fleetd asks again at the next interval", "err", err)
+		return
+	}
+	for _, c := range list {
+		if _, ok := r.unsent[c.ID]; ok {
+			continue
+		}
+		claimed, err := r.o.Core.Claim(ctx, c.ID)
+		if err != nil {
+			slog.Info("fleetd: core did not hand over a tmux command; it is not run", "command", c.ID, "err", err)
+			continue
+		}
+		res := r.run(ctx, claimed)
+		slog.Info("fleetd: ran a tmux command a person asked for", "command", c.ID, "kind", claimed.Kind,
+			"result", res.Result, "reason", res.Reason)
+		if err := r.o.Core.Report(ctx, c.ID, res); err != nil && transient(err) {
+			r.unsent[c.ID] = res
+		}
+	}
+}
+
+func failed(reason string) Result { return Result{Result: "failed", Reason: reason} }
+
+// run runs one claimed command. It never logs a send's text.
+func (r *Runner) run(ctx context.Context, c Command) Result {
+	if r.o.Off {
+		return failed("tmux-off")
+	}
+	switch c.Kind {
+	case "send":
+		return r.send(ctx, c)
+	case "spawn":
+		return r.spawn(ctx, c)
+	}
+	return failed("unknown-kind")
+}
+
+func reasonOfTmux(err error) string {
+	switch {
+	case errors.Is(err, tmux.ErrNotInTmux):
+		return "not-in-tmux"
+	case errors.Is(err, tmux.ErrPaneGone):
+		return "pane-gone"
+	case errors.Is(err, tmux.ErrNoTmux):
+		return "no-tmux"
+	case errors.Is(err, tmux.ErrNameTaken):
+		return "name-taken"
+	}
+	return "tmux-failed"
+}
+
+// send types the text into the pane of the session's live process, found again from /proc now.
+func (r *Runner) send(ctx context.Context, c Command) Result {
+	if c.SessionID == nil || c.Text == nil || *c.Text == "" {
+		return failed("no-text")
+	}
+	pid := 0
+	for _, row := range r.o.Rows() {
+		if row.Live && row.SessionID == strings.ToLower(*c.SessionID) && row.PID > 0 {
+			pid = row.PID
+		}
+	}
+	if pid == 0 {
+		return failed("session-not-live")
+	}
+	p, err := tmux.Find(ctx, r.o.Tmux, r.o.ProcRoot, pid)
+	if err != nil {
+		return failed(reasonOfTmux(err))
+	}
+	if err := tmux.Submit(ctx, r.o.Tmux, p, *c.Text); err != nil {
+		return failed("tmux-failed")
+	}
+	return Result{Result: "done"}
+}
+
+// inHome is dir resolved (every symbolic link followed) when it is a directory under home, else "".
+func inHome(home, dir string) string {
+	if home == "" || !filepath.IsAbs(dir) {
+		return ""
+	}
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(filepath.Clean(dir))
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(realHome, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
+		return ""
+	}
+	if st, err := os.Stat(real); err != nil || !st.IsDir() {
+		return ""
+	}
+	return real
+}
+
+// spawn starts Claude Code in a new detached tmux session in the command's directory.
+func (r *Runner) spawn(ctx context.Context, c Command) Result {
+	if c.Dir == nil || c.TmuxSession == nil {
+		return failed("no-dir")
+	}
+	dir := inHome(r.o.Home, *c.Dir)
+	if dir == "" {
+		return failed("outside-home")
+	}
+	claude, err := tmux.FindClaude(r.o.Home, r.o.LookPath)
+	if err != nil {
+		return failed("no-claude")
+	}
+	var env []string
+	if r.o.ConfigDir != "" && filepath.Clean(r.o.ConfigDir) != filepath.Join(r.o.Home, ".claude") {
+		env = append(env, "CLAUDE_CONFIG_DIR="+r.o.ConfigDir)
+	}
+	if err := tmux.NewSession(ctx, r.o.Tmux, *c.TmuxSession, dir, env, tmux.Quote(claude)); err != nil {
+		return failed(reasonOfTmux(err))
+	}
+	return Result{Result: "done", TmuxSession: *c.TmuxSession}
+}
+
+// transient tells whether a report may succeed when sent again: anything but core's 4xx refusal.
+func transient(err error) bool {
+	var pe *registry.ProblemError
+	if errors.As(err, &pe) {
+		return pe.Status >= 500 || pe.Status == http.StatusTooManyRequests || pe.Status == http.StatusRequestTimeout
+	}
+	return true
+}

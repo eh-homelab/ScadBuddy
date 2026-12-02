@@ -68,7 +68,7 @@ journalctl --user -u fleetd -f
 ## Commands and flags
 
 ```
-fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
+fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate] [--no-tmux]
 fleetd scan [--config-dir <dir>]...
 fleetd version
 ```
@@ -92,6 +92,7 @@ fleetd version
 | `--no-update` | Never replace this binary. |
 | `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
+| `--no-tmux` | Type nothing into tmux: no `/remote-control` after a rotation, and every spawn and send a person asks for fails with reason `tmux-off` (see "tmux sessions"). |
 
 ## What `run` does
 
@@ -551,6 +552,50 @@ for a row that names one, is never sent. fleetd releases the lease or use as for
   in to another account or organization (such as a Team seat to a Max plan of one account).
   fleetd releases its lease or use and leaves the login as it is.
 - **Any other failure**: logged, and tried again at the next scan.
+
+## tmux sessions
+
+(#9413, spec `docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`.) Each session row
+fleetd sends names its tmux pane (`tmux_pane`, such as `%4`) when the session's process has
+`TMUX` and `TMUX_PANE` in `/proc/<pid>/environ`; the socket path is never sent. A core that does
+not know the field yet answers 422 naming `tmux_pane` ("Extra inputs are not permitted"); fleetd
+then sends the row again without it, and sends every row without it until it next sends the
+machine (at the refresh, or when core asks it to register again), when it tries the field again
+(`internal/report` `putSession`). So core and fleetd roll out in either order, and no row is held
+back.
+
+**Remote Control after a rotation.** While core's setting `fleet_remote_control_after_rotation`
+is on (read at start and at each rescan; a rescan's value wins), fleetd types `/remote-control`
+and Enter into each live session of the rotated config dir after it rotates the login, and records
+each session's result on the rotation (`PUT …/rotations/{id}/remote-control`): `sent`,
+`not-in-tmux` (the session runs outside tmux, or its pane is not its process's) or `failed`.
+Claude Code 2.1.333 names the command `remote-control` with the alias `rc` (measured
+2026-12-01 with `strings` on the binary); fleetd types the full name. A result whose call fails is
+sent again with the next record; nothing is typed again.
+
+**Commands.** A person starts a session or types into one from the Fleet page while core's
+settings `fleet_tmux_spawn` and `fleet_tmux_send` allow it (core's README, "tmux commands").
+core's rescan read (`GET …/machines/{machine_id}/rescan`, every `--interval`) also answers how
+many commands wait. Only when that count is above zero does fleetd list them
+(`GET …/machines/{machine_id}/commands`, with no text), and for each it:
+
+1. Claims it (`POST …/commands/{id}/claim`). The claim answers a send's text once; core then
+   clears it. A command that another run claimed, or that waited too long, is skipped.
+2. Runs it. A send finds the session's live row on this machine, checks with `tmux list-panes`
+   that the pane holds the session's process or one of its parents, and types the text
+   (`load-buffer` from stdin, `paste-buffer -d -p`, then `send-keys Enter`). A spawn checks that
+   the folder is a directory under the user's home after links are resolved, finds `claude`
+   (`PATH`, then `~/.local/bin/claude`, then `~/.claude/local/claude`), and runs
+   `tmux new-session -d -s <name> -c <dir>` with `CLAUDE_CONFIG_DIR` set when the first
+   `--config-dir` is not `~/.claude`, then pastes the `claude` command line into the new
+   pane's shell and presses Enter.
+3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
+   `pane-gone`, `no-tmux`, `name-taken`, `tmux-failed`, `session-not-live`, `outside-home`,
+   `no-claude` or `tmux-off`. A report that fails is sent again at the next poll; a command is
+   never run twice.
+
+The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
+read (it logs "the rotator is off"). `--no-rotate` does not stop them; `--no-tmux` does.
 
 ## What it writes
 

@@ -84,12 +84,12 @@ test.describe('print dialog', () => {
     })
     await expect(source).toHaveAttribute('target', '_blank')
 
-    // Its fix previews as a diff; every bundled fix still waits on a §3.2 item, so no Apply.
+    // Its fix previews as a diff that lands in the print's process settings.
     await overhang.getByRole('button', { name: 'Preview fix: Turn on supports' }).click()
     const fix = overhang.getByTestId('fix-preview-enable-support')
-    await expect(fix.getByTestId('change-enable_support')).toContainText('Derived process preset')
-    await expect(fix.getByTestId('fix-blockers')).toContainText('/local-presets/')
-    await expect(fix.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    await expect(fix.getByTestId('change-enable_support')).toContainText('Process settings')
+    await expect(fix.getByTestId('fix-blockers')).toHaveCount(0)
+    await expect(fix.getByRole('button', { name: 'Apply' })).toBeEnabled()
     await fix.getByRole('button', { name: 'Close' }).click()
 
     // Suppressed at a scope, with the reason a suppression requires.

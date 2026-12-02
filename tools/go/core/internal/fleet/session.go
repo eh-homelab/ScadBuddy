@@ -10,6 +10,7 @@ package fleet
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,6 +39,8 @@ const (
 	// touchesMax and refsMax are the most rows a touches read answers, the latest first.
 	touchesMax = 2000
 	refsMax    = 500
+	// hostRotationsMax is the most rotations a touches read answers per host, the latest first.
+	hostRotationsMax = 20
 	// lineBuffer is the reader's buffer; a line is at most a chunk (blobstore.TranscriptChunkMax).
 	lineBuffer = 64 << 10
 
@@ -207,19 +210,134 @@ type refRow struct {
 }
 
 type hostRow struct {
-	MachineID    string    `json:"machine_id"`
-	Hostname     string    `json:"hostname"`
-	Cwd          *string   `json:"cwd"`
-	WorktreeRoot *string   `json:"worktree_root"`
-	GitRemote    *string   `json:"git_remote"`
-	GitBranch    *string   `json:"git_branch"`
-	GitHead      *string   `json:"git_head"`
-	Live         bool      `json:"live"`
-	LastSeen     crud.Time `json:"last_seen"`
+	MachineID    string  `json:"machine_id"`
+	Hostname     string  `json:"hostname"`
+	Cwd          *string `json:"cwd"`
+	WorktreeRoot *string `json:"worktree_root"`
+	GitRemote    *string `json:"git_remote"`
+	GitBranch    *string `json:"git_branch"`
+	GitHead      *string `json:"git_head"`
+	ConfigDir    string  `json:"config_dir"`
+	// TmuxPane is the tmux pane fleetd saw the session in (`%` and digits); null when none.
+	TmuxPane     *string `json:"tmux_pane"`
+	CredentialID *string `json:"credential_id"`
+	// Credential names the login the host reported by a fleet row's non-secret columns, as the
+	// rotations read names one; null for no login, a removed one or an agent-only one.
+	Credential *credentialInfo `json:"credential"`
+	Live       bool            `json:"live"`
+	FirstSeen  crud.Time       `json:"first_seen"`
+	LastSeen   crud.Time       `json:"last_seen"`
+	// Rotations are the logins the host's config dir moved between, the latest first (at most
+	// hostRotationsMax); RotationsMore says that older ones wait.
+	Rotations     []hostRotation `json:"rotations"`
+	RotationsMore bool           `json:"rotations_more"`
+}
+
+// hostRotation is a rotation of a host's config dir. Check is this session's result of the
+// rotation's continue check (§6.7, read through CloseStale), and RemoteControl what fleetd did
+// with `/remote-control` for it (fleet_rotations.remote_control, tmux.go); each is null when the
+// rotation names no result for the session.
+type hostRotation struct {
+	ID             string          `json:"id"`
+	RotatedAt      crud.Time       `json:"rotated_at"`
+	Reason         string          `json:"reason"`
+	FromCredential *credentialInfo `json:"from_credential"`
+	ToCredential   *credentialInfo `json:"to_credential"`
+	VerifiedAt     *crud.Time      `json:"verified_at"`
+	Check          *toldSession    `json:"check"`
+	RemoteControl  *controlResult  `json:"remote_control"`
+}
+
+// fleetCredential joins ai_credentials as alias a on the id column id. It reads a fleet row
+// only: a machine writes the ids, and an agent-only credential's name is not the fleet's to show.
+func fleetCredential(a, id string) string {
+	return fmt.Sprintf(`LEFT JOIN ai_credentials %[1]s ON %[1]s.id = %[2]s AND %[1]s.scope IN ('fleet', 'both')`, a, id)
+}
+
+func credentialOf(id, name, kind, last4 *string) *credentialInfo {
+	if id == nil {
+		return nil
+	}
+	c := &credentialInfo{ID: *id, Name: name}
+	if kind != nil {
+		c.Kind = *kind
+	}
+	if last4 != nil {
+		c.Last4 = *last4
+	}
+	return c
+}
+
+// rotationsOf is up to hostRotationsMax rotations of a machine's config dir, the latest first,
+// each with the session's check result, and whether more wait.
+func (f *Files) rotationsOf(ctx context.Context, session, machine, configDir string) ([]hostRotation, bool, error) {
+	rows, err := f.Pool.Query(ctx, `SELECT r.id::text, r.rotated_at, r.reason, r.verified_at, r.sessions,
+			r.remote_control, r.created_at, fc.id, fc.name, fc.kind, fc.last4, tc.id, tc.name, tc.kind, tc.last4
+		FROM fleet_rotations r
+		`+fleetCredential("fc", "r.from_credential_id")+`
+		`+fleetCredential("tc", "r.to_credential_id")+`
+		WHERE r.machine_id = $1 AND r.config_dir = $2
+		ORDER BY r.rotated_at DESC, r.id DESC LIMIT $3`, machine, configDir, hostRotationsMax+1)
+	if err != nil {
+		return nil, false, err
+	}
+	now := time.Now()
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (hostRotation, error) {
+		var (
+			o                     hostRotation
+			rotated, created      time.Time
+			verified              *time.Time
+			raw, control          []byte
+			fID, fName, fKind, f4 *string
+			tID, tName, tKind, t4 *string
+		)
+		if err := row.Scan(&o.ID, &rotated, &o.Reason, &verified, &raw, &control, &created,
+			&fID, &fName, &fKind, &f4, &tID, &tName, &tKind, &t4); err != nil {
+			return o, err
+		}
+		o.RotatedAt, o.VerifiedAt = crud.Time(rotated), crud.TimeOf(verified)
+		o.FromCredential, o.ToCredential = credentialOf(fID, fName, fKind, f4), credentialOf(tID, tName, tKind, t4)
+		closed, err := CloseStale(raw, created, now)
+		if err != nil {
+			return o, err
+		}
+		var told []toldSession
+		if err := json.Unmarshal(closed, &told); err != nil {
+			return o, err
+		}
+		for i := range told {
+			if told[i].SessionID == session {
+				o.Check = &told[i]
+				break
+			}
+		}
+		var controls []controlResult
+		if err := json.Unmarshal(control, &controls); err != nil {
+			return o, err
+		}
+		for i := range controls {
+			if controls[i].SessionID == session {
+				o.RemoteControl = &controls[i]
+				break
+			}
+		}
+		return o, nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	more := len(list) > hostRotationsMax
+	if more {
+		list = list[:hostRotationsMax]
+	}
+	if list == nil {
+		list = []hostRotation{}
+	}
+	return list, more, nil
 }
 
 // touches is what the session touched (the latest first), the references it named, and where
-// it ran (its hosts' directory, branch and head). It first counts up to catchUpChunks of the
+// it ran: each host's directory, branch, head, config dir and login, and that dir's rotations. It first counts up to catchUpChunks of the
 // session's chunks that no commit counted (CatchUp), and answers how many remain in
 // `pending_chunks`: a page reads again while that is not 0.
 func (f *Files) touches(r *http.Request) (any, error) {
@@ -271,24 +389,34 @@ func (f *Files) touches(r *http.Request) (any, error) {
 		return nil, err
 	}
 	rows, err = f.Pool.Query(ctx, `SELECT h.machine_id, m.hostname, h.cwd, h.worktree_root, h.git_remote,
-			h.git_branch, h.git_head, h.live, h.last_seen
+			h.git_branch, h.git_head, h.config_dir, h.tmux_pane, h.credential_id, c.id, c.name, c.kind, c.last4,
+			h.live, h.created_at, h.last_seen
 		FROM fleet_session_hosts h JOIN fleet_machines m ON m.id = h.machine_id
+		`+fleetCredential("c", "h.credential_id")+`
 		WHERE h.session_id = $1 ORDER BY h.last_seen DESC`, session)
 	if err != nil {
 		return nil, err
 	}
 	hosts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (hostRow, error) {
 		var (
-			h    hostRow
-			seen time.Time
+			h                     hostRow
+			first, seen           time.Time
+			cID, cName, cKind, c4 *string
 		)
 		err := row.Scan(&h.MachineID, &h.Hostname, &h.Cwd, &h.WorktreeRoot, &h.GitRemote, &h.GitBranch,
-			&h.GitHead, &h.Live, &seen)
-		h.LastSeen = crud.Time(seen)
+			&h.GitHead, &h.ConfigDir, &h.TmuxPane, &h.CredentialID, &cID, &cName, &cKind, &c4, &h.Live, &first, &seen)
+		h.Credential = credentialOf(cID, cName, cKind, c4)
+		h.FirstSeen, h.LastSeen = crud.Time(first), crud.Time(seen)
 		return h, err
 	})
 	if err != nil {
 		return nil, err
+	}
+	for i := range hosts {
+		hosts[i].Rotations, hosts[i].RotationsMore, err = f.rotationsOf(ctx, session, hosts[i].MachineID, hosts[i].ConfigDir)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if touches == nil {
 		touches = []touchRow{}

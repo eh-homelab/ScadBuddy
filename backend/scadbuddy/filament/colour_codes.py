@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from functools import cache
 from pathlib import Path
 
@@ -53,6 +54,21 @@ class ColourCodes:
         if self._by_code is None:
             self._by_code = self._load()
         return list(self._by_code.values())
+
+    def find(self, fila_id: str, rgba: Sequence[str]) -> ColourCode | None:
+        """The one code of ``fila_id`` whose colours begin with ``rgba``, in order, each
+        compared without its alpha (a Bambu tag's colour, #8271). ``None`` when no code or
+        more than one matches, or when ``rgba`` is empty. A colour that is not hex digits
+        raises `ValueError`."""
+        want = [normalise_rgba(c)[:7] for c in rgba]
+        if not want:
+            return None
+        found = [
+            code
+            for code in self.all()
+            if code.fila_id == fila_id.strip() and [c[:7] for c in code.rgba[: len(want)]] == want
+        ]
+        return found[0] if len(found) == 1 else None
 
     def _load(self) -> dict[str, ColourCode]:
         try:
