@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { NO_SLICE_SOURCE } from './itemActions'
 import { api } from '../../api/client'
 import type { MachineRateBreakdown, OrderItem, PartSettingsMap, Quote, Revision, SliceQuoteRequest } from '../../api/types'
@@ -22,6 +22,7 @@ import { leastBacked, rateTag } from './machineRateTag'
 import type { SliceQuoteRun } from './useSliceQuotes'
 import { elapsed, useNow } from './useNow'
 import { When } from './When'
+import { quotedSeed } from './quotedSeed'
 import { groupName, OLD_REVISION_TEXT, oldRevision, setupChanges, setupGroups, setupPlates, setupStats } from './printSetups'
 
 /** How long the typed price must stay still before the warning asks the route about it. */
@@ -224,6 +225,8 @@ export function QuoteEditor({
   // #5627 — a new slice quote opens on the newest one's settings per colour, so a quote
   // made again keeps them; with none, on the model's remembered ones.
   const lastSlice = quotes.filter((q) => q.source === 'slice').sort(byCreated).at(-1)
+  // #9476 — and on its whole print setup. Kept while the quote is the same object.
+  const lastSetup = useMemo(() => quotedSeed(lastSlice), [lastSlice])
   const running = slice?.run && !slice.run.error ? slice.run : undefined
   // #8481 — past acceptance the render is Print…'s (`PrintItem` `renderFirst`), not Slice…'s.
   const again = editable ? 'Slice…' : 'Print…'
@@ -444,6 +447,8 @@ export function QuoteEditor({
             filaments: Object.fromEntries(item.colours.map((colour) => [String(colour.slot), colour.filament_id ?? null])),
             ...(item.reference ? { design: { slug: item.reference.slug, commit: item.reference.commit, inputs: item.reference.inputs as Record<string, unknown> } } : {}),
             ...(lastSlice ? { partSettings: (lastSlice.part_settings ?? null) as PartSettingsMap | null } : {}),
+            // #9476: and its whole print setup, as an item's print opens on its quote's.
+            seed: lastSetup,
             start: slice.start,
           }}
         />

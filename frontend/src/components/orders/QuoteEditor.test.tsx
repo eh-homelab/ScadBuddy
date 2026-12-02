@@ -861,6 +861,51 @@ describe('QuoteEditor · print setups (#4673)', () => {
     expect(within(current).getByRole('img', { name: 'Plate 1' })).toHaveAttribute('src', expect.stringContaining(`/quotes/qb/plates/1/thumbnail`))
   })
 
+  // #9476 — a new quote opens on the last slice quote's setup, not the model's remembered one.
+  it("opens a new quote on the last slice quote's setup", async () => {
+    const start = vi.fn<(body: SliceQuoteRequest) => Promise<void>>().mockResolvedValue(undefined)
+    const draft = item(ITEM_DRAFT, ORDER_DRAFT, 'quoted', { quantity: 2 })
+    const last = {
+      id: 'q-last',
+      order_item_id: ITEM_DRAFT,
+      revision_id: null,
+      created_at: '2026-11-02T00:00:00Z',
+      source: 'slice',
+      accepted: false,
+      plates: [],
+      lines: [],
+      unit_cost_minor: 1,
+      unit_price_minor: 1,
+      quantity: 1,
+      total_minor: 1,
+      created_by: { kind: 'browser' },
+      filament_plan: null,
+      choices: {
+        printer_id: null,
+        printer: null,
+        path: null,
+        choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
+        prime_tower: null,
+        supports: null,
+        print_sequence: 'by object',
+        process_overrides: { skirt_loops: '3' },
+      },
+    } as unknown as Quote
+    const { user } = renderPage(
+      <QuoteEditor orderId={ORDER_DRAFT} itemId={ITEM_DRAFT} currency="USD" exponent={2} quotes={[last]} editable onChanged={vi.fn()} item={draft} slice={{ start, dismiss: vi.fn() }} startSlicing={1} />,
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
+    const slots = await within(dialog).findAllByRole('group', { name: /^Price for slot/ })
+    for (const slot of slots) await priceWith(user, slot, /^Bambu PLA/)
+    const quote = within(dialog).getByTestId('run-quote')
+    await waitFor(() => expect(quote).toBeEnabled())
+    await user.click(quote)
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+    const body = start.mock.calls[0]![0]
+    expect(body.choices).toMatchObject({ tier: 'draft' })
+    expect(body).toMatchObject({ print_sequence: 'by object', process_overrides: { skirt_loops: '3' } })
+  })
+
   it('names what a setup changed from the accepted one', () => {
     const draft = item(ITEM_DRAFT, ORDER_DRAFT, 'approved', { quantity: 1 })
     const base = { order_item_id: ITEM_DRAFT, revision_id: null, source: 'slice', plates: [], lines: [], unit_cost_minor: 1, unit_price_minor: 1, quantity: 1, total_minor: 1, created_by: { kind: 'browser' }, filament_plan: null }

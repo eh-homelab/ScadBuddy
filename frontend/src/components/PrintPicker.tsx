@@ -288,6 +288,12 @@ interface Props {
      */
     partSettings?: PartSettingsMap | null
     /**
+     * #9476 — the item's newest slice quote's print setup, which the dialog opens on as
+     * an item's print opens on its quote's (`itemPrint.seed`). Left out, the model's
+     * remembered choices.
+     */
+    seed?: PrintRunRequest | null
+    /**
      * #4673 PR 4 — the item's design, whose inputs the dialog edits in place: changed, the
      * quote sends them, and the backend makes a revision of them first. Left out (a
      * library file item), no inputs are shown.
@@ -1672,11 +1678,13 @@ export function PrintPicker({
   const [reseed, setReseed] = useState(0)
   /** The seed has been applied: until then the dialog's choices are not yet the quote's. */
   const [seedDone, setSeedDone] = useState(false)
-  // #4673: an item print's quote seeds the dialog as a batch step's own seed does.
+  // #4673: an item print's quote seeds the dialog as a batch step's own seed does;
+  // #9476: and a new quote opens on the last one's.
   const itemSeed = itemPrint?.seed ?? null
+  const handSeed = itemSeed ?? quote?.seed ?? null
   const seeded = useMemo(
-    () => batch ?? (itemSeed ? { seed: itemSeed, seedIsOwn: true, seedSlots: NO_IDS } : undefined),
-    [batch, itemSeed],
+    () => batch ?? (handSeed ? { seed: handSeed, seedIsOwn: true, seedSlots: NO_IDS } : undefined),
+    [batch, handSeed],
   )
   const { askPrinter, changeNozzles, changeQuality, setPlate, setPartSettings, setSeededParts } = picker
   const restoreProfiles = filamentProfiles.restore
