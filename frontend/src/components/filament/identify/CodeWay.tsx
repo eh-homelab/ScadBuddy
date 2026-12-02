@@ -148,12 +148,15 @@ export function CodeWay<T extends object>({
 
   /**
    * A code scan's answer: the first code of `kind` names the thing; else, with `onSearch`, a code
-   * that names no thing searches that code (#8372); else the sentence why nothing is named.
+   * that names no thing, or names a spool type in a spool picker, searches that code (#8372);
+   * else the sentence why nothing is named.
    * It gives the search back, as the search can take this way off the page.
    */
   async function scanAnswer(scan: CodeScan, mine: number): Promise<string | null> {
     const first = scan.codes.find((code) => code.resolved?.kind === kind)
-    const unknown = onSearch ? scan.codes.find((code) => !code.resolved && searchesSpools(code.text)) : undefined
+    // A spool type a code names (by its property value, #8470) is no spool: its spools are a search.
+    const searches = (code: CodeScan['codes'][number]) => !code.resolved || (kind === 'spool' && code.resolved.kind === 'spool_type')
+    const unknown = onSearch ? scan.codes.find((code) => searches(code) && searchesSpools(code.text)) : undefined
     if (first?.resolved) answer(await fromCode(first.resolved.code), mine)
     else if (unknown) return scanSearchQuery(unknown.text)
     else answer(scan.error ? 'The photo could not be read. Take it again, closer to the label.' : copy.noLabel, mine)

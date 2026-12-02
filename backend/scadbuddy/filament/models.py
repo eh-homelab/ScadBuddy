@@ -2608,6 +2608,11 @@ class TagReadResult(BaseModel):
     tag_read_id: UUID | None = None
     #: A MIFARE read's raw dump: the content index key of its `tag_dump` blob.
     dump_key: str | None = None
+    #: Set by core's area `filament-tag-reads` (#8633, #8472), never by Python: for a read
+    #: that no spool holds, the spools the tag may belong to, ranked, the spool of the tag's
+    #: latest ended binding first (`tools/go/core/internal/tagreads/candidates.go`
+    #: `candidate`: the unknown-tray candidate's fields, `reasons`, `unbound_at` and `in_tray`).
+    candidates: list[dict[str, Any]] | None = None
 
 
 class LedgerRow(SpoolEvent):

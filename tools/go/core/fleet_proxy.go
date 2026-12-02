@@ -18,8 +18,8 @@ import (
 )
 
 // fleetProxyVariable names the fleet server's URL. Set, core serves the Fleet page's
-// `/fleet/api/sessions`, `/fleet/api/rotations` and `/fleet/api/continue` itself, for a person
-// signed in themselves, by forwarding each to the fleet server's `/api/…` route. The page then
+// `/fleet/api/sessions`, `/fleet/api/rotations` and `/fleet/api/continue` itself, for a caller
+// of the class "person" (fleetProxy), by forwarding each to the fleet server's `/api/…` route. The page then
 // works on every host that reaches core, not only on the LAN host whose route goes to the fleet
 // server directly (eh-homelab/clusters#4657). Every such person sees and may continue every
 // machine's sessions, as the LAN may (the owner's decision of 2026-12-01). Unset, core serves
@@ -30,8 +30,10 @@ const fleetProxyVariable = "SCADBUDDY_CORE_FLEET_URL"
 const fleetProxyBodyMax = 64 * 1024
 
 // fleetProxy is the Fleet page's routes, forwarded to the fleet server at raw (an http:// or
-// https:// URL). Each is a "person" route, and the handler itself admits only a person signed in
-// themselves whose request carries X-ScadBuddy-Request: 1, in every SCADBUDDY_AUTH_MODE. The forward carries no cookie,
+// https:// URL). Each is a "person" route that sets auth.Route.PersonAlso, and the handler itself
+// admits only a caller that passes the class (auth.PassesPerson: a person signed in themselves,
+// or a caller the setting auth.PersonAlsoSetting names) whose request carries
+// X-ScadBuddy-Request: 1, in every SCADBUDDY_AUTH_MODE. The forward carries no cookie,
 // no Authorization and no X-Forwarded-* header: the fleet server has no auth of its own and is
 // told nothing about the caller. Nothing is mounted when raw is empty.
 func fleetProxy(raw string, tel *telemetry.Telemetry) ([]auth.Public, error) {
@@ -77,9 +79,9 @@ func fleetProxy(raw string, tel *telemetry.Telemetry) ([]auth.Public, error) {
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The gate refuses others only in enforce; the forward refuses them in every mode.
-		c := auth.CallerOf(r.Context())
-		if c.Kind != auth.KindPerson || (c.SessionKind != "login" && c.SessionKind != "break_glass") || c.Principal == "" {
-			httpx.WriteProblem(w, r, httpx.WithReason(http.StatusForbidden, "only a person signed in themselves may do this", "not_a_person"))
+		if !auth.PassesPerson(r.Context()) {
+			httpx.WriteProblem(w, r, httpx.WithReason(http.StatusForbidden, "only a person signed in themselves, or a caller the setting "+
+				auth.PersonAlsoSetting+" names, may do this", "not_a_person"))
 			return
 		}
 		// The fleet's continue changes what sessions do: a request from another site's page,
@@ -105,7 +107,7 @@ func fleetProxy(raw string, tel *telemetry.Telemetry) ([]auth.Public, error) {
 		proxy.ServeHTTP(w, r)
 	})
 	person := func(method, path string) auth.Public {
-		return auth.Public{Pattern: method + " " + path, Handler: handler, Route: auth.Route{Class: "person", Template: path}}
+		return auth.Public{Pattern: method + " " + path, Handler: handler, Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
 	}
 	slog.Info("core forwards the Fleet page's routes to the fleet server", "host", target.Host)
 	return []auth.Public{

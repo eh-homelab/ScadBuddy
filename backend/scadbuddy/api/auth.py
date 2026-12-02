@@ -87,7 +87,7 @@ class AuthSessionView(BaseModel):
     login_enabled: bool
     expires_at: datetime | None = None
     #: How the session was made: a ``break_glass`` one is shown with a banner.
-    kind: Literal["login", "delegated", "break_glass"] | None = None
+    kind: Literal["login", "delegated", "break_glass", "front_door"] | None = None
 
 
 def _person(caller: Caller) -> AuthSession | None:
@@ -534,7 +534,7 @@ class AuthSessionInfo(BaseModel):
     #: The hex SHA-256 the row is keyed by: it names the session, and is not the cookie.
     id: str
     current: bool
-    kind: Literal["login", "delegated", "break_glass"]
+    kind: Literal["login", "delegated", "break_glass", "front_door"]
     created_at: datetime
     last_seen_at: datetime
     expires_at: datetime

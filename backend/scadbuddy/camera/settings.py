@@ -53,6 +53,9 @@ class RelaySettings(BaseSettings):
     camera_relay_read_user: str
     camera_relay_read_pass: SecretStr
     log_level: str = "INFO"
+    #: The build, for the controller's spans, as the API's `Settings` reads them.
+    version: str = "dev"
+    revision: str = "unknown"
 
     @staticmethod
     def check_environment(environ: Mapping[str, str]) -> None:
@@ -80,6 +83,9 @@ class RecorderSettings(BaseSettings):
     camera_relay_read_user: str
     camera_relay_read_pass: SecretStr
     log_level: str = "INFO"
+    #: The build, for the controller's spans, as the API's `Settings` reads them.
+    version: str = "dev"
+    revision: str = "unknown"
 
     @staticmethod
     def check_environment(environ: Mapping[str, str]) -> None:
@@ -108,6 +114,9 @@ class EdgeSettings(BaseSettings):
     camera_relay_read_user: str
     camera_relay_read_pass: SecretStr
     log_level: str = "INFO"
+    #: The build, for the controller's spans, as the API's `Settings` reads them.
+    version: str = "dev"
+    revision: str = "unknown"
 
     @staticmethod
     def check_environment(environ: Mapping[str, str]) -> None:

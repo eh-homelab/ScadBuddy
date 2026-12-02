@@ -10,7 +10,11 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from temporalio.client import Client
+from temporalio.contrib.opentelemetry import TracingInterceptor
 
+from scadbuddy.intake_worker import __main__ as entry
+from scadbuddy.intake_worker import worker
 from scadbuddy.intake_worker.__main__ import main
 from scadbuddy.intake_worker.settings import FORBIDDEN_ENV, IntakeSettings
 from scadbuddy.intake_worker.worker import _healthz
@@ -149,6 +153,69 @@ def test_the_worker_imports_nothing_that_touches_the_database() -> None:
         cwd=BACKEND,
     )
     assert out.stdout.strip() == "[]"
+
+
+def test_main_traces_as_the_deployment(worker_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its Deployment's name, and no Postgres driver instrumented: it has no database."""
+    traced: list[tuple[str, dict[str, object]]] = []
+    started: list[IntakeSettings] = []
+
+    async def running(settings: IntakeSettings) -> None:
+        started.append(settings)
+
+    monkeypatch.setenv("SCADBUDDY_VERSION", "1.2.3")
+    monkeypatch.setenv("SCADBUDDY_REVISION", "abc123")
+    monkeypatch.setattr(entry, "forbid_dumping", lambda: None)
+    monkeypatch.setattr(entry, "configure_logging", lambda *args: None)
+    monkeypatch.setattr(
+        entry, "configure_tracing", lambda name, **kwargs: traced.append((name, kwargs))
+    )
+    monkeypatch.setattr(entry, "_main", running)
+    assert main([]) == 0
+    assert len(started) == 1
+    assert traced == [
+        (
+            "scadbuddy-intake",
+            {"version": "1.2.3", "revision": "abc123", "instrument_database": False},
+        )
+    ]
+
+
+class ReachedTemporalError(Exception):
+    """The worker went on to connect to Temporal."""
+
+
+def test_the_worker_connects_on_the_sdk_metrics_runtime(
+    worker_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its own client exports the Temporal SDK's metrics as the Deployment (#9464), and
+    traces through the client's interceptor."""
+    built = object()
+    named: list[str] = []
+    connected: list[dict[str, object]] = []
+
+    def runtime(service_name: str) -> object:
+        named.append(service_name)
+        return built
+
+    async def served(*args: object) -> bool:
+        return True
+
+    async def connect(*args: object, **kwargs: object) -> None:
+        connected.append(kwargs)
+        raise ReachedTemporalError
+
+    monkeypatch.setattr(worker, "worker_runtime", runtime)
+    monkeypatch.setattr(worker, "wait_for_areas", served)
+    monkeypatch.setattr(Client, "connect", connect)
+    with pytest.raises(ReachedTemporalError):
+        asyncio.run(worker.run(IntakeSettings(), health_port=None))  # type: ignore[call-arg]
+    assert named == ["scadbuddy-intake"]
+    [kwargs] = connected
+    assert kwargs["runtime"] is built
+    interceptors = kwargs["interceptors"]
+    assert isinstance(interceptors, list)
+    assert [type(each) for each in interceptors] == [TracingInterceptor]
 
 
 def test_healthz_answers_200() -> None:

@@ -67,6 +67,9 @@ class IntakeSettings(BaseSettings):
     #: bytes of visible ASCII), from the Secret ``scadbuddy-intake-sandbox-rpc``.
     intake_sandbox_token_file: Path | None = None
     log_level: str = "INFO"
+    #: The build, for the process's spans, as the API's `Settings` reads them.
+    version: str = "dev"
+    revision: str = "unknown"
     _sandbox_token: str | None = PrivateAttr(default=None)
 
     @property

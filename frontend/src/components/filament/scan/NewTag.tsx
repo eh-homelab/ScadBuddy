@@ -8,6 +8,7 @@ import { spoolCode } from '../../../lib/homeReturns'
 import { DefinedFields } from '../../entities/DefinedFields'
 import { HandWay } from '../IdentifySpool'
 import { RgbaSwatch } from '../RgbaSwatch'
+import { BambuFields, type BambuTag } from './BambuFields'
 import { PhotoButtons, type HeldPhotos } from './PhotoButtons'
 import { TagCandidates } from './TagCandidates'
 import { candidatesOf } from './candidates'
@@ -110,8 +111,9 @@ export interface NewTagProps {
 }
 
 /**
- * #7273 screen 3 — a tag no spool holds: what it says, the label photos (held until a spool
- * exists), the spools it may belong to (#8633), "Create a spool from this tag" from the read's
+ * #7273 screen 3 — a tag no spool holds: first the spools it may belong to, its last spool
+ * first (#8633, #8472), then what the tag says (a Bambu tag's fields or the decoded records),
+ * the label photos (held until a spool exists), "Create a spool from this tag" from the read's
  * draft, and the shared "Pick by hand" list to bind it to a spool (#8756).
  */
 export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagProps) {
@@ -148,9 +150,15 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
 
   return (
     <div className="flex flex-col gap-5">
-      {result.decoded ? <DecodedFields decoded={result.decoded} /> : <p className="text-muted-foreground">The tag holds no spool data ScadBuddy can read.</p>}
-      <PhotoButtons spool={null} held={held} onHeld={onHeld} />
+      <p className="font-medium">No spool holds this tag.</p>
       {!made && <TagCandidates candidates={candidates} busy={busy} onChoose={(candidate) => void choose({ id: candidate.spool_id, number: candidate.number })} />}
+      {result.bambu && <BambuFields bambu={result.bambu as BambuTag} />}
+      {result.decoded ? (
+        <DecodedFields decoded={result.decoded} />
+      ) : (
+        !result.bambu && <p className="text-muted-foreground">The tag holds no spool data ScadBuddy can read.</p>
+      )}
+      <PhotoButtons spool={null} held={held} onHeld={onHeld} />
       {!made && result.draft && <DefinedFields schema={schema} values={defined} onChange={setDefined} errors={fieldErrors} />}
       {made ? (
         <Button type="button" className="h-12 text-base" disabled={busy} onClick={() => void create()}>

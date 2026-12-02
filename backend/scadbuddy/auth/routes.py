@@ -18,7 +18,14 @@ from typing import Literal, get_args
 
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
-from scadbuddy.auth.models import Anonymous, Caller, Person, PersonalToken, Service
+from scadbuddy.auth.models import (
+    Anonymous,
+    Caller,
+    Person,
+    PersonalToken,
+    Service,
+    signed_in_themselves,
+)
 from scadbuddy.auth.personal_tokens import PERSON_SCOPES
 
 RouteClass = Literal[
@@ -62,13 +69,17 @@ Reason = Literal[
 #: What a ``read`` access token may send (RFC 9110 §9.2.1's safe methods).
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-#: The callers besides a person signed in themselves (a ``login`` or ``break_glass``
-#: session) that the stored setting ``person_routes_also_allow`` may let through a ``person``
-#: route of core's that opts in (#9412, Go ``auth.Route.PersonAlso``, the fleet routes): a
-#: ``delegated`` session (the browser the assistant drives) and a person's access token of
-#: scope ``write``. Go's `internal/auth/person.go` names the same. Python's own ``person``
-#: routes never take them: ``auth/check.py`` ``auth_check`` passes no ``person_also``.
-PersonAlso = Literal["delegated", "write_token"]
+#: The callers besides a person signed in themselves (``signed_in_themselves``: a ``login``,
+#: ``break_glass`` or ``front_door`` session) that the stored setting
+#: ``person_routes_also_allow`` may let through a ``person`` route of core's that opts in
+#: (#9412, Go ``auth.Route.PersonAlso``, the fleet routes): a ``delegated`` session (the
+#: browser the assistant drives), a person's access token of scope ``write``, and
+#: ``anonymous`` (#9453): a caller with no credential, which core lets act as the principal
+#: the setting ``person_routes_anonymous_as`` names, and which no caller here ever is
+#: (:func:`person_entry`). Go's `internal/auth/person.go` names the same. Python's own
+#: ``person`` routes never take them: ``auth/check.py`` ``auth_check`` passes no
+#: ``person_also``.
+PersonAlso = Literal["anonymous", "delegated", "write_token"]
 PERSON_ALSO: tuple[PersonAlso, ...] = get_args(PersonAlso)
 
 
@@ -86,7 +97,7 @@ def person_entry(caller: Caller) -> PersonAlso | None:
 def passes_person(caller: Caller, person_also: Collection[str] = ()) -> bool:
     """Whether ``caller`` passes the ``person`` class while the setting holds
     ``person_also``."""
-    if isinstance(caller, Person) and caller.session.kind in ("login", "break_glass"):
+    if signed_in_themselves(caller):
         return True
     entry = person_entry(caller)
     return entry is not None and entry in person_also

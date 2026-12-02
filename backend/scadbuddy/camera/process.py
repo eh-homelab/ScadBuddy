@@ -1,6 +1,6 @@
 """The parts the camera relay, recorder and live edge share as processes: the local hook
 server that MediaMTX's commands call, ``/healthz``, ``/readyz`` and ``/metrics``, and
-``main``."""
+``main``. No camera process has a Temporal client: each exports its traces only."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import os
 import signal
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import suppress
-from typing import Final
+from typing import Final, Protocol
 
 import httpx
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from scadbuddy.camera.mediamtx import MediaMtx
 from scadbuddy.camera.settings import CameraRefusal
 from scadbuddy.core.logging import configure_logging
+from scadbuddy.core.tracing import configure_tracing
 from scadbuddy.intake_worker.hardening import forbid_dumping
 
 logger = logging.getLogger(__name__)
@@ -131,14 +132,23 @@ async def serve_health(port: int, alive: Check, ready: Check | None = None) -> a
     return await asyncio.start_server(handle, "0.0.0.0", port)
 
 
-def main_with[S](
+class ProcessSettings(Protocol):
+    """What `main_with` reads from a camera process's settings."""
+
+    log_level: str
+    version: str
+    revision: str
+
+
+def main_with[S: ProcessSettings](
+    service_name: str,
     check_environment: Callable[[Mapping[str, str]], None],
     load: Callable[[], S],
-    log_level: Callable[[S], str],
     run: Callable[[S, asyncio.Event], Awaitable[None]],
 ) -> int:
     """Refuse a database secret, forbid dumps, read the settings without echoing a value,
-    then ``run`` until SIGTERM or SIGINT. A `CameraRefusal` from ``run`` exits 2."""
+    start tracing as ``service_name`` (the Deployment's name), then ``run`` until SIGTERM
+    or SIGINT. A `CameraRefusal` from ``run`` exits 2."""
     try:
         check_environment(os.environ)
     except CameraRefusal as refusal:
@@ -157,7 +167,13 @@ def main_with[S](
             name = ".".join(str(part) for part in error["loc"]) or "settings"
             logger.error("setting %s: %s", name, error["msg"])
         return 2
-    configure_logging(log_level(settings))
+    configure_logging(settings.log_level)
+    configure_tracing(
+        service_name,
+        version=settings.version,
+        revision=settings.revision,
+        instrument_database=False,
+    )
 
     async def _main() -> None:
         stop = asyncio.Event()

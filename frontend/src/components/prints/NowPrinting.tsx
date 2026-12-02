@@ -155,7 +155,7 @@ export function PrinterStrip({ now }: { now: PrintersNowState }) {
         Printers
       </h2>
       {loading && (
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" data-testid="now-printing-loading">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-2" data-testid="now-printing-loading">
           <Skeleton className="h-[52px] rounded-xl" />
           <span className="sr-only">Reading the printers</span>
         </div>
@@ -166,7 +166,7 @@ export function PrinterStrip({ now }: { now: PrintersNowState }) {
         </p>
       )}
       {cards && cards.length > 0 && (
-        <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" aria-label="Printers">
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-2" aria-label="Printers">
           {cards.map((card) => (
             <PrinterCard key={card.printer.id} card={card} onCamera={() => setWatching(card.printer.id)} />
           ))}
