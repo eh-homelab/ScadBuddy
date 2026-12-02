@@ -39,8 +39,8 @@ function Rendering() {
 }
 
 const sections: readonly SettingsSection[] = [
-  { id: 'draft', area: 'general', title: 'Draft', order: 10, Component: Draft },
-  { id: 'rendering', area: 'library', title: 'Rendering', order: 10, Component: Rendering },
+  { id: 'draft', group: 'bambuddy', page: 'connection', title: 'Draft', order: 10, Component: Draft },
+  { id: 'rendering', group: 'library', page: 'rendering', title: 'Rendering', order: 10, Component: Rendering },
 ]
 
 const areas = () => screen.queryByRole('navigation', { name: 'Settings areas' })
@@ -51,22 +51,22 @@ describe('SettingsSearch', () => {
 
   it('lists a match with its place, in place of the area list', async () => {
     const user = userEvent.setup()
-    renderSettingsShell(sections, { route: '/settings/general' })
+    renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
     await user.type(await field(), 'render timeout')
     const list = await screen.findByRole('listbox')
     const first = within(list).getAllByRole('option')[0]
     expect(first).toHaveTextContent('Render timeout')
-    expect(first).toHaveTextContent('Library › Rendering')
+    expect(first).toHaveTextContent('Library › Rendering & preview')
     expect(areas()).toBeNull()
   })
 
   it('opens the result with Enter: the address, then the control focused and marked', async () => {
     const user = userEvent.setup()
-    renderSettingsShell(sections, { route: '/settings/general' })
+    renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
     await user.type(await field(), 'render timeout')
     await screen.findByRole('listbox')
     await user.keyboard('{Enter}')
-    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/library#rendering'))
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/library/rendering#rendering'))
     const control = await screen.findByLabelText('Render timeout')
     await waitFor(() => expect(control).toHaveFocus())
     expect(control).toHaveAttribute('data-search-hit')
@@ -77,7 +77,7 @@ describe('SettingsSearch', () => {
 
   it('moves with the arrow keys', async () => {
     const user = userEvent.setup()
-    renderSettingsShell(sections, { route: '/settings/general' })
+    renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
     await user.type(await field(), 'render')
     const options = within(await screen.findByRole('listbox')).getAllByRole('option')
     expect(options.length).toBeGreaterThan(1)
@@ -90,7 +90,7 @@ describe('SettingsSearch', () => {
 
   it('clears with Escape and shows the area list again', async () => {
     const user = userEvent.setup()
-    renderSettingsShell(sections, { route: '/settings/general' })
+    renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
     const input = await field()
     await user.type(input, 'render')
     await screen.findByRole('listbox')
@@ -102,7 +102,7 @@ describe('SettingsSearch', () => {
 
   it('says when nothing matches', async () => {
     const user = userEvent.setup()
-    renderSettingsShell(sections, { route: '/settings/general' })
+    renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
     await user.type(await field(), 'zzzzqq')
     expect(await screen.findByText('No setting matches “zzzzqq”.')).toBeInTheDocument()
     expect(screen.queryByRole('listbox')).toBeNull()
@@ -110,20 +110,20 @@ describe('SettingsSearch', () => {
 
   it('keeps a dirty section dirty and asks nothing when a result opens another area', async () => {
     const user = userEvent.setup()
-    renderSettingsShell(sections, { route: '/settings/general' })
+    renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
     await user.type(await screen.findByLabelText('Draft text'), 'x')
     await user.type(await field(), 'render timeout')
     await screen.findByRole('listbox')
     await user.keyboard('{Enter}')
-    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/library#rendering'))
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/library/rendering#rendering'))
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    const general = within(areas()!).getByRole('link', { name: /General/ })
-    expect(within(general).getByLabelText('unsaved')).toBeInTheDocument()
+    const bambuddy = within(areas()!).getByRole('link', { name: /Bambuddy/ })
+    expect(within(bambuddy).getByLabelText('unsaved')).toBeInTheDocument()
   })
 
   it('leaves Settings for an entry edited elsewhere', async () => {
     const user = userEvent.setup()
-    renderSettingsShell(sections, { route: '/settings/general' })
+    renderSettingsShell(sections, { route: '/settings/bambuddy/connection' })
     await user.type(await field(), 'filament_label_template')
     const option = within(await screen.findByRole('listbox')).getAllByRole('option')[0]
     expect(option).toHaveTextContent('Filament › Labels')
@@ -133,7 +133,7 @@ describe('SettingsSearch', () => {
 
   it('unfolds a folded section whose address is already open, then focuses the control', async () => {
     const user = userEvent.setup()
-    renderSettingsShell(sections, { route: '/settings/library#rendering' })
+    renderSettingsShell(sections, { route: '/settings/library/rendering#rendering' })
     const control = await screen.findByLabelText('Render timeout')
     await waitFor(() => expect(control).toBeVisible())
     await user.click(screen.getByText('Rendering', { selector: 'h3 button' }))
@@ -149,8 +149,8 @@ describe('SettingsSearch', () => {
   it('keeps the active row inside the list when the index shrinks under the same query', async () => {
     const user = userEvent.setup()
     const two: readonly SettingsSection[] = [
-      { id: 'zebra-a', area: 'general', title: 'Zebra one', order: 10, Component: () => null },
-      { id: 'zebra-b', area: 'general', title: 'Zebra two', order: 20, Component: () => null },
+      { id: 'zebra-a', group: 'bambuddy', page: 'connection', title: 'Zebra one', order: 10, Component: () => null },
+      { id: 'zebra-b', group: 'bambuddy', page: 'connection', title: 'Zebra two', order: 20, Component: () => null },
     ]
     function Harness() {
       const [list, setList] = useState(two)

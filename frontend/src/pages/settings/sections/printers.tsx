@@ -1,10 +1,11 @@
 import { PrintersPanel } from '../../../components/settings/Printers'
 import { useBambuddyResources } from '../bambuddyResources'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'printers'
-export const area: AreaId = 'printing'
+export const group: GroupId = 'printers'
+export const page = 'printers'
 export const title = 'Printers'
 export const order = 20
 

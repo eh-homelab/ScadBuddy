@@ -29,7 +29,7 @@ describe('Filament (#6262)', () => {
     expect(within(filament).getByText('USD')).toBeInTheDocument()
     expect(within(filament).getByRole('link', { name: 'Change it in Orders' })).toHaveAttribute(
       'href',
-      expect.stringContaining('/settings/printing#orders'),
+      expect.stringContaining('/settings/shop/orders#orders'),
     )
     expect(within(filament).getByRole('link', { name: 'Filament' })).toHaveAttribute('href', expect.stringContaining('/filament'))
   })
@@ -342,7 +342,7 @@ describe('Filament (#6262)', () => {
     const filament = region('Filament')
     await user.click(await within(filament).findByRole('button', { name: 'Sync now' }))
     const alert = await within(filament).findByRole('alert')
-    expect(within(alert).getByRole('link', { name: 'Connection' })).toHaveAttribute('href', expect.stringContaining('/settings/general#connection'))
+    expect(within(alert).getByRole('link', { name: 'Connection' })).toHaveAttribute('href', expect.stringContaining('/settings/bambuddy/connection#connection'))
   })
 
   it('names the sync status block for its label', async () => {
@@ -885,7 +885,7 @@ describe('Filament (#6262)', () => {
     const titles = SECTION_REGISTRY.map((section) => section.title)
     expect(titles).not.toContain('Spool inventory')
     expect(titles).not.toContain("ScadBuddy's spools")
-    expect(SECTION_REGISTRY.find((section) => section.id === 'filament')?.area).toBe('printing')
+    expect(SECTION_REGISTRY.find((section) => section.id === 'filament')).toMatchObject({ group: 'filament', page: 'filament' })
   })
 })
 
@@ -1058,7 +1058,7 @@ describe("Import Bambuddy's presets (#7244)", () => {
     const filament = region('Filament')
     await user.click(within(filament).getByRole('button', { name: 'Import presets from Bambuddy now' }))
     const alert = await within(filament).findByRole('alert')
-    expect(within(alert).getByRole('link', { name: 'Connection' })).toHaveAttribute('href', expect.stringContaining('/settings/general#connection'))
+    expect(within(alert).getByRole('link', { name: 'Connection' })).toHaveAttribute('href', expect.stringContaining('/settings/bambuddy/connection#connection'))
   })
 
   it('says to reset the links while they belong to another Bambuddy', async () => {
@@ -1146,7 +1146,7 @@ describe("Import Bambuddy's spools (#6261)", () => {
     const filament = region('Filament')
     await user.click(within(filament).getByRole('button', { name: IMPORT }))
     const alert = await within(filament).findByRole('alert')
-    expect(within(alert).getByRole('link', { name: 'Connection' })).toHaveAttribute('href', expect.stringContaining('/settings/general#connection'))
+    expect(within(alert).getByRole('link', { name: 'Connection' })).toHaveAttribute('href', expect.stringContaining('/settings/bambuddy/connection#connection'))
   })
 
   it('says to reset the links while they belong to another Bambuddy', async () => {

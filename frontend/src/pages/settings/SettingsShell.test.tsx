@@ -96,10 +96,10 @@ function Holder() {
 }
 
 const fakes: readonly SettingsSection[] = [
-  { id: 'alpha', area: 'general', title: 'Alpha', order: 10, Component: Alpha },
-  { id: 'beta', area: 'library', title: 'Beta', order: 10, Component: Beta },
-  { id: 'packages', area: 'tools', title: 'Packages', order: 10, Component: Packages },
-  { id: 'ghost', area: 'tools', title: 'Ghost', order: 20, Component: Ghost, hideWhenEmpty: true },
+  { id: 'alpha', group: 'printers', page: 'printers', title: 'Alpha', order: 10, Component: Alpha },
+  { id: 'beta', group: 'library', page: 'projects', title: 'Beta', order: 10, Component: Beta },
+  { id: 'packages', group: 'tools', page: 'builtin', title: 'Packages', order: 10, Component: Packages },
+  { id: 'ghost', group: 'tools', page: 'builtin', title: 'Ghost', order: 20, Component: Ghost, hideWhenEmpty: true },
 ]
 
 /** A section holding an element whose id is an old anchor's: a stale hash must not reach it. */
@@ -122,8 +122,8 @@ function Model() {
 
 const withDecoy: readonly SettingsSection[] = [
   ...fakes,
-  { id: 'decoy', area: 'general', title: 'Decoy', order: 20, Component: Decoy },
-  { id: 'model', area: 'assistant', title: 'Model', order: 10, Component: Model },
+  { id: 'decoy', group: 'printers', page: 'printers', title: 'Decoy', order: 20, Component: Decoy },
+  { id: 'model', group: 'assistant', page: 'status', title: 'Model', order: 10, Component: Model },
 ]
 
 const areas = () => screen.getByRole('navigation', { name: 'Settings areas' })
@@ -141,67 +141,69 @@ describe('SettingsShell (#2171)', () => {
 
   it('mounts an area when it is first opened, and keeps it mounted after', async () => {
     const user = userEvent.setup()
-    renderSettingsShell(fakes, { route: '/settings/general' })
+    renderSettingsShell(fakes, { route: '/settings/printers/printers' })
     await screen.findByLabelText('Alpha')
     // Not mounted, hidden or not: Tools & plugins and System are thousands of rows.
     expect(screen.queryByText('Plugin packages')).toBeNull()
     expect(screen.queryByRole('textbox', { name: 'Beta', hidden: true })).toBeNull()
     await user.click(within(areas()).getByRole('link', { name: 'Tools & plugins' }))
     expect(await screen.findByText('Plugin packages')).toBeVisible()
-    await user.click(within(areas()).getByRole('link', { name: 'General' }))
-    await waitFor(() => expect(where()).toBe('/settings/general'))
+    await user.click(within(areas()).getByRole('link', { name: 'Printers' }))
+    await waitFor(() => expect(where()).toBe('/settings/printers/printers'))
     expect(screen.getByText('Plugin packages')).not.toBeVisible()
   })
 
   it("mounts the agent's field areas at once, so set_field finds them", async () => {
     const withConnection: readonly SettingsSection[] = [
       ...fakes,
-      { id: 'projects', area: 'library', title: 'Projects', order: 20, Component: Model },
+      { id: 'projects', group: 'library', page: 'uploads', title: 'Projects', order: 20, Component: Model },
     ]
-    renderSettingsShell(withConnection, { route: '/settings/general' })
+    renderSettingsShell(withConnection, { route: '/settings/printers/printers' })
     await screen.findByLabelText('Alpha')
     expect(screen.getByText('The model')).not.toBeVisible()
   })
 
   it('redirects /settings to /settings/general', async () => {
     renderSettingsShell(fakes, { route: '/settings' })
-    await waitFor(() => expect(where()).toBe('/settings/general'))
+    await waitFor(() => expect(where()).toBe('/settings/printers/printers'))
   })
 
   it('opens the area that holds a /settings#<section> link, unfolded', async () => {
     localStorage.setItem('scadbuddy.settings.collapsed', JSON.stringify(['beta']))
     renderSettingsShell(fakes, { route: '/settings#beta' })
-    await waitFor(() => expect(where()).toBe('/settings/library#beta'))
+    await waitFor(() => expect(where()).toBe('/settings/library/projects#beta'))
     expect(screen.getByRole('button', { name: 'Beta' })).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('sends an old anchor to its new section', async () => {
     renderSettingsShell(fakes, { route: '/settings#assistant-plugins' })
-    await waitFor(() => expect(where()).toBe('/settings/tools#packages'))
+    await waitFor(() => expect(where()).toBe('/settings/tools/builtin#packages'))
   })
 
   it('lands on General for a hash no area holds, and for a malformed escape', async () => {
     const first = renderSettingsShell(fakes, { route: '/settings#nope' })
-    await waitFor(() => expect(where()).toBe('/settings/general#nope'))
+    await waitFor(() => expect(where()).toBe('/settings/printers/printers#nope'))
     first.unmount()
     renderSettingsShell(fakes, { route: '/settings#%E0%A4%A' })
-    await waitFor(() => expect(where()).toBe('/settings/general#%E0%A4%A'))
+    await waitFor(() => expect(where()).toBe('/settings/printers/printers#%E0%A4%A'))
   })
 
   it("lists every area, and only the current area's sections", async () => {
     renderSettingsShell(fakes)
-    await waitFor(() => expect(where()).toBe('/settings/general'))
+    await waitFor(() => expect(where()).toBe('/settings/printers/printers'))
     expect(within(areas()).getAllByRole('link').map((link) => link.textContent)).toEqual([
-      'General',
+      'Printers',
       'Printing',
+      'Bambuddy',
+      'Filament',
+      'Shop',
       'Library',
       'Assistant',
       'Tools & plugins',
-      'MCP access',
-      'Audits',
+      'Access & security',
       'System',
     ])
-    expect(within(areas()).getByRole('link', { name: 'General' })).toHaveAttribute('aria-current', 'page')
+    expect(within(areas()).getByRole('link', { name: 'Printers' })).toHaveAttribute('aria-current', 'page')
     expect(sectionLinks()).toEqual(['Alpha'])
   })
 
@@ -209,27 +211,27 @@ describe('SettingsShell (#2171)', () => {
     const { user } = renderSettingsShell(fakes)
     await enter(user, await screen.findByLabelText('Alpha'), 'draft')
     await user.click(within(areas()).getByRole('link', { name: 'Library' }))
-    expect(where()).toBe('/settings/library')
+    expect(where()).toBe('/settings/library/projects')
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(sectionLinks()).toEqual(['Beta'])
-    expect(within(areas()).getByRole('link', { name: /General/ })).toContainElement(screen.getByLabelText('unsaved'))
-    await user.click(within(areas()).getByRole('link', { name: /General/ }))
+    expect(within(areas()).getByRole('link', { name: /Printers/ })).toContainElement(screen.getByLabelText('unsaved'))
+    await user.click(within(areas()).getByRole('link', { name: /Printers/ }))
     expect(screen.getByLabelText('Alpha')).toHaveValue('draft')
     await user.click(screen.getByRole('link', { name: 'Leave' }))
     expect(await screen.findByRole('alertdialog', { name: 'Leave without saving?' })).toHaveTextContent('Alpha')
   })
 
   it('asks before leaving while a hold is set, naming it, though no section is dirty (#7192)', async () => {
-    const { user } = renderSettingsShell([...fakes, { id: 'holder', area: 'general', title: 'Holder', order: 30, Component: Holder }])
+    const { user } = renderSettingsShell([...fakes, { id: 'holder', group: 'printers', page: 'printers', title: 'Holder', order: 30, Component: Holder }])
     await user.click(await screen.findByRole('button', { name: 'Hold' }))
     // Not a dirty section: the reload, the area dots and the agent's flag read those only.
     expect(screen.getByTestId('dirty')).toHaveTextContent('')
-    expect(within(areas()).getByRole('link', { name: 'General' })).not.toContainElement(screen.queryByLabelText('unsaved'))
+    expect(within(areas()).getByRole('link', { name: 'Printers' })).not.toContainElement(screen.queryByLabelText('unsaved'))
     await user.click(screen.getByRole('link', { name: 'Leave from holder' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Leave without saving?' })
     expect(dialog).toHaveTextContent("Unsaved changes in shop-notes's skills/a.md will be lost. Save each section and file first")
     await user.click(within(dialog).getByRole('button', { name: 'Stay' }))
-    expect(where()).toBe('/settings/general')
+    expect(where()).toBe('/settings/printers/printers')
     // Let go: leaving no longer asks.
     await user.click(screen.getByRole('button', { name: 'Let go' }))
     await user.click(screen.getByRole('link', { name: 'Leave from holder' }))
@@ -255,13 +257,13 @@ describe('SettingsShell (#2171)', () => {
     const { user } = renderSettingsShell(fakes)
     await enter(user, await screen.findByLabelText('Alpha'), 'draft')
     await user.click(screen.getByRole('link', { name: 'To Beta' }))
-    await waitFor(() => expect(where()).toBe('/settings/library#beta'))
+    await waitFor(() => expect(where()).toBe('/settings/library/projects#beta'))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(screen.getByLabelText('Alpha')).toHaveValue('draft')
   })
 
   it('hides an empty hideWhenEmpty section and its sub-nav link', async () => {
-    renderSettingsShell(fakes, { route: '/settings/tools' })
+    renderSettingsShell(fakes, { route: '/settings/tools/builtin' })
     await waitFor(() => expect(sectionLinks()).toEqual(['Packages']))
     expect(document.getElementById('ghost')).not.toBeVisible()
     expect(document.getElementById('packages')).toBeVisible()
@@ -272,10 +274,10 @@ describe('SettingsShell (#2171)', () => {
     async (state) => {
       Object.assign(availability, { available: false, state })
       const notice = 'The assistant service is not answering: the settings it serves are hidden until it does.'
-      const { user } = renderSettingsShell(fakes, { route: '/settings/tools' })
+      const { user } = renderSettingsShell(fakes, { route: '/settings/tools/builtin' })
       await waitFor(() => expect(screen.getAllByRole('status')).toHaveLength(1))
       expect(screen.getByRole('status')).toHaveTextContent(notice)
-      await user.click(within(areas()).getByRole('link', { name: 'General' }))
+      await user.click(within(areas()).getByRole('link', { name: 'Printers' }))
       expect(screen.queryByRole('status')).toBeNull()
     },
   )
@@ -284,7 +286,7 @@ describe('SettingsShell (#2171)', () => {
     'shows no notice on an agent-served area while the assistant is %s (#2171)',
     async (state) => {
       Object.assign(availability, { available: false, state })
-      renderSettingsShell(fakes, { route: '/settings/tools' })
+      renderSettingsShell(fakes, { route: '/settings/tools/builtin' })
       await waitFor(() => expect(sectionLinks()).toEqual(['Packages']))
       expect(screen.queryByText(/The assistant service is not answering/)).toBeNull()
     },
@@ -294,19 +296,19 @@ describe('SettingsShell (#2171)', () => {
     Object.assign(availability, { available: false, state: 'not_configured' })
     const withGhostMcp: readonly SettingsSection[] = [
       ...fakes,
-      { id: 'ghost-mcp', area: 'mcp', title: 'Ghost MCP', order: 10, Component: GhostMcp, hideWhenEmpty: true },
+      { id: 'ghost-mcp', group: 'access', page: 'mcp', title: 'Ghost MCP', order: 10, Component: GhostMcp, hideWhenEmpty: true },
     ]
-    const first = renderSettingsShell(withGhostMcp, { route: '/settings/mcp' })
+    const first = renderSettingsShell(withGhostMcp, { route: '/settings/access/mcp' })
     const notice = await screen.findByRole('status')
     expect(notice).toHaveTextContent(
-      'Nothing here until the assistant service is set up. Status & credentials says what it needs.',
+      'Nothing here until the assistant service is set up. Status & model says what it needs.',
     )
-    expect(within(notice).getByRole('link', { name: 'Status & credentials' })).toHaveAttribute(
+    expect(within(notice).getByRole('link', { name: 'Status & model' })).toHaveAttribute(
       'href',
-      '/settings/assistant#assistant-credentials',
+      '/settings/assistant/status#assistant-credentials',
     )
     first.unmount()
-    renderSettingsShell(fakes, { route: '/settings/tools' })
+    renderSettingsShell(fakes, { route: '/settings/tools/builtin' })
     await waitFor(() => expect(sectionLinks()).toEqual(['Packages']))
     expect(screen.queryByText(/Nothing here until/)).toBeNull()
   })
@@ -317,9 +319,9 @@ describe('SettingsShell (#2171)', () => {
       Object.assign(availability, { available: false, state })
       const withGhostMcp: readonly SettingsSection[] = [
         ...fakes,
-        { id: 'ghost-mcp', area: 'mcp', title: 'Ghost MCP', order: 10, Component: GhostMcp, hideWhenEmpty: true },
+        { id: 'ghost-mcp', group: 'access', page: 'mcp', title: 'Ghost MCP', order: 10, Component: GhostMcp, hideWhenEmpty: true },
       ]
-      renderSettingsShell(withGhostMcp, { route: '/settings/mcp' })
+      renderSettingsShell(withGhostMcp, { route: '/settings/access/mcp' })
       await screen.findByRole('status')
       expect(screen.queryByText(/Nothing here until/)).toBeNull()
     },
@@ -336,7 +338,7 @@ describe('SettingsShell (#2171)', () => {
   })
 
   it('Back across areas while dirty asks nothing and keeps the draft', async () => {
-    window.history.replaceState(null, '', '/settings/general')
+    window.history.replaceState(null, '', '/settings/printers/printers')
     const user = userEvent.setup()
     render(
       <BrowserRouter>
@@ -356,7 +358,7 @@ describe('SettingsShell (#2171)', () => {
     await user.click(within(areas()).getByRole('link', { name: 'Library' }))
     await enter(user, screen.getByRole('textbox', { name: 'Beta' }), 'draft')
     window.history.back()
-    await waitFor(() => expect(where()).toBe('/settings/general'))
+    await waitFor(() => expect(where()).toBe('/settings/printers/printers'))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     // Its area is hidden now, and still mounted.
     expect(screen.getByRole('textbox', { name: 'Beta', hidden: true })).toHaveValue('draft')
@@ -379,7 +381,7 @@ describe('SettingsShell (#2171)', () => {
       await screen.findByLabelText('Alpha')
       // Followed once the page is loaded: the stale hash is in the address for one render.
       await user.click(screen.getByRole('link', { name: 'Old link' }))
-      await waitFor(() => expect(where()).toBe('/settings/assistant#model'))
+      await waitFor(() => expect(where()).toBe('/settings/assistant/status#model'))
       await waitFor(() => expect(tops).toContain(292))
       expect(tops).not.toContain(492)
       expect(screen.getByRole('button', { name: 'Decoy', hidden: true })).toHaveAttribute('aria-expanded', 'false')

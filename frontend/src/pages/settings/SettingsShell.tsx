@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useAiAvailability } from '../../agent/chat/availability'
 import { McpAuthBanner } from '../../components/McpAuthBanner'
@@ -24,7 +24,18 @@ import { SettingsCacheProvider, useSettingsCache } from './cache'
 import { SettingsCollapseProvider } from './collapse'
 import { CollapseContext, useReveal } from './collapseState'
 import { SettingsDirtyProvider, useDirtySections, useLeaveHolds } from './dirty'
-import { AREAS, foldIdsOf, resolveLocation, SECTION_REGISTRY, type SettingsSection } from './registry'
+import {
+  foldIdsOf,
+  groupOf,
+  GROUPS,
+  pageHref,
+  PAGES,
+  resolveLocation,
+  SECTION_REGISTRY,
+  type PageRef,
+  type SettingsPage,
+  type SettingsSection,
+} from './registry'
 import { SettingsSearch } from './search/SettingsSearch'
 import { sectionId, useSectionNav } from './sectionNav'
 
@@ -53,7 +64,7 @@ export function SettingsProviders({
 }
 
 /**
- * One section in its area. A `hideWhenEmpty` section whose body holds nothing (each of its
+ * One section on its page. A `hideWhenEmpty` section whose body holds nothing (each of its
  * settings hid itself) is hidden, and so is its sub-nav link.
  */
 function SectionSlot({ section, children }: { section: SettingsSection; children: ReactNode }) {
@@ -81,13 +92,19 @@ function SectionSlot({ section, children }: { section: SettingsSection; children
   )
 }
 
-/** The sections that hold a field the agent's settings tools set: their areas are always mounted. */
+/** The sections that hold a field the agent's settings tools set: their pages are always mounted. */
 const AGENT_SECTIONS: ReadonlySet<string> = new Set(Object.values(AGENT_FIELD_HOME).map((home) => home.section))
 
+/** The page that says what the assistant service needs. */
+const ASSISTANT_STATUS: PageRef = { group: 'assistant', page: 'status' }
+
+/** One string per page, for the mounted set and comparisons. */
+const pageKey = ({ group, page }: PageRef) => `${group}/${page}`
+
 /**
- * #2171 — Settings by area: `/settings/<area>`, each area's sections under one sub-nav.
- * An area mounts when it is first opened and then stays mounted, hidden while another shows,
- * so a draft survives a switch. The areas that hold the agent's fields mount at once, so
+ * #2171, #9493 — Settings by group and page: `/settings/<group>/<page>`, each page's sections
+ * stacked. A page mounts when it is first opened and then stays mounted, hidden while another
+ * shows, so a draft survives a switch. The pages that hold the agent's fields mount at once, so
  * `set_field` finds a live binding. The others wait: Tools & plugins and System are thousands
  * of rows, which made every Settings page slow to open. The leave guard asks only when
  * Settings itself is left.
@@ -95,11 +112,20 @@ const AGENT_SECTIONS: ReadonlySet<string> = new Set(Object.values(AGENT_FIELD_HO
 export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: readonly SettingsSection[] }) {
   const { pathname, hash } = useLocation()
   const navigate = useNavigate()
-  const target = resolveLocation(pathname, hash, sections)
-  const address = `/settings/${target.area}${target.hash}`
+  const ai = useAiAvailability()
+  // Not while its first read is out, nor when it answered unset up: Status & model says why.
+  const down = ai.state === 'unavailable' || ai.state === 'unreachable'
+  /** A page the tree leaves out: known before it mounts, so a hidden page is never mounted to find out. */
+  const pageHidden = useCallback(
+    (page: SettingsPage) => page.servedByAgent && ai.state === 'not_configured',
+    [ai.state],
+  )
+  const target = resolveLocation(pathname, hash, sections, pageHidden)
+  const targetKey = pageKey(target)
+  const address = `${pageHref(target)}${target.hash}`
   /** The address is the one it resolves to: until then its hash may name an old anchor. */
   const resolved = `${pathname}${hash}` === address
-  // Never an early return: the areas stay mounted through the redirect, so drafts survive.
+  // Never an early return: the pages stay mounted through the redirect, so drafts survive.
   useEffect(() => {
     if (!resolved) void navigate(address, { replace: true })
   }, [resolved, address, navigate])
@@ -109,9 +135,6 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
   const loaded = Boolean(settings)
   /** Loaded, at an address already redirected: what the hash names is a section here. */
   const ready = loaded && resolved
-  const ai = useAiAvailability()
-  // Not while its first read is out, nor when it answered unset up: Status & credentials says why.
-  const down = ai.state === 'unavailable' || ai.state === 'unreachable'
   const collapse = useContext(CollapseContext)
   const dirtyIds = useDirtySections()
   const anyDirty = dirtyIds.length > 0
@@ -121,22 +144,21 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
   const leaveHeld = anyDirty || holds.length > 0
   const titleOf = (id: string) => sections.find((section) => section.id === id)?.title ?? id
 
-  // Grown during render, so the area the address names mounts in the same pass it shows.
-  const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([target.area]))
-  if (!visited.has(target.area)) setVisited(new Set([...visited, target.area]))
-  // Read from `sections` on each render, so a section list that gains an agent field mounts its area.
+  // Grown during render, so the page the address names mounts in the same pass it shows.
+  const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([targetKey]))
+  if (!visited.has(targetKey)) setVisited(new Set([...visited, targetKey]))
+  // Read from `sections` on each render, so a section list that gains an agent field mounts its page.
   const opened = useMemo(
-    () =>
-      new Set([...visited, ...sections.filter((section) => AGENT_SECTIONS.has(section.id)).map((section) => section.area)]),
+    () => new Set([...visited, ...sections.filter((section) => AGENT_SECTIONS.has(section.id)).map(pageKey)]),
     [visited, sections],
   )
 
   const shown = useMemo(
     () =>
       sections.filter(
-        (section) => section.area === target.area && !(section.hideWhenEmpty && collapse?.empty.has(section.id)),
+        (section) => pageKey(section) === targetKey && !(section.hideWhenEmpty && collapse?.empty.has(section.id)),
       ),
-    [sections, target.area, collapse?.empty],
+    [sections, targetKey, collapse?.empty],
   )
   const shownIds = useMemo(() => shown.map((section) => section.id), [shown])
 
@@ -151,16 +173,16 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
   }, [ready, hash, reveal])
   const { current: currentSection, go: goToSection } = useSectionNav(pane, sectionNav, shownIds, ready)
 
-  // Another area opens at its top, unless the address names a section in it.
-  const shownArea = useRef(target.area)
+  // Another page opens at its top, unless the address names a section in it.
+  const shownPage = useRef(targetKey)
   useEffect(() => {
-    if (shownArea.current === target.area) return
-    shownArea.current = target.area
+    if (shownPage.current === targetKey) return
+    shownPage.current = targetKey
     const element = pane.current
     if (hash.length >= 2 || !element) return
     if (typeof element.scrollTo === 'function') element.scrollTo({ top: 0 })
     else element.scrollTop = 0
-  }, [target.area, hash])
+  }, [targetKey, hash])
 
   const guard = useLeaveGuard(leaveHeld, { within: '/settings' })
 
@@ -181,7 +203,7 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
     )
   }
 
-  // Only before the first answer: once the areas are mounted they hold drafts.
+  // Only before the first answer: once the pages are mounted they hold drafts.
   if (!settings) {
     return (
       <div role="status" aria-busy="true" className="mx-auto max-w-2xl space-y-4 px-4 py-6">
@@ -210,14 +232,14 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
             {/* A column from md up; below it one sideways-scrolling strip, with a fade on the
                 right edge to say there is more. One list, so each link exists once. */}
             <SidebarMenuSub className="mx-0 flex-row overflow-x-auto border-l-0 px-4 [mask-image:linear-gradient(to_right,black_85%,transparent)] md:mx-3.5 md:flex-col md:overflow-visible md:border-l md:px-2.5 md:[mask-image:none]">
-              {AREAS.map((area) => {
-                const current = area.id === target.area
-                const dirty = sections.some((section) => section.area === area.id && dirtyIds.includes(section.id))
+              {GROUPS.map((group) => {
+                const current = group.id === target.group
+                const dirty = sections.some((section) => section.group === group.id && dirtyIds.includes(section.id))
                 return (
-                  <SidebarMenuSubItem key={area.id} className="shrink-0">
+                  <SidebarMenuSubItem key={group.id} className="shrink-0">
                     <SidebarMenuSubButton asChild isActive={current}>
-                      <Link to={`/settings/${area.id}`} aria-current={current ? 'page' : undefined}>
-                        {area.title}
+                      <Link to={`/settings/${group.id}`} aria-current={current ? 'page' : undefined}>
+                        {group.title}
                         {dirty && <Badge aria-label="unsaved" className="size-1.5 min-w-0 rounded-full p-0" />}
                       </Link>
                     </SidebarMenuSubButton>
@@ -280,7 +302,7 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
               <CardContent className="flex flex-wrap items-center gap-3 text-xs">
                 <span className="min-w-0 flex-1 basis-60">
                   Settings were changed elsewhere.
-                  {/* The drafts may be in hidden areas, and Load the latest drops them all. */}
+                  {/* The drafts may be in hidden pages, and Load the latest drops them all. */}
                   {dirtyIds.length > 0 &&
                     ` Your unsaved changes in ${dirtyIds.map(titleOf).join(', ')} are kept; Load the latest discards them.`}
                 </span>
@@ -295,19 +317,20 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
           )}
 
           <div className="mt-5">
-            {AREAS.map((area) => {
-              if (!opened.has(area.id)) return null
-              const areaSections = sections.filter((section) => section.area === area.id)
+            {PAGES.map((page) => {
+              const key = pageKey({ group: page.group, page: page.id })
+              if (!opened.has(key)) return null
+              const pageSections = sections.filter((section) => pageKey(section) === key)
               const nothingToShow =
-                area.servedByAgent &&
+                page.servedByAgent &&
                 ai.state === 'not_configured' &&
-                areaSections.length > 0 &&
-                areaSections.every((s) => s.hideWhenEmpty && collapse?.empty.has(s.id))
+                pageSections.length > 0 &&
+                pageSections.every((s) => s.hideWhenEmpty && collapse?.empty.has(s.id))
               return (
-                <div key={area.id} data-area={area.id} hidden={area.id !== target.area} className="space-y-4">
-                  {/* Announces the area on a switch; the page's h1 stays "Settings". */}
-                  <h2 className="sr-only">{area.title}</h2>
-                  {area.servedByAgent && down && (
+                <div key={key} data-page={key} hidden={key !== targetKey} className="space-y-4">
+                  {/* Announces the page on a switch; the page's h1 stays "Settings". */}
+                  <h2 className="sr-only">{`${groupOf(page.group).title} › ${page.title}`}</h2>
+                  {page.servedByAgent && down && (
                     <p role="status" className="text-sm text-muted-foreground">
                       The assistant service is not answering: the settings it serves are hidden until it does.
                     </p>
@@ -315,13 +338,13 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
                   {nothingToShow && (
                     <p role="status" className="text-sm text-muted-foreground">
                       Nothing here until the assistant service is set up.{' '}
-                      <Link to="/settings/assistant#assistant-credentials" className="underline">
-                        Status &amp; credentials
+                      <Link to={pageHref(ASSISTANT_STATUS, 'assistant-credentials')} className="underline">
+                        Status &amp; model
                       </Link>{' '}
                       says what it needs.
                     </p>
                   )}
-                  {areaSections.map((section) => (
+                  {pageSections.map((section) => (
                     <SectionSlot key={section.id} section={section}>
                       <section.Component />
                     </SectionSlot>

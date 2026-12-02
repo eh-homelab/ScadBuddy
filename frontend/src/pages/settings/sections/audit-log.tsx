@@ -3,10 +3,11 @@ import { useAiAvailability } from '../../../agent/chat/availability'
 import { AUDIT_LOGS } from '../../../components/audits/logs'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../../components/ui/tabs'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'audit-log'
-export const area: AreaId = 'audits'
+export const group: GroupId = 'access'
+export const page = 'audit-log'
 export const title = 'Audit log'
 export const order = 10
 export const entries = [

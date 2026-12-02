@@ -11,7 +11,7 @@ import {
   roleOf,
   setControlValue,
 } from './dom'
-import { resolveLocation, sectionsLoaded } from '../pages/settings/areas'
+import { pageHref, resolveLocation, sectionsLoaded } from '../pages/settings/areas'
 import { fillableOf, type Fillable } from './fillable'
 import { touch, waitFor } from './highlight'
 import { takeScreenshot } from './screenshot'
@@ -88,10 +88,10 @@ export function staysPut(target: string, from: string): boolean {
   const pathname = from.split('?')[0] ?? from
   if (!isSettingsPath(pathname)) return true
   // The sections are known once the lazy Settings chunk has loaded; before that a section of
-  // another area cannot be told from one of this, so the move is waited for (#5021).
+  // another page cannot be told from one of this, so the move is waited for (#5021).
   if (!sectionsLoaded()) return false
   const hash = target.slice(at)
-  return `${pathname}${hash}` === `/settings/${resolveLocation(pathname, hash).area}${hash}`
+  return pathname === pageHref(resolveLocation(pathname, hash))
 }
 
 /**
@@ -136,7 +136,7 @@ export function useGlobalAgentTools() {
       if (target === from) return { route: from }
       // The tab's route has no hash, so a move to a section of the page it is on never
       // changes it: the answer is the target, with its hash, and nothing is waited for
-      // (#781). Not when Settings redirects the address (a section of another area, an
+      // (#781). Not when Settings redirects the address (a section of another page, an
       // old anchor, a bare "/settings"): the router then lands elsewhere.
       // Before the Settings chunk has loaded, wait for its registry (not for a route change
       // that a hash-only move never makes), inside the same deadline as the route wait below.
@@ -162,7 +162,7 @@ export function useGlobalAgentTools() {
         },
         { timeout: Math.max(0, 1000 - (performance.now() - started)), what: 'the route to change' },
       ).catch(() => current.current)
-      // Where a hash ended up is the history's (Settings rewrites it with the area).
+      // Where a hash ended up is the history's (Settings rewrites it with the page).
       const hash = target.includes('#') ? ((navigator as { location?: { hash: string } }).location?.hash ?? '') : ''
       return { route: `${landed}${hash}` }
     },
