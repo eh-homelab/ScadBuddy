@@ -27,6 +27,7 @@ import {
   seedPrice,
   stockOf,
 } from './inventory'
+import { newestFirst, perKg } from './costing'
 import { isSessionLive, startImportSession } from './assistantSessions'
 import { seedInput, SHOP_CURRENCY, type SeedInvoice } from './purchasingSeed'
 
@@ -241,6 +242,12 @@ const unitCost = (line: Line) => (cmpDecimals(receivedOf(line), '0') > 0 ? money
 const pricePerPack = (line: Line, offerPack: string) => money(divDecimal(mulDecimals(line.line_total, offerPack), billedOf(line), UNIT))
 /** The line's unit cost in minor units of `currency`, to the millionth (Go's `six`). */
 const unitCostMinor = (line: Line, currency: string) => roundDecimal(divDecimal(mulDecimal(line.allocated_cost, 10 ** minorExponent(currency)), receivedOf(line), 6), 6)
+/** A spool's cost per kg from its line: Go's `handlers.UnitCostPerKg`, the unit cost in major units over `label` grams (`costing.ts` `perKg`). */
+function spoolPerKg(line: Line, currency: string, label: number): string {
+  const minor = unitCostMinor(line, currency)
+  const scale = minor.split('.')[1]?.length ?? 0
+  return perKg(fromScaled(toScaled(minor, scale), scale + minorExponent(currency)), '1', label)
+}
 
 // -- reads ------------------------------------------------------------------------------------
 
@@ -671,12 +678,11 @@ function confirmLines(invoice: Stored, lines: Line[], zero: Map<number, S['ZeroC
     line.offer_id = offer.id
     if (line.kind !== 'expense') {
       const minor = unitCostMinor(line, invoice.currency)
-      const major = unitCost(line) ?? '0'
       let adopted = 0
       for (const id of line.adopt_ids) {
         if (item.tracking === 'filament') {
           const label = spoolLabelWeight(id) || typeInfo(item.id)?.label_weight_g || 1000
-          updateInvoicedSpool(id, item.id, money(divDecimal(mulDecimal(major, 1000), String(label), UNIT)), line.id)
+          updateInvoicedSpool(id, item.id, spoolPerKg(line, invoice.currency, label), line.id)
           line.spools.push({ unit_id: newId(), spool_id: id })
         } else adoptStock(id, minor, line.id)
         adopted += 1
@@ -687,7 +693,7 @@ function confirmLines(invoice: Stored, lines: Line[], zero: Map<number, S['ZeroC
         else if (item.tracking === 'unit') receiveLineUnits(item.id, Number(rest), minor, line.id, at)
         else if (item.tracking === 'filament') {
           const label = typeInfo(item.id)?.label_weight_g ?? 1000
-          const made = addInvoicedSpools(item.id, Math.ceil(Number(rest)), money(divDecimal(mulDecimal(major, 1000), String(label), UNIT)), line.id)
+          const made = addInvoicedSpools(item.id, Math.ceil(Number(rest)), spoolPerKg(line, invoice.currency, label), line.id)
           line.spools.push(...made.map((spool) => ({ unit_id: newId(), spool_id: spool })))
         }
       }
@@ -837,7 +843,7 @@ export const handlers = [
         (point): S['ItemPricePoint'] => ({ ...point, supplier_id: offer.supplier_id, supplier_name: supplier?.name ?? '', sku: offer.sku, supplier_archived: !!supplier?.archived_at, offer_archived: !!offer.archived_at }),
       )
     })
-    return HttpResponse.json({ prices: prices.sort((a, b) => b.on_date.localeCompare(a.on_date)) })
+    return HttpResponse.json({ prices: prices.sort(newestFirst) })
   }),
   http.delete(`${BASE}/prices/:id`, ({ params }) => {
     const refused = deletePricePoint(String(params.id))
@@ -1065,10 +1071,9 @@ export const handlers = [
         for (const one of lineStock(line.id)) changed.push({ id: one.id, kind: one.kind, line_id: line.id, old_unit_cost: was, new_unit_cost: now_ })
         // A spool's change is its cost per kg in major units, as Go's `recostLine` answers it.
         for (const spool of line.spools) {
-          const label = String(spoolLabelWeight(spool.spool_id) || typeInfo(line.item_id ?? '')?.label_weight_g || 1000)
-          const perKg = (one: Line) => money(divDecimal(mulDecimal(unitCost(one) ?? '0', 1000), label, UNIT))
-          const wasKg = perKg(old[at]!)
-          const nowKg = perKg(line)
+          const label = spoolLabelWeight(spool.spool_id) || typeInfo(line.item_id ?? '')?.label_weight_g || 1000
+          const wasKg = spoolPerKg(old[at]!, next.currency, label)
+          const nowKg = spoolPerKg(line, next.currency, label)
           if (wasKg === nowKg) continue
           updateInvoicedSpool(spool.spool_id, line.item_id ?? '', nowKg, line.id)
           changed.push({ id: spool.spool_id, kind: 'spool', line_id: line.id, old_unit_cost: wasKg, new_unit_cost: nowKg })

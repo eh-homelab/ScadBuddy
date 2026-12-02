@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw'
-import { addDecimals, cmpDecimals, divDecimal, mulDecimal, mulDecimals, roundDecimal, subDecimals } from '../../lib/decimal'
+import { addDecimals, cmpDecimals, divDecimal, mulDecimals, roundDecimal, subDecimals } from '../../lib/decimal'
+import { newestFirst, perKg, perUnit } from './costing'
 import type { components } from '../../api/schema'
 import { mockSettings } from '../handlers'
 import { itemKeysInUse, marksOf, rowPropertiesRefusal, saveRowProperties, schemaProblem } from './entities'
@@ -463,18 +464,23 @@ function answerKind(k: MockKind): S['ItemKind'] {
   return { ...k, code: `K-${k.number}`, item_count: inventoryMock.items.filter((i) => i.kind_id === k.id && !i.archived_at).length }
 }
 
+/** A new price point's `created_at`: now, and after every point's, as Postgres's microseconds keep the points of one millisecond apart. */
+function pointWrittenAt(): string {
+  const last = Math.max(0, ...inventoryMock.prices.map((p) => Date.parse(p.created_at)))
+  return new Date(Math.max(Date.now(), last + 1)).toISOString()
+}
+
 function latestPrice(offerId: string): S['OfferPricePoint'] | null {
-  const newest = inventoryMock.prices.filter((p) => p.offer_id === offerId).sort((a, b) => b.on_date.localeCompare(a.on_date) || b.written - a.written)[0]
+  const newest = inventoryMock.prices.filter((p) => p.offer_id === offerId).sort(newestFirst)[0]
   return newest ? answerPrice(newest) : null
 }
 
 function answerPrice({ written: _written, ...point }: MockPrice): S['OfferPricePoint'] {
   const offer = inventoryMock.offers.find((o) => o.id === point.offer_id)
   const pack = offer?.pack_size ?? '1'
-  // A filament offer's price per kg of its type's label weight (`OfferPricePoint.price_per_kg`).
+  // Go's prices per unit and, for a filament offer, per kg of its type's label weight (`costing.ts`).
   const label = offer?.type_id ? typeInfo(offer.type_id)?.label_weight_g : undefined
-  const perKg = label ? dec(divDecimal(mulDecimal(point.price, 1000), mulDecimal(pack, label), 4)) : null
-  return { ...point, invoice_id: point.invoice_id ?? null, price_per_unit: dec(divDecimal(point.price, pack, 6)), price_per_kg: perKg }
+  return { ...point, invoice_id: point.invoice_id ?? null, price_per_unit: dec(perUnit(point.price, pack)), price_per_kg: label ? dec(perKg(point.price, pack, label)) : null }
 }
 
 function answerOffer(offer: MockOffer): S['Offer'] {
@@ -487,7 +493,7 @@ function answerOffer(offer: MockOffer): S['Offer'] {
 }
 
 function addPrice(offerId: string, price: string, currency: string, onDate: string): S['OfferPricePoint'] {
-  const point: MockPrice = { id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'manual', invoice_line_id: null, created_at: now(), written: inventoryMock.prices.length }
+  const point: MockPrice = { id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'manual', invoice_line_id: null, created_at: pointWrittenAt(), written: inventoryMock.prices.length }
   inventoryMock.prices.push(point)
   return answerPrice(point)
 }
@@ -920,19 +926,19 @@ export function newOffer(fields: Partial<MockOffer> & { item_id: string; supplie
 export function offerPrices(offerId: string): S['OfferPricePoint'][] {
   return inventoryMock.prices
     .filter((p) => p.offer_id === offerId)
-    .sort((a, b) => b.on_date.localeCompare(a.on_date) || b.written - a.written)
+    .sort(newestFirst)
     .map(answerPrice)
 }
 
 /** Every price point, by date then as written, for the metrics. */
-export const allPrices = (): S['OfferPricePoint'][] => [...inventoryMock.prices].sort((a, b) => a.on_date.localeCompare(b.on_date) || a.written - b.written).map(answerPrice)
+export const allPrices = (): S['OfferPricePoint'][] => [...inventoryMock.prices].sort((a, b) => newestFirst(b, a)).map(answerPrice)
 
 /** A manual price point, as a seed lays one. */
 export const seedPrice = (offerId: string, price: string, currency: string, onDate: string) => addPrice(offerId, price, currency, onDate)
 
 /** The price point a confirmed line makes: the price of one pack. */
 export function invoicePrice(offerId: string, price: string, currency: string, onDate: string, lineId: string, invoiceId: string): void {
-  inventoryMock.prices.push({ id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'invoice', invoice_line_id: lineId, invoice_id: invoiceId, created_at: now(), written: inventoryMock.prices.length })
+  inventoryMock.prices.push({ id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'invoice', invoice_line_id: lineId, invoice_id: invoiceId, created_at: pointWrittenAt(), written: inventoryMock.prices.length })
 }
 
 /** Deletes a manual price point: `'missing'` or `'invoice'` when it cannot. */
@@ -1241,8 +1247,40 @@ export const handlers = [
       return {
         prices: inventoryMock.prices
           .filter((x) => x.offer_id === p.id)
-          .sort((a, b) => b.on_date.localeCompare(a.on_date) || b.written - a.written)
+          .sort(newestFirst)
           .map(answerPrice),
+      }
+    }),
+  ),
+  // #9301 — Go's `costing.NewestItemPrices`: of an item's unarchived offers at unarchived
+  // suppliers, the newest of their newest points (in `currency` when asked).
+  http.get(`${B}/newest-prices`, ({ request }) =>
+    answer(request, () => {
+      const url = new URL(request.url)
+      const items = url.searchParams.getAll('item_id')
+      const currency = url.searchParams.get('currency')
+      const best = new Map<string, S['OfferPricePoint']>()
+      for (const offer of inventoryMock.offers) {
+        if (offer.archived_at || supplierById(offer.supplier_id)?.archived_at || (items.length > 0 && !items.includes(offer.item_id))) continue
+        const point = latestPrice(offer.id)
+        if (!point || (currency && point.currency !== currency)) continue
+        const had = best.get(offer.item_id)
+        if (!had || newestFirst(point, had) < 0) best.set(offer.item_id, point)
+      }
+      return {
+        prices: [...best.entries()]
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([item_id, point]): S['ItemNewestPrice'] => ({
+            item_id,
+            offer_id: point.offer_id,
+            id: point.id,
+            price: point.price,
+            currency: point.currency,
+            on_date: point.on_date,
+            source: point.source,
+            price_per_unit: point.price_per_unit,
+            price_per_kg: point.price_per_kg ?? null,
+          })),
       }
     }),
   ),

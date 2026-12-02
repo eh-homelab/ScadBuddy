@@ -2,7 +2,8 @@ import { http, HttpResponse } from 'msw'
 import type { ArchiveQuoteRequest, DensityFillRow, Filament, FilamentInput, FilamentSpool, FilamentPatch, OrderEstimate, PolicyUpdate, PriceBook, PricingPolicy, Quote, QuoteLine, SliceQuoteRequest, SpoolImportRow } from '../../../api/types'
 import { mockSettings, setMockSettings } from '../../handlers'
 // A module cycle (`filament/index.ts` imports `typeFilament` from here): use them only inside functions.
-import { bookTypes, inventoryRows, linkBookType, type BookType } from '../filament'
+import { bookTypes, goCostPerKg, inventoryRows, linkBookType, type BookType } from '../filament'
+import { groupCost, typesCost, type Method } from '../costing'
 import { acceptOperation } from '../operations'
 import { DERIVED, FilamentsRefused, FULFILLABLE, event, itemOf, lock, notEnded, quotesOf, rederive, requoteOpen, refused, SETTLED, TAKES_ITEMS, withFilaments } from './orders'
 import { machineRateFor } from './machineRates'
@@ -123,8 +124,12 @@ function importGroups(): SpoolImportRow[] {
     const rgba = spoolRgba(latest)
     const colour = rgba ? rgba.slice(0, 7) : null
     const alpha = rgba ? parseInt(rgba.slice(7), 16) : 255
-    const priced = spools.filter((s) => s.effective?.cost_per_kg != null)
-    const prices = [...new Set(priced.map((s) => Number(s.effective?.cost_per_kg)))]
+    // Each spool's cost as Go reads it; the group's is Go's (`costing.ts` `groupCost`).
+    const priced = spools.flatMap((s) => {
+      const cost = goCostPerKg(s)
+      return cost == null ? [] : [{ number: s.number, cost, grams: s.grams_left ?? null }]
+    })
+    const prices = [...new Set(priced.map((s) => Number(s.cost)))]
     const n = names(latest)
     const row: SpoolImportRow = {
       action: 'skipped',
@@ -141,8 +146,7 @@ function importGroups(): SpoolImportRow[] {
       max_cost_per_kg: prices.length > 1 ? String(Math.max(...prices)) : null,
     }
     if (!colour) return [{ ...row, reason: 'no_colour' }]
-    // The mock has no Go: a group with no spool cost has no answer.
-    const cost = String(priced.at(-1)?.effective?.cost_per_kg)
+    const cost = String(groupCost(priced, spoolCostMethod()))
     const found = state.filaments.find((f) => !f.archived_at && identity(f) === identity({ material: row.material, subtype: row.subtype ?? null, brand: row.brand ?? null, colour, alpha }))
     const profile = mockDensity({ ...row, colour, alpha })
     if (!found && priced.length === 0) return [{ ...row, reason: 'no_price' }]
@@ -184,6 +188,9 @@ function importGroups(): SpoolImportRow[] {
   })
 }
 
+/** The setting `price_book_spool_cost`: how Go makes one cost of a group's spools. */
+const spoolCostMethod = (): Method => (mockSettings().price_book_spool_cost === 'newest' ? 'newest' : 'average')
+
 /** Half up, once, at the line (§3.6). */
 const toMinor = (major: number, exponent: number) => Math.round(major * 10 ** exponent)
 
@@ -211,7 +218,7 @@ export function typeFilament(type: Pick<BookType, 'material' | 'subtype' | 'bran
  * #9301 — the import's type pass (`orders/spool_import.py` `_type_pass`): every unarchived
  * type names its identity's row; a priced type the book has no row for gets one with the
  * newest type's look, and a row no group of this run holds takes the types' cost, unless a
- * person set it. The mock's Go answers by `newest`: the highest-numbered priced type's cost.
+ * person set it. The types' cost is Go's (`costing.ts` `typesCost`).
  */
 function typePass(held: ReadonlySet<string>): SpoolImportRow[] {
   const byKey = new Map<string, BookType[]>()
@@ -224,7 +231,7 @@ function typePass(held: ReadonlySet<string>): SpoolImportRow[] {
     const priced = kinds.filter((kind) => kind.cost_per_kg != null && Number(kind.cost_per_kg) > 0)
     const out: SpoolImportRow[] = []
     if (priced.length > 0 && (found === null || !held.has(found))) {
-      const cost = String(Number(priced.at(-1)?.cost_per_kg))
+      const cost = String(typesCost(priced.map((kind) => ({ number: kind.number, cost: kind.cost_per_kg })), spoolCostMethod(), null))
       const effect = newest.effect?.trim().toLowerCase().replace(/ /g, '-') ?? null
       const row: SpoolImportRow = {
         action: 'created',

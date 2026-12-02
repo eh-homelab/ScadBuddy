@@ -1,7 +1,8 @@
 import { HttpResponse, http } from 'msw'
 import type { components } from '../../../api/schema'
 import type { FilamentSpool } from '../../../api/types'
-import { addDecimals, cmpDecimals, divDecimal, fromScaled, mulDecimal, toScaled } from '../../../lib/decimal'
+import { addDecimals, cmpDecimals } from '../../../lib/decimal'
+import { cents, perKg, costOfUse } from '../costing'
 // Cycles (`handlers.ts` loads every feature): only inside functions.
 import { mockSettings } from '../../handlers'
 import { burnOf, emptyOn, goCostPerKg, MAX_FORECAST_DAYS, metricsInput, nonPrintWaste, type MockPlate } from './index'
@@ -18,7 +19,7 @@ type Input = ReturnType<typeof metricsInput>
  * `filament/metrics_store.py`'s rules: the plates are `index.ts`'s one plate rule
  * (`metrics.plates`), a type's or a group's burn is the burn of the union of its spools'
  * plates born at the oldest spool, a key with no value is labelled "No material" (and the
- * rest), and money is the spools' grams at Go's cost (`index.ts` `goCostPerKg`), to the cent. The labels are
+ * rest), and money is Go's cost of the spools' grams (`../costing.ts`), summed and written to the cent. The labels are
  * catalog names as they are: `other` and `none` are folded only in the Prometheus export.
  */
 
@@ -138,18 +139,14 @@ function printerOf(input: Input, plate: MockPlate): [string | null, string] {
 }
 
 /**
- * A spool's grams left × Go's cost per kg (`filament/values.py`), in thousandths of the
- * currency: the stock rows sum them and divide once. None left is worth 0. The grams are
- * exact, as `Decimal(str(grams_left))` reads them (R-T8-9).
+ * A spool's value left (`filament/values.py`): Go's cost of its grams left (`costing.ts`
+ * `costOfUse`); the stock rows sum them and write the sum to the cent. None left is worth 0.
  */
-function milliValue(spool: FilamentSpool): string | null {
+function spoolValue(spool: FilamentSpool): string | null {
   if (spool.grams_left == null) return null
   if (spool.grams_left <= 0) return '0'
   const cost = goCostPerKg(spool)
-  if (cost == null) return null
-  const grams = String(spool.grams_left)
-  const scale = (text: string) => text.split('.')[1]?.length ?? 0
-  return fromScaled(toScaled(cost, scale(cost)) * toScaled(grams, scale(grams)), scale(cost) + scale(grams))
+  return cost == null ? null : costOfUse(cost, spool.grams_left)
 }
 
 const bucketOf = (iso: string, bucket: Bucket) => {
@@ -162,14 +159,14 @@ const bucketOf = (iso: string, bucket: Bucket) => {
 export function inventory(dimension: Dimension, bucket: Bucket, since: string, until: string): S['InventoryMetrics'] {
   const input = metricsInput()
   const { currency } = settings()
-  const stock = new Map<string | null, { label: string; spools: number; grams: number; milli: string | null }>()
+  const stock = new Map<string | null, { label: string; spools: number; grams: number; value: string | null }>()
   for (const spool of input.spools.filter((one) => !one.archived_at)) {
     const [key, label] = keyOf(input, spool, dimension)
-    const row = stock.get(key) ?? { label, spools: 0, grams: 0, milli: null }
+    const row = stock.get(key) ?? { label, spools: 0, grams: 0, value: null }
     row.spools += 1
     row.grams += spool.grams_left ?? 0
-    const milli = milliValue(spool)
-    if (milli != null) row.milli = row.milli == null ? milli : addDecimals(row.milli, milli)
+    const value = spoolValue(spool)
+    if (value != null) row.value = row.value == null ? value : addDecimals(row.value, value)
     stock.set(key, row)
   }
   const used = new Map<string, { bucket: string; key: string | null; label: string; used: number; wasted: number }>()
@@ -222,7 +219,7 @@ export function inventory(dimension: Dimension, bucket: Bucket, since: string, u
       .map((row) => ({ dimension: row.dimension, key: row.key, label: row.label, wasted_g: row.wasted }))
       .sort((a, b) => NON_PRINT.indexOf(a.dimension) - NON_PRINT.indexOf(b.dimension) || b.wasted_g - a.wasted_g || cmp(upper(a.label), upper(b.label))),
     stock: [...stock.entries()]
-      .map(([key, row]) => ({ key, label: row.label, spools: row.spools, grams_left: row.grams, value: row.milli == null ? null : divDecimal(row.milli, '1000', 2) }))
+      .map(([key, row]) => ({ key, label: row.label, spools: row.spools, grams_left: row.grams, value: row.value == null ? null : cents(row.value) }))
       .sort((a, b) => b.grams_left - a.grams_left || cmp(upper(a.label), upper(b.label))),
     consumption: [...used.values()]
       .map((row) => ({ bucket: row.bucket, key: row.key, label: row.label, used_g: row.used, wasted_g: row.wasted }))
@@ -242,17 +239,17 @@ export function inventory(dimension: Dimension, bucket: Bucket, since: string, u
 export function materialNumbers(since: string, until: string): S['MaterialNumberStats'] {
   const input = metricsInput()
   const { currency } = settings()
-  const rows = new Map<string | null, { spools: number; grams: number; used: number; wasted: number; milli: string | null; listed: boolean }>()
+  const rows = new Map<string | null, { spools: number; grams: number; used: number; wasted: number; value: string | null; listed: boolean }>()
   for (const spool of input.spools) {
     const type = input.types.find((one) => one.id === spool.type_id)
     const key = type ? upper(type.code) : null
-    const row = rows.get(key) ?? { spools: 0, grams: 0, used: 0, wasted: 0, milli: null, listed: false }
+    const row = rows.get(key) ?? { spools: 0, grams: 0, used: 0, wasted: 0, value: null, listed: false }
     if (!spool.archived_at) {
       row.spools += 1
       row.grams += spool.grams_left ?? 0
       row.listed = true
-      const milli = milliValue(spool)
-      if (milli != null) row.milli = row.milli == null ? milli : addDecimals(row.milli, milli)
+      const value = spoolValue(spool)
+      if (value != null) row.value = row.value == null ? value : addDecimals(row.value, value)
     }
     for (const plate of input.plates.get(spool.id) ?? []) {
       const at = plate.at.slice(0, 10)
@@ -277,7 +274,7 @@ export function materialNumbers(since: string, until: string): S['MaterialNumber
       grams_left: row.grams,
       used_g: row.used,
       wasted_g: row.wasted,
-      value: row.milli == null ? null : divDecimal(row.milli, '1000', 2),
+      value: row.value == null ? null : cents(row.value),
     })
   }
   return {
@@ -309,10 +306,9 @@ export function costPerKg(url: URL): S['CostCalculation'] | Response {
   if (!Number.isInteger(net) || net < 1 || net > 100_000) return problem('net_weight_g: Input should be from 1 to 100000')
   const withTax = addDecimals(price, tax)
   const total = addDecimals(withTax, shipping)
-  const perKg = (amount: string) => divDecimal(mulDecimal(amount, 1000), String(quantity * net), 4)
-  const cost = perKg(total)
+  const cost = perKg(total, String(quantity), net)
   if (cmpDecimals(cost, '100000000') >= 0) return problem('the cost per kg is more than a cost per kg can hold (10^8)')
-  return { currency: settings().currency, price, tax, shipping, quantity, net_weight_g: net, total, cost_per_kg: cost, price_per_kg: perKg(withTax) }
+  return { currency: settings().currency, price, tax, shipping, quantity, net_weight_g: net, total, cost_per_kg: cost, price_per_kg: perKg(withTax, String(quantity), net) }
 }
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/

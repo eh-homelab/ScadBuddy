@@ -159,11 +159,11 @@ describe('FilamentsEditor (#4250)', () => {
     await screen.findByRole('table', { name: 'Filaments' })
     await user.click(await screen.findByRole('button', { name: 'Import from spools' }))
     const status = await screen.findByRole('status', { name: 'Spool import' })
-    expect(status).toHaveTextContent('Bambu Lab PLA Basic Hot Pink: added at 15.91 per kg')
+    expect(status).toHaveTextContent('Bambu Lab PLA Basic Hot Pink: added at 15.9100 per kg')
     expect(status).toHaveTextContent('Mistletoe Green: skipped, neither its spools, its types nor the default cost gives a price')
     expect(status).toHaveTextContent('Costs by the newest spool')
-    // #9301: a priced type whose spools are all archived gets its row from the type pass.
-    expect(status).toHaveTextContent('Inland PLA Black: added at 14 per kg')
+    // #9301: a priced type whose spools are all archived gets its row from the type pass. Costs are Go's 4-place answers.
+    expect(status).toHaveTextContent('Inland PLA Black: added at 14.0000 per kg')
     await within(screen.getByRole('table', { name: 'Filaments' })).findByText(/Hot Pink/)
     expect((await api.priceBook()).filaments.find((f) => f.colour_name === 'Hot Pink')?.colour).toBe('#F5547C')
   })

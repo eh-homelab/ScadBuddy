@@ -2,7 +2,8 @@ import { HttpResponse, http } from 'msw'
 import { newId } from '../../newId'
 import type { components } from '../../../api/schema'
 import type { FilamentInventorySpool, FilamentInventoryView, FilamentSpool } from '../../../api/types'
-import { cmpDecimals, divDecimal, fromScaled, mulDecimal, toScaled } from '../../../lib/decimal'
+import { addDecimals, cmpDecimals, fromScaled, toScaled } from '../../../lib/decimal'
+import { cents, round4, spoolCost, costOfUse } from '../costing'
 import { parseRgba } from '../../../lib/rgba'
 import { cleanTagUid } from '../../../lib/tagUid'
 // Also a cycle (`handlers.ts` loads every feature): only inside functions.
@@ -491,15 +492,13 @@ function typeView(type: S['SpoolType']): S['SpoolType'] {
 }
 
 /**
- * Go's cost per kg of one spool (#9301, `tools/go/core/internal/costing`), which values a
- * spool's grams left: its own above 0, else its type's above 0, else
- * `filament_default_cost_per_kg` above 0, else none. The mock's test data copies Go's rule;
- * the backend asks Go.
+ * Go's cost per kg of one spool (#9301), which values a spool's grams left: `costing.ts`
+ * `spoolCost` over the spool's, its type's and `filament_default_cost_per_kg`. The backend
+ * asks Go.
  */
 export function goCostPerKg(spool: { cost_per_kg?: string | null; type_id?: string | null }): string | null {
-  const positive = (cost: string | null | undefined) => (cost != null && Number(cost) > 0 ? cost : null)
   const type = spool.type_id ? state.types.find((one) => one.id === spool.type_id) : undefined
-  return positive(spool.cost_per_kg) ?? positive(type?.cost_per_kg) ?? positive(mockSettings().filament_default_cost_per_kg)
+  return spoolCost(spool.cost_per_kg, type?.cost_per_kg, mockSettings().filament_default_cost_per_kg)?.cost ?? null
 }
 
 function view(row: SpoolRow): FilamentSpool {
@@ -858,9 +857,8 @@ function summary(): S['InventorySummary'] {
   return {
     spools: rows.length,
     grams_left: rows.reduce((sum, spool) => sum + grams(spool), 0),
-    value_left: priced.length
-      ? priced.reduce((sum, spool) => sum + (grams(spool) <= 0 ? 0 : (grams(spool) / 1000) * Number(goCostPerKg(spool))), 0).toFixed(2)
-      : null,
+    // Go's cost of each spool's grams left (`costing.ts` `costOfUse`), summed, to the cent.
+    value_left: priced.length ? cents(priced.reduce((sum, spool) => (grams(spool) <= 0 ? sum : addDecimals(sum, costOfUse(goCostPerKg(spool)!, grams(spool)))), '0')) : null,
     value_unknown: false,
     by_material: [...byMaterial.entries()]
       .map(([material, total]) => ({ material, ...total }))
@@ -1742,8 +1740,8 @@ function amsError(errors: readonly number[]): S['AmsError'] | null {
   return { pairs: errors.length, mean_abs_g: sum(errors.map(Math.abs)) / errors.length, bias_g: sum(errors) / errors.length }
 }
 
-/** The cost of `grams` at `perKg`, to the cent as `metrics._money` quantizes it; the mock rounds the grams to whole ones. */
-const costOf = (perKg: string, grams: number) => divDecimal(mulDecimal(perKg, Math.round(grams)), '1000', 2)
+/** Go's cost of `grams` at `perKg` (`costing.ts` `costOfUse`), to the cent as `metrics._money` quantizes it. */
+const costOf = (perKg: string, grams: number) => cents(costOfUse(perKg, grams))
 
 /**
  * `GET /filament/spools/{id}/history` (#6269, `metrics_store.history`): the timeline newest
@@ -3664,13 +3662,14 @@ function spoolSummary(row: SpoolRow): S['FilamentSpoolSummary'] {
   const same = inventoryRows(false).filter(({ spool: other }) =>
     (['material_id', 'subtype_id', 'brand_id', 'rgba'] as const).every((field) => (other.effective?.[field] ?? null) === (effective[field] ?? null)),
   )
-  const cost = goCostPerKg(row)
-  const pricePerG = cost === null ? null : Number((Number(cost) / 1000).toFixed(6))
+  // Go's answer to a use query of the grams left (`costing.ts`): its cost per kg and its cost.
+  const own = goCostPerKg(row)
+  const cost = own === null ? null : round4(own)
   return {
     spool: spool!,
     cost_per_kg: cost,
-    price_per_g: pricePerG,
-    value_left: pricePerG === null || row.grams_left == null ? null : Number((Math.max(row.grams_left, 0) * pricePerG).toFixed(4)),
+    price_per_g: cost === null ? null : Number((Number(cost) / 1000).toFixed(6)),
+    value_left: own === null || row.grams_left == null ? null : Number(costOfUse(own, Math.max(row.grams_left, 0))),
     grams: null,
     grams_cost: null,
     value_unknown: false,

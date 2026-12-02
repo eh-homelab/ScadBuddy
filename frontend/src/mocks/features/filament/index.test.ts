@@ -515,14 +515,14 @@ describe('the filament mocks', () => {
     expect(made.filament_id).toBeNull()
     expect((await api.priceBook()).filaments).toHaveLength(before)
     const imported = (await api.importSpools()).rows.find((row) => row.type_ids?.includes(made.id))
-    expect(imported).toMatchObject({ action: 'created', spool_ids: [], cost_per_kg: '18.5' })
+    expect(imported).toMatchObject({ action: 'created', spool_ids: [], cost_per_kg: '18.5000' })
     const book = await api.priceBook()
     expect(book.filaments.find((row) => row.id === imported?.filament_id)).toMatchObject({
       material: 'PLA',
       brand: 'Bambu Lab',
       colour: '#0086D6',
       alpha: 0x80,
-      cost_per_kg: '18.5',
+      cost_per_kg: '18.5000',
       cost_source: 'import',
       colour_source: 'manual',
     })
