@@ -45,6 +45,7 @@ from scadbuddy.bambuddy.send import (
     _tower_on,
     _tower_value,
     file_tower,
+    plate_filaments,
 )
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import span
@@ -270,7 +271,8 @@ def judge_towers(
     """Each tower of ``laid_out`` (a file as the send lays it out for ``plate``), judged
     as :func:`~scadbuddy.bambuddy.send.towers_within_reach` judges one, but at the size
     and keep-out ``asked`` gives (``None``: the file's own size, ``send.file_tower``, with
-    "No sparse layers" off) and at
+    "No sparse layers" off), for the filaments each plate prints with
+    (``send.plate_filaments``, #8237), and at
     the place ``overrides`` give over the ``template``'s ``print_settings``. Only
     ``plates`` (``None``: all) are judged. A file whose objects, project settings or tower
     places cannot be read has no conflicts: the slicer then says why."""
@@ -285,12 +287,13 @@ def judge_towers(
     bed = _source_bed(settings)
     if places is None or bed is None:
         return TowerCheck()
-    tower = asked or file_tower(settings)
+    stated = asked or file_tower(settings)
     try:
         with span("tower_check.plate_boxes"):
             read = plate_boxes(laid_out)
     except UnreadableObjectsError:
         return TowerCheck()
+    filaments = plate_filaments(laid_out)
     source = PlateGeometry(
         model=None, size=bed, usable=Rect(0, 0, *bed), exclusions=(), extruders=1, height=0
     )
@@ -301,6 +304,7 @@ def judge_towers(
             continue
         if plates is not None and index not in plates:
             continue
+        tower = dataclasses.replace(stated, filaments=filaments.get(index, stated.filaments))
         low, high = read.boxes[index]
         height = float(high[2] - low[2])
         ox, oy = plate_origin(index, read.count, source)

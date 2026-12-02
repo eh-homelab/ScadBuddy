@@ -30,6 +30,7 @@ from scadbuddy.bambuddy.commits import upload_into
 from scadbuddy.bambuddy.copy_leases import CopyLease
 from scadbuddy.bambuddy.errors import NOT_FOUND_PROBLEM, PLATE_FIT_PROBLEM, not_configured
 from scadbuddy.bambuddy.extruders import VOLUME_TYPE
+from scadbuddy.bambuddy.filaments3mf import UnreadableFilamentsError, read_filaments
 from scadbuddy.bambuddy.models import ExternalLink, LibraryFile, LibraryListRow
 from scadbuddy.bambuddy.options import PrintOptions, resolve
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore, LibraryCopy
@@ -708,6 +709,22 @@ def file_tower(settings: dict[str, object]) -> TowerSettings:
     )
 
 
+def plate_filaments(payload: bytes) -> dict[int, int]:
+    """How many filaments each plate of ``payload`` prints with, by plate index, for the
+    plates where that can be read (:func:`~scadbuddy.bambuddy.filaments3mf.read_filaments`
+    ``plate_slots``: each part's extruder, or its object's, and the support filaments).
+    Bambu Studio sizes a plate's prime tower by that plate's own filaments
+    (``Print::extruders`` in ``Print::validate`` and ``estimated_wipe_tower_footprint``,
+    ``src/libslic3r/Print.cpp`` at v02.09.02.62), as Arrange and ``write_plates_3mf`` do
+    (#8237). A plate missing here (a painted part, layer ranges, a file this cannot read)
+    is judged with every filament the file lists (:func:`file_tower`)."""
+    try:
+        slots = read_filaments(io.BytesIO(payload)).plate_slots
+    except UnreadableFilamentsError:
+        return {}
+    return {index: len(used) for index, used in (slots or {}).items() if used}
+
+
 def _inside(low: float, high: float, start: float, end: float) -> float | None:
     """The least shift that brings ``low``..``high`` inside ``start``..``end``, or
     ``None`` when it is wider."""
@@ -825,9 +842,10 @@ def towers_within_reach(
     reach, or that stands on that plate's objects or inside their "No sparse layers"
     keep-out, moved beside those objects by #105's rule (:func:`tower_beside`), else
     unchanged (#4014, #3770). Each tower is the one the slicer builds for its plate's
-    height and the file's settings (:func:`tower_footprint`, :func:`file_tower`, #6735),
-    with the brim it draws (#5545), and with the keep-out and rod band of "No sparse
-    layers" when the print asks for it (``no_sparse_layers``, :attr:`Target.no_sparse_layers`).
+    height and filaments (:func:`plate_filaments`) and the file's settings
+    (:func:`tower_footprint`, :func:`file_tower`, #6735), with the brim it draws (#5545),
+    and with the keep-out and rod band of "No sparse layers" when the print asks for it
+    (``no_sparse_layers``, :attr:`Target.no_sparse_layers`).
 
     An author's file keeps the tower where its printer put it: library file 2440, laid
     out on an A1 mini, has it at x 15, and an H2C's second extruder reaches nothing
@@ -862,7 +880,7 @@ def towers_within_reach(
         towers = [(float(x), float(y)) for x, y in zip(xs, ys, strict=True)]
     except ValueError:
         return payload
-    asked = dataclasses.replace(file_tower(settings), no_sparse_layers=no_sparse_layers)
+    stated = dataclasses.replace(file_tower(settings), no_sparse_layers=no_sparse_layers)
     try:
         # Read within the read budget, model settings included: a library file is
         # untrusted, and one this cannot read keeps its towers (claude-review on #4057).
@@ -870,6 +888,7 @@ def towers_within_reach(
     except UnreadableObjectsError:
         return payload
     boxes, count = read.boxes, read.count
+    filaments = plate_filaments(payload)
     source = PlateGeometry(
         model=None, size=bed, usable=Rect(0, 0, *bed), exclusions=(), extruders=1, height=0
     )
@@ -877,6 +896,7 @@ def towers_within_reach(
     for index, tower in enumerate(towers, start=1):
         if index > count or index not in boxes:
             continue
+        asked = dataclasses.replace(stated, filaments=filaments.get(index, stated.filaments))
         low, high = boxes[index]
         height = float(high[2] - low[2])
         ox, oy = plate_origin(index, count, source)

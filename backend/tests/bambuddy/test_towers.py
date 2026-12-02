@@ -19,6 +19,7 @@ from scadbuddy.bambuddy.send import (
     _laid_out_for,
     _tower_on,
     objects_within_reach,
+    plate_filaments,
     towers_within_reach,
 )
 from scadbuddy.bambuddy.tower_check import tower_check
@@ -280,6 +281,30 @@ def _painted(payload: bytes) -> bytes:
                 data = archive.read(name)
                 changed[name] = re.sub(rb"(<triangle [^/]*)/>", rb'\1 paint_color="8"/>', data)
     return rezipped(payload, changed)
+
+
+def test_each_plate_counts_the_filaments_it_prints_unless_it_is_painted(
+    tmp_path: Path,
+) -> None:
+    """#8237: the slicer sizes a plate's tower by that plate's filaments. A plate whose
+    filaments cannot be read (painting) is left out, and is judged with every filament
+    of the file (``file_tower``)."""
+    colours = ["#D3CFB5", "#27272C", "#FF0000"]
+    body = trimesh.creation.box(extents=(30, 30, 20))
+    eye = trimesh.creation.box(extents=(4, 4, 4))
+    plates = [
+        PlateParts(
+            (ColourPart(1, "Body", colours[0], body), ColourPart(2, "Eye", colours[1], eye)), (1, 2)
+        ),
+        PlateParts((ColourPart(1, "Body", colours[2], body),), (3,)),
+    ]
+    out = tmp_path / "two.3mf"
+    write_plates_3mf(plates, colours, out, thumbnails=None, plate=H2C)
+    payload = out.read_bytes()
+
+    assert plate_filaments(payload) == {1: 2, 2: 1}
+    assert plate_filaments(_painted(payload)) == {}
+    assert plate_filaments(b"not a 3MF") == {}
 
 
 def _clear_of_its_objects(

@@ -109,6 +109,31 @@ def test_a_free_spot_sent_back_is_never_judged_unreachable(tmp_path: Path) -> No
     assert fixed is not None and fixed.conflicts == [] and fixed.fix is None
 
 
+def test_each_plates_tower_is_judged_for_the_filaments_that_plate_prints(
+    tmp_path: Path,
+) -> None:
+    """#8237: Arrange packed a six-colour dollhouse kit, sizing each plate's tower by
+    that plate's colours, as Bambu Studio sizes it (``Print::extruders``). The check
+    sized every tower for all six, said it stood on the objects with no free spot, and
+    "Re-arrange with room for the tower" never cleared it. A 240 x 300 mm wall in two of
+    the six colours leaves room for a two-filament tower only."""
+    colours = ["#D3CFB5", "#27272C", "#FF0000", "#00FF00", "#0000FF", "#FFFF00"]
+    wall = trimesh.creation.box(extents=(240, 300, 20))
+    paper = trimesh.creation.box(extents=(4, 4, 4))
+    plates = [
+        PlateParts(
+            (ColourPart(1, "Wall", colours[0], wall), ColourPart(2, "Paper", colours[1], paper)),
+            (1, 2),
+        )
+    ]
+    out = tmp_path / "kit.3mf"
+    write_plates_3mf(plates, colours, out, thumbnails=None, plate=H2C, prime_tower=True)
+
+    check = tower_check(out.read_bytes(), H2C, choice=None, overrides={}, template={}, plates=None)
+
+    assert check is not None and check.conflicts == [] and check.fix is None
+
+
 def test_the_files_own_no_sparse_layers_is_not_what_the_slice_uses(tmp_path: Path) -> None:
     """The slice loads a process preset, whose ``wipe_tower_no_sparse_layers`` replaces
     the file's, and every BBL process preset states "0" (``fdm_process_common.json``).
