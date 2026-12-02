@@ -74,25 +74,28 @@ static class DeviceMethods
 		var wanted = new JsonArray(message.GetRecords()!.Select(r => (JsonNode)NdefWire.Parse(r)).ToArray()).ToJsonString();
 		var taps = Taps();
 		Action<Tag> onTap = tag => taps.Writer.TryWrite(tag);
+		// #8068: the person's answer to the screen's question about a tag's data. "Keep the tag"
+		// stops the wait for a tap at once, so the call ends overwrite_not_confirmed. It is declared
+		// before the screen, so it is disposed only after the screen and its buttons are gone.
+		var consent = new OverwriteConsent();
+		using var keep = CancellationTokenSource.CreateLinkedTokenSource(call.Token);
 		await using var screen = await CallScreen.Show("Write a tag", "Tap the tag to write on the back of the phone. ScadBuddy never writes a Bambu spool's tag.", call);
 		NfcBridge.Instance.StartCall(onTap);
 		try
 		{
 			string? written = null;
-			// #8068: the UID of the tag whose data the screen asked about. A second tap of it is the
-			// person's word to write over that data.
-			string? overwriteAsked = null;
 			// What the last tap did, for the error at the deadline. A MIFARE Classic tap is refused
 			// on the screen, and the call waits for another tag.
 			var lastTap = DeviceProtocol.WriteTap.None;
 			while (true)
 			{
 				Tag tag;
-				try { tag = await taps.Reader.ReadAsync(call.Token); }
+				try { tag = await taps.Reader.ReadAsync(keep.Token); }
 				catch (OperationCanceledException)
 				{
+					if (consent.Kept && written is null) return DeviceProtocol.Failed(DeviceProtocol.OverwriteKept);
 					if (call.CancelledByPerson) return DeviceProtocol.Failed("cancelled: the person stopped the write on the phone");
-					return DeviceProtocol.Failed(DeviceProtocol.WriteTimedOut(written is not null ? DeviceProtocol.WriteTap.Written : lastTap));
+					return DeviceProtocol.Failed(DeviceProtocol.WriteTimedOut(DeviceProtocol.LastWriteTap(written is not null, consent.Waiting, lastTap)));
 				}
 				if (NfcBridge.IsClassic(tag))
 				{
@@ -103,6 +106,11 @@ static class DeviceMethods
 				var uid = Convert.ToHexString(tag.GetId() ?? []);
 				var tech = NfcBridge.TechOf(tag);
 				var quiet = new CallProgress(call, null);
+				if (written is null && consent.Refuses(uid))
+				{
+					screen.Say("That is another tag. Tap the tag ScadBuddy asked about, or press Keep the tag.");
+					continue;
+				}
 				if (written is null)
 				{
 					lastTap = DeviceProtocol.WriteTap.Lost;
@@ -121,15 +129,29 @@ static class DeviceMethods
 						return DeviceProtocol.Failed(DeviceProtocol.WriteStopped(call.CancelledByPerson, call.Ended));
 					}
 					call.Event(DeviceProtocol.TagFound(uid, tech, 0, 0, backup));
-					// #8068: a tag that holds data is written only after the person taps it again.
-					var holds = DeviceProtocol.WriteGuard(before["records"] as JsonArray ?? new JsonArray(), wanted);
-					if (holds != DeviceProtocol.WriteHolds.None && uid != overwriteAsked)
+					// #8068: a tag that holds data is written only after "Write over it" on this screen,
+					// and then only at a later tap of that tag that still holds the same records.
+					var held = before["records"] as JsonArray ?? new JsonArray();
+					var holds = DeviceProtocol.WriteGuard(held, wanted);
+					var step = consent.Tap(uid, held.ToJsonString(), holds);
+					if (step == DeviceProtocol.OverwriteStep.Kept) return DeviceProtocol.Failed(DeviceProtocol.OverwriteKept);
+					if (step == DeviceProtocol.OverwriteStep.OtherTag)
 					{
-						overwriteAsked = uid;
-						lastTap = DeviceProtocol.WriteTap.Guarded;
-						screen.Say(DeviceProtocol.OverwriteAsk(holds));
+						screen.Say("That is another tag. Tap the tag ScadBuddy asked about, or press Keep the tag.");
 						continue;
 					}
+					if (step == DeviceProtocol.OverwriteStep.Ask)
+					{
+						screen.Ask(DeviceProtocol.OverwriteAsk(holds), yes =>
+						{
+							consent.Answer(yes);
+							if (!yes) keep.Cancel();
+							else screen.Say(DeviceProtocol.OverwriteTapAgain);
+						});
+						continue;
+					}
+					// A tap before the answer: the question stays on the screen.
+					if (step == DeviceProtocol.OverwriteStep.WaitForAnswer) continue;
 					// A write needs time for its read-back: it does not start when too little is left.
 					if (call.Request.Deadline - DateTimeOffset.UtcNow < WriteNeeds)
 						return DeviceProtocol.Failed("timeout: too little time was left to write the tag and read it back");
@@ -292,6 +314,12 @@ sealed class CallScreen : IAsyncDisposable
 
 	public void Say(string text) => MainThread.BeginInvokeOnMainThread(() => page.Status.Text = text);
 
+	/// <summary>
+	/// #8068: shows <paramref name="question"/> with the buttons "Keep the tag" and "Write over it".
+	/// The first press hides them and calls <paramref name="answer"/> once, on the UI thread.
+	/// </summary>
+	public void Ask(string question, Action<bool> answer) => MainThread.BeginInvokeOnMainThread(() => page.Ask(question, answer));
+
 	public async ValueTask DisposeAsync() =>
 		await MainThread.InvokeOnMainThreadAsync(async () =>
 		{
@@ -301,6 +329,9 @@ sealed class CallScreen : IAsyncDisposable
 	sealed class CallPage : ContentPage
 	{
 		readonly Action cancel;
+		readonly Button keepTag = new() { Text = "Keep the tag", IsVisible = false };
+		readonly Button writeOver = new() { Text = "Write over it", IsVisible = false };
+		Action<bool>? answer;
 		public Label Status { get; }
 
 		public CallPage(string title, string text, Action cancel)
@@ -310,13 +341,32 @@ sealed class CallScreen : IAsyncDisposable
 			Status = new Label { Text = text, FontSize = 22, HorizontalTextAlignment = TextAlignment.Center };
 			var stop = new Button { Text = "Cancel" };
 			stop.Clicked += (_, _) => cancel();
+			keepTag.Clicked += (_, _) => Answer(false);
+			writeOver.Clicked += (_, _) => Answer(true);
 			Content = new VerticalStackLayout
 			{
 				Padding = new Thickness(24),
 				Spacing = 32,
 				VerticalOptions = LayoutOptions.Center,
-				Children = { new Label { Text = title, FontSize = 28, HorizontalTextAlignment = TextAlignment.Center }, Status, stop },
+				Children = { new Label { Text = title, FontSize = 28, HorizontalTextAlignment = TextAlignment.Center }, Status, keepTag, writeOver, stop },
 			};
+		}
+
+		public void Ask(string question, Action<bool> onAnswer)
+		{
+			answer = onAnswer;
+			Status.Text = question;
+			keepTag.IsVisible = true;
+			writeOver.IsVisible = true;
+		}
+
+		void Answer(bool yes)
+		{
+			var answered = answer;
+			answer = null;
+			keepTag.IsVisible = false;
+			writeOver.IsVisible = false;
+			answered?.Invoke(yes);
 		}
 
 		protected override bool OnBackButtonPressed()

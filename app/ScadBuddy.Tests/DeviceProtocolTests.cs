@@ -252,13 +252,77 @@ public class DeviceProtocolTests
 	}
 
 	[Fact]
-	public void TheWriteGuardAsksForASecondTapOfTheSameTag()
+	public void TheWriteGuardAsksOnThePhonesScreen()
 	{
 		Assert.Equal(
-			"This tag holds OpenPrintTag data. Its backup is kept. To write over it, lift the tag and tap it again. To keep it, press Cancel.",
+			"This tag holds OpenPrintTag data. Its backup is kept. Write over it, or keep the tag as it is?",
 			DeviceProtocol.OverwriteAsk(DeviceProtocol.WriteHolds.OpenPrintTag));
 		Assert.StartsWith("This tag holds data that the write would replace.", DeviceProtocol.OverwriteAsk(DeviceProtocol.WriteHolds.OtherData));
+		Assert.Equal("overwrite_not_confirmed", DeviceProtocol.CodeOf(DeviceProtocol.OverwriteKept));
 	}
+
+	const string Held = "[{\"recordType\":\"url\"}]";
+	const string Changed = "[{\"recordType\":\"mime\",\"mediaType\":\"application/vnd.openprinttag\"}]";
+
+	[Fact]
+	public void AnOverwriteWritesOnlyTheTagAskedAboutAfterWriteOverIt()
+	{
+		var consent = new OverwriteConsent();
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		Assert.True(consent.Waiting);
+		// A second tap of the same tag is not consent: only the button is.
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		// Another tag is refused, a blank one too, before and after the answer.
+		Assert.True(consent.Refuses("04B2"));
+		Assert.Equal(DeviceProtocol.OverwriteStep.OtherTag, consent.Tap("04B2", "[]", DeviceProtocol.WriteHolds.None));
+		consent.Answer(true);
+		Assert.False(consent.Waiting);
+		Assert.Equal(DeviceProtocol.OverwriteStep.OtherTag, consent.Tap("04B2", "[]", DeviceProtocol.WriteHolds.None));
+		Assert.Equal(DeviceProtocol.OverwriteStep.Write, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+	}
+
+	[Fact]
+	public void KeepTheTagEndsTheWrite()
+	{
+		var consent = new OverwriteConsent();
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		consent.Answer(false);
+		Assert.True(consent.Kept);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Kept, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		// A later answer does not undo it.
+		consent.Answer(true);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Kept, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+	}
+
+	[Fact]
+	public void ATagThatChangedAfterTheAnswerIsAskedAboutAgain()
+	{
+		var consent = new OverwriteConsent();
+		consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData);
+		consent.Answer(true);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, consent.Tap("04A1", Changed, DeviceProtocol.WriteHolds.OpenPrintTag));
+		Assert.True(consent.Waiting);
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, consent.Tap("04A1", Changed, DeviceProtocol.WriteHolds.OpenPrintTag));
+	}
+
+	[Fact]
+	public void ATagThatHoldsNoDataIsWrittenWithNoQuestion()
+	{
+		var consent = new OverwriteConsent();
+		// An answer with no question open changes nothing.
+		consent.Answer(false);
+		Assert.False(consent.Kept);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Write, consent.Tap("04A1", "[]", DeviceProtocol.WriteHolds.None));
+		Assert.False(consent.Waiting);
+		Assert.False(consent.Refuses("04B2"));
+	}
+
+	[Theory]
+	[InlineData(false, false, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Lost)]
+	[InlineData(false, true, DeviceProtocol.WriteTap.Classic, DeviceProtocol.WriteTap.Guarded)]
+	[InlineData(true, true, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Written)]
+	public void AWriteAtItsDeadlineNamesAnOpenQuestion(bool written, bool waiting, DeviceProtocol.WriteTap last, DeviceProtocol.WriteTap expected) =>
+		Assert.Equal(expected, DeviceProtocol.LastWriteTap(written, waiting, last));
 
 	[Theory]
 	[InlineData(true, true, "cancelled")]

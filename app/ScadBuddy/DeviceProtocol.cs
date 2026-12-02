@@ -383,8 +383,25 @@ public static partial class DeviceProtocol
 	public static string? UnsentRead(bool classic, string? lostError) =>
 		lostError is null || classic ? null : "tag_lost: the tag moved before its records were read";
 
-	/// <summary>The last tap an nfc.write saw before its deadline. <c>Guarded</c>: a tag that holds data, not tapped again (#8068).</summary>
+	/// <summary>The last tap an nfc.write saw before its deadline. <c>Guarded</c>: the screen asked whether to write over a tag's data, and the person did not say yes (#8068).</summary>
 	public enum WriteTap { None, Classic, Lost, Written, Guarded }
+
+	/// <summary>
+	/// #8068: what an nfc.write does with one tap (<see cref="OverwriteConsent.Tap"/>). <c>Write</c>
+	/// writes it; <c>Ask</c> shows the question; <c>WaitForAnswer</c> and <c>OtherTag</c> write
+	/// nothing and wait for the next tap; <c>Kept</c> ends the call <see cref="OverwriteKept"/>.
+	/// </summary>
+	public enum OverwriteStep { Write, Ask, WaitForAnswer, OtherTag, Kept }
+
+	/// <summary>The tap an nfc.write names at its deadline: an open question, not yet answered with "Write over it", is <c>Guarded</c>.</summary>
+	public static WriteTap LastWriteTap(bool written, bool waiting, WriteTap last) =>
+		written ? WriteTap.Written : waiting ? WriteTap.Guarded : last;
+
+	/// <summary>The error of an nfc.write that the person stopped with "Keep the tag".</summary>
+	public const string OverwriteKept = "overwrite_not_confirmed: the person chose to keep the tag's data on the phone; nothing was written";
+
+	/// <summary>What the phone's screen says after "Write over it".</summary>
+	public const string OverwriteTapAgain = "Lift the tag and tap the same tag again to write it.";
 
 	/// <summary>What an nfc.write would replace on a tag (#8068).</summary>
 	public enum WriteHolds { None, OpenPrintTag, OtherData }
@@ -409,16 +426,16 @@ public static partial class DeviceProtocol
 		return openPrintTag ? WriteHolds.OpenPrintTag : WriteHolds.OtherData;
 	}
 
-	/// <summary>What the phone's screen says when a tag holds data: the person taps the same tag again to write over it.</summary>
+	/// <summary>The question the phone's screen asks, with the buttons "Write over it" and "Keep the tag", when a tag holds data.</summary>
 	public static string OverwriteAsk(WriteHolds holds) =>
 		(holds == WriteHolds.OpenPrintTag ? "This tag holds OpenPrintTag data." : "This tag holds data that the write would replace.") +
-		" Its backup is kept. To write over it, lift the tag and tap it again. To keep it, press Cancel.";
+		" Its backup is kept. Write over it, or keep the tag as it is?";
 
 	/// <summary>The error of an nfc.write whose deadline came: what its last tap was says why.</summary>
 	public static string WriteTimedOut(WriteTap last) => last switch
 	{
 		WriteTap.Written => "no_read_back: the tag was written, but not read back before the deadline",
-		WriteTap.Guarded => "overwrite_not_confirmed: the tag holds data, and the person did not tap it again to write over it; nothing was written",
+		WriteTap.Guarded => "overwrite_not_confirmed: the tag holds data, and the person did not choose to write over it on the phone; nothing was written",
 		WriteTap.Classic => "bambu_tag: the last tag tapped was MIFARE Classic, such as a Bambu spool's; ScadBuddy never writes one",
 		WriteTap.Lost => "tag_lost: the tag moved before it was written",
 		_ => "no_tag: no tag was tapped before the deadline",
@@ -542,6 +559,76 @@ public sealed class CatchUpGate
 			if (again) { again = false; return true; }
 			running = false;
 			return false;
+		}
+	}
+}
+
+/// <summary>
+/// #8068: the person's consent to an nfc.write over a tag's data. Only the button "Write over it"
+/// on the call's screen is consent; a second tap is not, so a tag that leaves the field and comes
+/// back is never written by chance. Once the screen asked about a tag, every other tag is refused,
+/// and the tag asked about is written only after "Write over it" and only while it holds the
+/// records the person was asked about. "Keep the tag" ends the call. The screen's buttons answer on
+/// the UI thread while the call's loop taps on another, so every member takes the lock.
+/// </summary>
+public sealed class OverwriteConsent
+{
+	readonly object gate = new();
+	string? askedUid, askedRecords;
+	bool confirmed, kept;
+
+	/// <summary>True while the screen asks and the person has not answered "Write over it".</summary>
+	public bool Waiting
+	{
+		get { lock (gate) return askedUid is not null && !confirmed && !kept; }
+	}
+
+	/// <summary>True once the person answered "Keep the tag".</summary>
+	public bool Kept
+	{
+		get { lock (gate) return kept; }
+	}
+
+	/// <summary>True when the screen asked about another tag than <paramref name="uid"/>: the call reads nothing of it.</summary>
+	public bool Refuses(string uid)
+	{
+		lock (gate) return askedUid is not null && uid != askedUid;
+	}
+
+	/// <summary>
+	/// The step for a tap of <paramref name="uid"/> whose records (as JSON) are
+	/// <paramref name="records"/> and hold <paramref name="holds"/> (<see cref="DeviceProtocol.WriteGuard"/>).
+	/// </summary>
+	public DeviceProtocol.OverwriteStep Tap(string uid, string records, DeviceProtocol.WriteHolds holds)
+	{
+		lock (gate)
+		{
+			if (kept) return DeviceProtocol.OverwriteStep.Kept;
+			if (askedUid is null)
+			{
+				if (holds == DeviceProtocol.WriteHolds.None) return DeviceProtocol.OverwriteStep.Write;
+				(askedUid, askedRecords) = (uid, records);
+				return DeviceProtocol.OverwriteStep.Ask;
+			}
+			if (uid != askedUid) return DeviceProtocol.OverwriteStep.OtherTag;
+			if (records != askedRecords)
+			{
+				// The tag changed since the question: the answer was about other data.
+				(askedRecords, confirmed) = (records, false);
+				return holds == DeviceProtocol.WriteHolds.None ? DeviceProtocol.OverwriteStep.Write : DeviceProtocol.OverwriteStep.Ask;
+			}
+			return confirmed ? DeviceProtocol.OverwriteStep.Write : DeviceProtocol.OverwriteStep.WaitForAnswer;
+		}
+	}
+
+	/// <summary>The person's answer: true is "Write over it", false is "Keep the tag". With no open question, or after "Keep the tag", it changes nothing.</summary>
+	public void Answer(bool yes)
+	{
+		lock (gate)
+		{
+			if (askedUid is null || kept) return;
+			if (yes) confirmed = true;
+			else kept = true;
 		}
 	}
 }
