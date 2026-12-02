@@ -28,18 +28,17 @@ const ABSOLUTE =
   /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
 
 function addUnit(d: Date, sign: number, n: number, unit: string): Date {
-  const out = new Date(d)
   const k = sign * n
   switch (unit) {
     case 's':
-      out.setSeconds(out.getSeconds() + k)
-      break
+      return new Date(d.getTime() + k * 1000)
     case 'm':
-      out.setMinutes(out.getMinutes() + k)
-      break
+      return new Date(d.getTime() + k * 60_000)
     case 'h':
-      out.setHours(out.getHours() + k)
-      break
+      return new Date(d.getTime() + k * 3_600_000)
+  }
+  const out = new Date(d)
+  switch (unit) {
     case 'd':
       out.setDate(out.getDate() + k)
       break
@@ -47,11 +46,15 @@ function addUnit(d: Date, sign: number, n: number, unit: string): Date {
       out.setDate(out.getDate() + 7 * k)
       break
     case 'M':
-      out.setMonth(out.getMonth() + k)
+    case 'y': {
+      const day = out.getDate()
+      out.setDate(1)
+      if (unit === 'M') out.setMonth(out.getMonth() + k)
+      else out.setFullYear(out.getFullYear() + k)
+      const last = new Date(out.getFullYear(), out.getMonth() + 1, 0).getDate()
+      out.setDate(Math.min(day, last))
       break
-    case 'y':
-      out.setFullYear(out.getFullYear() + k)
-      break
+    }
   }
   return out
 }
@@ -88,14 +91,17 @@ export function resolveTime(text: string, now: Date, edge: 'from' | 'to'): Date 
   }
   const abs = ABSOLUTE.exec(s)
   if (!abs) return null
-  const [, y, mo, da, h] = abs
-  let d: Date
+  const [, y, mo, da, h, mi, sec, zone] = abs
+  let d = new Date(Number(y), Number(mo) - 1, Number(da))
+  if (d.getMonth() !== Number(mo) - 1 || d.getDate() !== Number(da)) return null
   if (h === undefined) {
-    d = new Date(Number(y), Number(mo) - 1, Number(da))
-    if (d.getMonth() !== Number(mo) - 1) return null
     if (edge === 'to') d = roundTo(d, 'd', 'to')
-  } else {
+  } else if (Number(h) > 23 || Number(mi) > 59 || Number(sec ?? 0) > 59) {
+    return null
+  } else if (zone) {
     d = new Date(s.replace(' ', 'T'))
+  } else {
+    d = new Date(Number(y), Number(mo) - 1, Number(da), Number(h), Number(mi), Number(sec ?? 0))
   }
   return Number.isNaN(d.getTime()) ? null : d
 }
@@ -118,16 +124,16 @@ const sideFormat = new Intl.DateTimeFormat('en-US', {
   hour12: false,
 })
 
-function sideLabel(text: string): string {
+function sideLabel(text: string, edge: 'from' | 'to'): string {
   if (RELATIVE.test(text.trim())) return text
-  const d = resolveTime(text, new Date(), 'from')
+  const d = resolveTime(text, new Date(), edge)
   return d ? sideFormat.format(d) : text
 }
 
 export function rangeLabel(range: TimeRange): string {
   const quick = QUICK_RANGES.find((q) => q.from === range.from && q.to === range.to)
   if (quick) return quick.label
-  return `${sideLabel(range.from)} to ${sideLabel(range.to)}`
+  return `${sideLabel(range.from, 'from')} to ${sideLabel(range.to, 'to')}`
 }
 
 export function shiftRange(range: TimeRange, direction: -1 | 1, now: Date): TimeRange {

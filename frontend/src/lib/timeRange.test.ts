@@ -58,6 +58,27 @@ describe('resolveTime', () => {
   })
 })
 
+describe('resolveTime calendar edges', () => {
+  it('clamps month and year steps to the last day', () => {
+    expect(resolveTime('now-1M', new Date(2026, 2, 31, 12), 'from')).toEqual(new Date(2026, 1, 28, 12))
+    expect(resolveTime('now-1y', new Date(2028, 1, 29, 12), 'from')).toEqual(new Date(2027, 1, 28, 12))
+  })
+
+  it('steps hours by elapsed time in any zone', () => {
+    expect(resolveTime('now-6h', now, 'from')?.getTime()).toBe(now.getTime() - 6 * 3600e3)
+    expect(resolveTime('now+90m', now, 'to')?.getTime()).toBe(now.getTime() + 90 * 60e3)
+  })
+
+  it('rejects an absolute time that would roll over', () => {
+    expect(resolveTime('2026-02-31 09:00', now, 'from')).toBeNull()
+    expect(resolveTime('2026-12-01T24:00', now, 'from')).toBeNull()
+  })
+
+  it('labels a date-only end at the end of its day', () => {
+    expect(rangeLabel({ from: 'now-1h', to: '2026-12-01' })).toBe('now-1h to Dec 1, 23:59')
+  })
+})
+
 describe('resolveRange', () => {
   it('returns ISO strings', () => {
     expect(resolveRange({ from: 'now-1h', to: 'now' }, now)).toEqual({
