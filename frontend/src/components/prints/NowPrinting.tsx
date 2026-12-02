@@ -192,13 +192,8 @@ function JobStatus({ printer }: { printer: PrinterNow }) {
 }
 
 /**
- * #981 — the printer's live camera, with what it is printing beside it. #7330 — a printer
- * with `camera_live` plays the live view ({@link LivePlayer}), with its feed states and
- * Reconnect beside it. Any other's stream is Bambuddy's MJPEG through ScadBuddy, open only while this dialog is: closing it drops
- * the image, which ends the request and so Bambuddy's stream. A stream that is refused
- * or fails falls back to a snapshot with Refresh. One that stalls mid-stream is ended
- * cleanly by the backend, which browsers do not report as an error, so it keeps its
- * last frame; Close and reopen to try again. Read only.
+ * #981 — a dialog with the printer's camera ({@link PrinterCamera}) and what it is
+ * printing beside it. Closing it unmounts the camera. Read only.
  */
 function CameraDialog({ printer, onClose }: { printer: PrinterNow | null; onClose: () => void }) {
   return (

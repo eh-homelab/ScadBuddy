@@ -18,11 +18,12 @@ export function canShowCamera(card: NowCard): boolean {
 }
 
 /**
- * The printer's live camera: the live view ({@link LivePlayer}) when it has `camera_live`,
- * else Bambuddy's MJPEG through ScadBuddy. Keyed per printer, so another printer's camera
- * starts live, never in the last one's snapshot mode (which would fetch a snapshot first).
- * `aside` is what the caller shows beside the image; the live view adds its feed states
- * and Reconnect below it.
+ * The printer's camera: the live view ({@link LivePlayer}) when it has `camera_live`, else
+ * Bambuddy's MJPEG through ScadBuddy. Keyed per printer, so another printer's camera
+ * starts live rather than in the last one's snapshot mode.
+ * `aside` is optional and shows beside the image. A live printer also gets a column with
+ * its feed states and Reconnect, below `aside`, whether or not `aside` is given. For the
+ * stream alone, use {@link CameraStream}.
  */
 export function PrinterCamera({ printer, aside }: { printer: PrinterNow; aside?: ReactNode }) {
   if (printer.camera_live) return <CameraLive key={printer.id} printer={printer} aside={aside} />

@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils'
 
 type HmsError = NonNullable<PrinterNow['hms']>[number]
 
-/** One HMS error: its text, and its code. The one place that shows an error's text. */
+/** One HMS error: its text, and its code. A list's items render through this. */
 export function HmsErrorItem({ error }: { error: HmsError }) {
   return (
     <>
