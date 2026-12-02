@@ -389,6 +389,14 @@ class PrintRunStore:
         left, or records a stop already, is left as it is. ``None`` for no such run."""
         return await asyncio.to_thread(self._record_lan_stopped, run_id, stopped)
 
+    async def record_clear_said(self, run_id: str, starts: int) -> PrintRun | None:
+        """Record that the plate of a native run waiting for a clear was said clear after
+        its ``starts``-th print (#9155, ``lan_clear_said``), and announce it: every read
+        then says the next print starts, before the sequence's next record. A run that no
+        longer waits for that clear (it started more, stopped, or no longer waits) is left
+        as it is. ``None`` for no such run."""
+        return await asyncio.to_thread(self._record_clear_said, run_id, starts)
+
     async def running_for(self, output_id: str) -> list[PrintRun]:
         """The output's runs that may still read a slice of it, newest first (#4312
         re-review I-a): those still ``running``, and a succeeded native run with prints
@@ -620,6 +628,34 @@ class PrintRunStore:
             ).fetchone()
             assert updated is not None  # the row is locked
             _release_run_files(conn, run_id)
+            run = PrintRun.model_validate(updated)
+            self._announce(conn, run, slug, updated)
+            return run
+
+    def _record_clear_said(self, run_id: str, starts: int) -> PrintRun | None:
+        with self._pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                f"SELECT {_COLUMNS}, slug FROM print_runs WHERE id = %s FOR UPDATE", (run_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            slug = row.pop("slug") or ""
+            run = PrintRun.model_validate(row)
+            result = run.result
+            if (
+                run.status != "succeeded"
+                or result is None
+                or not result.lan_awaiting_clear
+                or result.lan_stopped is not None
+                or len(result.lan) != starts
+            ):
+                return run
+            value = result.model_copy(update={"lan_awaiting_clear": False, "lan_clear_said": True})
+            updated = conn.execute(
+                f"UPDATE print_runs SET result = %s WHERE id = %s RETURNING {_COLUMNS}",
+                (Jsonb(value.model_dump(mode="json")), run_id),
+            ).fetchone()
+            assert updated is not None  # the row is locked
             run = PrintRun.model_validate(updated)
             self._announce(conn, run, slug, updated)
             return run

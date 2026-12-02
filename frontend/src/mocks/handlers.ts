@@ -79,6 +79,7 @@ import {
 } from '../lib/modelFolder'
 import { resolveOptions } from '../lib/printOptions'
 import { keychainGlb } from './glb'
+import { pictureResponse } from './picture'
 import { aiPluginHandlers, resetAiPluginMocks } from './aiPlugins'
 import { choicesView } from './choices'
 import { normalisePresetText } from '../lib/presetName'
@@ -149,7 +150,7 @@ const state = {
   /** A duplicate's copy by its `Idempotency-Key`: a re-send gets the first answer, as from the API. */
   duplicates: new Map<string, ModelSummary>(),
   /** #470 — the print runs `POST /print/outputs/:id/run` answered, by id. */
-  printRuns: new Map<string, PrintRun>(),
+  printRuns: new Map<string, PrintRun>([[fixtures.printedRun.id, structuredClone(fixtures.printedRun)]]),
   schemas: { ...fixtures.schemas },
   outputs: [...fixtures.outputs] as Output[],
   sources: {
@@ -162,7 +163,7 @@ const state = {
   presets: structuredClone(fixtures.presets) as Record<string, ParamPreset[]>,
   settings: structuredClone(fixtures.settings) as Settings,
   printOptions: structuredClone(fixtures.printOptions) as PrintOptionsState,
-  jobs: new Map<string, Job>(),
+  jobs: new Map<string, Job>([[fixtures.renderedJob.id, structuredClone(fixtures.renderedJob)]]),
   /** spec 2026-09-27 §7 — what each arrange job was built from, read when it is saved. */
   arranged: new Map<string, { sources: string[]; manifest: ManifestObject[] }>(),
   /** #902 — finished re-renders a read has seen once: the next read attaches them. */
@@ -326,7 +327,7 @@ export function resetMockState(): void {
   resetMcpOidcMock()
   state.models = fixtures.models.map((m) => ({ ...m }))
   state.duplicates.clear()
-  state.printRuns = new Map()
+  state.printRuns = new Map([[fixtures.printedRun.id, structuredClone(fixtures.printedRun)]])
   state.schemas = { ...fixtures.schemas }
   state.outputs = fixtures.outputs.map((o) => ({ ...o }))
   state.sources = {
@@ -338,6 +339,7 @@ export function resetMockState(): void {
   state.settings = structuredClone(fixtures.settings)
   state.printOptions = structuredClone(fixtures.printOptions)
   state.jobs.clear()
+  state.jobs.set(fixtures.renderedJob.id, structuredClone(fixtures.renderedJob))
   state.arranged.clear()
   state.backfillsSeen.clear()
   state.lastArrange = null
@@ -2127,6 +2129,9 @@ export const handlers = [
     })
   }),
 
+  // A model's thumbnail: a picture for every model.
+  http.get(`${base}/models/:slug/thumbnail`, () => pictureResponse()),
+
   // #624 — the strip's small copy: the image, or a video's poster (404 with none).
   http.get(`${base}/models/:slug/media/:id/thumbnail`, ({ params }) => {
     const slug = String(params['slug'])
@@ -3029,6 +3034,13 @@ export const handlers = [
     })
   }),
 
+  // A job's preview from a named view: a picture once the job has geometry.
+  http.get(`${base}/jobs/:id/views/:view`, ({ params }) => {
+    const job = state.jobs.get(String(params['id']))
+    if (!job || !job.bbox_mm) return problem(404, 'Preview not ready')
+    return pictureResponse()
+  }),
+
   // #1289 — the per-colour breakdown: a placeholder image, with the legend in the
   // route's headers as the backend sends it (a near-square grid, render/thumbnail.py).
   http.get(`${base}/jobs/:id/colours.png`, ({ params }) => {
@@ -3354,7 +3366,9 @@ export const handlers = [
       if (!fixtures.prints.some((p) => String(p.archive_id) === params['archiveId'])) {
         return problem(404, 'Not Found', `archive ${String(params['archiveId'])} is not a print of any ScadBuddy output`)
       }
-      return HttpResponse.arrayBuffer(mediaBytes('', '', 'image'), { headers: { 'Content-Type': 'image/png' } })
+      return path === 'photos/:name'
+        ? HttpResponse.arrayBuffer(mediaBytes('', '', 'image'), { headers: { 'Content-Type': 'image/png' } })
+        : pictureResponse()
     }),
   ),
 
@@ -3593,6 +3607,7 @@ export const handlers = [
           ? []
           : mockRackPicks(body.rack_position ?? null, [body.plate_id ?? 1]),
       lan_awaiting_clear: false,
+      lan_clear_said: false,
       // #5627 — the settings per slot the copy was laid out with, for the print record.
       part_settings: body.part_settings ?? null,
     } satisfies PrintRunResult
@@ -3621,7 +3636,8 @@ export const handlers = [
   }),
 
   // #4942, #4939 — a native run's prints still to start, as `api/printing.py` answers:
-  // 202 with the run as read, and the change recorded as its sequence would record it.
+  // 202, and the change recorded as its sequence would record it. A plate-cleared answers
+  // the run with the clear recorded (#9155, `lan_clear_said`); a stop, the run as read.
   http.post(`${base}/print/runs/:id/:action`, ({ params }) => {
     const action = String(params['action'])
     if (action !== 'stop' && action !== 'plate-cleared') return undefined
@@ -3637,9 +3653,10 @@ export const handlers = [
     const next =
       action === 'stop'
         ? { ...result, lan_awaiting_clear: false, lan_stopped: { stage: 'cancelled' as const, message: 'The run was stopped, so the plates still to print were not started.' } }
-        : { ...result, lan_awaiting_clear: false }
-    state.printRuns.set(run.id, { ...run, result: next })
-    return HttpResponse.json(run, { status: 202 })
+        : { ...result, lan_awaiting_clear: false, lan_clear_said: true }
+    const recorded = { ...run, result: next }
+    state.printRuns.set(run.id, recorded)
+    return HttpResponse.json(action === 'stop' ? run : recorded, { status: 202 })
   }),
 
   /**

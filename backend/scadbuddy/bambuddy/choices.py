@@ -58,6 +58,7 @@ from scadbuddy.library.outputs import OutputMeta, OutputStore
 from scadbuddy.library.settings_store import ModelPrintChoices, StoredSettings
 from scadbuddy.printers.hot_path import native_backends
 from scadbuddy.printers.models import PrinterRow
+from scadbuddy.printers.virtual_dispatch import VirtualTarget, virtual_targets
 from scadbuddy.rack.usage import RackUsage, record_seen
 from scadbuddy.render.plate import bed_types_for
 from scadbuddy.slicing.catalogue import catalogue_for
@@ -150,6 +151,10 @@ class ChoicesView(BaseModel):
     #: #3823 — every other physical registry printer, with why a run on it is not native
     #: (`print_run.lan_block`): the dialog says what a LAN-only one lacks, never guessing.
     lan_blocked: list[LanBlock] = Field(default_factory=list)
+    #: #9494 — Bambuddy's virtual printers a print can be handed to, while Bambuddy is
+    #: set up: each one Bambuddy lists as enabled and running, with why a run cannot be
+    #: handed to it when it cannot (`printers/virtual_dispatch.py`).
+    virtual_printers: list[VirtualTarget] = Field(default_factory=list)
 
 
 def filament_presets_by_size(catalogue: Catalogue) -> dict[str, list[FilamentPresetOption]]:
@@ -548,11 +553,21 @@ async def with_lan_printers(
 ) -> ChoicesView:
     """``view`` with the registry printers a run would reach over the LAN (#3818), and
     why each other one is not reached (#3823). The registry is read on every backend:
-    on Bambuddy's no row is native, and the backends are among the reasons."""
+    on Bambuddy's no row is native, and the backends are among the reasons. While
+    Bambuddy is set up, also Bambuddy's virtual printers, each with why a print cannot
+    be handed to it when it cannot (#9494), the backends among the reasons."""
     if printers is None:
         return view
     try:
         rows, blocked = await lan_reach(settings, printers.store, printers.reports)
+        virtual = (
+            virtual_targets(
+                await asyncio.to_thread(printers.store.list),
+                native=native_backends(settings),
+            )
+            if settings.bambuddy_url
+            else []
+        )
     except Exception as unread:
         if native_backends(settings):
             raise
@@ -562,7 +577,9 @@ async def with_lan_printers(
             "could not read the registry to say why", extra={"error": type(unread).__name__}
         )
         return view
-    return view.model_copy(update={"lan_printers": rows, "lan_blocked": blocked})
+    return view.model_copy(
+        update={"lan_printers": rows, "lan_blocked": blocked, "virtual_printers": virtual}
+    )
 
 
 @asynccontextmanager

@@ -482,8 +482,8 @@ function Editor({ printer, onClose }: { printer: PrinterRow; onClose: () => void
  * each registry printer's machine rate: what a print-hour costs on it, from its maintenance,
  * wear parts, power and depreciation, with each part of the sum. A slice quote is priced at
  * the rate of the printer it sliced for, and keeps it. A printer with no inputs is priced
- * at the price book's machine rate. Bambuddy's virtual printers are not print targets
- * (#4747), so they are not listed.
+ * at the price book's machine rate. Bambuddy's virtual printers are not listed: a print on
+ * one is planned, and a quote priced, on the printer it forwards to (#9494).
  */
 export function MachineRates() {
   const printers = useAsync(() => api.listPrinters(), [])

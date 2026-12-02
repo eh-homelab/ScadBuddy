@@ -9,7 +9,7 @@ import { CHIP, shownChips } from './filterChips'
 /**
  * #4249 — the records pages' filters (spec 2026-10-18 §9): chip groups, selects and a
  * search field, extracted from the Activity filters so the orders and customers pages
- * share them. `ActivityFilters` composes the same parts around its facets.
+ * share them.
  */
 
 export function Count({ count }: { count: number | null | undefined }) {

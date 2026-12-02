@@ -142,8 +142,8 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
 
   `ChatContinue(r)` is `r` as a `fleetchat.Continuer`, the send of `POST /api/continue`
   (#8693): core's `POST …/fleet/continue` with the target alone (`{"all": true}`,
-  `{"machine_id"}` or `{"session_id"}`), which answers who was told
-  (`[{session_id, seq}]`). Core writes the text. A 404 `unknown-machine` or
+  `{"machine_id"}` or `{"session_id"}`), which starts the target's workflow and answers at
+  once (`{workflow_id, sessions}`, #9633). Core writes the text. A 404 `unknown-machine` or
   `unknown-session` is `fleetchat.ErrUnknownTarget`, a 422 `fleetchat.ErrBadContinueTarget`,
   and a 429 `continue-too-soon` a `*fleetchat.TooSoonError` with core's `retry_at`.
 
@@ -266,10 +266,11 @@ and a continue carries no text. The reads take no body; `/api/sessions` takes no
 login, refresh token or email, or a token-shaped value). `POST /api/continue` (spec §6.8)
 takes a JSON body with exactly one target, `{"all": true}`, `{"machine_id"}` or
 `{"session_id"}`, and no other field (422), and no query parameter (400). It never takes
-text: core sends its own fixed text, and allows each target once a minute across every
-replica (429 with `Retry-After` and `retry_at`); a continue that told no session does not
-count. An unknown machine or session is a 404. It
-answers `{"told": [{session_id, seq}]}`. A machine's own continue after a rotation is
+text: core sends its own fixed text from one Temporal workflow per target, which allows each
+target once a minute across every replica (429 with `Retry-After` and `retry_at`); a continue
+that told no session does not count. An unknown machine or session is a 404. It answers as
+soon as core started the send, `{"workflow_id", "sessions"}`: the sessions it tells (#9633;
+`tools/go/core/README.md`, area `fleet`). A machine's own continue after a rotation is
 core's (#7990).
 
 | Flag | Environment | Default |

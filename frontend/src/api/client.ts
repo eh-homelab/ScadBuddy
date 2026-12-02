@@ -363,6 +363,9 @@ export type ThumbnailKeyed = Pick<
   'slug' | 'version' | 'thumbnail_source' | 'thumbnail_output_id' | 'thumbnail_preview_id'
 >
 
+/** `backend/scadbuddy/render/thumbnail.py` `ViewName`: the views `GET /jobs/{id}/views/{view}.png` draws. */
+export type JobView = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom'
+
 /** #1289 — `GET /jobs/{id}/colours.png`: tile `i` shows where `colours[i]` goes. */
 export interface ColourBreakdown {
   image: Blob
@@ -1976,6 +1979,9 @@ export const api = {
 
   previewUrl: (jobId: string) => `${API_BASE}/jobs/${seg(jobId)}/preview.glb`,
 
+  /** The job's preview drawn from a named view (`GET /jobs/{id}/views/{view}.png`), at the route's own size. */
+  jobViewUrl: (jobId: string, view: JobView = 'iso') => `${API_BASE}/jobs/${seg(jobId)}/views/${view}.png`,
+
   /**
    * #1289 — the job drawn once per colour (`GET /jobs/{id}/colours.png`): the grid, and
    * its tiles' colours row by row with the grid's width, from the route's own headers.
@@ -2241,6 +2247,8 @@ export const api = {
     file: File,
     caption: string,
     onProgress?: (fraction: number) => void,
+    /** #9558 — the print's run it shows; left out, the backend takes the newest. */
+    runId?: number,
   ): Promise<PrintAttachment> =>
     uploadForm<PrintAttachment>(
       `/prints/${archiveId}/attachments`,
@@ -2248,6 +2256,7 @@ export const api = {
         const body = new FormData()
         body.append('file', file)
         if (caption) body.append('caption', caption)
+        if (runId !== undefined) body.append('run_id', String(runId))
         return body
       },
       onProgress,
@@ -2258,6 +2267,13 @@ export const api = {
     command<PrintAttachment>(`/prints/${archiveId}/attachments/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ caption }),
+    }),
+
+  /** #9558 — moves the attachment to another of the print's runs; null for none. */
+  movePrintAttachment: (archiveId: number, id: number, runId: number | null) =>
+    command<PrintAttachment>(`/prints/${archiveId}/attachments/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ run_id: runId }),
     }),
 
   deletePrintAttachment: (archiveId: number, id: number) =>
@@ -2760,9 +2776,10 @@ export const api = {
   },
   /** The activity list, newest first, a page at a time; `cursor` is the last page's
    * `next_cursor`. A `kind` or `status` of several comma-joined values is sent repeated. */
-  listActivity: (query: ActivityQuery, page: { cursor?: string | null; limit?: number } = {}) => {
+  /** `page.now` is the instant a relative range is read at; a later page passes its first page's. */
+  listActivity: (query: ActivityQuery, page: { cursor?: string | null; limit?: number; now?: Date } = {}) => {
     const search = new URLSearchParams()
-    for (const [key, value] of Object.entries(apiParams(query))) {
+    for (const [key, value] of Object.entries(apiParams(query, page.now))) {
       if (key === 'kind' || key === 'status') {
         for (const one of splitList(value)) search.append(key, one)
       } else search.set(key, value)
@@ -2772,8 +2789,13 @@ export const api = {
     const suffix = search.size > 0 ? `?${search.toString()}` : ''
     return request<ActivityPage>(`/activity${suffix}`)
   },
-  activityFacets: (since?: string) =>
-    request<ActivityFacets>(`/activity/facets${since ? `?since=${encodeURIComponent(since)}` : ''}`),
+  activityFacets: (range: { since?: string; until?: string } = {}) => {
+    const search = new URLSearchParams()
+    if (range.since) search.set('since', range.since)
+    if (range.until) search.set('until', range.until)
+    const suffix = search.size > 0 ? `?${search.toString()}` : ''
+    return request<ActivityFacets>(`/activity/facets${suffix}`)
+  },
   getActivity: (id: string, advanced: boolean) =>
     request<ActivityDetail>(`/activity/${seg(id)}${advanced ? '?advanced=1' : ''}`),
 
@@ -3376,6 +3398,8 @@ export const api = {
     command<LibraryFolderDeleteResult>(`/print/library/folders/${folderId}/delete`, { method: 'POST' }),
 
   libraryThumbnailUrl: (fileId: number) => `${API_BASE}/print/library/${fileId}/thumbnail`,
+  /** A Bambuddy archive's thumbnail (`GET /farm/archives/{id}/thumbnail`). */
+  farmArchiveThumbnailUrl: (archiveId: number) => `${API_BASE}/farm/archives/${archiveId}/thumbnail`,
   /** #5321 — one library file by id, whatever its type, with its folder's path. */
   getLibraryFile: (fileId: number) => request<LibraryFileEntry>(`/print/library/${fileId}`),
   /** #6395 — a library file's associations, both ways, with the implied ones (`id` null). */

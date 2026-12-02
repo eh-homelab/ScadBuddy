@@ -1437,16 +1437,24 @@ async def _leave_running(handle: WorkflowHandle[Any, Any]) -> None:
 
 
 async def _to_sequence(
-    runs: PrintCommands, run_id: str, send: Callable[[WorkflowHandle[Any, Any]], Awaitable[None]]
+    runs: PrintCommands,
+    run_id: str,
+    send: Callable[[WorkflowHandle[Any, Any]], Awaitable[None]],
+    *,
+    ask_first: bool = True,
 ) -> PrintRun | None:
     """``send`` to the run's ``PrintLanSequence``; ``None`` once it is sent. A sequence
     that closed, or never started, without recording its end is the run with its prints
-    still to start recorded stopped (`SEQUENCE_GONE_STOP`): nothing will start them. The
-    sequence is asked first, since Temporal takes a cancel of a closed one as done."""
+    still to start recorded stopped (`SEQUENCE_GONE_STOP`): nothing will start them. With
+    ``ask_first`` the sequence is asked first, since Temporal takes a cancel of a closed
+    one as done; a signal needs no ask (#9155), as Temporal answers one to a closed
+    sequence NOT_FOUND."""
     handle = runs.client.get_workflow_handle(lan_sequence_id(run_id))
     try:
-        described = await handle.describe()
-        running = described.status == WorkflowExecutionStatus.RUNNING
+        running = True
+        if ask_first:
+            described = await handle.describe()
+            running = described.status == WorkflowExecutionStatus.RUNNING
         if running:
             await send(handle)
     except Exception as error:
@@ -1499,11 +1507,12 @@ async def post_plate_cleared(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     queue does with its ``require_plate_clear``. A run queued on a busy printer
     (#6871, ``lan_queued``), even of one print, waits so before its first print whatever
     the setting says. While it waits its result says so (``lan_awaiting_clear``). This
-    tells it the plate is clear, and it starts the next print. Answers **202** with the
-    run as it was read; 409 when the run is not waiting for a clear, or its sequence is
-    no longer running (the run then records its prints still to start as stopped). A run
-    queued on a busy printer has its place read now, as ``GET /print/runs/{run_id}`` reads
-    it (#8995)."""
+    tells it the plate is clear, and it starts the next print. The run records the clear
+    at once (#9155, ``lan_clear_said``, with ``lan_awaiting_clear`` false), so a read
+    before the start offers no second clear. Answers **202** with the run as recorded;
+    409 when the run is not waiting for a clear, or its sequence is no longer running (the
+    run then records its prints still to start as stopped). A run queued on a busy printer
+    has its place read now, as ``GET /print/runs/{run_id}`` reads it (#8995)."""
     run = await _waiting_run(runs, run_id)
     assert run.result is not None  # `_waiting_run` answers a run with a result
     if not run.result.lan_awaiting_clear:
@@ -1511,11 +1520,15 @@ async def post_plate_cleared(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     # The prints started when the person saw it, so a late one never clears a later wait.
     starts = len(run.result.lan)
     gone = await _to_sequence(
-        runs, run_id, lambda handle: handle.signal(PLATE_CLEARED_SIGNAL, starts)
+        runs,
+        run_id,
+        lambda handle: handle.signal(PLATE_CLEARED_SIGNAL, starts),
+        ask_first=False,
     )
     if gone is not None:
         raise ApiError(status.HTTP_409_CONFLICT, SEQUENCE_GONE)
-    return await _shown(runs, run)
+    said = await runs.store.record_clear_said(run_id, starts)
+    return await _shown(runs, said or run)
 
 
 @router.post(
@@ -2104,17 +2117,17 @@ PROJECT_NAME_SUBJECT_CHARS = 200
 
 
 def project_subject(body: ProjectRequest) -> str:
-    """The project linked, or the name of the one created: one chip per project on the
+    """The project linked, or the name of the one created: one completion label per project on the
     Activity page, not one for them all (#3856). The name is prefixed, so one that reads
-    like a model's slug or ``library:89`` never shares that subject's chip.
+    like a model's slug or ``library:89`` never shares that subject's completion label.
 
     The name is what a person typed, and it is shown to everyone who reads the
     operations record or the Activity facets, as the project itself is in Bambuddy.
 
-    The create keeps this subject once the project has an id, so its chip is apart
+    The create keeps this subject once the project has an id, so its completion label is apart
     from the ``project:<id>`` one its later links share: the record says what was
     asked for, and the id is not known until Bambuddy answers. Two creates of one name
-    share a chip, as two asks for the same thing would."""
+    share a completion label, as two asks for the same thing would."""
     if body.project_id is not None:
         return f"project:{body.project_id}"
     if body.name:

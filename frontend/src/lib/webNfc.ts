@@ -32,8 +32,8 @@ export interface NDEFReadingEvent extends Event {
 
 /**
  * What the ScadBuddy app's NFC tells of a tag beside its records (#8362); Chrome's Web NFC tells
- * none of it, so every field is optional. `chip` is from NTAG GET_VERSION (`NTAG213`, `NTAG215`,
- * `NTAG216`) and `user_bytes` its user memory (NXP NTAG213/215/216 data sheet, GET_VERSION);
+ * none of it, so every field is optional. `chip` is from GET_VERSION (`NTAG213`, `NTAG215`,
+ * `NTAG216`, `MF0UL11`, `MF0UL21`) and `user_bytes` its user memory (NXP NTAG213/215/216 and MF0ULX1 data sheets, GET_VERSION);
  * `max_ndef_bytes` is Android's `Ndef.getMaxSize()`, the largest NDEF message the tag takes.
  */
 export interface TagInfo {

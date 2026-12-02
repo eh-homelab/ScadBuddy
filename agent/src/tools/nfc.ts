@@ -398,8 +398,8 @@ export const nfcTools = [
       `Read any NFC tag through the user's phone. ${WAIT} ${HOW} Any tag, not only a ` +
       "spool's. The answer is `{state, result}`: `state` done, failed, expired (no tap in time) or cancelled; a done " +
       "`result` holds the tag's UID, its records and what ScadBuddy makes of them (the spool that holds " +
-      "it, or what to do next), and, when the /scan page is the ScadBuddy app, the tag's `chip` (NTAG213, NTAG215 or " +
-      'NTAG216), `max_ndef_bytes` (the largest NDEF message it takes) and `writable` (null when nothing read them; ' +
+      "it, or what to do next), and, when the /scan page is the ScadBuddy app, the tag's `chip` (NTAG213, NTAG215, " +
+      'NTAG216, MF0UL11 or MF0UL21),`max_ndef_bytes` (the largest NDEF message it takes) and `writable` (null when nothing read them; ' +
       'a call to the app reads none: nfc_probe does). A flow that wants a person to tap a spool asks with a prompt ' +
       'field `x-sb-widget: scan` instead, which the app answers by itself.',
     input: z.object({ timeout_s: TIMEOUT }),
@@ -423,7 +423,7 @@ export const nfcTools = [
       'It runs an NFC read job, as nfc_read does when no phone app is in front, and writes nothing to the tag. It waits ' +
       "up to timeout_s for the user to arm the job, then the armed run has 60 seconds for the tap. The user opens ScadBuddy's " +
       '/scan page (Scan in the nav) in the ScadBuddy app on Android; it shows the job, the user taps Arm and holds the tag. Only the ScadBuddy ' +
-      'app on Android reads the chip (NTAG GET_VERSION: NTAG213, NTAG215 or NTAG216), `max_ndef_bytes` (the largest ' +
+      'app on Android reads the chip (GET_VERSION: NTAG213, NTAG215, NTAG216, MF0UL11 or MF0UL21), `max_ndef_bytes` (the largest ' +
       'NDEF message the tag takes) and `writable`; ScadBuddy keeps them on the tag (`tag_id`). A Bambu tag (MIFARE ' +
       'Classic) has no NTAG chip, so it answers nulls.',
     input: z.object({ timeout_s: TIMEOUT }),

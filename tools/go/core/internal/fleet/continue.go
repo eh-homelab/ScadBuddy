@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
@@ -89,23 +91,73 @@ func ContinueText(hostname, credential string) string {
 // POST /api/continue (§6.8): it names no login, since a person's continue follows no rotation.
 const PersonContinueText = "The Claude login may have changed. Continue the task you were doing."
 
-// tellFromRotator stores a DM from `rotator` to session with text, and its delivery, in tx. The
-// caller holds sendLock and has checked that session has a fleet agent; it announces the
-// message after the commit.
-func tellFromRotator(ctx context.Context, tx pgx.Tx, session, text string) (toldMessage, recipient, error) {
-	var seq int64
-	var handle string
-	if err := tx.QueryRow(ctx, `WITH m AS (INSERT INTO fleet_messages (from_sender, to_session, text)
-			VALUES ($1, $2, $3) RETURNING seq)
-		SELECT m.seq, a.handle FROM m, fleet_agents a WHERE a.session_id = $2`,
-		continueSender, session, text).Scan(&seq, &handle); err != nil {
-		return toldMessage{}, recipient{}, err
+// tellAllFromRotator stores a DM from `rotator` with text to each of sessions, and its
+// delivery, in one statement in tx, and answers the messages and their recipients. The caller
+// holds sendLock and has checked that each session has a fleet agent; it announces the
+// messages after the commit (announceAll). run is a person's continue's workflow run, which
+// each message keeps as continue_run; "" for none.
+func tellAllFromRotator(ctx context.Context, tx pgx.Tx, sessions []string, text, run string) ([]toldMessage, []recipient, error) {
+	if len(sessions) == 0 {
+		return []toldMessage{}, nil, nil
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO fleet_deliveries (session_id, seq) VALUES ($1, $2)`,
-		session, seq); err != nil {
-		return toldMessage{}, recipient{}, err
+	// The rotator's continue names no continue_run column, so it does not wait on the migration
+	// that adds it.
+	insert := `INSERT INTO fleet_messages (from_sender, to_session, text)
+			SELECT $1, u.s, $3 FROM unnest($2::uuid[]) WITH ORDINALITY AS u(s, i) ORDER BY u.i`
+	args := []any{continueSender, sessions, text}
+	if run != "" {
+		insert = `INSERT INTO fleet_messages (from_sender, to_session, text, continue_run)
+			SELECT $1, u.s, $3, $4 FROM unnest($2::uuid[]) WITH ORDINALITY AS u(s, i) ORDER BY u.i`
+		args = append(args, run)
 	}
-	return toldMessage{SessionID: session, Seq: seq}, recipient{Session: session, Handle: handle}, nil
+	rows, err := tx.Query(ctx, `WITH m AS (`+insert+` RETURNING seq, to_session),
+		d AS (INSERT INTO fleet_deliveries (session_id, seq) SELECT to_session, seq FROM m)
+		SELECT m.seq, m.to_session::text, a.handle FROM m JOIN fleet_agents a ON a.session_id = m.to_session
+		ORDER BY m.seq`, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	return collectTold(rows)
+}
+
+// collectTold reads rows of (seq, session, handle).
+func collectTold(rows pgx.Rows) ([]toldMessage, []recipient, error) {
+	told := []toldMessage{}
+	var sent []recipient
+	defer rows.Close()
+	for rows.Next() {
+		var m toldMessage
+		var rc recipient
+		if err := rows.Scan(&m.Seq, &m.SessionID, &rc.Handle); err != nil {
+			return nil, nil, err
+		}
+		rc.Session = m.SessionID
+		told = append(told, m)
+		sent = append(sent, rc)
+	}
+	return told, sent, rows.Err()
+}
+
+// announceAll publishes the committed messages told as fleet.message events in one
+// transaction: each event names a chunk of the recipients (events), and its seq is the
+// newest message's, so each recipient's own message is at or below it. A reader of the event
+// reads its recipients' inboxes.
+func announceAll(ctx context.Context, pool *pgxpool.Pool, told []toldMessage, sent []recipient) error {
+	if len(sent) == 0 {
+		return nil
+	}
+	var last int64
+	for _, m := range told {
+		last = max(last, m.Seq)
+	}
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		for _, fields := range events(last, sent, "") {
+			if _, err := bus.PublishIn(ctx, tx, kind, fields...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // toldSession is one entry of a rotation's sessions: the check's result for one session.
@@ -147,9 +199,6 @@ func (f *Fleet) continueRotation(r *http.Request, p crud.Params) (any, error) {
 		if err := OwnMachine(ctx, tx, r, machine); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, sendLock); err != nil {
-			return err
-		}
 		var (
 			owner, hostname string
 			credential      *string
@@ -185,30 +234,47 @@ func (f *Fleet) continueRotation(r *http.Request, p crud.Params) (any, error) {
 		}
 		text := ContinueText(hostname, name)
 		now := time.Now().UTC().Format(time.RFC3339Nano)
+		var pending []*toldSession
+		var ids []string
 		for i := range sessions {
-			s := &sessions[i]
-			if s.Result != "pending" || s.At != nil {
-				continue
+			if s := &sessions[i]; s.Result == "pending" && s.At == nil {
+				pending = append(pending, s)
+				ids = append(ids, s.SessionID)
 			}
+		}
+		// Whether each pending session has a row on this machine and a fleet agent, in one
+		// query, in the order of ids.
+		rows, err := tx.Query(ctx, `SELECT
+				EXISTS (SELECT 1 FROM fleet_session_hosts h WHERE h.session_id = u.s AND h.machine_id = $2),
+				EXISTS (SELECT 1 FROM fleet_agents a WHERE a.session_id = u.s)
+			FROM unnest($1::uuid[]) WITH ORDINALITY AS u(s, i) ORDER BY u.i`, ids, machine)
+		if err != nil {
+			return err
+		}
+		reach, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (bool, error) {
 			var mine, agent bool
-			if err := tx.QueryRow(ctx, `SELECT
-					EXISTS (SELECT 1 FROM fleet_session_hosts WHERE session_id = $1 AND machine_id = $2),
-					EXISTS (SELECT 1 FROM fleet_agents WHERE session_id = $1)`,
-				s.SessionID, machine).Scan(&mine, &agent); err != nil {
-				return err
-			}
+			err := row.Scan(&mine, &agent)
+			return mine && agent, err
+		})
+		if err != nil {
+			return err
+		}
+		var tell []string
+		for i, s := range pending {
 			at := now
 			s.At = &at
-			if !mine || !agent {
+			if !reach[i] {
 				s.Result = "unreachable"
 				continue
 			}
-			m, rc, err := tellFromRotator(ctx, tx, s.SessionID, text)
-			if err != nil {
-				return err
-			}
-			told = append(told, m)
-			sent = append(sent, rc)
+			tell = append(tell, s.SessionID)
+		}
+		// sendLock orders the seqs; it is held only for the batched write and the commit.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, sendLock); err != nil {
+			return err
+		}
+		if told, sent, err = tellAllFromRotator(ctx, tx, tell, text, ""); err != nil {
+			return err
 		}
 		encoded, err := json.Marshal(sessions)
 		if err != nil {
@@ -233,8 +299,11 @@ func (f *Fleet) continueRotation(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for i, rc := range sent {
-		f.announce(r, told[i].Seq, []recipient{rc}, "")
+	// As announce: the rows are the record, so a failure is logged and the answer stands.
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), announceTimeout)
+	defer cancel()
+	if err := announceAll(actx, f.Pool, told, sent); err != nil {
+		slog.ErrorContext(ctx, "could not announce the rotation's continue messages", "error", err.Error())
 	}
 	return map[string]any{"rotation": rotation, "told": told}, nil
 }

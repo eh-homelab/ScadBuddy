@@ -363,6 +363,7 @@ function startRun(subject: string, outputId: string, body: PrintRunRequest): Htt
     folder_id: body.folder_id ?? null,
     bambuddy_url: null,
     lan_awaiting_clear: false,
+    lan_clear_said: false,
   }
   const run: PrintRun = {
     id: `hot-run-${++state.seq}`,

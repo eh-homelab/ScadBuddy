@@ -872,7 +872,7 @@ describe('TemplatePrintsPage (#310): a template’s Prints tab', () => {
     const note = await screen.findByTestId('lan-prints-note')
     expect(within(note).getByRole('link', { name: 'See them in Activity' })).toHaveAttribute(
       'href',
-      '/activity?kind=print_auto_import&subject=model%3Aname-keychain',
+      '/activity?kind=print_auto_import&subject=model%3Aname-keychain&from=now-5y',
     )
   })
 

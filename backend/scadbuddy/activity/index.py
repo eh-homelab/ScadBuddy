@@ -811,14 +811,19 @@ class ActivityIndex:
             ).fetchall()
         return [ActivityRow.model_validate(r) for r in found]
 
-    async def counts(self, *, since: datetime | None) -> Counts:
+    async def counts(self, *, since: datetime | None, until: datetime | None = None) -> Counts:
         """The principals, tools and subjects present since ``since`` (default the last
-        ``FACETS_WINDOW``), most frequent first."""
-        return await asyncio.to_thread(self._counts, since)
+        ``FACETS_WINDOW``) and before ``until`` when given, most frequent first."""
+        return await asyncio.to_thread(self._counts, since, until)
 
-    def _counts(self, since: datetime | None) -> Counts:
+    def _counts(self, since: datetime | None, until: datetime | None) -> Counts:
         start = since if since is not None else datetime.now(UTC) - FACETS_WINDOW
-        where = _where([_VISIBLE, sql.SQL("created_at >= %s")])
+        clauses: builtins.list[sql.Composable] = [_VISIBLE, sql.SQL("created_at >= %s")]
+        params: list[datetime] = [start]
+        if until is not None:
+            clauses.append(sql.SQL("created_at < %s"))
+            params.append(until)
+        where = _where(clauses)
         counted: dict[str, list[Count]] = {}
         with self.pool.connection() as conn:
             for column, blank in (("principal", None), ("via_tool", None), ("subject", "")):
@@ -834,7 +839,7 @@ class ActivityIndex:
                         "SELECT {v} AS value, count(*) AS count FROM activity"
                         " WHERE {where} AND {present} GROUP BY 1 ORDER BY count DESC, 1"
                     ).format(v=value, where=where, present=present),
-                    [start],
+                    params,
                 ).fetchall()
                 counted[column] = [Count(r["value"], r["count"]) for r in found]
         return Counts(counted["principal"], counted["via_tool"], counted["subject"])
