@@ -159,7 +159,7 @@ func (s *Socket) open(w http.ResponseWriter, r *http.Request) {
 	if c.Kind == auth.KindPerson {
 		// Only a session's socket closes on its revocation (realtime.py _serve).
 		who.session, who.principal = c.SessionID, c.Principal
-		if c.SessionKind == "login" || c.SessionKind == "break_glass" {
+		if c.SignedIn() {
 			who.reader = c.Principal
 		}
 	}

@@ -451,6 +451,18 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " registered. A machine whose token was deleted, or that a bootstrap proof"
             " registered, has no person, so only this lets anyone ask it.",
         ),
+        "person_routes_also_allow": SettingDoc(
+            "Who else may do what a signed-in person does",
+            "These fleet actions take a person signed in themselves: adding a fleet login,"
+            " forgetting or rescanning a fleet machine, archiving a fleet session, and"
+            " transcript grants. Check `delegated` to let the browser the assistant drives for"
+            " a person do them too, and `write_token` to let a person's write access token do"
+            " them. Each acts as its person, and the fleet's audit rows name which one acted."
+            " Off by default. A signed-out browser and a service never pass. Every other action"
+            " for a person only (the login configuration, sessions, access tokens, service"
+            " credentials, payments, the bank link) still takes a person signed in themselves."
+            " A token, the assistant or a delegated session cannot change this.",
+        ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",
             "The Temporal web UI, where render workflows can be inspected. Empty shows no link.",

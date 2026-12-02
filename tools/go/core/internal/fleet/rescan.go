@@ -20,7 +20,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
-// RescanAnySetting is the setting that lets every person signed in themselves ask any fleet
+// RescanAnySetting is the setting that lets every caller of the class "person" (auth.PassesPerson) ask any fleet
 // machine for a rescan (#9297). No row, or any value but true, is off: then only the person whose
 // token registered a machine asks it.
 const RescanAnySetting = "fleet_rescan_any_machine"
@@ -72,7 +72,7 @@ func RescanPublic(pool *pgxpool.Pool) []auth.Public {
 	s := &rescans{Pool: pool}
 	person := func(method, path string, handle func(*http.Request) (any, error)) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, 0),
-			Route: auth.Route{Class: "person", Template: path}}
+			Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
 	}
 	return []auth.Public{
 		person("POST", "/api/v1/fleet/machines/{machine_id}/rescan", s.request),
@@ -216,8 +216,8 @@ func (s *rescans) request(r *http.Request) (any, error) {
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 			principal_label, outcome, detail, started_at, finished_at)
-			VALUES ('credential', 'fleet.rescan-machine', 'http', 'person', $1, $1, 'ok', $2, now(), now())`,
-			principal, fmt.Sprintf("rescan %d of machine %s (%s) asked", out.Seq, id[:12], out.Hostname))
+			VALUES ('credential', 'fleet.rescan-machine', 'http', 'person', $1, $2, 'ok', $3, now(), now())`,
+			principal, auth.PersonLabel(auth.CallerOf(ctx)), fmt.Sprintf("rescan %d of machine %s (%s) asked", out.Seq, id[:12], out.Hostname))
 		return err
 	})
 	if err != nil {

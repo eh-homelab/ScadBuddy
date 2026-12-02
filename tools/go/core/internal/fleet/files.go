@@ -120,7 +120,7 @@ const UploadSetting = "fleet_session_files_upload"
 // pool, bound to its machine (#9063). No row, or any value but true, is off.
 const CaptureSetting = "fleet_capture_logins"
 
-// ForgetAnySetting is the setting that lets every person signed in themselves forget any fleet
+// ForgetAnySetting is the setting that lets every caller of the class "person" (auth.PassesPerson) forget any fleet
 // machine (#8450). No row, or any value but true, is off: then only the person whose token
 // registered a machine forgets it.
 const ForgetAnySetting = "fleet_forget_any_machine"
@@ -195,7 +195,7 @@ func (f *Files) Public() []auth.Public {
 	}
 	person := func(method, path string, handle func(*http.Request) (any, error)) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, filesBodyMax),
-			Route: auth.Route{Class: "person", Template: path}}
+			Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
 	}
 	return []auth.Public{
 		read("GET /api/v1/fleet/sessions", crud.Serve(f.sessions, 0)),
@@ -760,7 +760,7 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 func (f *Files) readers(ctx context.Context) ([]string, error) {
 	c := auth.CallerOf(ctx)
 	switch {
-	case c.Kind == auth.KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass") && c.Principal != "":
+	case c.SignedIn() && c.Principal != "":
 		return []string{c.Principal}, nil
 	case c.Kind == auth.KindToken && c.TokenScope == auth.TranscriptsScope && c.Principal != "":
 		return []string{c.Principal}, nil
@@ -1121,14 +1121,15 @@ func (f *Files) content(w http.ResponseWriter, r *http.Request) {
 
 // --- A person's own routes ---------------------------------------------------------------
 
-// person is the caller when it is a person signed in themselves, else a 403 not_a_person,
-// in any SCADBUDDY_AUTH_MODE: no token or service sets the archive mark or a grant.
+// person is the caller's principal when the caller passes the class "person" (auth.PassesPerson:
+// a person signed in themselves, or, on a route that sets auth.Route.PersonAlso, a caller the
+// setting auth.PersonAlsoSetting names), else a 403 not_a_person, in any SCADBUDDY_AUTH_MODE.
 func person(ctx context.Context) (string, error) {
-	c := auth.CallerOf(ctx)
-	if c.Kind != auth.KindPerson || (c.SessionKind != "login" && c.SessionKind != "break_glass") || c.Principal == "" {
-		return "", httpx.WithReason(http.StatusForbidden, "only a person signed in themselves may do this", "not_a_person")
+	if !auth.PassesPerson(ctx) {
+		return "", httpx.WithReason(http.StatusForbidden, "only a person signed in themselves, or a caller the setting "+
+			auth.PersonAlsoSetting+" names, may do this", "not_a_person")
 	}
-	return c.Principal, nil
+	return auth.CallerOf(ctx).Principal, nil
 }
 
 // archive sets or clears ScadBuddy's archive mark on a session's row on one of the person's

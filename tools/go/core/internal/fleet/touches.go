@@ -15,6 +15,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -68,6 +69,10 @@ func (f *Files) indexChunk(ctx context.Context, session, source, key string) err
 		}
 		p := ParseLine(line, "")
 		for _, t := range p.Touches {
+			// Postgres text holds no NUL: such a path is left out, so the chunk still counts.
+			if strings.ContainsRune(t.Path, 0) || strings.ContainsRune(t.Tool, 0) {
+				continue
+			}
 			k := touchKey{t.Path, t.Tool}
 			if touches[k] == nil {
 				touches[k] = &tally{}

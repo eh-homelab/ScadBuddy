@@ -7,9 +7,11 @@ kept as its SHA-256) on ScadBuddy's public origin. The browser opens it, and
 ``GET /api/v1/auth/delegated?code=`` spends the code and sets a ``delegated`` session's
 cookie. As built, the browser is a Playwright MCP plugin (the built-in headless browser of
 #349 is gone), which loads the public URL over https, so the cookie is ``__Host-``
-everywhere. A delegated session is refused on the ``person`` routes and on what only a
-person does (`core/authorship.py` ``by_a_person``), so the browser can never approve what
-its own session asked for (AI spec §8.6). A code is a bearer secret: never log one.
+everywhere. A delegated session is refused on the ``person`` routes (on core's fleet routes
+only while the setting ``person_routes_also_allow`` names ``delegated``, #9412, off by
+default) and on what only a person does (`core/authorship.py` ``by_a_person``), so the
+browser can never approve what its own session asked for (AI spec §8.6). A code is a bearer
+secret: never log one.
 """
 
 from __future__ import annotations
