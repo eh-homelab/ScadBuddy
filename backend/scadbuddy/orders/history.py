@@ -217,6 +217,7 @@ def unit_cost_history(
         thin_margin_percent=rates.thin_margin_percent,
         unit_price_minor=unit_price_minor,
         parts_unknown=parts_unknown,
+        estimated=parts_unknown,
     )
     jobs = store.fulfilled_items(slug, currency, now - timedelta(days=HISTORY_DAYS), HISTORY_JOBS)
     if not jobs:
