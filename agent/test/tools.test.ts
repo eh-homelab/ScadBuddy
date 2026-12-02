@@ -2878,21 +2878,109 @@ describe('prints (#308)', () => {
 })
 
 describe('print_again and pull_print_timelapse (#311)', () => {
-  it('queues the archive again', async () => {
-    let posted = false
-    server.use(
-      http.post(`${BACKEND}/api/v1/prints/35/reprint`, () => {
-        posted = true
-        return HttpResponse.json({ queue_item_id: 51, printer_id: 1, bambuddy_url: 'https://b/queue' }, { status: 201 })
+  // #9480: Print again is a print run on the print's own file and choices.
+  const OUT = '0123456789abcdef0123456789abcdef'
+  const RUN = 'fedcba9876543210fedcba9876543210'
+  const RESULT = { library_file_id: 77, copies: 1, queue_item_ids: [51] }
+  const running = { id: RUN, status: 'running', created_at: '2026-12-01T00:00:00Z' }
+  const SEED = {
+    printer_id: 1,
+    printer: null,
+    plate_id: 2,
+    copies: 1,
+    project_id: 4,
+    folder_id: null,
+    filament_plan: { slots: [{ slot_id: 1, spool_id: 9 }], force_colour_match: false, ids: 'sb' },
+    choices: {
+      nozzles: [{ size: '0.6', flow: 'standard' }],
+      tier: 'fine',
+      process_name: null,
+      bed_type: 'Textured PEI Plate',
+      filament_overrides: { '1': { source: 'cloud', id: 'GFSA04' } },
+      sides: {},
+    },
+    options: { timelapse: true },
+    print_sequence: 'by object',
+    filament_profiles: null,
+    supports: { enabled: true, type: null, threshold_angle: 30, on_build_plate_only: null },
+    prime_tower: null,
+    part_settings: null,
+    process_overrides: { wall_loops: '3' },
+    filament_settings: null,
+  }
+  const detail = (print_again: unknown) =>
+    http.get(`${BACKEND}/api/v1/prints/35`, () => HttpResponse.json({ archive_id: 35, print_again }))
+  function capturedRun(path: string, into: { body?: unknown }) {
+    return [
+      http.post(`${BACKEND}${path}`, async ({ request }) => {
+        into.body = await request.json()
+        return HttpResponse.json(running, { status: 202 })
       }),
+      http.get(`${BACKEND}/api/v1/print/runs/${RUN}`, () =>
+        HttpResponse.json({ ...running, status: 'succeeded', result: RESULT }),
+      ),
+      http.get(`${BACKEND}/api/v1/printers`, () => HttpResponse.json([{ bambuddy_printer_id: 1, name: 'H2C' }])),
+    ]
+  }
+
+  it("runs the print's own sliced file with the choices it printed with, once approved", async () => {
+    const run: { body?: unknown } = {}
+    server.use(
+      detail({ output_id: null, library_file_id: 77, library_file_name: 'sign.gcode.3mf', sliced: true, seed: SEED }),
+      ...capturedRun('/api/v1/print/library/77/run', run),
     )
     const pending = await runTool(tool('print_again'), { archive_id: 35 }, { ...ctx(), pending: new PendingActionStore() })
     expect(firstText(pending)).toMatchObject({ status: 'pending_approval' })
-    expect(posted).toBe(false)
+    expect(JSON.stringify(firstText(pending))).toMatch(/Print print 35 again\. Print library file 77: 1 copy of plate 2.*H2C/)
+    expect(run.body).toBeUndefined()
+
     const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
     expect(result.isError).toBeFalsy()
-    expect(posted).toBe(true)
-    expect(JSON.stringify(result.content)).toContain('51')
+    expect(firstText(result)).toMatchObject({ id: RUN, status: 'succeeded', result: RESULT })
+    expect(run.body).toEqual({
+      printer_id: 1,
+      copies: 1,
+      plate_id: 2,
+      all_plates: false,
+      filament_plan: { slots: [{ slot_id: 1, spool_id: 9 }], force_colour_match: false, ids: 'sb' },
+      // A sliced file prints as it was sliced: no filament presets or slicer settings.
+      choices: {
+        nozzles: [{ size: '0.6', flow: 'standard' }],
+        tier: 'fine',
+        process_name: null,
+        bed_type: 'Textured PEI Plate',
+        filament_overrides: {},
+      },
+      project_id: 4,
+      options: { timelapse: true },
+      request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    })
+  })
+
+  it("runs an output's print again with its slicer settings", async () => {
+    const run: { body?: unknown } = {}
+    server.use(
+      detail({ output_id: OUT, library_file_id: null, library_file_name: null, sliced: false, seed: SEED }),
+      ...capturedRun(`/api/v1/print/outputs/${OUT}/run`, run),
+    )
+    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+    expect(result.isError).toBeFalsy()
+    expect(run.body).toMatchObject({
+      plate_id: 2,
+      copies: 1,
+      choices: { filament_overrides: { '1': { source: 'cloud', id: 'GFSA04' } } },
+      print_sequence: 'by object',
+      process_overrides: { wall_loops: '3' },
+      // A field the backend answers null is left out, as print_output's input wants.
+      supports: { enabled: true, threshold_angle: 30 },
+    })
+  })
+
+  it('refuses a print with nothing to print again', async () => {
+    server.use(detail(null))
+    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result.content)).toContain('cannot be printed again')
   })
 
   it('pulls a named timelapse off the printer', async () => {
@@ -2914,25 +3002,25 @@ describe('print_again and pull_print_timelapse (#311)', () => {
   })
 
   it('declare every Bambuddy scope their route needs: the archive read, then the write', () => {
-    expect(tool('print_again').bambuddyScope).toEqual(['Read Status', 'Manage Queue'])
+    expect(tool('print_again').bambuddyScope).toEqual(['Read Status', 'Manage Library', 'Manage Queue'])
     expect(tool('pull_print_timelapse').bambuddyScope).toEqual(['Read Status', 'Manage Archives'])
   })
 })
 
 describe('Bambuddy writes as operations (#1053)', () => {
   const OUT = 'd'.repeat(32)
-  const op = { id: 'op-1', kind: 'reprint', subject: 'archive:35', status: 'running', created_at: '2026-10-03T00:00:00Z' }
-  const again = { queue_item_id: 51, printer_id: 1, bambuddy_url: 'https://b/queue' }
+  const op = { id: 'op-1', kind: 'timelapse_pull', subject: 'archive:35', status: 'running', created_at: '2026-10-03T00:00:00Z' }
+  const pull = { archive_id: 35, filename: 'a.mp4' }
 
-  it('print_again sends an Idempotency-Key and re-sends the same one after a dropped answer', async () => {
+  it('a write sends an Idempotency-Key and re-sends the same one after a dropped answer', async () => {
     const keys: (string | null)[] = []
     server.use(
-      http.post(`${BACKEND}/api/v1/prints/35/reprint`, ({ request }) => {
+      http.post(`${BACKEND}/api/v1/prints/35/timelapse/pull`, ({ request }) => {
         keys.push(request.headers.get('Idempotency-Key'))
-        return keys.length < 2 ? HttpResponse.error() : HttpResponse.json(again, { status: 201 })
+        return keys.length < 2 ? HttpResponse.error() : new HttpResponse(null, { status: 204 })
       }),
     )
-    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+    const result = await runTool({ ...tool('pull_print_timelapse'), gated: false }, pull, ctx())
     expect(result.isError).toBeFalsy()
     expect(keys).toHaveLength(2)
     expect(keys[0]).toMatch(/^[0-9a-f]{32}$/)
@@ -2950,29 +3038,29 @@ describe('Bambuddy writes as operations (#1053)', () => {
   it.each([
     ['temporal-unavailable', 503],
     ['temporal-refused', 500],
-  ])('print_again re-sends the same Idempotency-Key after a %s that may have started it', async (type, status) => {
+  ])('a write re-sends the same Idempotency-Key after a %s that may have started it', async (type, status) => {
     const keys: (string | null)[] = []
     server.use(
-      http.post(`${BACKEND}/api/v1/prints/35/reprint`, ({ request }) => {
+      http.post(`${BACKEND}/api/v1/prints/35/timelapse/pull`, ({ request }) => {
         keys.push(request.headers.get('Idempotency-Key'))
-        return keys.length < 2 ? temporalProblem(type, status, true) : HttpResponse.json(again, { status: 201 })
+        return keys.length < 2 ? temporalProblem(type, status, true) : new HttpResponse(null, { status: 204 })
       }),
     )
-    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+    const result = await runTool({ ...tool('pull_print_timelapse'), gated: false }, pull, ctx())
     expect(result.isError).toBeFalsy()
     expect(keys).toHaveLength(2)
     expect(keys[1]).toBe(keys[0])
   })
 
-  it('print_again does not re-send a temporal-unavailable that started nothing', async () => {
+  it('a write does not re-send a temporal-unavailable that started nothing', async () => {
     const keys: (string | null)[] = []
     server.use(
-      http.post(`${BACKEND}/api/v1/prints/35/reprint`, ({ request }) => {
+      http.post(`${BACKEND}/api/v1/prints/35/timelapse/pull`, ({ request }) => {
         keys.push(request.headers.get('Idempotency-Key'))
         return temporalProblem('temporal-unavailable', 503, false)
       }),
     )
-    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+    const result = await runTool({ ...tool('pull_print_timelapse'), gated: false }, pull, ctx())
     expect(result.isError).toBe(true)
     expect(keys).toHaveLength(1)
   })
@@ -2980,40 +3068,40 @@ describe('Bambuddy writes as operations (#1053)', () => {
   it('follows a 202 to the operation result', async () => {
     let reads = 0
     server.use(
-      http.post(`${BACKEND}/api/v1/prints/35/reprint`, () => HttpResponse.json(op, { status: 202 })),
+      http.post(`${BACKEND}/api/v1/prints/35/timelapse/pull`, () => HttpResponse.json(op, { status: 202 })),
       http.get(`${BACKEND}/api/v1/operations/op-1`, () => {
         reads += 1
-        return HttpResponse.json(reads < 2 ? op : { ...op, status: 'succeeded', result: again })
+        return HttpResponse.json(reads < 2 ? op : { ...op, status: 'succeeded', result: null })
       }),
     )
-    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+    const result = await runTool({ ...tool('pull_print_timelapse'), gated: false }, pull, ctx())
     expect(result.isError).toBeFalsy()
-    expect(JSON.stringify(result.content)).toContain('51')
+    expect(JSON.stringify(result.content)).toContain('a.mp4')
   })
 
   it('follows a 202 past renderWaitMs, within the command follow window (review #1063 3)', async () => {
     let reads = 0
     server.use(
-      http.post(`${BACKEND}/api/v1/prints/35/reprint`, () => HttpResponse.json(op, { status: 202 })),
+      http.post(`${BACKEND}/api/v1/prints/35/timelapse/pull`, () => HttpResponse.json(op, { status: 202 })),
       http.get(`${BACKEND}/api/v1/operations/op-1`, async () => {
         reads += 1
         if (reads < 4) await new Promise((resolve) => setTimeout(resolve, 30))
-        return HttpResponse.json(reads < 4 ? op : { ...op, status: 'succeeded', result: again })
+        return HttpResponse.json(reads < 4 ? op : { ...op, status: 'succeeded', result: null })
       }),
     )
-    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx({ renderWaitMs: 20 }))
+    const result = await runTool({ ...tool('pull_print_timelapse'), gated: false }, pull, ctx({ renderWaitMs: 20 }))
     expect(result.isError).toBeFalsy()
     expect(reads).toBe(4)
-    expect(JSON.stringify(result.content)).toContain('51')
+    expect(JSON.stringify(result.content)).toContain('a.mp4')
   })
 
   it('hands back a still-running operation after a short follow, for get_operation (review #1063 r6 3)', async () => {
     server.use(
-      http.post(`${BACKEND}/api/v1/prints/35/reprint`, () => HttpResponse.json(op, { status: 202 })),
+      http.post(`${BACKEND}/api/v1/prints/35/timelapse/pull`, () => HttpResponse.json(op, { status: 202 })),
       http.get(`${BACKEND}/api/v1/operations/op-1`, () => HttpResponse.json(op)),
     )
     const started = performance.now()
-    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx({ commandFollowMs: 50 }))
+    const result = await runTool({ ...tool('pull_print_timelapse'), gated: false }, pull, ctx({ commandFollowMs: 50 }))
     expect(performance.now() - started).toBeLessThan(5000)
     expect(result.isError).toBeFalsy()
     const body = firstText(result)
@@ -3029,10 +3117,10 @@ describe('Bambuddy writes as operations (#1053)', () => {
   it('a failed operation is the tool error, in the backend words', async () => {
     const error = { type: 'about:blank', status: 502, title: 'Bad Gateway', detail: 'Bambuddy said no', extensions: {} }
     server.use(
-      http.post(`${BACKEND}/api/v1/prints/35/reprint`, () => HttpResponse.json(op, { status: 202 })),
+      http.post(`${BACKEND}/api/v1/prints/35/timelapse/pull`, () => HttpResponse.json(op, { status: 202 })),
       http.get(`${BACKEND}/api/v1/operations/op-1`, () => HttpResponse.json({ ...op, status: 'failed', error })),
     )
-    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+    const result = await runTool({ ...tool('pull_print_timelapse'), gated: false }, pull, ctx())
     expect(result.isError).toBe(true)
     expect(JSON.stringify(result.content)).toContain('Bambuddy said no')
   })
@@ -3042,12 +3130,12 @@ describe('Bambuddy writes as operations (#1053)', () => {
     const problem = { type: UNAVAILABLE, status: 504, title: 'Gateway Timeout', detail: 'Bambuddy did not answer' }
     const run = async (answer: () => Response) => {
       server.use(
-        http.post(`${BACKEND}/api/v1/prints/35/reprint`, answer),
+        http.post(`${BACKEND}/api/v1/prints/35/timelapse/pull`, answer),
         http.get(`${BACKEND}/api/v1/operations/op-1`, () =>
           HttpResponse.json({ ...op, status: 'failed', error: { ...problem, extensions: { slice_job_id: 's-1' } } }),
         ),
       )
-      return runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+      return runTool({ ...tool('pull_print_timelapse'), gated: false }, pull, ctx())
     }
     const direct = await run(() => HttpResponse.json({ ...problem, slice_job_id: 's-1' }, { status: 504 }))
     const followed = await run(() => HttpResponse.json(op, { status: 202 }))
@@ -3074,7 +3162,7 @@ describe('Bambuddy writes as operations (#1053)', () => {
 
   it('get_operation reads an operation', async () => {
     const id = 'a'.repeat(32)
-    server.use(http.get(`${BACKEND}/api/v1/operations/${id}`, () => HttpResponse.json({ ...op, status: 'succeeded', result: again })))
+    server.use(http.get(`${BACKEND}/api/v1/operations/${id}`, () => HttpResponse.json({ ...op, status: 'succeeded', result: null })))
     const result = await tool('get_operation').execute({ operation_id: id }, ctx())
     expect(result.isError).toBeFalsy()
     expect(JSON.stringify(result.content)).toContain('succeeded')
