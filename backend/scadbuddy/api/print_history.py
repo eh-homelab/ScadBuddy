@@ -863,7 +863,9 @@ def _photos(archive: ArchiveDetail) -> list[str]:
 
 
 def _cover(archive: ArchiveDetail) -> PrintCover | None:
-    photos = _photos(archive)
+    # A print still going has no photo of its own yet: the archive's are an earlier
+    # run's, when this is a reprint (#8297).
+    photos = [] if archive.status in UNFINISHED_STATUSES else _photos(archive)
     if photos:
         # The one Bambuddy captured at the end of the print, when it did (plan L11).
         chosen = archive.finish_photo if archive.finish_photo in photos else photos[0]
@@ -1537,12 +1539,35 @@ def _run(run: ArchiveRun, archive_grams: float | None) -> PrintedRun:
     return PrintedRun(**run.model_dump(exclude={"cost"}), cost=cost, filament_reading_suspect=True)
 
 
+def _with_open_run(archive: ArchiveDetail, runs: list[ArchiveRun]) -> list[ArchiveRun]:
+    """``runs`` with the archive's run still printing first, when the list lacks it
+    (#8297). Bambuddy's run list hides a run that has not ended (``models/print_log.py``
+    ``_hide_open_runs``), while the archive's status and start are that run's
+    (``services/print_log.py`` ``mirror_latest_run``) and ``latest_run_id`` names it, at
+    https://github.com/maziggy/bambuddy/tree/d3be761f3bd0b6bac78045dc53599331d64c3672/backend/app."""
+    latest = archive.latest_run_id
+    if (
+        latest is None
+        or archive.status not in UNFINISHED_STATUSES
+        or any(run.id == latest for run in runs)
+    ):
+        return runs
+    still_printing = ArchiveRun(
+        id=latest,
+        archive_id=archive.id,
+        printer_id=archive.printer_id,
+        status=archive.status or UNKNOWN_STATUS,
+        started_at=archive.started_at,
+    )
+    return [still_printing, *runs]
+
+
 def _outcome(
     summary: PrintSummary, archive: ArchiveDetail | None, runs: list[ArchiveRun]
 ) -> PrintOutcome:
     if archive is None:
         return PrintOutcome(status=summary.status, printer_id=summary.printer_id)
-    shown = [_run(run, archive.filament_used_grams) for run in runs]
+    shown = [_run(run, archive.filament_used_grams) for run in _with_open_run(archive, runs)]
     # Bambuddy's cost includes what it worked out from a suspect reading (#950).
     cost = archive_cost(archive.cost, archive.filament_used_grams, runs)
     return PrintOutcome(
