@@ -2,10 +2,12 @@
  * #7273 G7 — one tap writes a tag: read it, back it up, write, read it back. Nothing is
  * written before ScadBuddy confirms the backup, and nothing to a tag with no serial number.
  * The first reading may come from any tag: the server ties the write to the backup's UID,
- * and writing a spool onto a new tag is a rebind.
+ * and writing a spool onto a new tag is a rebind. #8068: before a write of new data, the guard
+ * asks the person when the tag holds data the write would replace (`tagGuard.ts`).
  */
 import { ApiError } from '../api/client'
 import { createTagBackup, postTagRead, restoreTagBackup, unbindTag, type TagReadResult, type TagRow } from '../api/filament'
+import { holdsData, holdsText, isOpenPrintTag, tagHolds, type TagHolds, type WriteTarget } from './tagGuard'
 import { cleanTagUid } from './tagUid'
 import { ndefMessageBytes, notWritable, sameRecords, type NfcSession, type Reading, type WireRecord } from './webNfc'
 
@@ -75,9 +77,41 @@ export interface WriteOptions {
   /** Called once the run holds the session's claim; a run refused by another's claim never calls it. */
   onClaimed?: () => void
   signal?: AbortSignal
+  /** #8068: what the write puts on the tag. A tag that holds this thing's own record needs no question. */
+  target?: WriteTarget
+  /** #8068: asks the person whether to write over what the tag holds. With none, a guarded tag is refused. */
+  confirmOverwrite?: (holds: TagHolds) => Promise<boolean>
 }
 
-export async function writeWithBackup({ session, reason, jobId, precheck, prepare, confirm, onStep, onClaimed, signal }: WriteOptions): Promise<WriteOutcome> {
+/**
+ * #8068: the writes the guard covers, those that put new data on a tag. A restore and a clear
+ * are the person's own choice to replace that tag's contents, so they are not asked again.
+ */
+const GUARDED: ReadonlySet<WriteOptions['reason']> = new Set(['spool_write', 'place_write', 'agent_write'])
+
+/**
+ * Why the write stops before it replaces what the tag holds, or null to write. A blank tag, or
+ * one that holds the records to write, costs no request; otherwise the tag is looked up (no tap,
+ * no scan history row) and the person is asked.
+ */
+async function guard(now: Reading, written: WireRecord[], target: WriteTarget | undefined, ask: WriteOptions['confirmOverwrite']): Promise<string | null> {
+  if (!holdsData(now.records, written)) return null
+  let read: TagReadResult | null = null
+  if (!now.records.some(isOpenPrintTag)) {
+    try {
+      read = await postTagRead({ uid: now.uid, records: now.records, tap: false })
+    } catch (cause) {
+      return `ScadBuddy could not read what the tag holds, so nothing was written: ${detailOf(cause)}`
+    }
+  }
+  const holds = tagHolds(now.records, written, read, target)
+  if (!holds) return null
+  const text = holdsText(holds)
+  if (!ask) return `${text} Nothing was written.`
+  return (await ask(holds)) ? null : `${text} The tag keeps it. Nothing was written.`
+}
+
+export async function writeWithBackup({ session, reason, jobId, precheck, prepare, confirm, onStep, onClaimed, signal, target, confirmOverwrite }: WriteOptions): Promise<WriteOutcome> {
   const release = session.claim()
   if (!release) return { status: 'failed', message: 'Another write is running. Nothing was written.', backupId: null }
   onClaimed?.()
@@ -128,6 +162,11 @@ export async function writeWithBackup({ session, reason, jobId, precheck, prepar
     if (signal?.aborted) return stopped('Stopped. Nothing was written.')
     const refused = notWritable(written)
     if (refused) return { status: 'failed', message: `This record cannot be written from this page: ${refused}. Nothing was written.`, backupId }
+    if (GUARDED.has(reason)) {
+      const kept = await guard(now, written, target, confirmOverwrite)
+      if (signal?.aborted) return stopped('Stopped. Nothing was written.')
+      if (kept) return { status: 'failed', message: kept, backupId }
+    }
     // The ScadBuddy app says how much the tag holds (#8362); Web NFC does not, and the write then finds out.
     const holds = now.tag?.max_ndef_bytes
     const needs = ndefMessageBytes(written, document.documentElement.lang || 'en')

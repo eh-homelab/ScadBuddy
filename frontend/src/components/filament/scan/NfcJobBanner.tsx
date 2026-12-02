@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../../../api/client'
 import { cancelNfcJob, claimNfcJob, getNfcJob, listPendingNfcJobs, postNfcJobResult, type NfcJob } from '../../../api/filament'
+import { askOverwrite, type OverwriteAsk, type TagHolds } from '../../../lib/tagGuard'
 import { headlineOf, writeWithBackup, type WriteOutcome, type WriteStep } from '../../../lib/tagWrite'
 import { chipFields, decodeText, notWritable, posterRecords, recordsSha256, visibleText, type NfcSession, type PosterRecord, type WireRecord } from '../../../lib/webNfc'
+import { OverwriteQuestion } from './OverwriteQuestion'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -164,6 +166,9 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
   const [now, setNow] = useState(() => Date.now())
   /** The job whose cancel waits for its answer: only that job's buttons are held. */
   const [cancelling, setCancelling] = useState<string | null>(null)
+  /** #8068: the write guard's open question for the running job. */
+  const [question, setQuestion] = useState<OverwriteAsk | null>(null)
+  const ask = (holds: TagHolds, signal: AbortSignal) => askOverwrite(holds, signal, setQuestion)
   /** The running job's id and the controller that stops its run. */
   const stop = useRef<{ id: string; controller: AbortController } | null>(null)
   const announce = useRef(onAnnounce)
@@ -335,6 +340,7 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
       confirm: (_now, backupId, _sent, back) => postNfcJobResult(target.id, { uid: back.uid, records: back.records, backup_id: backupId }).then(() => null),
       onStep: (phase) => !signal.aborted && setRun((shown) => (shown?.job.id === target.id ? { ...shown, phase } : { job: target, phase })),
       signal,
+      confirmOverwrite: (holds) => ask(holds, signal),
     })
     if (outcome.status === 'checked') {
       end(target.id, `Agent job done: ${headlineOf(outcome, 'write')}`)
@@ -465,7 +471,9 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
             </ul>
           )}
           {refused && !run && <p className="font-medium text-warn">This job cannot be written from this page: {refused}. Cancel or decline it to tell the agent.</p>}
-          {run ? (
+          {run && question ? (
+            <OverwriteQuestion holds={question.holds} onAnswer={question.answer} />
+          ) : run ? (
             <p className="text-base font-medium">{PHASE_TEXT[run.phase]}</p>
           ) : (
             <div className="grid grid-cols-2 gap-3">

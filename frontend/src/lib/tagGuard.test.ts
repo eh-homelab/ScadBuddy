@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TagReadResult } from '../api/filament'
-import { holdsData, holdsText, tagHolds } from './tagGuard'
+import { askOverwrite, holdsData, holdsText, tagHolds, type OverwriteAsk } from './tagGuard'
 import type { WireRecord } from './webNfc'
 
 const SPOOL = '00000000-0000-4000-8000-000000000003'
@@ -72,6 +72,25 @@ describe('tagHolds (#8068)', () => {
   it('counts any other record as another format, the tag’s own spool included', () => {
     expect(tagHolds([url], sent, read({}), { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_format', names: null })
     expect(tagHolds([url], sent, read({ spool: holder(SPOOL, 3), next: 'open_spool' }), { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_format', names: null })
+  })
+})
+
+describe('askOverwrite (#8068)', () => {
+  it("answers the person's choice and takes the question away", async () => {
+    const shown: (OverwriteAsk | null)[] = []
+    const answer = askOverwrite({ kind: 'openprinttag' }, new AbortController().signal, (ask) => shown.push(ask))
+    shown[0]!.answer(true)
+    expect(await answer).toBe(true)
+    expect(shown.at(-1)).toBeNull()
+  })
+
+  it('answers no when the run stops first', async () => {
+    const stop = new AbortController()
+    const shown: (OverwriteAsk | null)[] = []
+    const answer = askOverwrite({ kind: 'openprinttag' }, stop.signal, (ask) => shown.push(ask))
+    stop.abort()
+    expect(await answer).toBe(false)
+    expect(shown.at(-1)).toBeNull()
   })
 })
 

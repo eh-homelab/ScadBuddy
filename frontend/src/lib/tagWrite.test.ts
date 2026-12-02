@@ -5,6 +5,7 @@ import { getTag, spoolTagRecords, spoolTagWritten } from '../api/filament'
 import { spoolId, TAG } from '../mocks/features/filament/seed'
 import { server } from '../mocks/server'
 import { installNdefStub, type NdefStub, type StubReading } from '../test/ndefStub'
+import type { TagHolds } from './tagGuard'
 import { clearTag, writeWithBackup, type WriteStep } from './tagWrite'
 import { ndefMessageBytes, NfcSession, type WireRecord } from './webNfc'
 
@@ -261,6 +262,122 @@ describe('writeWithBackup (#7273)', () => {
     expect(seen).toEqual([])
     stub.tap({ serialNumber: UID, records: [] })
     expect(seen).toEqual([UID])
+  })
+})
+
+describe('the write guard (#8068)', () => {
+  let stub: NdefStub
+  let session: NfcSession
+  beforeEach(async () => {
+    stub = installNdefStub()
+    session = new NfcSession()
+    await session.start()
+  })
+  afterEach(() => {
+    session.stop()
+    stub.restore()
+  })
+
+  const hexOf = (text: string) => Array.from(new TextEncoder().encode(text), (b) => b.toString(16).padStart(2, '0')).join('')
+  /** An OpenSpool record, which the mock read decodes. */
+  const openSpool: WireRecord = { record_type: 'mime', media_type: 'application/json', data_hex: hexOf('{"protocol":"openspool","version":"1.0","type":"PLA"}') }
+  const openPrintTag: WireRecord = { record_type: 'mime', media_type: 'application/vnd.openprinttag', data_hex: 'a100' }
+
+  /** A spool write, as "Write tag" runs it, of spool `id`, asking `confirmOverwrite` when given. */
+  const writeSpool = (id: string, confirmOverwrite?: (holds: TagHolds) => Promise<boolean>) => {
+    const steps: WriteStep[] = []
+    const outcome = writeWithBackup({
+      session,
+      reason: 'spool_write',
+      target: { kind: 'spool', id },
+      confirmOverwrite,
+      prepare: (now, backupId) => spoolTagRecords(id, { uid: now.uid, records: now.records, backup_id: backupId }).then((answer) => answer.records),
+      confirm: (now, backupId, records, back) => spoolTagWritten(id, { uid: now.uid, backup_id: backupId, sent: records, read_back: back.records }),
+      onStep: (step) => steps.push(step),
+    })
+    return { outcome, steps }
+  }
+
+  it('refuses a tag that holds OpenPrintTag data when no one can be asked', async () => {
+    const log = sent()
+    try {
+      const { outcome } = writeSpool(SPOOL)
+      stub.tap(tapOf(UID, [openPrintTag]))
+      const done = await outcome
+      expect(done).toEqual({ status: 'failed', message: 'This tag holds OpenPrintTag data. Nothing was written.', backupId: expect.any(String) })
+      expect(stub.writes).toEqual([])
+      // The records name the format: no read of the tag is needed.
+      expect(log.lines).not.toContain('POST /api/v1/filament/tags/reads')
+    } finally {
+      log.off()
+    }
+  })
+
+  it('writes over the data once the person says yes', async () => {
+    const asked: TagHolds[] = []
+    const { outcome, steps } = writeSpool(SPOOL, async (holds) => {
+      asked.push(holds)
+      return true
+    })
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('reading_back'))
+    expect(asked).toEqual([{ kind: 'openprinttag' }])
+    stub.tap(tapOf(UID, lastWrite(stub)))
+    expect((await outcome).status).toBe('checked')
+  })
+
+  it('keeps the tag as it is when the person says no', async () => {
+    const { outcome } = writeSpool(SPOOL, async () => false)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'This tag holds OpenPrintTag data. The tag keeps it. Nothing was written.', backupId: expect.any(String) })
+    expect(stub.writes).toEqual([])
+  })
+
+  it("asks before it writes over another spool's record", async () => {
+    const asked: TagHolds[] = []
+    const { outcome } = writeSpool(spoolId(5), async (holds) => {
+      asked.push(holds)
+      return false
+    })
+    // Spool #3 holds this tag in the seed.
+    stub.tap(tapOf(UID, [openSpool]))
+    const done = await outcome
+    expect(asked).toEqual([{ kind: 'other_spool', spool: 'spool #3' }])
+    expect(done.status === 'failed' && done.message).toBe('This tag holds the record of spool #3. The tag keeps it. Nothing was written.')
+    expect(stub.writes).toEqual([])
+  })
+
+  it("writes a spool's own tag again without a question", async () => {
+    const log = sent()
+    try {
+      const { outcome, steps } = writeSpool(SPOOL, () => Promise.reject(new Error('asked')))
+      stub.tap(tapOf(UID, [openSpool]))
+      await waitFor(() => expect(steps).toContain('reading_back'))
+      stub.tap(tapOf(UID, lastWrite(stub)))
+      expect((await outcome).status).toBe('checked')
+      // The read that finds the tag's spool is a lookup, after the records and before the write.
+      expect(log.lines.slice(0, 3)).toEqual(['POST /api/v1/filament/tags/backups', `POST /api/v1/filament/spools/${SPOOL}/tag-records`, 'POST /api/v1/filament/tags/reads'])
+    } finally {
+      log.off()
+    }
+  })
+
+  it('writes nothing when the tag cannot be looked up', async () => {
+    server.use(http.post('/api/v1/filament/tags/reads', () => HttpResponse.json({ title: 'Internal Server Error', status: 500, detail: 'the store is down' }, { status: 500 })))
+    const { outcome } = writeSpool(SPOOL, async () => true)
+    stub.tap(tapOf(UID, [openSpool]))
+    const done = await outcome
+    expect(done.status === 'failed' && done.message).toBe('ScadBuddy could not read what the tag holds, so nothing was written: the store is down')
+    expect(stub.writes).toEqual([])
+  })
+
+  it('does not guard a restore, which puts a backup back by choice', async () => {
+    const outcome = writeWithBackup({ session, reason: 'restore', prepare: async () => [openSpool], confirm: async () => null, onStep: () => {} })
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(stub.writes).toHaveLength(1))
+    stub.tap(tapOf(UID, lastWrite(stub)))
+    expect((await outcome).status).toBe('checked')
   })
 })
 

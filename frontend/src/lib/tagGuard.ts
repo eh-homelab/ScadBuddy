@@ -57,6 +57,30 @@ export function tagHolds(records: readonly WireRecord[], written: readonly WireR
   return { kind: 'other_format', names: null }
 }
 
+/** An open question: what the tag holds, and the answer to give. */
+export interface OverwriteAsk {
+  holds: TagHolds
+  answer: (yes: boolean) => void
+}
+
+/**
+ * Shows the question through `show` and resolves with the person's answer, or with no once
+ * `signal` aborts first. `show(null)` takes the question away.
+ */
+export function askOverwrite(holds: TagHolds, signal: AbortSignal, show: (ask: OverwriteAsk | null) => void): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve(false)
+    const done = (yes: boolean) => {
+      signal.removeEventListener('abort', stop)
+      show(null)
+      resolve(yes)
+    }
+    const stop = () => done(false)
+    signal.addEventListener('abort', stop, { once: true })
+    show({ holds, answer: done })
+  })
+}
+
 /** The sentence the question and a refusal start with. */
 export function holdsText(holds: TagHolds): string {
   switch (holds.kind) {
