@@ -188,6 +188,22 @@ That stays until a release key signs every build (the #8376 follow-up).
   read-back the page asks for a second tap. A failed NDEF read is a `readingerror`, never a
   reading with no records. Each NDEF reading carries `tag`: the NTAG chip from GET_VERSION, its
   user memory, `Ndef.getMaxSize()` and `isWritable()`.
+- `NfcVMemory.cs` (pure, tested) and `Platforms/Android/NfcVTag.cs`: ISO 15693 (NFC-V) tags
+  (#8067). `NfcVMemory` builds the addressed request frames (flags `0x22`, the UID in
+  `Tag.getId()` order), reads a reply's data, finds the NDEF message after the capability
+  container, checks a write plan (`Refusal`) and decides what a journal finds (`Resolve`,
+  `Rollback`). `NfcVTag` does the I/O: each command is tried `NfcVMemory.Tries` times, and a
+  READ MULTIPLE BLOCKS chunk that fails is read block by block. The capability container's
+  size (`NfcVMemory.MemorySize`) is the whole memory, the container included. `NfcBridge`
+  settles the tag's journal first on each tap, then takes the tag's cached NDEF message, else
+  its raw read; after a rollback, or a settle that failed, it reads the tag again and never
+  takes the cache. The page's `nfcvRead` and `nfcvWrite` (`nfc-polyfill.js`) read the tag's memory and
+  write core's OpenPrintTag consumed-weight plan. A write checks the lock status (GET MULTIPLE
+  BLOCK SECURITY STATUS) and each block's old bytes before it writes, keeps the journal in
+  `Preferences` (`scadbuddy.nfcv.journal.<UID>`) when more than one block changes, and reads
+  every block back. A torn write goes back to the old bytes at the next tap of that UID. When a
+  journal block does not read at a tap, nothing goes back and the journal stays (`Unread`). This
+  path is Android-only and is checked by hand on the phone with an OpenPrintTag tag.
 - `Platforms/Android/ScanChromeClient.cs`: the camera and the location, for the set origin only.
 - `Telemetry.cs`: OTLP/HTTP traces, metrics and logs (`scadbuddy-app`). Every device request
   (`DeviceLink.NewClient`'s handler, `Traced`) is a client span named by its method and route
@@ -204,7 +220,14 @@ That stays until a release key signs every build (the #8376 follow-up).
 ## Rules
 
 - A Bambu tag is never written. `nfc.write` refuses every MIFARE Classic tag
-  (`bambu_tag`), and core never sends a raw block, sector or key.
+  (`bambu_tag`), and core never sends a MIFARE block, sector or key.
+- An OpenPrintTag consumed weight (#8067) is written as raw blocks, through the page's
+  `nfcvWrite`. Core sends only aux-region blocks, each with the old bytes it planned from. The
+  app reads the tag's memory first, then refuses a plan for another UID or block size, a tag
+  with no OpenPrintTag record, a block before the block that holds the record's payload start
+  (the capability container and the NDEF headers are never written), a block outside the
+  plan's aux range, a block that is not one block long, a locked block, or old bytes the tag
+  does not hold (`NfcVMemory.Refusal`, `NfcVTag.Write`).
 - The app announces only `nfc.read`, `nfc.write`, `code.scan` and `camera.capture`. ScadBuddy
   is not a device platform: add no other method.
 - Only the set origin's page gets the NFC bridge, the camera and the location. A pairing
