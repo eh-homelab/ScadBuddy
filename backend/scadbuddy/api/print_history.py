@@ -638,7 +638,7 @@ async def _run_by_file(
     return run
 
 
-async def _link_lan_prints(
+async def link_lan_prints(
     cache: ArchiveCache,
     client: BambuddyClient,
     uploads: BambuddyUploadStore,
@@ -754,7 +754,7 @@ def _completed_at(archive: ArchiveDetail) -> datetime | None:
     return finished
 
 
-def _summary(
+def summary_of(
     link: LinkedPrint,
     meta: OutputMeta | None,
     archive: ArchiveDetail | None,
@@ -792,14 +792,14 @@ def _summary(
     )
 
 
-class _Output(BaseModel):
+class OutputRead(BaseModel):
     meta: OutputMeta
     params: dict[str, ParamValue]
 
 
-def _read_output(outputs: OutputStore, output_id: str) -> _Output | None:
+def read_output(outputs: OutputStore, output_id: str) -> OutputRead | None:
     try:
-        return _Output(meta=outputs.get(output_id), params=outputs.params(output_id))
+        return OutputRead(meta=outputs.get(output_id), params=outputs.params(output_id))
     except OutputNotFoundError:
         return None
 
@@ -821,7 +821,7 @@ class _Defaults:
         self._fetcher = fetcher
         self._known: dict[tuple[str, str | None], dict[str, ParamValue | None] | None] = {}
 
-    async def read(self, outputs: Sequence[_Output]) -> None:
+    async def read(self, outputs: Sequence[OutputRead]) -> None:
         """Read the defaults of a page's template revisions at once, ahead of `diff`:
         each can take a schema export, and one after another they were most of a
         page's time (#2359)."""
@@ -830,10 +830,10 @@ class _Defaults:
             for key in dict.fromkeys((o.meta.slug, o.meta.model_version) for o in outputs)
             if key not in self._known
         ]
-        found = await _bounded([self._defaults(*key) for key in keys], DEFAULTS_CONCURRENCY)
+        found = await bounded([self._defaults(*key) for key in keys], DEFAULTS_CONCURRENCY)
         self._known.update(zip(keys, found, strict=True))
 
-    async def diff(self, output: _Output) -> dict[str, ParamValue] | None:
+    async def diff(self, output: OutputRead) -> dict[str, ParamValue] | None:
         key = (output.meta.slug, output.meta.model_version)
         if key not in self._known:
             self._known[key] = await self._defaults(*key)
@@ -873,7 +873,7 @@ class _Defaults:
         return None
 
 
-class _Filters(BaseModel):
+class PrintFilters(BaseModel):
     status: str | None = None
     printer_id: int | None = None
     date_from: date | None = None
@@ -898,12 +898,12 @@ def _day(link: LinkedPrint, archive: ArchiveDetail | None) -> date | None:
     return _utc(when).date() if when is not None else None
 
 
-def _matches(
-    filters: _Filters,
+def matches(
+    filters: PrintFilters,
     summary: PrintSummary,
     link: LinkedPrint,
     archive: ArchiveDetail | None,
-    output: _Output | None,
+    output: OutputRead | None,
 ) -> bool:
     if filters.status is not None and summary.status != filters.status:
         return False
@@ -940,7 +940,7 @@ def _printer_name(runs: list[ArchiveRun]) -> str | None:
     return next((run.printer_name for run in runs if run.printer_name), None)
 
 
-async def _printer_names(cache: ArchiveCache, client: BambuddyClient) -> dict[int, str]:
+async def printer_names(cache: ArchiveCache, client: BambuddyClient) -> dict[int, str]:
     """Each printer's name in Bambuddy, the one the filter and the print dialog show
     (#2363). Advisory: a failed read names none, and the UI numbers them."""
     try:
@@ -955,7 +955,7 @@ async def _named(
     cache: ArchiveCache, client: BambuddyClient, items: list[PrintSummary]
 ) -> list[PrintSummary]:
     """``items`` with their printers' names: one printers read for the page (#2359)."""
-    names = await _printer_names(cache, client)
+    names = await printer_names(cache, client)
     return [
         item.model_copy(
             update={
@@ -966,7 +966,7 @@ async def _named(
     ]
 
 
-def _window(batch: Sequence[LinkedPrint]) -> tuple[date | None, date | None]:
+def archive_window(batch: Sequence[LinkedPrint]) -> tuple[date | None, date | None]:
     """The days a batch's archives were created in, for one list read of them (#2359).
 
     Approximate: it is built from when ScadBuddy first saw each print, which for a
@@ -979,7 +979,7 @@ def _window(batch: Sequence[LinkedPrint]) -> tuple[date | None, date | None]:
     return (min(seen) - ARCHIVE_WINDOW_SLACK).date(), (max(seen) + ARCHIVE_WINDOW_SLACK).date()
 
 
-class _LibraryFiles:
+class LibraryFiles:
     """The library files prints were made of, once per file per request (#1755). The
     file names a print and lists its files, but the print is Bambuddy's archive: a
     file its library no longer has, or a read that fails, is None, and the print is
@@ -997,7 +997,7 @@ class _LibraryFiles:
     async def read(self, file_ids: Sequence[int | None]) -> None:
         """Read the files of a batch of prints at once, ahead of `file`."""
         wanted = [i for i in dict.fromkeys(file_ids) if i is not None and i not in self._known]
-        await _bounded([self.file(file_id) for file_id in wanted], READ_CONCURRENCY)
+        await bounded([self.file(file_id) for file_id in wanted], READ_CONCURRENCY)
 
     async def file(self, file_id: int | None) -> LibraryFile | None:
         if file_id is None:
@@ -1033,7 +1033,7 @@ class _LibraryFiles:
             raise
 
 
-async def _bounded[T](calls: Sequence[Awaitable[T]], limit: int) -> list[T]:
+async def bounded[T](calls: Sequence[Awaitable[T]], limit: int) -> list[T]:
     gate = asyncio.Semaphore(limit)
 
     async def run(call: Awaitable[T]) -> T:
@@ -1099,7 +1099,7 @@ async def list_prints(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "a stack is chosen by its group: filter by one of group, slug or library_file_id",
         )
-    filters = _Filters(
+    filters = PrintFilters(
         status=print_status, printer_id=printer_id, date_from=date_from, date_to=date_to, q=q
     )
     subjects: list[PrintSubject] | None = None
@@ -1134,7 +1134,7 @@ async def list_prints(
     elif library_file_id is not None:
         subjects = [PrintSubject.library(library_file_id)]
     defaults = _Defaults(paths=paths, history=history, config=config, fetcher=fetcher)
-    known: dict[str, _Output | None] = {}
+    known: dict[str, OutputRead | None] = {}
     if cursor is not None:
         before: int | None = int(cursor)
     else:
@@ -1142,7 +1142,7 @@ async def list_prints(
         before = only + 1 if only is not None else None
     items: list[PrintSummary] = []
     #: The outputs of the prints in ``items``, by index, for their ``params_diff``.
-    shown: dict[int, _Output] = {}
+    shown: dict[int, OutputRead] = {}
 
     scanned = 0
 
@@ -1160,11 +1160,11 @@ async def list_prints(
         return PrintPage(items=await _counted(attachments, named), next_cursor=next_cursor)
 
     async with client_for(store.load()) as client:
-        files = _LibraryFiles(cache, client, await library.serving_native())
+        files = LibraryFiles(cache, client, await library.serving_native())
         if cursor is None:
             # Only the first page can show a print linked now. Any filter can show a
             # LAN print, of an output or of a library file (#5724).
-            await _link_lan_prints(cache, client, uploads, links, print_runs.store)
+            await link_lan_prints(cache, client, uploads, links, print_runs.store)
         if cursor is None and slug is None:
             # Only the first page can show a print linked now, and a slug filter
             # leaves every library print out (#1663). The other filters can show
@@ -1178,7 +1178,7 @@ async def list_prints(
             wanted = 1 if only is not None else min(limit, MAX_SCANNED - scanned)
             batch = await links.page(limit=wanted, before=before, subjects=subjects)
             scanned += len(batch)
-            date_from, date_to = _window(batch)
+            date_from, date_to = archive_window(batch)
             with span(
                 "prints.archive_window", attributes={"scadbuddy.archives": len(batch)}
             ) as current:
@@ -1193,7 +1193,7 @@ async def list_prints(
                 )
                 current.set_attribute("scadbuddy.archives_missing", primed.missing)
                 current.set_attribute("scadbuddy.archives_listed", primed.listed)
-            archives = await _bounded(
+            archives = await bounded(
                 [cache.archive(client, link.archive_id) for link in batch], READ_CONCURRENCY
             )
             await files.read([link.library_file_id for link in batch])
@@ -1205,19 +1205,19 @@ async def list_prints(
                 if link.output_id is not None:
                     if link.output_id not in known:
                         known[link.output_id] = await asyncio.to_thread(
-                            _read_output, outputs, link.output_id
+                            read_output, outputs, link.output_id
                         )
                     output = known[link.output_id]
                     if output is None:
                         continue  # The output went between its link and this read.
-                summary = _summary(
+                summary = summary_of(
                     link,
                     output.meta if output else None,
                     archive,
                     None,
                     await files.name(link.library_file_id),
                 )
-                if not _matches(filters, summary, link, archive, output):
+                if not matches(filters, summary, link, archive, output):
                     continue
                 if output is not None:
                     shown[len(items)] = output
@@ -1479,7 +1479,7 @@ async def get_print(
     link = await _require_print(links, archive_id)
     output = None
     if link.output_id is not None:
-        output = await asyncio.to_thread(_read_output, outputs, link.output_id)
+        output = await asyncio.to_thread(read_output, outputs, link.output_id)
         if output is None:
             raise ApiError(
                 status.HTTP_404_NOT_FOUND,
@@ -1493,8 +1493,8 @@ async def get_print(
         archive, result = await _part_settings(cache, client, links, print_runs.store, link)
         diff = await defaults.diff(output) if output is not None else None
         native = await library.serving_native()
-        file = await _LibraryFiles(cache, client, native).file(link.library_file_id)
-        summary = _summary(link, meta, archive, diff, file.filename if file else None)
+        file = await LibraryFiles(cache, client, native).file(link.library_file_id)
+        summary = summary_of(link, meta, archive, diff, file.filename if file else None)
         media = PrintMedia()
         runs: list[ArchiveRun] = []
         on_printer = None
@@ -1513,7 +1513,7 @@ async def get_print(
                 on_printer = await client.printer_media(archive_id)
         # The name the list and the filter show, else the one Bambuddy recorded on the
         # print's runs, for a printer it has no longer (#2363).
-        printers = await _printer_names(cache, client)
+        printers = await printer_names(cache, client)
         printer_name = printers.get(summary.printer_id) if summary.printer_id is not None else None
         summary = summary.model_copy(update={"printer_name": printer_name or _printer_name(runs)})
         own_files = _library_files(link, archive, file) if meta is None else []

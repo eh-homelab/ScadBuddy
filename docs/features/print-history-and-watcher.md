@@ -15,6 +15,29 @@ housekeeping sweep (`housekeeping_auto_import_prints`) that links new archives t
 models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 `printer_reports` through the `LanAutoImport` workflow.
 
+### Stacks: how a group is counted
+
+`GET /api/v1/print-groups?by=file|family` (`backend/scadbuddy/api/print_groups.py`
+`list_print_groups`) returns one row per group of copies, and `GET /api/v1/prints?group=<key>`
+lists one group's copies. The group keys are in `backend/scadbuddy/bambuddy/print_groups.py`.
+
+- The groups come from one read of every linked print's subject
+  (`PrintLinkStore.grouping_rows`), ordered by each group's newest linked archive. That
+  archive id is the group's `newest_archive_id`, and the last group's is the next cursor.
+- Each group reads its newest `MAX_COUNTED` copies from Bambuddy and applies the list's
+  filters to each copy (`print_history.matches`). A group with more copies than that
+  says `counted_all: false`, and its counts are of those newest copies. A group with no
+  matching copy is left out.
+- One request reads at most `MAX_GROUP_ARCHIVES` archives. When the next group would
+  pass it, the page ends with a cursor, so a page can be short, as a `/prints` page can.
+- A library group looks for its reprints made inside Bambuddy (`scan_library_by_hash`)
+  before it counts, as its `?group=` list does, and a first page makes the same links as
+  the first page of `/prints`. So a stack counts the copies its `?group=` list pages
+  through (`test_a_library_stack_counts_what_its_copy_list_lists`).
+- Queued copies are the pending queue items ScadBuddy queued (`PrintLinkStore.jobs`),
+  counted when no filter is set (`test_a_filtered_stack_counts_no_queued`). `total` is
+  the counted copies plus the queued ones.
+
 ## Code
 
 - UI: `frontend/src/pages/PrintsPage.tsx:38`, `PrintDetailPage.tsx`, `QueueItemPage.tsx`,
