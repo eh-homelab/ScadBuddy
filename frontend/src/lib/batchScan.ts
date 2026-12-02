@@ -31,8 +31,11 @@ export type BatchRow = {
   marks: BatchMark[]
 }
 
-/** `rows` are oldest first. `armedSecondTag` is the key of the row whose second tag the next read must be. */
-export type Batch = { rows: BatchRow[]; phase: 'collect' | 'review'; taps: number; armedSecondTag: string | null }
+/**
+ * `rows` are oldest first. `armedSecondTag` is the key of the row whose second tag the next read
+ * must be. `confirmed` is set once the person said the count is right.
+ */
+export type Batch = { rows: BatchRow[]; phase: 'collect' | 'review'; taps: number; armedSecondTag: string | null; confirmed?: boolean }
 
 export const BATCH_KEY = 'scadbuddy.scan.batch'
 export const OTHER_SPOOL = 'This tag is from another spool.'
@@ -56,6 +59,12 @@ function trayOf(result: TagReadResult | null): string | null {
 const spoolOf = (result: TagReadResult | null, resolved: Resolved | null): string | null =>
   result?.spool?.id ?? (resolved?.kind === 'spool' ? resolved.id : null)
 
+/** A new tag's ranked candidates are shown until the person accepts or hides the best one. */
+const hasCandidates = (result: TagReadResult | null) => {
+  const list = (result as { candidates?: unknown } | null)?.candidates
+  return !result?.spool && Array.isArray(list) && list.length > 0
+}
+
 const sameRead = (one: BatchRead, other: BatchRead) => (one.uid ? one.uid === other.uid : !other.uid && one.code === other.code)
 
 /**
@@ -67,7 +76,7 @@ export function answerRead(batch: Batch, read: BatchRead, result: TagReadResult 
   const key = rowKeyOf(result, read.uid, read.code)
   const matches = batch.rows.filter((row) => row.key === key || row.reads.some((one) => sameRead(one, read)))
   if (matches.length === 0) {
-    const row: BatchRow = { key, reads: [read], result, resolved, error, spoolId: spoolOf(result, resolved), candidate: null, marks: [] }
+    const row: BatchRow = { key, reads: [read], result, resolved, error, spoolId: spoolOf(result, resolved), candidate: hasCandidates(result) ? 'open' : null, marks: [] }
     return { ...batch, rows: [...batch.rows, row] }
   }
   const first = matches[0]!
@@ -83,6 +92,7 @@ export function answerRead(batch: Batch, read: BatchRead, result: TagReadResult 
     resolved: error ? first.resolved : resolved ?? first.resolved,
     error: error && !first.result && !first.resolved ? error : null,
     spoolId: spoolOf(result, resolved) ?? matches.find((row) => row.spoolId)?.spoolId ?? null,
+    candidate: first.candidate ?? (hasCandidates(result) ? 'open' : null),
     marks: matches.flatMap((row) => row.marks),
   }
   const dropped = new Set(matches.slice(1))
@@ -125,7 +135,7 @@ export function loadBatch(): Batch | null {
     if (!text) return null
     const value = JSON.parse(text) as Partial<Batch> | null
     if (!value || !Array.isArray(value.rows) || (value.phase !== 'collect' && value.phase !== 'review') || typeof value.taps !== 'number') return null
-    return { rows: value.rows, phase: value.phase, taps: value.taps, armedSecondTag: value.armedSecondTag ?? null }
+    return { rows: value.rows, phase: value.phase, taps: value.taps, armedSecondTag: value.armedSecondTag ?? null, ...(value.confirmed ? { confirmed: true } : {}) }
   } catch {
     return null
   }

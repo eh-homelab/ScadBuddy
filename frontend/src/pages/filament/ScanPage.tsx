@@ -7,6 +7,8 @@ import { postTagRead, type Resolved, type TagReadResult } from '../../api/filame
 import { UseMyPhone } from '../../components/devices/UseMyPhone'
 import { BambuFields, type BambuTag } from '../../components/filament/scan/BambuFields'
 import { BatchCollect } from '../../components/filament/scan/batch/BatchCollect'
+import { BatchActions, type Acting } from '../../components/filament/scan/batch/BatchActions'
+import { BatchReview } from '../../components/filament/scan/batch/BatchReview'
 import { readFailure, useBatch, type BatchControl } from '../../components/filament/scan/batch/useBatch'
 import { CodeCard } from '../../components/filament/scan/CodeCard'
 import { KnownTag, TagChipLine } from '../../components/filament/scan/KnownTag'
@@ -83,6 +85,7 @@ export function ScanPage() {
   const batch = useBatch()
   // Scanner gives the page its start, so the Batch button starts the NFC scan in the same tap.
   const startScanRef = useRef<(() => void) | null>(null)
+  const [acting, setActing] = useState<Acting | null>(null)
   const onRead = batch.batch ? (read: BatchRead, result: TagReadResult | null, resolved: Resolved | null) => void batch.read(read, result, resolved, null) : undefined
   // The scan toggle sits in the title row, which stays at the top, so it never covers the reads.
   const [toggleSlot, setToggleSlot] = useState<HTMLElement | null>(null)
@@ -125,6 +128,12 @@ export function ScanPage() {
           onRetry={(key) => void batch.retry(key)}
         />
       )}
+      {batch.batch?.phase === 'review' &&
+        (acting ? (
+          <BatchActions acting={acting} batch={batch.batch} onUpdate={batch.update} onDone={() => setActing(null)} />
+        ) : (
+          <BatchReview batch={batch.batch} onUpdate={batch.update} onAction={(action, keys) => setActing({ action, keys })} onClear={batch.clear} />
+        ))}
       <ScanCameraProvider>
         <ScanCode onRead={onRead} />
         {support === 'ok' ? <Scanner toggleSlot={toggleSlot} batch={batch} startScanRef={startScanRef} /> : <Unsupported embedded={support === 'embedded'} />}
