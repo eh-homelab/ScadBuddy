@@ -1809,6 +1809,11 @@ export const printTools: Tool[] = [
       "of ScadBuddy's own folders, list_print_projects with `native`) and no queue item; the calibrations and " +
       'timelapse in `options` still go to the printer. `path: "bambuddy"` queues such a print through Bambuddy ' +
       'instead, with a project. ' +
+      "A Bambuddy virtual printer (#9494; get_print_choices lists the ones it may name in `virtual_printers`, " +
+      'each with a `reason` when it cannot take a print) is a `printer` too, by its registry id: the print is ' +
+      'sliced for the printer it forwards to, from that printer\'s trays, and handed to Bambuddy over the LAN, ' +
+      "which queues, archives or holds it for review by the virtual printer's `mode`. The result's " +
+      '`handed_over` names each copy handed over, and there is no progress to follow. ' +
       'The run slices and queues in the background: this waits for it and answers with the run and its ' +
       '`result` (warnings, queue item ids; over the LAN, `path: "native"` and a `follow` handle instead), or ' +
       'hands back the still-running run to poll with get_print_run. Then follow the print with ' +
