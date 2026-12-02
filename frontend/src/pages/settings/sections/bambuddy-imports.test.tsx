@@ -15,7 +15,7 @@ async function seeded() {
 }
 
 describe('Imports', () => {
-  it('lists both imports and saves nothing, so it has no Save', async () => {
+  it('lists both imports and saves no setting, so it has no Save', async () => {
     renderSettingsSection(<Imports />, { route: '/settings/bambuddy/imports' })
     await seeded()
     const imports = region('Imports')
@@ -52,7 +52,7 @@ describe("Import Bambuddy's presets (#7244)", () => {
       ),
     ).toBeInTheDocument()
     expect(calls).toBe(3)
-    // The import saves nothing of the form: the direction stays as it was.
+    // The import saves no setting: the direction stays as it was.
     expect(mockSettings().filament_sync).toMatchObject({ presets: 'sb_to_bb' })
   })
 
@@ -88,7 +88,7 @@ describe("Import Bambuddy's spools (#6261)", () => {
 
   const IMPORT = 'Import spools from Bambuddy now'
 
-  it('pulls the spools once, says what it made, and saves nothing of the form', async () => {
+  it('pulls the spools once, says what it made, and saves no setting', async () => {
     await api.putSettings({ filament_sync: { spools: 'off', weights: 'bb_to_sb', tags: 'bb_to_sb', presets: 'bb_to_sb', suppliers: 'off', locations: 'off' } })
     let calls = 0
     server.events.on('request:start', ({ request }) => {
