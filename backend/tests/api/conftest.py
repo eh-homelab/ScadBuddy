@@ -44,6 +44,7 @@ from tests.support.deployment import (
     BUILD_SERVES_TIMEOUT,
     wait_until_build_serves,
 )
+from tests.support.print_batch_workflow import PrintBatchDouble
 from tests.support.sb_rows import seed_app_sb_spools
 from tests.support.store import content, pool, s3  # noqa: F401
 from tests.support.temporal import (
@@ -162,6 +163,9 @@ def settings(
             "temporal_task_queue_library": f"{queue}-library",
             "temporal_task_queue_projects": f"{queue}-projects",
             "temporal_task_queue_slicer": f"{queue}-slicer",
+            # Core's library-run queue (#9479): no Go process runs here, so a batch's
+            # Queue all goes to the library queue, where `print_batch_double` serves it.
+            "temporal_task_queue_filament_presets": f"{queue}-library",
             "temporal_worker_inprocess": True,
             # No sweep Schedule: its trigger at start would run every sweep once,
             # beside the test's own (#1095 CI). A test of the sweeps sets its interval.
@@ -232,6 +236,15 @@ def agent_tools(monkeypatch: pytest.MonkeyPatch) -> FakeAgentTools:
     monkeypatch.setattr(AgentTools, "tool_tiers", tool_tiers)
     monkeypatch.setattr(AgentTools, "tool_names", tool_names)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def print_batch_double(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#9479: the app's in-process ``library`` worker also runs the stand-in for core's
+    workflow ``PrintBatch``, which `settings` sends Queue all to."""
+    monkeypatch.setattr(
+        main_module, "LIBRARY_WORKFLOWS", (*main_module.LIBRARY_WORKFLOWS, PrintBatchDouble)
+    )
 
 
 @pytest.fixture

@@ -76,6 +76,6 @@ storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes 
 - The native slicer's output goes through the API, not a presigned PUT
   ([#4231](https://github.com/eh-homelab/ScadBuddy/issues/4231)).
 - Analyzers beyond the built-ins are [#284](https://github.com/eh-homelab/ScadBuddy/issues/284).
-- Accepted analyzer fixes go with a single print only. A batch's Queue all applies none
-  ([#9479](https://github.com/eh-homelab/ScadBuddy/issues/9479)), and a quote's and an
-  order item's print routes refuse them, so the dialog offers no fix there (#9476).
+- Accepted analyzer fixes go with a single print and with each file of a batch's Queue all
+  ([#9479](https://github.com/eh-homelab/ScadBuddy/issues/9479)). A quote's and an order
+  item's print routes refuse them, so the dialog offers no fix there (#9476).

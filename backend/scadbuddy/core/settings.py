@@ -689,6 +689,10 @@ class Settings(BaseSettings):
     # inventory's writes as activities (#6949 K1, design §6.1a); the API starts each write
     # of a person or the agent on it (`inventory/core_client.py`).
     temporal_task_queue_inventory: str = "inventory"
+    # SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS: the queue of scadbuddy-core's
+    # library-run worker, core's own variable of the same name. The API starts a batch
+    # print's Queue all there, as core's workflow `PrintBatch` (#9479).
+    temporal_task_queue_filament_presets: str = "filament-presets"
     # The nozzle diameters one profile fetch exports for each printer model (#6625), each
     # one of the resolver's sizes. A JSON list: SCADBUDDY_PROFILE_FETCH_NOZZLES='["0.4"]'.
     profile_fetch_nozzles: list[NozzleSize] = Field(

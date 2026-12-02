@@ -221,6 +221,19 @@ Core runs the one `LibraryRun` worker when `SCADBUDDY_TEMPORAL_ADDRESS` is set a
 `SCADBUDDY_CORE_AREAS` names `filament-presets` or `unknown-trays`. Its queue is still
 `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` (default `filament-presets`).
 
+## A batch print's Queue all
+
+`internal/printbatch` is the workflow `PrintBatch` (#9479), on the `LibraryRun` worker. Core
+serves no route for it: the API's `POST /api/v1/print/batches/{id}/queue` starts it as
+`print-batch-<batch id>`, on the API's `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS`, and
+a start while a run of that id is open joins the run. Its input names the batch and the
+Python queue of its activities. It runs `print_batch_plan`, then `print_batch_queue_file`
+for each position the plan gives, in order (`FileAttempts` tries each; a file that fails
+each time is left as its last try recorded it, and the next file goes on), then
+`print_batch_finish`. Each is a Python activity, as the batch, the run record and a library
+run's start are the API's. So a batch's Queue all waits, unsent, until a core that has the
+worker runs.
+
 ## The price book subscriber
 
 `internal/pricebook` (#9301, design

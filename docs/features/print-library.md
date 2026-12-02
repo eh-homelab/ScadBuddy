@@ -15,7 +15,10 @@ The stored setting `library_backend` picks Bambuddy's library or the native one
 (`library_folders`, `library_files`, bytes in the blob store). Both answer through one read
 protocol (`backend/scadbuddy/print_library/reads.py:1-4`). Printing a library file is a
 `PrintRun` like any other ([workflows.md](../architecture/workflows.md#print-to-the-h2c)).
-Copies between libraries run as the `LibraryCopy` workflow on `library`.
+Copies between libraries run as the `LibraryCopy` workflow on `library`. A batch's Queue all
+runs as core's `PrintBatch` workflow (#9479), which starts each kept file's library run in
+turn with the step's saved request, its accepted analyzer fixes included; the dialog reads
+the batch again while its `queueing` is true.
 
 ## Code
 

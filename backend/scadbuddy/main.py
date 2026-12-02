@@ -81,6 +81,7 @@ from scadbuddy.api.limits import (
     BodySizeGate,
     RouteLimit,
 )
+from scadbuddy.api.print_batch_activities import print_batch_activities
 from scadbuddy.api.printing import end_gone_sequences
 from scadbuddy.api.realtime import EventCursor
 from scadbuddy.api.runtime import apply_runtime, follow_changes
@@ -2494,6 +2495,9 @@ def _library_activities(
         # The price book's import (#9301), which core's `price_book` subscriber starts
         # through its workflow LibraryRun.
         *_price_book_activities(state),
+        # A batch print's Queue all (#9479): core's workflow PrintBatch runs its plan, each
+        # file's step and its finish here, where the batch and the run record are.
+        *print_batch_activities(lambda: state),
         *operation_activities(ops.store, state.settings_store, _kinds_on(ops, "library")),
         *trigger_activities,
         migrate_activity(lambda: state.settings_store.pool, state.settings),
