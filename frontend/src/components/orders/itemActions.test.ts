@@ -34,7 +34,7 @@ describe('itemActions (#4955)', () => {
   it("refuses a slice quote, with the drawer's reason, only for an item with no design to render or slice (#6324)", () => {
     const blocked = (i: OrderItemDetail) => itemActions(order(), i, { shipments: [], unfulfilAllowed: true }).find((a) => a.key === 'quote')?.blocked
     expect(blocked(item({ kind: 'request', reference: null, output_id: null }))).toBe(NO_SLICE_SOURCE)
-    // A design with no output renders first, in the same Slice… press.
+    // A design with no output renders first, in the same Quote from a slice… press.
     expect(blocked(item({ output_id: null }))).toBeNull()
     expect(blocked(item())).toBeNull()
     expect(blocked(item({ kind: 'library_file', reference: null, output_id: null, library_file: { id: 1, filename: 'a.3mf', library: 'native' } }))).toBeNull()

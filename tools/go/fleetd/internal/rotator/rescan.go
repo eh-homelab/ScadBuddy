@@ -26,6 +26,9 @@ type RescanState struct {
 	Seq     int64 `json:"seq"`
 	DoneSeq int64 `json:"done_seq"`
 	Pending bool  `json:"pending"`
+	// Commands is how many of a person's tmux commands wait for this machine (#9413); an older
+	// core leaves it out, which reads as none.
+	Commands int64 `json:"commands"`
 }
 
 // RescanCore is core's rescan routes for one machine.
@@ -133,6 +136,9 @@ func (r *Rotator) WatchRescans(ctx context.Context, core RescanCore, capture fun
 			continue
 		}
 		missing, failing = false, false
+		if r.o.Commands != nil {
+			r.o.Commands(ctx, st.Commands)
+		}
 		if st.Seq <= st.DoneSeq {
 			ran = 0
 			continue

@@ -367,8 +367,12 @@ func TestSessionFileUploadsAreOffUntilTheSettingIsOn(t *testing.T) {
 	expect(t, got.body["reason"], "uploads-off")
 	got = f.rotator("GET", "/settings", "")
 	expect(t, got.status, 200)
-	expect(t, len(got.body), 2)
+	expect(t, len(got.body), 3)
 	expect(t, got.body["session_files_upload"], false)
+	// #9413: and whether fleetd types /remote-control after a rotation; off until its row is true.
+	expect(t, got.body["remote_control_after_rotation"], false)
+	f.sql(`INSERT INTO settings (name, value) VALUES ('fleet_remote_control_after_rotation', 'true'::jsonb)`)
+	expect(t, f.rotator("GET", "/settings", "").body["remote_control_after_rotation"], true)
 	// #9063: the same answer names whether fleetd captures logins; off until its row is true.
 	expect(t, got.body["capture_logins"], false)
 	f.sql(`INSERT INTO settings (name, value) VALUES ('fleet_capture_logins', 'true'::jsonb)`)

@@ -21,10 +21,11 @@ runtime (``api/components.py``).
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
-from typing import Any
+from functools import partial
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -551,6 +552,10 @@ async def invoice_candidates(
     return proj.candidates(found, {s.id: s for s in spools})
 
 
+#: The most colours a tag's lookup names (a Bambu tag gives two at most).
+_TAG_COLOURS_MAX = 4
+
+
 @router.get(
     "/bambu-colour-codes",
     response_model=ColourCode,
@@ -558,18 +563,40 @@ async def invoice_candidates(
     description=(
         "Bambu Studio's colour table, by the `code` digits of a Bambu spool's SKU: its "
         "`name`, its `rgba` list (`#RRGGBBAA`, one per colour; a translucent colour keeps "
-        "its alpha, e.g. `80`), `fila_type` and `fila_id`. 404 for a code the table does "
-        "not have, 503 when the image has no table (the body names the path)."
+        "its alpha, e.g. `80`), `fila_type` and `fila_id`. Without `code`, by a Bambu tag's "
+        "`fila_id` (its material ID, e.g. `GFA00`) and its colours (`rgba`, once per colour, "
+        f"at most {_TAG_COLOURS_MAX}): the one code of that `fila_id` whose colours begin "
+        "with them, each compared without its alpha (core's tag draft, #8271). 404 for a "
+        "code the table does not have, or when no code or more than one matches; 422 "
+        "without `code` or both `fila_id` and `rgba`, or for a colour that is not hex; 503 "
+        "when the image has no table (the body names the path)."
     ),
 )
-async def bambu_colour_code(state: StateDep, code: str) -> ColourCode:
+async def bambu_colour_code(
+    state: StateDep,
+    code: str | None = None,
+    fila_id: Annotated[str | None, Query(max_length=32)] = None,
+    rgba: Annotated[list[str] | None, Query()] = None,
+) -> ColourCode:
     table = colour_codes(state.settings.slicer_profiles_dir)
+    if code is not None:
+        look = partial(table.lookup, code)
+    elif fila_id and rgba and len(rgba) <= _TAG_COLOURS_MAX:
+        look = partial(table.find, fila_id, rgba)
+    else:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"give a code, or a fila_id and 1 to {_TAG_COLOURS_MAX} rgba colours",
+        )
     try:
-        found = await asyncio.to_thread(table.lookup, code)
+        found = await asyncio.to_thread(look)
     except ColourTableMissingError as exc:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
+    except ValueError as exc:
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
     if found is None:
-        raise ApiError(status.HTTP_404_NOT_FOUND, f"no Bambu colour code {code}")
+        named = code if code is not None else f"for {fila_id} {', '.join(rgba or [])}"
+        raise ApiError(status.HTTP_404_NOT_FOUND, f"no Bambu colour code {named}")
     return found
 
 

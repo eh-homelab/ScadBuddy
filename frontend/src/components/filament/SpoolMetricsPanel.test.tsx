@@ -34,6 +34,7 @@ const history = (values: Partial<SpoolHistory['metrics']> = {}, typeError: Spool
   type_ams_error: typeError,
   currency: 'USD',
   window_days: 30,
+  value_unknown: false,
 })
 
 const tile = (name: string) => within(screen.getByLabelText('Spool metrics')).getByText(name).parentElement!
@@ -41,6 +42,14 @@ const tile = (name: string) => within(screen.getByLabelText('Spool metrics')).ge
 describe('the spool metrics panel', () => {
   beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(NOW))
   afterEach(() => vi.useRealTimers())
+
+  it('says the cost service did not answer, not that no cost is set, when the values are unknown (#9301)', () => {
+    renderPage(<SpoolMetricsPanel history={{ ...history(), value_unknown: true }} gramsLeft={820} createdAt="2026-10-01T09:00:00Z" />)
+    for (const name of ['Cost used', 'Value left']) {
+      expect(tile(name)).toHaveTextContent('The cost service did not answer. Reload to try again')
+      expect(tile(name)).not.toHaveTextContent('No cost per kg is set')
+    }
+  })
 
   it("shows the type's AMS error beside the reason when the spool has no pair of its own", () => {
     renderPage(<SpoolMetricsPanel history={history({}, { pairs: 4, mean_abs_g: 12.5, bias_g: 3 })} gramsLeft={820} createdAt="2026-10-01T09:00:00Z" />)

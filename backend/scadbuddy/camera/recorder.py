@@ -1228,9 +1228,9 @@ async def run(settings: RecorderSettings, stop: asyncio.Event | None = None) -> 
 
 def main(argv: Sequence[str] | None = None) -> int:
     return main_with(
+        "scadbuddy-camera-recorder",
         RecorderSettings.check_environment,
         lambda: RecorderSettings(),  # type: ignore[call-arg]  # read from the environment
-        lambda settings: settings.log_level,
         run,
     )
 

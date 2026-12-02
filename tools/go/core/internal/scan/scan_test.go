@@ -904,3 +904,135 @@ func TestACodeScanFromADeviceReadWaitsForTheRetentionSweep(t *testing.T) {
 		t.Errorf("%d scans, not %d", n, scans)
 	}
 }
+
+// actor is a person's write, as a property's updated_by holds it.
+const actor = `{"kind":"browser","principal":null,"session":null,"run_id":null}`
+
+// property sets kind:ref's key to value, as entities/properties.py does.
+func (h *harness) property(kind, ref, key string, value any) {
+	h.t.Helper()
+	raw, _ := json.Marshal(value)
+	ctx := context.Background()
+	var entity string
+	if err := h.pool.QueryRow(ctx, `INSERT INTO entities (kind, ref) VALUES ($1, $2)
+		ON CONFLICT (kind, ref) DO UPDATE SET kind = EXCLUDED.kind RETURNING id::text`, kind, ref).Scan(&entity); err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.pool.Exec(ctx, `INSERT INTO entity_properties (entity_id, key, value, updated_by)
+		VALUES ($1, $2, $3::jsonb, $4::jsonb) ON CONFLICT (entity_id, key) DO UPDATE SET value = EXCLUDED.value`,
+		entity, key, string(raw), actor); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) archiveSpool(id string) {
+	h.t.Helper()
+	if _, err := h.pool.Exec(context.Background(), "UPDATE filament_spools SET archived_at = now() WHERE id = $1", id); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) resolve(text string) *Resolved {
+	h.t.Helper()
+	r, err := Resolve(context.Background(), h.pool, text)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return r
+}
+
+// #8470: a text that is no ScadBuddy code resolves to the one thing whose property value
+// equals it, in any case; a GTIN equals its GTIN-14 form, and a list item counts.
+func TestAPropertyValueResolvesToItsOneThing(t *testing.T) {
+	h := newHarness(t)
+	spoolID, spoolNumber := h.spool()
+	h.property("spool", spoolID, "lot_number", "01560625Z")
+	r := h.resolve(" 01560625z ")
+	if r == nil || r.Kind != "spool" || r.ID != spoolID || r.Code != "S-"+jsonInt(spoolNumber) || r.Name != nil || r.Archived {
+		t.Fatalf("the lot: %+v", r)
+	}
+	colour := "Bronze"
+	typeID, typeNumber := h.spoolType("SILK-BR", &colour)
+	h.property("spool_type", typeID, "gtin", []string{"06975337041234", "4012345678901"})
+	for _, text := range []string{"6975337041234", "06975337041234", "4012345678901"} {
+		r = h.resolve(text)
+		if r == nil || r.Kind != "spool_type" || r.ID != typeID || r.Code != "T-"+jsonInt(typeNumber) ||
+			r.Name == nil || *r.Name != "SILK-BR Bronze" {
+			t.Errorf("%s: %+v", text, r)
+		}
+	}
+	// A part of a value, a number value, a short text and a typed code's shape name nothing.
+	h.property("spool", spoolID, "empty_weight", 25000)
+	h.property("spool", spoolID, "note", "abc")
+	h.property("spool", spoolID, "alias", "S-999")
+	for _, text := range []string{"0156062", "697533704123", "25000", "abc", "S-999", "s999", "https://sb.example/x/S-999", "scadbuddy:01560625Z"} {
+		if r := h.resolve(text); r != nil {
+			t.Errorf("%q: %+v", text, r)
+		}
+	}
+}
+
+// #8470: a lot is often on many spools. One live spool of it resolves even when older ones
+// are archived; two live spools, or only archived ones, resolve to nothing.
+func TestALotResolvesOnlyToItsOneLiveSpool(t *testing.T) {
+	h := newHarness(t)
+	old, _ := h.spool()
+	h.property("spool", old, "lot_number", "LOT-77")
+	h.archiveSpool(old)
+	if r := h.resolve("lot-77"); r == nil || r.ID != old || !r.Archived {
+		t.Fatalf("one archived spool: %+v", r)
+	}
+	open, _ := h.spool()
+	h.property("spool", open, "lot_number", "LOT-77")
+	if r := h.resolve("LOT-77"); r == nil || r.ID != open || r.Archived {
+		t.Fatalf("one live spool and an archived one: %+v", r)
+	}
+	other, _ := h.spool()
+	h.property("spool", other, "lot_number", "LOT-77")
+	if r := h.resolve("LOT-77"); r != nil {
+		t.Errorf("two live spools: %+v", r)
+	}
+	h.archiveSpool(open)
+	h.archiveSpool(other)
+	if r := h.resolve("LOT-77"); r != nil {
+		t.Errorf("only archived spools: %+v", r)
+	}
+}
+
+// #8470: a spool type and its own item share an id (#9006); the same value on both is one
+// thing, the type. A value on a spool and on a type is two things.
+func TestATypeAndItsOwnItemAreOneThing(t *testing.T) {
+	h := newHarness(t)
+	typeID, _ := h.spoolType("10103", nil)
+	h.property("spool_type", typeID, "mpn", "MPN-4410")
+	h.property("item", typeID, "mpn", "MPN-4410")
+	if r := h.resolve("mpn-4410"); r == nil || r.Kind != "spool_type" || r.ID != typeID {
+		t.Fatalf("a type and its item: %+v", r)
+	}
+	spoolID, _ := h.spool()
+	h.property("spool", spoolID, "mpn", "MPN-4410")
+	if r := h.resolve("MPN-4410"); r != nil {
+		t.Errorf("a spool and a type: %+v", r)
+	}
+}
+
+// #8470: a scan's code resolves by a property value too.
+func TestAScannedLotOpensItsSpool(t *testing.T) {
+	h := newHarness(t)
+	spoolID, _ := h.spool()
+	h.property("spool", spoolID, "lot_number", "01560625Z")
+	canvas := snapshot(qr(t, "x", 1), 600, 600, 0)
+	draw.Copy(canvas, image.Pt(90, 90), qr(t, "01560625Z", 420), image.Rect(0, 0, 420, 420), draw.Src, nil)
+	stored := h.upload(encodePNG(t, canvas))
+	status, sc := h.json("POST", "/api/v1/scan/codes", map[string]any{"key": stored["key"]})
+	if status != 200 {
+		t.Fatalf("%d %v", status, sc)
+	}
+	found := sc["codes"].([]any)
+	if len(found) != 1 {
+		t.Fatalf("codes %v", found)
+	}
+	if r, _ := found[0].(map[string]any)["resolved"].(map[string]any); r == nil || r["kind"] != "spool" || r["id"] != spoolID {
+		t.Errorf("resolved %v", found[0])
+	}
+}

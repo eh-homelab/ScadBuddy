@@ -28,6 +28,7 @@ from scadbuddy.bambuddy.filaments3mf import UnreadableFilamentsError
 from scadbuddy.core.settings import Settings
 from scadbuddy.filament.bb_sync_nudge import FilamentSyncNudger
 from scadbuddy.flows.agent_tools import AgentTools, AgentToolsUnavailableError
+from scadbuddy.inventory.component import INVENTORY
 from scadbuddy.main import create_app
 from scadbuddy.render import submit as submit_module
 from scadbuddy.render.bambu3mf import PLATE_THUMBNAIL
@@ -44,6 +45,7 @@ from tests.support.deployment import (
     BUILD_SERVES_TIMEOUT,
     wait_until_build_serves,
 )
+from tests.support.inventory_core import CostUnavailable
 from tests.support.sb_rows import seed_app_sb_spools
 from tests.support.store import content, pool, s3  # noqa: F401
 from tests.support.temporal import (
@@ -344,6 +346,12 @@ def _clients_wait_for_the_render_build(
     def entered(self: TestClient) -> TestClient:
         test_client = enter(self)
         state = getattr(getattr(self.app, "state", None), STATE_ATTR, None)
+        # #9301: no Go worker serves the costing here, so a read that asks it is unpriced
+        # at once; a test that checks values installs `install_go_rule`, which replaces
+        # the core.
+        if isinstance(state, AppState):
+            inventory_core = state.components.get(INVENTORY).core
+            inventory_core._temporal = CostUnavailable(inventory_core._temporal)
         settings = state.settings if isinstance(state, AppState) else None
         if settings is None or not settings.temporal_worker_inprocess:
             return test_client

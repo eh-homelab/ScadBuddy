@@ -32,6 +32,11 @@ export function mockLoginEnabled(): void {
   hasSecret = true
 }
 
+/** The principal of this browser's own session, or null while it is signed out. */
+export function mockSessionPrincipal(): string | null {
+  return signedIn ? ALICE.principal : null
+}
+
 export function mockSignedIn(as: 'login' | 'break_glass' = 'login'): void {
   mockLoginEnabled()
   signedIn = true

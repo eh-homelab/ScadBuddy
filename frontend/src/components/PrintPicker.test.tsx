@@ -5119,6 +5119,20 @@ describe('PrintPicker · Slicer defaults from the template (#1294)', () => {
     expect(value()).toHaveTextContent(/^by layer$/)
   })
 
+  // #9476 — History, an arranged output and an order item pass none: the dialog reads them.
+  it("reads them from the output's model when the caller passes none", async () => {
+    server.use(
+      http.get('/api/v1/models/:slug', ({ params }) =>
+        params['slug'] === output.slug ? HttpResponse.json({ slug: output.slug, name: 'Model', print_settings: SETTINGS }) : undefined,
+      ),
+    )
+    renderPicker()
+    await loaded()
+    await showAdvanced()
+    const list = await screen.findByRole('region', { name: 'Slicer defaults from this template' })
+    expect(within(list).getByText('ironing_type').nextElementSibling).toHaveTextContent('top')
+  })
+
   it('shows nothing for a template with none', async () => {
     renderPicker({ printSettings: {} })
     await loaded()
@@ -5170,6 +5184,24 @@ describe('PrintPicker · a sliced library file (#2671)', () => {
     expect(previews.urls).toEqual([])
     // #4433: a sliced file is never sliced again, so the pane offers no Reslice.
     expect(screen.queryByRole('button', { name: 'Reslice' })).toBeNull()
+  })
+
+  // #9476 — Quote is held for a sliced file, and the footer says why.
+  it('holds Quote for a sliced file and says why', async () => {
+    renderPage(
+      <PrintPicker
+        open
+        source={SLICED}
+        onClose={vi.fn()}
+        onRan={vi.fn()}
+        quote={{ orderId: 'o', itemId: 'i', filaments: {}, start: vi.fn() }}
+      />,
+    )
+    await loaded()
+    expect(await screen.findByTestId('footer-blocking')).toHaveTextContent(
+      'This file is sliced already, so it cannot be sliced again here.',
+    )
+    expect(screen.getByTestId('run-quote')).toBeDisabled()
   })
 
   it('never sends a remembered print sequence it does not show (#4970)', async () => {

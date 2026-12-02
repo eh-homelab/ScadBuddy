@@ -25,7 +25,7 @@ export function StorefrontMaterials() {
 
   return (
     <section aria-label="Storefront materials" className="space-y-2 rounded-md border p-3">
-      <h4 className="text-sm font-medium">Storefront materials</h4>
+      <h4 id="storefront-materials" className="text-sm font-medium">Storefront materials</h4>
       <p className="text-xs text-muted-foreground">
         The materials a listing may be printed in when it does not choose its own, first preferred. A print never mixes materials: it is made of the first one on this list that has every colour
         the customer picks. Customers never see the material.

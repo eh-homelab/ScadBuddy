@@ -50,6 +50,7 @@ from scadbuddy.filament.types import (
     names_preset,
     overridden,
 )
+from scadbuddy.filament.values import SpoolPrices, add, spool_values
 from scadbuddy.orders.models import Actor
 from scadbuddy.spools.models import clean_tag_uid, clean_tray_uuid
 
@@ -343,8 +344,7 @@ def _by_id(conn: Conn, table: str, columns: str, ids: Iterable[UUID | None]) -> 
 @dataclass(frozen=True)
 class FilamentDefaults:
     """The Filament settings a spool read leans on, as one read of them: the percentage
-    under which a spool with none of its own is low (``filament_low_stock_pct``), the cost
-    per kg of a spool and type that name none (``filament_default_cost_per_kg``), and the
+    under which a spool with none of its own is low (``filament_low_stock_pct``), the
     drying temperature and hours when nothing in the catalog sets them
     (``filament_drying_temp_c``, ``filament_drying_hours``, #7156 R-7156-5), the drift
     at or over which a weighing is a notice (``filament_weighing_drift_notice_g``, #7682),
@@ -352,18 +352,15 @@ class FilamentDefaults:
     (``filament_weighing_finished_left_g``, #7684)."""
 
     low_stock_pct: int
-    cost_per_kg: Decimal | None
     drying_temp_c: int | None = None
     drying_hours: Decimal | None = None
     drift_notice_g: int = int(Settings.model_fields["filament_weighing_drift_notice_g"].default)
     finished_left_g: int = int(Settings.model_fields["filament_weighing_finished_left_g"].default)
 
 
-#: The settings' own defaults, for a read that shows neither ``low_stock`` nor a value (a
-#: static read, a store a test builds with no reader).
-_SETTING_DEFAULTS = FilamentDefaults(
-    int(Settings.model_fields["filament_low_stock_pct"].default), None
-)
+#: The settings' own defaults, for a read that shows no ``low_stock`` (a static read, a
+#: store a test builds with no reader).
+_SETTING_DEFAULTS = FilamentDefaults(int(Settings.model_fields["filament_low_stock_pct"].default))
 
 
 def _setting_defaults() -> FilamentDefaults:
@@ -893,14 +890,13 @@ class FilamentSpoolStore:
                 }
             )
 
-    def summary(self) -> m.InventorySummary:
-        """The unarchived spools in total; a spool's value is its grams left at its
-        effective cost per kg, else ``filament_default_cost_per_kg``. A spool is loaded when
-        its place is a printer's tray (``printer_id`` set, `filament/inventory.py`).
-        ``consumed_g`` is the grams of every spool's plates, archived ones too."""
-        defaults = self._defaults()
-        default_cost = defaults.cost_per_kg
-        spools = self._list(defaults)
+    def summary(self, prices: SpoolPrices | None = None) -> m.InventorySummary:
+        """The unarchived spools in total; their value left is Go's (`filament/values.py`,
+        one call through ``prices``), summed and rounded to the cent once. A spool is
+        loaded when its place is a printer's tray (``printer_id`` set,
+        `filament/inventory.py`). ``consumed_g`` is the grams of every spool's plates,
+        archived ones too."""
+        spools = self._list(self._defaults())
         with self._pool.connection() as conn:
             trays = {
                 row["id"]
@@ -913,21 +909,19 @@ class FilamentSpoolStore:
                 for found in ledger.plate_events(conn).values()
                 for plate in metrics.plates(found)
             )
+        values = spool_values(prices, spools)
         value: Decimal | None = None
         stock: dict[str | None, tuple[int, float]] = {}
         for spool in spools:
             grams = spool.grams_left or 0.0
             count, total = stock.get(spool.names.material, (0, 0.0))
             stock[spool.names.material] = (count + 1, total + grams)
-            cost = spool.effective.cost_per_kg
-            if cost is None:
-                cost = default_cost
-            if cost is not None and spool.grams_left is not None:
-                value = (value or Decimal(0)) + Decimal(str(grams)) / 1000 * cost
+            value = add(value, values.of(spool))
         return m.InventorySummary(
             spools=len(spools),
             grams_left=sum(s.grams_left or 0.0 for s in spools),
             value_left=None if value is None else value.quantize(Decimal("0.01")),
+            value_unknown=values.unknown,
             by_material=[
                 m.MaterialStock(material=name, spools=count, grams_left=total)
                 for name, (count, total) in sorted(

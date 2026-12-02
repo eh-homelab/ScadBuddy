@@ -1,0 +1,245 @@
+// Package tmux finds the tmux pane a Claude Code session runs in and types into it, and starts
+// Claude Code in a new detached tmux session (#9413, spec 2026-12-01-fleet-tmux-sessions-design).
+// It follows the claude-conductor plugin's "tmux method" (scripts/conductor.sh): a session starts
+// as `tmux new-session -d -s <name> -c <dir>` with the `claude` command line typed into its
+// shell, so the tmux session stays when claude exits, and text is submitted with load-buffer,
+// paste-buffer and send-keys Enter.
+//
+// Measured with tmux 3.4 (2026-12-01): a pane's process has TMUX=<socket>,<server pid>,<n> and
+// TMUX_PANE=%<n> in /proc/<pid>/environ, and `list-panes -a -F '#{pane_id} #{pane_pid}'` names
+// the same pane.
+package tmux
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// RemoteControlCommand is the slash command fleetd types after a rotation. Claude Code 2.1.333
+// defines it as {name:"remote-control", aliases:["rc"], immediate:!0} (`strings` on the binary,
+// 2026-12-01); the full name leaves no typeahead a choice.
+const RemoteControlCommand = "/remote-control"
+
+// Timeout bounds each tmux call.
+const Timeout = 5 * time.Second
+
+var (
+	// ErrNotInTmux: the process's environment names no tmux pane.
+	ErrNotInTmux = errors.New("the session does not run in tmux")
+	// ErrPaneGone: the pane the environment names is gone, or another process runs in it.
+	ErrPaneGone = errors.New("the session's tmux pane is gone")
+	// ErrNoTmux: no tmux binary.
+	ErrNoTmux = errors.New("tmux is not installed")
+	// ErrNameTaken: a tmux session of that name exists.
+	ErrNameTaken = errors.New("a tmux session of that name exists")
+
+	panePattern = regexp.MustCompile(`^%[0-9]{1,9}$`)
+	namePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+// Runner runs tmux with args, stdin on its standard input. A test gives a fake one.
+type Runner interface {
+	Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error)
+}
+
+// Exec runs the tmux binary on PATH.
+type Exec struct{}
+
+// Run runs tmux args. A missing binary is ErrNoTmux.
+func (Exec) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	path, err := exec.LookPath("tmux")
+	if err != nil {
+		return nil, ErrNoTmux
+	}
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return out, fmt.Errorf("tmux %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+// Pane is a tmux pane: its server's socket and its id.
+type Pane struct {
+	Socket string
+	ID     string
+}
+
+// PaneOf reads TMUX and TMUX_PANE from /proc/<pid>/environ. ok is false when either is missing
+// or malformed.
+func PaneOf(procRoot string, pid int) (Pane, bool) {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "environ"))
+	if err != nil {
+		return Pane{}, false
+	}
+	var p Pane
+	for _, kv := range bytes.Split(b, []byte{0}) {
+		switch {
+		case bytes.HasPrefix(kv, []byte("TMUX=")):
+			socket, _, _ := strings.Cut(string(kv[len("TMUX="):]), ",")
+			p.Socket = socket
+		case bytes.HasPrefix(kv, []byte("TMUX_PANE=")):
+			p.ID = string(kv[len("TMUX_PANE="):])
+		}
+	}
+	if !filepath.IsAbs(p.Socket) || !panePattern.MatchString(p.ID) {
+		return Pane{}, false
+	}
+	return p, true
+}
+
+// parentOf is pid's parent: field 4 of /proc/<pid>/stat.
+func parentOf(procRoot string, pid int) int {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0
+	}
+	i := bytes.LastIndexByte(b, ')')
+	if i < 0 {
+		return 0
+	}
+	fields := strings.Fields(string(b[i+1:]))
+	if len(fields) < 2 {
+		return 0
+	}
+	ppid, _ := strconv.Atoi(fields[1])
+	return ppid
+}
+
+// Find is the pane session process pid runs in, checked against the tmux server: the pane the
+// process's environment names must exist, and its process must be pid or one of pid's parents.
+func Find(ctx context.Context, r Runner, procRoot string, pid int) (Pane, error) {
+	p, ok := PaneOf(procRoot, pid)
+	if !ok {
+		return Pane{}, ErrNotInTmux
+	}
+	out, err := r.Run(ctx, nil, "-S", p.Socket, "list-panes", "-a", "-F", "#{pane_id} #{pane_pid}")
+	if errors.Is(err, ErrNoTmux) {
+		return Pane{}, err
+	}
+	if err != nil {
+		return Pane{}, ErrPaneGone
+	}
+	panePID := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		id, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if id == p.ID {
+			panePID, _ = strconv.Atoi(rest)
+		}
+	}
+	for at, hops := pid, 0; at > 1 && hops < 64; at, hops = parentOf(procRoot, at), hops+1 {
+		if at == panePID {
+			return p, nil
+		}
+	}
+	return Pane{}, ErrPaneGone
+}
+
+// TypeKeys types literal into the pane as keys, then Enter.
+func TypeKeys(ctx context.Context, r Runner, p Pane, literal string) error {
+	if _, err := r.Run(ctx, nil, "-S", p.Socket, "send-keys", "-t", p.ID, "-l", "--", literal); err != nil {
+		return err
+	}
+	_, err := r.Run(ctx, nil, "-S", p.Socket, "send-keys", "-t", p.ID, "Enter")
+	return err
+}
+
+func bufferName() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "fleetd-" + hex.EncodeToString(b)
+}
+
+// paste puts text in a buffer of its own, pastes it into target (bracketed paste when the pane's
+// program asked for it, so a newline does not submit early), deletes the buffer, and sends Enter.
+func paste(ctx context.Context, r Runner, socket []string, target, text string) error {
+	buf := bufferName()
+	if _, err := r.Run(ctx, []byte(text), append(socket, "load-buffer", "-b", buf, "-")...); err != nil {
+		return err
+	}
+	if _, err := r.Run(ctx, nil, append(socket, "paste-buffer", "-d", "-p", "-b", buf, "-t", target)...); err != nil {
+		_, _ = r.Run(ctx, nil, append(socket, "delete-buffer", "-b", buf)...)
+		return err
+	}
+	_, err := r.Run(ctx, nil, append(socket, "send-keys", "-t", target, "Enter")...)
+	return err
+}
+
+// Submit types text into the pane as a person would, and submits it with Enter.
+func Submit(ctx context.Context, r Runner, p Pane, text string) error {
+	return paste(ctx, r, []string{"-S", p.Socket}, p.ID, text)
+}
+
+// Quote is s as one word of a POSIX shell.
+func Quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// NewSession starts a detached tmux session name in dir on the default tmux server, with env
+// (KEY=VALUE) set in it, and types command into its shell. The shell stays when command ends.
+func NewSession(ctx context.Context, r Runner, name, dir string, env []string, command string) error {
+	if !namePattern.MatchString(name) {
+		return fmt.Errorf("tmux session name %q", name)
+	}
+	if _, err := r.Run(ctx, nil, "has-session", "-t", "="+name); err == nil {
+		return ErrNameTaken
+	} else if errors.Is(err, ErrNoTmux) {
+		return err
+	}
+	args := []string{"new-session", "-d", "-s", name, "-c", dir}
+	for _, kv := range env {
+		args = append(args, "-e", kv)
+	}
+	if _, err := r.Run(ctx, nil, args...); err != nil {
+		return err
+	}
+	return paste(ctx, r, nil, "="+name+":", command)
+}
+
+// FindClaude is the claude binary, as the conductor finds it: on PATH, then the native
+// installer's ~/.local/bin/claude, then the old local install ~/.claude/local/claude.
+func FindClaude(home string, lookPath func(string) (string, error)) (string, error) {
+	if p, err := lookPath("claude"); err == nil {
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs, nil
+		}
+	}
+	for _, p := range []string{filepath.Join(home, ".local", "bin", "claude"), filepath.Join(home, ".claude", "local", "claude")} {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", errors.New("claude is not installed")
+}
+
+// RemoteControl types RemoteControlCommand into the pane of session process pid, and answers
+// the result core records: sent, not-in-tmux (no keystrokes) or failed.
+func RemoteControl(ctx context.Context, r Runner, procRoot string, pid int) string {
+	p, err := Find(ctx, r, procRoot, pid)
+	if errors.Is(err, ErrNotInTmux) {
+		return "not-in-tmux"
+	}
+	if err != nil {
+		return "failed"
+	}
+	if err := TypeKeys(ctx, r, p, RemoteControlCommand); err != nil {
+		return "failed"
+	}
+	return "sent"
+}

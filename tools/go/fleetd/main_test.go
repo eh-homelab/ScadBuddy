@@ -106,6 +106,18 @@ func TestParseRotateFlags(t *testing.T) {
 	}
 }
 
+func TestParseNoTmuxFlag(t *testing.T) {
+	var stderr bytes.Buffer
+	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)
+	if err != nil || cfg.NoTmux {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	cfg, err = parse([]string{"run", "--token-file", "/t", "--no-tmux"}, &stderr)
+	if err != nil || !cfg.NoTmux {
+		t.Fatalf("flags: %+v %v", cfg, err)
+	}
+}
+
 func TestParseNoUploadFlag(t *testing.T) {
 	var stderr bytes.Buffer
 	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)

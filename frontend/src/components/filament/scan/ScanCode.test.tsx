@@ -1,8 +1,9 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http } from 'msw'
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { seedEntityProperties } from '../../../mocks/features/entities'
 import { L, spoolId } from '../../../mocks/features/filament/seed'
 import { queueScanCodes } from '../../../mocks/features/scan'
 import { server } from '../../../mocks/server'
@@ -12,6 +13,14 @@ import { renderPage } from '../../../test/utils'
 import { ScanCameraProvider } from './ScanCameraProvider'
 import { ScanCode } from './ScanCode'
 import { useScanCamera } from './scanCamera'
+import { type ScanSpool, ScanSpoolContext } from './scanSpool'
+
+/** The Scan page's open spool (#8470), as `ScanPage` keeps it. */
+function WithOpenSpool({ children }: { children: ReactNode }) {
+  const [spool, setSpool] = useState<ScanSpool | null>(null)
+  const value = useMemo(() => ({ spool, open: setSpool }), [spool])
+  return <ScanSpoolContext.Provider value={value}>{children}</ScanSpoolContext.Provider>
+}
 
 function Here() {
   const location = useLocation()
@@ -216,6 +225,53 @@ describe('ScanCode (#8155, a code scanned from a photo)', () => {
     expect(screen.getByLabelText('Current address')).toHaveTextContent(/^\/$/)
     await user.click(ean)
     expect(screen.getByLabelText('Current address')).toHaveTextContent(scanSearchPath('6975373321234'))
+  })
+
+  it('offers to add an unknown code to the spool a label in the same photo names, and the code then opens it (#8470)', async () => {
+    queueScanCodes(
+      [
+        { format: 'qr_code', text: `scadbuddy:spool:${spoolId(1)}` },
+        { format: 'code_128', text: '01560625Z' },
+      ],
+      [{ format: 'code_128', text: '01560625Z' }],
+    )
+    const { user } = renderPage(
+      <WithOpenSpool>
+        <ScanCameraProvider>
+          <ScanCode />
+        </ScanCameraProvider>
+      </WithOpenSpool>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Start camera' }))
+    const photo = () => user.upload(screen.getByLabelText('Photo of a code'), new File(['jpeg'], 'a.jpg', { type: 'image/jpeg' }))
+    await photo()
+    const offer = await screen.findByRole('region', { name: 'Add 01560625Z to Spool #1' })
+    await user.click(await within(offer).findByRole('button', { name: 'Lot number' }))
+    expect(await within(offer).findByRole('status')).toHaveTextContent('Added 01560625Z to Spool #1 as Lot number.')
+    // The next scan of the lot opens the spool.
+    await photo()
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Codes in this photo' })).getAllByRole('listitem')).toHaveLength(1))
+    const codes = screen.getByRole('list', { name: 'Codes in this photo' })
+    expect(within(codes).getByRole('region', { name: 'Spool S-1' })).toBeInTheDocument()
+    expect(within(codes).queryByRole('link', { name: /^Search spools for/ })).toBeNull()
+  })
+
+  it('lists a lot that more than one spool has, and offers the picker when no spool is open (#8470)', async () => {
+    seedEntityProperties(`spool:${spoolId(1)}`, { lot_number: 'LOT-77' })
+    seedEntityProperties(`spool:${spoolId(2)}`, { lot_number: 'LOT-77' })
+    queueScanCodes([{ format: 'code_128', text: 'LOT-77' }])
+    const { user } = renderPage(
+      <WithOpenSpool>
+        <ScanCameraProvider>
+          <ScanCode />
+        </ScanCameraProvider>
+      </WithOpenSpool>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Start camera' }))
+    await user.upload(screen.getByLabelText('Photo of a code'), new File(['jpeg'], 'a.jpg', { type: 'image/jpeg' }))
+    const codes = await screen.findByRole('list', { name: 'Codes in this photo' })
+    expect(within(codes).getByRole('link', { name: 'Search spools for LOT-77' })).toHaveAttribute('href', scanSearchPath('LOT-77'))
+    expect(within(codes).getByRole('button', { name: 'Choose a spool' })).toBeInTheDocument()
   })
 
   it('gives an unknown ScadBuddy code, label URL or label text no search link (#8372)', async () => {

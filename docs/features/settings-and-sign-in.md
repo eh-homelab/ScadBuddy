@@ -27,8 +27,20 @@ SQL, such as `filament_shopping_auto_add_empty` (`backend/scadbuddy/filament/sho
 `filament_auto_add_unknown_rfid` (`backend/scadbuddy/filament/rfid_mode.py`, #7156). Every other
 setting is read through the settings store.
 
+Settings has a search field above the area list. It finds each setting that has a
+control, in Settings or on another page, by its title, help text, key and place, and each
+section and listed control. A result opens its
+area and section, then scrolls to the setting's control, focuses it and rings it for two
+seconds. Keys with no control in Settings are listed in `coverage.ts` with their reason:
+set by the deployment (About lists them), edited on another page (the result opens that
+page), or no control. `coverage.test.ts` checks that every documented key is in search or
+in one of those lists.
+
 ## Code
 
+- Search: `frontend/src/pages/settings/search/` (`index.ts` the index and the match,
+  `coverage.ts` the keys with no control here, `SettingsSearch.tsx` the field and the
+  highlight).
 - UI: `frontend/src/pages/SettingsPage.tsx`, areas `frontend/src/pages/settings/areas.ts:17-26`,
   sections `frontend/src/pages/settings/sections/*.tsx`.
 - Routes: `backend/scadbuddy/api/settings.py:90`, `backend/scadbuddy/api/auth.py:50`,
@@ -48,7 +60,7 @@ setting is read through the settings store.
 
 - Backend: `backend/tests/auth/`, `backend/tests/api/test_auth_*.py`,
   `test_service_token.py`, `backend/tests/test_settings_*.py`.
-- e2e: `frontend/e2e/settings.spec.ts`, `settings-tap-targets.spec.ts`, `real-auth.spec.ts`
+- e2e: `frontend/e2e/settings.spec.ts`, `settings-search.spec.ts`, `settings-tap-targets.spec.ts`, `real-auth.spec.ts`
   (with the `e2e-stack` auth overlay).
 
 ## Limits and known issues
