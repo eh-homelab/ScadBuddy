@@ -6,7 +6,7 @@ import { image, json, type ToolContext } from './registry.js'
 
 // An image a tool shows the model (#7745). Inline as an MCP image block only when
 // the model can take it: one of the four types by its signature, and at most the
-// inline limit (Settings → Assistant → Images, `tool_image_inline_max_bytes`) and
+// inline limit (Settings › Assistant › Sessions & limits, `tool_image_inline_max_bytes`) and
 // `IMAGE_DATA_MAX` of base64. A larger one goes to the session's workspace as a
 // file, answered as a pointer `{name, mediaType, size, sha256}` (#2479) that
 // workspace_read shows. A type the model cannot view (HEIC, AVIF) is a note; an SVG is its text.

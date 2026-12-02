@@ -190,7 +190,7 @@ describe('source editor tools', () => {
 
 describe('settings tools', () => {
   async function seeded(ui = <Shell />) {
-    renderPage(ui, { route: '/settings/general' })
+    renderPage(ui, { route: '/settings/bambuddy/connection' })
     await waitFor(() =>
       expect(screen.getByLabelText('Bambuddy URL')).toHaveValue('https://bambuddy.internal.nullreference.io'),
     )
@@ -236,9 +236,9 @@ describe('settings tools', () => {
         <Where />
       </>,
     )
-    expect(screen.getByTestId('where')).toHaveTextContent('/settings/general')
+    expect(screen.getByTestId('where')).toHaveTextContent('/settings/bambuddy/connection')
     expect(await bridge.call('set_field', { field: 'display_unit', value: 'in' })).toMatchObject({ ok: true })
-    expect(screen.getByTestId('where')).toHaveTextContent('/settings/library')
+    expect(screen.getByTestId('where')).toHaveTextContent('/settings/library/')
     expect(screen.getByLabelText('Show dimensions in')).toBeVisible()
   })
 

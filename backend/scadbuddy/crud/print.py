@@ -71,9 +71,6 @@ booked.
 alert notifications and ends each after its Bambuddy call: the claim under an
 ``Idempotency-Key`` of its own per call, the end natural.
 
-`RemoteReprints` records the queue item ScadBuddy's reprint queued (#3741), so the Prints
-page marks it; sent again, the first record stays.
-
 `RemoteUploadStore` is `bambuddy/uploads.py` `BambuddyUploadStore` for the methods the
 print worker calls: its uploads and slices (Q15), its slice starts (Q17), the print
 dialog's background slices (Q16), the projects' printers, the projects without their
@@ -136,7 +133,6 @@ from scadbuddy.bambuddy.print_links import (
     LinkedPrint,
     PrintLink,
     PrintLinkStore,
-    PrintReprint,
     PrintSend,
 )
 from scadbuddy.bambuddy.print_run import PrintRunResult
@@ -425,36 +421,6 @@ class RemoteOutcomes:
             "GET", f"{BASE}/outcomes/older-open?{urlencode({'subject': run_subject})}"
         )
         return [PrintRun.model_validate(run) for run in response.json()]
-
-
-#: The reprint record's retry budget and the timeout of each of its attempts (#5833).
-#: The record is best effort and the item is queued already, so it does not take the
-#: client's `UNAVAILABLE_BUDGET` (30 s) or its 10 s attempt timeout. The budget bounds
-#: only when a new attempt may start, so an API out of reach holds the reprint's reply
-#: for at most about two of these: the budget, plus one attempt that starts just before
-#: it ends.
-REPRINT_RECORD_BUDGET = 3.0
-
-
-class RemoteReprints:
-    """`print_links.ReprintRecorder` over the API's CRUD route (#3741, #5295): the queue
-    item ScadBuddy's reprint queued, recorded for the archive's subject. Sent again, the
-    first record stays (``ON CONFLICT (queue_item_id) DO NOTHING``). Each attempt times
-    out after `REPRINT_RECORD_BUDGET`, and no attempt starts after that budget, so it
-    waits at most about twice that for the API (#5833)."""
-
-    def __init__(self, client: CrudClient) -> None:
-        self._client = client
-
-    async def record_reprint(self, subject: PrintSubject, reprint: PrintReprint) -> None:
-        body = {"subject": subject.key, "reprint": reprint.model_dump(mode="json")}
-        await self._client.request(
-            "POST",
-            f"{BASE}/reprints",
-            json=body,
-            timeout=REPRINT_RECORD_BUDGET,
-            budget=REPRINT_RECORD_BUDGET,
-        )
 
 
 class RemoteLanImports:
@@ -816,12 +782,10 @@ LINKS_COMPOSED = ("output_for", "linked_queue_items", "last_run")
 
 class RemotePrintLinks(PrintLinkStore):
     """No pool: every method the worker calls is a route under ``…/print/links`` or
-    ``…/print/sends`` (area ``links``); the reprint's record is `RemoteReprints`'
-    route (area ``reprints``)."""
+    ``…/print/sends`` (area ``links``)."""
 
     def __init__(self, client: CrudClient) -> None:
         self._client = client
-        self._reprints = RemoteReprints(client)
 
     async def _read(self, path: str, query: Any = None) -> Any:
         url = f"{BASE}{path}?{urlencode(query, doseq=True)}" if query else f"{BASE}{path}"
@@ -848,9 +812,6 @@ class RemotePrintLinks(PrintLinkStore):
             "/sends",
             {"subject": subject.key, "sends": [send.model_dump(mode="json") for send in sends]},
         )
-
-    async def record_reprint(self, subject: PrintSubject, reprint: PrintReprint) -> None:
-        await self._reprints.record_reprint(subject, reprint)
 
     async def sends_for(self, subject: PrintSubject) -> list[PrintSend]:
         body = await self._read("/sends", {"subject": subject.key})

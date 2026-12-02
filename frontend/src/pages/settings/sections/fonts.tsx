@@ -1,10 +1,11 @@
 import { RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { fieldsOf } from '../values'
 
 export const id = 'fonts'
-export const area: AreaId = 'library'
+export const group: GroupId = 'library'
+export const page = 'fonts'
 export const title = 'Fonts'
 export const order = 30
 

@@ -1,9 +1,10 @@
 import { LibraryUpgrade } from '../../../components/settings/LibraryUpgrade'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'libraries'
-export const area: AreaId = 'library'
+export const group: GroupId = 'library'
+export const page = 'libraries'
 export const title = 'Libraries'
 export const order = 40
 

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { timeAgo } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
 
-// #4975 phase 4 — Settings → System → Service credentials (spec 2026-11-01 §7.2): the bearer
+// #4975 phase 4 — Settings › Access & security › Service credentials (spec 2026-11-01 §7.2): the bearer
 // credentials the API issues each service. Never a secret: created, expires, last used, with
 // revoke. The agent reads a sealed one, rotated on its own and by "Rotate now"; the print,
 // projects and render workers, the storefront and the intake worker get none of those

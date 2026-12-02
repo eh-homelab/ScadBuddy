@@ -1293,13 +1293,6 @@ describe("the filament mock reads each plate's own slots", () => {
 describe('the print detail mock', () => {
   beforeEach(() => resetMockState())
 
-  it('queues a print again, but not one deleted in Bambuddy', async () => {
-    const again = await fetch('/api/v1/prints/35/reprint', { method: 'POST' })
-    expect(again.status).toBe(201)
-    expect(((await again.json()) as { queue_item_id: number }).queue_item_id).toBe(200)
-    expect((await fetch('/api/v1/prints/38/reprint', { method: 'POST' })).status).toBe(409)
-  })
-
   it('pulls only a timelapse the printer has, and the print then has it', async () => {
     const pull = (filename: string) =>
       fetch('/api/v1/prints/36/timelapse/pull', { method: 'POST', body: JSON.stringify({ filename }) })

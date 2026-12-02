@@ -80,7 +80,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "operation_retention_seconds": SettingDoc(
             "Keep finished Bambuddy operations for (days)",
-            "Sends, reprints, project filing and the like. Empty keeps every record; a number"
+            "Sends, project filing and the like. Empty keeps every record; a number"
             " deletes those that finished longer ago. Keep it at least as long as Temporal's"
             " namespace retention, or a retried request whose record is gone is told it may"
             " have been done instead of its outcome.",
@@ -1083,6 +1083,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "temporal_task_queue_inventory": SettingDoc(
             "Inventory task queue",
             _TEMPORAL_QUEUE.format(what="the inventory's writes (scadbuddy-core's worker)"),
+        ),
+        "temporal_task_queue_filament_presets": SettingDoc(
+            "Core library-run task queue",
+            _TEMPORAL_QUEUE.format(
+                what="the batch prints' Queue all workflows (scadbuddy-core's library-run worker)"
+            ),
         ),
         "profile_fetch_nozzles": SettingDoc(
             "Nozzles to fetch from 3DFP",

@@ -13,12 +13,13 @@ import { useBambuddyResources } from '../bambuddyResources'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { FieldBadge, RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { fieldsOf, ofLimit, storeChoice } from '../values'
 
 export const id = 'projects'
-export const area: AreaId = 'library'
+export const group: GroupId = 'library'
+export const page = 'projects'
 export const title = 'Projects & files'
 export const order = 10
 export const fieldIds = {

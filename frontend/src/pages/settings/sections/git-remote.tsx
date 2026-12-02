@@ -4,12 +4,13 @@ import { Card, CardContent } from '@/components/ui/card'
 import { timeAgo } from '../../../lib/format'
 import { useAsync } from '../../../lib/useAsync'
 import { RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { fieldsOf } from '../values'
 
 export const id = 'git-remote'
-export const area: AreaId = 'library'
+export const group: GroupId = 'library'
+export const page = 'history'
 export const title = 'Off-box history'
 export const order = 50
 

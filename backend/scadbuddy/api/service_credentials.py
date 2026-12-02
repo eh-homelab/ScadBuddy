@@ -1,4 +1,4 @@
-"""Settings → System → Service credentials (#4975 phase 4, spec 2026-11-01 §7.2): each
+"""Settings > Access & security > Service credentials (#4975 phase 4, spec 2026-11-01 §7.2): each
 caller's credentials, never a secret, with revoke and "rotate now"; and (#5494, spec
 2026-11-05 §6.5) revoking every credential of a pod, and suspending a caller. Every route
 here is ``person`` (`auth/routes.py`): an agent must not mint, revoke or suspend a

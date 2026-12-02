@@ -1,5 +1,5 @@
 /**
- * The agent's capabilities routes (#2171, spec §4): Settings → Tools & plugins' tree of every
+ * The agent's capabilities routes (#2171, spec §4): Settings › Tools & plugins' tree of every
  * source the assistant's tools come from, and the user's writes to it. Served under
  * `/api/v1/ai/capabilities` by the agent sidecar, not the backend, so the shapes are written
  * out here from `agent/src/access/capabilities.ts` (`ItemView`, `SourceView`, `ItemDetails`),

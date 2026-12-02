@@ -24,9 +24,16 @@ from scadbuddy.analyzers.model import Analyzer, AnalyzerDiagnostic
 from scadbuddy.analyzers.runner import run_checks
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan, SlotNeed, SpoolOption
 from scadbuddy.bambuddy.models import SlotChoice
+from scadbuddy.bambuddy.prime_tower import slice_no_sparse
 from scadbuddy.bambuddy.prime_tower_choice import PrimeTowerChoice
-from scadbuddy.render.bambu3mf import PlateParts, layout_of, single_plate, write_plates_3mf
-from scadbuddy.render.plate import plate_for
+from scadbuddy.render.bambu3mf import (
+    PlateParts,
+    layout_of,
+    replate_3mf,
+    single_plate,
+    write_plates_3mf,
+)
+from scadbuddy.render.plate import PlateFitError, plate_for
 from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import (
     basic_slot,
@@ -359,6 +366,78 @@ def test_a_scadbuddy_file_sizes_the_tower_from_its_colours(tmp_path: Path) -> No
     written = _four_filaments(tmp_path / "four.3mf")
     assert layout_of(written.read_bytes()) == "scadbuddy"
     assert _run(PLATE_FIT, output=TWO_COLOURS, model_3mf=written) == []
+
+
+def test_no_sparse_layers_is_read_from_the_print_not_the_file(tmp_path: Path) -> None:
+    """The slice's process preset replaces the file's "No sparse layers" (every BBL
+    preset states "0"; preview slice 576, prod, 2026-12-02), so a file that states "1"
+    with objects taller than the H2C's gantry rod clearance, and too deep to leave the
+    tower a spot out of their Y band, fits. A print that asks for the option does not,
+    whoever laid the file out."""
+    h2c = plate_for("H2C")
+    written = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [single_plate([part(cube_of(100, 300, 50.4)), part(cube_of(2, 2, 2), "#00FF00", 2)])],
+        ["#FF0000", "#00FF00"],
+        written,
+        thumbnails=None,
+        plate=h2c,
+    )
+    scadbuddy = tmp_path / "scadbuddy.3mf"
+    scadbuddy.write_bytes(_restated(written.read_bytes(), wipe_tower_no_sparse_layers=["1"]))
+    author = tmp_path / "author.3mf"
+    author.write_bytes(
+        _restated(
+            written.read_bytes(),
+            wipe_tower_no_sparse_layers=["1"],
+            print_settings_id=["0.20mm Standard"],
+        )
+    )
+    deep = output(size=(100, 300, 50.4), colours=["#FF0000", "#00FF00"])
+    asked = AnalysisRequest(prime_tower=PrimeTowerChoice(enabled=True, no_sparse_layers=True))
+    for path in (scadbuddy, author):
+        assert _run(PLATE_FIT, output=deep, model_3mf=path, plate=h2c) == []
+        [found] = _run(PLATE_FIT, output=deep, model_3mf=path, plate=h2c, request=asked)
+        assert "gantry rod" in str({e.label: e.value for e in found.evidence}["placement"])
+
+
+def test_no_sparse_layers_is_read_from_the_template_as_the_send_reads_it(tmp_path: Path) -> None:
+    """A template whose ``print_settings`` state "No sparse layers" (the bundled
+    name-keychain's) slices with it, so the send lays the copy out with the keep-out and
+    rod band and refuses a plate that leaves the tower no room. Plate fit reads the same
+    layers (`prime_tower.slice_no_sparse`): the template's, then the print's choice, then
+    its process overrides."""
+    h2c = plate_for("H2C")
+    written = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [single_plate([part(cube_of(100, 300, 50.4)), part(cube_of(2, 2, 2), "#00FF00", 2)])],
+        ["#FF0000", "#00FF00"],
+        written,
+        thumbnails=None,
+        plate=h2c,
+    )
+    deep = output(size=(100, 300, 50.4), colours=["#FF0000", "#00FF00"])
+    template = {"wipe_tower_no_sparse_layers": "1"}
+
+    def send(request: AnalysisRequest, settings: dict[str, str]) -> None:
+        replate_3mf(written.read_bytes(), h2c, no_sparse_layers=slice_no_sparse(request, settings))
+
+    [found] = _run(PLATE_FIT, output=deep, model_3mf=written, plate=h2c, print_settings=template)
+    assert "gantry rod" in str({e.label: e.value for e in found.evidence}["placement"])
+    with pytest.raises(PlateFitError, match="gantry rod"):
+        send(AnalysisRequest(), template)
+
+    # With no template setting, both pass.
+    assert _run(PLATE_FIT, output=deep, model_3mf=written, plate=h2c) == []
+    send(AnalysisRequest(), {})
+
+    # The run's own process override wins over the template's, for both.
+    off = AnalysisRequest(process_overrides={"wipe_tower_no_sparse_layers": "0"})
+    fits = _run(
+        PLATE_FIT, output=deep, model_3mf=written, plate=h2c, request=off, print_settings=template
+    )
+    assert fits == []
+    send(off, template)
 
 
 # --- the runner ---------------------------------------------------------------------

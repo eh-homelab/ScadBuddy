@@ -1,9 +1,10 @@
 import { ServiceCredentials } from '../../../components/auth/ServiceCredentials'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'service-credentials'
-export const area: AreaId = 'system'
+export const group: GroupId = 'access'
+export const page = 'service-credentials'
 export const title = 'Service credentials'
 export const order = 17
 

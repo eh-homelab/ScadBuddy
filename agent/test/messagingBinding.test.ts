@@ -9,7 +9,7 @@ import { connectInProcess } from '../src/temporal/turnTools.js'
 import { registerMessagingBindingRoutes, TEST_TEXT } from '../src/routes/messagingBinding.js'
 import { LOOPBACK, ORIGINS } from './helpers/mcp.js'
 
-// #5660 §4.3: Settings → Orders' binding check (writes nothing) and test send (a person's
+// #5660 §4.3: Settings › Shop › Orders' binding check (writes nothing) and test send (a person's
 // signed-in session only; the agent's audit log keeps it).
 
 const TOKEN = 'a'.repeat(43)

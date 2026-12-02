@@ -11,8 +11,8 @@ import { browserUser } from '../auth/browserSession.js'
 import { type RemoteAddress, uiReadProblem, uiRequestProblem } from './guard.js'
 import { ready, type RouteModule } from './module.js'
 
-// The headless browser's lists and approvals (#982, browser/origins.ts). Settings →
-// Assistant edits the lists; the panel's approval card for a browser navigation calls
+// The headless browser's lists and approvals (#982, browser/origins.ts). Settings › Tools & plugins › Built-in
+// edits the lists; the panel's approval card for a browser navigation calls
 // the two POSTs before it approves ("Always allow", "Allow for this chat"), and
 // Settings lists and revokes what was approved in each chat.
 //

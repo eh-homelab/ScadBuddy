@@ -42,7 +42,7 @@ describe('check this tray (#6713)', () => {
     renderPage(<CheckTray check={{ place: 'H2C HT-A', reportedType: 'PETG', reportedRgba: '#A7AEB2FF' }} />)
     expect(screen.getByText('Check this tray')).toBeInTheDocument()
     const printer = screen.getByRole('link', { name: 'H2C HT-A' })
-    expect(printer).toHaveAttribute('href', '/settings/printing#printers')
+    expect(printer).toHaveAttribute('href', '/settings/printers/printers#printers')
     expect(printer.parentElement).toHaveTextContent('H2C HT-A reports PETG #A7AEB2')
   })
 

@@ -1,5 +1,5 @@
-"""Settings → Access tokens (#4975 phase 6, spec 2026-11-01 §7.5; D6): a signed-in person's
-personal access tokens, for `bambuddy-fs` and the Go client. A new token is answered once;
+"""Settings > Access & security > Tokens (#4975 phase 6, spec 2026-11-01 §7.5; D6): a signed-in
+person's personal access tokens, for `bambuddy-fs` and the Go client. A new token is answered once;
 the list never carries one. Every route here is ``person`` (`auth/routes.py`): a token, a
 service or the agent's browser never mints another."""
 

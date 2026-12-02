@@ -732,7 +732,7 @@ describe('PrintDetailPage (#311)', () => {
 
   // #6212 — the server builds its links on the default web URL; a page on the other
   // hostname moves them onto the Bambuddy beside it, as every other Bambuddy link does.
-  it('opens the print and its reprint in the Bambuddy beside the page', async () => {
+  it('opens the print in the Bambuddy beside the page', async () => {
     setBambuddyLinks({ bambuddy_url: 'http://bambuddy.svc', bambuddy_web_urls: 'https://bambuddy.example,https://bambuddy.sso.example' })
     vi.stubGlobal('location', { ...window.location, hostname: 'scadbuddy.sso.example' })
     onTestFinished(() => {
@@ -742,30 +742,28 @@ describe('PrintDetailPage (#311)', () => {
     const { user } = render(35)
     await user.click(await screen.findByRole('button', { name: 'Open in Bambuddy' }))
     expect(openExternal).toHaveBeenCalledWith('https://bambuddy.sso.example/archives')
-    await user.click(screen.getByRole('button', { name: 'Print again' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Print again' })
-    await user.click(within(dialog).getByRole('button', { name: 'Queue' }))
-    await user.click(await within(dialog).findByRole('button', { name: 'Open in queue' }))
-    expect(openExternal).toHaveBeenCalledWith('https://bambuddy.sso.example/queue')
   })
 
-  it('prints again only once the send is confirmed', async () => {
+  // #9480 — Print again is the print dialog on the print's own file, seeded with its choices.
+  it("opens the print dialog on the print's output, and prints nothing until Print is pressed", async () => {
     let posted = 0
     server.events.on('request:start', ({ request }) => {
-      if (request.method === 'POST' && request.url.endsWith('/prints/35/reprint')) posted += 1
+      if (request.method === 'POST' && new URL(request.url).pathname.endsWith('/run')) posted += 1
     })
+    onTestFinished(() => server.events.removeAllListeners())
     const { user } = render(35)
     await user.click(await screen.findByRole('button', { name: 'Print again' }))
     const dialog = await screen.findByRole('dialog', { name: 'Print again' })
-    expect(dialog).toHaveTextContent('3DP-31B-598')
+    expect(dialog).toHaveTextContent('It opens on what this print chose')
     expect(posted).toBe(0)
+  })
 
-    await user.click(within(dialog).getByRole('button', { name: 'Queue' }))
-    expect(await within(dialog).findByText(/Queued as/)).toHaveTextContent('#200')
-    expect(posted).toBe(1)
-    await user.click(within(dialog).getByRole('button', { name: 'Open in queue' }))
-    expect(openExternal).toHaveBeenCalledWith('https://bambuddy.example/queue')
-    server.events.removeAllListeners()
+  it('offers no Print again when the print has no file left to print', async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    server.use(http.get('/api/v1/prints/35', () => HttpResponse.json({ ...done, print_again: null })))
+    render(35)
+    await section('Outcome')
+    expect(screen.queryByRole('button', { name: 'Print again' })).not.toBeInTheDocument()
   })
 
   it('offers no Print again while the print is still going (#2736)', async () => {
@@ -781,22 +779,6 @@ describe('PrintDetailPage (#311)', () => {
     expect(screen.getByRole('button', { name: 'Open in Bambuddy' })).toBeInTheDocument()
   })
 
-  it('says why Bambuddy would not queue it', async () => {
-    server.use(
-      http.post('/api/v1/prints/35/reprint', () =>
-        HttpResponse.json(
-          { title: 'Bambuddy API key scope', status: 409, detail: 'The key needs the Manage Queue scope' },
-          { status: 409 },
-        ),
-      ),
-    )
-    const { user } = render(35)
-    await user.click(await screen.findByRole('button', { name: 'Print again' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Print again' })
-    await user.click(within(dialog).getByRole('button', { name: 'Queue' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Manage Queue')
-  })
-
   it('shows what ScadBuddy still knows of a print deleted in Bambuddy', async () => {
     render(38)
     await waitFor(() =>
@@ -807,7 +789,8 @@ describe('PrintDetailPage (#311)', () => {
     const files = await section('Files')
     // Its own 3MF and the parameters; Bambuddy's sliced file went with the archive.
     expect(within(files).getAllByRole('listitem')).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: 'Print again' })).not.toBeInTheDocument()
+    // #9480: Print again is a print run on its output, which needs nothing of the archive.
+    expect(screen.getByRole('button', { name: 'Print again' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Open in Bambuddy' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Gallery' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Customize from this' })).toHaveAttribute('href', `/edit/${WORKSHOP}`)

@@ -4,10 +4,10 @@ import { settingDocs } from '../../../mocks/fixtures'
 import type { SettingsSection } from '../registry'
 import { buildIndex, controlId, keysOf, searchSettings, type SearchEntry } from './index'
 
-const section = (id: string, area: SettingsSection['area'], title: string, extra: Partial<SettingsSection> = {}) =>
-  ({ id, area, title, order: 1, Component: () => null, ...extra }) as SettingsSection
+const section = (id: string, group: SettingsSection['group'], page: string, title: string, extra: Partial<SettingsSection> = {}) =>
+  ({ id, group, page, title, order: 1, Component: () => null, ...extra }) as SettingsSection
 
-const sections = [section('connection', 'general', 'Connection'), section('rendering', 'general', 'Rendering')]
+const sections = [section('connection', 'bambuddy', 'connection', 'Connection'), section('rendering', 'library', 'rendering', 'Rendering')]
 const index = buildIndex(sections, settingDocs, () => false)
 
 describe('searchSettings', () => {
@@ -56,17 +56,27 @@ describe('buildIndex', () => {
 
   it('lists a control entry and links a setting to its control', () => {
     const withEntries = [
-      section('connection', 'general', 'Connection', {
+      section('connection', 'bambuddy', 'connection', 'Connection', {
         entries: [{ title: 'Test connection' }],
         fieldIds: { public_url: 'public-url' },
       }),
     ]
     const built = buildIndex(withEntries, settingDocs, () => false)
-    expect(built.find((e) => e.kind === 'control')?.where).toBe('General › Connection')
+    expect(built.find((e) => e.kind === 'control')?.where).toBe('Bambuddy › Connection')
     const setting = built.find((e) => e.key === 'public_url')
-    expect(setting?.href).toBe('/settings/general#connection')
+    expect(setting?.href).toBe('/settings/bambuddy/connection#connection')
     expect(setting?.sectionId).toBe('connection')
     expect(controlId(withEntries[0]!, 'public_url')).toBe('public-url')
+  })
+
+  it("names a section's group and page, and opens the section on its page", () => {
+    const built = buildIndex([section('preview', 'library', 'rendering', 'Preview')], settingDocs, () => false)
+    const entry = built.find((e) => e.kind === 'section')
+    expect(entry).toMatchObject({
+      title: 'Preview',
+      where: 'Library › Rendering & preview',
+      href: '/settings/library/rendering#preview',
+    })
   })
 })
 

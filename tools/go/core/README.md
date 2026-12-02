@@ -16,11 +16,12 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
-| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
+| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `fleet-logins`, it is optional too: without it an expired tmux send's text is cleared only by a request. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES` | `devices` | The task queue of core's devices worker, which runs the device calls' retention when the area `devices` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Retention (#8251)") |
+| `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET` | `fleet` | The task queue of core's fleet worker, which clears the texts of expired tmux sends every 5 minutes when the area `fleet-logins` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set (#9527) |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY` | `library` | Python's own variable (`core/settings.py` `temporal_task_queue_library`): the queue the preset writes' activities run on |
 | `SCADBUDDY_ORDERS_CURRENCY` | `USD` | The shop's currency when the setting `orders_currency` has no row (a lot's cost is in it) |
 
@@ -220,6 +221,19 @@ deletes the tray's row in one transaction.
 Core runs the one `LibraryRun` worker when `SCADBUDDY_TEMPORAL_ADDRESS` is set and
 `SCADBUDDY_CORE_AREAS` names `filament-presets` or `unknown-trays`. Its queue is still
 `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` (default `filament-presets`).
+
+## A batch print's Queue all
+
+`internal/printbatch` is the workflow `PrintBatch` (#9479), on the `LibraryRun` worker. Core
+serves no route for it: the API's `POST /api/v1/print/batches/{id}/queue` starts it as
+`print-batch-<batch id>`, on the API's `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS`, and
+a start while a run of that id is open joins the run. Its input names the batch and the
+Python queue of its activities. It runs `print_batch_plan`, then `print_batch_queue_file`
+for each position the plan gives, in order (`FileAttempts` tries each; a file that fails
+each time is left as its last try recorded it, and the next file goes on), then
+`print_batch_finish`. Each is a Python activity, as the batch, the run record and a library
+run's start are the API's. So a batch's Queue all waits, unsent, until a core that has the
+worker runs.
 
 ## The price book subscriber
 
@@ -551,8 +565,8 @@ machine leases, writes back, records and rotates only for its own machines:
 - `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid, organization_uuid?}` (#9063):
   a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
   adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
-  own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings →
-  Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
+  own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings ›
+  System › Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
   capture. A machine's token may name any account, so captures are capped: at most
   `CaptureMachineMax` bound rows per machine and `CapturePoolMax` in the pool (`secrets`
   package, counting only bindings whose credential exists), so captures never fill the
@@ -615,7 +629,7 @@ row): the agent's credential body (`kind`, `secret`, `name`, `scope`, `email`, `
 `claude_login` (scope `fleet`) or another kind whose scope is `fleet` or `both` (422 otherwise).
 It answers `{credential}`, never the secret, and writes an `ai_audit` row `fleet.add`. It takes
 the class `person` (see "The person class" below) in every `SCADBUDDY_AUTH_MODE`, not only in
-`enforce`: anyone else is refused with the gate's problem. Settings → Assistant offers it as "Add a Claude login for
+`enforce`: anyone else is refused with the gate's problem. Settings › Assistant › Status & model offers it as "Add a Claude login for
 the fleet" (`frontend/src/components/assistant/FleetLoginForm.tsx`). The agent's reveal still
 opens no `claude_login` and no `fleet` row (`agentsOwn`).
 
@@ -624,8 +638,8 @@ A person forgets a fleet machine with `DELETE /api/v1/fleet/machines/{machine_id
 new token. It is guarded as `POST /api/v1/fleet/logins` is: the class `person`, in every
 `SCADBUDDY_AUTH_MODE`. The person whose token registered the machine (its
 `personal_access_tokens.principal`, live or dead) may forget it. A proof's machine, or one whose
-token row is gone, has no person, so only the setting `fleet_forget_any_machine` (Settings →
-Administration; off by default) lets a person forget it; while it is on, every person may forget
+token row is gone, has no person, so only the setting `fleet_forget_any_machine` (Settings ›
+System › Administration; off by default) lets a person forget it; while it is on, every person may forget
 any machine. Anyone else is 403 `forget-not-allowed`, an unknown id 404 `unknown-machine`. It
 answers 204 and writes the audit `fleet.forget-machine`. What goes with the row:
 
@@ -645,8 +659,8 @@ A person asks a fleet machine's fleetd to check its config dirs' logins again, w
 with `POST /api/v1/fleet/machines/{machine_id}/rescan` (class `person`,
 `internal/fleet/rescan.go`, #9297; migration `20261201T0658Z_fleet_machine_rescans.sql`). It is
 guarded as the forget is: the class `person`, and the person whose token registered
-the machine, or every person while the setting `fleet_rescan_any_machine` (Settings →
-Administration; off by default) is on. Anyone else is 403 `rescan-not-allowed`, an unknown id
+the machine, or every person while the setting `fleet_rescan_any_machine` (Settings ›
+System › Administration; off by default) is on. Anyone else is 403 `rescan-not-allowed`, an unknown id
 404 `unknown-machine`. A request moves the row's `rescan_seq` on and writes the audit
 `fleet.rescan-machine`; a request while one is pending (`rescan_seq` > `rescan_done_seq`) joins
 it and writes nothing. It answers the machine's rescan: `{machine_id, hostname, seq, done_seq,
@@ -666,7 +680,7 @@ A person starts Claude Code in a tmux session on a fleet machine, or types into 
 pane, through a queue of commands that the machine's fleetd runs (#9413, `internal/fleet/tmux.go`,
 migration `20261201T1540Z_fleet_tmux_commands.sql`, spec
 `docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`). Four stored settings gate it,
-each off by default and changed only by a person (Settings → Administration):
+each off by default and changed only by a person (Settings › System › Administration):
 `fleet_tmux_spawn`, `fleet_tmux_send`, `fleet_tmux_any_person` (any person may command any
 machine; else only the person whose token registered it, 403 `tmux-not-allowed`) and
 `fleet_remote_control_after_rotation`. A command while its setting is off is 409 `tmux-off`.
@@ -696,8 +710,13 @@ who asked no longer passes the person check: their token no longer registered th
 `fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session}`
 records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`). An
 expired send's text, any machine's, is cleared at each enqueue, each list of commands, each
-fleetd rescan read and each `GET /api/v1/fleet/tmux` (`clearExpiredTexts`), so while any fleetd
-runs it stays at most one `--interval` past its expiry.
+fleetd rescan read and each `GET /api/v1/fleet/tmux` (`clearExpiredTexts`). The same clearing is
+the activity `fleet.clear_expired_texts` (#9527, `internal/fleet/text_expiry.go`), in the workflow
+`FleetTextExpiry`, which the Schedule `scadbuddy-fleet-text-expiry-<queue>` starts every 5 minutes
+(`TextExpiryEvery`) on core's fleet worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`). Core
+makes or updates that Schedule at each start, with the area `fleet-logins` and
+`SCADBUDDY_TEMPORAL_ADDRESS`. So a text stays at most 5 minutes past its expiry, plus one run's
+time, whether or not a fleetd polls or someone reads the Fleet page.
 
 The session `PUT` takes `tmux_pane` (`%` and digits); an ended row clears it. `PUT
 …/rotations/{id}/remote-control {sessions: [{session_id, result, at}]}` merges fleetd's
@@ -765,7 +784,7 @@ row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
 | `POST /sessions/{session_id}/files/uploads` | a transcript's `{path, generation, offset, size, sha256}`; a file's `{path, media_type, size, sha256}` | `{recorded: true, file}` when core holds those bytes there already, else `{recorded: false, upload}`: the blob store's presigned PUT (`Blobs.BeginUpload`, kinds `blobstore.FleetKinds`), named for this machine, session and path only |
 | `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs`. A file's commit replaces its object and records its bytes and the upload's `media_type` in one transaction that holds the file's row, so two commits to one path end as one of them; core runs one file commit at a time per process. A commit takes the file's row without waiting, so it never holds its turn while it waits for a row: a commit whose row another commit holds is 409 `file-busy` at once, and one that waits past 5 s for its turn is 409 `file-busy` too. The same bytes begun again with another `media_type` take that type |
 
-Uploads are off by default. The setting `fleet_session_files_upload` (Settings → Administration,
+Uploads are off by default. The setting `fleet_session_files_upload` (Settings › System › Administration,
 "Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on
 every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
 not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
@@ -784,7 +803,7 @@ replaces its object, and its generation counts the changes.
 The readers (class `fleet.transcripts`, `auth.TranscriptsClass`) read the files of a session that
 is theirs (`fleet_session_owners.principal`), whichever machine wrote a file last. A reader is the person,
 signed in themselves; an access token of theirs of scope `transcripts` (`auth.TranscriptsScope`,
-Settings → Access tokens), which reaches these routes and nothing else, in every mode; or a service
+Settings › Access & security › Tokens), which reaches these routes and nothing else, in every mode; or a service
 credential whose caller the person granted. A grant is a row of `fleet_transcript_grants`; there is
 none by default. Everyone else is 403 `not_granted`: the agent and the fleet chat server unless
 granted, a `read` or `write` token, and anyone signed out. A `fleet` token is 403 `out_of_scope`
@@ -867,7 +886,7 @@ A `person` route takes a person signed in themselves (`auth.Caller.SignedIn`: a 
 `break_glass` session cookie, or a front-door caller, #9444, with `X-ScadBuddy-Request: 1`). On a route whose `auth.Route` sets `PersonAlso` (the fleet
 routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, `fleet`
 `RescanPublic` and `Files.Public`, and the Fleet page's forward `fleetProxy`), the stored setting
-`person_routes_also_allow` (#9412, Settings → Administration; empty by default) may also name
+`person_routes_also_allow` (#9412, Settings › System › Administration; empty by default) may also name
 `delegated` (a delegated session: the browser the assistant drives for its person),
 `write_token` (a person's access token of scope `write`) and `anonymous` (#9453: a caller with
 no credential). Every other `person` route, Python's among them, ignores the setting.

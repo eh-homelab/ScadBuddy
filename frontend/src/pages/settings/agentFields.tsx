@@ -9,7 +9,7 @@ import type { ConnectionTest } from '../../api/types'
 import { useSettingsCache } from './cache'
 import { useReveal } from './collapseState'
 import { useAnyDirty } from './dirty'
-import { resolveLocation, type SettingsSection } from './registry'
+import { pageHref, resolveLocation, type SettingsSection } from './registry'
 import { baseline } from './values'
 
 export type AgentFormField = (typeof SETTINGS_FIELDS)[number]
@@ -26,8 +26,8 @@ export const AGENT_FIELD_HOME: Record<AgentFormField, { section: string; domId: 
 
 const FIELDS = Object.keys(AGENT_FIELD_HOME) as AgentFormField[]
 
-/** How long set_field waits for the router to open another area (a field edit waits 2 s). */
-const AREA_MOVE_TIMEOUT_MS = 10_000
+/** How long set_field waits for the router to open another page (a field edit waits 2 s). */
+const PAGE_MOVE_TIMEOUT_MS = 10_000
 
 /** How a section lets the agent read and set one of its fields. */
 export type AgentFieldBinding = {
@@ -92,8 +92,8 @@ export function useSettingsConnectionAgent(agent: ConnectionAgent): void {
 }
 
 /**
- * #2171 — the settings form's browser tools (#254) over the Settings areas: each field is
- * read and set through the section that owns it, in whichever area that section lives.
+ * #2171 — the settings form's browser tools (#254) over the Settings pages: each field is
+ * read and set through the section that owns it, on whichever page that section lives.
  * They change the form, never what is stored: Save stays the user's (a settings write is
  * outward, AI design spec §8.1), and the API key is neither readable nor settable here.
  */
@@ -105,15 +105,18 @@ export function SettingsAgentProvider({ sections, children }: { sections: readon
   const navigate = useNavigate()
   const location = useLatest(useLocation())
 
-  /** Moves to the area of section `id` when it is not the current one, and waits for the move. */
+  /** Moves to the page of section `id` when it is not the current one, and waits for the move. */
   async function goTo(id: string) {
-    const area = sections.find((section) => section.id === id)?.area
-    const current = () => resolveLocation(location.current.pathname, location.current.hash, sections).area
-    if (!area || current() === area) return
-    navigate(`/settings/${area}`)
+    const home = sections.find((section) => section.id === id)
+    const onHome = () => {
+      const at = resolveLocation(location.current.pathname, location.current.hash, sections)
+      return at.group === home?.group && at.page === home.page
+    }
+    if (!home || onHome()) return
+    navigate(pageHref(home))
     // The router commits the move later; the answer should see the page as the user does.
-    // Moving re-renders every mounted area, which a loaded machine takes longer than a field edit.
-    await committed(() => current() === area, `the ${area} settings to open`, AREA_MOVE_TIMEOUT_MS)
+    // Moving re-renders every mounted page, which a loaded machine takes longer than a field edit.
+    await committed(onHome, `${pageHref(home)} to open`, PAGE_MOVE_TIMEOUT_MS)
   }
 
   function formValues(): Record<AgentFormField, string> {
@@ -160,15 +163,15 @@ export function SettingsAgentProvider({ sections, children }: { sections: readon
         const binding = bindings.fields.get(field)
         if (!binding) throw new AgentToolError('unavailable', `No settings section here holds ${field}.`)
         refuseUnlisted(field, next, binding.current)
-        // A field's area mounts with Settings (SettingsShell), so the binding is live in a hidden one: the edit is made
-        // first, and a slow move to its area never loses it.
+        // A field's page mounts with Settings (SettingsShell), so the binding is live in a hidden one: the edit is made
+        // first, and a slow move to its page never loses it.
         binding.current.set(next)
         // A folded section's field is hidden: unfold it first, so the edit is seen (#3414).
         reveal(home.domId)
         try {
           await goTo(home.section)
         } catch (cause) {
-          // The edit stands although its area did not open: say so, or the agent retries blindly.
+          // The edit stands although its page did not open: say so, or the agent retries blindly.
           if (cause instanceof AgentToolError) {
             throw new AgentToolError(
               cause.code,
@@ -177,7 +180,7 @@ export function SettingsAgentProvider({ sections, children }: { sections: readon
           }
           throw cause
         } finally {
-          // Once its area shows (or the move gave up), so it can be scrolled into view.
+          // Once its page shows (or the move gave up), so it can be scrolled into view.
           touchAfterRender(() => document.getElementById(home.domId))
         }
         await committed(() => binding.current.value() === next)

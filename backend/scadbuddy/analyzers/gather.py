@@ -41,7 +41,7 @@ from scadbuddy.bambuddy.filaments import (
     sb_plan,
 )
 from scadbuddy.bambuddy.library_view import NotViewableError, library_geometry
-from scadbuddy.bambuddy.models import Printer
+from scadbuddy.bambuddy.models import Printer, ProcessValue
 from scadbuddy.bambuddy.print_run import RunRoute
 from scadbuddy.bambuddy.resolver import DEFAULT_BED, PRINTER_MODEL, PrintChoices
 from scadbuddy.core.problems import ApiError
@@ -83,6 +83,7 @@ async def gather_context(
     trays: Callable[[], Awaitable[FilamentOptions | None]] | None = None,
     refused: str | None = None,
     reads: SbRows | None = None,
+    print_settings: dict[str, ProcessValue] | None = None,
     stack: AsyncExitStack,
 ) -> AnalysisContext:
     """``stack`` holds the output's 3MF (`AnalysisContext.model_3mf`) while the caller
@@ -105,9 +106,15 @@ async def gather_context(
     ``refused`` is why the registry printer the request named cannot be judged (gone, a
     disagreeing pair): the printer is then unavailable for that reason, the rest read as
     before. On Bambuddy's path the spools are ScadBuddy's own, read from ``reads``
-    (#6262 Task 7), and a plan that names Bambuddy spools is read as SB numbers."""
+    (#6262 Task 7), and a plan that names Bambuddy spools is read as SB numbers.
+    ``print_settings`` are the template's, as the print run reads them."""
     context = AnalysisContext(
-        slug=slug, params=params, request=request, output=meta, library_file_id=library_subject
+        slug=slug,
+        params=params,
+        request=request,
+        output=meta,
+        library_file_id=library_subject,
+        print_settings=print_settings or {},
     )
     if library_subject is not None:
         library_file_id = library_subject

@@ -1,6 +1,6 @@
 /**
  * A small syntax highlighter for reading a plugin package's files before approving it
- * (#1029, Settings → Plugin packages). It splits text into tokens whose texts join back
+ * (#1029, Settings › Tools & plugins › Packages). It splits text into tokens whose texts join back
  * to exactly the input, so what is shown is what the file says; React renders each
  * token as text, never HTML. It knows the file types a plugin is made of (Markdown,
  * JSON, scripts, OpenSCAD); anything else is plain text. Monaco is not used: its

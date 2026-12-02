@@ -1,6 +1,6 @@
 import type { Settings } from '../../../api/types'
 import { RUNTIME_FIELDS } from '../fields'
-import { AREAS, type SettingsSection } from '../registry'
+import { groupOf, pageHref, pageOf, type SettingsSection } from '../registry'
 import { HAND_LAID } from '../values'
 import { EDITED_ELSEWHERE } from './coverage'
 
@@ -10,7 +10,7 @@ export type SearchEntry = {
   help?: string
   key?: string
   sectionId?: string
-  /** "<Area> › <Section>": where the entry lives. */
+  /** "<Group> › <Page>": where the entry lives. */
   where: string
   /** The address that opens the entry. */
   href: string
@@ -30,11 +30,10 @@ export function controlId(section: Pick<SettingsSection, 'id' | 'fieldIds'>, key
   return section.fieldIds?.[key] ?? 'setting-' + key
 }
 
-function placeOf(section: SettingsSection): { where: string; path: string } {
-  const area = AREAS.find((a) => a.id === section.area)
+function placeOf(section: SettingsSection): { where: string; href: string } {
   return {
-    where: `${area?.title ?? section.area} › ${section.title}`,
-    path: `/settings/${section.area}`,
+    where: `${groupOf(section.group).title} › ${pageOf(section)?.title ?? section.page}`,
+    href: pageHref(section, section.id),
   }
 }
 
@@ -46,8 +45,7 @@ export function buildIndex(
   const index: SearchEntry[] = []
   for (const section of sections) {
     if (hidden(section.id)) continue
-    const { where, path } = placeOf(section)
-    const href = `${path}#${section.id}`
+    const { where, href } = placeOf(section)
     index.push({ kind: 'section', title: section.title, sectionId: section.id, where, href })
     for (const key of keysOf(section)) {
       const doc = docs?.[key]

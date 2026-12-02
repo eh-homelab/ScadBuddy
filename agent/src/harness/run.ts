@@ -201,7 +201,7 @@ export type HarnessRun = {
   remotePlugins?: HarnessPlugin[]
   /**
    * Further tools removed from the model's context (`disallowedTools`): a local package
-   * server's tools set off in Settings → Tools & plugins (#4757), by harness name.
+   * server's tools set off in Settings › Tools & plugins (#4757), by harness name.
    */
   disallowedTools?: string[]
   /** Maps each tool to its risk tier; tools it does not know are `outward`. */
@@ -213,7 +213,7 @@ export type HarnessRun = {
    */
   browser?: BrowserGuard
   /**
-   * Settings → Tools & plugins' overrides of the built-in tools (#1953,
+   * Settings › Tools & plugins' overrides of the built-in tools (#1953,
    * plugins/builtInTools.ts): raised tiers, applied over every other tier
    * here, and disabled tools, put in `disallowedTools`.
    */

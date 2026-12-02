@@ -1,10 +1,11 @@
 import { AiCredentialSection } from '../../../components/assistant/AiCredentialSection'
 import { AiStatusSection } from '../../../components/assistant/AiStatusSection'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'assistant-credentials'
-export const area: AreaId = 'assistant'
+export const group: GroupId = 'assistant'
+export const page = 'status'
 export const title = 'Status & credentials'
 export const order = 10
 export const entries = [

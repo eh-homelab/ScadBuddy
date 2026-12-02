@@ -116,7 +116,7 @@ test.describe('the login on a real stack', () => {
     try {
       const second = await other.newPage()
       await signInTopLevel(second)
-      await second.goto('/settings/system#signed-in-sessions')
+      await second.goto('/settings/access/sessions#signed-in-sessions')
       await second.getByRole('button', { name: 'Sign out everywhere' }).click()
       await expect.poll(async () => (await cookieSession(page)).signed_in, { timeout: 15_000 }).toBe(false)
     } finally {
@@ -189,8 +189,8 @@ test.describe('enforce on a real stack (#4975 phase 8)', () => {
   })
 
   test('sends a signed-out page to the sign-in and back to where it was', async ({ page }) => {
-    await signIn(page, '/settings/system')
-    expect(new URL(page.url()).pathname).toBe('/settings/system')
+    await signIn(page, '/settings/system/diagnostics')
+    expect(new URL(page.url()).pathname).toBe('/settings/system/diagnostics')
     expect(await cookieSession(page)).toMatchObject({ signed_in: true, mode: 'enforce' })
   })
 
@@ -214,7 +214,7 @@ test.describe('enforce on a real stack (#4975 phase 8)', () => {
     const other = await browser.newContext({ ignoreHTTPSErrors: true })
     try {
       const second = await other.newPage()
-      await signIn(second, '/settings/system#signed-in-sessions')
+      await signIn(second, '/settings/access/sessions#signed-in-sessions')
       await second.getByRole('button', { name: 'Sign out everywhere' }).click()
       await expect
         .poll(() => page.evaluate(() => (globalThis as unknown as { closeCode?: number }).closeCode), { timeout: 15_000 })

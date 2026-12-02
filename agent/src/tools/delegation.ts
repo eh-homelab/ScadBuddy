@@ -4,7 +4,7 @@ import { ok } from './call.js'
 import { defineTool, json, type Tool } from './registry.js'
 
 // #4975 phase 6 (spec 2026-11-01 §7.4): a browser the agent drives (a Playwright MCP
-// plugin, Settings → Tools & plugins; the built-in headless browser of #349 is gone) needs
+// plugin, Settings › Tools & plugins; the built-in headless browser of #349 is gone) needs
 // a session to load ScadBuddy once sign-in is enforced. This tool asks the backend, with
 // the agent's service credential, for a one-time sign-in link for the principal this call
 // runs as: opened within a minute, once, it gives that browser a `delegated` session of at

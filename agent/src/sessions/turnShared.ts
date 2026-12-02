@@ -92,8 +92,8 @@ export async function recordMemoryActivity(
 
 /**
  * Which browser a `browser_*` tool drives, for the session's system prompt. ScadBuddy's
- * bridge tools and a browser plugin's (Microsoft's Playwright MCP, added in Settings →
- * Plugins) share bare names (`browser_snapshot`, `browser_click`), and a model that has
+ * bridge tools and a browser plugin's (Microsoft's Playwright MCP, added in Settings ›
+ * Tools & plugins) share bare names (`browser_snapshot`, `browser_click`), and a model that has
  * seen one set calls the other's names on the wrong server: in production it called
  * `mcp__scadbuddy__browser_find`, which only Playwright's set has.
  */

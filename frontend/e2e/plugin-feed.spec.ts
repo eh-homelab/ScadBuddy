@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 /**
- * #6936 — Settings → MCP access' plugin feed takes an installed plugin package in and out,
+ * #6936 — Settings › Access & security › MCP access' plugin feed takes an installed plugin package in and out,
  * against the msw stand-ins for the agent service (`src/mocks/features/pluginFeeds.ts` over
  * `src/mocks/aiPlugins.ts`). A package is listed only once its pin is approved.
  */
@@ -10,13 +10,13 @@ test.describe('plugin feed packages (#6936)', () => {
   test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the agent service is not in the real stack yet')
 
   test('adds an installed package, shows it waits for approval, and removes it', async ({ page }) => {
-    await page.goto('/settings/tools')
+    await page.goto('/settings/tools/packages')
     const packages = page.getByRole('region', { name: 'Plugin packages' })
     await packages.getByLabel('Repository URL').fill('https://git.example/greeter.git')
     await packages.getByRole('button', { name: 'Fetch and review' }).click()
     await expect(packages.getByRole('listitem', { name: 'Plugin package greeter' })).toBeVisible()
 
-    await page.goto('/settings/mcp')
+    await page.goto('/settings/access/mcp')
     const feed = page.getByTestId('plugin-feed')
     const list = feed.getByRole('list', { name: 'Plugins in the feed' })
     await expect(list).toBeVisible()

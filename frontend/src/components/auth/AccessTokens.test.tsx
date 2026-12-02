@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { renderPage } from '../../test/utils'
 import { AccessTokens } from './AccessTokens'
 
-// #4975 phase 6 — Settings → System → Access tokens, against src/mocks/features/accessTokens.ts.
+// #4975 phase 6 — Settings › Access & security › Tokens, against src/mocks/features/accessTokens.ts.
 
 describe('AccessTokens', () => {
   it('shows a new token once, then lists it without it, and revokes it', async () => {

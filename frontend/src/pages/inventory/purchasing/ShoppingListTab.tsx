@@ -52,7 +52,7 @@ type Bulk = 'purchased' | 'all'
  * #6266, #9006 K3 — the shopping list: what to buy next, of any kind. A row names an item
  * (any kind, a spool type's included) or is typed by hand, marked purchased (it moves below the pending ones), or removed. "Clear purchased"
  * and "Clear all" ask first. The last quantity used is remembered. #6868: a spool that runs
- * out or is archived adds its type (Settings → Filament, `filament_shopping_auto_add_empty`);
+ * out or is archived adds its type (Settings › Filament, `filament_shopping_auto_add_empty`);
  * such an item carries an "Auto" mark, and its note links to that spool.
  */
 export function ShoppingListTab() {
@@ -251,7 +251,7 @@ export function ShoppingListTab() {
       </div>
       <p className="-mt-2 text-[13px] text-muted-foreground">
         A spool that runs out adds its spool type here, unless the type is already on the list. Turn it off in{' '}
-        <AppLink href="/settings/printing#filament" className={LINK}>
+        <AppLink href="/settings/filament/filament#filament" className={LINK}>
           Settings
         </AppLink>
         .

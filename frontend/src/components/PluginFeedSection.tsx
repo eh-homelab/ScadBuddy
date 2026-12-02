@@ -93,7 +93,7 @@ function FeedPackagesEditor({ view, onChanged }: { view: PluginFeedView; onChang
         <p className="text-xs text-warn">The installed plugin packages could not be read: {installed.error.message}</p>
       ) : installed.data && offered.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          Every installed plugin package is in the feed. Install more under Settings → Tools &amp; plugins.
+          Every installed plugin package is in the feed. Install more under Settings › Tools &amp; plugins.
         </p>
       ) : (
         <div className="space-y-2">
@@ -158,7 +158,7 @@ function feedSnippets(view: PluginFeedView, url: string, token: string | undefin
   return { header, settings, add: `/plugin marketplace add ${url}`, install: `/plugin install ${first}@${view.name}` }
 }
 
-/** Settings → MCP access: the plugins the feed lists, and how Claude Code installs them (#6933). */
+/** Settings › Access & security › MCP access: the plugins the feed lists, and how Claude Code installs them (#6933). */
 export function PluginFeedSection() {
   const authVersion = useMcpAuthVersion()
   const feed = useAsync(() => api.getPluginFeed(FEED), [authVersion])
