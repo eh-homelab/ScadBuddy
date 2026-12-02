@@ -26,6 +26,8 @@ export function writePlaceTag(session: NfcSession, place: LocationDetail, base: 
     onStep: hooks.onStep,
     onClaimed: hooks.onClaimed,
     signal: hooks.signal,
+    target: { kind: 'location', id: place.id },
+    confirmOverwrite: hooks.confirmOverwrite,
     // The reads of a write are lookups, not taps: no scan history row (#8148).
     precheck: async (now) => {
       if (place.archived_at) throw new WriteRefusedError(`${place.code} is archived. Restore it first. Nothing was written.`)

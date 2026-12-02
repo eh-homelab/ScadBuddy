@@ -49,7 +49,7 @@ describe('WriteTag (#7273)', () => {
     render({ onWritten })
     expect(stepNamed('Read and back up')).toHaveAttribute('aria-current', 'step')
     await listening()
-    stub.tap({ serialNumber: UID, records: [TEXT] })
+    stub.tap({ serialNumber: UID, records: [] })
     await readBack(UID)
     expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
     for (const name of ['Read and back up', 'Write', 'Read back']) expect(stepNamed(name)).toHaveTextContent('Done')
@@ -64,7 +64,7 @@ describe('WriteTag (#7273)', () => {
     try {
       render()
       await listening()
-      stub.tap({ serialNumber: UID, records: [TEXT] })
+      stub.tap({ serialNumber: UID, records: [] })
       await waitFor(() => expect(stepNamed('Read back')).toHaveAttribute('aria-current', 'step'))
       await vi.advanceTimersByTimeAsync(3_100)
       expect(await screen.findByText('Lift the tag and tap it again to check it.')).toBeInTheDocument()
@@ -77,6 +77,7 @@ describe('WriteTag (#7273)', () => {
     const { user } = render()
     await listening()
     stub.tap({ serialNumber: UID, records: [TEXT] })
+    await user.click(within(await screen.findByRole('group', { name: 'Write over the tag?' })).getByRole('button', { name: 'Write over it' }))
     await readBack(UID, [{ record_type: 'mime', media_type: 'application/json', data_hex: '7b7d' }])
     expect(await screen.findByText('The tag does not hold what was sent.')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Restore from the backup' }))
@@ -89,6 +90,32 @@ describe('WriteTag (#7273)', () => {
     expect(await screen.findByText('Restored and checked.')).toBeInTheDocument()
   })
 
+  it('asks before it writes over a tag that holds other data (#8068)', async () => {
+    const { user } = render()
+    await listening()
+    stub.tap({ serialNumber: UID, records: [TEXT] })
+    const question = await screen.findByRole('group', { name: 'Write over the tag?' })
+    expect(within(question).getByText('This tag holds data in another format.')).toBeInTheDocument()
+    // While the person decides, the run offers no Cancel: "Keep the tag" is the way out.
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect(stub.writes).toHaveLength(0)
+    await user.click(within(question).getByRole('button', { name: 'Write over it' }))
+    await readBack(UID)
+    expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
+  })
+
+  it('keeps the tag as it is when the person says so (#8068)', async () => {
+    const onSettled = vi.fn()
+    const { user } = render({ onSettled })
+    await listening()
+    stub.tap({ serialNumber: UID, records: [TEXT] })
+    await user.click(within(await screen.findByRole('group', { name: 'Write over the tag?' })).getByRole('button', { name: 'Keep the tag' }))
+    expect(await screen.findByText('This tag holds data in another format. The tag keeps it. Nothing was written.')).toBeInTheDocument()
+    expect(screen.getByText('The backup is kept.')).toBeInTheDocument()
+    expect(stub.writes).toHaveLength(0)
+    expect(onSettled).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }))
+  })
+
   it('shows the missing fields the format named', async () => {
     server.use(
       http.post('/api/v1/filament/spools/:id/tag-records', () =>
@@ -97,7 +124,7 @@ describe('WriteTag (#7273)', () => {
     )
     render()
     await listening()
-    stub.tap({ serialNumber: UID, records: [TEXT] })
+    stub.tap({ serialNumber: UID, records: [] })
     expect(await screen.findByText('Missing on the spool: density, weight')).toBeInTheDocument()
     expect(screen.getByText(/as OpenSpool$/)).toBeInTheDocument()
   })
@@ -106,7 +133,7 @@ describe('WriteTag (#7273)', () => {
     stub.failNextWrite(new DOMException('NFC write failed', 'NetworkError'))
     render()
     await listening()
-    stub.tap({ serialNumber: UID, records: [TEXT] })
+    stub.tap({ serialNumber: UID, records: [] })
     expect(await screen.findByText('The tag was not written: NFC write failed. The tag may be too small for the record, or it moved away too soon.')).toBeInTheDocument()
     expect(screen.getByText('The backup is kept.')).toBeInTheDocument()
   })
@@ -114,7 +141,7 @@ describe('WriteTag (#7273)', () => {
   it('says a different tag answered', async () => {
     render()
     await listening()
-    stub.tap({ serialNumber: UID, records: [TEXT] })
+    stub.tap({ serialNumber: UID, records: [] })
     await readBack('04:99:88:77:66:55:44')
     expect(await screen.findByText('A different tag answered. Nothing was bound.')).toBeInTheDocument()
   })
@@ -124,7 +151,7 @@ describe('WriteTag (#7273)', () => {
     render({ onRunning })
     await listening()
     await waitFor(() => expect(onRunning).toHaveBeenLastCalledWith(true))
-    stub.tap({ serialNumber: UID, records: [TEXT] })
+    stub.tap({ serialNumber: UID, records: [] })
     await readBack(UID)
     expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
     expect(onRunning.mock.calls).toEqual([[true], [false]])
