@@ -1660,9 +1660,15 @@ export function PrintPicker({
         return
       }
     }
-    if ((known && printerId !== wanted) || (lanRow !== null && registryPrinter !== lanRow) || !filaments || !planReady || (!project && ownProjects.loading)) return
+    // #9476: and the default project's answer, which would replace the seed's filing.
+    if ((known && printerId !== wanted) || (lanRow !== null && registryPrinter !== lanRow) || !filaments || !planReady || (!project && (ownProjects.loading || ownDefaultPending))) return
     seeding.current = 'done'
     if (!project && 'project_id' in seed) setOwnProjectId(seed.project_id ?? null)
+    // #9476: a folder chosen in place of a project, as Print files it.
+    if (!project && typeof seed.folder_id === 'number') {
+      setOwnProjectId(null)
+      setOwnFolderId(seed.folder_id)
+    }
     // An item print's quote with no plan seeds none (#4673): the picks stay.
     const seededPlan = seed.filament_plan as PrintRunRequest['filament_plan'] | undefined
     const chosen = seededPlan?.slots ?? []
@@ -1729,6 +1735,7 @@ export function PrintPicker({
     planReady,
     project,
     ownProjects.loading,
+    ownDefaultPending,
     sliced,
     askPrinter,
     changeNozzles,
@@ -1757,6 +1764,8 @@ export function PrintPicker({
       copies,
       plate,
       projectId,
+      // #9476: a folder chosen in place of a project, as Print sends it.
+      folderId,
       options: sentOptions,
       printSequence,
       // What Print would send (#1899, #3628, #717): a batch step keeps them for Queue all.
@@ -2168,7 +2177,16 @@ export function PrintPicker({
             <Button
               type="button"
               onClick={nextStep}
-              disabled={batch.busy || loading || !choices || !planReady || ownProjects.loading || projectCreating}
+              // As Print: held until the default project (#3651) has seeded the step.
+              disabled={
+                batch.busy ||
+                loading ||
+                !choices ||
+                !planReady ||
+                ownProjects.loading ||
+                ownDefaultPending ||
+                projectCreating
+              }
               data-testid="batch-next"
             >
               {batch.busy && <Spinner />}
