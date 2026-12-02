@@ -9,6 +9,8 @@ import { BambuFields, type BambuTag } from '../../components/filament/scan/Bambu
 import { CodeCard } from '../../components/filament/scan/CodeCard'
 import { KnownTag, TagChipLine } from '../../components/filament/scan/KnownTag'
 import { NfcJobBanner } from '../../components/filament/scan/NfcJobBanner'
+import { OpenPrintTagFields, type OpenPrintTag } from '../../components/filament/scan/OpenPrintTagFields'
+import { WriteConsumedWeight } from '../../components/filament/scan/WriteConsumedWeight'
 import { DecodedFields, NewTag } from '../../components/filament/scan/NewTag'
 import type { HeldPhotos } from '../../components/filament/scan/PhotoButtons'
 import { ScanCameraProvider } from '../../components/filament/scan/ScanCameraProvider'
@@ -324,6 +326,7 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
       <NfcJobBanner session={session} onAnnounce={setAnnouncement} />
       {/* A tag no spool holds shows its Bambu fields in the New tag card, below the spools it may belong to (#8472). */}
       {opened?.result.bambu && opened.result.next !== 'bind_or_create' && <BambuFields bambu={opened.result.bambu as BambuTag} />}
+      {opened?.result.openprinttag && opened.result.next !== 'bind_or_create' && <OpenPrintTagFields tag={opened.result.openprinttag as unknown as OpenPrintTag} />}
       {opened && (
         <ReadView
           key={opened.key}
@@ -409,17 +412,21 @@ function ReadView({
   const { result } = entry
   if (result.next === 'open_spool' && result.spool) {
     return (
-      <KnownTag
-        spool={result.spool}
-        tag={result.tag}
-        tagInfo={entry.tag}
-        session={session}
-        held={entry.held}
-        onHeld={(held) => onChange({ held })}
-        onSpool={(spool) => onResult({ ...result, spool })}
-        onWritten={onWritten}
-        onAnnounce={onAnnounce}
-      />
+      <>
+        {/* An OpenPrintTag tag holds the weight used; the app writes the spool's to it (#8067). */}
+        {result.openprinttag && <WriteConsumedWeight spoolId={result.spool.id} />}
+        <KnownTag
+          spool={result.spool}
+          tag={result.tag}
+          tagInfo={entry.tag}
+          session={session}
+          held={entry.held}
+          onHeld={(held) => onChange({ held })}
+          onSpool={(spool) => onResult({ ...result, spool })}
+          onWritten={onWritten}
+          onAnnounce={onAnnounce}
+        />
+      </>
     )
   }
   if (result.next === 'open_code' && result.resolved) {

@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { listTags } from '../../api/filament'
+import { listTags, postTagRead } from '../../api/filament'
 import { entityMock } from '../../mocks/features/entities'
 import { L, spoolId } from '../../mocks/features/filament/seed'
 import { seedNfcJob } from '../../mocks/features/filament/tags'
@@ -123,6 +123,23 @@ describe('the scan page (#7273)', () => {
     expect(screen.getByText('Filament label')).toBeInTheDocument()
     expect(screen.getByText('Spool label')).toBeInTheDocument()
     expect(await screen.findByLabelText('Gross weight (g)')).toBeInTheDocument()
+  })
+
+  it("shows a known OpenPrintTag tag's fields and, in the app, offers to write its used weight (#8067)", async () => {
+    const known = await postTagRead({ uid: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    const openprinttag = { format: 'openprinttag', decoder_version: 1, main: { brand_name: 'Prusament', actual_netto_full_weight: 1012 }, aux: { consumed_weight: 250 } }
+    server.use(http.post('/api/v1/filament/tags/reads', () => HttpResponse.json({ ...known, openprinttag })))
+    window.ScadBuddyNfc = { native: true, nfcv: true, lastMifare: null, nfcvRead: vi.fn(), nfcvWrite: vi.fn() }
+    try {
+      const { user } = open()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      expect(await screen.findByRole('region', { name: 'On the OpenPrintTag tag' })).toHaveTextContent('762 of 1012 g left, by the tag')
+      expect(screen.getByRole('button', { name: 'Write the used weight to the tag' })).toBeEnabled()
+    } finally {
+      delete window.ScadBuddyNfc
+    }
   })
 
   it.each([
