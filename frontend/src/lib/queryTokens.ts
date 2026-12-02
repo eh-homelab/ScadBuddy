@@ -112,10 +112,13 @@ export function textFromQuery(query: ActivityQuery): string {
   for (const [name, value] of Object.entries(query.facets)) {
     if (value !== '') parts.push(`${name}:${quote(value)}`)
   }
-  // A free word shaped like `key:value` is quoted, so it stays free text when read again.
-  for (const token of tokenize(query.q)) {
-    const raw = query.q.slice(token.start, token.end)
-    parts.push(token.key === null ? raw : quote(raw, true))
+  // `q` is plain text: each word is quoted when it has a quote or a backslash, or is shaped
+  // like `key:value`, so it reads back as the same free text.
+  for (const word of query.q.split(/\s+/)) {
+    if (word === '') continue
+    const colon = word.indexOf(':')
+    const keyed = colon > 0 && KEY.test(word.slice(0, colon))
+    parts.push(quote(word, keyed || /["\\]/.test(word)))
   }
   return parts.join(' ')
 }

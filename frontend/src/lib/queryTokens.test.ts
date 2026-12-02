@@ -73,4 +73,11 @@ describe('queryFromText', () => {
     expect(text).toBe('"kind:print" lid')
     expect(queryFromText(text, NO_FACETS, DEFAULT_ACTIVITY_QUERY)).toEqual(query)
   })
+  it.each(['a"b', 'a\\b', 'kind:print'])('round-trips the free text %s', (q) => {
+    const query = { ...DEFAULT_ACTIVITY_QUERY, q }
+    expect(queryFromText(textFromQuery(query), NO_FACETS, DEFAULT_ACTIVITY_QUERY)).toEqual(query)
+  })
+  it('reads a typed escaped quote as free text', () => {
+    expect(queryFromText('"a\\"b"', NO_FACETS, DEFAULT_ACTIVITY_QUERY).q).toBe('a"b')
+  })
 })
