@@ -1188,7 +1188,7 @@ export function SpoolPage() {
               {field('extra_colours', 'Extra colours', { hint: 'For multi-colour filament: #RRGGBB or #RRGGBBAA, separated by commas.' })}
               {field('cost_per_kg', 'Cost per kg', { mode: 'decimal' })}
             </div>
-            <SpoolPurchasing invoice={saved?.invoice} suppliers={saved?.type_suppliers} />
+            <SpoolPurchasing invoice={saved?.invoice} suppliers={saved?.type_suppliers} pricesUnknown={saved?.prices_unknown} />
           </Section>
 
           <Section id="printers" title="Printers">

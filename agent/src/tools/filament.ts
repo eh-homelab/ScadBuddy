@@ -1048,7 +1048,8 @@ const tools: Tool[] = [
       '`basis` of `grams_left` (the anchor reading and the deltas taken off it), and `in_use` (it has printed, so ' +
       'it can be archived but not deleted), the `invoice` it was bought on (number, date, supplier, line and ' +
       '`unit_cost`; `null` if none), `type_suppliers` (the unarchived products of its type from unarchived suppliers, each with its ' +
-      'newest price and price per kg), and `drying_defaults`: the `temp_c` and `hours` a drying records when it leaves them out ' +
+      "newest price, price per kg and that price's `currency`; `prices_unknown` is true when the cost service did not " +
+      'answer and those prices are `null`), and `drying_defaults`: the `temp_c` and `hours` a drying records when it leaves them out ' +
       "(filament_spool_add_event), each from the spool's own `drying_temp_c`/`drying_hours`, else its type's, else its " +
       "subtype's, else its material's, else the Settings default (`filament_drying_temp_c`, `filament_drying_hours`), " +
       'with `temp_from` and `hours_from` naming the level (`spool`, `type`, `subtype`, `material`, `setting`; `null` when ' +

@@ -7,9 +7,19 @@ import { useMoney } from './useMoney'
 /**
  * #6266 — on a spool's page, under its cost: the invoice it was bought on (a link to the
  * invoice, with its line and unit cost) and where its type can be bought, each supplier's
- * SKU and newest price per kg. Nothing when the spool has neither.
+ * SKU and newest price per kg, in that price's currency. When the cost service did not
+ * answer (`pricesUnknown`), the suppliers are listed without prices and a line says so.
+ * Nothing when the spool has neither.
  */
-export function SpoolPurchasing({ invoice, suppliers }: { invoice: SpoolInvoiceRef | null | undefined; suppliers: SpoolTypeSupplier[] | undefined }) {
+export function SpoolPurchasing({
+  invoice,
+  suppliers,
+  pricesUnknown = false,
+}: {
+  invoice: SpoolInvoiceRef | null | undefined
+  suppliers: SpoolTypeSupplier[] | undefined
+  pricesUnknown?: boolean
+}) {
   const money = useMoney()
   const sellers = suppliers ?? []
   if (!invoice && sellers.length === 0) return null
@@ -45,7 +55,7 @@ export function SpoolPurchasing({ invoice, suppliers }: { invoice: SpoolInvoiceR
                   </Link>{' '}
                   <span className="text-muted-foreground">
                     {seller.sku}
-                    {seller.price_per_kg && `, ${money.format(seller.price_per_kg)} per kg`}
+                    {seller.price_per_kg && `, ${money.format(seller.price_per_kg, seller.currency ?? undefined)} per kg`}
                   </span>
                   {seller.product_url && (
                     <>
@@ -56,6 +66,7 @@ export function SpoolPurchasing({ invoice, suppliers }: { invoice: SpoolInvoiceR
                 </li>
               ))}
             </ul>
+            {pricesUnknown && <p className="mt-1 text-muted-foreground">Price unknown, the cost service did not answer.</p>}
           </dd>
         </div>
       )}
