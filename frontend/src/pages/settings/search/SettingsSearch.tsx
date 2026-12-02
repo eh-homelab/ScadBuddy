@@ -1,7 +1,7 @@
-import { SearchIcon, XIcon } from 'lucide-react'
-import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { XIcon } from 'lucide-react'
+import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
-import { Input } from '@/components/ui/input'
+import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { useSettingsCache } from '../cache'
 import { CollapseContext, useReveal } from '../collapseState'
 import type { SettingsSection } from '../registry'
@@ -88,8 +88,6 @@ export function SettingsSearch({
   // The index can change under the same query; the highlighted row stays in the list.
   const current = Math.max(0, Math.min(active, results.length - 1))
   const searching = query.trim() !== ''
-  const listId = useId()
-  const optionId = (position: number) => `${listId}-${position}`
 
   const stop = useRef<(() => void) | null>(null)
   useEffect(() => () => stop.current?.(), [])
@@ -110,93 +108,79 @@ export function SettingsSearch({
     if (entry.kind === 'setting' && section && entry.key) stop.current = highlightWhenThere(controlId(section, entry.key), section.id, reveal)
   }
 
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') {
-      if (query === '') return
-      event.preventDefault()
-      change('')
-      return
-    }
-    if (results.length === 0) return
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault()
-      const step = event.key === 'ArrowDown' ? 1 : -1
-      setActive((current + step + results.length) % results.length)
-    } else if (event.key === 'Enter') {
-      event.preventDefault()
-      const entry = results[current]
-      if (entry) open(entry)
-    }
+  // cmdk moves the highlight with the arrow keys and calls `onSelect` on Enter; Escape is ours.
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Escape' || query === '') return
+    event.preventDefault()
+    change('')
   }
 
   const listing = searching && results.length > 0
+  const entryValue = (entry: SearchEntry) => `${entry.href}|${entry.kind}|${entry.key ?? entry.title}`
 
   return (
     <>
       <div role="search" className="px-4 pb-2 md:px-3.5 md:pb-3">
-        <div className="relative">
-          <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            role="combobox"
-            aria-label="Search settings"
-            aria-autocomplete="list"
-            aria-expanded={listing}
-            aria-controls={listing ? listId : undefined}
-            aria-activedescendant={listing ? optionId(current) : undefined}
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="Search settings"
-            value={query}
-            onChange={(event) => change(event.target.value)}
-            onKeyDown={onKeyDown}
-            className="pr-8 pl-8 text-sm"
-          />
-          {query !== '' && (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={() => change('')}
-              className="absolute top-1/2 right-1.5 grid size-6 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-            >
-              <XIcon aria-hidden className="size-3.5" />
-            </button>
+        <Command
+          shouldFilter={false}
+          loop
+          label="Search settings"
+          value={results[current] ? entryValue(results[current]) : ''}
+          onValueChange={(value) => {
+            const position = results.findIndex((entry) => entryValue(entry) === value)
+            if (position >= 0) setActive(position)
+          }}
+          onKeyDown={onKeyDown}
+          className="h-auto overflow-visible bg-transparent p-0"
+        >
+          <div className="relative">
+            <CommandInput
+              aria-label="Search settings"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Search settings"
+              value={query}
+              onValueChange={change}
+              className="pr-6"
+            />
+            {query !== '' && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => change('')}
+                className="absolute top-1/2 right-2.5 grid size-6 -translate-y-[calc(50%-2px)] place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              >
+                <XIcon aria-hidden className="size-3.5" />
+              </button>
+            )}
+          </div>
+
+          {searching && (
+            <CommandEmpty className="px-2 pt-2 pb-0 text-left text-muted-foreground">
+              No setting matches &ldquo;{query.trim()}&rdquo;.
+            </CommandEmpty>
           )}
-        </div>
+          {listing && (
+            <CommandList aria-label="Search results" className="max-h-[50vh] px-1 pt-2 pb-0 md:max-h-none">
+              {results.map((entry) => (
+                <CommandItem
+                  key={entryValue(entry)}
+                  value={entryValue(entry)}
+                  // Keeps the focus in the field, so the arrow keys go on working.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onSelect={() => open(entry)}
+                  className="block px-2 py-1.5"
+                >
+                  <span className="block text-sm leading-snug font-medium">{entry.title}</span>
+                  <span className="block text-xs leading-snug text-muted-foreground">{entry.where}</span>
+                </CommandItem>
+              ))}
+            </CommandList>
+          )}
+        </Command>
       </div>
 
       {!searching && children}
-
-      {searching && results.length === 0 && (
-        <p role="status" className="px-4 py-2 text-sm text-muted-foreground md:px-3.5">
-          No setting matches &ldquo;{query.trim()}&rdquo;.
-        </p>
-      )}
-
-      {listing && (
-        <ul
-          id={listId}
-          role="listbox"
-          aria-label="Search results"
-          className="max-h-[50vh] overflow-y-auto px-2 pb-2 md:max-h-none md:px-2.5"
-        >
-          {results.map((entry, position) => (
-            <li
-              key={`${entry.href}|${entry.kind}|${entry.key ?? entry.title}`}
-              id={optionId(position)}
-              role="option"
-              aria-selected={position === current}
-              // Keeps the focus in the field, so the arrow keys go on working.
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => open(entry)}
-              onMouseMove={() => position !== current && setActive(position)}
-              className="cursor-pointer rounded-md px-2 py-1.5 aria-selected:bg-accent aria-selected:text-accent-foreground"
-            >
-              <span className="block text-sm leading-snug font-medium">{entry.title}</span>
-              <span className="block text-xs leading-snug text-muted-foreground">{entry.where}</span>
-            </li>
-          ))}
-        </ul>
-      )}
     </>
   )
 }
