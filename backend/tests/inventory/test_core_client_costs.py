@@ -31,6 +31,7 @@ from scadbuddy.inventory.core_client import (
     PartsQuery,
     PartUse,
 )
+from scadbuddy.inventory.pricer import spool_pricer
 from tests.support.inventory_core import FakeHandle, FakeTemporal, core
 
 A = UUID("00000000-0000-4000-8000-00000000000a")
@@ -269,7 +270,12 @@ async def test_newest_prices_out_of_reach_is_503_and_a_refusal_is_cost_refused()
 
 
 async def test_line_costs_send_lines_with_a_fresh_id_and_read_them_in_order() -> None:
-    line = {"line_id": str(A), "unit_cost": "8.3333", "unit_cost_minor": "833.333333", "currency": "USD"}
+    line = {
+        "line_id": str(A),
+        "unit_cost": "8.3333",
+        "unit_cost_minor": "833.333333",
+        "currency": "USD",
+    }
     temporal = FakeTemporal(answers=[{"answers": None, "line_costs": [None, line]}])
 
     got = await core(temporal).line_costs([B, A], schedule_to_close=timedelta(seconds=5))
@@ -323,7 +329,9 @@ async def test_parts_unit_costs_send_each_query_and_read_its_answer() -> None:
 
     assert temporal.starts[0].arg == {
         "queries": [],
-        "parts": [{"parts": [{"item_id": str(A), "per_unit": 2}], "quantity": 3, "currency": "USD"}],
+        "parts": [
+            {"parts": [{"item_id": str(A), "per_unit": 2}], "quantity": 3, "currency": "USD"}
+        ],
     }
     assert got == PartsAnswer(unit_cost_minor=Decimal(3), unknown=True)
 
@@ -347,6 +355,45 @@ async def test_a_parts_bad_quantity_is_its_own_error_and_a_refusal() -> None:
         await core(temporal).parts_unit_costs([query])
 
     assert isinstance(failed.value, CostRefusedError)
+
+
+async def test_any_refusal_go_marks_non_retryable_is_a_cost_refused_error() -> None:
+    """A refusal such as ``item_not_found`` or ``wrong_counting`` is the caller's: it does
+    not make the request's `Pricer` treat Go as down, so its later calls still ask Go. A
+    failure Go did not mark non-retryable is a plain `ApiError`."""
+    moved = {
+        "order_item_id": "oi-a",
+        "cost_minor": "0",
+        "whole": "0",
+        "unknown": False,
+        "open": False,
+        "currency": "USD",
+    }
+    gone = ApplicationError("no such item", type="item_not_found", non_retryable=True)
+    counted = ApplicationError("counted in units", type="wrong_counting", non_retryable=True)
+    retryable = ApplicationError("busy", type="store_busy")
+    temporal = FakeTemporal(
+        answers=[
+            ActivityFailureError(cause=gone),
+            ActivityFailureError(cause=counted),
+            {"answers": None, "moved": [moved]},
+            ActivityFailureError(cause=retryable),
+        ]
+    )
+    prices = spool_pricer(core(temporal))
+    query = PartsQuery(parts=[PartUse(item_id=A, per_unit=1)], quantity=1, currency="USD")
+
+    for _ in range(2):
+        with pytest.raises(CostRefusedError) as refused:
+            await asyncio.to_thread(prices.parts_unit_costs, [query])
+        assert not isinstance(refused.value, CostBadQuantityError)
+    [got] = await asyncio.to_thread(prices.moved, ["oi-a"])
+    with pytest.raises(ApiError) as failed:
+        await core(temporal).moved(["oi-a"])
+
+    assert got.order_item_id == "oi-a"
+    assert not isinstance(failed.value, CostRefusedError)
+    assert len(temporal.starts) == 4
 
 
 async def test_an_answer_of_another_length_or_out_of_reach_fails_as_costs_does() -> None:

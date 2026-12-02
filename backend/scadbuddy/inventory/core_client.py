@@ -129,7 +129,8 @@ class CostQuery(BaseModel):
 
 
 class CostRefusedError(ApiError):
-    """Go refused the queries as the caller's fault (``invalid_input``, not retried)."""
+    """Go refused the call: an application error Go marked non-retryable (such as
+    ``invalid_input``, ``item_not_found`` or ``wrong_counting``), not Go out of reach."""
 
 
 class CostBadQuantityError(CostRefusedError):
@@ -504,9 +505,13 @@ class InventoryCore:
                     "ScadBuddy's costing service did not answer. Try again."
                 ) from None
             cause = failed.__cause__
-            kind = cause.type if isinstance(cause, ApplicationError) else None
-            refusal = {"invalid_input": CostRefusedError, "bad_quantity": CostBadQuantityError}
-            raise refusal.get(kind or "", ApiError)(
+            refused: type[ApiError] = ApiError
+            if isinstance(cause, ApplicationError) and (
+                cause.non_retryable or cause.type in ("invalid_input", "bad_quantity")
+            ):
+                # Go refused the call: no retry or later call of the request would answer it.
+                refused = CostBadQuantityError if cause.type == "bad_quantity" else CostRefusedError
+            raise refused(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
                 f"the inventory activity failed: {cause or failed}",
                 type_=PROBLEMS + "inventory_activity_failed",
