@@ -386,6 +386,31 @@ def test_a_type_of_a_record_a_group_matches_sends_no_type_query(
     assert asked == []
 
 
+def test_a_record_a_group_stops_holding_mid_import_is_priced_at_the_next_import(
+    rows: OrderStore, pool: PgPool
+) -> None:
+    """A group held the record when `book_costs` ran, so its types sent no type query; the
+    group is gone inside the import's transaction. The type is linked and its record keeps
+    its cost; the next import asks the type query and prices it."""
+    made = spool_type(pool, "PLA-WHT")
+    [held], _ = _with_types(rows, white("24"), ["24"], lambda q: "20")
+    book = book_costs(rows, white("24"))
+    assert book.types == []
+
+    done = import_spools(rows, [], [], type_costs={})
+
+    assert done.rows == []
+    assert _linked(pool, made) == held.filament_id
+    assert held.filament_id is not None
+    record = rows.filament(held.filament_id)
+    assert record is not None and record.cost_per_kg == "24"
+
+    [row], asked = _with_types(rows, [], [], lambda q: "20")
+
+    assert [q.type_ids for q in asked] == [[made.id]]
+    assert (row.filament_id, row.action, row.cost_per_kg) == (held.filament_id, "updated", "20")
+
+
 def test_types_whose_names_differ_by_surrounding_spaces_are_two_identities() -> None:
     """`OrderStore.existing_filament` does not trim, so the identity does not either."""
 

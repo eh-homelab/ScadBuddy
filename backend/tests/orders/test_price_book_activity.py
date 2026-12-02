@@ -16,7 +16,8 @@ from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.core.authorship import current_author
 from scadbuddy.filament.models import FilamentInventorySpool
-from scadbuddy.inventory.core_client import CostAnswer, CostQuery
+from scadbuddy.filament.types import SpoolTypeStore
+from scadbuddy.inventory.core_client import CostAnswer, CostQuery, CostRefusedError
 from scadbuddy.orders.models import SpoolImport, SpoolImportRow
 from scadbuddy.orders.price_book_activity import (
     PRICE_BOOK_ACTOR,
@@ -82,15 +83,19 @@ class _Spools:
 
 
 class _Go:
-    """`InventoryCore.costs`, answering 21 per kg for every query."""
+    """`InventoryCore.costs`, answering 21 per kg for every query; with ``old``, a core
+    with no type queries, which refuses a call that has one."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, old: bool = False) -> None:
         self.calls: list[list[CostQuery]] = []
+        self._old = old
 
     async def costs(
         self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
     ) -> list[CostAnswer]:
         self.calls.append(list(queries))
+        if self._old and any(q.type_ids for q in queries):
+            raise CostRefusedError(500, "the inventory activity failed: unknown field type_ids")
         return [
             CostAnswer(
                 cost_per_kg=Decimal(21), currency="USD", method="average", source="x", priced=1
@@ -99,26 +104,52 @@ class _Go:
         ]
 
 
-@pytest.mark.requires_postgres
-async def test_the_import_asks_go_once_for_its_groups_and_types(
-    rows: OrderStore, pool: PgPool
-) -> None:
-    """#9301: each priced type's identity is one type query in the groups' one call."""
-    green = spool_type(pool, "PLA-GRN", rgba="#00FF00")
-    orders = SimpleNamespace(
+def _orders(rows: OrderStore) -> Any:
+    return SimpleNamespace(
         inventory=_Spools(priced(41, "#FFFFFFFF", "20")),
         integrations=None,
         own_presets=None,
         store=rows,
         densities=lambda: None,
     )
+
+
+@pytest.mark.requires_postgres
+async def test_the_import_asks_go_for_its_groups_then_its_types(
+    rows: OrderStore, pool: PgPool
+) -> None:
+    """#9301: the groups are one call, and each priced type's identity is one type query in
+    a second call."""
+    green = spool_type(pool, "PLA-GRN", rgba="#00FF00")
     go = _Go()
 
-    done = await run_price_book_import(orders, go)  # type: ignore[arg-type]
+    done = await run_price_book_import(_orders(rows), go)  # type: ignore[arg-type]
 
-    [call] = go.calls
-    assert [(len(q.spool_ids), q.type_ids) for q in call] == [(1, []), (0, [green.id])]
+    groups, types = go.calls
+    assert [(len(q.spool_ids), q.type_ids) for q in groups] == [(1, [])]
+    assert [(len(q.spool_ids), q.type_ids) for q in types] == [(0, [green.id])]
     assert [(r.action, r.cost_per_kg, r.type_ids) for r in done.rows] == [
         ("created", "21", []),
         ("created", "21", [green.id]),
     ]
+
+
+@pytest.mark.requires_postgres
+async def test_a_core_that_refuses_type_queries_still_prices_the_groups(
+    rows: OrderStore, pool: PgPool
+) -> None:
+    """During a rolling deploy an old core refuses the type call: the groups are priced,
+    and each type is linked to its identity's row and not priced."""
+    green = spool_type(pool, "PLA-GRN", rgba="#00FF00")
+    white = spool_type(pool, "PLA-WHT", cost="30")
+    go = _Go(old=True)
+
+    done = await run_price_book_import(_orders(rows), go)  # type: ignore[arg-type]
+
+    assert len(go.calls) == 2
+    [row] = done.rows
+    assert (row.action, row.cost_per_kg, row.type_ids) == ("created", "21", [])
+    assert [f.id for f in rows.filaments()] == [row.filament_id]
+    types = SpoolTypeStore(pool)
+    linked = [found.filament_id for t in (green, white) if (found := types.get(t.id))]
+    assert linked == [None, row.filament_id]

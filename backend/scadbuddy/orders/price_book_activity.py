@@ -1,10 +1,12 @@
 """The price book's import from ScadBuddy's spools, as one function and as the Temporal
 activity ``price_book_import`` (#9301, costing design §4 and §5).
 
-`run_price_book_import` reads the spool groups, asks Go for every group's cost and every
-priced spool type identity's cost in one `InventoryCore.costs` call, each with its record's
-cost as ``keep`` (`spool_import.book_costs`), then runs `spool_import.import_spools` in a
-thread. The route
+`run_price_book_import` reads the spool groups, asks Go for every group's cost in one
+`InventoryCore.costs` call and every priced spool type identity's cost in a second, each
+with its record's cost as ``keep`` (`spool_import.book_costs`), then runs
+`spool_import.import_spools` in a thread. A core that refuses the type call
+(`CostRefusedError`, as a core without type queries does during a rolling deploy) gives no
+type answers: the groups are still priced, and the types are linked and not priced. The route
 ``POST /orders/price-book/import-spools`` and the activity both call it. Core's
 ``price_book`` subscriber starts the activity on the ``library`` queue through its
 workflow ``LibraryRun`` when spools, types or settings change; the API process serves it,
@@ -25,10 +27,15 @@ from temporalio.exceptions import ApplicationError
 
 from scadbuddy.core.authorship import AgentAuthor, authored_as
 from scadbuddy.core.problems import DATABASE_ERRORS
-from scadbuddy.inventory.core_client import CostAnswer, CostQuery, InventoryCore
+from scadbuddy.inventory.core_client import (
+    CostAnswer,
+    CostQuery,
+    CostRefusedError,
+    InventoryCore,
+)
 from scadbuddy.orders.density import DensityTable
 from scadbuddy.orders.models import SpoolImport
-from scadbuddy.orders.spool_import import book_costs, import_spools, inventory_groups
+from scadbuddy.orders.spool_import import TypeKey, book_costs, import_spools, inventory_groups
 from scadbuddy.slicing.profiles import ProfileError
 
 if TYPE_CHECKING:
@@ -60,25 +67,29 @@ async def vendor_densities(orders: OrdersComponent) -> DensityTable | None:
 
 
 async def run_price_book_import(orders: OrdersComponent, inventory: InventoryCore) -> SpoolImport:
-    """The import with every group's and priced type identity's cost from Go.
-    :class:`SpoolsUnreadableError` when the spools cannot be read; Go out of reach is
-    `InventoryCore.costs`'s 503, and then nothing is written."""
+    """The import with every group's and priced type identity's cost from Go (the
+    module's docstring). :class:`SpoolsUnreadableError` when the spools cannot be read; Go
+    out of reach is `InventoryCore.costs`'s 503, and then nothing is written."""
     try:
         groups = await inventory_groups(orders.inventory, orders.integrations, orders.own_presets)
     except DATABASE_ERRORS as error:
         raise SpoolsUnreadableError(type(error).__name__) from error
     book = await asyncio.to_thread(book_costs, orders.store, groups)
     queries = [
-        *(
-            CostQuery(spool_ids=g.spool_uuids, keep=k)
-            for g, k in zip(groups, book.groups, strict=True)
-        ),
-        *(CostQuery(type_ids=t.type_ids, keep=t.keep) for t in book.types),
+        CostQuery(spool_ids=g.spool_uuids, keep=k) for g, k in zip(groups, book.groups, strict=True)
     ]
     # Go refuses an empty list of queries.
-    answers: list[CostAnswer] = await inventory.costs(queries) if queries else []
-    costs = answers[: len(groups)]
-    type_costs = {t.key: a for t, a in zip(book.types, answers[len(groups) :], strict=True)}
+    costs: list[CostAnswer] = await inventory.costs(queries) if queries else []
+    type_costs: dict[TypeKey, CostAnswer] = {}
+    if book.types:
+        try:
+            answers = await inventory.costs(
+                [CostQuery(type_ids=t.type_ids, keep=t.keep) for t in book.types]
+            )
+        except CostRefusedError as refused:
+            logger.warning("Go refused the type queries; types are linked, not priced: %s", refused)
+        else:
+            type_costs = {t.key: a for t, a in zip(book.types, answers, strict=True)}
     densities = await vendor_densities(orders)
     return await asyncio.to_thread(
         import_spools, orders.store, groups, costs, densities, type_costs
