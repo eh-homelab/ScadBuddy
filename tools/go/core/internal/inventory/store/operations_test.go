@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // fakeTemporal answers a Describe as the test says, and counts the calls.
@@ -78,6 +79,50 @@ func TestAnOperationStartsRunsAndSucceedsWithItsWrite(t *testing.T) {
 	var result map[string]any
 	if err := json.Unmarshal(got.Result, &result); err != nil || result["n"] != 1.0 || result["word"] != "made" {
 		t.Fatalf("result %s", got.Result)
+	}
+}
+
+// TestAnOperationKeepsTheTraceOfItsFirstStart is #9489: the row keeps the starting span's
+// traceparent, which Python's activity row reads; a later attempt in another trace leaves it.
+func TestAnOperationKeepsTheTraceOfItsFirstStart(t *testing.T) {
+	pool := setup(t)
+	in := func(fill byte, sampled bool) context.Context {
+		var config trace.SpanContextConfig
+		for i := range config.TraceID {
+			config.TraceID[i] = fill
+		}
+		for i := range config.SpanID {
+			config.SpanID[i] = fill
+		}
+		if sampled {
+			config.TraceFlags = trace.FlagsSampled
+		}
+		return trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(config))
+	}
+	op := Operation{ID: "traced", Kind: "inventory.Test", Attempt: 1, Actor: Actor(browser)}
+	if err := StartOperation(in(0xab, true), pool, op); err != nil {
+		t.Fatal(err)
+	}
+	op.Attempt = 2
+	if err := StartOperation(in(0xcd, true), pool, op); err != nil {
+		t.Fatal(err)
+	}
+	var attempt int
+	var got *string
+	if err := pool.QueryRow(context.Background(), `SELECT attempt, traceparent FROM inventory_operations
+		WHERE id = 'traced'`).Scan(&attempt, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := "00-abababababababababababababababab-abababababababab-01"
+	if attempt != 2 || got == nil || *got != want {
+		t.Fatalf("attempt %d traceparent %v", attempt, got)
+	}
+	untraced := Operation{ID: "untraced", Kind: "inventory.Test", Attempt: 1, Actor: Actor(browser)}
+	if err := StartOperation(in(0xef, false), pool, untraced); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM inventory_operations WHERE id = 'untraced' AND traceparent IS NULL`); n != 1 {
+		t.Fatalf("unsampled rows %d", n)
 	}
 }
 

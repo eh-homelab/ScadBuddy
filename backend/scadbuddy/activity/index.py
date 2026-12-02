@@ -24,6 +24,7 @@ from scadbuddy.core.authorship import browser_principal, current_author
 from scadbuddy.core.events import ActivityEvent
 from scadbuddy.core.metrics import Metrics
 from scadbuddy.core.pg_events import hold_event_log
+from scadbuddy.core.tracing import current_traceparent
 from scadbuddy.render.pg_store import TransactionalEvents
 
 logger = logging.getLogger(__name__)
@@ -288,6 +289,10 @@ class ActivityIndex:
                     # must stay a short read of its source row, never a slow call.
                     row = row()
                 activity_id = row.id
+                if row.traceparent is None and not restore:
+                    # #9489: the writer's span is in the submit's trace when the source
+                    # keeps no trace of its own; a restore runs in the sweep's span.
+                    row = row.model_copy(update={"traceparent": current_traceparent()})
                 values = row.model_dump(include=set(_WRITTEN))
                 values["facets"] = json.dumps(values["facets"])
                 values["detail"] = json.dumps(values["detail"])
@@ -325,7 +330,13 @@ class ActivityIndex:
                         cols=sql.SQL(", ").join(map(sql.Identifier, _WRITTEN)),
                         vals=sql.SQL(", ").join(sql.Placeholder(c) for c in _WRITTEN),
                         sets=sql.SQL(", ").join(
-                            sql.SQL("{c} = EXCLUDED.{c}").format(c=sql.Identifier(c))
+                            # A row keeps the trace of its first write (#9489): a later
+                            # one (an operation's end, on a worker) can be in another.
+                            sql.SQL(
+                                "{c} = coalesce(activity.{c}, EXCLUDED.{c})"
+                                if c == "traceparent"
+                                else "{c} = EXCLUDED.{c}"
+                            ).format(c=sql.Identifier(c))
                             for c in _WRITTEN
                         ),
                     ),
@@ -466,7 +477,8 @@ class ActivityIndex:
 
         op = conn.execute(
             "SELECT id, kind, subject, status, workflow_id, attempt, actor, problem,"
-            " last_error, created_at, finished_at FROM inventory_operations WHERE id = %s",
+            " last_error, traceparent, created_at, finished_at FROM inventory_operations"
+            " WHERE id = %s",
             (operation_id,),
         ).fetchone()
         if op is None:
@@ -483,6 +495,7 @@ class ActivityIndex:
                 source="inventory_operations",
                 source_id=op["id"],
                 workflow_id=op["workflow_id"],
+                traceparent=op["traceparent"],
                 created_at=op["created_at"],
                 finished_at=op["finished_at"],
                 detail={
