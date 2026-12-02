@@ -99,6 +99,9 @@ export const PAGES: readonly SettingsPage[] = [
 ]
 
 /** The most sections one page holds; a page that needs more splits in two (`registry.test.ts`). */
+/** How long a deep link keeps its section in view while the sections above it load (#2345). */
+export const SETTLE_MS = 4000
+
 export const MAX_SECTIONS_PER_PAGE = 5
 
 export type PageRef = { group: GroupId; page: string }

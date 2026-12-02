@@ -1,10 +1,7 @@
 import { useEffect, type RefObject } from 'react'
 import { useLocation } from 'react-router'
-import { sectionId } from './areas'
+import { SETTLE_MS, sectionId } from './areas'
 
-/** How long a deep link keeps its section in view while the sections above it load (#2345). */
-export const SETTLE_MS = 4000
-/** Room left above a section scrolled to. */
 const GAP = 8
 
 /**

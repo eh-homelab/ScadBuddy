@@ -43,7 +43,7 @@ Activity (both imported eagerly, `src/App.tsx:6-7`) is a lazily loaded chunk
 | `/storefront`, `/storefront/listings/:id` | `StorefrontPage`, `StorefrontListingPage` | [storefront](../features/storefront-and-payments.md) |
 | `/workflows`, `/workflows/flows/:id`, `/workflows/runs/:id` | `WorkflowsPage`, `FlowPage`, `WorkflowRunPage` | [flows](../features/flows.md) |
 | `/activity` | `ActivityPage` | [activity](../features/activity.md) |
-| `/settings/*` | `SettingsPage`, areas in `src/pages/settings/areas.ts:17-26` | [settings and auth](../features/settings-and-sign-in.md) |
+| `/settings/*` | `SettingsPage`, groups and pages in `src/pages/settings/areas.ts` `GROUPS` and `PAGES` | [settings and auth](../features/settings-and-sign-in.md) |
 | `*` | redirect to `/` | |
 
 Settings sections are found by an eager glob of `src/pages/settings/sections/*.tsx`

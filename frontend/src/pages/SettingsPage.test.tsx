@@ -10,7 +10,7 @@ import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { SettingsPage } from './SettingsPage'
 import { pageHref, PAGES, SECTION_REGISTRY } from './settings/registry'
-import { SETTLE_MS } from './settings/sectionNav'
+import { SETTLE_MS } from './settings/areas'
 import { enter, region } from './settings/testing'
 
 /** Bambuddy's "Test connection", as against a plugin endpoint's (RemotePluginsPanel). */

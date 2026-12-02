@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { SETTLE_MS } from '../src/pages/settings/sectionNav'
+import { SETTLE_MS } from '../src/pages/settings/areas'
 
 // Settings search against the msw API: a result opens its page and focuses the control,
 // and the field leaves no sideways scroll on a phone, where it sits in the sheet.
@@ -38,7 +38,7 @@ test.describe('settings search', () => {
   })
 
   // A control low in a section taller than the pane stays on screen once the deep link's
-  // follow has run its course (SETTLE_MS in sectionNav.ts), and the sheet closing leaves
+  // follow has run its course (SETTLE_MS in areas.ts), and the sheet closing leaves
   // the focus and the search's mark on it.
   for (const [name, route] of [
     ['from another page of the same group', '/settings/library/history#git-remote'],
