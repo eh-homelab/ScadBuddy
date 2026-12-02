@@ -1,4 +1,5 @@
 import type { Resolved, TagReadResult } from '../api/filament'
+import type { WireRecord } from './webNfc'
 
 /**
  * #9484 — the scan page's batch (spec `docs/superpowers/specs/2026-12-02-batch-scan-design.md`):
@@ -7,8 +8,11 @@ import type { Resolved, TagReadResult } from '../api/filament'
  * is kept in `localStorage`, so a reload or a WebView restart keeps it.
  */
 
-/** One tap or scan: the tag's UID, or the code a camera or a label gave. `at` is an ISO time. */
-export type BatchRead = { uid: string | null; code: string | null; at: string }
+/**
+ * One tap or scan: the tag's UID, or the code a camera or a label gave. `at` is an ISO time.
+ * `records` are the tag's records, which a Retry posts again.
+ */
+export type BatchRead = { uid: string | null; code: string | null; at: string; records?: WireRecord[] }
 
 export type BatchMarkKind = 'spool_made' | 'invoiced' | 'moved' | 'photo' | 'assistant' | 'refused'
 /** What an action did to a row, such as "Moved to Shelf 2". */
@@ -48,6 +52,10 @@ function trayOf(result: TagReadResult | null): string | null {
   return typeof tray === 'string' && tray ? tray : null
 }
 
+/** The spool a read names: the spool that holds the tag, or the spool a code names. */
+const spoolOf = (result: TagReadResult | null, resolved: Resolved | null): string | null =>
+  result?.spool?.id ?? (resolved?.kind === 'spool' ? resolved.id : null)
+
 const sameRead = (one: BatchRead, other: BatchRead) => (one.uid ? one.uid === other.uid : !other.uid && one.code === other.code)
 
 /**
@@ -59,7 +67,7 @@ export function answerRead(batch: Batch, read: BatchRead, result: TagReadResult 
   const key = rowKeyOf(result, read.uid, read.code)
   const matches = batch.rows.filter((row) => row.key === key || row.reads.some((one) => sameRead(one, read)))
   if (matches.length === 0) {
-    const row: BatchRow = { key, reads: [read], result, resolved, error, spoolId: result?.spool?.id ?? null, candidate: null, marks: [] }
+    const row: BatchRow = { key, reads: [read], result, resolved, error, spoolId: spoolOf(result, resolved), candidate: null, marks: [] }
     return { ...batch, rows: [...batch.rows, row] }
   }
   const first = matches[0]!
@@ -74,7 +82,7 @@ export function answerRead(batch: Batch, read: BatchRead, result: TagReadResult 
     result: error ? first.result : result ?? first.result,
     resolved: error ? first.resolved : resolved ?? first.resolved,
     error: error && !first.result && !first.resolved ? error : null,
-    spoolId: result?.spool?.id ?? matches.find((row) => row.spoolId)?.spoolId ?? null,
+    spoolId: spoolOf(result, resolved) ?? matches.find((row) => row.spoolId)?.spoolId ?? null,
     marks: matches.flatMap((row) => row.marks),
   }
   const dropped = new Set(matches.slice(1))

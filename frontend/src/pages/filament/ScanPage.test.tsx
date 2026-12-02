@@ -621,3 +621,81 @@ describe('the scan page (#7273)', () => {
     expect(stub.scanning).toBe(false)
   })
 })
+
+describe('the scan page in a batch (#9484)', () => {
+  let stub: NdefStub
+  beforeEach(() => {
+    stub = installNdefStub()
+  })
+  afterEach(() => {
+    stub.restore()
+    localStorage.clear()
+  })
+
+  const openWithSpoolPage = () =>
+    render(
+      <MemoryRouter initialEntries={['/scan']}>
+        <Routes>
+          <Route path="/scan" element={<ScanPage />} />
+          <Route path="/filament/spools/:id" element={<h1>Spool page</h1>} />
+          <Route path="/x/:code" element={<h1>Code page</h1>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+  it('adds a tap to the batch, opens no card and does not navigate', async () => {
+    localStorage.setItem(OPEN_AT_ONCE_KEY, '1')
+    openWithSpoolPage()
+    const { default: userEvent } = await import('@testing-library/user-event')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Batch' }))
+    await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+    stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    const list = await screen.findByRole('list', { name: 'Scanned items' })
+    expect(await within(list).findByText(/Spool #3/)).toBeInTheDocument()
+    // The station task waits for S-9; a batch read of S-9 opens nothing either.
+    stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0d', records: [{ recordType: 'url', data: json('https://scadbuddy.example/x/S-9') }] })
+    await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(2))
+    await new Promise((done) => setTimeout(done, 50))
+    expect(screen.queryByRole('heading', { name: 'Spool page' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Code page' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Spool #3' })).toBeNull()
+    expect(screen.queryByRole('list', { name: "This session's reads" })).toBeNull()
+  })
+
+  it('keeps a failed read as a row with its reason and Retry', async () => {
+    let fail = true
+    server.use(
+      http.post('/api/v1/filament/tags/reads', () => {
+        if (!fail) return
+        return HttpResponse.json(
+          { type: 'about:blank', title: 'Refused', status: 422, detail: 'the tag store is busy', code: 'busy' },
+          { status: 422, headers: { 'Content-Type': 'application/problem+json' } },
+        )
+      }),
+    )
+    const { user } = open()
+    await user.click(screen.getByRole('button', { name: 'Batch' }))
+    await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+    stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    const list = await screen.findByRole('list', { name: 'Scanned items' })
+    expect(await within(list).findByText(/the tag store is busy/)).toBeInTheDocument()
+    fail = false
+    await user.click(within(list).getByRole('button', { name: 'Retry' }))
+    expect(await within(list).findByText(/Spool #3/)).toBeInTheDocument()
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(list).queryByText(/the tag store is busy/)).toBeNull()
+  })
+
+  it('keeps the batch over a reload', async () => {
+    const first = open()
+    await first.user.click(screen.getByRole('button', { name: 'Batch' }))
+    await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+    stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await within(await screen.findByRole('list', { name: 'Scanned items' })).findByText(/Spool #3/)
+    first.unmount()
+    open()
+    const list = await screen.findByRole('list', { name: 'Scanned items' })
+    expect(within(list).getByText(/Spool #3/)).toBeInTheDocument()
+  })
+})

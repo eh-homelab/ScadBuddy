@@ -2,6 +2,8 @@ import { NfcIcon, ScanQrCodeIcon } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { DeviceMethod } from '../../api/devices'
+import type { Resolved, TagReadResult } from '../../api/filament'
+import type { BatchRead } from '../../lib/batchScan'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { codeLabel, codeTarget } from '../../lib/resolvedCode'
 import { AddDevice } from './AddDevice'
@@ -30,8 +32,9 @@ interface Run {
  * (`POST /scan/codes`), and links what the read names. With no device online it offers the
  * pairing QR code (`AddDevice`). Where core does not serve the devices routes (404), it shows
  * nothing. The phone list and the decode are `phoneReads.ts`, which the spool picker shares (#8758).
+ * With `onRead` (a batch, #9484), each read goes to it and the block links nothing.
  */
-export function UseMyPhone() {
+export function UseMyPhone({ onRead }: { onRead?: (read: BatchRead, result: TagReadResult | null, resolved: Resolved | null) => void } = {}) {
   const phones = usePhones(METHODS)
   const [run, setRun] = useState<Run | null>(null)
   const [decoded, setDecoded] = useState<Decoded | null>(null)
@@ -57,7 +60,12 @@ export function UseMyPhone() {
     if (end.outcome !== 'done') return
     setDecoding(true)
     try {
-      setDecoded(await decodeDeviceRead(method, end))
+      const read = await decodeDeviceRead(method, end)
+      const at = new Date().toISOString()
+      if (onRead && read?.kind === 'tag') onRead({ uid: read.result.tag?.tag_uid ?? null, code: null, at }, read.result, null)
+      else if (onRead && read?.kind === 'codes' && read.scan.codes.length > 0) {
+        for (const code of read.scan.codes) onRead({ uid: null, code: code.resolved?.code ?? code.text, at }, null, code.resolved ?? null)
+      } else setDecoded(read)
     } finally {
       setDecoding(false)
     }
