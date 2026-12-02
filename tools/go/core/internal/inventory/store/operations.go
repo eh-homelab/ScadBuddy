@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/activity"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/problem"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
@@ -86,15 +87,18 @@ func StartOperation(ctx context.Context, pool *pgxpool.Pool, op Operation) error
 		if err := pruneOperations(ctx, tx, op.ID); err != nil {
 			return err
 		}
+		// traceparent is the starting span's, kept from the first attempt (#9489): the
+		// activity row's trace link (Python's ingest_inventory_operation_in).
 		tag, err := tx.Exec(ctx, `INSERT INTO inventory_operations
-			(id, kind, subject, status, workflow_id, attempt, actor)
-			VALUES ($1, $2, $3, 'running', NULLIF($4, ''), $5, $6::jsonb)
+			(id, kind, subject, status, workflow_id, attempt, actor, traceparent)
+			VALUES ($1, $2, $3, 'running', NULLIF($4, ''), $5, $6::jsonb, $7)
 			ON CONFLICT (id) DO UPDATE SET kind = EXCLUDED.kind, subject = EXCLUDED.subject,
 				status = 'running', workflow_id = EXCLUDED.workflow_id, attempt = EXCLUDED.attempt,
-				actor = EXCLUDED.actor, updated_at = clock_timestamp()
+				actor = EXCLUDED.actor, updated_at = clock_timestamp(),
+				traceparent = coalesce(inventory_operations.traceparent, EXCLUDED.traceparent)
 			WHERE inventory_operations.status = 'running' AND inventory_operations.kind = EXCLUDED.kind
 				AND inventory_operations.attempt < EXCLUDED.attempt`,
-			op.ID, op.Kind, op.Subject, op.WorkflowID, op.Attempt, actor)
+			op.ID, op.Kind, op.Subject, op.WorkflowID, op.Attempt, actor, activity.Traceparent(ctx))
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}

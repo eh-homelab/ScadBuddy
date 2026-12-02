@@ -165,6 +165,32 @@ async def test_a_missed_notice_is_repaired(pg_pool: PgPool) -> None:
     )
 
 
+TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+
+@pytest.mark.parametrize("restore", [False, True])
+async def test_the_row_carries_the_trace_go_started_the_operation_in(
+    pg_pool: PgPool, restore: bool
+) -> None:
+    """#9489: core keeps the starting span's traceparent on the operation; the activity
+    row takes it, from a notice and from the repair."""
+    index = ActivityIndex(pg_pool, events=None)
+    _operation(pg_pool, "browser:p1:traced")
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE inventory_operations SET traceparent = %s WHERE id = %s",
+            (TRACEPARENT, "browser:p1:traced"),
+        )
+
+    if restore:
+        await index.repair(3600)
+    else:
+        await index.ingest_inventory_operation("browser:p1:traced")
+
+    row = await index.get("inventory_operation:browser:p1:traced")
+    assert row is not None and row.traceparent == TRACEPARENT
+
+
 async def test_the_still_working_link_finds_its_row(pg_pool: PgPool) -> None:
     """`StillWorking` links `/activity?q=<operation id>` (frontend `activityHref`): the
     Activities filter `q` finds the row by its source id, which the title does not hold."""
