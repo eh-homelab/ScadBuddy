@@ -510,7 +510,8 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 	/// sent GET_VERSION and it named the chip, so that <see cref="InfoOf"/> does not send it again;
 	/// else null, and <see cref="InfoOf"/> sends GET_VERSION itself. A tag that does not answer
 	/// GET_VERSION, such as an original Ultralight (MF0ICU1), gets a second GET_VERSION from
-	/// <see cref="InfoOf"/> after its raw read. Nothing reads the tag after that, so it is harmless.
+	/// <see cref="InfoOf"/> after its raw read. An `nfc.write` call writes the tag after that read on the same tap
+/// (`DeviceMethods`).
 	/// </summary>
 	static RawMemory? RawCheck(Tag tag, bool isNfcV, out (string? Chip, int? UserBytes)? version)
 	{

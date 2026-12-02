@@ -97,7 +97,7 @@ container as it is or clear it), and with a fresh NTAG:
    page 0x23), with no capability container. Tap it. The read line shows `raw=data`: the read
    takes all of the user memory that GET_VERSION names (#9607).
 7. Lift an NTAG213 for a moment while it is read as blank, then tap it again: the read line shows
-   `raw=`, and the reading's `tag.chip` is `NTAG213` (#9645).
+   `raw=blank`, and the reading's `tag.chip` is `NTAG213` (#9645).
 
 The settle of an NFC-V tag's kept journal at a tap that a device call turns away (#9589) is
 Android-only. Check it by hand with an OpenPrintTag tag that has a kept journal (lift the tag
