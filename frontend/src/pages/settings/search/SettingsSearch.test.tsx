@@ -1,0 +1,180 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
+import { useLocation } from 'react-router'
+import { afterEach, describe, expect, it } from 'vitest'
+import { Section } from '../controls'
+import { useReportDirty } from '../dirty'
+import type { SettingsSection } from '../registry'
+import { renderSettingsSection, renderSettingsShell } from '../testing'
+import { SettingsSearch } from './SettingsSearch'
+
+// The search field in the Settings column: results replace the area list, Enter opens a
+// result, and a setting's own control is focused and marked once it is in the page.
+
+function Where() {
+  const { pathname, hash } = useLocation()
+  return <span data-testid="where">{`${pathname}${hash}`}</span>
+}
+
+function Draft() {
+  const [value, setValue] = useState('')
+  useReportDirty('draft', value !== '')
+  return (
+    <Section id="draft" title="Draft">
+      <label htmlFor="draft-input">Draft text</label>
+      <input id="draft-input" value={value} onChange={(event) => setValue(event.target.value)} />
+    </Section>
+  )
+}
+
+function Rendering() {
+  return (
+    <Section id="rendering" title="Rendering">
+      <label htmlFor="setting-render_timeout">Render timeout</label>
+      <input id="setting-render_timeout" type="number" />
+      <Where />
+    </Section>
+  )
+}
+
+const sections: readonly SettingsSection[] = [
+  { id: 'draft', area: 'general', title: 'Draft', order: 10, Component: Draft },
+  { id: 'rendering', area: 'library', title: 'Rendering', order: 10, Component: Rendering },
+]
+
+const areas = () => screen.queryByRole('navigation', { name: 'Settings areas' })
+const field = () => screen.findByRole('combobox', { name: 'Search settings' })
+
+describe('SettingsSearch', () => {
+  afterEach(() => localStorage.clear())
+
+  it('lists a match with its place, in place of the area list', async () => {
+    const user = userEvent.setup()
+    renderSettingsShell(sections, { route: '/settings/general' })
+    await user.type(await field(), 'render timeout')
+    const list = await screen.findByRole('listbox')
+    const first = within(list).getAllByRole('option')[0]
+    expect(first).toHaveTextContent('Render timeout')
+    expect(first).toHaveTextContent('Library › Rendering')
+    expect(areas()).toBeNull()
+  })
+
+  it('opens the result with Enter: the address, then the control focused and marked', async () => {
+    const user = userEvent.setup()
+    renderSettingsShell(sections, { route: '/settings/general' })
+    await user.type(await field(), 'render timeout')
+    await screen.findByRole('listbox')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/library#rendering'))
+    const control = await screen.findByLabelText('Render timeout')
+    await waitFor(() => expect(control).toHaveFocus())
+    expect(control).toHaveAttribute('data-search-hit')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(areas()).not.toBeNull()
+    await waitFor(() => expect(control).not.toHaveAttribute('data-search-hit'), { timeout: 3500 })
+  })
+
+  it('moves with the arrow keys', async () => {
+    const user = userEvent.setup()
+    renderSettingsShell(sections, { route: '/settings/general' })
+    await user.type(await field(), 'render')
+    const options = within(await screen.findByRole('listbox')).getAllByRole('option')
+    expect(options.length).toBeGreaterThan(1)
+    expect(options[0]).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{ArrowDown}')
+    expect(options[1]).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{ArrowUp}')
+    expect(options[0]).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('clears with Escape and shows the area list again', async () => {
+    const user = userEvent.setup()
+    renderSettingsShell(sections, { route: '/settings/general' })
+    const input = await field()
+    await user.type(input, 'render')
+    await screen.findByRole('listbox')
+    await user.keyboard('{Escape}')
+    expect(input).toHaveValue('')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(areas()).not.toBeNull()
+  })
+
+  it('says when nothing matches', async () => {
+    const user = userEvent.setup()
+    renderSettingsShell(sections, { route: '/settings/general' })
+    await user.type(await field(), 'zzzzqq')
+    expect(await screen.findByText('No setting matches “zzzzqq”.')).toBeInTheDocument()
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('keeps a dirty section dirty and asks nothing when a result opens another area', async () => {
+    const user = userEvent.setup()
+    renderSettingsShell(sections, { route: '/settings/general' })
+    await user.type(await screen.findByLabelText('Draft text'), 'x')
+    await user.type(await field(), 'render timeout')
+    await screen.findByRole('listbox')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/settings/library#rendering'))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    const general = within(areas()!).getByRole('link', { name: /General/ })
+    expect(within(general).getByLabelText('unsaved')).toBeInTheDocument()
+  })
+
+  it('leaves Settings for an entry edited elsewhere', async () => {
+    const user = userEvent.setup()
+    renderSettingsShell(sections, { route: '/settings/general' })
+    await user.type(await field(), 'filament_label_template')
+    const option = within(await screen.findByRole('listbox')).getAllByRole('option')[0]
+    expect(option).toHaveTextContent('Filament › Labels')
+    await user.keyboard('{Enter}')
+    expect(await screen.findByText('Outside Settings')).toBeInTheDocument()
+  })
+
+  it('unfolds a folded section whose address is already open, then focuses the control', async () => {
+    const user = userEvent.setup()
+    renderSettingsShell(sections, { route: '/settings/library#rendering' })
+    const control = await screen.findByLabelText('Render timeout')
+    await waitFor(() => expect(control).toBeVisible())
+    await user.click(screen.getByText('Rendering', { selector: 'h3 button' }))
+    expect(control).not.toBeVisible()
+    await user.type(await field(), 'render timeout')
+    await screen.findByRole('listbox')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(control).toBeVisible())
+    await waitFor(() => expect(control).toHaveFocus())
+    expect(control).toHaveAttribute('data-search-hit')
+  })
+
+  it('keeps the active row inside the list when the index shrinks under the same query', async () => {
+    const user = userEvent.setup()
+    const two: readonly SettingsSection[] = [
+      { id: 'zebra-a', area: 'general', title: 'Zebra one', order: 10, Component: () => null },
+      { id: 'zebra-b', area: 'general', title: 'Zebra two', order: 20, Component: () => null },
+    ]
+    function Harness() {
+      const [list, setList] = useState(two)
+      return (
+        <>
+          <button onClick={() => setList(two.slice(0, 1))}>Shrink</button>
+          <SettingsSearch sections={list} />
+        </>
+      )
+    }
+    renderSettingsSection(<Harness />)
+    const input = await field()
+    await user.type(input, 'zebra')
+    const before = within(await screen.findByRole('listbox')).getAllByRole('option')
+    await user.keyboard('{ArrowUp}')
+    expect(before.at(-1)).toHaveAttribute('aria-selected', 'true')
+    expect(before.length).toBeGreaterThan(1)
+    await user.click(screen.getByRole('button', { name: 'Shrink' }))
+    const options = within(screen.getByRole('listbox')).getAllByRole('option')
+    expect(options).toHaveLength(before.length - 1)
+    expect(input).toHaveAttribute('aria-activedescendant', options.at(-1)?.id)
+    expect(options.at(-1)).toHaveAttribute('aria-selected', 'true')
+    await user.click(input)
+    await user.keyboard('{Enter}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+})

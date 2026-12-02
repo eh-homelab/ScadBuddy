@@ -38,6 +38,40 @@ def test_an_unknown_code_is_none() -> None:
     assert ColourCodes(FIXTURE).lookup("GFA17") is None
 
 
+def test_a_tags_material_and_colour_find_its_code() -> None:
+    """#8271: a Bambu tag's material ID and colours, the alpha dropped."""
+    codes = ColourCodes(FIXTURE)
+    found = codes.find("GFA00", ["#ffffffff"])
+    assert found is not None and found.code == "10102"
+    translucent = codes.find(" GFA17 ", ["F4EE2AFF"])
+    assert translucent is not None and translucent.code == "13100"
+
+
+def test_a_tags_colours_match_a_multi_colour_code_in_order() -> None:
+    codes = ColourCodes(FIXTURE)
+    found = codes.find("GFA05", ["#FF0000FF", "#0000FFFF"])
+    assert found is not None and found.code == "14500"
+    assert codes.find("GFA05", ["#0000FFFF", "#FF0000FF"]) is None
+    assert codes.find("GFA05", ["#FF0000FF", "#0000FFFF", "#00FF00FF"]) is None
+
+
+def test_no_one_code_is_none(tmp_path: Path) -> None:
+    codes = ColourCodes(FIXTURE)
+    assert codes.find("GFA00", ["#123456FF"]) is None
+    assert codes.find("GFA01", ["#000000FF"]) is None
+    assert codes.find("GFA00", []) is None
+    rows = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    rows["data"].append(dict(rows["data"][0], fila_color_code="10199"))
+    table = tmp_path / "table.json"
+    table.write_text(json.dumps(rows), encoding="utf-8")
+    assert ColourCodes(table).find("GFA00", ["#000000FF"]) is None
+
+
+def test_a_colour_that_is_not_hex_raises() -> None:
+    with pytest.raises(ValueError, match="hex digits"):
+        ColourCodes(FIXTURE).find("GFA00", ["black"])
+
+
 def test_a_malformed_entry_is_skipped_and_logged_once(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

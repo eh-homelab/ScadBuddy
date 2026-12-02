@@ -5,11 +5,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, TypeGuard
 
 #: How a session was made: the OIDC login, a delegation to a browser the agent drives
-#: (§7.4), or the break-glass link (§9.3).
-SessionKind = Literal["login", "delegated", "break_glass"]
+#: (§7.4), the break-glass link (§9.3), or Pomerium's signed identity (#9444,
+#: `auth/front_door.py`), which has no row.
+SessionKind = Literal["login", "delegated", "break_glass", "front_door"]
+#: The kinds of a person signed in themselves: what the ``person`` routes take. A
+#: ``front_door`` caller exists only while the setting ``front_door_identity`` is on.
+SIGNED_IN_KINDS = frozenset({"login", "break_glass", "front_door"})
 
 #: D5: a session lapses after this long unused, and after ABSOLUTE_LIFETIME whatever.
 IDLE_TIMEOUT = timedelta(days=14)
@@ -85,3 +89,9 @@ class Anonymous:
 ANONYMOUS = Anonymous()
 
 Caller = Person | Service | PersonalToken | Anonymous
+
+
+def signed_in_themselves(caller: Caller) -> TypeGuard[Person]:
+    """Whether ``caller`` is a person signed in themselves (:data:`SIGNED_IN_KINDS`). Go's
+    copy is ``tools/go/core/internal/auth`` ``Caller.SignedIn``."""
+    return isinstance(caller, Person) and caller.session.kind in SIGNED_IN_KINDS

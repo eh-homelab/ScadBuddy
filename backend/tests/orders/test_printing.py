@@ -1077,3 +1077,16 @@ def test_a_disabled_supports_is_the_same_whatever_else_it_names() -> None:
     on = {"supports": {"enabled": True, "type": "tree"}}
     assert setup_differences(on, recorded) == ["supports"]
     assert setup_differences({"print_sequence": "by object"}, recorded) == ["print_sequence"]
+
+
+def test_accepted_fixes_differ_only_by_which_fixes() -> None:
+    """#9492: a quote from before records null for its accepted fixes, which is none, and
+    the order they are named in does not matter. Other fixes than the quote's are a
+    reason for a new quote."""
+    a, b = "a" * 32, "b" * 32
+    assert setup_differences({"accepted_fixes": []}, {"accepted_fixes": None}) == []
+    assert setup_differences({"accepted_fixes": [b, a]}, {"accepted_fixes": [a, b]}) == []
+    assert setup_differences({"accepted_fixes": [a]}, {"accepted_fixes": None}) == [
+        "accepted_fixes"
+    ]
+    assert setup_differences({"accepted_fixes": []}, {"accepted_fixes": [a]}) == ["accepted_fixes"]

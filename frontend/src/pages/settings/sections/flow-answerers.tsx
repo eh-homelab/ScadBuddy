@@ -11,6 +11,9 @@ export const id = 'flow-answerers'
 export const area: AreaId = 'assistant'
 export const title = "Flows' questions"
 export const order = 120
+export const fieldIds = {
+  flow_answerers: 'flow-answerers-who',
+} as const
 
 /**
  * #7471 — who besides a person may answer a flow's question (`AnswerersPicker`). Empty is

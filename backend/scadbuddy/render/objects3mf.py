@@ -35,11 +35,14 @@ refusal names it and how to raise it.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
+import threading
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -826,9 +829,44 @@ def plate_boxes(payload: bytes | BinaryIO, budget: ReadBudget | None = None) -> 
     carried through its transforms, so it may be larger than the objects' tight box,
     never smaller. A box needs no faces, so a painted or mirrored object, which
     :func:`read_objects` refuses, is boxed like any other (#4014). Refused as
-    :func:`read_objects` refuses, within ``budget``."""
-    spend = budget or ReadBudget()
-    return _opened(payload, spend, _plate_boxes)
+    :func:`read_objects` refuses, within ``budget``.
+
+    The answer for ``bytes`` read within the default budget is kept by the payload's
+    sha256 (:data:`_BOXES`), and its arrays are read-only."""
+    if budget is not None or not isinstance(payload, bytes):
+        return _opened(payload, budget or ReadBudget(), _plate_boxes)
+    key = hashlib.sha256(payload).digest()
+    with _BOXES_LOCK:
+        kept = _BOXES.get(key)
+        if kept is not None:
+            _BOXES.move_to_end(key)
+            return kept
+    read = _opened(payload, ReadBudget(), _plate_boxes)
+    for box in read.boxes.values():
+        box.setflags(write=False)
+    with _BOXES_LOCK:
+        _BOXES[key] = read
+        while len(_BOXES) > BOXES_KEPT:
+            _BOXES.popitem(last=False)
+    return read
+
+
+#: :func:`plate_boxes`' answers, kept by the payload's sha256: a print check reads the
+#: boxes of one file in the send's layout (`send.objects_within_reach`,
+#: `send.towers_within_reach`) and again in its tower check, and the dialog checks again
+#: on every setting change. Each read parses every mesh (#9455: about 0.4 s for a 1.3 MB
+#: MakerWorld file, 3 s for a 6.6 MB one), and an answer is a few boxes. At most
+#: ``BOXES_KEPT``, the least recently used first out. Read from threads, so a lock
+#: guards it.
+_BOXES: OrderedDict[bytes, PlateBoxes] = OrderedDict()
+_BOXES_LOCK = threading.Lock()
+BOXES_KEPT = 64
+
+
+def forget_plate_boxes() -> None:
+    """Drop every kept :func:`plate_boxes` answer."""
+    with _BOXES_LOCK:
+        _BOXES.clear()
 
 
 def _plate_boxes(archive: _Archive) -> PlateBoxes:

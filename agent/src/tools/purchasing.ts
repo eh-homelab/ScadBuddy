@@ -676,8 +676,8 @@ const generic: Tool[] = [
       'What `price` (paid for `quantity` packs, default 1), `tax` and `shipping` (default 0) come to per unit when each ' +
       'pack holds `pack_size` units of `uom` (default `each`): `cost_per_unit` with all three in (what an invoice line ' +
       'gives its stock) and `price_per_unit` with shipping out (a price point\'s basis). With `uom` `g` it is per kg ' +
-      "(`per`). Money is a decimal string of at most four places; the answer is rounded half up to four, in the shop's " +
-      '`currency`. It writes nothing.',
+      '(`per`). Money is a decimal string of at most four places; the answer is rounded once to four places, half to ' +
+      "even, in the shop's `currency`. It writes nothing.",
     input: z.object({
       price: money,
       tax: money.optional(),

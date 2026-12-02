@@ -7,6 +7,10 @@ export const id = 'packages'
 export const area: AreaId = 'tools'
 export const title = 'Packages'
 export const order = 20
+export const entries = [
+  { title: 'Plugin packages', help: 'Install, review, re-pin, approve or remove a plugin package.' },
+  { title: 'Install a plugin package' },
+] as const
 export const hideWhenEmpty = true
 
 /** Each action is its own request, applied at once; shown only where the assistant is available. */

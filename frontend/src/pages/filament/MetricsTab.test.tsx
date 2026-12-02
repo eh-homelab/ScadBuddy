@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { inventory, materialNumbers } from '../../mocks/features/filament/metrics'
 import { T } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { choose } from '../../test/select'
@@ -94,6 +95,26 @@ describe('the Metrics tab (#6269)', () => {
     expect(within(jade).getByRole('link', { name: 'BL-PLA-BASIC-JADE-WHITE' })).toHaveAttribute('href', `/filament/types/${T.JADE}`)
     expect(rows.at(-1)).toHaveAttribute('data-key', '')
     expect(within(rows.at(-1)!).getByText('No material number')).toBeInTheDocument()
+  })
+
+  it('says the value is unknown, in the stock note and the material number rows, when the cost service did not answer', async () => {
+    server.use(
+      http.get('/api/v1/filament/metrics', ({ request }) => {
+        const url = new URL(request.url)
+        const body = inventory('material', 'month', url.searchParams.get('since') ?? '2026-05-22', url.searchParams.get('until') ?? '2026-11-18')
+        return HttpResponse.json({ ...body, value_unknown: true, stock: body.stock.map((row) => ({ ...row, value: null })) })
+      }),
+      http.get('/api/v1/filament/metrics/material-numbers', ({ request }) => {
+        const url = new URL(request.url)
+        const body = materialNumbers(url.searchParams.get('since') ?? '2026-05-22', url.searchParams.get('until') ?? '2026-11-18')
+        return HttpResponse.json({ ...body, value_unknown: true, rows: body.rows.map((row) => ({ ...row, value: null })) })
+      }),
+    )
+    render()
+    expect(await within(region('Stock')).findByText(/left by material; value unknown \(the cost service did not answer, reload to try again\)\./)).toBeInTheDocument()
+    const table = await within(region('By material number')).findByRole('table', { name: 'Stats by material number' })
+    expect(within(table).getAllByText('Unknown').length).toBeGreaterThan(0)
+    expect(within(table).queryByText('No cost')).not.toBeInTheDocument()
   })
 
   it('asks the material number stats for the range on screen', async () => {

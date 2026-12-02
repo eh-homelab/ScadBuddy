@@ -228,7 +228,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	callers := callerPackages
 	var temporalClient client.Client
 	if temporal != nil {
-		if temporalClient, err = temporalx.Client(*temporal, tel.Tracer()); err != nil {
+		if temporalClient, err = temporalx.Client(*temporal, tel.Tracer(), tel.Meter()); err != nil {
 			return err
 		}
 		defer temporalClient.Close()
@@ -648,6 +648,8 @@ type routerOptions struct {
 	stream      *streams
 	libraryRuns libraryrun.Starter
 	fleetProxy  []auth.Public
+	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
+	jwksFetch func(ctx context.Context, url string) ([]byte, error)
 }
 
 type routerOption func(*routerOptions)
@@ -656,6 +658,10 @@ func withStreams(s *streams) routerOption { return func(o *routerOptions) { o.st
 
 func withLibraryRuns(s libraryrun.Starter) routerOption {
 	return func(o *routerOptions) { o.libraryRuns = s }
+}
+
+func withJWKSFetch(fetch func(ctx context.Context, url string) ([]byte, error)) routerOption {
+	return func(o *routerOptions) { o.jwksFetch = fetch }
 }
 
 func withFleetProxy(routes []auth.Public) routerOption {
@@ -679,7 +685,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	if err != nil {
 		return nil, fmt.Errorf("SCADBUDDY_AUTH_MODE: %w", err)
 	}
-	resolver := &auth.Resolver{Pool: pool}
+	// Pomerium's signed identity (#9444) is read from the stored settings; off by default.
+	resolver := &auth.Resolver{Pool: pool, FrontDoor: auth.NewFrontDoor(pool)}
 	if lookupEnv != nil {
 		// Python's own setting: a fleet-rotator credential passes only while its machine's
 		// proof file is there.
@@ -688,6 +695,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	var opts routerOptions
 	for _, option := range options {
 		option(&opts)
+	}
+	if opts.jwksFetch != nil {
+		resolver.FrontDoor.Fetch = opts.jwksFetch
 	}
 	st := opts.stream
 	streamOf := func() *streams {
@@ -799,9 +809,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.Add(fleet.Caller, secrets.RotationReads(pool)...)
 			// fleetd reads and acknowledges its machine's rescan (#9297).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RescanRoutes(pool)...)
+			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
+			// Control it typed after a rotation (#9413).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
 			// A person forgets a machine (#8450): its row, its lease and its bound logins. A
-			// person asks a machine for a rescan, and the Fleet page reads them (#9297).
+			// person asks a machine for a rescan, and the Fleet page reads them (#9297). A person
+			// spawns or sends to a machine's tmux session (#9413).
 			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
+			personRoutes = append(personRoutes, fleet.TmuxPublic(pool)...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
@@ -839,6 +854,10 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			for _, p := range reads.Public()[tagreads.Area] {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
+			}
+			// The read history (#8271): a tag's reads, one read, its photo and its dump.
+			for _, p := range reads.History() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 			}
 		case filamentpresets.Area:
 			// Public routes that read documents from the blob store, whose S3 secret is
@@ -954,6 +973,10 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		if devicesNamed {
 			// A paired device holds the same socket with its device token (#8244).
 			sock.Devices = devices.New(pool, keys, nil, lookupEnv)
+		}
+		if transcriptsMounted {
+			// A fleet session's page follows its session's new bytes (#9414).
+			sock.FleetSessions = fleet.SessionReaders{Pool: pool}
 		}
 		return sock, nil
 	}

@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/tmux"
 )
 
 // Row is one live session: the body of
@@ -49,6 +51,9 @@ type Row struct {
 	AccountUUID    string `json:"account_uuid,omitempty"`
 	// ContinuedIn is the session this one continued in: its transcript's continued-in entry.
 	ContinuedIn string `json:"continued_in_session_id,omitempty"`
+	// TmuxPane is the tmux pane a live session runs in (TMUX_PANE in its environment, #9413).
+	// Its socket stays on the machine: fleetd finds the pane again at each send.
+	TmuxPane string `json:"tmux_pane,omitempty"`
 }
 
 // Options say where to look.
@@ -373,7 +378,9 @@ func Scan(ctx context.Context, o Options) []Row {
 				continue
 			}
 			g := GitFacts(ctx, cwd, o.GitTimeout)
+			pane, _ := tmux.PaneOf(o.ProcRoot, s.PID)
 			rows = append(rows, Row{
+				TmuxPane:       pane.ID,
 				SessionID:      id,
 				Live:           true,
 				PID:            s.PID,

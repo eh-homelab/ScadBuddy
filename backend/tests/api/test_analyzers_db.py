@@ -98,8 +98,8 @@ def test_a_fix_whose_target_is_unverified_previews_but_cannot_be_applied(
     preview = _ok(client.post(PREVIEW, json=body))
     assert preview["applicable"] is False and preview["outward"] is True
     assert preview["scope"] == {"kind": "print", "key": output_id}
-    assert len(preview["blockers"]) == 2
-    assert "outer_wall_speed: unknown → 50 mm/s [derived_process_preset]" in preview["summary"]
+    assert len(preview["blockers"]) == 1
+    assert "outer_wall_speed: unknown → 50 mm/s [process_overrides]" in preview["summary"]
     assert "it sends nothing" in preview["route_note"]
 
     events.clear()

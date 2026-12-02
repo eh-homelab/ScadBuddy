@@ -3,8 +3,11 @@ package tagreads
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
+	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -20,9 +23,16 @@ const closeColour = 20.0
 
 // The reasons a candidate can carry, strongest first, in the order the rank compares them.
 const (
+	// reasonLastBound: the spool of the tag's own latest ended binding (#8472).
+	reasonLastBound = "last_bound"
 	// reasonTraySeen: a tag with this tray UUID was bound to the spool before, or a
 	// printer's latest report shows this tray UUID in the AMS tray the spool is placed in.
 	reasonTraySeen = "tray_uuid_seen"
+	// reasonSameCode: the spool's type has a slicer preset for the tag's Bambu code, and the
+	// spool has the tag's colour.
+	reasonSameCode = "same_code"
+	// reasonSameColour: the spool is of the tag's material and has the tag's colour.
+	reasonSameColour = "same_colour"
 	// reasonNoTag: no tag is bound to the spool.
 	reasonNoTag = "no_tag"
 	// reasonSameSubtype: the spool is of the tag's material and subtype.
@@ -42,12 +52,35 @@ type candidate struct {
 	unknowntrays.Candidate
 	// Reasons are the signals the spool matched, strongest first.
 	Reasons []string `json:"reasons"`
+	// UnboundAt is when the tag's binding to the spool ended, set with the last_bound reason.
+	UnboundAt *time.Time `json:"unbound_at"`
+	// InTray is the AMS tray the spool's place is, null for any other place or none.
+	InTray *trayHold `json:"in_tray"`
+}
+
+// trayHold is the AMS tray that holds a candidate.
+type trayHold struct {
+	PrinterID   string `json:"printer_id"`
+	PrinterName string `json:"printer_name"`
+	// Slot is unknowntrays.TrayLabel of the tray.
+	Slot string `json:"slot"`
+}
+
+// signals are what the database tells the rank of each spool, by spool id.
+type signals struct {
+	// tagged holds the spools with a bound tag, seen those that traySeen found, coded those
+	// whose type has a slicer preset for the tag's Bambu code.
+	tagged, seen, coded map[string]bool
+	// last is the spool of the tag's latest ended binding, "" for none.
+	last string
 }
 
 // tagFacts are what a read tells the rank.
 type tagFacts struct {
 	// tagID is the tag the read names; tray its tray UUID, cleaned, or "".
 	tagID, tray string
+	// code is the tag's Bambu code ("GFA17"), "" for none.
+	code string
 	// material is the tag's filament type as written ("PLA"), colour its "#RRGGBBAA".
 	material string
 	colour   *string
@@ -64,6 +97,9 @@ func factsOf(tagID string, tag bambutag.Tag, subtypeID *string, weightG *int) ta
 	}
 	if tag.FilamentType != nil {
 		f.material = *tag.FilamentType
+	}
+	if tag.MaterialID != nil {
+		f.code = strings.TrimSpace(*tag.MaterialID)
 	}
 	f.subtypeID, f.weightG = subtypeID, weightG
 	if f.weightG == nil && tag.SpoolWeightG != nil && *tag.SpoolWeightG > 0 {
@@ -106,6 +142,33 @@ func draftFacts(ctx context.Context, raw json.RawMessage) (subtypeID *string, we
 	return subtypeID, weightG
 }
 
+// decodedFacts is the material and the colour of an NDEF read's decoded records (Python's
+// DecodedSpool: OpenSpool or OpenTag3D), each read on its own as draftFacts reads a draft.
+func decodedFacts(ctx context.Context, raw json.RawMessage) (material string, colour *string) {
+	if isNull(raw) {
+		return "", nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		slog.DebugContext(ctx, "a tag read's decoded records are no object; the rank uses none of them",
+			"value", logValue(raw), "error", err)
+		return "", nil
+	}
+	if v := fields["material"]; !isNull(v) {
+		if err := json.Unmarshal(v, &material); err != nil {
+			slog.DebugContext(ctx, "a tag read's decoded material is no text; the rank uses none", "value", logValue(v), "error", err)
+			material = ""
+		}
+	}
+	if v := fields["rgba"]; !isNull(v) {
+		if err := json.Unmarshal(v, &colour); err != nil {
+			slog.DebugContext(ctx, "a tag read's decoded rgba is no text; the rank uses none", "value", logValue(v), "error", err)
+			colour = nil
+		}
+	}
+	return material, colour
+}
+
 // logValueMax bounds the bytes of a value a debug line carries.
 const logValueMax = 64
 
@@ -142,21 +205,94 @@ func candidatesOf(ctx context.Context, pool *pgxpool.Pool, f tagFacts) ([]candid
 	if err != nil {
 		return nil, err
 	}
-	tagged, err := idSet(ctx, tx, `SELECT spool_id::text FROM filament_tag_bindings WHERE unbound_at IS NULL`)
+	var sig signals
+	if sig.tagged, err = idSet(ctx, tx, `SELECT spool_id::text FROM filament_tag_bindings WHERE unbound_at IS NULL`); err != nil {
+		return nil, err
+	}
+	if sig.seen, err = traySeen(ctx, tx, f); err != nil {
+		return nil, err
+	}
+	sig.coded = map[string]bool{}
+	if f.code != "" {
+		// The type's presets name the Bambu code as a tray's tray_info_idx does
+		// (filament/types.py SpoolTypeStore.match_tray).
+		if sig.coded, err = idSet(ctx, tx, `
+			SELECT DISTINCT s.id::text
+			FROM filament_spools s
+			JOIN filament_spool_type_presets p ON p.type_id = s.type_id
+			WHERE s.archived_at IS NULL AND p.slicer_filament = $1`, f.code); err != nil {
+			return nil, err
+		}
+	}
+	var unboundAt time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT spool_id::text, unbound_at FROM filament_tag_bindings
+		WHERE tag_id::text = $1 AND unbound_at IS NOT NULL
+		ORDER BY unbound_at DESC, bound_at DESC LIMIT 1`, f.tagID).Scan(&sig.last, &unboundAt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	out = rankFor(f, spools, keys, sig)
+	held, err := traysHolding(ctx, tx, out)
 	if err != nil {
 		return nil, err
 	}
-	seen, err := traySeen(ctx, tx, f)
+	for i := range out {
+		if out[i].SpoolID == sig.last {
+			at := unboundAt.UTC()
+			out[i].UnboundAt = &at
+		}
+		out[i].InTray = held[out[i].SpoolID]
+	}
+	return out, nil
+}
+
+// traysHolding is the AMS tray each candidate's place is, by spool id. A spool in any other
+// place, or in none, has no entry.
+func traysHolding(ctx context.Context, tx pgx.Tx, found []candidate) (map[string]*trayHold, error) {
+	held := map[string]*trayHold{}
+	if len(found) == 0 {
+		return held, nil
+	}
+	ids := make([]string, 0, len(found))
+	for _, c := range found {
+		ids = append(ids, c.SpoolID)
+	}
+	res, err := tx.Query(ctx, `
+		SELECT s.id::text, p.id::text, p.name, l.ams_id, l.tray_id
+		FROM filament_spools s
+		JOIN filament_locations l ON l.id = s.location_id AND l.archived_at IS NULL
+			AND l.ams_id IS NOT NULL AND l.tray_id IS NOT NULL
+		JOIN printers p ON p.id = l.printer_id
+		WHERE s.id::text = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
-	return rankFor(f, spools, keys, tagged, seen), nil
+	defer res.Close()
+	for res.Next() {
+		var id string
+		var ams, tray int
+		h := &trayHold{}
+		if err := res.Scan(&id, &h.PrinterID, &h.PrinterName, &ams, &tray); err != nil {
+			return nil, err
+		}
+		h.Slot = unknowntrays.TrayLabel(ams, tray)
+		held[id] = h
+	}
+	return held, res.Err()
 }
 
 // rankFor is unknowntrays.RankBy with the tag's signals as leads, each candidate with its
-// reasons. tagged holds the spools with a bound tag, seen those that traySeen found.
-func rankFor(f tagFacts, spools []unknowntrays.SpoolRow, keys map[string]map[string]bool, tagged, seen map[string]bool) []candidate {
+// reasons. A tag that gives no material and no colour lists only the spools with a history
+// lead (last_bound, tray_uuid_seen): nothing else ranks them, as for a tray (#8836).
+func rankFor(f tagFacts, spools []unknowntrays.SpoolRow, keys map[string]map[string]bool, sig signals) []candidate {
+	tagged, seen := sig.tagged, sig.seen
 	ofMaterial := func(s unknowntrays.SpoolRow) bool { return unknowntrays.SameMaterial(f.material, s, keys) }
+	// The same colour is a CIEDE2000 distance of 0, the alpha dropped.
+	sameColour := func(s unknowntrays.SpoolRow) bool {
+		d := unknowntrays.ColourDistance(f.colour, s.RGBA)
+		return d != nil && *d == 0
+	}
 	// The no-tag lead counts only for the tag's material when a spool of it exists, so an
 	// untagged spool of another material never ranks above a tagged one of the tag's own.
 	anyOfMaterial := false
@@ -167,7 +303,10 @@ func rankFor(f tagFacts, spools []unknowntrays.SpoolRow, keys map[string]map[str
 		}
 	}
 	leads := []unknowntrays.Lead{
+		func(s unknowntrays.SpoolRow) bool { return sig.last != "" && s.ID == sig.last },
 		func(s unknowntrays.SpoolRow) bool { return seen[s.ID] },
+		func(s unknowntrays.SpoolRow) bool { return sig.coded[s.ID] && sameColour(s) },
+		func(s unknowntrays.SpoolRow) bool { return ofMaterial(s) && sameColour(s) },
 		func(s unknowntrays.SpoolRow) bool { return !tagged[s.ID] && (!anyOfMaterial || ofMaterial(s)) },
 		func(s unknowntrays.SpoolRow) bool {
 			return f.subtypeID != nil && s.SubtypeID != nil && *s.SubtypeID == *f.subtypeID && ofMaterial(s)
@@ -176,10 +315,16 @@ func rankFor(f tagFacts, spools []unknowntrays.SpoolRow, keys map[string]map[str
 			return f.weightG != nil && s.LabelWeightG != nil && *s.LabelWeightG == *f.weightG && ofMaterial(s)
 		},
 	}
-	names := []string{reasonTraySeen, reasonNoTag, reasonSameSubtype, reasonSameWeight}
+	names := []string{reasonLastBound, reasonTraySeen, reasonSameCode, reasonSameColour, reasonNoTag, reasonSameSubtype, reasonSameWeight}
 	ranked := unknowntrays.RankBy(f.material, f.colour, spools, keys, leads, unknowntrays.CandidateLimit)
+	// A colour that does not parse is no colour: ColourDistance is nil for it. The history
+	// leads rank first, so the cut to the limit keeps every history spool it can.
+	historyOnly := strings.TrimSpace(f.material) == "" && unknowntrays.ColourDistance(f.colour, f.colour) == nil
 	out := make([]candidate, 0, len(ranked))
 	for _, r := range ranked {
+		if historyOnly && !r.Leads[0] && !r.Leads[1] {
+			continue
+		}
 		reasons := []string{}
 		for i, won := range r.Leads {
 			// no_tag is a fact of the spool: it is a reason even where its lead is not counted.

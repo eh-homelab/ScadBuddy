@@ -4,7 +4,10 @@ import { parseRgba } from '../../../lib/rgba'
 // `same_records`'s rule is the page's own `sameRecords`.
 import { ndefMessageBytes, recordsSha256, sameRecords } from '../../../lib/webNfc'
 import { newId } from '../../newId'
+import type { TagDump } from '../../../api/filament'
 import { MOCK_UID } from '../devices'
+import { hasScanImage } from '../scan'
+import { BLACK_DUMP_KEY } from './seed'
 import { bindOn, cleanTagUid, findByKey, holderOf, parseCode, resolveCodeText, resolvedSpool, seenTag, setOrigin, spoolRowOf, spoolViewOf, tagOf, tagRowOf, type ChipRead } from './index'
 
 type S = components['schemas']
@@ -18,7 +21,11 @@ type S = components['schemas']
  * `text` record that is a code or `scadbuddy:spool:<id>`; the first record that parses as one
  * decides, so a code no row has is `bind_or_create`, never a later record's row);
  * `bind_or_create` for a tag no spool holds, and `none` with no UID. Only OpenSpool's JSON is
- * decoded here; an OpenTag3D record reads as no format.
+ * decoded here; an OpenTag3D record reads as no format. A read with `mifare_blocks` gets core's
+ * 422 `mifare_invalid` and `mifare_unreadable` refusals (`mifareRefusal`, #8271); one core takes
+ * is answered as a read of its UID, with no `bambu` and no draft. A read's `image` and
+ * `location` get core's refusals before those (`scanRefusal`). `GET /tags/{id}/dump` answers
+ * the seed's Bambu tag's dump, as core's route does (#8271).
  *
  * The write routes (`back_up`, `records_for_spool`, `written`, `restore_records`) keep each
  * tag's backups in memory, append-only; a backup covers a write for 10 minutes. `tag-records`
@@ -148,6 +155,141 @@ export function reset() {
   backups = []
   jobs = []
 }
+
+// -- MIFARE reads and dumps (#8271) ----------------------------------------------------------
+
+const PROBLEM_HEADERS = { 'Content-Type': 'application/problem+json' }
+const READS_PATH = `/api/v1${BASE}/tags/reads`
+/** The AMS's 8-byte form of a 4-byte UID ends with these digits. */
+const MIFARE_SUFFIX = '00000100'
+const BLOCK_COUNT = 64
+const isTrailer = (index: number) => index % 4 === 3
+const isHexBlock = (value: unknown) => typeof value === 'string' && /^[0-9a-fA-F]{32}$/.test(value)
+
+/** Core's 422 `mifare_invalid`: its shape check (`httpx.Invalid` with the read's code). */
+const mifareInvalid = (loc: string, msg: string) =>
+  HttpResponse.json(
+    { type: 'about:blank', title: 'Unprocessable Content', status: 422, detail: 'the request did not match the expected shape', instance: READS_PATH, errors: [{ loc: ['body', loc], msg }], code: 'mifare_invalid' },
+    { status: 422, headers: PROBLEM_HEADERS },
+  )
+
+/** Core's 422 `mifare_unreadable`: the decoder's error as the detail. */
+const mifareUnreadable = (detail: string) =>
+  HttpResponse.json({ type: 'about:blank', title: 'Unprocessable Content', status: 422, detail, instance: READS_PATH, code: 'mifare_unreadable' }, { status: 422, headers: PROBLEM_HEADERS })
+
+/**
+ * Core's refusals of a MIFARE read (`tools/go/core/internal/tagreads/tagreads.go` `parse`, then
+ * `internal/bambutag` `Decode`), in their order: 422 `mifare_invalid` for the body's shape (a UID
+ * that is not 4 bytes, records beside the blocks, a block that is not an index from 0 to 63 with
+ * 16 bytes of hex), and 422 `mifare_unreadable` for a data block given twice or a block 0 that
+ * names another UID. Null for a read core takes. Key trailers are dropped before the decode.
+ */
+export function mifareRefusal(body: Record<string, unknown>): Response | null {
+  const uid = body.uid
+  if (typeof uid !== 'string') return mifareInvalid('uid', "a MIFARE read needs the tag's 4-byte UID")
+  let digits = uid.replace(/[^0-9a-fA-F]/g, '').toUpperCase()
+  if (digits.length === 16 && digits.endsWith(MIFARE_SUFFIX)) digits = digits.slice(0, 8)
+  if (digits.length !== 8 || new TextEncoder().encode(uid).length > 64) return mifareInvalid('uid', 'a MIFARE Classic UID is 4 bytes')
+  if ('tag_type' in body) {
+    const type = body.tag_type
+    if (type !== null && (typeof type !== 'string' || new TextEncoder().encode(type).length > 32)) return mifareInvalid('tag_type', 'tag_type is text of at most 32 characters')
+  }
+  if ('records' in body && body.records !== null && (!Array.isArray(body.records) || body.records.length > 0)) return mifareInvalid('records', 'a MIFARE read carries no NDEF records')
+  const blocks = body.mifare_blocks
+  const shaped = (one: unknown) => {
+    if (typeof one !== 'object' || one === null || Array.isArray(one)) return false
+    const { index, data_hex: hex } = one as Record<string, unknown>
+    return (index == null || Number.isInteger(index)) && (hex == null || typeof hex === 'string')
+  }
+  if (!Array.isArray(blocks) || !blocks.every(shaped)) return mifareInvalid('mifare_blocks', 'mifare_blocks is a list of {index, data_hex}')
+  if (blocks.length > BLOCK_COUNT) return mifareInvalid('mifare_blocks', 'a MIFARE Classic 1K tag has 64 blocks')
+  const data = new Map<number, string>()
+  const twice: number[] = []
+  for (const one of blocks as { index?: number | null; data_hex?: string | null }[]) {
+    if (one.index == null || one.data_hex == null || one.index < 0 || one.index >= BLOCK_COUNT) return mifareInvalid('mifare_blocks', 'each block has an index from 0 to 63 and its data_hex')
+    if (!isHexBlock(one.data_hex)) return mifareInvalid('mifare_blocks', "each block's data_hex is 16 bytes as hex")
+    if (isTrailer(one.index)) continue
+    if (data.has(one.index)) twice.push(one.index)
+    data.set(one.index, one.data_hex.toUpperCase())
+  }
+  if (twice.length > 0) return mifareUnreadable(`bambutag: block ${twice[0]} appears twice`)
+  const named = data.get(0)?.slice(0, 8)
+  if (named !== undefined && named !== digits) return mifareUnreadable(`bambutag: block 0 names uid ${named}, not ${digits}`)
+  return null
+}
+
+/** Core's 422 for a read's photo or place that does not fit (`httpx.Invalid`, with no code). */
+const scanInvalid = (loc: 'image' | 'location', msg: string) =>
+  HttpResponse.json(
+    { type: 'about:blank', title: 'Unprocessable Content', status: 422, detail: 'the request did not match the expected shape', instance: READS_PATH, errors: [{ loc: ['body', loc], msg }] },
+    { status: 422, headers: PROBLEM_HEADERS },
+  )
+
+const LOCATION_SKEW_MS = 24 * 60 * 60 * 1000
+const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+
+/**
+ * Core's refusals of a read's photo and place (#8271, `tools/go/core/internal/tagreads/image.go`
+ * `imageOf`, `location.go` `locationOf`), checked before the MIFARE blocks and before anything is
+ * recorded: an `image` that is not `{key, media_type}` of a `scan_image` key and an image type, an
+ * `image` whose key names no stored photo (`scan.ts` `hasScanImage`; 422 `image_not_found`), and a
+ * `location` without `lat`, `lon` and `at`, out of range, or taken more than a day from now.
+ * Null for a read core takes, or one with neither.
+ */
+export function scanRefusal(body: Record<string, unknown>): Response | null {
+  const image = body.image as { key?: unknown; media_type?: unknown } | null | undefined
+  if (image != null) {
+    if (typeof image !== 'object' || typeof image.key !== 'string' || !/^scan_image-[0-9a-f]{64}$/.test(image.key) || typeof image.media_type !== 'string' || !/^image\/(jpeg|png|webp)$/.test(image.media_type))
+      return scanInvalid('image', "image is {key, media_type}: a scan_image blob's key and an image/jpeg, image/png or image/webp type")
+    if (!hasScanImage(image.key))
+      return HttpResponse.json(
+        { type: 'about:blank', title: 'Unprocessable Content', status: 422, detail: 'no scan_image blob has this key; upload the photo first', instance: READS_PATH, code: 'image_not_found' },
+        { status: 422, headers: PROBLEM_HEADERS },
+      )
+  }
+  const at = body.location as { lat?: unknown; lon?: unknown; accuracy_m?: unknown; at?: unknown } | null | undefined
+  if (at != null) {
+    const when = typeof at.at === 'string' ? Date.parse(at.at) : NaN
+    if (typeof at !== 'object' || !isNumber(at.lat) || !isNumber(at.lon) || Number.isNaN(when)) return scanInvalid('location', 'location is {lat, lon, accuracy_m, at}')
+    if (at.lat < -90 || at.lat > 90) return scanInvalid('location', 'lat is from -90 to 90')
+    if (at.lon < -180 || at.lon > 180) return scanInvalid('location', 'lon is from -180 to 180')
+    if (at.accuracy_m != null && (!isNumber(at.accuracy_m) || at.accuracy_m < 0 || at.accuracy_m > 100000)) return scanInvalid('location', 'accuracy_m is from 0 to 100000')
+    if (Math.abs(when - Date.now()) > LOCATION_SKEW_MS) return scanInvalid('location', 'at is within a day of now')
+  }
+  return null
+}
+
+/** ASCII text as one block's hex, padded with zero bytes. */
+const textBlock = (text: string) => Array.from(text, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('').padEnd(32, '0').toUpperCase()
+
+/**
+ * The seed's Bambu tag's dump (`seed.ts` `BLACK_DUMP_KEY`), in core's `tag_dump` shape: a black
+ * PLA Basic tag, every data block read, the signature blocks (40 to 62) filled with made-up bytes.
+ */
+function blackDump(): TagDump {
+  const fixed: Record<number, string> = {
+    0: 'A1B2C3D4880400C80000000000000000',
+    1: textBlock('A00-K0\0\0GFA00'),
+    2: textBlock('PLA'),
+    4: textBlock('PLA Basic'),
+    5: '000000FFE80300000000E03F00000000',
+    6: '3700080000000000F000C80000000000',
+    9: '7F3E1C0A9B8D4E2F8A6B5C4D3E2F1A0B',
+    12: textBlock('2026_06_23_05_03'),
+  }
+  const blocks = Array.from({ length: BLOCK_COUNT }, (_, index) => index)
+    .filter((index) => !isTrailer(index))
+    .map((index) => ({
+      index,
+      data_hex:
+        fixed[index] ??
+        (index >= 40 ? Array.from({ length: 16 }, (_, i) => ((index * 37 + i * 101) & 0xff).toString(16).padStart(2, '0')).join('').toUpperCase() : '0'.repeat(32)),
+    }))
+  return { format: 'scadbuddy.mifare_classic_1k.v1', uid: 'A1B2C3D4', tag_type: 'mifare_classic', blocks, missing_blocks: [] }
+}
+
+/** The stored dumps by blob key. */
+const dumps = (): Map<string, TagDump> => new Map([[BLACK_DUMP_KEY, blackDump()]])
 
 /** Queues an agent's job: a `read`, or a `write` of `records`; it waits `ttl_s` seconds (default 600). */
 export function seedNfcJob(job: { kind: Job['kind']; records?: S['NdefRecord'][]; ttl_s?: number }): Job {
@@ -430,8 +572,17 @@ export const handlers = [
     if (fresh.tag_id !== tag.id) return conflict('backup_mismatch', 'the fresh backup is of another tag')
     return HttpResponse.json({ format: decodeOpenSpool(old.records) ? 'openspool' : null, records: old.records, warnings: [] } satisfies S['TagRecords'])
   }),
+  http.get(`${BASE}/tags/:id/dump`, ({ params }) => {
+    const tag = tagOf(String(params.id))
+    if (!tag) return problem(404, `no tag ${String(params.id)}`, 'tag_not_found')
+    const dump = tag.raw_blob ? dumps().get(tag.raw_blob) : undefined
+    return dump ? HttpResponse.json(dump) : problem(404, 'the tag has no raw dump: no complete read of it was stored', 'no_dump')
+  }),
   http.post(`${BASE}/tags/reads`, async ({ request }) => {
     const body = (await request.json()) as S['TagReadIn']
+    // #8271: core's refusals of the photo and the place, then of a MIFARE read, come before anything is recorded.
+    const refused = scanRefusal(body as Record<string, unknown>) ?? (body.mifare_blocks != null ? mifareRefusal(body as Record<string, unknown>) : null)
+    if (refused) return refused
     // #8758: a paired phone's read (`read_id`) is the mock phone's tag (`devices.ts` `MOCK_UID`), as core loads it.
     const uid = body.read_id ? MOCK_UID : body.uid
     const found = readOn(cleanTagUid(uid), body.records ?? [], 'phone', body.bind_spool_id, body)

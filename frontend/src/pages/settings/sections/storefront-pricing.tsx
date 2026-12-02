@@ -16,6 +16,8 @@ export const id = 'storefront-pricing'
 export const area: AreaId = 'printing'
 export const title = 'Storefront pricing'
 export const order = 45
+export const keys = ['storefront_materials', 'storefront_slice_profile'] as const
+export const fieldIds = { storefront_materials: 'storefront-materials', storefront_slice_profile: 'shop-slice-profile' } as const
 
 /**
  * #6153 — how the storefront slices a visitor's design to price it: the slices at once, and
@@ -113,7 +115,7 @@ function SliceProfileEditor() {
 
   return (
     <section aria-label="Shop slice profile" className="space-y-2 rounded-md border p-3">
-      <h4 className="text-sm font-medium">Shop slice profile</h4>
+      <h4 id="shop-slice-profile" className="text-sm font-medium">Shop slice profile</h4>
       <p className="text-xs text-muted-foreground">
         What a visitor cannot choose: the printer to slice for, and the filament type each material is sliced as. Each colour slot is sliced in the visitor's colour with the type's preset for the nozzle (set on Filament → Types), and priced at the price-book filament the visitor picks. The nozzles, quality and plate are the ones the print dialog opens on for the design on this printer. A type with no preset for that nozzle gives no price. Publish refuses a listing with a material that has no type here.
       </p>

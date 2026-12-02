@@ -451,6 +451,39 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " registered. A machine whose token was deleted, or that a bootstrap proof"
             " registered, has no person, so only this lets anyone ask it.",
         ),
+        "front_door_identity": SettingDoc(
+            "Trust the front door's signed identity",
+            "On, a browser with no ScadBuddy session counts as a person signed in when the"
+            " identity proxy in front of ScadBuddy (Pomerium) signed it in: its"
+            " X-Pomerium-Jwt-Assertion header must carry a valid signature from the JWKS URL"
+            " below, this issuer and audience, and an email listed below. A header that does"
+            " not verify is ignored and logged. A ScadBuddy session or token always wins. Off by"
+            " default. Pomerium sends the header only when its route sets"
+            " pass_identity_headers. Only a person signed in with a ScadBuddy login or"
+            " break-glass session changes these settings; on a deployment with no login, use a"
+            " break-glass session.",
+        ),
+        "front_door_issuer": SettingDoc(
+            "Front door issuer",
+            "The JWT's iss claim. Pomerium writes the route's host by default, such as"
+            " scadbuddy.sso.example.com.",
+        ),
+        "front_door_audience": SettingDoc(
+            "Front door audience",
+            "The JWT's aud claim: the host the browser opened through the proxy, such as"
+            " scadbuddy.sso.example.com. A JWT made for another app is refused.",
+        ),
+        "front_door_jwks_url": SettingDoc(
+            "Front door JWKS URL",
+            "Where the proxy publishes its signing keys, https only, such as"
+            " https://authenticate.sso.example.com/.well-known/pomerium/jwks.json.",
+        ),
+        "front_door_people": SettingDoc(
+            "Who the front door signs in",
+            "One person a line: an email, or email=principal to act as an existing"
+            " ScadBuddy person (the owner of their fleet tokens, for example). With no"
+            " principal, the person is user:<issuer>#<email>. Any other email stays signed out.",
+        ),
         "person_routes_also_allow": SettingDoc(
             "Who else may do what a signed-in person does",
             "These fleet actions take a person signed in themselves: adding a fleet login,"
@@ -458,10 +491,54 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " transcript grants. Check `delegated` to let the browser the assistant drives for"
             " a person do them too, and `write_token` to let a person's write access token do"
             " them. Each acts as its person, and the fleet's audit rows name which one acted."
-            " Off by default. A signed-out browser and a service never pass. Every other action"
+            " Check `anonymous` to let a browser that is not signed in do them, and also read"
+            " the fleet's session transcripts and files and use the Fleet page, as you: the"
+            " person who saves it. Anyone who reaches ScadBuddy past the front door then gets"
+            " your fleet powers."
+            " Off by default. A service never passes. Every other action"
             " for a person only (the login configuration, sessions, access tokens, service"
             " credentials, payments, the bank link) still takes a person signed in themselves."
-            " A token, the assistant or a delegated session cannot change this.",
+            " Only a person signed in themselves changes this: never a token, the assistant,"
+            " a delegated session or a browser that is not signed in.",
+        ),
+        "person_routes_anonymous_as": SettingDoc(
+            "Anonymous callers act as",
+            "The person a browser that is not signed in acts as while `anonymous` is checked"
+            " above. It is not typed: it is the person signed in who checked `anonymous` and"
+            " saved, and unchecking it clears it. The fleet's machines, transcripts and audit"
+            " rows are that person's, and each audit row says an anonymous caller acted."
+            " Anyone who reaches ScadBuddy past the front door gets this person's fleet powers:"
+            " adding fleet logins, forgetting and rescanning their machines, archiving"
+            " sessions, transcript grants, and reading their sessions' transcripts and files."
+            " Every other action for a person only still takes a person signed in themselves.",
+        ),
+        "fleet_remote_control_after_rotation": SettingDoc(
+            "Type /remote-control after a login rotation",
+            "On, after a fleet machine's service moves a Claude config directory to another login,"
+            " it types /remote-control into each live session of that directory that runs in tmux,"
+            " so its Remote Control link starts again. A session not in tmux gets no keystrokes."
+            " The Fleet page shows the result on the rotation. The service reads this when it"
+            " starts and when a person asks the machine to check its logins.",
+        ),
+        "fleet_tmux_spawn": SettingDoc(
+            "Let people start fleet tmux sessions",
+            "On, a person may ask a fleet machine on the Fleet page to start Claude Code in a new"
+            " tmux session, in a directory where a session of that machine already ran. Off, the"
+            " API refuses every such request.",
+        ),
+        "fleet_tmux_send": SettingDoc(
+            "Let people type into fleet tmux sessions",
+            "On, a person may type text on the Fleet page into a fleet session that runs in tmux,"
+            " as if they typed it at that machine. This runs code on the machine: Claude Code acts"
+            " on the text. The audit keeps each text's length and hash, never the text. Off, the"
+            " API refuses every send.",
+        ),
+        "fleet_tmux_any_person": SettingDoc(
+            "Let anyone use any fleet machine's tmux",
+            "On, every person signed in may start or type into tmux sessions on any fleet machine."
+            " Off, a person does so only on a machine their own token registered. A machine whose"
+            " token was deleted, or that a bootstrap proof registered, has no person, so only this"
+            " lets anyone use it.",
         ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",
@@ -1011,11 +1088,6 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Nozzles to fetch from 3DFP",
             "The nozzle diameters that Fetch from 3DFP exports for each printer model: any"
             " of 0.2, 0.4, 0.6 and 0.8. At least one.",
-        ),
-        "temporal_sdk_metrics_port": SettingDoc(
-            "Temporal SDK metrics port",
-            "The loopback port where a worker's Temporal SDK exports its metrics, which the"
-            " worker's /metrics adds. 0 turns it off.",
         ),
         "temporal_search_attributes": SettingDoc(
             "Write Temporal search attributes",

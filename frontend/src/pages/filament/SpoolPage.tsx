@@ -1188,7 +1188,7 @@ export function SpoolPage() {
               {field('extra_colours', 'Extra colours', { hint: 'For multi-colour filament: #RRGGBB or #RRGGBBAA, separated by commas.' })}
               {field('cost_per_kg', 'Cost per kg', { mode: 'decimal' })}
             </div>
-            <SpoolPurchasing invoice={saved?.invoice} suppliers={saved?.type_suppliers} />
+            <SpoolPurchasing invoice={saved?.invoice} suppliers={saved?.type_suppliers} pricesUnknown={saved?.prices_unknown} />
           </Section>
 
           <Section id="printers" title="Printers">
@@ -1439,7 +1439,7 @@ function Shell({ children }: { children: ReactNode }) {
   const location = useLocation()
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-6xl px-4 py-6">
+      <div className="mx-auto max-w-page px-4 py-6">
         <Link to={`${filamentLinks.spools}${listBack(location.state)}`} className="mb-3 inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground">
           <ChevronLeftIcon className="size-3.5" /> Spools
         </Link>

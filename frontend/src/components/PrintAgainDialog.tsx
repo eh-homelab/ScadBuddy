@@ -92,7 +92,7 @@ export function PrintAgainDialog({ open, print, onClose }: Props) {
                 printer and model, as a print from the print dialog uses.
               </p>
               {error && (
-                <p role="alert" className="mt-3 text-[13px] text-warn">
+                <p role="alert" className="mt-3 text-sm text-destructive">
                   {error}
                 </p>
               )}

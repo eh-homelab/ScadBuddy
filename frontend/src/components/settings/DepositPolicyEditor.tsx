@@ -78,7 +78,7 @@ export function DepositPolicyEditor() {
 
   return (
     <section aria-label="Deposit policy" className="space-y-2 rounded-md border p-3">
-      <h4 className="text-sm font-medium">Deposit policy</h4>
+      <h4 id="deposit-policy" className="text-sm font-medium">Deposit policy</h4>
       <p className="text-xs text-muted-foreground">
         What an order asks before production. Of the rules that apply, the largest amount is the deposit. A percent is of the order's total; a fixed amount and a threshold are in{' '}
         {currency} and apply only to an order in it. "Use the policy" on an order sets its deposit from these rules.

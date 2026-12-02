@@ -16,7 +16,9 @@ not sign in at start: the browser service does, and the first export asks it to 
 has no signed-in browser. It imports no database code (`tests/profile_fetch/test_worker.py`).
 It is not versioned (no worker deployment), so a change to the workflow goes behind
 `workflow.patched`. ``/healthz`` on `HEALTH_PORT` answers 200 while it runs, and
-``/metrics`` there its metrics (`activities.EXPORTS`).
+``/metrics`` there its metrics (`activities.EXPORTS`). It exports its traces and the Temporal
+SDK's metrics over OTLP as `SERVICE_NAME` (`core/tracing.py`, `workflows/sdk_metrics.py`); the
+browser service exports neither.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import logging
 import signal
 from collections.abc import Callable
 from contextlib import AsyncExitStack, suppress
-from typing import Any
+from typing import Any, Final
 
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from temporalio.client import Client
@@ -46,8 +48,12 @@ from scadbuddy.profile_fetch.remote import RemoteSite
 from scadbuddy.profile_fetch.settings import HEALTH_PORT, ProfileFetchSettings
 from scadbuddy.profile_fetch.wire import AREAS
 from scadbuddy.profile_fetch.workflow import ProfileFetch, TdfpCreate, TdfpSearch, search_queue
+from scadbuddy.workflows.sdk_metrics import worker_runtime
 
 logger = logging.getLogger(__name__)
+
+#: The process's ``service.name``: its Deployment's name.
+SERVICE_NAME: Final = "scadbuddy-profile-fetch"
 
 
 async def _healthz(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -154,6 +160,7 @@ async def run(
             namespace=settings.temporal_namespace,
             data_converter=pydantic_data_converter,
             interceptors=[TracingInterceptor()],
+            runtime=worker_runtime(SERVICE_NAME),
         )
         async with AsyncExitStack() as running:
             for each in temporal_workers(

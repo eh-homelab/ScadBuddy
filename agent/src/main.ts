@@ -95,6 +95,7 @@ import { readStartSettings, wireRuntimeSync } from './sessions/runtimeSync.js'
 import { drainRetains, type MemoryOptions } from './memory/hindsight.js'
 import { shutdown } from './shutdown.js'
 import { shutdownTelemetry, traceListener } from './telemetry/runtime.js'
+import { temporalRuntimeOptions } from './telemetry/signals.js'
 import { harnessTools } from './tools/harness.js'
 import { CrudResourceRows, SessionResources } from './sessions/touched.js'
 import { CrudSessionRows, type SessionBrowser } from './sessions/rows.js'
@@ -669,9 +670,10 @@ const stopRetention = !role.http
 // activity for durable sessions' workflows, and the agent's commands (plugin package
 // install and re-pin, AgentOperation), recorded through area `operations`. It needs
 // SCADBUDDY_TEMPORAL_ADDRESS. Its SIGTERM is ours: stop() below stops it alongside the
-// turns, so the SDK's own signal handling is turned off.
+// turns, so the SDK's own signal handling is turned off. With an OTLP metrics
+// endpoint, the SDK's own metrics are exported too (telemetry/signals.ts).
 const temporal = config.temporalAddress ? { address: config.temporalAddress } : undefined
-if (temporal) Runtime.install({ shutdownSignals: [] })
+if (temporal) Runtime.install(temporalRuntimeOptions())
 const operationStore = temporal ? new OperationStore(new CrudOperations(config.backendUrl, { fetch: crudFetch })) : undefined
 const commandKinds = packageKinds({ packages: pluginPackages, installer: packageInstaller })
 // The agent's activity kinds are its command kinds (spec 2026-10-09 §4), read by the backend.

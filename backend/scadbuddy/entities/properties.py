@@ -3,7 +3,11 @@ per entity and key. A value is a string, a finite number, a boolean or a list of
 A kind's schema (`entity_property_schemas`) documents and types the keys it knows and never
 refuses a key: it uses only an allowlisted subset of JSON Schema, a known key's value is
 checked against its subschema, and any other key is stored as given. A person's or the
-agent's write makes a key `manual`."""
+agent's write makes a key `manual`.
+
+A value may carry a detail (#8070): its unit, its test method and its basis
+(`PropertyDetail`). A write that changes a value and gives no detail clears the old one (the
+trigger `entity_properties_clear_detail`, so Go's writes follow it too)."""
 
 from __future__ import annotations
 
@@ -23,7 +27,7 @@ from jsonschema.exceptions import SchemaError, best_match
 from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from scadbuddy.entities.actor import set_actor
 from scadbuddy.entities.refs import EntityRef
@@ -115,6 +119,20 @@ UPSERT_PROPERTY_SQL = (Path(__file__).parent / "shared" / "entity_property_upser
 DELETE_PROPERTY_SQL = (Path(__file__).parent / "shared" / "entity_property_delete.sql").read_text()
 
 PropertyValue = str | float | int | bool | list[str]
+#: Where a value comes from (#8070): a maker's datasheet, a measurement, or a guess.
+Basis = Literal["datasheet", "measured", "approximate"]
+UNIT_MAX = 32
+METHOD_MAX = 100
+
+
+class PropertyDetail(BaseModel):
+    """A value's unit (``MPa``), test method (``ISO 527``) and basis; ``None`` is not known."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    unit: str | None = Field(default=None, min_length=1, max_length=UNIT_MAX)
+    method: str | None = Field(default=None, min_length=1, max_length=METHOD_MAX)
+    basis: Basis | None = None
 
 
 class EntityProperty(BaseModel):
@@ -124,6 +142,10 @@ class EntityProperty(BaseModel):
     source: str
     updated_at: datetime
     updated_by: Actor
+    #: The value's detail (#8070); each ``None`` when not known.
+    unit: str | None = None
+    method: str | None = None
+    basis: Basis | None = None
 
 
 class PropertyChange(BaseModel):
@@ -152,12 +174,21 @@ class SchemaChange(BaseModel):
 
 
 class PropertyPatch(BaseModel):
-    """The keys to set; a key set to None is removed. The store checks the keys and values,
-    so every bad one is one error, `BadPropertyValue`."""
+    """The keys to set; a key set to None is removed. ``detail`` gives a key's unit, method
+    and basis (#8070); the key must have a value after the patch. A patch sends ``set``,
+    ``detail`` or both. The store checks the keys and values, so every bad one is one
+    error, `BadPropertyValue`."""
 
     model_config = ConfigDict(extra="forbid")
 
-    set: dict[str, JsonValue] = Field(min_length=1, max_length=MAX_KEYS)
+    set: dict[str, JsonValue] = Field(default_factory=dict, max_length=MAX_KEYS)
+    detail: dict[str, PropertyDetail] = Field(default_factory=dict, max_length=MAX_KEYS)
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> PropertyPatch:
+        if not self.set and not self.detail:
+            raise ValueError("send `set`, `detail` or both")
+        return self
 
 
 class BadPropertyValue(ValueError):  # noqa: N818
@@ -276,6 +307,11 @@ def _shape_problem(value: JsonValue) -> str | None:
 
 def _checked(patch: PropertyPatch, schema: dict[str, Any]) -> None:
     known = schema.get("properties") or {}
+    for key in patch.detail:
+        if KEY_PATTERN.fullmatch(key) is None:
+            raise BadPropertyValue(key, "a key is ^[a-z][a-z0-9_]{0,63}$")
+        if key in patch.set and patch.set[key] is None:
+            raise BadPropertyValue(key, "a key this patch removes takes no detail")
     for key, value in patch.set.items():
         if KEY_PATTERN.fullmatch(key) is None:
             raise BadPropertyValue(key, "a key is ^[a-z][a-z0-9_]{0,63}$")
@@ -445,6 +481,9 @@ def _of(row: dict[str, Any]) -> EntityProperty:
         source=row["source"],
         updated_at=row["updated_at"],
         updated_by=Actor.model_validate(row["updated_by"]),
+        unit=row["unit"],
+        method=row["method"],
+        basis=row["basis"],
     )
 
 
@@ -454,6 +493,8 @@ def _schema_in(conn: Conn, kind: str) -> dict[str, Any]:
     ).fetchone()
     return {"type": "object", "properties": {}} if row is None else dict(row["schema"])
 
+
+_NO_VALUE = "a detail needs a value: set the key first"
 
 #: The entity kind whose schema is not its own row: an item's is its item kind's
 #: `attribute_schema`, merged down the kind tree (#7067, spec 6.4).
@@ -476,7 +517,8 @@ def schema_for(conn: Conn, ref: EntityRef) -> dict[str, Any]:
 
 
 _LIST = (
-    "SELECT p.key, p.value, p.source, p.updated_at, p.updated_by FROM entity_properties p"
+    "SELECT p.key, p.value, p.source, p.updated_at, p.updated_by, p.unit, p.method, p.basis"
+    " FROM entity_properties p"
     ' WHERE p.entity_id = %s ORDER BY p.key COLLATE "C"'
 )
 
@@ -510,8 +552,10 @@ class EntityPropertyStore:
         for more than `MAX_KEYS` keys after it and more than before it (a printer merge may
         leave an entity past the limit; it can still remove and change keys), and
         `MissingRequiredProperties` for a patch that removes or empties a required key that
-        has a value (spec 6.3b; a key still missing refuses nothing). The entity's
-        properties after it, by key. A patch that only removes keys makes no entity row.
+        has a value (spec 6.3b; a key still missing refuses nothing). A ``detail`` is
+        written after the values, and `BadPropertyValue` refuses one whose key has no value
+        then (#8070). The entity's properties after it, by key. A patch that only removes
+        keys, or only gives details, makes no entity row.
         ``by`` is the history's actor (`set_actor`, which takes the event log's lock):
         call it before the transaction locks any entity row."""
         schema = schema_for(conn, ref)
@@ -523,6 +567,8 @@ class EntityPropertyStore:
             if found is None:
                 if not self.entities.exists(conn, ref):
                     raise EntityNotFound(str(ref))
+                if patch.detail:
+                    raise BadPropertyValue(next(iter(patch.detail)), _NO_VALUE)
                 return []
             entity_id = found
         else:
@@ -549,6 +595,16 @@ class EntityPropertyStore:
                 conn.execute(DELETE_PROPERTY_SQL, (entity_id, key))
                 continue
             conn.execute(UPSERT_PROPERTY_SQL, (entity_id, key, Jsonb(value), actor))
+        for key, detail in patch.detail.items():
+            # The value's own write (above) kept or cleared the old detail; this replaces it.
+            written = conn.execute(
+                "UPDATE entity_properties SET unit = %s, method = %s, basis = %s,"
+                " updated_at = clock_timestamp(), updated_by = %s"
+                " WHERE entity_id = %s AND key = %s RETURNING key",
+                (detail.unit, detail.method, detail.basis, actor, entity_id, key),
+            ).fetchone()
+            if written is None:
+                raise BadPropertyValue(key, _NO_VALUE)
         rows = conn.execute(_LIST, (entity_id,)).fetchall()
         if len(rows) > max(MAX_KEYS, len(before)):
             raise BadPropertyValue("*", f"an entity has at most {MAX_KEYS} keys")

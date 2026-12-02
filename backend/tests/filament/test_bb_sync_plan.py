@@ -52,10 +52,12 @@ from scadbuddy.filament.sensors import SensorStore
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.inventory.models import ItemInput
+from scadbuddy.inventory.pricer import NewestPrices
 from scadbuddy.orders.models import Actor
 from tests.bambuddy.conftest import recording
 from tests.conftest import PgPool
 from tests.support import purchasing as seed
+from tests.support.costing import GoRule
 from tests.support.inventory_rows import ItemRows
 
 pytestmark = pytest.mark.requires_postgres
@@ -140,7 +142,7 @@ def _put(pool: PgPool, spool: UUID, location: UUID) -> None:
 
 def _desired(pool: PgPool, spool: UUID, sync: FilamentSync = SPOOLS) -> dict[str, Any]:
     with pool.connection() as conn:
-        return desired_spool(conn, spool, BbRefs.read(conn), sync)
+        return desired_spool(conn, spool, BbRefs.read(conn), sync, GoRule(pool).newest)
 
 
 def _row(bb_id: int, **over: Any) -> dict[str, Any]:
@@ -228,8 +230,16 @@ def _snap(
     )
 
 
-def _plan(f: Filament, snap: BbSnapshot, sync: FilamentSync = SPOOLS, limit: int = 200) -> SyncPlan:
-    return plan(f, snap, sync, interval_s=300.0, limit=limit)
+def _plan(
+    f: Filament,
+    snap: BbSnapshot,
+    sync: FilamentSync = SPOOLS,
+    limit: int = 200,
+    prices: NewestPrices | None = None,
+) -> SyncPlan:
+    """`plan` with Go's prices by `GoRule` unless the test gives its own ``prices``."""
+    go = GoRule(f.spools.pool).newest if prices is None else prices
+    return plan(f, snap, sync, interval_s=300.0, limit=limit, prices=go)
 
 
 def _intents(pool: PgPool) -> list[tuple[str, UUID]]:
@@ -644,6 +654,50 @@ def test_supplier_links_carry_the_sku_and_the_price(pg_pool: PgPool) -> None:
             "is_purchase_source": False,
         }
     ]
+
+
+def test_a_supplier_links_price_is_gos_per_kg(pg_pool: PgPool) -> None:
+    """#9301: the quoted price per kg is Go's newest point per kg, rounded half to even:
+    21.4001 for two 1 kg spools is 10.70005 per kg, so 10.7."""
+    f = _filament(pg_pool)
+    kind = _type(f)
+    spool = _spool(f, kind)
+    shop = seed.supplier(pg_pool, "Shop", bb_supplier_id=7)
+    seed.price(pg_pool, seed.offer(pg_pool, shop, kind, "A-2", pack_size=2), "21.4001")
+    sync = SPOOLS.model_copy(update={"spools": "off", "suppliers": "sb_to_bb"})
+    _link(pg_pool, spool, 50)
+
+    (write,) = _plan(f, _snap([_row(50)]), sync).writes
+
+    assert isinstance(write.body, list)
+    assert write.body[0]["quoted_price_per_kg"] == 10.7
+
+
+def test_go_out_of_reach_plans_no_supplier_list_and_the_rest(pg_pool: PgPool) -> None:
+    """#9301: with Go's prices unknown, the spool's other fields still push, no supplier
+    list is planned or seen, the plan asks Go once and does not fail; the next pass with
+    Go back pushes the list."""
+    f = _filament(pg_pool)
+    kind = _type(f)
+    spool = _spool(f, kind)
+    shop = seed.supplier(pg_pool, "Shop", bb_supplier_id=7)
+    seed.price(pg_pool, seed.offer(pg_pool, shop, kind, "A-1"), "20")
+    sync = SPOOLS.model_copy(update={"suppliers": "sb_to_bb"})
+    _link(pg_pool, spool, 50)
+    down = GoRule(pg_pool, down=True)
+
+    writes = _plan(f, _snap([_row(50)]), sync, prices=down.newest).writes
+
+    assert [w.op for w in writes] == ["update"]
+    assert isinstance(writes[0].body, dict) and "suppliers" not in writes[0].body
+    assert len(down.offer_calls) == 1
+    with pg_pool.connection() as conn:
+        row = conn.execute(
+            "SELECT bb_seen FROM filament_bb_links WHERE spool_id = %s", (spool,)
+        ).fetchone()
+    assert row is not None and "suppliers" not in (row["bb_seen"] or {})
+    later = _plan(f, _snap([_row(50)]), sync).writes
+    assert "suppliers" in [w.op for w in later]
 
 
 def test_a_supplier_with_only_item_offers_has_no_link(pg_pool: PgPool) -> None:

@@ -16,6 +16,8 @@ export type EntityLinkPatch = Schemas['LinkPatch']
 export type EntityProperty = Schemas['EntityProperty']
 export type PropertyChange = Schemas['PropertyChange']
 export type PropertyValue = EntityProperty['value']
+/** #8070 — a value's unit, test method and basis; `null` is not known. */
+export type PropertyDetail = Schemas['PropertyDetail']
 export type KindPropertySchema = Schemas['KindPropertySchema']
 
 /** The kinds whose files are written on the order routes (409 `use_order_route`). */
@@ -84,6 +86,11 @@ export const entityApi = {
   /** A key set to `null` is removed; the whole patch applies or none of it. */
   setProperties: (entity: string, set: Record<string, PropertyValue | null>) =>
     request<{ properties: EntityProperty[] }>(`${base(entity)}/properties`, { method: 'PATCH', body: JSON.stringify({ set }) }).then(
+      (body) => body.properties,
+    ),
+  /** #8070 — replaces each key's unit, test method and basis. The key must have a value (422 `bad_property_value`). */
+  setDetails: (entity: string, detail: Record<string, PropertyDetail>) =>
+    request<{ properties: EntityProperty[] }>(`${base(entity)}/properties`, { method: 'PATCH', body: JSON.stringify({ detail }) }).then(
       (body) => body.properties,
     ),
   /** Every entity of the kind that has properties: its ref to its keys and values. */

@@ -268,6 +268,20 @@ func unitCostOf(l wire.InvoiceLine, currency string) *big.Rat {
 	return six(new(big.Rat).Quo(new(big.Rat).Mul(numeric(l.AllocatedCost), new(big.Rat).SetInt(scale)), received))
 }
 
+// linesCost reports whether a spool's stored cost per kg is the one a unit cost of
+// unitMinor gives over label grams: was (half to even, handlers.UnitCostPerKg), or the same
+// exact value rounded half up (`money.Quantize`), which an earlier rounding stored.
+// Either is the line's cost, not a person's own.
+func linesCost(stored string, was wire.Decimal, unitMinor *big.Rat, currency string, label int64) bool {
+	if numeric(stored).Cmp(numeric(string(was))) == 0 {
+		return true
+	}
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(assistantcost.MinorExponent(currency))), nil)
+	grams := new(big.Rat).Mul(new(big.Rat).SetInt(scale), big.NewRat(label, 1))
+	exact := new(big.Rat).Quo(new(big.Rat).Mul(unitMinor, big.NewRat(1000, 1)), grams)
+	return numeric(stored).Cmp(money.Quantize(exact)) == 0
+}
+
 // recostLine gives what a re-spread line received or adopted its new unit cost: each lot
 // (SetLotCost) and unit whose cost differs, and each spool whose cost per kg is still the
 // one the old unit cost gave (a person's own cost per kg stays theirs, R-K3-4), with an
@@ -323,7 +337,7 @@ func recostLine(ctx context.Context, tx pgx.Tx, run *confirmRun, key string, bef
 		}
 		was := handlers.UnitCostPerKg(wire.Unit{CostMinor: arg(oldCost)}, h.currency, *s.label)
 		now := handlers.UnitCostPerKg(wire.Unit{CostMinor: arg(newCost)}, h.currency, *s.label)
-		if was == nil || now == nil || numeric(*s.cost).Cmp(numeric(string(*was))) != 0 || *was == *now {
+		if was == nil || now == nil || !linesCost(*s.cost, *was, oldCost, h.currency, *s.label) || *was == *now {
 			continue
 		}
 		if _, err := tx.Exec(ctx, `UPDATE filament_spools SET cost_per_kg = $2::numeric, updated_at = now() WHERE id = $1::uuid`,

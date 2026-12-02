@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
@@ -33,14 +34,11 @@ JOIN supplier_offers o ON o.id = pp.offer_id
 LEFT JOIN filament_spool_types t ON t.item_id = o.item_id
 LEFT JOIN invoice_lines il ON il.id = pp.invoice_line_id`
 
-const priceOrder = ` ORDER BY pp.on_date DESC, pp.created_at DESC, pp.id DESC`
-
-// four is r to four places, half away from zero (invoice_money.py _q, ROUND_HALF_UP, for a
-// price of 0 or more).
-func four(r *big.Rat) *big.Rat { return numeric(r.FloatString(4)) }
+// priceOrder is costing's newest-first order.
+const priceOrder = " ORDER BY " + costing.NewestFirst
 
 // scanPrice reads priceColumns, then extra, and derives the prices per unit and per kg
-// (invoice_money.py price_per_kg).
+// (costing.PerUnit and costing.PerKg).
 func scanPrice(row pgx.Row, extra ...any) (wire.PricePoint, error) {
 	var p wire.PricePoint
 	var price, pack string
@@ -52,10 +50,9 @@ func scanPrice(row pgx.Row, extra ...any) (wire.PricePoint, error) {
 	}
 	paid, size := numeric(price), numeric(pack)
 	p.Price = text(paid)
-	perPack := new(big.Rat).Quo(paid, size)
-	p.PricePerUnit = text(four(perPack))
+	p.PricePerUnit = text(numeric(costing.PerUnit(paid, size)))
 	if labelG != nil {
-		kg := text(four(new(big.Rat).Quo(new(big.Rat).Mul(perPack, big.NewRat(1000, 1)), big.NewRat(*labelG, 1))))
+		kg := text(numeric(costing.PerKg(paid, size, *labelG)))
 		p.PricePerKg = &kg
 	}
 	return p, nil
