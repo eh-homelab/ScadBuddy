@@ -2,6 +2,7 @@ import { useEffect, type RefObject } from 'react'
 import { useLocation } from 'react-router'
 import { SETTLE_MS, sectionId } from './areas'
 
+/** Room left above a section scrolled to. */
 const GAP = 8
 
 /**
