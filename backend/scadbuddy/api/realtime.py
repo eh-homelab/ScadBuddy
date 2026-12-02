@@ -103,7 +103,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, assert_never
+from typing import Any, assert_never, get_args
 
 import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
@@ -134,6 +134,8 @@ from scadbuddy.core.events import (
     LibraryChanged,
     LibraryRemoved,
     ModelEvent,
+    NeedsYouChanged,
+    NeedsYouSource,
     OpaqueEvent,
     OperationEvent,
     OrderBankDepositsChanged,
@@ -201,12 +203,16 @@ COLLECTION_TOPICS = frozenset(
         "flows",
         "activity",
         "printers",
+        # Every print run (#9258): "Needs you" reads the spools and trays a run waits for.
+        "print-runs",
         # Orders (#4249, spec 2026-10-18 §4): the list re-reads on any order's change.
         "orders",
         # Tasks (#7364): the list of every task a flow asks.
         "tasks",
         # Plugin packages and hosted plugins (#7460): Settings → Tools & plugins.
         "plugin-packages",
+        # The "Needs you" lists (#9258, `core/events.py` `NeedsYouChanged`).
+        *(f"needs-you:{source}" for source in get_args(NeedsYouSource)),
     }
 )
 #: A flow run's id (#1057): a UUID, as ``api/flows.py`` makes them.
@@ -266,7 +272,9 @@ def topics_of(event: AnyEvent) -> list[str]:
             return [f"model:{event.slug}"]
         case OutputEvent():
             return ["outputs", f"model:{event.slug}"]
-        case PrintEvent() | PrintRunEvent() | PrintOutcome():
+        case PrintRunEvent():
+            return [f"print:{event.output_id}", "print-runs"]
+        case PrintEvent() | PrintOutcome():
             return [f"print:{event.output_id}"]
         case FlowRunEvent():
             return ["workflow-runs", f"workflow-run:{event.run_id}"]
@@ -296,6 +304,8 @@ def topics_of(event: AnyEvent) -> list[str]:
             return ["plugin-packages"]
         case AnalyzerDecisionEvent():
             return ["analyzers"]
+        case NeedsYouChanged():
+            return [f"needs-you:{event.source}"]
         case ActivityEvent():
             return ["activity", f"activity:{event.activity_id}"]
         case OrderChanged() | OrderItemChanged():

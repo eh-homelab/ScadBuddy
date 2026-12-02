@@ -19,6 +19,8 @@ from scadbuddy.payments.deliveries import (
 )
 
 VALUE = deliveries._COLON_VALUE
+NAME = deliveries._COLON_NAME
+NAME_AT_VALUE = deliveries._COLON_NAME_AT_VALUE
 
 
 def test_signature_and_credential_headers_are_masked() -> None:
@@ -152,6 +154,33 @@ def test_a_long_body_of_plain_pairs_is_read_once(monkeypatch: pytest.MonkeyPatch
         reads.clear()
         assert masked_text(body + "token: abc").endswith(f"token: {MASK}")
         assert len(reads) == 1
+
+
+def test_a_long_body_of_plain_pairs_scans_each_name_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#9368: the name scan moves forward only, and tries each pair at most twice (once where
+    a value starts, once by search), so a body of plain pairs is scanned in one pass."""
+    starts: list[int] = []
+
+    class Counted:
+        def __init__(self, pattern: re.Pattern[str]) -> None:
+            self.pattern = pattern
+
+        def match(self, text: str, pos: int) -> re.Match[str] | None:
+            starts.append(pos)
+            return self.pattern.match(text, pos)
+
+        def search(self, text: str, pos: int) -> re.Match[str] | None:
+            starts.append(pos)
+            return self.pattern.search(text, pos)
+
+    monkeypatch.setattr(deliveries, "_COLON_NAME", Counted(NAME))
+    monkeypatch.setattr(deliveries, "_COLON_NAME_AT_VALUE", Counted(NAME_AT_VALUE))
+    pairs = 2000
+    for body in ("a: " * pairs, "".join(f"  k{i}: v\n" for i in range(pairs))):
+        starts.clear()
+        assert masked_text(body + "token: abc").endswith(f"token: {MASK}")
+        assert starts == sorted(starts)
+        assert len(starts) <= 2 * (pairs + 2)
 
 
 def test_cdata_outside_a_secret_element_masks_more_never_less() -> None:
