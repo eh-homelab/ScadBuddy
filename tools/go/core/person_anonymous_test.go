@@ -118,4 +118,9 @@ func TestTheSettingLetsAnAnonymousCallerReachTheFleetThroughCore(t *testing.T) {
 	anonymousAs(a, `"`+alice+`"`)
 	expect(t, a.do("GET", "/fleet/api/sessions", "", signedOut).status, 200)
 	expect(t, a.do("GET", "/fleet/api/sessions", "", bearer(a.token)).status, 403)
+	// Fleet chat's reads (#9465) pass the same way.
+	for _, path := range []string{"/fleet/api/channels", "/fleet/api/messages?channel=ops"} {
+		expect(t, a.do("GET", path, "", signedOut).status, 200)
+		expect(t, a.do("GET", path, "", bearer(a.token)).status, 403)
+	}
 }

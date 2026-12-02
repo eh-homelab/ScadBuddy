@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/assistantcost"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
@@ -44,7 +44,8 @@ func (h filamentReceive) Receive(ctx context.Context, tx pgx.Tx, in ReceiveIn) (
 }
 
 // UnitCostPerKg is a unit's cost per kg over grams: its cost_minor in the major units of
-// currency, over grams in kilograms (money.CostPerKg); nil for a unit of unknown cost.
+// currency, over grams in kilograms (costing.PerKg of one pack); nil for a unit of unknown
+// cost.
 func UnitCostPerKg(unit wire.Unit, currency string, grams int64) *wire.Decimal {
 	minor, ok := new(big.Rat).SetString(unit.CostMinor)
 	if unit.CostUnknown || grams <= 0 || !ok {
@@ -52,6 +53,6 @@ func UnitCostPerKg(unit wire.Unit, currency string, grams int64) *wire.Decimal {
 	}
 	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(assistantcost.MinorExponent(currency))), nil)
 	major := new(big.Rat).Quo(minor, new(big.Rat).SetInt(scale))
-	d := wire.Decimal(money.String(money.CostPerKg(major, grams)))
+	d := wire.Decimal(costing.PerKg(major, big.NewRat(1, 1), grams))
 	return &d
 }

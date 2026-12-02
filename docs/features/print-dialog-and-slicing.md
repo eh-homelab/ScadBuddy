@@ -111,9 +111,10 @@ adds the warning `virtual-options-not-taken`.
 - The native slicer's output goes through the API, not a presigned PUT
   ([#4231](https://github.com/eh-homelab/ScadBuddy/issues/4231)).
 - Analyzers beyond the built-ins are [#284](https://github.com/eh-homelab/ScadBuddy/issues/284).
-- Accepted analyzer fixes go with a single print only. A batch's Queue all applies none
-  ([#9479](https://github.com/eh-homelab/ScadBuddy/issues/9479)), and a quote's and an
-  order item's print routes refuse them, so the dialog offers no fix there (#9476).
+- A batch's Queue all applies no accepted analyzer fix
+  ([#9479](https://github.com/eh-homelab/ScadBuddy/issues/9479)), so the dialog offers no
+  fix in a batch step (#9476). A quote and an order item's print apply them as a single
+  print does ([#9492](https://github.com/eh-homelab/ScadBuddy/issues/9492)).
 - A print handed to a Bambuddy virtual printer is not followed after the hand-over, and
   its spool use is not booked
   ([#9500](https://github.com/eh-homelab/ScadBuddy/issues/9500)).

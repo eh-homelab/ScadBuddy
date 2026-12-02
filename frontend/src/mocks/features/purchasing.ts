@@ -322,6 +322,7 @@ export function typeSuppliersOf(typeId: string): S['SpoolTypeSupplier'][] {
         product_url: offer.url,
         newest_price: newest?.price ?? null,
         price_per_kg: newest?.price_per_kg ?? null,
+        currency: newest?.currency ?? null,
       }
     })
     .sort((a, b) => a.supplier_name.localeCompare(b.supplier_name))

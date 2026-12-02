@@ -1164,8 +1164,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
   API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`; for a confirm
   that answered 202, `inventory/confirm_fetches.py` on its `inventory_operation.changed`), and every
-  refusal is a 409 with Go's code and message. `invoice_money.py` (tax, shipping and cost per kg,
-  largest-remainder at four places) is read by the spool page and the metrics, and
+  refusal is a 409 with Go's code and message. `invoice_money.py` keeps `unit_cost`
+  only, for the spool page (#9301; the tax, shipping and per-kg arithmetic is Go's), and
   `shopping.py` keeps the shopping list's one Python write (R-K3-7; Go owns the list,
   `store/shopping.go`, and `/filament/shopping-list` forwards to it): #6868, an empty spool adds
   its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,
@@ -2163,6 +2163,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`quote.py` `print_setup`: printer, path, `PrintChoices`, the `prime_tower`, `supports`,
   `print_sequence` and `process_overrides` (#2998) the body takes in `PrintRunRequest`'s shapes, which `operations.py`
   `preview_request` slices with) and `filament_plan`, null on a manual or archive quote.
+  Its `accepted_fixes` (#9492) are laid over that slice's request by `PreviewSlicer._fixed`
+  and over the item print's run by `accept_run`'s `amend`, both through
+  `api/accepted_fixes.py` `Fixes.of`, as a single print's run applies them; a quote recorded
+  before them reads as none (`_compared`).
   An item's print (`ItemPrintRequest`, `{}` included) takes every part of that setup and
   the spools it omits from the quote's (`printing.py` `QUOTED_SETUP`, `quoted_setup`;
   `operations.py` `filled`); one sent that differs is `requote_needed` with `reason`

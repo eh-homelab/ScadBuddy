@@ -116,6 +116,32 @@ func TestASpawnTakesOnlyAKnownDirectoryAndRunsOnce(t *testing.T) {
 	expect(t, l.rotator("POST", "/machines/"+machineID+"/commands/"+id+"/result", object("result", "failed"), 409).body["reason"], "not-claimed")
 }
 
+// The read lists each machine's own directories, the newest first, and a machine with no
+// session rows with none.
+func TestTheReadListsEachMachinesKnownDirectories(t *testing.T) {
+	l := newLogins(t)
+	older, newer := uuid(), uuid()
+	l.rotator("PUT", onMachine+older, sessionBody("cwd", "/a/one", "worktree_root", "/a/root"), 200)
+	l.rotator("PUT", onMachine+newer, sessionBody("cwd", "/a/two", "worktree_root", "/a/root"), 200)
+	l.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '1 hour' WHERE session_id = $1`, older)
+	laptop, token := l.laptop()
+	on := l.do("PUT", rotatorBase+"/machines/"+laptop+"/sessions/"+uuid(),
+		sessionBody("cwd", "/b/x", "worktree_root", nil), bearer(token))
+	expect(t, on.status, 200)
+	empty := strings.Repeat("2", 64)
+	expect(t, l.do("PUT", rotatorBase+"/machines/"+empty, machineBody(), bearer(token)).status, 200)
+
+	got := map[string]any{}
+	for _, m := range l.do("GET", tmuxRead, "", personCookie(l.cookie)).body["machines"].([]any) {
+		got[m.(map[string]any)["machine_id"].(string)] = m.(map[string]any)["dirs"]
+	}
+	expect(t, got, map[string]any{
+		machineID: []any{"/a/root", "/a/two", "/a/one"},
+		laptop:    []any{"/b/x"},
+		empty:     []any{},
+	})
+}
+
 func TestASendKeepsItsTextOnlyUntilTheClaimAndAuditsNoText(t *testing.T) {
 	l := newLogins(t)
 	l.settingOn("fleet_tmux_send")
@@ -268,6 +294,28 @@ func TestAnExpiredCommandIsNeitherListedNorClaimedAndLosesItsText(t *testing.T) 
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE text IS NOT NULL`), 0)
 	read := l.do("GET", tmuxRead, "", personCookie(l.cookie))
 	expect(t, read.body["commands"].([]any)[0].(map[string]any)["state"], "expired")
+}
+
+// An expired send's text is cleared by any fleetd's rescan poll, also another machine's while
+// the command's own fleetd is down, and by the Fleet page's read.
+func TestAnExpiredSendsTextIsClearedByAnyPollOrRead(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	l.sendText(l.cookie, s, "hi")
+	texts := `SELECT count(*) FROM fleet_machine_commands WHERE text IS NOT NULL`
+	expire := `UPDATE fleet_machine_commands SET requested_at = now() - interval '6 minutes'`
+	l.sql(expire)
+	laptop, token := l.laptop()
+	expect(t, l.do("GET", rotatorBase+"/machines/"+laptop+"/rescan", "", bearer(token)).status, 200)
+	expect(t, l.count(texts), 0)
+
+	l.sendText(l.cookie, s, "again")
+	l.sql(expire)
+	expect(t, l.count(texts), 1)
+	l.do("GET", tmuxRead, "", personCookie(l.cookie))
+	expect(t, l.count(texts), 0)
 }
 
 func TestAMachineHoldsABoundedQueue(t *testing.T) {

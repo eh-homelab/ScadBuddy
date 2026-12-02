@@ -455,6 +455,10 @@ func run(cfg config, stderr io.Writer) int {
 	return 0
 }
 
+// tmuxCommandsOff is startRotator's log line when the rotator is off: the tmux command queue
+// runs only from the rotator's watch of the rescans (#9413).
+const tmuxCommandsOff = "fleetd: tmux commands are off because the rotator is off: every spawn and send on this machine waits until core marks it expired"
+
 // startRotator makes the rotator, starts the read of core's settings, and starts the rotator's
 // loop on rows and its watch of the machine's rescans (#9297), which end with ctx. It does not wait for the read, so a core that does not
 // answer never holds up the rotator (#8612, #9063): its login capture stays off until the read
@@ -466,6 +470,9 @@ func startRotator(ctx context.Context, o rotator.Options, read func(context.Cont
 	if err != nil {
 		slog.Error("fleetd: the rotator is off: reading its state failed", "err", err)
 		rot = nil
+		if o.Commands != nil {
+			slog.Warn(tmuxCommandsOff)
+		}
 	}
 	settings := readSettings(ctx, read, func(on bool) {
 		if rot != nil && !rot.SetCaptureLogins(on) {

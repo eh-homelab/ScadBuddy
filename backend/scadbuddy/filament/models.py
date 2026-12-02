@@ -2231,7 +2231,10 @@ class SpoolInvoiceRef(BaseModel):
 
 
 class SpoolTypeSupplier(BaseModel):
-    """A supplier that sells the spool's type: one unarchived product and its newest price."""
+    """A supplier that sells the spool's type: one unarchived product and its newest price
+    point (Go's rule: by date, then by when it was written, then by id, in any currency),
+    its price per kg and the point's ``currency``; all three ``None`` when the product has
+    no point or the price is unknown (`SpoolDetail.prices_unknown`)."""
 
     supplier_id: UUID
     supplier_name: str
@@ -2239,6 +2242,7 @@ class SpoolTypeSupplier(BaseModel):
     product_url: str | None
     newest_price: Decimal | None
     price_per_kg: Decimal | None
+    currency: str | None = None
 
 
 DryingFrom = Literal["spool", "type", "subtype", "material", "setting"]
@@ -2275,6 +2279,8 @@ class SpoolDetail(Spool):
     invoice: SpoolInvoiceRef | None = None
     #: The unarchived products of unarchived suppliers for its type, by supplier name.
     type_suppliers: list[SpoolTypeSupplier] = Field(default_factory=list)
+    #: Go's costing did not answer for the suppliers' prices: each is ``None``.
+    prices_unknown: bool = False
     #: The newest ``weighed`` event; its ``data`` holds the breakdown when it has one (#7682).
     last_weighing: SpoolEvent | None = None
     #: An archived spool's closing: the newest ``archived`` event's reconciliation (#7684);

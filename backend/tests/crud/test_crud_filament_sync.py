@@ -44,6 +44,7 @@ from tests.crud.crud_support import (
     threaded_print_crud,
 )
 from tests.filament import bb_sync_scale as scale
+from tests.support.purchasing import SqlLinkCore
 
 pg = pytest.mark.requires_postgres
 
@@ -193,7 +194,12 @@ async def test_the_directions_route_answers_the_stored_directions(
 ) -> None:
     """R-T8-2: the pass reads them before Bambuddy; local and remote agree."""
     assert await RemoteFilamentSync(crud).directions() == SPOOLS
-    assert await LocalFilamentSync(filament_on(store.pool), store).directions() == SPOOLS
+    assert (
+        await LocalFilamentSync(
+            filament_on(store.pool), store, SqlLinkCore(store.pool).core()
+        ).directions()
+        == SPOOLS
+    )
     app = print_crud_app(store, ServiceCredentialStore(store.pool))
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://api"
@@ -354,7 +360,7 @@ async def test_remote_and_local_give_the_same_plan(store: SettingsStore, crud: C
     print worker does through the route."""
     _spools(store, 3)
     snap = _snapshot()
-    local = LocalFilamentSync(filament_on(store.pool), store)
+    local = LocalFilamentSync(filament_on(store.pool), store, SqlLinkCore(store.pool).core())
     planned = await local.plan(snap, 2)
     # A plan records its creates' intents, which would defer the same spools a second
     # time: clear them so the route plans from the same state.
@@ -387,7 +393,7 @@ async def test_a_resent_failed_result_is_one_attempt(
     adds one. The local and remote paths agree."""
     _spools(store, 1)
     remote = RemoteFilamentSync(crud)
-    local = LocalFilamentSync(filament_on(store.pool), store)
+    local = LocalFilamentSync(filament_on(store.pool), store, SqlLinkCore(store.pool).core())
     first = await remote.plan(_snapshot(), 200)
     (write,) = first.writes
     assert first.pass_id
@@ -424,7 +430,7 @@ async def test_a_pass_of_another_bambuddy_plans_and_records_nothing(
     route and in-process."""
     (spool,) = _spools(store, 1)
     store.save(SettingsPatch(bambuddy_url="https://new-bambuddy.test"))
-    local = LocalFilamentSync(filament_on(store.pool), store)
+    local = LocalFilamentSync(filament_on(store.pool), store, SqlLinkCore(store.pool).core())
     remote = RemoteFilamentSync(crud)
     for sync in (local, remote):
         planned = await sync.plan(_snapshot(), 200)

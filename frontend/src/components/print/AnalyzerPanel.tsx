@@ -299,13 +299,13 @@ interface Props {
   /**
    * #284 — the accepted fixes the report holds for this print, by decision id: what the
    * dialog's Print sends as `accepted_fixes`. Called again whenever they change, and with
-   * none once the panel unmounts.
+   * null while there is no report (loading or failed) and once the panel unmounts.
    */
-  onAcceptedFixes?: (decisionIds: string[]) => void
+  onAcceptedFixes?: (decisionIds: string[] | null) => void
   /**
    * #9476 — false for a print whose server route applies no accepted fixes (a batch
-   * step's Queue all, a quote, an order item's print): no fix is offered, and the
-   * accepted ones are said not to go with it.
+   * step's Queue all, #9479): no fix is offered, and the accepted ones are said not to
+   * go with it.
    */
   fixesApply?: boolean
 }
@@ -324,13 +324,13 @@ export function AnalyzerPanel({
   fixesApply = true,
 }: Props) {
   const { report, error, checking, reload } = useAnalysis(target, request)
-  const acceptedKey = [...new Set((report?.accepted_changes ?? []).map((row) => row.decision_id))]
-    .sort()
-    .join(',')
+  const acceptedKey = report
+    ? [...new Set((report.accepted_changes ?? []).map((row) => row.decision_id))].sort().join(',')
+    : null
   useEffect(() => {
-    onAcceptedFixes?.(acceptedKey ? acceptedKey.split(',') : [])
+    onAcceptedFixes?.(acceptedKey === null ? null : acceptedKey ? acceptedKey.split(',') : [])
   }, [acceptedKey, onAcceptedFixes])
-  useEffect(() => () => onAcceptedFixes?.([]), [onAcceptedFixes])
+  useEffect(() => () => onAcceptedFixes?.(null), [onAcceptedFixes])
   const { shown, setAside } = partition(report?.diagnostics ?? [])
   const skipped = report?.skipped ?? []
   /** Decisions are stored in Postgres; without it the run says why (`decisions_reason`). */

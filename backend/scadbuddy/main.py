@@ -2220,7 +2220,11 @@ async def _run_print_worker(state: AppState, stop: asyncio.Event) -> None:
         # routes run it for the print worker; it waits out a busy sync as that worker's
         # client waits out the routes' 503 `sync_busy` (#6910 review).
         FilamentSyncActivities(
-            InProcessFilamentSync(state.components.get(FILAMENT), state.settings_store),
+            InProcessFilamentSync(
+                state.components.get(FILAMENT),
+                state.settings_store,
+                core=state.components.get(INVENTORY).core,
+            ),
             settings_loader(state.settings_store.load),
         ).sync_pass,
         # The Bambuddy pull's reads (#6772) on this process's own stores, as the CRUD

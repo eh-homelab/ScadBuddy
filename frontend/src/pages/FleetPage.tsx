@@ -29,6 +29,7 @@ import {
 import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
 import { SessionSummary } from '../components/fleet/SessionSummary'
 import { RescanControl } from '../components/fleet/RescanControl'
+import { FleetChat } from '../components/fleet/FleetChat'
 import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
 import type { FleetTmux, RemoteControlResult, TmuxCommand } from '../api/fleetTmux'
 import { NewSessionControl, RemoteControlChips, SendControl } from '../components/fleet/TmuxControls'
@@ -57,7 +58,8 @@ export const FLEET_POLL_MS = 30_000
  * "Type" (`TmuxControls`), and a rotation shows what fleetd did with `/remote-control`. A continue
  * shows only where a session is live, because the fleet tells no session that is not live. Each
  * session's summary shows on its row, and its person edits or clears it there (`SessionSummary`,
- * #8613). Every text from the fleet is rendered as text.
+ * #8613). The Chat (`FleetChat`, #9465) shows fleet chat's channels and their messages. Every
+ * text from the fleet is rendered as text.
  */
 export function FleetPage() {
   const fleet = useFleet()
@@ -136,6 +138,7 @@ export function FleetPage() {
                 onCommand={fleet.addCommand}
               />
             )}
+            <FleetChat sessions={fleet.sessions?.sessions ?? []} readAt={fleet.readAt} />
             <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
           </>
         )}
