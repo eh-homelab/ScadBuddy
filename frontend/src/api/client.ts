@@ -90,7 +90,6 @@ import type {
   NewBatchFile,
   BatchChoice,
   PrintBatch,
-  BatchQueueProgress,
   ModelFacets,
   ModelSummary,
   ReadmeImage,
@@ -747,6 +746,9 @@ export const printRunPoll = {
    */
   printerCommandFollowMs: 120_000,
 }
+
+/** #9479 — how often the batch print dialog reads a batch again while its Queue all runs. */
+export const batchQueuePoll = { intervalMs: 1000 }
 
 /**
  * How long the print dialog waits for one rack-algorithm save before counting it as
@@ -3475,31 +3477,12 @@ export const api = {
     }),
 
   /**
-   * #2672 — starts each chosen file's library run and says what happened to each. A
-   * request answers in time rather than for every file: a 202 says where to go on from,
-   * and this follows it to the end (#2951), handing each step's batch to `onProgress`.
+   * #9479 — starts Queue all, which runs on the server as a workflow: each chosen file's
+   * library run in turn. Answers once it has started (`queueing` true); read the batch
+   * again until `queueing` is false. Sent again while it runs, it joins that run.
    */
-  queuePrintBatch: async (
-    batchId: string,
-    onProgress?: (batch: PrintBatch) => void,
-    signal?: AbortSignal,
-  ): Promise<PrintBatch> => {
-    let from = 0
-    for (;;) {
-      // Aborted (the dialog closed): send none of the rest; the next Queue all does.
-      signal?.throwIfAborted()
-      const query = from === 0 ? '' : `?from_position=${from}`
-      const answer = await requestWithStatus<PrintBatch | BatchQueueProgress>(
-        `/print/batches/${seg(batchId)}/queue${query}`,
-        { method: 'POST', signal },
-      )
-      if (answer.status !== 202) return answer.body as PrintBatch
-      const progress = answer.body as BatchQueueProgress
-      // Not once the dialog is gone, though the 202 arrived (#2718 review).
-      if (!signal?.aborted) onProgress?.(progress.batch)
-      from = progress.next_position
-    }
-  },
+  queuePrintBatch: (batchId: string, signal?: AbortSignal) =>
+    request<PrintBatch>(`/print/batches/${seg(batchId)}/queue`, { method: 'POST', signal }),
 
   /** #2672 — forgets the batch; whatever it queued stays queued. */
   deletePrintBatch: (batchId: string) =>

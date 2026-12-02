@@ -1840,7 +1840,7 @@ export function PrintPicker({
   /** #2672 — this step's run request, what the review lists, and what the check refuses. */
   function stepChoice(): BatchStepChoice | null {
     if (!batch || !printChoices) return null
-    const request = printRunBody({
+    const body = printRunBody({
       printerId: sentPrinterId,
       registryPrinter,
       plan,
@@ -1863,6 +1863,9 @@ export function PrintPicker({
       rackPosition,
       rackAlgorithm: chosenAlgorithm,
     })
+    // #9479: the step's accepted analyzer fixes go with its run, as Print sends them.
+    const fixes = sliced ? NO_IDS : acceptedFixes
+    const request = fixes.length > 0 ? { ...body, accepted_fixes: [...fixes] } : body
     const spools = filaments?.spools ?? []
     const estimate = sliced ? slicedEstimate(sliced, first, filaments, single ?? 'all') : previewSlice.result
     const summary: BatchSummary = {
@@ -3024,9 +3027,9 @@ export function PrintPicker({
                       request={analysisRequest}
                       allPlates={single === null}
                       onAcceptedFixes={setAcceptedFixes}
-                      // #9476 — only the run sends `accepted_fixes`. Queue all applies
-                      // none (#9479); a quote's and an item print's routes refuse them.
-                      fixesApply={!batch && !handing}
+                      // #9476 — a quote's and an item print's routes refuse `accepted_fixes`.
+                      // A batch step saves them for Queue all, which applies them (#9479).
+                      fixesApply={!handing}
                     >
                       {verdict}
                     </AnalyzerPanel>
