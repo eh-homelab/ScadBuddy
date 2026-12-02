@@ -34,6 +34,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from scadbuddy.api.deps import (
+    CatalogueDep,
     ConfigDep,
     FetcherDep,
     HistoryDep,
@@ -71,6 +72,7 @@ from scadbuddy.bambuddy.models import (
     TimelapseInfo,
 )
 from scadbuddy.bambuddy.part_settings import PartSettingsMap, parts_set_only
+from scadbuddy.bambuddy.print_groups import group_subjects, parse_group_key
 from scadbuddy.bambuddy.print_links import (
     LinkedPrint,
     PrintImport,
@@ -86,6 +88,7 @@ from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import span
 from scadbuddy.library.deeplink import edit_path
+from scadbuddy.library.families import family_roots
 from scadbuddy.library.history import ModelHistory
 from scadbuddy.library.libraries import CheckoutFetcher
 from scadbuddy.library.output_rows import Role
@@ -1072,10 +1075,12 @@ async def list_prints(
     fetcher: FetcherDep,
     print_runs: PrintRunsDep,
     library: PrintLibraryDep,
+    catalogue: CatalogueDep,
     slug: Annotated[
         str | None, Query(pattern=MODEL_ID_PATTERN, max_length=MAX_MODEL_ID_LENGTH)
     ] = None,
     library_file_id: Annotated[int | None, Query(ge=1)] = None,
+    group: Annotated[str | None, Query(max_length=300)] = None,
     print_status: Annotated[str | None, Query(alias="status", max_length=64)] = None,
     printer_id: int | None = None,
     date_from: Annotated[date | None, Query(alias="from")] = None,
@@ -1089,11 +1094,35 @@ async def list_prints(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "a print is of a template's output or of a library file: filter by one",
         )
+    if group is not None and (slug is not None or library_file_id is not None):
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "a stack is chosen by its group: filter by one of group, slug or library_file_id",
+        )
     filters = _Filters(
         status=print_status, printer_id=printer_id, date_from=date_from, date_to=date_to, q=q
     )
     subjects: list[PrintSubject] | None = None
-    if slug is not None:
+    #: The one archive a ``print:`` group lists.
+    only: int | None = None
+    if group is not None:
+        try:
+            key = parse_group_key(group)
+        except ValueError as error:
+            raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+        if key.kind == "print":
+            only = int(key.id)
+            owner = await links.linked(only)
+            subjects = [PrintSubject.parse(owner.subject)] if owner is not None else []
+        else:
+            roots = family_roots(await asyncio.to_thread(catalogue.upstreams))
+            subjects = group_subjects(
+                key,
+                output_ids_for=outputs.ids_for,
+                roots=roots,
+                slugs=await asyncio.to_thread(catalogue.slugs),
+            )
+    elif slug is not None:
         output_ids = await asyncio.to_thread(outputs.ids_for, slug)
         subjects = [PrintSubject.output(output_id) for output_id in output_ids]
         # The prints a person imported onto the model (#4698).
@@ -1102,7 +1131,11 @@ async def list_prints(
         subjects = [PrintSubject.library(library_file_id)]
     defaults = _Defaults(paths=paths, history=history, config=config, fetcher=fetcher)
     known: dict[str, _Output | None] = {}
-    before = int(cursor) if cursor is not None else None
+    if cursor is not None:
+        before: int | None = int(cursor)
+    else:
+        # Newest first from just above the one archive of a ``print:`` group.
+        before = only + 1 if only is not None else None
     items: list[PrintSummary] = []
     #: The outputs of the prints in ``items``, by index, for their ``params_diff``.
     shown: dict[int, _Output] = {}
@@ -1162,6 +1195,8 @@ async def list_prints(
             await files.read([link.library_file_id for link in batch])
             for index, (link, archive) in enumerate(zip(batch, archives, strict=True)):
                 before = link.archive_id
+                if only is not None and link.archive_id != only:
+                    return await page()  # The group's print is not linked (any more).
                 output = None
                 if link.output_id is not None:
                     if link.output_id not in known:
@@ -1183,6 +1218,8 @@ async def list_prints(
                 if output is not None:
                     shown[len(items)] = output
                 items.append(summary)
+                if only is not None:
+                    return await page()
                 if len(items) == limit:
                     # A further linked row, whether or not it will pass the filters:
                     # one row from Postgres, no Bambuddy read (#609 review).

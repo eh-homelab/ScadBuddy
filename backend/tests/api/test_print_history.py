@@ -40,6 +40,7 @@ from scadbuddy.printers.lan_models import LanStarted
 from tests.api.test_send import API, BASE, configure, make_output
 from tests.bambuddy.conftest import recording
 from tests.support.saved_outputs import lose_model, rewrite_model
+from tests.support.template_rows import sync_template_rows
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -2230,3 +2231,95 @@ def test_every_recorded_archive_status_is_known() -> None:
     statuses = {row["status"] for row in recording("archives-full.json")}
     assert statuses <= UNFINISHED_STATUSES | FINISHED_STATUSES, statuses
     assert "printing" in statuses & UNFINISHED_STATUSES
+
+
+@respx.mock
+def test_the_list_filters_by_group_same_file(client: TestClient, model: str) -> None:
+    configure(client)
+    first = make_output(client, model)
+    second = make_output(client, model)
+    link(client, first, 35)
+    link(client, first, 36)
+    link(client, second, 37)
+    mock_archive(35)
+    mock_archive(36)
+    unasked = mock_archive(37)
+
+    items = client.get("/api/v1/prints", params={"group": f"file:output:{first}"}).json()["items"]
+
+    assert [item["archive_id"] for item in items] == [36, 35]
+    assert not unasked.called, "another group's prints are not read from Bambuddy"
+
+
+@respx.mock
+def test_the_list_filters_by_group_family_across_duplicates(
+    client: TestClient, model: str, paths: DataPaths
+) -> None:
+    configure(client)
+    copy = other_model(paths)
+    paths.model_meta(copy).write_text(
+        json.dumps({"name": "Other", "upstream": {"id": model, "path": model, "base": None}})
+        + "\n",
+        encoding="utf-8",
+    )
+    sync_template_rows(client)
+    original = make_output(client, model)
+    duplicate = make_output(client, copy)
+    link(client, original, 35)
+    link(client, duplicate, 36)
+    link_library(client, 89, 37)
+    mock_archive(35)
+    mock_archive(36)
+    unasked = mock_archive(37)
+
+    items = client.get("/api/v1/prints", params={"group": f"family:{model}"}).json()["items"]
+
+    assert [item["archive_id"] for item in items] == [36, 35]
+    assert not unasked.called, "a library file's print is not in a template's family"
+
+
+@respx.mock
+def test_a_print_group_lists_its_one_print(client: TestClient, model: str) -> None:
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35)
+    link(client, output_id, 36)
+    mock_archive(35)
+    mock_archive(36)
+
+    items = client.get("/api/v1/prints", params={"group": "print:35"}).json()["items"]
+
+    assert [item["archive_id"] for item in items] == [35]
+    other = client.get("/api/v1/prints", params={"group": "print:99"}).json()
+    assert other["items"] == []
+
+
+@respx.mock
+def test_a_group_keeps_the_other_filters(client: TestClient, model: str) -> None:
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35)
+    link(client, output_id, 36)
+    mock_archive(35)
+    mock_archive(36, status="failed", failure_reason="Spaghetti")
+
+    items = client.get(
+        "/api/v1/prints", params={"group": f"file:output:{output_id}", "status": "failed"}
+    ).json()["items"]
+
+    assert [item["archive_id"] for item in items] == [36]
+
+
+@pytest.mark.parametrize("group", ["", "nope", "file:output:", "print:x", "family:library:x"])
+def test_a_bad_group_is_rejected(client: TestClient, group: str) -> None:
+    configure(client)
+    assert client.get("/api/v1/prints", params={"group": group}).status_code == 422
+
+
+@pytest.mark.parametrize("other", [{"slug": "demo"}, {"library_file_id": 89}])
+def test_a_group_with_a_slug_is_rejected(client: TestClient, other: dict[str, Any]) -> None:
+    configure(client)
+
+    response = client.get("/api/v1/prints", params={"group": "print:35", **other})
+
+    assert response.status_code == 422, response.text
