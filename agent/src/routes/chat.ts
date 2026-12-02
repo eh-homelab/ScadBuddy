@@ -39,7 +39,7 @@ import { ready, type RouteModule } from './module.js'
 //                            attachment store first, and moved into the
 //                            session once its turn has started; its tag scans
 //                            (#7905) go to the turn deduplicated (tagScans.ts)
-//   session.attach        → replay the session's event log from the start,
+//   session.attach         → replay the session's event log from the start,
 //                            then follow it live (SessionManager.attach)
 //   session.interrupt      → SessionManager.interrupt
 //   session.handoff        → SessionManager.handoff to the browser user (take over)

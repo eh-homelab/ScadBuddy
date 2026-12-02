@@ -307,7 +307,7 @@ export function queuedTurnMessage(q: QueuedMessage): Message {
   }
 }
 
-/** The text the turn gets: the words, then the page context the sender gave (manager.ts `send`). */
+/** The text the turn gets: the words, then the context the sender gave: the tag scans' note and the page context (manager.ts `send`). */
 export const queuedText = (words: string, context: string | undefined): string => (context ? `${words}\n\n${context}` : words)
 
 /** What the queue's readers see of an entry. */
