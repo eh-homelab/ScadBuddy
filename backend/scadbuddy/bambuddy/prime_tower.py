@@ -131,6 +131,11 @@ def no_sparse_asked(
     ``src/libslic3r/Print.cpp``), all at v02.08.02.61. Those keys are read from the same
     layers; one the process preset alone sets is not known here, and leaves the option
     as asked."""
+    tower = tower_asked(choice, overrides)
+    if tower is None:
+        tower = setting_flag(template.get("enable_prime_tower"))
+    if tower is False:
+        return False
     asked = setting_flag(template.get("wipe_tower_no_sparse_layers")) or False
     if choice is not None and choice.no_sparse_layers is not None:
         asked = choice.no_sparse_layers
