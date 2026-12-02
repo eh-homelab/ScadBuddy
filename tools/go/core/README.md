@@ -294,14 +294,19 @@ The area also serves caller `fleet` a person's continue (#8693; design
 fleet chat server's `POST /api/continue` calls: `POST /continue` with exactly one of
 `{"all": true}`, `{"machine_id"}` or `{"session_id"}`, an optional `seen_since` (a date and
 time: only the sessions whose registry row was last seen at or after it count and are told), an
-optional `text` (1 to `ContinueTextMax` characters, not all space), and no other field (422; so
-no sender). The route starts the target's Temporal workflow `FleetContinue`, id
+and no other field (422; so no text and no sender). A signed-in person's `POST
+/api/v1/fleet/continue` (class person, `ContinuePublic`; the Fleet page sends it) takes the same
+body and an optional `text` (1 to `ContinueTextMax` characters, not all space). Each continue is
+recorded as an `ai_operations` row of kind `fleet_continue` (principal: the person, or
+`service:fleet` for the fleet chat server's), with the target, `seen_since`, the text and the
+count in `request`; the workflow finishes it with `{"told"}` or an error, and Activity shows it as
+`agent.fleet_continue`. A refusal (too soon) records nothing. The route starts the target's Temporal workflow `FleetContinue`, id
 `fleet-continue-<target>` (`all`, `machine:<id>` or `session:<uuid>`), on the fleet worker's
 queue, and answers at once `{workflow_id, sessions}`: the id and how many sessions the target
 has with a live registry row and a fleet agent (#9633; `internal/fleet/continue_target.go`).
-The workflow's activity `fleet.continue_target` tells each of them the body's `text`, or
+The workflow's activity `fleet.continue_target` tells each of them the person's `text`, or
 `PersonContinueText` ("The Claude login may have changed. Continue the task you were doing.")
-when it has none, as a DM from `rotator`, in one statement under the send lock (`tellAllFromRotator`, shared
+when there is none, as a DM from `rotator`, in one statement under the send lock (`tellAllFromRotator`, shared
 with the machine's continue), and announces them in one transaction, one `fleet.message` event
 per chunk of recipients (`announceAll`). Each message keeps the run's id in
 `fleet_messages.continue_run`, so a retried activity tells no one twice. An unknown machine is

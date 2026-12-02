@@ -13,7 +13,8 @@ import (
 // A person's continue (#8693 part 2; spec 2026-11-26-fleet-session-registry-and-rotator-design
 // §6.8): the fleet chat server's POST /api/continue asks core, as caller fleet, to tell every
 // live session, one machine's, or one session the fixed text from `rotator`. The body names
-// only the target, and seen_since and the text when given. The route starts the target's workflow (#9633) and answers at once; these
+// only the target, and seen_since when given. A signed-in person's POST /api/v1/fleet/continue
+// may add their own text. Each continue is an ai_operations row that Activity shows. The route starts the target's workflow (#9633) and answers at once; these
 // tests start it through fakeContinues, which runs the activity's Tell in the request and holds
 // a target for a minute as the workflow does. The workflow itself is tested in internal/fleet.
 
@@ -28,19 +29,20 @@ type fakeContinues struct {
 	started []string
 }
 
-func (f *fakeContinues) Start(ctx context.Context, in fleet.ContinueInput) (string, error) {
+func (f *fakeContinues) Start(ctx context.Context, in fleet.ContinueInput) (string, string, error) {
 	target := in.Target
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if until, ok := f.held[target]; ok && time.Now().Before(until) {
-		return "", &fleet.ContinueRunning{RetryAt: until}
+		return "", "", &fleet.ContinueRunning{RetryAt: until}
 	}
 	f.started = append(f.started, target)
-	n, err := f.c.Tell(ctx, in, uuid())
+	run := uuid()
+	n, err := f.c.Tell(ctx, in, run)
 	if n > 0 {
 		f.held[target] = time.Now().Add(time.Minute)
 	}
-	return fleet.ContinueWorkflowID(target), err
+	return fleet.ContinueWorkflowID(target), run, err
 }
 
 // newContinueLogins is newLogins with the fake starter.
@@ -219,17 +221,14 @@ func TestAContinueOfManySessionsAnnouncesInChunks(t *testing.T) {
 	}
 }
 
-// The body names exactly one target and, at most, seen_since and a text: a sender, a session
-// list, two targets, no target, a seen_since that is not a date and time, or a text that is
-// empty, only space or too long are 422, and only caller fleet (or the service) reaches the route, never a machine's token.
+// The body names exactly one target and, at most, seen_since: text, a sender, a session list,
+// two targets, no target or a seen_since that is not a date and time are 422, and only caller fleet (or the service) reaches the route, never a machine's token.
 func TestAPersonsContinueTakesOnlyATarget(t *testing.T) {
 	l, f := newContinueLogins(t)
 	s := uuid()
 	l.liveOn(s)
 	for _, bad := range []string{
-		object("all", true, "text", ""),
-		object("all", true, "text", " \n "),
-		object("all", true, "text", strings.Repeat("x", fleet.ContinueTextMax+1)),
+		object("all", true, "text", "free text"),
 		object("session_id", s, "sender", "github"),
 		object("machine_id", machineID, "sessions", []any{s}),
 		object("all", true, "session_id", s),
@@ -270,19 +269,57 @@ func TestAPersonsContinueSeenSinceSkipsOlderSessions(t *testing.T) {
 	expect(t, f.started, []string{"all", "machine:" + machineID, "session:" + old})
 }
 
-// A text in the body is told in place of the default, from `rotator`; the audit row says the
-// person wrote it but does not hold it.
-func TestAPersonsContinueTellsTheirOwnText(t *testing.T) {
+const personContinuePath = "/api/v1/fleet/continue"
+
+// A signed-in person's continue may carry their own text, told from `rotator` in place of the
+// default. It is recorded as an ai_operations row of kind fleet_continue, with the person, the
+// target, seen_since and the text, finished with how many were told, and Activity shows it; the
+// audit row notes the own text but does not hold it.
+func TestAPersonsOwnTextIsToldAndRecorded(t *testing.T) {
 	l, _ := newContinueLogins(t)
 	s := uuid()
 	l.liveOn(s)
-	expect(t, sessionsOf(l.continueTarget(object("session_id", s, "text", "Pull main, then go on."), 200)), 1)
+	since := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	got := l.do("POST", personContinuePath, object("session_id", s, "seen_since", since, "text", "Pull main, then go on."), personCookie(l.cookie))
+	expect(t, got.status, 200)
+	expect(t, sessionsOf(got), 1)
 	msgs, _ := l.inboxOf(s)
 	expect(t, len(msgs), 1)
 	expect(t, msgs[0]["from"], "rotator")
 	expect(t, msgs[0]["text"], "Pull main, then go on.")
+
+	expect(t, l.text(`SELECT principal || ' ' || status || ' ' || subject || ' ' || (request->>'text') || ' ' ||
+		(request ? 'seen_since')::text || ' ' || (result->>'told') || ' ' || (workflow_run_id NOT LIKE 'pending:%')::text
+		FROM ai_operations WHERE kind = 'fleet_continue'`), alice+" succeeded session:"+s+" Pull main, then go on. true 1 true")
+	expect(t, l.text(`SELECT kind || ' ' || status || ' ' || principal || ' ' || (detail->'request'->>'text')
+		FROM activity WHERE kind = 'agent.fleet_continue'`), "agent.fleet_continue succeeded "+alice+" Pull main, then go on.")
 	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.continue-person'
 		AND detail LIKE '%own text%' AND detail NOT LIKE '%Pull main%'`), 1)
+
+	// Text that is empty, only space or too long is a 422 and records nothing.
+	for _, bad := range []string{"", " \n ", strings.Repeat("x", fleet.ContinueTextMax+1)} {
+		expect(t, l.do("POST", personContinuePath, object("all", true, "text", bad), personCookie(l.cookie)).status, 422)
+	}
+	expect(t, l.count(`SELECT count(*) FROM ai_operations WHERE kind = 'fleet_continue'`), 1)
+}
+
+// The fleet chat server's continue is recorded too, with its caller as principal and the default
+// text; a refused continue (too soon) records nothing. Only a signed-in person reaches the
+// person's route.
+func TestEveryContinueIsRecorded(t *testing.T) {
+	l, _ := newContinueLogins(t)
+	s := uuid()
+	l.liveOn(s)
+	l.continueTarget(object("all", true), 200)
+	l.continueTarget(object("all", true), 429)
+	expect(t, l.count(`SELECT count(*) FROM ai_operations WHERE kind = 'fleet_continue'`), 1)
+	expect(t, l.text(`SELECT principal || ' ' || (request->>'text') FROM ai_operations WHERE kind = 'fleet_continue'`),
+		"service:fleet The Claude login may have changed. Continue the task you were doing.")
+	expect(t, l.count(`SELECT count(*) FROM activity WHERE kind = 'agent.fleet_continue'`), 1)
+
+	if got := l.do("POST", personContinuePath, object("all", true, "text", "x"), bearer(l.fleetCaller())); got.status == 200 {
+		t.Fatalf("caller fleet reached the person's route: %s", got.raw)
+	}
 }
 
 // With no Temporal the route answers 503 and tells no one.

@@ -275,11 +275,11 @@ it('reads again on Refresh', async () => {
   await waitFor(async () => expect(rows(await sessionList())).toHaveLength(1))
 })
 
-/** The bodies of every `POST /fleet/api/continue` the page sends during the test. */
+/** The bodies of every `POST /api/v1/fleet/continue` the page sends during the test. */
 function continueBodies(): unknown[] {
   const bodies: unknown[] = []
   const seen = ({ request }: { request: Request }) => {
-    if (request.method === 'POST' && new URL(request.url).pathname === '/fleet/api/continue') void request.clone().json().then((body: unknown) => bodies.push(body))
+    if (request.method === 'POST' && new URL(request.url).pathname === '/api/v1/fleet/continue') void request.clone().json().then((body: unknown) => bodies.push(body))
   }
   server.events.on('request:start', seen)
   onTestFinished(() => server.events.removeListener('request:start', seen))
@@ -518,7 +518,7 @@ it('says nothing about the message when every timed-out try had this one', async
 })
 
 it('says when the fleet no longer knows the target', async () => {
-  server.use(http.post('/fleet/api/continue', () => HttpResponse.json({ status: 404, detail: 'no machine or session has that id' }, { status: 404, headers: { 'Content-Type': 'application/problem+json' } })))
+  server.use(http.post('/api/v1/fleet/continue', () => HttpResponse.json({ status: 404, detail: 'no machine or session has that id' }, { status: 404, headers: { 'Content-Type': 'application/problem+json' } })))
   const { user } = renderPage(<FleetPage />)
   await sessionList()
   await user.click(screen.getByRole('button', { name: `Continue the sessions on ${LAPTOP.hostname}` }))

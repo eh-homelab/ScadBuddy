@@ -14,7 +14,7 @@ import {
   FleetUnknownTargetError,
 } from './fleet'
 
-const PATH = '/fleet/api/continue'
+const PATH = '/api/v1/fleet/continue'
 const PROBLEM = { 'Content-Type': 'application/problem+json' }
 const problem = (status: number, detail: string, headers: Record<string, string> = {}) =>
   HttpResponse.json({ status, detail }, { status, headers: { ...PROBLEM, ...headers } })

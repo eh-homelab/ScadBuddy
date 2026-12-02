@@ -890,9 +890,15 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// `github`.
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RegistryWrites(pool)...)
 			router.Add(fleet.VirtualCaller, fleet.VirtualRoutes(pool)...)
-			// A person's continue from the fleet chat server (#8693): a target only, never
-			// text; core writes the fixed text and allows each target once a minute.
+			// A person's continue from the fleet chat server (#8693): a target and seen_since,
+			// never text; core writes the fixed text and allows each target once a minute. A
+			// signed-in person's continue from the Fleet page may carry their own text; each
+			// continue is recorded in Activity with who sent it.
 			router.Add(fleet.Caller, fleet.ContinueTargetRoutes(pool, opts.fleetContinues)...)
+			for _, p := range fleet.ContinuePublic(pool, opts.fleetContinues) {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
 			// A session's summary (#8613): the session sets it through fleet chat, and the
 			// person who owns the session edits or clears it. fleetd's caller has no route to it.
 			router.Add(fleet.Caller, fleet.SummaryRoutes(pool)...)

@@ -12,6 +12,7 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -101,8 +102,13 @@ func (c *startClient) ExecuteWorkflow(_ context.Context, o client.StartWorkflowO
 	if c.running {
 		return nil, serviceerror.NewWorkflowExecutionAlreadyStarted("running", "", "run")
 	}
-	return nil, nil
+	return startedRun{}, nil
 }
+
+// startedRun is a started workflow run whose run id is "run-1".
+type startedRun struct{ client.WorkflowRun }
+
+func (startedRun) GetRunID() string { return "run-1" }
 
 func (c *startClient) DescribeWorkflowExecution(_ context.Context, id, _ string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
 	if c.describeFails > 0 {
@@ -127,9 +133,9 @@ var testNow = time.Date(2026, 12, 2, 20, 40, 30, 0, time.UTC)
 // one after it closed.
 func TestTheContinueStartIsOnePerTarget(t *testing.T) {
 	c := &startClient{}
-	id, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "session:abc"})
-	if err != nil || id != "fleet-continue-session:abc" {
-		t.Fatalf("start: %q %v", id, err)
+	id, run, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "session:abc"})
+	if err != nil || id != "fleet-continue-session:abc" || run != "run-1" {
+		t.Fatalf("start: %q %q %v", id, run, err)
 	}
 	o := c.options
 	if o.ID != id || o.TaskQueue != "fleet" || c.workflow != ContinueWorkflow ||
@@ -148,7 +154,7 @@ func TestTheContinueStartIsOnePerTarget(t *testing.T) {
 func TestAContinueStartWhileOneRunsIsRefused(t *testing.T) {
 	since := time.Date(2026, 12, 2, 20, 40, 0, 0, time.UTC)
 	c := &startClient{running: true, since: since}
-	_, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
+	_, _, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
 	var running *ContinueRunning
 	if !errors.As(err, &running) || !running.RetryAt.Equal(since.Add(time.Minute)) {
 		t.Fatalf("got %v; want a ContinueRunning at %v", err, since.Add(time.Minute))
@@ -162,7 +168,7 @@ func TestAContinueStartWhileOneRunsIsRefused(t *testing.T) {
 // tried once more, and it starts (#9647).
 func TestAContinueStartTriesAgainWhenTheRunClosed(t *testing.T) {
 	c := &startClient{running: true, closing: true}
-	id, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
+	id, _, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
 	if err != nil || id != "fleet-continue-all" || c.starts != 2 {
 		t.Fatalf("start: %q %v in %d starts", id, err, c.starts)
 	}
@@ -173,14 +179,14 @@ func TestAContinueStartTriesAgainWhenTheRunClosed(t *testing.T) {
 func TestAContinueStartTriesAgainWhenTheDescribeFails(t *testing.T) {
 	since := time.Date(2026, 12, 2, 20, 40, 0, 0, time.UTC)
 	c := &startClient{running: true, since: since, describeFails: 1}
-	_, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
+	_, _, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
 	var running *ContinueRunning
 	if !errors.As(err, &running) || !running.RetryAt.Equal(since.Add(time.Minute)) || c.starts != 2 {
 		t.Fatalf("got %v in %d starts; want a ContinueRunning at %v", err, c.starts, since.Add(time.Minute))
 	}
 
 	c = &startClient{running: true, describeFails: 2}
-	_, err = TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
+	_, _, err = TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
 	if err == nil || errors.As(err, &running) || c.starts != 2 {
 		t.Fatalf("got %v in %d starts; want the describe's error", err, c.starts)
 	}
@@ -195,11 +201,34 @@ func TestAContinueStartRefusedTwiceAnswersNoPastRetryAt(t *testing.T) {
 		{running: true, since: since, closing: true, reopening: true},
 		{running: true, since: since},
 	} {
-		_, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(
+		_, _, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(
 			context.Background(), ContinueInput{Target: "all"})
 		var running *ContinueRunning
 		if !errors.As(err, &running) || !running.RetryAt.Equal(testNow) {
 			t.Fatalf("closing %v: got %v; want a ContinueRunning at %v", c.closing, err, testNow)
+		}
+	}
+}
+
+// A run whose activity fails for good finishes its record failed; a run with no record (started
+// before records) runs no such activity.
+func TestAFailedContinueFinishesItsRecordFailed(t *testing.T) {
+	for _, op := range []string{"op-1", ""} {
+		env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
+		env.RegisterActivityWithOptions(func(context.Context, ContinueInput) (int, error) {
+			return 0, temporal.NewNonRetryableApplicationError("the database did not answer", "db", nil)
+		}, activity.RegisterOptions{Name: ContinueActivity})
+		var failed []string
+		env.RegisterActivityWithOptions(func(_ context.Context, in ContinueInput) error {
+			failed = append(failed, in.OperationID)
+			return nil
+		}, activity.RegisterOptions{Name: ContinueFailedActivity})
+		env.ExecuteWorkflow(ContinueRun, ContinueInput{Target: "all", OperationID: op})
+		if !env.IsWorkflowCompleted() || env.GetWorkflowError() == nil {
+			t.Fatalf("%q: the run did not fail", op)
+		}
+		if want := map[string]int{"op-1": 1, "": 0}[op]; len(failed) != want || (want == 1 && failed[0] != op) {
+			t.Errorf("%q: the failed activity ran for %v", op, failed)
 		}
 	}
 }
