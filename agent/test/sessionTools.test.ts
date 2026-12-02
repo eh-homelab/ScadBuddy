@@ -8,7 +8,7 @@ import { turnPrincipal } from '../src/tools/harness.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
 import { runTool } from '../src/tools/registry.js'
 import { TAG_SCANS_MAX } from '../src/sessions/tagScans.js'
-import { condense, HANDOFF_TARGET, sessionTools } from '../src/tools/sessions.js'
+import { condense, HANDOFF_TARGET, queuedSeenBy, sessionTools } from '../src/tools/sessions.js'
 import { firstText, services } from './helpers/mcp.js'
 import { agentA, browser } from './support/sessions.js'
 import { PgPublisher } from './support/sql/publisher.js'
@@ -177,11 +177,23 @@ describe('the sessions_* tools', () => {
     expect((await runTool(start, { title: 'x', tag_scans: [A] }, ctx)).isError).toBe(true)
     expect(seen.send).toHaveLength(2)
     expect(seen.start).toHaveLength(1)
-    // The approval summary names the count, as it does images'.
-    expect(send.summarize?.({ session_id: S, text: 'hi', tag_scans: [A, A], wait_seconds: 0 } as never)).toBe(
+    // The approval summary names the count it sends, as it does images': each read id once, in any case.
+    const B = '0e5a3c1e-1111-4222-8333-00000000000b'
+    expect(send.summarize?.({ session_id: S, text: 'hi', tag_scans: [A.toUpperCase(), A, B], wait_seconds: 0 } as never)).toBe(
       `send a message with 2 tag scans to session ${S}`,
     )
-    expect(start.summarize?.({ prompt: 'hi', tag_scans: [A], wait_seconds: 0 } as never)).toBe('start a session with a prompt and 1 tag scan')
+    expect(start.summarize?.({ prompt: 'hi', tag_scans: ids, wait_seconds: 0 } as never)).toBe('start a session with a prompt and 1 tag scan')
+    // The queue a tool caller reads lists a message's scans by their read ids only.
+    const queuedAt = '2026-12-02T00:00:00.000Z'
+    expect(
+      queuedSeenBy(undefined, [
+        { id: 'q1', text: 'this one?', author: browser, tagScans: [{ kind: 'tag_read', id: A }], queuedAt },
+        { id: 'q2', text: 'no scans', author: browser, queuedAt },
+      ]),
+    ).toEqual([
+      { id: 'q1', text: 'this one?', author: browser, tag_scans: [A], queued_at: queuedAt },
+      { id: 'q2', text: 'no scans', author: browser, queued_at: queuedAt },
+    ])
   })
 
   it('hand off only to principal ids that can exist (PR #715 review)', () => {

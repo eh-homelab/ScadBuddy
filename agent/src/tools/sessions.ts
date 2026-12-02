@@ -235,13 +235,14 @@ export function condense(rows: readonly LoggedEvent[], viewer?: Pick<Owner, 'kin
   return out
 }
 
-/** A session's queued messages (#6386) as `viewer` is shown them: authors without ids that are not the viewer's, images as their count. */
+/** A session's queued messages (#6386) as `viewer` is shown them: authors without ids that are not the viewer's, images as their count, tag scans (#7905) as their read ids. */
 export function queuedSeenBy(viewer: Pick<Owner, 'kind' | 'id'> | undefined, queue: readonly QueuedEntry[]): Record<string, unknown>[] {
-  return queue.map(({ id, text, author, images, queuedAt }) => ({
+  return queue.map(({ id, text, author, images, tagScans, queuedAt }) => ({
     id,
     text,
     author: viewer ? ownerSeenBy(viewer, author) : author,
     ...(images?.length ? { images: images.length } : {}),
+    ...(tagScans?.length ? { tag_scans: tagScans.map((s) => s.id) } : {}),
     queued_at: queuedAt,
   }))
 }
@@ -295,6 +296,8 @@ const tagScanIds = z
 const tagScanRefs = (ids: readonly string[] | undefined): TagScanRef[] | undefined =>
   ids ? uniqueScans(ids.map((id) => ({ kind: 'tag_read', id }))) : undefined
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+/** The count of scans a call sends: each read id once, as `tagScanRefs` sends them. */
+const scanCount = (ids: readonly string[]) => new Set(ids.map((id) => id.toLowerCase())).size
 const queuedId = z.string().min(1).max(200).describe("The queued message's id: sessions_send's turn_id, or an id in sessions_get's queue.")
 const waitSeconds = z
   .number()
@@ -442,7 +445,7 @@ export const sessionTools: Tool[] = [
     routes: [],
     source: TRANSCRIPT_SOURCE,
     summarize: ({ title, prompt, images, tag_scans }) =>
-      `start a session${title ? ` "${title}"` : ''}${prompt ? ' with a prompt' : ''}${images ? ` and ${plural(images.length, 'image')}` : ''}${tag_scans ? ` and ${plural(tag_scans.length, 'tag scan')}` : ''}`,
+      `start a session${title ? ` "${title}"` : ''}${prompt ? ' with a prompt' : ''}${images ? ` and ${plural(images.length, 'image')}` : ''}${tag_scans ? ` and ${plural(scanCount(tag_scans), 'tag scan')}` : ''}`,
     waitsMs: ({ wait_seconds }) => wait_seconds * 1000,
     handler: async ({ prompt, images, tag_scans, title, tags, scope, browser, wait_seconds }, ctx) => {
       const sessions = manager(ctx)
@@ -510,7 +513,7 @@ export const sessionTools: Tool[] = [
     routes: [],
     source: TRANSCRIPT_SOURCE,
     summarize: ({ session_id, images, tag_scans }) => {
-      const attached = [...(images ? [plural(images.length, 'image')] : []), ...(tag_scans ? [plural(tag_scans.length, 'tag scan')] : [])]
+      const attached = [...(images ? [plural(images.length, 'image')] : []), ...(tag_scans ? [plural(scanCount(tag_scans), 'tag scan')] : [])]
       return `send a message${attached.length ? ` with ${attached.join(' and ')}` : ''} to session ${session_id}`
     },
     waitsMs: ({ wait_seconds }) => wait_seconds * 1000,
