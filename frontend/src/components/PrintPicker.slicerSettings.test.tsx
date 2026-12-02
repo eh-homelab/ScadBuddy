@@ -56,6 +56,17 @@ describe('PrintPicker · slicer settings (#2998)', () => {
     )
   })
 
+  // #9463 review: plate fit reads "No sparse layers" from the overrides, as the send does.
+  it('sends a change on the plate fit analysis too', async () => {
+    const analyse = vi.spyOn(api, 'runAnalyzers')
+    renderPage(<PrintPicker open source={{ kind: 'output', output }} onClose={vi.fn()} onRan={vi.fn()} />)
+    const list = await openSettings()
+    fireEvent.change(within(list).getByTestId('slicer-settings-skirt_loops-value'), { target: { value: '2' } })
+    await waitFor(() =>
+      expect(analyse.mock.calls.at(-1)?.[0]).toMatchObject({ request: { process_overrides: { skirt_loops: '2' } } }),
+    )
+  })
+
   it('sends no field when nothing is set', async () => {
     const check = vi.spyOn(api, 'checkPrint')
     renderPage(<PrintPicker open source={{ kind: 'output', output }} onClose={vi.fn()} onRan={vi.fn()} />)
