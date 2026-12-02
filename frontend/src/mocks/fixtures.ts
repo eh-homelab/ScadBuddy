@@ -1100,6 +1100,7 @@ export const printedRun: PrintRun = {
     bambuddy_url: 'https://bambuddy.internal.nullreference.io/queue',
     rack_picks: [],
     lan_awaiting_clear: false,
+    lan_clear_said: false,
     process_overrides: { layer_height: '0.16', sparse_infill_density: '20%', enable_support: '0' },
     filament_settings: { '1': { nozzle_temperature: ['220'] } },
     part_settings: { '1': { wall_loops: 3 } },
