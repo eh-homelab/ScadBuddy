@@ -239,7 +239,8 @@ interface ChannelView {
 /**
  * The Chat's reads. A refresh reads the channels and the newest page of the channel shown, and
  * lays that page over the messages already read; "Show older messages" reads the page below
- * the oldest. A failed read keeps what is on screen.
+ * the oldest. A failed read keeps what is on screen. An unmount aborts every read, and an answer
+ * that comes after it changes no state: a read must not outlive the page.
  */
 function useChat(readAt: number | undefined) {
   const [channels, setChannels] = useState<FleetChannel[]>()
@@ -253,6 +254,17 @@ function useChat(readAt: number | undefined) {
     viewsRef.current = views
   }, [views])
   const channelsSeq = useRef(0)
+  // The reads of this mount: aborted when it unmounts. A read keeps the signal it started with,
+  // so a StrictMode remount gives new reads a new controller and the old answers stay dropped.
+  // Made on the first read that comes before the effect, never on each render.
+  const life = useRef<AbortController | null>(null)
+  const lifeSignal = useCallback(() => (life.current ??= new AbortController()).signal, [])
+  useEffect(() => {
+    // Keeps a controller a read made before this effect, so the unmount aborts that read too.
+    const controller = life.current && !life.current.signal.aborted ? life.current : new AbortController()
+    life.current = controller
+    return () => controller.abort()
+  }, [])
 
   const patch = useCallback((name: string, change: (view: ChannelView) => ChannelView) => {
     setViews((shown) => new Map(shown).set(name, change(shown.get(name) ?? { more: false, loading: false })))
@@ -260,9 +272,11 @@ function useChat(readAt: number | undefined) {
 
   const readNewest = useCallback(
     async (name: string) => {
+      const signal = lifeSignal()
       patch(name, (view) => ({ ...view, loading: true }))
       try {
-        const page = await readChannelMessages(name)
+        const page = await readChannelMessages(name, {}, signal)
+        if (signal.aborted) return
         patch(name, (view) => {
           const newestShown = view.messages?.at(-1)?.seq ?? 0
           const oldestRead = page.messages.at(-1)?.seq
@@ -275,17 +289,19 @@ function useChat(readAt: number | undefined) {
           return { messages: mergeMessages(view.messages, page.messages), more: view.more, loading: false }
         })
       } catch (cause) {
+        if (signal.aborted) return
         patch(name, (view) => ({ ...view, loading: false, error: cause instanceof Error ? cause : new Error(String(cause)) }))
       }
     },
-    [patch],
+    [patch, lifeSignal],
   )
 
   const refresh = useCallback(async () => {
     const mine = ++channelsSeq.current
+    const signal = lifeSignal()
     try {
-      const { channels: list } = await readChannels()
-      if (mine !== channelsSeq.current) return
+      const { channels: list } = await readChannels(signal)
+      if (signal.aborted || mine !== channelsSeq.current) return
       setChannels(list)
       setChannelsError(undefined)
       setAbsent(false)
@@ -296,11 +312,11 @@ function useChat(readAt: number | undefined) {
       }
       if (shown !== null) void readNewest(shown)
     } catch (cause) {
-      if (mine !== channelsSeq.current) return
+      if (signal.aborted || mine !== channelsSeq.current) return
       if (cause instanceof FleetAbsentError) setAbsent(true)
       else setChannelsError(cause instanceof Error ? cause : new Error(String(cause)))
     }
-  }, [readNewest])
+  }, [readNewest, lifeSignal])
 
   useEffect(() => {
     void refresh()
@@ -325,11 +341,16 @@ function useChat(readAt: number | undefined) {
     const name = selectedRef.current
     const oldest = name ? viewsRef.current.get(name)?.messages?.[0] : undefined
     if (!name || !oldest) return
+    const signal = lifeSignal()
     patch(name, (view) => ({ ...view, loading: true }))
-    readChannelMessages(name, { before: oldest.seq })
-      .then((page) => patch(name, (view) => ({ messages: mergeMessages(view.messages ?? [], page.messages), more: page.more, loading: false })))
-      .catch((cause: unknown) => patch(name, (view) => ({ ...view, loading: false, error: cause instanceof Error ? cause : new Error(String(cause)) })))
-  }, [patch])
+    readChannelMessages(name, { before: oldest.seq }, signal)
+      .then((page) => {
+        if (!signal.aborted) patch(name, (view) => ({ messages: mergeMessages(view.messages ?? [], page.messages), more: page.more, loading: false }))
+      })
+      .catch((cause: unknown) => {
+        if (!signal.aborted) patch(name, (view) => ({ ...view, loading: false, error: cause instanceof Error ? cause : new Error(String(cause)) }))
+      })
+  }, [patch, lifeSignal])
 
   return { channels, channelsError, absent, selected, view: selected === null ? undefined : views.get(selected), select, older }
 }

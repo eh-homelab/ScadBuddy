@@ -140,7 +140,7 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 					var readTag = PresentNfcV();
 					Task.Run(() => RunNfcV(id, () =>
 					{
-						var (memory, blockSize) = NfcVTag.ReadMemory(readTag);
+						var (memory, blockSize) = NfcVTag.ReadForPlan(readTag);
 						return new JsonObject { ["uid"] = NfcVTag.UidOf(readTag), ["blockSize"] = blockSize, ["memoryHex"] = Convert.ToHexString(memory).ToLowerInvariant() };
 					}));
 					break;
@@ -186,6 +186,14 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		bool reading;
 		Action<Tag>? call;
 		lock (gate) { lastTag = tag; pending = write; reading = scanning; call = callTaps; }
+		// A tap that goes to a device call or a pending write settles an NFC-V tag's kept journal
+		// first, as a scan does in ReadTagFor, so the "Tap the tag again" refusal ends on this tap
+		// (#9555). The scan path settles in ReadTagFor.
+		if ((call is not null || pending is not null) && tag.GetTechList()?.Contains("android.nfc.tech.NfcV") == true)
+		{
+			try { NfcVTag.Settle(tag); }
+			catch (Exception error) { Android.Util.Log.Info("ScadBuddyNfc", $"nfcv journal not settled: {error.GetType().Name}"); }
+		}
 		if (call is not null)
 		{
 			call(tag);

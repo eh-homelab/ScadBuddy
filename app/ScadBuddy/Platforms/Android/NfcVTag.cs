@@ -89,6 +89,26 @@ public static class NfcVTag
 		return ([.. memory], blockSize);
 	}
 
+	/// <summary>
+	/// Refuses the operation while a journal of an earlier write to the tag of
+	/// <paramref name="uidHex"/> is kept (<see cref="NfcVMemory.KeptJournalRefusal"/>).
+	/// </summary>
+	static void RefuseWhileJournalKept(string uidHex)
+	{
+		if (NfcVMemory.KeptJournalRefusal(Preferences.Get(NfcVMemory.JournalKey(uidHex), "")) is { } refusal)
+			throw new NfcVError("InvalidStateError", refusal);
+	}
+
+	/// <summary>
+	/// The page's <c>nfcvRead</c>: <see cref="ReadMemory(Tag)"/>, for core to plan a write from.
+	/// Refused while a journal of an earlier write to the tag is kept.
+	/// </summary>
+	public static (byte[] Memory, int BlockSize) ReadForPlan(Tag tag)
+	{
+		RefuseWhileJournalKept(UidOf(tag));
+		return ReadMemory(tag);
+	}
+
 	/// <summary>The NDEF message in the tag's raw memory; null when it holds none.</summary>
 	public static NdefMessage? ReadNdef(Tag tag)
 	{
@@ -98,7 +118,8 @@ public static class NfcVTag
 	}
 
 	/// <summary>
-	/// Writes a plan: reads the tag's memory, then refuses one <see cref="NfcVMemory.Refusal"/>
+	/// Writes a plan: refuses it while a journal of an earlier write to the tag is kept
+	/// (<see cref="NfcVMemory.KeptJournalRefusal"/>); reads the tag's memory, then refuses one <see cref="NfcVMemory.Refusal"/>
 	/// refuses for that memory, a locked block, or a block that no longer holds its old bytes,
 	/// before any block is written; keeps a journal when more than one block changes; writes each
 	/// block; reads every written block back; drops the journal only when each holds its new
@@ -108,6 +129,7 @@ public static class NfcVTag
 	{
 		var uid = tag.GetId() ?? [];
 		var hex = Convert.ToHexString(uid);
+		RefuseWhileJournalKept(hex);
 		var v = Connect(tag);
 		try
 		{
@@ -177,7 +199,15 @@ public static class NfcVTag
 			if (outcome == JournalOutcome.Torn)
 			{
 				foreach (var w in NfcVMemory.Rollback(journal, now))
-					Send(v, NfcVMemory.Write(uid, w.Block, w.Old));
+				{
+					byte[]? written = null;
+					try { written = Send(v, NfcVMemory.Write(uid, w.Block, w.Old)); }
+					finally
+					{
+						// Logged both when every try was refused and when the last one threw.
+						if (written is null) Android.Util.Log.Warn("ScadBuddyNfc", $"nfcv rollback {hex} block {w.Block} not written");
+					}
+				}
 				// Kept until every block reads back old: the next tap tries again.
 				if (NfcVMemory.Resolve(journal, Now()) != JournalOutcome.NotWritten) return JournalOutcome.StillTorn;
 			}

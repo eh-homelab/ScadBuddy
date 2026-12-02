@@ -275,6 +275,18 @@ public static class NfcVMemory
 		Convert.FromHexString(one["oldHex"]?.GetValue<string>() ?? throw new FormatException("A write has no old bytes.")),
 		Convert.FromHexString(one["newHex"]?.GetValue<string>() ?? throw new FormatException("A write has no new bytes.")));
 
+	/// <summary>
+	/// Why the app refuses a read for a write plan (<c>nfcvRead</c>) or a write while it keeps a
+	/// journal of an earlier write to the tag, or null when it keeps none.
+	/// <paramref name="keptJournal"/> is the Preferences value at the tag's <see cref="JournalKey"/>.
+	/// A plan from a torn tag's memory would replace the journal, the only record of the tag's
+	/// good bytes. The next tap settles the journal first (<c>NfcVTag.Settle</c>).
+	/// </summary>
+	public static string? KeptJournalRefusal(string? keptJournal) =>
+		JournalOf(keptJournal) is null
+			? null
+			: "The tag's last weight write did not end. Tap the tag again so the app can settle it, then try again. Nothing was written.";
+
 	/// <summary>The Preferences key of a UID's journal.</summary>
 	public static string JournalKey(string uidHex) => "scadbuddy.nfcv.journal." + Hex(uidHex).ToUpperInvariant();
 }

@@ -113,7 +113,11 @@ describe('MaterialFinder (#8071)', () => {
     expect(within(tensile).getAllByRole('cell')[0]).toHaveTextContent('48')
     seedEntityProperties(`material:${M.PLA}`, { tensile_strength: 61 })
     await user.click(screen.getByRole('button', { name: 'Read again' }))
-    await waitFor(() => expect(within(within(screen.getByRole('table', { name: 'PLA and PETG compared' })).getByRole('row', { name: /^Tensile strength/ })).getAllByRole('cell')[0]).toHaveTextContent('61'))
+    await waitFor(() => {
+      const reread = screen.getByRole('table', { name: 'PLA and PETG compared' })
+      const row = within(reread).getByRole('row', { name: /^Tensile strength/ })
+      expect(within(row).getAllByRole('cell')[0]).toHaveTextContent('61')
+    })
   })
 
   it('keeps a pick that a filter hides, with a way to unpick it', async () => {
