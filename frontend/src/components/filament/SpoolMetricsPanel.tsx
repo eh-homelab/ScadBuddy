@@ -35,6 +35,7 @@ export function SpoolMetricsPanel({ history, gramsLeft, createdAt }: { history: 
   const money = useMoney()
   const { metrics, window_days: window, type_ams_error: typeError } = history
   const noPrints = `No prints in the last ${window} days`
+  const unpriced = 'The cost service did not answer. Reload to try again'
   const burn = metrics.burn_g_per_day
   // `metrics.burn` divides by the spool's age from `created_at` when that is shorter than the window (at least a day).
   const [now] = useState(() => Date.now())
@@ -81,11 +82,11 @@ export function SpoolMetricsPanel({ history, gramsLeft, createdAt }: { history: 
       note: densityNote,
       also: implied == null && typeDensity != null ? typeSays : null,
     },
-    { label: 'Cost used', value: metrics.cost_used == null ? null : money.format(metrics.cost_used, history.currency), why: 'No cost per kg is set' },
+    { label: 'Cost used', value: metrics.cost_used == null ? null : money.format(metrics.cost_used, history.currency), why: history.value_unknown ? unpriced : 'No cost per kg is set' },
     {
       label: 'Value left',
       value: metrics.value_left == null ? null : money.format(metrics.value_left, history.currency),
-      why: gramsLeft == null ? 'The grams left are not known' : 'No cost per kg is set',
+      why: gramsLeft == null ? 'The grams left are not known' : history.value_unknown ? unpriced : 'No cost per kg is set',
     },
     {
       label: 'Opened',

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { filamentPresetClient } from '../api/filamentPresets.js'
 import type { components } from '../api/schema.js'
 import { labelDraftClient } from '../api/labelDrafts.js'
+import { tagReadClient } from '../api/tagReads.js'
 import { unknownTrayClient } from '../api/unknownTrays.js'
 import { ok } from './call.js'
 import { command } from './command.js'
@@ -132,6 +133,27 @@ async function scanOk<T>(pending: Promise<{ data?: T; error?: unknown; response:
   const reason = typeof problem?.reason === 'string' && SCAN_REASONS.has(problem.reason) ? problem.reason : undefined
   if (!result.response.ok && reason !== undefined) {
     throw new ToolError(`${what} failed (HTTP ${status}, ${reason}).`, status, typeof problem?.detail === 'string' ? problem.detail : undefined, reason)
+  }
+  return ok(Promise.resolve(result), what)
+}
+
+/** The read history's problem codes (`tools/go/core/internal/tagreads/history.go`), #8271. */
+const TAG_READ_CODES = new Set(['tag_not_found', 'tag_read_not_found', 'store_not_configured'])
+
+/**
+ * #8271: a read history route's answer, or a ToolError whose summary names the route's code. A 404
+ * with no code is Python's: this server's core does not serve the read history yet.
+ */
+async function tagReadOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
+  const result = await pending
+  const status = result.response.status
+  const problem = result.error as { code?: unknown; detail?: unknown } | undefined
+  if (status === 404 && typeof problem?.code !== 'string') {
+    throw new ToolError(`${what} failed (HTTP 404): this server does not serve the read history yet (core area filament-tag-reads)`, status)
+  }
+  const code = typeof problem?.code === 'string' && TAG_READ_CODES.has(problem.code) ? problem.code : undefined
+  if (!result.response.ok && code !== undefined) {
+    throw new ToolError(`${what} failed (HTTP ${status}, ${code}).`, status, typeof problem?.detail === 'string' ? problem.detail : undefined, code)
   }
   return ok(Promise.resolve(result), what)
 }
@@ -1478,6 +1500,40 @@ const tools: Tool[] = [
   }),
 
   defineTool({
+    name: 'filament_tag_reads',
+    label: 'Read a spool tag’s scans',
+    description:
+      "A tag's scans (#8271): each time a phone, the ScadBuddy app or an agent read the tag. Give `tag_id` for the tag's " +
+      'reads, newest first: up to `limit` (default 20, at most 200); pass the last `id` as `before` for the next page. ' +
+      "Give `read_id` (an `id` from that list, or a tag read's `tag_read_id`) for one read with `decoded`, the fields " +
+      "the server decoded from a Bambu tag's MIFARE blocks. Each read has `at`, `source` (`phone`, `app`, `agent`, " +
+      "`ams`), `actor`, `uid`, `tray_uuid`, `records` (NDEF), `dump_key` (a MIFARE read's raw dump), `image` (the " +
+      'photo taken with the read, `{key, media_type}`) and `location` (`{lat, lon, accuracy_m, at}`). This tool never ' +
+      'sees a photo or a place: `withheld` true means the read has one, which only the person who made it sees. 404 `tag_not_found`, ' +
+      '`tag_read_not_found`. Reads ScadBuddy only.',
+    input: z.object({
+      tag_id: z.string().uuid().optional().describe("A tag's `id` from filament_tag_list: list its reads"),
+      read_id: z.string().uuid().optional().describe("A read's `id`: get that one read"),
+      limit: z.number().int().min(1).max(200).default(20),
+      before: z.string().uuid().optional().describe('A read id: return the reads older than it'),
+    }),
+    risk: 'read',
+    source: 'NDEF records and MIFARE blocks read from a physical tag, which anyone holding the tag could have written',
+    // Go's routes (`tools/go/core/internal/tagreads/history.go`), which Python's OpenAPI lacks.
+    routes: [],
+    handler: async ({ tag_id, read_id, limit, before }, { backend }) => {
+      if ((tag_id === undefined) === (read_id === undefined)) throw new ToolError('Give `tag_id` or `read_id`, not both and not neither.')
+      const client = tagReadClient(backend)
+      if (read_id !== undefined) {
+        return json(await tagReadOk(client.GET('/api/v1/filament/tag-reads/{id}', { params: { path: { id: read_id } } }), `read tag read ${read_id}`))
+      }
+      const id = tag_id as string
+      const query = before === undefined ? { limit } : { limit, before }
+      return json(await tagReadOk(client.GET('/api/v1/filament/tags/{id}/reads', { params: { path: { id }, query } }), `list the reads of tag ${id}`))
+    },
+  }),
+
+  defineTool({
     name: 'filament_ledger_list',
     label: 'Read the filament ledger',
     description:
@@ -1511,8 +1567,9 @@ const tools: Tool[] = [
     name: 'filament_summary',
     label: 'Summarise the filament inventory',
     description:
-      "The unarchived spools in total: their number, grams left, the value of those grams at each spool's cost " +
-      'per kg (`null` when none has a cost), the stock by material, how many sit in an AMS tray, how many are ' +
+      "The unarchived spools in total: their number, grams left, the value of those grams at " +
+      "Go's cost (the spool's own cost per kg above 0, else its type's, else the default cost per kg); `null` when none has a cost, or when `value_unknown` is true (the cost service did not answer; never estimate one). " +
+      'The summary also gives the stock by material, how many sit in an AMS tray, how many are ' +
       'low on stock, and how many still need a type.',
     input: z.object({}),
     risk: 'read',
@@ -1567,7 +1624,7 @@ const tools: Tool[] = [
     name: 'filament_metrics',
     label: 'Read stock, consumption and waste',
     description:
-      "The unarchived spools' stock (spools, grams left, value) by `dimension`, the grams used and wasted " +
+      "The unarchived spools' stock (spools, grams left, value at Go's cost, `null` with `value_unknown` true: never estimate one) by `dimension`, the grams used and wasted " +
       '(`wasted_g`: failed and cancelled plates) per `bucket` and dimension, and the waste by material, type and ' +
       'printer. Filament thrown away off the printer (an archive, a box replacement) is apart: `non_print_waste_g` ' +
       'is its total and `non_print_waste` its rows by material and type. It is in no `used_g` or `wasted_g`. ' +
@@ -1598,7 +1655,7 @@ const tools: Tool[] = [
     description:
       "Per material number (a spool type's `code`, which Bambuddy calls `material_number`, case folded; " +
       '`key` null for untyped spools): every type of that code with `archived`, the unarchived spools, their ' +
-      "grams left and value at cost (in `currency`, the shop's), and `used_g` and `wasted_g`, the plates' " +
+      "grams left and value at Go's cost (the spool's own cost per kg above 0, else its type's, else the default cost per kg) (in `currency`, the shop's; `null` when none has a cost, or when `value_unknown` is true: never estimate one), and `used_g` and `wasted_g`, the plates' " +
       'grams from `since` to `until` counted as `filament_metrics` counts consumption. `since` and `until` ' +
       'are dates (`YYYY-MM-DD`), both included; default the 180 days before today. 422 when `since` is ' +
       'after `until` or the range is over 1096 days.',

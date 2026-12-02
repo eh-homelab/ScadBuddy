@@ -107,6 +107,11 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'front_door_people',
     // #9412 — who besides a person signed in themselves passes core's fleet person routes (none by default).
     'person_routes_also_allow',
+    // #9413 — fleetd's tmux: /remote-control after a rotation, start and type (stored only, off by default).
+    'fleet_remote_control_after_rotation',
+    'fleet_tmux_spawn',
+    'fleet_tmux_send',
+    'fleet_tmux_any_person',
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
   uploads: ['asset_fetch_domains'],
@@ -264,6 +269,10 @@ export function baseline(settings: Settings, name: FieldName): string {
   if (name === 'fleet_capture_logins') return settings.fleet_capture_logins === true ? 'true' : 'false'
   if (name === 'fleet_forget_any_machine') return settings.fleet_forget_any_machine === true ? 'true' : 'false'
   if (name === 'fleet_rescan_any_machine') return settings.fleet_rescan_any_machine === true ? 'true' : 'false'
+  if (name === 'fleet_remote_control_after_rotation') return settings.fleet_remote_control_after_rotation === true ? 'true' : 'false'
+  if (name === 'fleet_tmux_spawn') return settings.fleet_tmux_spawn === true ? 'true' : 'false'
+  if (name === 'fleet_tmux_send') return settings.fleet_tmux_send === true ? 'true' : 'false'
+  if (name === 'fleet_tmux_any_person') return settings.fleet_tmux_any_person === true ? 'true' : 'false'
   // #7156 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_auto_add_unknown_rfid') return settings.filament_auto_add_unknown_rfid === false ? 'false' : 'true'
   if (name === 'flow_answerers') return answerersValue(settings.flow_answerers ?? [])
@@ -317,6 +326,10 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'fleet_forget_any_machine' ||
     name === 'fleet_rescan_any_machine' ||
     name === 'front_door_identity' ||
+    name === 'fleet_remote_control_after_rotation' ||
+    name === 'fleet_tmux_spawn' ||
+    name === 'fleet_tmux_send' ||
+    name === 'fleet_tmux_any_person' ||
     name === 'device_task_answers'
   )
     return raw === 'true'

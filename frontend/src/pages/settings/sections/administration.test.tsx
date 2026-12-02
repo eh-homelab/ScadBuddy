@@ -275,6 +275,25 @@ describe('Administration activity settings', () => {
     await waitFor(() => expect(within(region()).getByText('user:https://idp.example#alice')).toBeInTheDocument())
   })
 
+  it.each([
+    ['fleet_remote_control_after_rotation', /Type \/remote-control after a login rotation/],
+    ['fleet_tmux_spawn', /start fleet tmux sessions/],
+    ['fleet_tmux_send', /type into fleet tmux sessions/],
+    ['fleet_tmux_any_person', /use any fleet machine's tmux/],
+  ] as const)('saves the tmux switch %s; off by default (#9413)', async (name, label) => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    const toggle = within(region()).getByRole('switch', { name: label })
+    expect(toggle).not.toBeChecked()
+
+    await user.click(toggle)
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({ [name]: true })
+    await waitFor(async () => expect((await api.getSettings())[name]).toBe(true))
+  })
+
   it('keeps the retention fields under Advanced', async () => {
     renderSettingsSection(<Administration />)
     await loaded()

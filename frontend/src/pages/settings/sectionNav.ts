@@ -41,11 +41,17 @@ export function sectionInView(pane: HTMLElement, nav: HTMLElement | null, ids: r
   return current ?? ids[0] ?? null
 }
 
-/** Shows section `id` in the pane, and focuses its heading with `focus`; false when it is not there. */
+/**
+ * Shows section `id` in the pane, and focuses its heading with `focus`; false when it is not there.
+ * When focus already sits on a control inside the section (a search hit's), the pane follows that
+ * control, not the section's top.
+ */
 function showSection(pane: HTMLElement | null, nav: HTMLElement | null, id: string, focus: boolean): boolean {
   const target = document.getElementById(id)
   if (!pane || !target) return false
-  scrollPaneTo(pane, nav, target)
+  const active = document.activeElement
+  const inside = active instanceof HTMLElement && active !== target && target.contains(active) && active.id !== `${id}-heading`
+  scrollPaneTo(pane, nav, inside && !focus ? active : target)
   if (focus) document.getElementById(`${id}-heading`)?.focus({ preventScroll: true })
   return true
 }

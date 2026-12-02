@@ -304,7 +304,8 @@ def test_type_burn_is_the_union_of_its_spools() -> None:
 def _metrics(events: list[SpoolEvent], **over: Any) -> Any:
     values: dict[str, Any] = {
         "grams_left": None,
-        "cost_per_kg": None,
+        "cost_used": None,
+        "value_left": None,
         "created_at": days(30),
         "last_used_at": None,
         "hours_outside_dry": 0.0,
@@ -331,9 +332,12 @@ def test_a_bare_spool_has_no_metrics() -> None:
     assert metrics.series([], None, weight_locked=False, label_weight_g=1000) == []
 
 
-def test_cost_used_and_value_left() -> None:
+def test_cost_used_and_value_left_are_gos_to_the_cent() -> None:
+    """#9301: Go's costs, rounded to the cent once here."""
     events = [bb_end(days(2), 200, "a"), bb_end(days(1), 50, "b", "failed")]
-    found = _metrics(events, grams_left=750.0, cost_per_kg=Decimal("24.0000"))
+    found = _metrics(
+        events, grams_left=750.0, cost_used=Decimal("6.0049"), value_left=Decimal("18.0050")
+    )
     assert found.cost_used == Decimal("6.00")
     assert found.value_left == Decimal("18.00")
     assert (found.used_g, found.prints, found.grams_per_print) == (250.0, 2, 125.0)

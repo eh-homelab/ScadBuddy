@@ -277,6 +277,11 @@ class SettingsView(BaseModel):
     person_routes_also_allow: list[PersonAlso] = Field(default_factory=list)
     #: #9453: the principal an anonymous caller acts as on core's fleet routes; ``None``: none.
     person_routes_anonymous_as: str | None = None
+    #: #9413: the fleet's tmux switches, each off by default.
+    fleet_remote_control_after_rotation: bool = False
+    fleet_tmux_spawn: bool = False
+    fleet_tmux_send: bool = False
+    fleet_tmux_any_person: bool = False
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     last_project_id: int | None = None
@@ -603,6 +608,10 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         front_door_people=stored.front_door_people or [],
         person_routes_also_allow=stored.person_routes_also_allow or [],
         person_routes_anonymous_as=stored.person_routes_anonymous_as,
+        fleet_remote_control_after_rotation=stored.fleet_remote_control_after_rotation,
+        fleet_tmux_spawn=stored.fleet_tmux_spawn,
+        fleet_tmux_send=stored.fleet_tmux_send,
+        fleet_tmux_any_person=stored.fleet_tmux_any_person,
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
         last_project_id=stored.last_project_id,
@@ -964,6 +973,16 @@ LABEL_PRINTER = frozenset({"filament_label_server_url"})
 #: Who may read a kept payment webhook delivery (#8675): a person's to change, so that no
 #: agent widens its own access to a payer's details.
 WEBHOOK_READERS = frozenset({"payment_webhook_readers"})
+#: The fleet's tmux switches (#9413): a send types a person's text into a machine's terminal,
+#: so they are a person's to change, and no agent turns them on for itself.
+FLEET_TMUX = frozenset(
+    {
+        "fleet_remote_control_after_rotation",
+        "fleet_tmux_spawn",
+        "fleet_tmux_send",
+        "fleet_tmux_any_person",
+    }
+)
 
 
 def _label_printer_by_a_person(patch: SettingsPatch) -> None:
@@ -974,6 +993,13 @@ def _label_printer_by_a_person(patch: SettingsPatch) -> None:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "Only a person changes the label print server: " + ", ".join(sorted(touched)),
+            type_=PERSON_ONLY,
+        )
+    tmux = (patch.model_fields_set | set(patch.reset)) & FLEET_TMUX
+    if tmux and not by_a_person():
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "Only a person changes the fleet's tmux switches: " + ", ".join(sorted(tmux)),
             type_=PERSON_ONLY,
         )
     readers = (patch.model_fields_set | set(patch.reset)) & WEBHOOK_READERS

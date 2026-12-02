@@ -601,6 +601,16 @@ func TestAUsesCostRoundsOnceHalfEven(t *testing.T) {
 	wantCost(t, f.cost(Query{SpoolIDs: []string{id}, Grams: grams("0.15")}), "0.0002")
 }
 
+func TestAUsesCostIsFromTheUnroundedCostPerKg(t *testing.T) {
+	f := newFixture(t)
+	// The default cost has more than 4 places: 25.00005 shows as 25.0000 (half to even),
+	// but 3000 g cost 75.00015, to the even 75.0002, not 3 × 25.0000.
+	f.setting(SettingDefaultCost, `"25.00005"`)
+	a := f.cost(Query{SpoolIDs: []string{f.spool(f.spoolType(nil), nil, 800)}, Grams: grams("3000")})
+	want(t, a, "25.0000", "default", 1)
+	wantCost(t, a, "75.0002")
+}
+
 func TestAnArchivedSpoolsUseIsPriced(t *testing.T) {
 	f := newFixture(t)
 	id := f.spool(f.spoolType(nil), "20", 0)

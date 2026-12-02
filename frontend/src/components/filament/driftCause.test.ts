@@ -116,6 +116,7 @@ const history = (events: SpoolEvent[], over: Partial<SpoolHistory['metrics']> = 
   type_ams_error: null,
   currency: 'USD',
   window_days: 30,
+  value_unknown: false,
 })
 
 describe('the anchor a weighing was compared with (#7685)', () => {

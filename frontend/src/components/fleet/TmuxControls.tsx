@@ -1,0 +1,377 @@
+import { useEffect, useId, useState } from 'react'
+import { KeyboardIcon, RadioTowerIcon, SquareTerminalIcon } from 'lucide-react'
+import { USER_ONLY } from '../../agent/dom'
+import { sendFleetText, spawnFleetSession, type RemoteControlResult, type TmuxCommand } from '../../api/fleetTmux'
+import { formatFullTime, timeAgo } from '../../lib/format'
+import { Spinner } from '../ui/spinner'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Label } from '@/components/ui/label'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { Textarea } from '@/components/ui/textarea'
+import { cn } from '@/lib/utils'
+
+/** The most characters a send types: core's `sendTextMax`. */
+export const SEND_TEXT_MAX = 8000
+
+/** Why a command did not run, by the reason code fleetd reported (`tools/go/fleetd/internal/tmuxcmd`) or core's claim wrote (`tools/go/core/internal/fleet/tmux.go` `claim`). */
+const REASON_TEXT: Record<string, string> = {
+  'not-in-tmux': 'the session is not in a tmux pane',
+  'pane-gone': 'the tmux pane is gone',
+  'no-tmux': 'tmux is not installed on the machine',
+  'name-taken': 'a tmux session of that name already runs',
+  'tmux-failed': 'tmux refused the command',
+  'session-not-live': 'the session is no longer running',
+  'outside-home': 'the directory is outside the home directory or is gone',
+  'no-claude': 'Claude Code is not installed on the machine',
+  'tmux-off': 'tmux commands are off on the machine or in Settings',
+  'tmux-not-allowed': 'the person who asked may no longer give this machine tmux commands',
+}
+
+/** A command's state as a short sentence, and the tone it shows in. */
+export function commandText(command: TmuxCommand): { text: string; tone: 'quiet' | 'ok' | 'warn' } {
+  const what = command.kind === 'spawn' ? `Session ${command.tmux_session ?? ''}`.trim() : `${command.text_length ?? 0} characters`
+  switch (command.state) {
+    case 'pending':
+      return { text: `${what}: waiting for fleetd`, tone: 'quiet' }
+    case 'claimed':
+      return { text: `${what}: fleetd is on it`, tone: 'quiet' }
+    case 'done':
+      return { text: command.kind === 'spawn' ? `${what} started` : `Typed ${what}`, tone: 'ok' }
+    case 'expired':
+      return { text: `${what}: fleetd did not take it in 5 minutes`, tone: 'warn' }
+    case 'lost':
+      return { text: `${what}: fleetd took it and sent no result`, tone: 'warn' }
+    default: {
+      const reason = command.reason ? (REASON_TEXT[command.reason] ?? command.reason) : 'no reason given'
+      return { text: `${what}: not done, ${reason}`, tone: 'warn' }
+    }
+  }
+}
+
+/** Whether fleetd may still answer the command. */
+export const isOpen = (command: TmuxCommand) => command.state === 'pending' || command.state === 'claimed'
+
+function CommandStatus({ command }: { command: TmuxCommand | undefined }) {
+  if (!command) return null
+  const { text, tone } = commandText(command)
+  return (
+    <p role="status" className={cn('px-2 text-xs', tone === 'warn' ? 'text-warn' : tone === 'ok' ? 'text-ok' : 'text-muted-foreground')}>
+      <span title={formatFullTime(Date.parse(command.requested_at))}>{text}</span>
+      {tone === 'quiet' && <span className="text-muted-foreground">, asked {timeAgo(command.requested_at)}</span>}
+    </p>
+  )
+}
+
+const failure = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
+
+/**
+ * "New session" under a machine: asks its fleetd to start Claude Code in a detached tmux session
+ * in one of the machine's known directories. There is no free path: core takes only a directory a
+ * session of the machine reported, and fleetd only one under its home.
+ */
+export function NewSessionControl({
+  hostname,
+  machineId,
+  dirs,
+  last,
+  onCommand,
+}: {
+  hostname: string
+  machineId: string
+  dirs: readonly string[]
+  last: TmuxCommand | undefined
+  onCommand: (command: TmuxCommand) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [dir, setDir] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const id = useId()
+
+  useEffect(() => {
+    if (open) {
+      setDir(dirs[0] ?? '')
+      setError(undefined)
+    }
+  }, [open, dirs])
+
+  const start = () => {
+    setBusy(true)
+    setError(undefined)
+    spawnFleetSession(machineId, dir)
+      .then((command) => {
+        onCommand(command)
+        setOpen(false)
+      })
+      .catch((cause: unknown) => setError(failure(cause)))
+      .finally(() => setBusy(false))
+  }
+
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-0.5">
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        aria-label={`New session on ${hostname}`}
+        onClick={() => setOpen(true)}
+        className="text-muted-foreground hover:text-foreground"
+        {...USER_ONLY}
+      >
+        <SquareTerminalIcon aria-hidden="true" />
+        New session
+      </Button>
+      <CommandStatus command={last} />
+      <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
+        <DialogContent className="sm:max-w-xl" {...USER_ONLY}>
+          <DialogHeader>
+            <DialogTitle>New session on {hostname}</DialogTitle>
+            <DialogDescription>
+              fleetd starts Claude Code in a new tmux session in the folder you pick. It stays open, and you can type into it from this page or attach to it on
+              the machine.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            id={`${id}-form`}
+            onSubmit={(event) => {
+              event.preventDefault()
+              start()
+            }}
+          >
+            <fieldset className="flex flex-col gap-2">
+              <legend className="mb-2 text-sm font-medium">Folder</legend>
+              <RadioGroup value={dir} onValueChange={setDir} className="max-h-72 gap-0 overflow-y-auto rounded-md border border-line">
+                {dirs.map((path, index) => (
+                  <Label
+                    key={path}
+                    htmlFor={`${id}-dir-${index}`}
+                    className="flex cursor-pointer items-center gap-3 border-b border-line px-3 py-2 font-normal last:border-b-0 has-[[data-state=checked]]:bg-surface-2"
+                  >
+                    <RadioGroupItem id={`${id}-dir-${index}`} value={path} />
+                    <span className="font-mono text-[0.8125rem] break-all">{path}</span>
+                  </Label>
+                ))}
+              </RadioGroup>
+            </fieldset>
+          </form>
+          {error && (
+            <p role="alert" className="text-sm text-warn">
+              {error}
+            </p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form={`${id}-form`} disabled={busy || !dir} aria-busy={busy}>
+              {busy && <Spinner />}
+              Start session
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+/** Why a text cannot be sent, as core's `SendTextProblem` says, or undefined. */
+export function sendTextProblem(text: string): string | undefined {
+  if (text.trim() === '') return undefined
+  if (text.length > SEND_TEXT_MAX) return `The text is longer than ${SEND_TEXT_MAX} characters.`
+  for (const char of text) {
+    if (char === '\n' || char === '\t') continue
+    const code = char.codePointAt(0) ?? 0
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return 'The text holds a control character. Only new lines and tabs are allowed.'
+  }
+  return undefined
+}
+
+/**
+ * "Type" on a live session in a tmux pane: fleetd types the text into the pane and presses Enter,
+ * as a person at the keyboard would. Core keeps only the text's length and hash.
+ */
+export function SendControl({
+  label,
+  hostname,
+  sessionId,
+  machineId,
+  last,
+  onCommand,
+}: {
+  label: string
+  hostname: string
+  sessionId: string
+  machineId: string
+  last: TmuxCommand | undefined
+  onCommand: (command: TmuxCommand) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const id = useId()
+  const problem = sendTextProblem(text)
+
+  const send = () => {
+    setBusy(true)
+    setError(undefined)
+    sendFleetText(sessionId, machineId, text)
+      .then((command) => {
+        onCommand(command)
+        setText('')
+        setOpen(false)
+      })
+      .catch((cause: unknown) => setError(failure(cause)))
+      .finally(() => setBusy(false))
+  }
+
+  return (
+    <span className="inline-flex flex-col items-end">
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        aria-label={`Type into session ${label} on ${hostname}`}
+        onClick={() => {
+          setError(undefined)
+          setOpen(true)
+        }}
+        className="text-muted-foreground hover:text-foreground"
+        {...USER_ONLY}
+      >
+        <KeyboardIcon aria-hidden="true" />
+        Type
+      </Button>
+      <CommandStatus command={last} />
+      <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
+        <DialogContent className="sm:max-w-xl" {...USER_ONLY}>
+          <DialogHeader>
+            <DialogTitle>
+              Type into <span className="font-mono">{label}</span> on {hostname}
+            </DialogTitle>
+            <DialogDescription>fleetd types this into the session's tmux pane and presses Enter. The session reads it as if you typed it.</DialogDescription>
+          </DialogHeader>
+          <form
+            id={`${id}-form`}
+            onSubmit={(event) => {
+              event.preventDefault()
+              send()
+            }}
+            className="flex flex-col gap-2"
+          >
+            <Label htmlFor={`${id}-text`}>Text</Label>
+            <Textarea
+              id={`${id}-text`}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              rows={6}
+              className="font-mono text-[0.8125rem]"
+              aria-invalid={problem !== undefined}
+              aria-describedby={`${id}-hint`}
+            />
+            <p id={`${id}-hint`} className={cn('text-xs', problem ? 'text-warn' : 'text-muted-foreground')}>
+              {problem ?? `${text.length} of ${SEND_TEXT_MAX} characters. A slash command such as /remote-control works too.`}
+            </p>
+          </form>
+          {error && (
+            <p role="alert" className="text-sm text-warn">
+              {error}
+            </p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form={`${id}-form`} disabled={busy || text.trim() === '' || problem !== undefined} aria-busy={busy}>
+              {busy && <Spinner />}
+              Send
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </span>
+  )
+}
+
+/** The text "Start Remote Control" types: Claude Code's `/remote-control` (alias `/rc`), as fleetd types it after a rotation. */
+const REMOTE_CONTROL_TEXT = '/remote-control'
+
+/**
+ * "Start Remote Control" on a live session in a tmux pane: the same send as "Type", with the text
+ * `/remote-control`, so it takes the send's setting, person rule and audit.
+ */
+export function RemoteControlControl({
+  label,
+  hostname,
+  sessionId,
+  machineId,
+  onCommand,
+}: {
+  label: string
+  hostname: string
+  sessionId: string
+  machineId: string
+  onCommand: (command: TmuxCommand) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const start = () => {
+    setBusy(true)
+    setError(undefined)
+    sendFleetText(sessionId, machineId, REMOTE_CONTROL_TEXT)
+      .then(onCommand)
+      .catch((cause: unknown) => setError(failure(cause)))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <span className="inline-flex flex-col items-start">
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        aria-label={`Start Remote Control in session ${label} on ${hostname}`}
+        disabled={busy}
+        aria-busy={busy}
+        onClick={start}
+        className="text-muted-foreground hover:text-foreground"
+        {...USER_ONLY}
+      >
+        {busy ? <Spinner /> : <RadioTowerIcon aria-hidden="true" />}
+        Start Remote Control
+      </Button>
+      {error && (
+        <p role="alert" className="px-2 text-xs text-warn">
+          {error}
+        </p>
+      )}
+    </span>
+  )
+}
+
+/** The words on a rotation's Remote Control chip. */
+export const REMOTE_CONTROL_LABEL: Record<string, string> = {
+  sent: 'Remote Control typed',
+  'not-in-tmux': 'Not in tmux',
+  failed: 'Remote Control failed',
+}
+
+/** fleetd's `/remote-control` results after one rotation, one chip per session. */
+export function RemoteControlChips({ results, handles }: { results: readonly RemoteControlResult[]; handles: ReadonlyMap<string, string> }) {
+  if (results.length === 0) return null
+  return (
+    <ul aria-label="Remote Control" className="flex flex-wrap gap-1.5">
+      {results.map((result) => (
+        <li
+          key={result.session_id}
+          className={cn(
+            'rounded-md border border-dashed px-2 py-0.5 text-xs',
+            result.result === 'sent' ? 'border-ok/50 text-ok' : result.result === 'failed' ? 'border-warn/50 text-warn' : 'border-line text-muted-foreground',
+          )}
+        >
+          <span className="font-mono">{handles.get(result.session_id) ?? result.session_id.slice(0, 8)}</span> {REMOTE_CONTROL_LABEL[result.result] ?? result.result}
+        </li>
+      ))}
+    </ul>
+  )
+}

@@ -7,6 +7,10 @@ The spools come from `FilamentSpoolStore.list` with the archived ones (their eff
 values, catalog names and ``hours_outside_dry``; an archived spool's plates still count
 as consumption), and their plates from `ledger.plate_events` (plan Decision 20's index).
 A burn of 0 or less is no forecast: no day count or empty day is divided out of it.
+
+A value (a spool's value left and cost used, a stock row's value) is Go's
+(`filament/values.py`): each read asks Go once, through the ``prices`` its route makes, and
+says ``value_unknown`` when Go did not answer.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from scadbuddy.filament import ledger, metrics
 from scadbuddy.filament import metrics_models as mm
 from scadbuddy.filament import models as m
 from scadbuddy.filament.spools import FilamentSpoolStore
+from scadbuddy.filament.values import SpoolPrices, add, ask, spool_values, use_query
 
 Conn = Connection[DictRow]
 Row = Mapping[str, Any]
@@ -59,14 +64,12 @@ class MetricsSettings:
     """The settings the metrics read, as one read of them: the burn window
     (``filament_burn_window_days``), a type's lead time and safety margin when it names
     none (``filament_lead_time_days``, ``filament_safety_margin_days``), the shop's
-    ``orders_currency`` and the cost per kg of a spool and type that name none
-    (``filament_default_cost_per_kg``, as the summary values it)."""
+    ``orders_currency``."""
 
     window_days: int = _default("filament_burn_window_days")
     lead_time_days: int = _default("filament_lead_time_days")
     safety_margin_days: int = _default("filament_safety_margin_days")
     currency: str = _default("orders_currency")
-    default_cost_per_kg: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -137,9 +140,11 @@ class MetricsStore:
 
     # -- one spool ----------------------------------------------------------------------
 
-    def history(self, spool_id: UUID) -> mm.SpoolHistory | None:
+    def history(self, spool_id: UUID, prices: SpoolPrices | None = None) -> mm.SpoolHistory | None:
         """The spool's timeline (newest first, with its order and BB print links), its
-        grams series, its metrics and its type's AMS error; ``None`` for no such spool."""
+        grams series, its metrics and its type's AMS error; ``None`` for no such spool. Its
+        cost used and value left are Go's cost of the grams of its plates and of its grams
+        left, from one call (none is asked for 0 g or less, which cost 0)."""
         settings = self._settings()
         spool = self._spools.get(spool_id)
         if spool is None:
@@ -149,9 +154,8 @@ class MetricsStore:
             events = ledger.events(conn, spool_id)
             orders = _orders(conn, events)
             type_error = None if spool.type_id is None else _type_ams_error(conn, spool.type_id)
-        cost = spool.effective.cost_per_kg
-        if cost is None:
-            cost = settings.default_cost_per_kg
+        used = metrics.used_grams(events)
+        cost_used, value_left, unknown = _history_costs(prices, spool, used)
         label = spool.effective.label_weight_g
         return mm.SpoolHistory(
             events=[
@@ -164,7 +168,8 @@ class MetricsStore:
             metrics=metrics.spool_metrics(
                 events,
                 grams_left=spool.grams_left,
-                cost_per_kg=cost,
+                cost_used=cost_used,
+                value_left=value_left,
                 created_at=spool.created_at,
                 last_used_at=spool.last_used_at,
                 hours_outside_dry=spool.hours_outside_dry,
@@ -177,6 +182,7 @@ class MetricsStore:
             type_ams_error=type_error,
             currency=settings.currency,
             window_days=settings.window_days,
+            value_unknown=unknown,
         )
 
     # -- the inventory ------------------------------------------------------------------
@@ -209,22 +215,26 @@ class MetricsStore:
         )
 
     def inventory(
-        self, dimension: mm.Dimension, bucket: mm.Bucket, since: date, until: date
+        self,
+        dimension: mm.Dimension,
+        bucket: mm.Bucket,
+        since: date,
+        until: date,
+        prices: SpoolPrices | None = None,
     ) -> mm.InventoryMetrics:
         """Stock now by ``dimension``; the consumption of the plates that ended from
         ``since`` to ``until`` (UTC days, both included) by ``bucket`` and ``dimension``;
         their waste by material, type and printer."""
         settings = self._settings()
         read = self._read()
+        values = spool_values(prices, read.stocked())
         stock: dict[str | None, list[Any]] = {}
         for spool in read.stocked():
             key, label = _key(read, spool, dimension)
             row = stock.setdefault(key, [label, 0, 0.0, None])
             row[1] += 1
             row[2] += spool.grams_left or 0.0
-            value = _value(spool, settings.default_cost_per_kg)
-            if value is not None:
-                row[3] = (row[3] or Decimal(0)) + value
+            row[3] = add(row[3], values.of(spool))
         used: dict[tuple[date, str | None], list[Any]] = {}
         waste: dict[tuple[mm.WasteDimension, str | None], list[Any]] = {}
         for spool in read.spools:
@@ -258,6 +268,7 @@ class MetricsStore:
                     dumped.setdefault((name, key), [label, 0.0])[1] += grams
         return mm.InventoryMetrics(
             currency=settings.currency,
+            value_unknown=values.unknown,
             dimension=dimension,
             bucket=bucket,
             since=since,
@@ -300,13 +311,16 @@ class MetricsStore:
             ),
         )
 
-    def material_numbers(self, since: date, until: date) -> mm.MaterialNumberStats:
+    def material_numbers(
+        self, since: date, until: date, prices: SpoolPrices | None = None
+    ) -> mm.MaterialNumberStats:
         """Stock now and the plates that ended from ``since`` to ``until`` (UTC days, both
         included) by material number: the spool's type's code, case folded, archived types
         of the code in it (#7152, R-7152-5 to R-7152-8). A key is listed when it has a spool
         in stock or a plate in the range."""
         settings = self._settings()
         read = self._read()
+        values = spool_values(prices, read.stocked())
         by_key: dict[str | None, list[Any]] = {}
         for spool in read.spools:
             row = None if spool.type_id is None else read.types.get(spool.type_id)
@@ -317,9 +331,7 @@ class MetricsStore:
                 found[0] += 1
                 found[1] += spool.grams_left or 0.0
                 found[5] = True
-                value = _value(spool, settings.default_cost_per_kg)
-                if value is not None:
-                    found[4] = (found[4] or Decimal(0)) + value
+                found[4] = add(found[4], values.of(spool))
             for plate in read.plates.get(spool.id, []):
                 if since <= plate.at.astimezone(UTC).date() <= until:
                     found[2] += plate.grams
@@ -352,26 +364,27 @@ class MetricsStore:
             )
         return mm.MaterialNumberStats(
             currency=settings.currency,
+            value_unknown=values.unknown,
             since=since,
             until=until,
             rows=sorted(rows, key=lambda r: (r.key is None, -r.grams_left, r.label.upper())),
         )
 
-    def snapshot(self) -> mm.Snapshot:
-        """What the gauges read now, by raw catalog name (`Snapshot`)."""
+    def snapshot(self, prices: SpoolPrices | None = None) -> mm.Snapshot:
+        """What the gauges read now, by raw catalog name (`Snapshot`). When Go did not
+        answer, no stock row has a value."""
         settings = self._settings()
         read = self._read()
         now = datetime.now(UTC)
         stocked = read.stocked()
+        values = spool_values(prices, stocked)
         stock: dict[tuple[str | None, str | None, str | None], list[Any]] = {}
         for spool in stocked:
             labels = (spool.names.material, spool.names.brand, read.kinds.get(spool.id))
             row = stock.setdefault(labels, [0, 0.0, None])
             row[0] += 1
             row[1] += spool.grams_left or 0.0
-            value = _value(spool, settings.default_cost_per_kg)
-            if value is not None:
-                row[2] = (row[2] or Decimal(0)) + value
+            row[2] = add(row[2], values.of(spool))
         used: dict[tuple[str | None, mm.Outcome], float] = defaultdict(float)
         by_material: dict[str | None, list[m.Spool]] = defaultdict(list)
         for spool in read.spools:
@@ -463,14 +476,31 @@ class MetricsStore:
         )
 
 
-def _value(spool: m.Spool, default_cost: Decimal | None) -> Decimal | None:
-    """The spool's grams left at its effective cost per kg, else the default's."""
-    cost = spool.effective.cost_per_kg
-    if cost is None:
-        cost = default_cost
-    if cost is None or spool.grams_left is None:
-        return None
-    return Decimal(str(spool.grams_left)) / 1000 * cost
+def _history_costs(
+    prices: SpoolPrices | None, spool: m.Spool, used: float
+) -> tuple[Decimal | None, Decimal | None, bool]:
+    """Go's cost of ``used`` grams of ``spool`` and of its grams left, and whether Go did
+    not answer, from one call. Grams of 0 or less cost 0 and are not asked; grams that are
+    not known or not finite have no cost."""
+    wanted = {"used": used, "left": spool.grams_left}
+    keys, queries = [], []
+    for key, grams in wanted.items():
+        query = None if grams is None or grams <= 0 else use_query(spool.id, grams)
+        if query is not None:
+            keys.append(key)
+            queries.append(query)
+    answers = ask(prices, queries)
+    if answers is None:
+        return None, None, True
+    costs = {key: answer.cost for key, answer in zip(keys, answers, strict=True)}
+
+    def cost(key: str) -> Decimal | None:
+        grams = wanted[key]
+        if grams is None or not isfinite(grams):
+            return None
+        return Decimal(0) if grams <= 0 else costs.get(key)
+
+    return cost("used"), cost("left"), False
 
 
 def _key(read: _Read, spool: m.Spool, dimension: str) -> tuple[str | None, str]:

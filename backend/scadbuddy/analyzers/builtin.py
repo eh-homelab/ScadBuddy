@@ -171,17 +171,17 @@ def _overhangs(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
         id=ENABLE_SUPPORT_FIX,
         title="Turn on supports",
         description=(
-            "Slice with a process preset derived from the resolved one, with supports on. "
-            "The threshold angle is left at the base preset's."
+            "Slice with supports on, as a process override over the resolved preset. "
+            "The threshold angle is left at the preset's."
         ),
         changes=[
             change(
-                "derived_process_preset",
+                "process_overrides",
                 "enable_support",
                 "1",
                 base_note=(
-                    "Bambuddy exposes no preset contents; every BBL system process preset "
-                    'inherits "enable_support": "0" from fdm_process_common.json.'
+                    "Every BBL system process preset inherits "
+                    '"enable_support": "0" from fdm_process_common.json.'
                 ),
                 sources=[src.ENABLE_SUPPORT, src.PROCESS_COMMON_SUPPORT],
             )
@@ -198,7 +198,8 @@ def _overhangs(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
                 "Bambu's process presets generate support below a 30\u00b0 slope and leave "
                 "supports off. The area is an upper bound: the geometry analysis cannot "
                 "tell a bridge between two pillars from an unsupported ceiling, and "
-                "ScadBuddy cannot read whether the resolved process preset turns supports on."
+                "this check does not read whether the resolved process preset turns "
+                "supports on."
             ),
             location=DiagnosticLocation(kind="mesh", bbox=bucket.bbox),
             evidence=[
@@ -282,10 +283,10 @@ def _silk_gloss(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDi
     slots = _silk_slots(context)
     if not slots:
         return []
-    preset_note = "Bambuddy exposes no preset contents, so the base value is not known."
+    preset_note = "This check does not read the preset, so the base value is not known."
     changes = [
         change(
-            "derived_process_preset",
+            "process_overrides",
             "outer_wall_speed",
             SILK_OUTER_WALL_SPEED,
             unit="mm/s",

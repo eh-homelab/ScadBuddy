@@ -39,4 +39,14 @@ describe('RgbaSwatch', () => {
     rerender(<RgbaSwatch rgba="#1B6CA8FF" gramsLeft={-5} labelWeight={1000} />)
     expect(screen.getByTestId('rgba-swatch').querySelector('[data-layer="grams"]')).toHaveAttribute('data-fraction', '0')
   })
+
+  it('draws an approximate colour with a dashed ring and an exact one without', () => {
+    const { rerender } = render(<RgbaSwatch rgba="#1B6CA8FF" approximate />)
+    const chip = screen.getByTestId('rgba-swatch')
+    expect(chip).toHaveAttribute('data-approximate', 'true')
+    expect(chip.className).toContain('outline-dashed')
+    rerender(<RgbaSwatch rgba="#1B6CA8FF" />)
+    expect(screen.getByTestId('rgba-swatch')).not.toHaveAttribute('data-approximate')
+    expect(screen.getByTestId('rgba-swatch').className).not.toContain('outline-dashed')
+  })
 })

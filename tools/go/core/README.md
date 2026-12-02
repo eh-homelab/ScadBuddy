@@ -657,6 +657,49 @@ fleetd sends it every `--interval`) and records that it ran it with `POST
 `rescan_ran_at`. A `seq` already recorded changes nothing; a `seq` past `rescan_seq` is 409
 `unknown-rescan`. Another machine's token is 403, as on the other rotator routes.
 
+### tmux commands
+
+A person starts Claude Code in a tmux session on a fleet machine, or types into a session's tmux
+pane, through a queue of commands that the machine's fleetd runs (#9413, `internal/fleet/tmux.go`,
+migration `20261201T1540Z_fleet_tmux_commands.sql`, spec
+`docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`). Four stored settings gate it,
+each off by default and changed only by a person (Settings → Administration):
+`fleet_tmux_spawn`, `fleet_tmux_send`, `fleet_tmux_any_person` (any person may command any
+machine; else only the person whose token registered it, 403 `tmux-not-allowed`) and
+`fleet_remote_control_after_rotation`. A command while its setting is off is 409 `tmux-off`.
+
+- `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions {dir}` (class `person`): `dir` must be
+  one of the machine's known directories (each `cwd` and `worktree_root` of its session rows,
+  newest first; 422 `unknown-dir`). Core names the tmux session `fleet-<8 hex>`. Audit
+  `fleet.tmux-spawn`.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-send {machine_id, text}` (class `person`): the
+  session needs a live row on that machine with a `tmux_pane` (422 `not-in-tmux`; no row 404
+  `unknown-session`). `SendTextProblem` refuses a blank text and every control character but a
+  new line and a tab. Audit `fleet.tmux-send` with the text's length and SHA-256, never the text.
+- `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, commandable, machines: [{machine_id, dirs}],
+  panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
+  the machines the person may command (their token registered it, or `fleet_tmux_any_person`
+  is on), the newest commands with no text and the last week's Remote Control results.
+
+A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
+command's state reads `expired` when it waited `commandMaxAge` (5 minutes) unclaimed, and
+`lost` when fleetd claimed it and sent no result in that time. Its machine's own token or proof
+reads them on the `fleet-rotator` routes: the rescan read answers `commands`, the count of
+pending ones; `GET …/machines/{machine_id}/commands` lists them with no text; `POST
+…/commands/{id}/claim` moves a pending one to `claimed` and answers a send's text once, clearing
+it from the row (409 `not-pending` for any other; 409 `tmux-off`, and the command `failed`, when
+its setting went off meanwhile; 403 `tmux-not-allowed`, and the command `failed`, when the person
+who asked no longer passes the person check: their token no longer registered the machine and
+`fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session}`
+records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`). An
+expired send's text is cleared at each enqueue and at each list of its machine.
+
+The session `PUT` takes `tmux_pane` (`%` and digits); an ended row clears it. `PUT
+…/rotations/{id}/remote-control {sessions: [{session_id, result, at}]}` merges fleetd's
+`/remote-control` results (`sent`, `not-in-tmux`, `failed`) into `fleet_rotations.remote_control`
+by session and audits `fleet.remote-control`. The settings answer (`GET …/settings`) carries
+`remote_control_after_rotation`.
+
 A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
 with `live: false` is a session whose process has ended, which fleetd found only by its
 transcript: it may leave out `pid`, `proc_start` and `cwd`, and each field it leaves out keeps
@@ -775,7 +818,7 @@ The same readers (class `fleet.transcripts`) read a session as the Fleet session
 | Route | Answer |
 |---|---|
 | `GET /api/v1/fleet/sessions/{session_id}/events?path=&after=&limit=` | `{session_id, path, generation, events, next, more, restarted, uploaded_bytes}`: a page of the transcript's events after the cursor `after` (none: from the start), at most `limit` (100, at most 500; a page ends on a line, so it may hold a few more, and stops after 16 MiB of transcript). `path` is `transcript.jsonl` (the default) or a subagent's `subagents/agent-<id>.jsonl`. A cursor is `<generation>:<byte offset after a line>`, so a cursor stays good as chunks come; a cursor of another generation starts over at 0 with `restarted`, one past the end is 416 `offset-past-end` |
-| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, live, last_seen}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran |
+| `GET /api/v1/fleet/sessions/{session_id}/touches` | `{session_id, touches: [{path, tool, count, first_at, last_at}], more, refs: [{repo, number, count, first_at, last_at}], hosts: [{machine_id, hostname, cwd, worktree_root, git_remote, git_branch, git_head, config_dir, tmux_pane, credential_id, credential, live, first_seen, last_seen, rotations: [{id, rotated_at, reason, from_credential, to_credential, verified_at, check, remote_control}], rotations_more}], pending_chunks}`: the latest touches first (at most 2000, `more` past that), the `owner/repo#N` the session named, and where it ran. A login (`credential`, `from_credential`, `to_credential`) is a fleet credential's `{id, name, kind, last4}`, null for an agent-only or removed one. `rotations` are the host's config dir's on its machine, the latest first (at most 20, `rotations_more` past that); `check` is this session's `{session_id, result, at}` of the rotation's continue check, and `remote_control` its `{session_id, result, at}` of fleetd's `/remote-control`; each is null when the rotation names none for the session |
 | `GET /api/v1/fleet/sessions/{session_id}/touches/edits?file=` | `{session_id, file, edits: [{path, tool, old, new, truncated, at, source, cursor, tool_use_id}], complete}`: the changes the Edit, MultiEdit, Write and NotebookEdit calls asked for of `file`, oldest first, from their input (a Write's `old` is empty), read from the transcripts that edited it. At most 200 changes and 64 MiB of transcript; `complete` is false when it stopped early |
 
 An event is `{cursor, kind, uuid, at, …}`: `person` (`text`; `queued` for a message typed while
@@ -1056,7 +1099,12 @@ trailer, decodes the tag with `internal/bambutag`, stores the dump as a `tag_dum
 transaction finds or makes the tag by tray UUID and UID (`filament_tag_uids`), folds a UID-only
 tag of the same tray into it, and appends a `filament_tag_reads` row. Then it forwards a UID-only
 read to Python, which writes the last-seen, the bind and the answer, and adds `bambu`,
-`tag_read_id`, `dump_key` and, for a tag with no spool, `draft` and `candidates` (#8633). Any other body goes to Python
+`tag_read_id`, `dump_key` and, for a tag with no spool, `draft` and `candidates` (#8633).
+The draft carries the tag's Bambu colour code (#8271): core asks Python's `GET
+/api/v1/filament/bambu-colour-codes?fila_id=&rgba=` (the table is a file of the API's image)
+for the one code of the tag's material ID whose colours begin with the tag's colours, alpha
+dropped, and puts it in the draft's `properties.colour_code`, with the table's name as
+`colour_name`. Any answer but a 200 with a code leaves both out. Any other body goes to Python
 unchanged (with `image` and `location` taken off), and an answered tag gets its history row after
 and, when Python answers `bind_or_create`, `candidates` from Python's `decoded` material and
 `rgba` and its `draft` (#8472).
@@ -1094,6 +1142,12 @@ printer id, printer name and `TrayLabel` slot of the AMS tray that is the spool'
 null). A failed read of them is logged, and the answer has no `candidates`.
 `Reads.RecordMifare(ctx, body, actor, source)` is the same write for a Go caller (#8157). With
 the area off, Python answers a MIFARE read 503 `mifare_needs_core`.
+`GET /api/v1/filament/tags/{id}/dump` (class `api`, #8271) answers the tag's raw dump, the
+`tag_dump` blob its `raw_blob` names, as stored: JSON of the UID and the data blocks as hex
+(format `scadbuddy.mifare_classic_1k.v1`). It opens only that key, and only a blob of kind
+`tag_dump`: 404 `tag_not_found` for no tag, 404 `no_dump` for a tag with no dump (or a
+`raw_blob` that names another kind), 503 `store_not_configured` when the store is not S3. With
+the area off, Python has no such route (404).
 A body with a `read_id` that is not null (#8244) names a paired device's read in place of `uid`, `tag_type`,
 `records` and `mifare_blocks` (with any of them not null, or a `records` that is not empty, it is a 422 `device_read_invalid`, as is a photo read). Core loads the
 read (`devices.Store.OwnRead`: a read of a device the caller does not own is a 404
@@ -1107,6 +1161,18 @@ idempotent: a second post of the same read answers the first row's `tag_read_id`
 second row, but the rest runs again (Python's answer and last-seen mark, the tag's update), and
 an `image` sent with it is not kept. With the area off, Python answers a `read_id` 503
 `device_read_needs_core`.
+
+The area also serves the read history (#8271, `history.go`, `Reads.History`), class `api`, GET
+only: `/api/v1/filament/tags/{id}/reads` (a tag's `filament_tag_reads` rows, newest first, at most
+`limit`, default 50, 1 to 200, those older than the read `before`; `{"reads": [...]}` without
+`decoded`; 404 `tag_not_found`), `/api/v1/filament/tag-reads/{id}` (one read with `decoded`; 404
+`tag_read_not_found`), `/api/v1/filament/tag-reads/{id}/image` (its photo, the `scan_image` blob
+`image_key` names, with its media type; scriptless, for an `<img>`; 404 `no_image`) and
+`/api/v1/filament/tag-reads/{id}/dump` (its `tag_dump` blob, as stored; 404 `no_dump`). A
+read's `image` and `location` go only to the caller whose actor (`actorOf`) is the row's
+`actor`, never to a service (one agent credential serves every person); for any other caller
+both are null and `withheld` is true, and the photo is a 404. Each route opens only the key its row names, and only a blob of that
+kind. With the area off, Python has none of these routes.
 
 A request that reaches Python carries one `X-Forwarded-For` value: its client, as the trusted
 proxies name it (`core/proxies.py`). So Python runs with `SCADBUDDY_TRUSTED_PROXIES=127.0.0.1`

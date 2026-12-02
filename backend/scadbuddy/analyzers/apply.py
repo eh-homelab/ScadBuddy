@@ -9,9 +9,11 @@ without it or with a diff nobody saw.
 
 Only the verified targets land, and only by changing the request itself, so both slicer
 backends get them through the one path every choice already takes: ``print_options``
-over the request's options overlay (#88), and ``print_request`` over its own choices
-(``choices.bed_type``). A change whose target is still on AI spec §3.2's list
-(``model.UNVERIFIED_TARGETS``) is refused, never dropped.
+over the request's options overlay (#88), ``print_request`` over its own choices
+(``choices.bed_type``), and ``process_overrides`` over the request's own process
+settings (#2998), where a fix's value wins over one the request already sets. A change
+whose target is still on AI spec §3.2's list (``model.UNVERIFIED_TARGETS``) is refused,
+never dropped.
 
 The print carrying them is itself the outward action of AI spec §8.2: the dialog's
 Print, or the agent's ``print_output`` behind its approval, which names the fixes.
@@ -23,7 +25,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from fastapi import status
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from scadbuddy.analyzers.model import (
     UNVERIFIED_TARGETS,
@@ -33,6 +35,7 @@ from scadbuddy.analyzers.model import (
 )
 from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.print_run import PrintRunRequest
+from scadbuddy.bambuddy.process_overrides import ProcessOverrides, normalised_overrides
 from scadbuddy.bambuddy.resolver import PrintChoices
 from scadbuddy.core.problems import ApiError
 
@@ -46,6 +49,7 @@ REQUEST_SETTINGS: dict[str, str] = {"choices.bed_type": "bed_type"}
 #: Options a fix may not set: the run's own controls for them (``copies``, the project
 #: picker) win, and the run drops a remembered ``project_id`` (``plan_run``).
 FIXED_OPTIONS = frozenset({"quantity", "project_id"})
+PROCESS_OVERRIDES: TypeAdapter[ProcessOverrides] = TypeAdapter(ProcessOverrides)
 
 
 def accepted_fixes(ids: Sequence[str], diagnostics: Sequence[AnalyzerDiagnostic]) -> list[Fix]:
@@ -91,9 +95,10 @@ def _unapplicable(detail: str) -> ApiError:
 
 
 def amend(request: PrintRunRequest, changes: Sequence[SettingChange]) -> PrintRunRequest:
-    """``request`` with ``changes`` laid over its options and choices. Refused (409),
-    with nothing applied: a target still unverified, a setting the print has no place
-    for, a value that place refuses, or two fixes setting one setting differently."""
+    """``request`` with ``changes`` laid over its options, choices and process settings.
+    Refused (409), with nothing applied: a target still unverified, a setting the print
+    has no place for, a value that place refuses, or two fixes setting one setting
+    differently."""
     blockers = list(
         dict.fromkeys(
             UNVERIFIED_TARGETS.get(item.target) or item.to_verify or item.target
@@ -110,6 +115,7 @@ def amend(request: PrintRunRequest, changes: Sequence[SettingChange]) -> PrintRu
         )
     options: dict[str, Any] = request.options.queue_fields()
     choices: dict[str, Any] = request.choices.model_dump(mode="python")
+    process: dict[str, Any] = dict(request.process_overrides or {})
     set_by_fix: dict[tuple[str, str], Any] = {}
     for item in changes:
         place = (item.target, item.setting)
@@ -124,13 +130,22 @@ def amend(request: PrintRunRequest, changes: Sequence[SettingChange]) -> PrintRu
             options[item.setting] = item.proposed
         elif item.target == "print_request" and item.setting in REQUEST_SETTINGS:
             choices[REQUEST_SETTINGS[item.setting]] = item.proposed
+        elif item.target == "process_overrides" and item.proposed is not None:
+            process[item.setting] = item.proposed
         else:
             raise _unapplicable(f"a print has no {item.setting!r} [{item.target}] a fix can set")
     try:
         amended_options = PrintOptions.model_validate(options)
         amended_choices = PrintChoices.model_validate(choices)
+        amended_process = normalised_overrides(PROCESS_OVERRIDES.validate_python(process))
     except ValidationError as error:
         raise _unapplicable(
             f"an accepted fix sets a value the print refuses: {error.errors()[0]['msg']}"
         ) from None
-    return request.model_copy(update={"options": amended_options, "choices": amended_choices})
+    return request.model_copy(
+        update={
+            "options": amended_options,
+            "choices": amended_choices,
+            "process_overrides": amended_process,
+        }
+    )

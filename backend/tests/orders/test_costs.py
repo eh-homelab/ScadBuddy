@@ -9,12 +9,13 @@ import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from psycopg.types.json import Jsonb
 
 from scadbuddy.api import orders as orders_api
+from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import prints
 from scadbuddy.filament.print_uses import SlotUse, record_uses, settle_uses
 from scadbuddy.inventory.core_client import (
@@ -24,7 +25,9 @@ from scadbuddy.inventory.core_client import (
     CostRefusedError,
     unavailable,
 )
+from scadbuddy.orders import costs as costs_module
 from scadbuddy.orders.costs import (
+    GO_DOWN_MEMO,
     CostRates,
     Margin,
     OrderMargin,
@@ -1489,6 +1492,102 @@ async def test_a_refused_attempt_does_not_unprice_the_others(shop: Shop, pool: P
     assert failed.filament_basis == "quote" and "filament" in failed.estimated
     assert (printed.filament_minor, printed.filament_basis) == (12, "spools")
     assert len(go.calls) == 3
+
+
+class SlowSpools(Spools):
+    """`Spools` whose every call takes ``step`` seconds of ``clock``."""
+
+    def __init__(
+        self,
+        per_kg: dict[UUID, str],
+        *,
+        clock: list[float],
+        step: float = 2,
+        refuse: frozenset[UUID] = frozenset(),
+    ) -> None:
+        super().__init__(per_kg, refuse=refuse)
+        self.clock = clock
+        self.step = step
+
+    async def costs(
+        self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[CostAnswer]:
+        self.clock[0] += self.step
+        return await super().costs(queries, schedule_to_close=schedule_to_close)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The costs module's clock, in seconds, set by the test."""
+    now = [0.0]
+    monkeypatch.setattr(costs_module, "_clock", lambda: now[0])
+    return now
+
+
+async def test_the_retries_share_the_reads_deadline(
+    shop: Shop, pool: PgPool, clock: list[float]
+) -> None:
+    """Go refuses the batch and each call takes 2 s: each attempt asked alone gets only
+    what is left of the read's 5 s, and once none is left the rest are not asked."""
+    order, item = sliced_order(shop)
+    bad, *good = [sb_spool(pool) for _ in range(4)]
+    lan_attempt(shop, pool, order, item, [(bad, 10.0)], outcome="failed")
+    for n, spool in enumerate(good):
+        last = n == len(good) - 1
+        lan_attempt(
+            shop, pool, order, item, [(spool, 6.0)], outcome="finished" if last else "failed"
+        )
+    go = SlowSpools(dict.fromkeys([bad, *good], "20"), refuse=frozenset({bad}), clock=clock)
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
+
+    assert costs is not None
+    assert go.deadlines == [
+        COST_READ_SCHEDULE_TO_CLOSE,
+        timedelta(seconds=3),
+        timedelta(seconds=1),
+    ]
+    assert [a.filament_basis for a in costs.items[0].attempts] == [
+        "quote",
+        "spools",
+        "quote",
+        "quote",
+    ]
+    assert all("filament" in a.estimated for a in costs.items[0].attempts[2:])
+
+
+def one_query() -> list[CostQuery]:
+    return [CostQuery(spool_ids=[uuid4()], grams=Decimal(1))]
+
+
+async def test_go_out_of_reach_is_remembered_by_every_pricer(clock: list[float]) -> None:
+    """After one pricer finds Go out of reach, another does not ask it within
+    ``GO_DOWN_MEMO``, and does after it."""
+    with pytest.raises(ApiError):
+        await asyncio.to_thread(spool_pricer(Spools({}, down=True)), one_query())
+    go = Spools({})
+
+    clock[0] = GO_DOWN_MEMO.total_seconds() - 1
+    with pytest.raises(ApiError) as raised:
+        await asyncio.to_thread(spool_pricer(go), one_query())
+    assert raised.value.status == 503
+    assert go.calls == []
+
+    clock[0] = GO_DOWN_MEMO.total_seconds()
+    await asyncio.to_thread(spool_pricer(go), one_query())
+    assert len(go.calls) == 1
+
+
+async def test_a_refusal_is_not_remembered(clock: list[float]) -> None:
+    query = one_query()
+    refusing = Spools({}, refuse=frozenset(query[0].spool_ids))
+    with pytest.raises(CostRefusedError):
+        await asyncio.to_thread(spool_pricer(refusing), query)
+    go = Spools({})
+
+    await asyncio.to_thread(spool_pricer(go), one_query())
+
+    assert len(go.calls) == 1
 
 
 async def test_an_order_outside_the_shops_currency_asks_go_nothing(

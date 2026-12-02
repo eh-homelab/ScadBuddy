@@ -215,8 +215,10 @@ writer:
   data blocks, JSON, format `scadbuddy.mifare_classic_1k.v1`, kind `tag_dump`), records it, then
   asks Python, and adds `bambu` (the decoder's JSON), `tag_read_id`, `dump_key` and, when no spool
   holds the tag, a `draft` (material by the filament type, subtype by the rest of the detailed
-  type, brand Bambu Lab, colour, weight, diameter, nozzle and drying values). The Bambu colour
-  code is not in the draft yet. A key trailer in the body is dropped, never stored.
+  type, brand Bambu Lab, colour, weight, diameter, nozzle and drying values). As built (#8271):
+  the draft also holds the tag's Bambu colour code as the spool property `colour_code`, and the
+  colour's name as `colour_name`, from Python's `GET /filament/bambu-colour-codes?fila_id=&rgba=`.
+  A key trailer in the body is dropped, never stored.
 - An NDEF read: Python answers first; core then writes its history row (records, source
   `phone`) on the tag Python names and adds `tag_read_id`. A read with `bind_spool_id` is the page
   binding a tag it just read, so it writes no second row.
@@ -237,8 +239,9 @@ writer:
 - With the area off, Python answers a MIFARE read 503 `mifare_needs_core` and writes no history.
 - Both sides find a UID through `filament_tag_uids`. A trigger keeps each tag's `tag_uid` there.
 
-Left for later PRs: history rows for the agent's NFC jobs and the AMS, the read history routes
-and the agent tool, the hex view, and the Bambu colour code in the draft.
+Left for later PRs: history rows for the agent's NFC jobs and the AMS, and the read history
+routes and the agent tool. As built (#8271): the Tags tab shows a tag's raw dump as hex, from
+core's `GET /filament/tags/{id}/dump`, and the draft holds the Bambu colour code.
 
 ### The app (G5)
 

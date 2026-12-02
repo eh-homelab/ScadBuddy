@@ -205,12 +205,13 @@ function catalogs(): Catalogs {
     ],
     colours: [
       // #6907: a synced row (`source`, `synced_at` its `updated_at`), and a person's own.
-      { ...row(70, 'Jade White'), manufacturer: 'Bambu Lab', rgba: '#FFFFFFFF', material_id: M.PLA, material_name: 'PLA Basic', extra_colours: null, effect_id: null, source: 'bambu', synced_at: AT, bb_colour_id: null },
-      { ...row(71, 'Hot Pink'), manufacturer: 'Bambu Lab', rgba: '#F5547CFF', material_id: M.PLA, material_name: null, extra_colours: null, effect_id: null, source: null, synced_at: null, bb_colour_id: null },
-      { ...row(72, 'Translucent Orange'), manufacturer: 'Bambu Lab', rgba: '#FF6A1380', material_id: M.PETG, material_name: null, extra_colours: null, effect_id: E.TRANSLUCENT, source: null, synced_at: null, bb_colour_id: null },
+      // #8070: each basis, and a corrected hex with the maker's wrong one beside it.
+      { ...row(70, 'Jade White'), manufacturer: 'Bambu Lab', rgba: '#FFFFFFFF', rgba_basis: 'official', vendor_rgba: null, material_id: M.PLA, material_name: 'PLA Basic', extra_colours: null, effect_id: null, source: 'bambu', synced_at: AT, bb_colour_id: null },
+      { ...row(71, 'Hot Pink'), manufacturer: 'Bambu Lab', rgba: '#F5547CFF', rgba_basis: 'approximate', vendor_rgba: null, material_id: M.PLA, material_name: null, extra_colours: null, effect_id: null, source: null, synced_at: null, bb_colour_id: null },
+      { ...row(72, 'Translucent Orange'), manufacturer: 'Bambu Lab', rgba: '#FF6A1380', rgba_basis: 'corrected', vendor_rgba: '#FF8C0080', material_id: M.PETG, material_name: null, extra_colours: null, effect_id: E.TRANSLUCENT, source: null, synced_at: null, bb_colour_id: null },
       // #6912: a multi-colour row, whose pick fills the extra colours, and an archived one no pick offers.
-      { ...row(73, 'Galaxy Duo'), manufacturer: 'Elegoo', rgba: '#1B3A8CFF', material_id: M.PLA, material_name: 'PLA Silk Dual', extra_colours: ['#2E8B57FF'], effect_id: E.SILK, source: 'filamentcolors', synced_at: AT, bb_colour_id: null },
-      { ...row(74, 'Retired Grey'), archived_at: AT, manufacturer: 'Sunlu', rgba: '#808080FF', material_id: M.PLA, material_name: null, extra_colours: null, effect_id: null, source: null, synced_at: null, bb_colour_id: null },
+      { ...row(73, 'Galaxy Duo'), manufacturer: 'Elegoo', rgba: '#1B3A8CFF', rgba_basis: 'measured', vendor_rgba: null, material_id: M.PLA, material_name: 'PLA Silk Dual', extra_colours: ['#2E8B57FF'], effect_id: E.SILK, source: 'filamentcolors', synced_at: AT, bb_colour_id: null },
+      { ...row(74, 'Retired Grey'), archived_at: AT, manufacturer: 'Sunlu', rgba: '#808080FF', rgba_basis: 'approximate', vendor_rgba: null, material_id: M.PLA, material_name: null, extra_colours: null, effect_id: null, source: null, synced_at: null, bb_colour_id: null },
     ],
     'location-kinds': [
       { ...row(80, 'Room'), dry_storage: false, ams: false, printer: false },
@@ -429,6 +430,9 @@ function spools(): SpoolRow[] {
 
 export const TAG = { MOVED: tagId(1), BLACK: tagId(2), LOOSE: tagId(3) }
 
+/** #8271 — the Bambu tag's `raw_blob`: the key of its complete read's dump, which `tags.ts` serves. */
+export const BLACK_DUMP_KEY = 'tag_dump/8271000000000000000000000000000000000000000000000000000000000001'
+
 function tags(): S['Tag'][] {
   const tag = (n: number, kind: S['Tag']['kind'], tag_uid: string, tray_uuid: string | null): S['Tag'] => ({
     id: tagId(n),
@@ -442,7 +446,7 @@ function tags(): S['Tag'][] {
   return [
     // #8366: the app read this one's chip; the others were never read by it.
     { ...tag(1, 'ntag_openspool', '04A1B2C3D4E5F6', null), chip: 'NTAG215', max_ndef_bytes: 496, writable: true, chip_read_at: '2026-11-10T12:05:00Z' },
-    tag(2, 'bambu_mifare', 'A1B2C3D4', '7F3E1C0A9B8D4E2F8A6B5C4D3E2F1A0B'),
+    { ...tag(2, 'bambu_mifare', 'A1B2C3D4', '7F3E1C0A9B8D4E2F8A6B5C4D3E2F1A0B'), raw_blob: BLACK_DUMP_KEY },
     tag(3, 'other', '04FFEE0011223344', null),
   ]
 }

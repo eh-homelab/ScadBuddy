@@ -10,7 +10,7 @@ import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import psycopg
@@ -40,6 +40,7 @@ from scadbuddy.library.settings_store import SettingsStore
 from scadbuddy.main import create_app
 from scadbuddy.printers.reports import PrinterReportStore
 from tests.api.test_send import API, configure
+from tests.support.costing import install_go_rule
 from tests.support.printers import bambuddy_printer
 from tests.support.sb_rows import seed_app_sb_spools
 
@@ -1094,8 +1095,9 @@ def test_a_settings_read_that_fails_is_a_503(
 
 def test_a_spool_summary_prices_it_and_counts_its_filament(client: TestClient) -> None:
     """What a filament hover card shows: grams left, cost per kg, the value left and a
-    plate's cost, and the unarchived spools of the same filament. A translucent spool of
-    the hue is another filament (#6316)."""
+    plate's cost (Go's, #9301), and the unarchived spools of the same filament. A
+    translucent spool of the hue is another filament (#6316)."""
+    go = install_go_rule(client)
     one = _spool(client, rgba="#FFFFFF", grams_left=500, cost_per_kg="20")
     two = _spool(client, rgba="#ffffffff", grams_left=250)
     _spool(client, rgba="#FFFFFF80", grams_left=300)
@@ -1107,6 +1109,12 @@ def test_a_spool_summary_prices_it_and_counts_its_filament(client: TestClient) -
     assert summary["spool"]["spool"]["number"] == one["number"]
     assert (Decimal(summary["cost_per_kg"]), summary["price_per_g"]) == (Decimal(20), 0.02)
     assert (summary["value_left"], summary["grams"], summary["grams_cost"]) == (10.0, 12.5, 0.25)
+    assert summary["value_unknown"] is False
+    first = go.calls[0]
+    assert [(q.spool_ids, q.grams) for q in first] == [
+        ([UUID(str(one["id"]))], Decimal("500.0")),
+        ([UUID(str(one["id"]))], Decimal("12.5")),
+    ]
     stock = summary["filament"]
     assert (stock["material"], stock["rgba"], stock["spool_count"]) == ("PLA", "#FFFFFFFF", 2)
     assert stock["spool_numbers"] == [one["number"], two["number"]]
@@ -1118,6 +1126,44 @@ def test_a_spool_summary_prices_it_and_counts_its_filament(client: TestClient) -
         None,
     )
     assert client.get(f"{SPOOLS}/{MISSING}/summary").status_code == 404
+
+
+def test_a_spool_summary_prices_at_its_types_cost_else_the_default(client: TestClient) -> None:
+    """#9301: Go's rule, as the price book's: a spool cost of 0 is no cost, so its type's
+    prices it; with neither, ``filament_default_cost_per_kg``. An empty spool is worth 0."""
+    install_go_rule(client)
+    kind = _type(client, cost_per_kg="20")
+    typed = _spool(client, type_id=kind["id"], grams_left=250, cost_per_kg="0")
+    bare = _spool(client, grams_left=400)
+    empty = _spool(client, grams_left=0, cost_per_kg="30")
+    put = client.put("/api/v1/settings", json={"filament_default_cost_per_kg": "10"})
+    assert put.status_code == 200, put.text
+
+    def read(spool: dict[str, object]) -> tuple[object, ...]:
+        body = client.get(f"{SPOOLS}/{spool['id']}/summary").json()
+        return body["cost_per_kg"], body["value_left"]
+
+    assert read(typed) == ("20.0000", 5.0)
+    assert read(bare) == ("10.0000", 4.0)
+    assert read(empty) == ("30.0000", 0.0)
+
+
+def test_go_out_of_reach_leaves_the_values_unknown(client: TestClient) -> None:
+    """#9301: the reads still answer, with every value null and ``value_unknown``. The
+    first asks Go; the second trusts the process's ``GO_DOWN_MEMO`` and asks nothing."""
+    go = install_go_rule(client)
+    go.down = True
+    made = _spool(client, grams_left=500, cost_per_kg="20")
+
+    one = client.get(f"{SPOOLS}/{made['id']}/summary", params={"grams": 5})
+    summary = client.get("/api/v1/filament/summary")
+
+    assert one.status_code == 200, one.text
+    assert (one.json()["cost_per_kg"], one.json()["value_left"]) == (None, None)
+    assert (one.json()["grams_cost"], one.json()["value_unknown"]) == (None, True)
+    assert summary.status_code == 200, summary.text
+    assert (summary.json()["value_left"], summary.json()["value_unknown"]) == (None, True)
+    assert len(go.calls) == 1
 
 
 def test_an_archived_spool_is_summarised_but_not_counted_as_stock(client: TestClient) -> None:
@@ -1135,6 +1181,7 @@ def test_an_archived_spool_is_summarised_but_not_counted_as_stock(client: TestCl
 def test_the_price_per_gram_is_rounded_to_six_places(client: TestClient) -> None:
     """#2918: 15.96 per kg is 0.01596 per gram, not a float's tail; no grams of a priced
     spool cost 0.0, not null."""
+    install_go_rule(client)
     made = _spool(client, grams_left=400, cost_per_kg="15.96")
 
     body = client.get(f"{SPOOLS}/{made['id']}/summary", params={"grams": 0}).json()
