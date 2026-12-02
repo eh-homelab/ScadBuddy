@@ -91,7 +91,8 @@ export function staysPut(target: string, from: string): boolean {
   // another page cannot be told from one of this, so the move is waited for (#5021).
   if (!sectionsLoaded()) return false
   const hash = target.slice(at)
-  return pathname === pageHref(resolveLocation(pathname, hash))
+  const at2 = resolveLocation(pathname, hash)
+  return `${pathname}${hash}` === `${pageHref(at2)}${at2.hash}`
 }
 
 /**

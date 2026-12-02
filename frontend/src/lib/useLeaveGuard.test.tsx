@@ -185,7 +185,7 @@ describe('useLeaveGuard (#322)', () => {
             <Link to="/settings/printers">Printers</Link>
             <button
               onClick={() => {
-                // An old section link, and the shell's redirect from it to its area.
+                // An old section link, and the shell's redirect from it to its page.
                 void navigate('/settings#plugins')
                 void navigate('/settings/tools/packages#packages', { replace: true })
               }}

@@ -22,6 +22,13 @@ describe('staysPut', () => {
     expect(staysPut('/settings/bambuddy/connection#mcp-connect', '/settings/bambuddy/connection')).toBe(false)
   })
 
+  it('does not answer an old anchor that Settings rewrites, even on the page it is on', async () => {
+    const { staysPut } = await import('./global')
+    const { registerSections } = await import('../pages/settings/areas')
+    registerSections([{ id: 'mcp-auth-mode', group: 'access', page: 'mcp' }])
+    expect(staysPut('/settings/access/mcp#assistant-mcp', '/settings/access/mcp')).toBe(false)
+  })
+
   it('stays put outside Settings whatever the registry holds', async () => {
     const { staysPut } = await import('./global')
     expect(staysPut('/library#top', '/library')).toBe(true)

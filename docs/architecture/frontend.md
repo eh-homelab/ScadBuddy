@@ -47,7 +47,7 @@ Activity (both imported eagerly, `src/App.tsx:6-7`) is a lazily loaded chunk
 | `*` | redirect to `/` | |
 
 Settings sections are found by an eager glob of `src/pages/settings/sections/*.tsx`
-(`src/pages/settings/registry.ts:58`); each declares its area, title and order.
+(`src/pages/settings/registry.ts` `SECTION_REGISTRY`); each declares its group, page, title and order.
 
 The storefront's routes (`src/storefront/App.tsx:86-97`) are `/` (listings), `/l/:id`
 (customize), `/draft` (cart), `/request`, `/print-my-model`, `/o` (order), `/pay`,
