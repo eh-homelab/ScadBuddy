@@ -275,6 +275,8 @@ class SettingsView(BaseModel):
     #: #9412: the callers besides a person signed in themselves that pass core's fleet
     #: ``person`` routes; empty by default.
     person_routes_also_allow: list[PersonAlso] = Field(default_factory=list)
+    #: #9453: the principal an anonymous caller acts as on core's fleet routes; ``None``: none.
+    person_routes_anonymous_as: str | None = None
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     last_project_id: int | None = None
@@ -600,6 +602,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         front_door_jwks_url=stored.front_door_jwks_url,
         front_door_people=stored.front_door_people or [],
         person_routes_also_allow=stored.person_routes_also_allow or [],
+        person_routes_anonymous_as=stored.person_routes_anonymous_as,
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
         last_project_id=stored.last_project_id,
@@ -717,7 +720,7 @@ async def put_settings(
     _flow_access_by_a_person(patch)
     _front_door_by_a_person(patch, caller)
     _label_printer_by_a_person(patch)
-    _person_routes_by_a_person(patch)
+    patch = _person_routes_by_a_person(patch, caller)
     patch = await asyncio.to_thread(_default_printer, patch, registry)
     if patch.storefront_slice_profile is not None:
         await check_profile(patch.storefront_slice_profile, registry, filament)
@@ -911,21 +914,48 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
         )
 
 
-#: Who besides a person signed in themselves passes core's fleet `person` routes (#9412). A person's
-#: to change, so that no token, agent or delegated session lets itself through.
-PERSON_ROUTES = frozenset({"person_routes_also_allow"})
+#: Who besides a person signed in themselves passes core's fleet `person` routes (#9412, #9453). A
+#: person signed in themselves changes them, so that no token, agent, delegated session or
+#: anonymous caller lets itself through.
+PERSON_ROUTES = frozenset({"person_routes_also_allow", "person_routes_anonymous_as"})
 
 
-def _person_routes_by_a_person(patch: SettingsPatch) -> None:
-    """403 ``person_only`` for a change (or reset) of ``person_routes_also_allow`` by
-    anyone but a person's own session (`core.authorship.by_a_person`)."""
+def _person_routes_by_a_person(patch: SettingsPatch, caller: Caller) -> SettingsPatch:
+    """403 ``person_only`` for a change (or reset) of either setting of :data:`PERSON_ROUTES`
+    by anyone but a person signed in with a ScadBuddy session (:data:`FRONT_DOOR_CHANGERS`)
+    and a principal, in every auth mode: never an agent, a token, a delegated or front-door
+    session, a service or an anonymous caller.
+
+    ``person_routes_anonymous_as`` is never the client's (#9453): a value or reset sent
+    for it is dropped. A write of ``person_routes_also_allow`` that names ``anonymous``
+    stores the caller's own principal there; any other write of it clears it. So an
+    anonymous caller only ever acts as the person who turned the entry on."""
     touched = (patch.model_fields_set | set(patch.reset)) & PERSON_ROUTES
-    if touched and not by_a_person():
+    # A person signed in themselves only: never an anonymous caller (#9453), which the
+    # `anonymous` entry lets through core's fleet routes and must not let widen itself.
+    signed_in = (
+        isinstance(caller, Person)
+        and caller.session.kind in FRONT_DOOR_CHANGERS
+        and bool(caller.principal)
+    )
+    if touched and not (signed_in and by_a_person()):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
-            "Only a person changes who passes the person routes: " + ", ".join(sorted(touched)),
+            "Only a person signed in themselves changes who passes the person routes: "
+            + ", ".join(sorted(touched)),
             type_=PERSON_ONLY,
         )
+    anonymous_as = "person_routes_anonymous_as"
+    patch = patch.model_copy(update={"reset": [n for n in patch.reset if n != anonymous_as]})
+    patch.__pydantic_fields_set__.discard(anonymous_as)
+    if "person_routes_also_allow" in patch.model_fields_set:
+        also = patch.person_routes_also_allow or []
+    elif "person_routes_also_allow" in patch.reset:
+        also = []
+    else:
+        return patch
+    principal = caller.principal if "anonymous" in also and isinstance(caller, Person) else None
+    return patch.model_copy(update={anonymous_as: principal})
 
 
 #: The label print server (#7170). A person's to change, so that no agent aims a

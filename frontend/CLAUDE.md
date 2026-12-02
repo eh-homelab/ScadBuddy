@@ -332,6 +332,17 @@ same way, `vite.config.ts`).
   `trimSummary`, core's `strings.TrimSpace`). Mocks `src/mocks/features/fleet.ts`
   (`setFleetAbsent`, `setRotationsAbsent`; a continue refuses the same target again within
   `CONTINUE_EVERY_MS`; `OTHERS_SESSIONS` answers the summary write 404).
+  Each session's handle links to the session page (#9414), `pages/FleetSessionPage.tsx` at
+  `/fleet/sessions/:id`: the tabs Messages, Touched and Files (`TABS`; part 4's Context goes
+  there), in `components/fleet/session/`. It reads core's routes, not the fleet server's
+  (`api/fleetSession.ts`, types by hand from `tools/go/core/internal/fleet/session.go`): the
+  transcript's events by cursor (`useTranscript.ts`, read on from the last cursor on each signal
+  of the realtime topic `fleet:session:<id>`, which `lib/realtime.ts` resubscribes in the capped
+  frames with the `device:call:` topics), the touches (read again every `TOUCHES_RECOUNT_MS`
+  while `pending_chunks` is above 0), an edited file's changes (`sessionView.ts` `lineDiff`) and
+  the side files through `files/content`. Mocks `src/mocks/features/fleetSession.ts`
+  (`appendFleetSessionEvents`, `setPendingChunks`). The feature doc is
+  [fleet-session-page.md](../docs/features/fleet-session-page.md).
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows

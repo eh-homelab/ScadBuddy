@@ -3,6 +3,7 @@ import type { BambuddyStatus, Settings, StorefrontSliceProfile } from '../../api
 import * as fixtures from '../fixtures'
 import { state as orders } from './orders/state'
 import { profileTypes } from './filament'
+import { mockSessionPrincipal } from './auth'
 import { forgetMockProjectTarget, forgetMockRemembered, mockRemembered, mockSettings, problem, setMockSettings } from '../handlers'
 
 /**
@@ -268,10 +269,29 @@ function putSettings(body: Record<string, unknown>) {
       continue
     }
     // #9412 — stored only, sorted and once each; a null puts back the default (nobody).
+    // #9453 — naming `anonymous` stores the caller's own principal, as `api/settings.py`
+    // `_person_routes_by_a_person` does (403 `person_only` while signed out); any other
+    // value clears it.
     if (name === 'person_routes_also_allow') {
-      next[name] = [...new Set((value as string[] | null) ?? [])].sort()
+      const also = [...new Set((value as string[] | null) ?? [])].sort()
+      const principal = also.includes('anonymous') ? mockSessionPrincipal() : null
+      if (also.includes('anonymous') && principal === null) {
+        return HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/person_only',
+            title: 'Forbidden',
+            status: 403,
+            detail: 'Sign in yourself to let anonymous callers act as you: an anonymous caller acts as the person who turns this on.',
+          },
+          { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+        )
+      }
+      next[name] = also
+      next.person_routes_anonymous_as = principal
       continue
     }
+    // #9453 — never the client's: a value sent is ignored.
+    if (name === 'person_routes_anonymous_as') continue
     if (!envSeeded.has(name)) {
       next[name] =
         name === 'display_unit'

@@ -94,7 +94,7 @@ func TestAFrontDoorSocketIsItsPersons(t *testing.T) {
 		t.Fatal("a front-door caller is not signed in")
 	}
 	who := callerFor(c)
-	if who.viewer != person || who.principal != person || who.session != "" || who.person() != person {
+	if who.viewer != person || who.principal != person || who.reader != person || who.session != "" || who.person() != person {
 		t.Fatalf("caller %+v", who)
 	}
 	login := callerFor(auth.Caller{Kind: auth.KindPerson, Principal: person, SessionKind: "login", SessionID: "ab"})

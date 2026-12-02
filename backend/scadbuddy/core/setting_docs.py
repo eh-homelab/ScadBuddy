@@ -491,10 +491,26 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " transcript grants. Check `delegated` to let the browser the assistant drives for"
             " a person do them too, and `write_token` to let a person's write access token do"
             " them. Each acts as its person, and the fleet's audit rows name which one acted."
-            " Off by default. A signed-out browser and a service never pass. Every other action"
+            " Check `anonymous` to let a browser that is not signed in do them, and also read"
+            " the fleet's session transcripts and files and use the Fleet page, as you: the"
+            " person who saves it. Anyone who reaches ScadBuddy past the front door then gets"
+            " your fleet powers."
+            " Off by default. A service never passes. Every other action"
             " for a person only (the login configuration, sessions, access tokens, service"
             " credentials, payments, the bank link) still takes a person signed in themselves."
-            " A token, the assistant or a delegated session cannot change this.",
+            " Only a person signed in themselves changes this: never a token, the assistant,"
+            " a delegated session or a browser that is not signed in.",
+        ),
+        "person_routes_anonymous_as": SettingDoc(
+            "Anonymous callers act as",
+            "The person a browser that is not signed in acts as while `anonymous` is checked"
+            " above. It is not typed: it is the person signed in who checked `anonymous` and"
+            " saved, and unchecking it clears it. The fleet's machines, transcripts and audit"
+            " rows are that person's, and each audit row says an anonymous caller acted."
+            " Anyone who reaches ScadBuddy past the front door gets this person's fleet powers:"
+            " adding fleet logins, forgetting and rescanning their machines, archiving"
+            " sessions, transcript grants, and reading their sessions' transcripts and files."
+            " Every other action for a person only still takes a person signed in themselves.",
         ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",
