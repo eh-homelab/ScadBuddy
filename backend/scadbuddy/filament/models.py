@@ -70,6 +70,9 @@ Percent = Annotated[int, Field(ge=0, le=100)]
 Days = Annotated[int, Field(ge=0, le=365)]
 Cost = Annotated[Decimal, Field(ge=0, lt=100_000_000)]
 TdfpId = Annotated[int, Field(gt=0, lt=2**31)]
+#: A Bambu filament id, such as ``GFA00``: a BBL preset's ``filament_id``. Go's copy is
+#: `tools/go/core/internal/inventory/store/spool_types.go` `bambuFilaID`.
+BambuFilaId = Annotated[str, StringConstraints(pattern=r"^GF[0-9A-Z]{2,6}$")]
 Colours = Annotated[list[Rgba], Field(max_length=16)]
 #: How far past the server's clock a person's ``at`` may be (their clock may run ahead).
 FUTURE_SKEW = timedelta(minutes=5)
@@ -933,6 +936,10 @@ class SpoolTypeCreate(_In):
     tdfp_id: TdfpId | None = None
     note: Note | None = None
     properties: dict[str, JsonValue] | None = None
+    #: The Bambu filament id an invoice line's proposed type carries. The type stores
+    #: nothing of it: after a confirm, `filament/fila_presets.py` sets the new type's
+    #: slicer presets from it.
+    bambu_fila_id: BambuFilaId | None = None
 
     @model_validator(mode="after")
     def _id_or_name(self) -> SpoolTypeCreate:

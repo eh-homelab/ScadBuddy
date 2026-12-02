@@ -230,6 +230,8 @@ def test_every_library_workflow_names_its_versioning_behavior() -> None:
         "FulfilOrderItem": VersioningBehavior.AUTO_UPGRADE,
         "RecostLot": VersioningBehavior.AUTO_UPGRADE,
         "MergePrinter": VersioningBehavior.AUTO_UPGRADE,
+        # #8774: a confirmed invoice's new Bambu spool types' presets.
+        "FilaPresets": VersioningBehavior.AUTO_UPGRADE,
     }
 
 

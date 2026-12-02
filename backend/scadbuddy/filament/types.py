@@ -62,6 +62,8 @@ _Ids = list[int]
 _ADDED_SORT = 1000
 #: The fields of a type create that name a catalog row instead of giving its id.
 _NAMES = frozenset({"brand_name", "material_name", "subtype_name"})
+#: What a type create takes and stores nothing of (`models.py` `SpoolTypeCreate`).
+_NOT_STORED = frozenset({"bambu_fila_id"})
 
 #: The fields whose change rewrites a type's price book row.
 _PRICED = frozenset({"cost_per_kg", "material_id", "subtype_id", "brand_id", "rgba"})
@@ -287,7 +289,7 @@ class SpoolTypeStore:
         includes archived rows), as the Bambuddy pull and the CSV import do."""
         if body.properties is not None:
             raise ValueError("create_on writes no properties")
-        data = body.model_dump(exclude={"properties", *_NAMES})
+        data = body.model_dump(exclude={"properties", *_NAMES, *_NOT_STORED})
         if body.material_name is not None:
             data["material_id"] = resolve_or_add(
                 conn, "materials", body.material_name, sort_order=_ADDED_SORT

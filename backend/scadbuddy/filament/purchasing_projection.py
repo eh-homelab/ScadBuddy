@@ -260,9 +260,12 @@ def line_input(body: pm.InvoiceLineIn) -> dict[str, Any]:
     if "supplier_product_id" in sent:
         out["offer_id"] = sent["supplier_product_id"]
     if body.proposed_type is not None:
+        # A type with no Bambu filament id is sent without the key, so a Go build that
+        # does not take it yet still takes the type.
+        unset = {"bambu_fila_id"} if body.proposed_type.bambu_fila_id is None else set()
         out["proposed_item"] = {
             "kind": "filament",
-            "spool_type": body.proposed_type.model_dump(mode="json"),
+            "spool_type": body.proposed_type.model_dump(mode="json", exclude=unset),
         }
     if "update_spool_ids" in sent:
         out["adopt_ids"] = sent["update_spool_ids"]

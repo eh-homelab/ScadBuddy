@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
 
+from scadbuddy.filament.fila_presets import start_fila_presets
 from tests.api.test_settings_runtime import _state
 from tests.support.inventory_core import HANG, Go, install_go
 from tests.support.operations import press
@@ -417,6 +418,33 @@ def test_an_invoice_reads_as_the_filament_invoice(client: TestClient, go: Go) ->
     assert shown.json()["spool_count"] == 3
 
 
+def test_the_filament_invoice_read_takes_a_draft_with_bambu_fila_id(
+    client: TestClient, go: Go
+) -> None:
+    """#8774: a flow's draft proposes a Bambu type with its filament id; the filament
+    read of it validates."""
+    made = answer("InvoiceMade")
+    [line] = made["lines"]
+    line = {**line, "item_id": None, "adopt_ids": [], "made": []}
+    line["proposed_item"] = {
+        "kind": "filament",
+        "spool_type": {
+            "code": "PLA-BAMBU",
+            "rgba": "#00AE42FF",
+            "label_weight_g": 1000,
+            "material_name": "PLA",
+            "bambu_fila_id": "GFA00",
+        },
+    }
+    go.reads[f"/invoices/{made['id']}"] = (200, {**made, "lines": [line]})
+
+    shown = client.get(f"{URL}/invoices/{made['id']}")
+
+    assert shown.status_code == 200, shown.text
+    [got] = shown.json()["lines"]
+    assert got["proposed_type"]["bambu_fila_id"] == "GFA00"
+
+
 def test_a_hardware_line_has_no_type(client: TestClient, go: Go) -> None:
     made = answer("InvoiceMade")
     [line] = made["lines"]
@@ -519,14 +547,29 @@ def test_candidates_are_the_spools_go_finds(client: TestClient, go: Go) -> None:
 # -- confirming an invoice ----------------------------------------------------------------
 
 
+def _presets(monkeypatch: pytest.MonkeyPatch, steps: list[Any] | None = None) -> list[Any]:
+    """The presets steps the confirm starts (#8774), as ``("presets", invoice, type ids)``,
+    added to ``steps``; none reaches Temporal."""
+    started: list[Any] = [] if steps is None else steps
+
+    async def start(state: Any, invoice_id: UUID, type_ids: Any, *, actor: str) -> None:
+        started.append(("presets", invoice_id, list(type_ids)))
+
+    for where in ("api.filament_purchasing", "inventory.confirm_fetches"):
+        monkeypatch.setattr(f"scadbuddy.{where}.start_fila_presets", start)
+    return started
+
+
 def _fetches(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
-    """The profile fetches the confirm starts, by their type ids."""
+    """The profile fetches the confirm starts, by their type ids. The presets step is
+    recorded apart (`_presets`)."""
     started: list[list[Any]] = []
 
     async def start(state: Any, type_ids: Any, *, actor: str) -> None:
         started.append(list(type_ids))
 
     monkeypatch.setattr("scadbuddy.api.filament_purchasing.start_profile_fetches", start)
+    _presets(monkeypatch)
     return started
 
 
@@ -621,27 +664,30 @@ def _fetches_from_operations(
                 )
 
     monkeypatch.setattr("scadbuddy.inventory.confirm_fetches.start_profile_fetches", start)
+    _presets(monkeypatch)
     return started
 
 
-def _confirm_ended(client: TestClient, go: Go, operation_id: str, new_type: str) -> None:
+def _confirm_ended(
+    client: TestClient, go: Go, operation_id: str, new_type: str, subject: str = "invoice:x"
+) -> None:
     """Go ended the confirm `operation_id`: its row, its answer, and the notice."""
     from scadbuddy.core.events import InventoryOperationEvent
 
     with _state(client).refs.pool.connection() as conn:
         conn.execute(
             "INSERT INTO inventory_operations (id, kind, subject, status, actor, finished_at)"
-            " VALUES (%s, 'inventory.InvoiceConfirm', 'invoice:x', 'succeeded',"
+            " VALUES (%s, 'inventory.InvoiceConfirm', %s, 'succeeded',"
             ' \'{"kind": "browser", "principal": "p1"}\', now())'
             " ON CONFLICT (id) DO NOTHING",
-            (operation_id,),
+            (operation_id, subject),
         )
     go.reads["/operations/one"] = (
         200,
         {
             "id": operation_id,
             "kind": "inventory.InvoiceConfirm",
-            "subject": "invoice:x",
+            "subject": subject,
             "status": "succeeded",
             "result": answer("InvoiceConfirm") | {"new_type_ids": [new_type]},
             "created_at": "2026-11-29T00:00:00Z",
@@ -689,6 +735,66 @@ def test_a_repeated_notice_of_a_confirm_starts_no_second_fetch(
     time.sleep(0.2)
 
     assert started == [[UUID(new_type)]]
+
+
+def test_a_confirm_starts_the_presets_workflow_after_the_profile_fetch(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8774, Ruling C1: the route starts the profile fetches, then the presets step of
+    the invoice, once, with every new type."""
+    steps: list[Any] = []
+
+    async def fetch(state: Any, type_ids: Any, *, actor: str) -> None:
+        steps.append(("fetch", list(type_ids)))
+
+    monkeypatch.setattr("scadbuddy.api.filament_purchasing.start_profile_fetches", fetch)
+    _presets(monkeypatch, steps)
+    made = answer("InvoiceConfirm")
+    new_type = uuid4()
+    go.temporal.answers.append(done(200, made | {"new_type_ids": [str(new_type)]}))
+
+    confirmed = client.post(f"{URL}/invoices/{made['id']}/confirm", headers=press())
+
+    assert confirmed.status_code == 200, confirmed.text
+    assert steps == [("fetch", [new_type]), ("presets", UUID(made["id"]), [new_type])]
+
+
+def test_a_presets_start_that_fails_still_confirms(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The presets step's start fails (Temporal out of reach): the confirm answers 200."""
+    from scadbuddy.operations.component import OPERATIONS
+
+    class Down:
+        async def start_workflow(self, *args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("Temporal is down")
+
+    started = _fetches(monkeypatch)
+    # The real start, over a Temporal client that refuses.
+    monkeypatch.setattr("scadbuddy.api.filament_purchasing.start_fila_presets", start_fila_presets)
+    monkeypatch.setattr(_state(client).components.get(OPERATIONS), "client", Down())
+    made = answer("InvoiceConfirm")
+    go.temporal.answers.append(done(200, made | {"new_type_ids": [str(uuid4())]}))
+
+    confirmed = client.post(f"{URL}/invoices/{made['id']}/confirm", headers=press())
+
+    assert confirmed.status_code == 200, confirmed.text
+    assert len(started) == 1
+
+
+def test_a_confirm_that_answers_202_starts_its_presets_when_it_ends(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The notice of the ended confirm starts the presets step of the subject's invoice."""
+    _fetches(monkeypatch)
+    _fetches_from_operations(client, monkeypatch)
+    steps = _presets(monkeypatch)
+    new_type, invoice = _type(client), uuid4()
+
+    _confirm_ended(client, go, "browser:p1:presets", new_type, subject=f"invoice:{invoice}")
+    _until(lambda: steps)
+
+    assert steps == [("presets", invoice, [UUID(new_type)])]
 
 
 @pytest.mark.parametrize(

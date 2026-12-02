@@ -4,7 +4,8 @@
 names, so a repeated confirm starts no second fetch). Otherwise the operation's end is seen here:
 scadbuddy-core sends ``inventory_operation.changed`` for the ended row, and
 `after_operation` reads the operation's answer and starts a fetch for each spool type in
-its ``new_type_ids``.
+its ``new_type_ids``, then the presets step of its new Bambu types
+(`filament/fila_presets.py` `start_fila_presets`, #8774).
 
 Each API process hears the notice, and the route may have started the fetches already, so
 a type that has a fetch run started since the confirm or amend began is skipped
@@ -22,6 +23,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from scadbuddy.filament.fila_presets import start_fila_presets
 from scadbuddy.filament.profile_fetch import fetches, start_profile_fetches
 from scadbuddy.operations.store import Operation
 
@@ -79,8 +81,8 @@ async def _not_started(state: AppState, made: list[UUID], since: datetime) -> li
 async def after_operation(
     state: AppState, inventory: InventoryComponent, operation_id: str
 ) -> None:
-    """Start the fetches of a confirm or an amend ``operation_id`` when it succeeded; a
-    no-op for any other operation."""
+    """Start the fetches and the presets step of a confirm or an amend ``operation_id``
+    when it succeeded; a no-op for any other operation."""
     try:
         row = await asyncio.to_thread(_ended_confirm, inventory, operation_id)
         if row is None:
@@ -99,3 +101,19 @@ async def after_operation(
         return
     if fresh:
         await start_profile_fetches(state, fresh, actor=_actor(row["actor"]))
+    invoice_id = _invoice(found.subject)
+    if not made:
+        return
+    if invoice_id is None:
+        logger.warning("invoice confirm %s names no invoice: %s", operation_id, found.subject)
+        return
+    # The run skips a type that has presets: a start the route made too joins or repeats it.
+    await start_fila_presets(state, invoice_id, made, actor=_actor(row["actor"]))
+
+
+def _invoice(subject: str) -> UUID | None:
+    """The invoice of a confirm's subject, ``invoice:<id>``."""
+    try:
+        return UUID(subject.removeprefix("invoice:"))
+    except ValueError:
+        return None

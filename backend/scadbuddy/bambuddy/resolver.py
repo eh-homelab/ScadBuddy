@@ -173,7 +173,7 @@ def _is_local_id(preset_id: str) -> bool:
     return re.fullmatch(r"[0-9]+", preset_id) is not None
 
 
-def _by_filament_id(rows: list[PresetChoice], filament_id: str, printer: str) -> PresetRef | None:
+def by_filament_id(rows: list[PresetChoice], filament_id: str, printer: str) -> PresetRef | None:
     """The preset whose ``filament_id`` is a tray's ``tray_info_idx`` and which declares
     ``printer``: one per printer and nozzle in the BBL tree (``slicing/catalogue.py``).
     Only the image's catalogue carries ``filament_id``; Bambuddy's rows never match."""
@@ -434,7 +434,7 @@ def resolve(
                             PresetRef(source="standard", id=preset_id), "filament"
                         )
                         or catalogue.native_ref(PresetRef(source="cloud", id=preset_id), "filament")
-                        or _by_filament_id(catalogue.filament, preset_id, printer)
+                        or by_filament_id(catalogue.filament, preset_id, printer)
                     )
                     for preset_id in own
                 }
@@ -488,7 +488,7 @@ def resolve(
             ):
                 # A tray chosen for itself: its tray_info_idx is the BBL preset's
                 # filament_id, after its SB spool's own preset (#6262).
-                ref = _by_filament_id(catalogue.filament, option.slicer_filament, printer)
+                ref = by_filament_id(catalogue.filament, option.slicer_filament, printer)
             # Then a preset by name: the spool's own preset's (an id the catalogue does not
             # hold, such as a pulled Bambuddy spool's BBL filament_id, #6262 Task 7), else
             # the option's.

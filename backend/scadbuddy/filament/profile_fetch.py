@@ -324,6 +324,12 @@ class ProfileFetches:
             )
             return ended.rowcount == 1
 
+    def targets(self) -> list[ExportTarget]:
+        """The printer models and nozzles a fetch opened now would export for (`_targets`)."""
+        nozzles = list(self._nozzles())
+        with self._pool.connection() as conn:
+            return self._targets(conn, nozzles)
+
     @staticmethod
     def _targets(conn: Conn, nozzles: list[str]) -> list[ExportTarget]:
         rows = conn.execute(

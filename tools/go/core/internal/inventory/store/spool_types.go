@@ -60,6 +60,23 @@ type spoolTypeIn struct {
 	TdfpID           *json.Number    `json:"tdfp_id"`
 	Note             *string         `json:"note"`
 	Properties       json.RawMessage `json:"properties"`
+	BambuFilaID      json.RawMessage `json:"bambu_fila_id"`
+}
+
+// bambuFilaID is models.py BambuFilaId: a Bambu filament id, such as GFA00.
+var bambuFilaID = regexp.MustCompile(`^GF[0-9A-Z]{2,6}$`)
+
+// filaIDIn checks a proposed type's bambu_fila_id. The presets step reads it from the
+// invoice line after the confirm (filament/fila_presets.py); the type stores nothing of it.
+func filaIDIn(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var v string
+	if json.Unmarshal(raw, &v) != nil || !bambuFilaID.MatchString(v) {
+		return spoolTypeRefused("bambu_fila_id is a Bambu filament id, such as GFA00")
+	}
+	return nil
 }
 
 // rgbaText is colour.py normalise_rgba's pattern.
@@ -230,6 +247,9 @@ func (Stock) CreateSpoolType(ctx context.Context, tx pgx.Tx, body json.RawMessag
 	}
 	if len(in.Properties) > 0 && string(in.Properties) != "null" {
 		return "", spoolTypeRefused("a proposed spool type takes no properties")
+	}
+	if err := filaIDIn(in.BambuFilaID); err != nil {
+		return "", err
 	}
 	code, err := catalogName("code", in.Code)
 	if err != nil {
