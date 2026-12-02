@@ -1,9 +1,9 @@
-// Package money is the invoice arithmetic of backend/scadbuddy/filament/invoice_money.py,
-// ported to Go with math/big (#9006): tax per line, shipping by value, the price of a pack
-// and the difference to the invoice total. Every result has four decimal places, rounded
-// half away from zero (Python's ROUND_HALF_UP), to match the numeric(12,4) money columns.
-// testdata/cases.json holds the answers Python gives; the tests check that Go gives the
-// same decimal strings.
+// Package money is the invoice arithmetic, with math/big (#9006): tax per line, shipping by
+// value, the price of a pack and the difference to the invoice total. Every result has four
+// decimal places, rounded half away from zero (Python's ROUND_HALF_UP), to match the
+// numeric(12,4) money columns and what was paid. testdata/cases.json holds the answers
+// Python gave before its copy was removed (#9301); the tests check that Go gives the same
+// decimal strings.
 package money
 
 import (
@@ -173,12 +173,6 @@ func Allocate(totals []*big.Rat, shipping *big.Rat) ([]*big.Rat, error) {
 		out[i] = Quantize(new(big.Rat).Add(t, shares[i]))
 	}
 	return out, nil
-}
-
-// CostPerKg is invoice_money.py spool_cost_per_kg for one spool: what it cost over its
-// grams in kilograms, at four places. grams must be above 0.
-func CostPerKg(cost *big.Rat, grams int64) *big.Rat {
-	return Quantize(new(big.Rat).Quo(new(big.Rat).Mul(cost, big.NewRat(1000, 1)), big.NewRat(grams, 1)))
 }
 
 // PricePerPack is the price of one pack: lineTotal over qty units, times pack. A qty or

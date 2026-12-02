@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// cases is testdata/cases.json, which backend/tests/filament/test_invoice_money.py
-// test_write_go_cases writes from invoice_money.py (UPDATE_GO_MONEY_CASES=1).
+// cases is testdata/cases.json: the answers Python's invoice_money.py gave before its copy
+// was removed (#9301). The file is Go's own fixture; nothing writes it.
 type cases struct {
 	Tolerance string `json:"tolerance"`
 	Spread    []struct {
