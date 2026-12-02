@@ -97,6 +97,11 @@ export function IntakePanel({ runId, onLeave }: { runId: string; onLeave: () => 
         </p>
       )}
       {!run.data && !run.error && <p className="text-muted-foreground">Reading the intake…</p>}
+      {run.data && !run.data.grant && !ended && (
+        <p role="note" className="text-warn">
+          This intake runs an edited version of the flow, so it has no grant: each change it makes asks for your approval on the run's page.
+        </p>
+      )}
       {ended && <p role="status">{run.data!.status === 'succeeded' ? 'This intake ended.' : 'This intake stopped. Its page says why.'}</p>}
       {task && !ended && (
         <div key={task.id} className="flex flex-col gap-2">

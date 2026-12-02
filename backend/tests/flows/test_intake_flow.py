@@ -546,3 +546,23 @@ async def test_the_script_runs_in_monty() -> None:
         )
     assert result["rows"][0]["spool_id"] == "s1"
     assert result["rows"][0]["marks"] == ["made"]
+
+
+#: The tools the script only reads with: a run needs no grant for them.
+_READS = {
+    "filament_code_resolve",
+    "filament_spool_get",
+    "filament_type_get",
+    "invoice_get",
+    "invoice_list",
+    "label_queues",
+}
+_WRITES = Path(__file__).resolve().parents[3] / "test-fixtures/flows/intake-writes.json"
+
+
+def test_the_scan_pages_grant_is_exactly_the_scripts_writes() -> None:
+    """The scan page grants `intake-writes.json`'s tools (#9484): every tool the script calls
+    is a read or in that list, and the list names no tool the script does not call."""
+    tools = {tool for fn, tool in script_calls(SCRIPT) if fn == "tool" and tool is not None}
+    writes = set(json.loads(_WRITES.read_text())["writes"])
+    assert tools - _READS == writes

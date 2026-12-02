@@ -1,0 +1,11 @@
+{
+  "comment": "#9484: the tools the built-in intake script writes with, which the scan page's start grants (frontend/src/lib/intake.ts INTAKE_WRITES). backend/tests/flows/test_intake_flow.py checks them against the script's calls.",
+  "writes": [
+    "filament_spool_upsert",
+    "filament_spool_bind_tag",
+    "invoice_upsert",
+    "filament_spool_move",
+    "filament_spools_bulk_update",
+    "label_print"
+  ]
+}

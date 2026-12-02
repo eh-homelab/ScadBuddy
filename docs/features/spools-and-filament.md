@@ -948,8 +948,13 @@ The scan page's **Start intake** button starts the built-in flow `intake`
 the page (`frontend/src/components/filament/scan/Intake.tsx`, with `TaskPanel`). While a person
 has an intake run open, the button says **Go on with intake** and opens that run. The run is a
 flow run: its page, the station and the scan page show the same question, and it waits with no
-time limit. The start gives the run a grant for the tools it writes with
+time limit. The start names the newest version by its id. When the build registered that
+version, the start gives the run a grant for the tools it writes with
 (`frontend/src/lib/intake.ts` `INTAKE_WRITES`), for `GRANT_DAYS` days.
+`test-fixtures/flows/intake-writes.json` holds the same list, and
+`backend/tests/flows/test_intake_flow.py` checks it against the script's tool calls. When a
+person or an agent edited the flow, the start gives no grant: each write of the edited script
+asks for approval, and the panel says so.
 
 The first question is a scan list (`x-sb-widget` `scan_list`,
 `frontend/src/components/flows/widgets/ScanListField.tsx`): NFC taps, camera reads, typed codes
