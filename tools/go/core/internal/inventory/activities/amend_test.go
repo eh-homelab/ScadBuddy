@@ -140,7 +140,7 @@ func TestReSpreadReportsWhatChanged(t *testing.T) {
 	}
 }
 
-// A spool confirmed while cost_per_kg rounded half up holds 10.7001 for a 2 kg spool at
+// A spool whose cost_per_kg was rounded half up holds 10.7001 for a 2 kg spool at
 // 21.4001 (10.70005 per kg), where half to even gives 10.7000. That is still the cost the
 // line gave, not a person's own, so a re-spread changes it.
 func TestARespreadRecostsASpoolStoredHalfUp(t *testing.T) {

@@ -270,7 +270,7 @@ func unitCostOf(l wire.InvoiceLine, currency string) *big.Rat {
 
 // linesCost reports whether a spool's stored cost per kg is the one a unit cost of
 // unitMinor gives over label grams: was (half to even, handlers.UnitCostPerKg), or the same
-// exact value rounded half up (money.Quantize), which spools confirmed before #9301 hold.
+// exact value rounded half up (`money.Quantize`), which an earlier rounding stored.
 // Either is the line's cost, not a person's own.
 func linesCost(stored string, was wire.Decimal, unitMinor *big.Rat, currency string, label int64) bool {
 	if numeric(stored).Cmp(numeric(string(was))) == 0 {
