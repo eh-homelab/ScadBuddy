@@ -16,6 +16,7 @@ from scadbuddy.inventory.core_client import (
     COST_READ_SCHEDULE_TO_CLOSE,
     CostAnswer,
     CostQuery,
+    CostRefusedError,
     NewestPrice,
     unavailable,
 )
@@ -38,9 +39,12 @@ def _point(offer: UUID) -> NewestPrice:
 class Offers:
     """Go's newest points of ``priced``; ``None`` for any other offer."""
 
-    def __init__(self, priced: Sequence[UUID], *, down: bool = False) -> None:
+    def __init__(
+        self, priced: Sequence[UUID], *, down: bool = False, refuses: bool = False
+    ) -> None:
         self.priced = set(priced)
         self.down = down
+        self.refuses = refuses
         self.calls: list[list[UUID]] = []
         self.deadlines: list[timedelta | None] = []
 
@@ -56,6 +60,8 @@ class Offers:
     ) -> list[NewestPrice | None]:
         self.calls.append(list(offer_ids))
         self.deadlines.append(schedule_to_close)
+        if self.refuses:
+            raise CostRefusedError(500, "the inventory activity failed: no queries")
         if self.down:
             raise unavailable("ScadBuddy's costing service did not answer. Try again.")
         return [_point(i) if i in self.priced else None for i in offer_ids]
@@ -94,4 +100,20 @@ async def test_go_out_of_reach_for_newest_stops_the_requests_other_calls() -> No
         await asyncio.to_thread(prices, [CostQuery(spool_ids=[uuid4()], grams=Decimal(1))])
 
     assert again.value.status == 503
+    assert len(go.calls) == 1
+
+
+async def test_go_refusing_offers_is_not_asked_again_in_the_request() -> None:
+    """Go that reads no ``offers`` (an older core during a rolling deploy) refuses with
+    "no queries"; the request's later `newest` calls fail at once, and its use queries
+    are still asked."""
+    go = Offers([], refuses=True)
+    prices = spool_pricer(go)
+
+    with pytest.raises(CostRefusedError):
+        await asyncio.to_thread(prices.newest, [uuid4()])
+    with pytest.raises(CostRefusedError):
+        await asyncio.to_thread(prices.newest, [uuid4()])
+    await asyncio.to_thread(prices, [CostQuery(spool_ids=[uuid4()], grams=Decimal(1))])
+
     assert len(go.calls) == 1

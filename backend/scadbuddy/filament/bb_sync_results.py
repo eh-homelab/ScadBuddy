@@ -1021,20 +1021,16 @@ class LocalFilamentSync:
     (#6773) the state row names no instance, so a pass of the old Bambuddy's workflow
     still running must not create rows there or link them again.
     Each `plan` and `results` call reads the products' newest prices from Go through one
-    `Pricer` over ``core`` (`inventory/pricer.py`); with no ``core``, or Go out of reach,
-    no supplier list is pushed in that call, and the pass goes on."""
+    `Pricer` over ``core`` (`inventory/pricer.py`); with Go out of reach no supplier list
+    is pushed in that call, and the pass goes on."""
 
-    def __init__(
-        self, filament: Filament, settings_store: SettingsStore, core: SpoolCosts | None = None
-    ) -> None:
+    def __init__(self, filament: Filament, settings_store: SettingsStore, core: SpoolCosts) -> None:
         self._filament = filament
         self._settings = settings_store
         self._core = core
 
-    def _prices(self) -> NewestPrices | None:
+    def _prices(self) -> NewestPrices:
         """One call's Go prices, made on the event loop."""
-        if self._core is None:
-            return None
         return spool_pricer(self._core, "the Bambuddy supplier links are not pushed").newest
 
     async def directions(self) -> FilamentSync:
@@ -1133,7 +1129,7 @@ class InProcessFilamentSync(LocalFilamentSync):
         filament: Filament,
         settings_store: SettingsStore,
         *,
-        core: SpoolCosts | None = None,
+        core: SpoolCosts,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:

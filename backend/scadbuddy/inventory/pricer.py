@@ -103,6 +103,7 @@ class Pricer:
         self._down = False
         self._logged = False
         self._newest: dict[UUID, NewestPrice | None] = {}
+        self._offers_refused: CostRefusedError | None = None
 
     def __call__(
         self,
@@ -116,14 +117,22 @@ class Pricer:
         """Each offer's newest price point (`InventoryCore.newest_prices`), in the order of
         ``offer_ids``, at ``COST_READ_SCHEDULE_TO_CLOSE``. An offer this `Pricer` was given
         an answer for is not asked again, so a request that reads its spools one at a time
-        asks once for each offer. No ids ask nothing."""
+        asks once for each offer. No ids ask nothing. After Go refuses offers
+        (`CostRefusedError`, as a core that reads no ``offers`` does), each later call
+        raises that refusal at once."""
         missing = [i for i in dict.fromkeys(offer_ids) if i not in self._newest]
         if missing:
-            answers = self._ask(
-                lambda: self._core.newest_prices(
-                    missing, schedule_to_close=COST_READ_SCHEDULE_TO_CLOSE
+            if self._offers_refused is not None:
+                raise self._offers_refused
+            try:
+                answers = self._ask(
+                    lambda: self._core.newest_prices(
+                        missing, schedule_to_close=COST_READ_SCHEDULE_TO_CLOSE
+                    )
                 )
-            )
+            except CostRefusedError as error:
+                self._offers_refused = error
+                raise
             self._newest.update(zip(missing, answers, strict=True))
         return [self._newest[i] for i in offer_ids]
 

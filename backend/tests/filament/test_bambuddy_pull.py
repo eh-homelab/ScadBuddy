@@ -67,7 +67,9 @@ from tests.filament.test_bb_sync_plan import _row as _plan_row
 from tests.filament.test_bb_sync_plan import _spool as _plan_spool
 from tests.filament.test_bb_sync_plan import _type as _plan_type
 from tests.filament.test_bb_sync_results import _apply, _bb_now, _created, _ok
+from tests.support import purchasing as seed
 from tests.support import shopping_rows
+from tests.support.costing import GoRule
 from tests.support.pg_waits import wait_for_blocked
 
 pytestmark = pytest.mark.requires_postgres
@@ -2753,6 +2755,68 @@ def test_the_pull_writes_bb_seen_as_seen_row(pg_pool: PgPool) -> None:
     link = _link_of(pg_pool, made)
     assert link["bb_seen"]["color_name"] == "Blue"
     assert link["bb_seen_at"] == NOW + timedelta(minutes=1)
+
+
+def test_the_pulls_seen_suppliers_follow_gos_prices(pg_pool: PgPool) -> None:
+    """#9301: the seen merge compares BB's supplier list with SB's, priced by Go. With Go
+    out of reach SB has no list to compare, so the seen ``suppliers`` stays; with Go up,
+    BB's list that matches SB's is seen."""
+    f = _filament(pg_pool)
+    kind = f.types.create(
+        SpoolTypeCreate(
+            code="GFA00-RED", material_id=_pla(pg_pool), rgba="#FF0000FF", label_weight_g=1000
+        )
+    ).id
+    (made,) = pull(
+        f, [bb(material_number="gfa00-red", updated_at=_bb_time(-3))], now=NOW
+    ).created_ids
+    shop = seed.supplier(pg_pool, "Shop", bb_supplier_id=7)
+    seed.price(pg_pool, seed.offer(pg_pool, shop, kind, "A-1"), "20")
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_bb_links SET bb_seen = bb_seen || %s WHERE spool_id = %s",
+            (Jsonb({"suppliers": []}), made),
+        )
+    link = {
+        "supplier_id": 7,
+        "supplier_article_number": "A-1",
+        "quoted_price_per_kg": 20.0,
+        "is_purchase_source": False,
+    }
+    listed = [{"id": 4, "supplier_name": "Shop", **link}]
+    pushed = Pulls.of(FilamentSync(suppliers="sb_to_bb"))
+
+    pull(
+        f,
+        [
+            bb(
+                material_number="gfa00-red",
+                color_name="Blue",
+                suppliers=listed,
+                updated_at=_bb_time(-2),
+            )
+        ],
+        now=NOW,
+        pulls=pushed,
+        prices=GoRule(pg_pool, down=True).newest,
+    )
+    assert _link_seen(pg_pool, made)["suppliers"] == []
+
+    pull(
+        f,
+        [
+            bb(
+                material_number="gfa00-red",
+                color_name="Green",
+                suppliers=listed,
+                updated_at=_bb_time(-1),
+            )
+        ],
+        now=NOW,
+        pulls=pushed,
+        prices=GoRule(pg_pool).newest,
+    )
+    assert _link_seen(pg_pool, made)["suppliers"] == [link]
 
 
 def test_the_pull_leaves_a_spool_an_intent_claims(pg_pool: PgPool) -> None:

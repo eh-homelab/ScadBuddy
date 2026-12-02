@@ -2898,9 +2898,10 @@ async def get_material_number_stats(
         "0) come to per kg of filament when each spool holds `net_weight_g` grams: "
         "`cost_per_kg` with all three in (what an invoice line gives its spools), and "
         "`price_per_kg` with shipping out (a price point's basis). Money is a decimal string "
-        "of at most four places, the results rounded half up to four, in `currency`, the "
-        "shop's (`orders_currency`). It writes nothing. 422 for an unknown parameter, an "
-        "amount out of bounds or a cost per kg of 10^8 or more (`cost_too_high`). Go's "
+        "of at most four places, the results rounded once to four places, half to even, in "
+        "`currency`, the shop's (`orders_currency`). It writes nothing. 422 for an unknown "
+        "parameter, an amount out of bounds or a cost per kg of 10^8 or more "
+        "(`cost_too_high`). Go's "
         "`/inventory/cost-per-unit` with `uom=g` works it out."
     ),
 )
