@@ -93,6 +93,11 @@ export const EDITED_ELSEWHERE: Readonly<Record<string, { href: string; where: st
     where: 'Filament › Labels',
     reason: "Chosen in the labels page's print-queue panel.",
   },
+  storefront_requests_enabled: {
+    href: '/storefront',
+    where: 'Storefront',
+    reason: 'A switch on the Storefront page.',
+  },
 }
 
 /** Keys with no control of their own in Settings; each entry's reason says how it is set. */
