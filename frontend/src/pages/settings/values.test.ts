@@ -44,7 +44,7 @@ describe('settings values', () => {
       'job.progress': 0,
     })
     expect(toPatchValue('event_log_retention_kinds', '', settings)).toEqual({})
-    for (const raw of ['job: 3600', '[1]', '{"job": -1}', '{"job": "1"}']) {
+    for (const raw of ['job: 3600', '[1]', '{"job": -1}', '{"job": "1"}', '{"Job": 1}', '{"job.": 1}']) {
       expect(isProblem(toPatchValue('event_log_retention_kinds', raw, settings)), raw).toBe(true)
     }
   })
