@@ -99,6 +99,12 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'fleet_forget_any_machine',
     // #9297 — whether every person may ask any fleet machine for a rescan (stored only, off by default).
     'fleet_rescan_any_machine',
+    // #9444 — Pomerium's signed identity as a person signed in (stored only, off by default).
+    'front_door_identity',
+    'front_door_issuer',
+    'front_door_audience',
+    'front_door_jwks_url',
+    'front_door_people',
     // #9412 — who besides a person signed in themselves passes core's fleet person routes (none by default).
     'person_routes_also_allow',
   ],
@@ -275,6 +281,8 @@ export function baseline(settings: Settings, name: FieldName): string {
     const follow = settings.activity_follow
     return follow == null ? '' : follow.length === 0 ? FOLLOW_NOBODY : follow.join(', ')
   }
+  // #9444 — one person a line; empty lets nobody in.
+  if (name === 'front_door_people') return (settings.front_door_people ?? []).join('\n')
   if (name === 'asset_fetch_domains') {
     const domains = settings.asset_fetch_domains ?? []
     return domains.length === 0 ? FETCH_NOWHERE : domains.join('\n')
@@ -308,6 +316,7 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'fleet_capture_logins' ||
     name === 'fleet_forget_any_machine' ||
     name === 'fleet_rescan_any_machine' ||
+    name === 'front_door_identity' ||
     name === 'device_task_answers'
   )
     return raw === 'true'
@@ -358,6 +367,8 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     if (items.length === 1 && items[0] === FOLLOW_NOBODY) return []
     return items
   }
+  // #9444 — one person a line (`email` or `email=principal`); none lets nobody in.
+  if (name === 'front_door_people') return raw.split('\n').map((one) => one.trim()).filter((one) => one !== '')
   if (name === 'asset_fetch_domains') {
     const items = [...new Set(raw.split(/[\s,]+/).filter((one) => one !== ''))]
     if (items.length === 0) return null

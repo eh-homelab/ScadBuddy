@@ -291,7 +291,7 @@ back after a drop, every subscriber gets a gap. Two areas read it; each is off u
 | Area | What |
 |---|---|
 | `changes` | `GET /api/v1/internal/crud/<caller>/changes` for the callers `agent`, `fleet`, `camera` and `camera-relay`, as `agent_changes/hub.py` serves them: the same frames (`change`, `ready`, `reconnected`, the keepalive every 15 s), the `Last-Event-ID` replay (at most 1000 events, else `resync`), the gap's replay, and the filters (`fleet.*` kinds only to `fleet`; `printer.changed` and `camera.reconnect` only to the camera callers; the other channels only to `agent`). At most 4 streams per credential and peer address (the TCP peer, never `X-Forwarded-For`, as uvicorn `--no-proxy-headers` gives it to Python) and 64 in all (429); `fleet` and the two camera callers have budgets of their own, 8 each |
-| `ws` | `WS /api/v1/ws`, the browser's realtime socket, as `api/realtime.py` serves it, and `WS /api/v1/devices/ws`, the same socket for a paired device's token only (see the devices area): the topic protocol (`subscribe`, `unsubscribe`, `check`; `subscribed` with `last`, `changed`, `event`, `resync`, `ping` every 25 s, `error`), the origin check, `SCADBUDDY_AUTH_MODE=enforce`'s refusal before the handshake, a revoked session's close (4401), and the socket cap. The person's path's handshake goes through `internal/auth`'s gate as an `api` route (the device path never does) (the caller from a session cookie, an `sbpat_` access token or an `sbsvc_` credential), so `observe` counts a socket that `enforce` would refuse in the gate's `scadbuddy.auth.would_refuse`, as `auth/check.py` counts it |
+| `ws` | `WS /api/v1/ws`, the browser's realtime socket, as `api/realtime.py` serves it, and `WS /api/v1/devices/ws`, the same socket for a paired device's token only (see the devices area): the topic protocol (`subscribe`, `unsubscribe`, `check`; `subscribed` with `last`, `changed`, `event`, `resync`, `ping` every 25 s, `error`), the origin check, `SCADBUDDY_AUTH_MODE=enforce`'s refusal before the handshake, a revoked session's close (4401), a front-door caller's close (4401) at its JWT's `exp` and when its header no longer verifies as the same person after a `settings.changed` or a resync (#9444, `frontDoorLive`, in every mode), and the socket cap. The person's path's handshake goes through `internal/auth`'s gate as an `api` route (the device path never does) (the caller from a session cookie, an `sbpat_` access token, an `sbsvc_` credential or Pomerium's signed identity, #9444), so `observe` counts a socket that `enforce` would refuse in the gate's `scadbuddy.auth.would_refuse`, as `auth/check.py` counts it |
 
 `ws` reads `SCADBUDDY_PUBLIC_URL` (the setting `public_url`'s stored value comes first, read
 at each handshake), `SCADBUDDY_ALLOWED_ORIGINS` and `SCADBUDDY_REALTIME_SOCKETS` (default 256;
@@ -764,8 +764,8 @@ The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
 
 ### The person class
 
-A `person` route takes a person signed in themselves (a `login` or `break_glass` session cookie
-with `X-ScadBuddy-Request: 1`). On a route whose `auth.Route` sets `PersonAlso` (the fleet
+A `person` route takes a person signed in themselves (`auth.Caller.SignedIn`: a `login` or
+`break_glass` session cookie, or a front-door caller, #9444, with `X-ScadBuddy-Request: 1`). On a route whose `auth.Route` sets `PersonAlso` (the fleet
 routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, `fleet`
 `RescanPublic` and `Files.Public`), the stored setting `person_routes_also_allow` (#9412,
 Settings → Administration; empty by default) may also name `delegated` (a delegated session: the

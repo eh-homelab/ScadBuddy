@@ -451,6 +451,39 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " registered. A machine whose token was deleted, or that a bootstrap proof"
             " registered, has no person, so only this lets anyone ask it.",
         ),
+        "front_door_identity": SettingDoc(
+            "Trust the front door's signed identity",
+            "On, a browser with no ScadBuddy session counts as a person signed in when the"
+            " identity proxy in front of ScadBuddy (Pomerium) signed it in: its"
+            " X-Pomerium-Jwt-Assertion header must carry a valid signature from the JWKS URL"
+            " below, this issuer and audience, and an email listed below. A header that does"
+            " not verify is ignored and logged. A ScadBuddy session or token always wins. Off by"
+            " default. Pomerium sends the header only when its route sets"
+            " pass_identity_headers. Only a person signed in with a ScadBuddy login or"
+            " break-glass session changes these settings; on a deployment with no login, use a"
+            " break-glass session.",
+        ),
+        "front_door_issuer": SettingDoc(
+            "Front door issuer",
+            "The JWT's iss claim. Pomerium writes the route's host by default, such as"
+            " scadbuddy.sso.example.com.",
+        ),
+        "front_door_audience": SettingDoc(
+            "Front door audience",
+            "The JWT's aud claim: the host the browser opened through the proxy, such as"
+            " scadbuddy.sso.example.com. A JWT made for another app is refused.",
+        ),
+        "front_door_jwks_url": SettingDoc(
+            "Front door JWKS URL",
+            "Where the proxy publishes its signing keys, https only, such as"
+            " https://authenticate.sso.example.com/.well-known/pomerium/jwks.json.",
+        ),
+        "front_door_people": SettingDoc(
+            "Who the front door signs in",
+            "One person a line: an email, or email=principal to act as an existing"
+            " ScadBuddy person (the owner of their fleet tokens, for example). With no"
+            " principal, the person is user:<issuer>#<email>. Any other email stays signed out.",
+        ),
         "person_routes_also_allow": SettingDoc(
             "Who else may do what a signed-in person does",
             "These fleet actions take a person signed in themselves: adding a fleet login,"

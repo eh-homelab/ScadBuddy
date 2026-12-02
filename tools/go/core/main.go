@@ -648,6 +648,8 @@ type routerOptions struct {
 	stream      *streams
 	libraryRuns libraryrun.Starter
 	fleetProxy  []auth.Public
+	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
+	jwksFetch func(ctx context.Context, url string) ([]byte, error)
 }
 
 type routerOption func(*routerOptions)
@@ -656,6 +658,10 @@ func withStreams(s *streams) routerOption { return func(o *routerOptions) { o.st
 
 func withLibraryRuns(s libraryrun.Starter) routerOption {
 	return func(o *routerOptions) { o.libraryRuns = s }
+}
+
+func withJWKSFetch(fetch func(ctx context.Context, url string) ([]byte, error)) routerOption {
+	return func(o *routerOptions) { o.jwksFetch = fetch }
 }
 
 func withFleetProxy(routes []auth.Public) routerOption {
@@ -679,7 +685,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	if err != nil {
 		return nil, fmt.Errorf("SCADBUDDY_AUTH_MODE: %w", err)
 	}
-	resolver := &auth.Resolver{Pool: pool}
+	// Pomerium's signed identity (#9444) is read from the stored settings; off by default.
+	resolver := &auth.Resolver{Pool: pool, FrontDoor: auth.NewFrontDoor(pool)}
 	if lookupEnv != nil {
 		// Python's own setting: a fleet-rotator credential passes only while its machine's
 		// proof file is there.
@@ -688,6 +695,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	var opts routerOptions
 	for _, option := range options {
 		option(&opts)
+	}
+	if opts.jwksFetch != nil {
+		resolver.FrontDoor.Fetch = opts.jwksFetch
 	}
 	st := opts.stream
 	streamOf := func() *streams {

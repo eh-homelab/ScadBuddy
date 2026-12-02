@@ -1,5 +1,6 @@
 // Package auth resolves who a request is from, as backend/scadbuddy/auth does: a service
-// credential (service_credentials.py `resolve`), a person's session cookie (store.py) or
+// credential (service_credentials.py `resolve`), a person's session cookie (store.py),
+// Pomerium's signed identity (front_door.py, frontdoor.go) or
 // access token (personal_tokens.py), as gate.py picks one. check.go applies
 // SCADBUDDY_AUTH_MODE to a public route as check.py does. The shared vectors
 // (backend/tests/fixtures/auth-vectors.json) hold the two equal.
@@ -72,6 +73,9 @@ type Resolver struct {
 	// files are (exchange.py BootstrapVerifier). A credential that names a machine passes
 	// only while its file is there; with no directory, none passes.
 	BootstrapDir string
+	// FrontDoor checks Pomerium's signed identity on a request with no session or bearer
+	// (#9444, frontdoor.go); nil checks none.
+	FrontDoor *FrontDoor
 
 	// mu guards the failed lookups' log (caller.go failed).
 	mu       sync.Mutex

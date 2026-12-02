@@ -751,7 +751,7 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 func (f *Files) readers(ctx context.Context) ([]string, error) {
 	c := auth.CallerOf(ctx)
 	switch {
-	case c.Kind == auth.KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass") && c.Principal != "":
+	case c.SignedIn() && c.Principal != "":
 		return []string{c.Principal}, nil
 	case c.Kind == auth.KindToken && c.TokenScope == auth.TranscriptsScope && c.Principal != "":
 		return []string{c.Principal}, nil
