@@ -855,6 +855,10 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
 			}
+			// The read history (#8271): a tag's reads, one read, its photo and its dump.
+			for _, p := range reads.History() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+			}
 		case filamentpresets.Area:
 			// Public routes that read documents from the blob store, whose S3 secret is
 			// sealed under the KEK. publicPackages pass no lookupEnv or tel, so the case is

@@ -1150,6 +1150,18 @@ second row, but the rest runs again (Python's answer and last-seen mark, the tag
 an `image` sent with it is not kept. With the area off, Python answers a `read_id` 503
 `device_read_needs_core`.
 
+The area also serves the read history (#8271, `history.go`, `Reads.History`), class `api`, GET
+only: `/api/v1/filament/tags/{id}/reads` (a tag's `filament_tag_reads` rows, newest first, at most
+`limit`, default 50, 1 to 200, those older than the read `before`; `{"reads": [...]}` without
+`decoded`; 404 `tag_not_found`), `/api/v1/filament/tag-reads/{id}` (one read with `decoded`; 404
+`tag_read_not_found`), `/api/v1/filament/tag-reads/{id}/image` (its photo, the `scan_image` blob
+`image_key` names, with its media type; scriptless, for an `<img>`; 404 `no_image`) and
+`/api/v1/filament/tag-reads/{id}/dump` (its `tag_dump` blob, as stored; 404 `no_dump`). A
+read's `image` and `location` go only to the caller whose actor (`actorOf`) is the row's
+`actor`, never to a service (one agent credential serves every person); for any other caller
+both are null and `withheld` is true, and the photo is a 404. Each route opens only the key its row names, and only a blob of that
+kind. With the area off, Python has none of these routes.
+
 A request that reaches Python carries one `X-Forwarded-For` value: its client, as the trusted
 proxies name it (`core/proxies.py`). So Python runs with `SCADBUDDY_TRUSTED_PROXIES=127.0.0.1`
 (and `SCADBUDDY_CORE_UPSTREAM` names the literal `127.0.0.1`, not `localhost`, which may connect over
