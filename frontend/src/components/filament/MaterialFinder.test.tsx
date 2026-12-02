@@ -103,6 +103,19 @@ describe('MaterialFinder (#8071)', () => {
     await waitFor(() => expect(matches()).toEqual(['PETG', 'PLA']))
   })
 
+  it('reads the two compared materials again on "Read again"', async () => {
+    seed()
+    const { user } = await open()
+    await user.click(screen.getByRole('button', { name: 'Compare PLA' }))
+    await user.click(screen.getByRole('button', { name: 'Compare PETG' }))
+    const table = await screen.findByRole('table', { name: 'PLA and PETG compared' })
+    const tensile = await within(table).findByRole('row', { name: /^Tensile strength/ })
+    expect(within(tensile).getAllByRole('cell')[0]).toHaveTextContent('48')
+    seedEntityProperties(`material:${M.PLA}`, { tensile_strength: 61 })
+    await user.click(screen.getByRole('button', { name: 'Read again' }))
+    await waitFor(() => expect(within(within(screen.getByRole('table', { name: 'PLA and PETG compared' })).getByRole('row', { name: /^Tensile strength/ })).getAllByRole('cell')[0]).toHaveTextContent('61'))
+  })
+
   it('keeps a pick that a filter hides, with a way to unpick it', async () => {
     seed()
     const { user } = await open()
