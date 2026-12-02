@@ -250,6 +250,56 @@ public class NfcVMemoryTests
 	}
 
 	[Fact]
+	public void AFailedSettleIsKeptAndNotRunAgain()
+	{
+		var settles = new TapSettles<object>();
+		var runs = 0;
+		var tap = new object();
+		var first = settles.Once(tap, () => { runs++; return new TapSettle(null, Failed: true); });
+		Assert.True(first.Failed);
+		var later = settles.Once(tap, () => { runs++; return new TapSettle(JournalOutcome.Done, Failed: false); });
+		Assert.True(later.Failed);
+		Assert.Equal(1, runs);
+	}
+
+	[Fact]
+	public void ASettleThatThrowsIsKeptAsAFailedSettle()
+	{
+		var settles = new TapSettles<object>();
+		var runs = 0;
+		var tap = new object();
+		var first = settles.Once(tap, () => { runs++; throw new InvalidOperationException("tag lost"); });
+		Assert.True(first.Failed);
+		Assert.True(first.CacheStale);
+		var later = settles.Once(tap, () => { runs++; return new TapSettle(JournalOutcome.Done, Failed: false); });
+		Assert.True(later.Failed);
+		Assert.Equal(1, runs);
+	}
+
+	[Fact]
+	public async Task TwoTapsSettleWithoutWaitingOnEachOther()
+	{
+		var settles = new TapSettles<object>();
+		var tapA = new object();
+		var tapB = new object();
+		using var aStarted = new ManualResetEventSlim(false);
+		using var releaseA = new ManualResetEventSlim(false);
+		var a = Task.Run(() => settles.Once(tapA, () =>
+		{
+			aStarted.Set();
+			releaseA.Wait();
+			return new TapSettle(JournalOutcome.Torn, Failed: false);
+		}));
+		aStarted.Wait();
+		// Tap A's settle is still running: tap B settles all the same.
+		var b = await Task.Run(() => settles.Once(tapB, () => new TapSettle(JournalOutcome.Done, Failed: false)));
+		Assert.Equal(JournalOutcome.Done, b.Outcome);
+		Assert.False(a.IsCompleted);
+		releaseA.Set();
+		Assert.Equal(JournalOutcome.Torn, (await a).Outcome);
+	}
+
+	[Fact]
 	public void ASettleThatWroteBackThrewOrDidNotReadMakesTheCacheStale()
 	{
 		Assert.False(new TapSettle(null, Failed: false).CacheStale);
