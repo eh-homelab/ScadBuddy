@@ -195,7 +195,7 @@ describe('NowPrinting (#977)', () => {
     const card = await screen.findByTestId('printer-now-1')
     expect(within(card).getByRole('link', { name: 'Slots of 3DP-31B-598' })).toHaveAttribute(
       'href',
-      `/printers#printer-${PRINTERS_NOW[0]!.id}`,
+      `/printers/${PRINTERS_NOW[0]!.id}`,
     )
   })
 

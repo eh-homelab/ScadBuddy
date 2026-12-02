@@ -18,6 +18,7 @@ export const PAGES = [
   '/prints',
   // The printers and their slots (#8948).
   '/printers',
+  '/printers/00000000-0000-4000-8000-000000000001',
   '/prints/35',
   // One queue item (#3744), from src/mocks/features/printQueue.ts: "Bracket.gcode.3mf · ScadBuddy".
   '/prints/queue/260',

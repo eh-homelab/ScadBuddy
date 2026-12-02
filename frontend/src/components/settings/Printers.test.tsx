@@ -222,7 +222,7 @@ describe('PrintersPanel (#3823)', () => {
     // #8948: the slot form is on the Printers page; Settings links to the printer's card.
     expect(within(garage).getByRole('link', { name: 'AMS slots are on the Printers page' })).toHaveAttribute(
       'href',
-      `/printers#printer-${id}`,
+      `/printers/${id}`,
     )
     expect(within(garage).queryByRole('button', { name: 'AMS slots' })).not.toBeInTheDocument()
   })

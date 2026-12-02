@@ -84,4 +84,15 @@ describe('App routes (#2356)', () => {
     await waitFor(() => expect(link).toHaveAttribute('aria-current', 'page'))
     await done()
   })
+
+  it('marks Printers current on /printers/:id', async () => {
+    const { App } = await import('./App')
+    const done = settled()
+    renderPage(<App />, { route: '/printers/00000000-0000-4000-8000-000000000001' })
+    const nav = screen.getByRole('navigation', { name: 'Main' })
+    const link = within(nav).getByRole('link', { name: 'Printers' })
+    await waitFor(() => expect(link).toHaveAttribute('aria-current', 'page'))
+    expect(await screen.findByRole('heading', { name: 'Printers', level: 1 })).toBeInTheDocument()
+    await done()
+  })
 })

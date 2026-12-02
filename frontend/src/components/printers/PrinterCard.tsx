@@ -69,7 +69,8 @@ export function PrinterCard({
     onSettled?.(printer.id)
   }, [read.state, onSettled, printer.id])
   const id = printerCardId(printer.id)
-  const headingId = `${id}-name`
+  // Not `${id}-name`: a registry id may hold a space, which aria-labelledby reads as two ids.
+  const headingId = useId()
   const activity = ACTIVITY[printer.activity]
   const view = read.state === 'ready' || read.state === 'failed' ? read.view : undefined
   useEffect(() => {
