@@ -511,8 +511,10 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		{
 			if (isNfcV) return TagMemory.OfNfcV(NfcVTag.ReadRaw(tag));
 			if (tag.GetTechList()?.Contains("android.nfc.tech.MifareUltralight") != true) return null;
-			// GET_VERSION first: ChipOf closes its NfcA connection before ReadUltralight connects.
-			return ReadUltralight(tag, ChipOf(tag).UserBytes);
+			// GET_VERSION first, never to an Ultralight C, which does not answer it: ChipOf closes its NfcA connection before ReadUltralight connects.
+			var type = MifareUltralight.Get(tag)?.Type;
+			int? chipBytes = type == MifareUltralightType.UltralightC ? null : ChipOf(tag).UserBytes;
+			return ReadUltralight(tag, chipBytes);
 		}
 		catch (Exception error)
 		{
