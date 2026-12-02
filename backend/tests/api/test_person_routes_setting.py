@@ -44,7 +44,7 @@ def test_a_person_sets_and_clears_it(client: TestClient) -> None:
 
 
 @pytest.mark.requires_postgres
-@pytest.mark.parametrize("value", ["anonymous", "service", "read_token", "fleet_token", "login"])
+@pytest.mark.parametrize("value", ["service", "read_token", "fleet_token", "login"])
 def test_an_unknown_entry_is_refused(client: TestClient, value: str) -> None:
     assert client.put(SETTINGS, json={NAME: [value]}).status_code == 422
     assert also(client) == []
@@ -91,7 +91,9 @@ def _app(
 WRITE = PersonalToken("0000000000000002", ALICE, "write")
 
 
-@pytest.mark.parametrize("stored", [None, [], ["delegated"], ["write_token"]])
+@pytest.mark.parametrize(
+    "stored", [None, [], ["delegated"], ["write_token"], ["anonymous", "delegated", "write_token"]]
+)
 def test_a_python_person_route_ignores_the_setting(
     monkeypatch: pytest.MonkeyPatch, stored: list[str] | None
 ) -> None:
@@ -118,7 +120,45 @@ def test_a_python_person_route_ignores_the_setting(
 def test_no_value_lets_another_caller_through(
     monkeypatch: pytest.MonkeyPatch, caller: Caller
 ) -> None:
-    client, reads = _app(monkeypatch, caller, ["delegated", "write_token"])
+    client, reads = _app(monkeypatch, caller, ["anonymous", "delegated", "write_token"])
     assert client.post("/p", headers={"authorization": "Bearer x"}).status_code in (401, 403)
     # The setting is not read for a caller that no entry names.
     assert reads == []
+
+
+#: #9453: the principal an anonymous caller acts as on core's fleet routes.
+AS = "person_routes_anonymous_as"
+
+
+@pytest.mark.requires_postgres
+def test_the_anonymous_principal_is_unset_by_default(client: TestClient) -> None:
+    body = client.get(SETTINGS).json()
+    assert body[AS] is None
+    assert body["docs"][AS]["title"] == "Anonymous callers act as"
+
+
+@pytest.mark.requires_postgres
+def test_a_person_names_the_anonymous_principal_and_clears_it(client: TestClient) -> None:
+    put = client.put(SETTINGS, json={NAME: ["anonymous"], AS: "user:break-glass#break-glass"})
+    assert put.status_code == 200
+    assert put.json()[NAME] == ["anonymous"]
+    assert put.json()[AS] == "user:break-glass#break-glass"
+    assert client.put(SETTINGS, json={AS: ""}).json()[AS] is None
+    assert client.get(SETTINGS).json()[AS] is None
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.parametrize("value", ["has a space", "x" * 301, "tab\there"])
+def test_an_anonymous_principal_that_is_no_principal_is_refused(
+    client: TestClient, value: str
+) -> None:
+    assert client.put(SETTINGS, json={AS: value}).status_code == 422
+    assert client.get(SETTINGS).json()[AS] is None
+
+
+@pytest.mark.requires_postgres
+def test_an_agent_cannot_name_the_anonymous_principal(client: TestClient) -> None:
+    refused = client.put(SETTINGS, json={AS: ALICE}, headers=AGENT)
+    assert refused.status_code == 403
+    assert refused.json()["type"].endswith("person_only")
+    assert client.get(SETTINGS).json()[AS] is None

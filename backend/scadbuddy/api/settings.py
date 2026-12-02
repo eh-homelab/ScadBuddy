@@ -275,6 +275,8 @@ class SettingsView(BaseModel):
     #: #9412: the callers besides a person signed in themselves that pass core's fleet
     #: ``person`` routes; empty by default.
     person_routes_also_allow: list[PersonAlso] = Field(default_factory=list)
+    #: #9453: the principal an anonymous caller acts as on core's fleet routes; ``None``: none.
+    person_routes_anonymous_as: str | None = None
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     last_project_id: int | None = None
@@ -600,6 +602,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         front_door_jwks_url=stored.front_door_jwks_url,
         front_door_people=stored.front_door_people or [],
         person_routes_also_allow=stored.person_routes_also_allow or [],
+        person_routes_anonymous_as=stored.person_routes_anonymous_as,
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
         last_project_id=stored.last_project_id,
@@ -913,7 +916,7 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
 
 #: Who besides a person signed in themselves passes core's fleet `person` routes (#9412). A person's
 #: to change, so that no token, agent or delegated session lets itself through.
-PERSON_ROUTES = frozenset({"person_routes_also_allow"})
+PERSON_ROUTES = frozenset({"person_routes_also_allow", "person_routes_anonymous_as"})
 
 
 def _person_routes_by_a_person(patch: SettingsPatch) -> None:

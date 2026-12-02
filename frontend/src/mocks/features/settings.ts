@@ -272,6 +272,11 @@ function putSettings(body: Record<string, unknown>) {
       next[name] = [...new Set((value as string[] | null) ?? [])].sort()
       continue
     }
+    // #9453 — stored only; null or empty puts back the default (no one).
+    if (name === 'person_routes_anonymous_as') {
+      next[name] = (value as string | null) || null
+      continue
+    }
     if (!envSeeded.has(name)) {
       next[name] =
         name === 'display_unit'

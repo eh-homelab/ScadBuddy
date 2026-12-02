@@ -253,6 +253,29 @@ describe('Administration activity settings', () => {
     expect(put.mock.calls[1]?.[0]).toMatchObject({ person_routes_also_allow: ['write_token'] })
   })
 
+  it('lets a browser that is not signed in act as the named person, and warns while it is on (#9453)', async () => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    const anonymous = within(region()).getByRole('switch', { name: /not signed in/ })
+    expect(anonymous).not.toBeChecked()
+    expect(within(region()).queryByRole('alert')).not.toBeInTheDocument()
+
+    await user.click(anonymous)
+    expect(within(region()).getByRole('alert')).toHaveTextContent(/passes no fleet route until you name/)
+    await enter(user, screen.getByLabelText('Anonymous callers act as'), 'user:break-glass#break-glass')
+    expect(within(region()).getByRole('alert')).toHaveTextContent(/Anyone who reaches ScadBuddy past the front door/)
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({
+      person_routes_also_allow: ['anonymous'],
+      person_routes_anonymous_as: 'user:break-glass#break-glass',
+    })
+    await waitFor(async () =>
+      expect((await api.getSettings()).person_routes_anonymous_as).toBe('user:break-glass#break-glass'),
+    )
+  })
+
   it('keeps the retention fields under Advanced', async () => {
     renderSettingsSection(<Administration />)
     await loaded()

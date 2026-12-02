@@ -15,6 +15,7 @@ import { ACTIVITY_REPAIR, ACTIVITY_TTL, CREDENTIAL_RETENTION, fieldsOf, personAl
 const PERSON_ALSO = [
   { entry: 'delegated', label: "The assistant's browser, for its person" },
   { entry: 'write_token', label: 'A write access token, for its person' },
+  { entry: 'anonymous', label: 'A browser that is not signed in, as the person below' },
 ] as const
 
 /** #9444 — the front door's text settings, each with an example of its value. */
@@ -233,6 +234,28 @@ export function Component() {
           onChange={(event) => setField('front_door_people', event.target.value)}
         />
       </FieldRow>
+      <FieldRow
+        id="setting-person_routes_anonymous_as"
+        {...docOf(form.settings, 'person_routes_anonymous_as')}
+        error={errors.person_routes_anonymous_as}
+      >
+        <Input
+          id="setting-person_routes_anonymous_as"
+          type="text"
+          placeholder="user:<issuer>#<subject>"
+          spellCheck={false}
+          autoComplete="off"
+          value={value('person_routes_anonymous_as')}
+          onChange={(event) => setField('person_routes_anonymous_as', event.target.value)}
+        />
+      </FieldRow>
+      {personAlso.includes('anonymous') && (
+        <p role="alert" className="text-sm text-destructive">
+          {value('person_routes_anonymous_as').trim() === ''
+            ? 'A browser that is not signed in passes no fleet route until you name the person it acts as.'
+            : 'Anyone who reaches ScadBuddy past the front door gets this person’s fleet powers: fleet logins, their machines, their sessions’ transcripts and files.'}
+        </p>
+      )}
       <RuntimeRows form={form} section="administration" />
       {temporalUi && (
         // Not ScadBuddy's page: a new tab, which also escapes Bambuddy's sandbox.

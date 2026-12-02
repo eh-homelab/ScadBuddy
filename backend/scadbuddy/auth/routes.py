@@ -72,11 +72,14 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 #: The callers besides a person signed in themselves (``signed_in_themselves``: a ``login``,
 #: ``break_glass`` or ``front_door`` session) that the stored setting
 #: ``person_routes_also_allow`` may let through a ``person`` route of core's that opts in
-#: (#9412, Go ``auth.Route.PersonAlso``, the fleet routes): a
-#: ``delegated`` session (the browser the assistant drives) and a person's access token of
-#: scope ``write``. Go's `internal/auth/person.go` names the same. Python's own ``person``
-#: routes never take them: ``auth/check.py`` ``auth_check`` passes no ``person_also``.
-PersonAlso = Literal["delegated", "write_token"]
+#: (#9412, Go ``auth.Route.PersonAlso``, the fleet routes): a ``delegated`` session (the
+#: browser the assistant drives), a person's access token of scope ``write``, and
+#: ``anonymous`` (#9453): a caller with no credential, which core lets act as the principal
+#: the setting ``person_routes_anonymous_as`` names, and which no caller here ever is
+#: (:func:`person_entry`). Go's `internal/auth/person.go` names the same. Python's own
+#: ``person`` routes never take them: ``auth/check.py`` ``auth_check`` passes no
+#: ``person_also``.
+PersonAlso = Literal["anonymous", "delegated", "write_token"]
 PERSON_ALSO: tuple[PersonAlso, ...] = get_args(PersonAlso)
 
 

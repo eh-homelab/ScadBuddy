@@ -107,6 +107,8 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'front_door_people',
     // #9412 — who besides a person signed in themselves passes core's fleet person routes (none by default).
     'person_routes_also_allow',
+    // #9453 — the principal a browser that is not signed in acts as on those routes (none by default).
+    'person_routes_anonymous_as',
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
   uploads: ['asset_fetch_domains'],
@@ -344,6 +346,8 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
   if (name === 'flow_answerers') return raw === '' ? [] : raw.split(',')
   // #9412 — an empty list is a person signed in themselves only.
   if (name === 'person_routes_also_allow') return raw === '' ? [] : raw.split(',')
+  // #9453 — empty lets no anonymous caller through.
+  if (name === 'person_routes_anonymous_as') return raw.trim() === '' ? null : raw.trim()
   // #4699 — an empty list allows no source (each print goes to Unsorted imports) or skips no printer.
   if (name === 'print_auto_import_sources') return raw === '' ? [] : raw.split(',')
   if (name === 'print_auto_import_skip_printers') return raw === '' ? [] : raw.split(',').map(Number)

@@ -584,6 +584,11 @@ class StoredSettings(BambuddyIds):
     #: (`tools/go/core/internal/auth/person.go` ``PersonAlsoSetting``). A person's to change
     #: (`api/settings.py`).
     person_routes_also_allow: list[PersonAlso] | None = None
+    #: #9453: the principal an anonymous caller acts as on core's fleet routes while
+    #: ``person_routes_also_allow`` names ``anonymous``. ``None`` or empty lets no anonymous
+    #: caller through. Read by core only (`tools/go/core/internal/auth/person.go`
+    #: ``PersonAnonymousAsSetting``). A person's to change (`api/settings.py`).
+    person_routes_anonymous_as: str | None = None
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -989,6 +994,12 @@ class SettingsPatch(BaseModel):
     #: #9412: the callers besides a person signed in themselves that pass core's fleet
     #: ``person`` routes; ``null`` or ``[]`` puts back the default (none). A person's to change.
     person_routes_also_allow: list[PersonAlso] | None = Field(default=None, max_length=4)
+    #: #9453: the principal an anonymous caller acts as on core's fleet routes; ``null`` or
+    #: ``""`` puts back the default (none). Printable ASCII with no space
+    #: (`core/authorship.py` ``_PRINCIPAL``). A person's to change.
+    person_routes_anonymous_as: (
+        Annotated[str, StringConstraints(pattern=r"^[\x21-\x7e]{0,300}$")] | None
+    ) = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )
@@ -1254,6 +1265,11 @@ class SettingsPatch(BaseModel):
     @classmethod
     def _person_also_once(cls, also: list[PersonAlso] | None) -> list[PersonAlso] | None:
         return None if also is None else sorted(set(also))
+
+    @field_validator("person_routes_anonymous_as")
+    @classmethod
+    def _anonymous_as_or_none(cls, principal: str | None) -> str | None:
+        return principal or None
 
     @field_validator("profile_fetch_nozzles")
     @classmethod
