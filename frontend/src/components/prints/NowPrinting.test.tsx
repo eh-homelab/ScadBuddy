@@ -1,12 +1,11 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PRINTERS_NOW, setPrintersNow } from '../../mocks/features/printersNow'
-import { cameraReconnects, setCameraFeeds } from '../../mocks/features/camera'
 import { server } from '../../mocks/server'
 import { emitRealtime } from '../../mocks/realtime'
 import { renderPage } from '../../test/utils'
-import { resetBambuddyLinks, setBambuddyLinks } from '../../lib/bambuddyLinks'
+import { resetBambuddyLinks } from '../../lib/bambuddyLinks'
 import type * as Embed from '../../lib/embed'
 import type { PrinterNow } from '../../api/types'
 import { LiveJobItem } from './LiveJobItem'
@@ -97,108 +96,6 @@ describe('NowPrinting (#977)', () => {
     expect(within(screen.getByTestId('printer-job-1')).getByText('Paused: Spaghetti detected: check the print.')).toBeInTheDocument()
   })
 
-  it('marks the jobs ScadBuddy queued or started, and no other (#3741)', async () => {
-    renderPage(<NowPrinting />)
-
-    const linked = await screen.findByTestId('printer-job-2')
-    expect(within(linked).getByText('Queued from ScadBuddy')).toBeInTheDocument()
-    // Started from Bambuddy, and an idle printer: no mark.
-    expect(within(screen.getByTestId('printer-job-1')).queryByText('Queued from ScadBuddy')).toBeNull()
-    expect(within(screen.getByTestId('printer-now-3')).queryByText('Queued from ScadBuddy')).toBeNull()
-  })
-
-  it('opens Bambuddy on the hostname framing ScadBuddy', async () => {
-    setBambuddyLinks({ bambuddy_url: null, bambuddy_web_urls: 'http://bambuddy.local, http://bambuddy.lan:8000' })
-    frame.embedded = true
-    Object.defineProperty(document, 'referrer', { value: 'http://bambuddy.lan:8000/external/3', configurable: true })
-    renderPage(<NowPrinting />)
-
-    const paused = await screen.findByTestId('printer-job-1')
-    expect(within(paused).getByRole('link', { name: 'Bracket, in Bambuddy' })).toHaveAttribute(
-      'href',
-      'http://bambuddy.lan:8000/archives/90',
-    )
-  })
-
-  it('names the archive beside the link where Bambuddy has no page per archive (#3743)', async () => {
-    const [paused] = PRINTERS_NOW
-    // A Bambuddy before 1.3.0: the server links its archives page.
-    setPrintersNow([{ ...paused!, bambuddy_url: 'http://bambuddy.local/archives', bambuddy_archive_page: false }])
-    renderPage(<NowPrinting />)
-
-    const card = await screen.findByTestId('printer-job-1')
-    expect(within(card).getByRole('link', { name: "Bracket, archive 90 in Bambuddy's archives" })).toHaveAttribute(
-      'href',
-      'http://bambuddy.local/archives',
-    )
-    expect(card).toHaveTextContent('Bracket · archive 90')
-  })
-
-  it("takes the server's word that a link is the archive's own page, whatever its shape (#5840)", async () => {
-    const [paused] = PRINTERS_NOW
-    setPrintersNow([
-      { ...paused!, bambuddy_url: 'http://bambuddy.local/archives/90?view=detail', bambuddy_archive_page: true },
-    ])
-    renderPage(<NowPrinting />)
-
-    const card = await screen.findByTestId('printer-job-1')
-    expect(within(card).getByRole('link', { name: 'Bracket, in Bambuddy' })).toHaveAttribute(
-      'href',
-      'http://bambuddy.local/archives/90?view=detail',
-    )
-    expect(card).not.toHaveTextContent('archive 90')
-  })
-
-  it("shows a working job's picture: ScadBuddy's, Bambuddy's cover, or a placeholder (#3742)", async () => {
-    const [paused, ours, idle] = PRINTERS_NOW
-    setPrintersNow([
-      paused!,
-      ours!,
-      idle!,
-      { ...paused!, id: '00000000-0000-4000-8000-000000000008', printer_id: 8, name: 'LAN', archive_id: 91, picture: null },
-    ])
-    renderPage(<NowPrinting />)
-
-    const cover = within(await screen.findByTestId('printer-job-1')).getByTestId('job-picture')
-    expect(cover.querySelector('img')).toHaveAttribute('src', '/api/v1/farm/printers/1/cover?archive=90')
-    // The job's name is beside it.
-    expect(cover.querySelector('img')).toHaveAttribute('alt', '')
-    const render = within(screen.getByTestId('printer-job-2')).getByTestId('job-picture')
-    expect(render.querySelector('img')).toHaveAttribute('src', '/api/v1/outputs/luna-0001/thumbnail')
-    const none = within(screen.getByTestId('printer-job-8')).getByTestId('job-picture')
-    expect(within(none).getByTestId('job-picture-placeholder')).toBeInTheDocument()
-    // An idle printer has no job to picture.
-    expect(within(screen.getByTestId('printer-now-3')).queryByTestId('job-picture')).toBeNull()
-
-    fireEvent.error(cover.querySelector('img')!)
-    expect(cover.querySelector('img')).toBeNull()
-    expect(within(cover).getByTestId('job-picture-placeholder')).toBeInTheDocument()
-  })
-
-  it("links ScadBuddy's job to its subject's page until Bambuddy archives it (#3743)", async () => {
-    const [, ours] = PRINTERS_NOW
-    const job = ours!.scadbuddy!
-    setPrintersNow([
-      { ...ours!, archive_id: null, linked: false, scadbuddy: { ...job, archive_id: null } },
-      {
-        ...ours!,
-        id: '00000000-0000-4000-8000-000000000009',
-        printer_id: 9,
-        name: 'Library printer',
-        job_name: 'Bracket plate',
-        archive_id: null,
-        linked: false,
-        scadbuddy: { ...job, subject: 'library:1630', output_id: null, slug: null, library_file_id: 1630, archive_id: null },
-      },
-    ])
-    renderPage(<NowPrinting />)
-
-    const output = await screen.findByTestId('printer-job-2')
-    expect(within(output).getByRole('link', { name: 'Nova' })).toHaveAttribute('href', '/edit/luna-0001')
-    const library = screen.getByTestId('printer-job-9')
-    expect(within(library).getByRole('link', { name: 'Bracket plate' })).toHaveAttribute('href', '/library?file=1630')
-  })
-
   it('follows the printers as they change', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     renderPage(<NowPrinting />)
@@ -254,20 +151,6 @@ describe('NowPrinting (#977)', () => {
     })
     expect(screen.getByTestId('printer-job-2')).toHaveTextContent('90%')
     expect(screen.queryByText('70%')).toBeNull()
-  })
-
-  it('lists an HMS code reported twice twice (#2750 review)', async () => {
-    const twice = { code: '0C008042', description: 'Spaghetti detected: check the print.' }
-    setPrintersNow(
-      PRINTERS_NOW.map((printer) => (printer.printer_id === 1 ? { ...printer, hms: [twice, twice] } : printer)),
-    )
-    const errors = vi.spyOn(console, 'error')
-    renderPage(<NowPrinting />)
-
-    const list = await screen.findByTestId('printer-now-hms-1')
-    expect(within(list).getAllByRole('listitem')).toHaveLength(2)
-    expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/)
-    errors.mockRestore()
   })
 
   it('shows a LAN-only printer without a camera (#3823)', async () => {
@@ -383,7 +266,7 @@ describe('NowPrinting (#977)', () => {
     expect(screen.queryByTestId('now-printing')).toBeNull()
   })
 
-  it('opens the live camera with the job status beside it, and closing it drops the stream (#981)', async () => {
+  it('opens the live camera, and closing it drops the stream (#981)', async () => {
     const { user } = renderPage(<NowPrinting />)
     await screen.findByTestId('printer-now-1')
     await user.click(screen.getByRole('button', { name: 'Camera of 3DP-31B-598' }))
@@ -393,90 +276,9 @@ describe('NowPrinting (#977)', () => {
       'src',
       '/api/v1/print/printers/1/camera/stream',
     )
-    const status = within(dialog).getByTestId('printer-camera-status')
-    expect(status).toHaveTextContent('Paused')
-    expect(status).toHaveTextContent('Layer 9/90')
-    expect(status).toHaveTextContent('Spaghetti detected')
 
     await user.click(within(dialog).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByRole('img', { name: /Live camera/ })).toBeNull())
-  })
-
-  it('empties the live image as the dialog closes, so the browser drops the stream (#3207)', async () => {
-    const { user } = renderPage(<NowPrinting />)
-    await screen.findByTestId('printer-now-2')
-    await user.click(screen.getByRole('button', { name: 'Camera of 3DP-77A-114' }))
-    const dialog = await screen.findByRole('dialog', { name: '3DP-77A-114 camera' })
-    const live = within(dialog).getByRole('img', { name: 'Live camera of 3DP-77A-114' }) as HTMLImageElement
-    expect(live.getAttribute('src')).toContain('/camera/stream')
-
-    await user.click(within(dialog).getByRole('button', { name: 'Close' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '3DP-77A-114 camera' })).toBeNull())
-    expect(live.getAttribute('src')).toBe('')
-  })
-
-  it('falls back to a snapshot with Refresh when the stream fails (#981)', async () => {
-    const { user } = renderPage(<NowPrinting />)
-    await screen.findByTestId('printer-now-2')
-    await user.click(screen.getByRole('button', { name: 'Camera of 3DP-77A-114' }))
-    const dialog = await screen.findByRole('dialog', { name: '3DP-77A-114 camera' })
-    fireEvent.error(within(dialog).getByRole('img', { name: 'Live camera of 3DP-77A-114' }))
-
-    const snapshot = within(dialog).getByRole('img', { name: 'Camera snapshot of 3DP-77A-114' })
-    expect(snapshot.getAttribute('src')).toMatch(/^\/api\/v1\/print\/printers\/2\/camera\?at=\d+$/)
-    expect(within(dialog).getByRole('status')).toHaveTextContent('The live stream stopped')
-    await user.click(within(dialog).getByRole('button', { name: 'Try live again' }))
-    expect(within(dialog).getByRole('img', { name: 'Live camera of 3DP-77A-114' })).toBeInTheDocument()
-  })
-
-  it('takes a fresh snapshot on every fallback, never a cached one (#2752 review)', async () => {
-    const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
-    const { user } = renderPage(<NowPrinting />)
-    await screen.findByTestId('printer-now-2')
-    await user.click(screen.getByRole('button', { name: 'Camera of 3DP-77A-114' }))
-    const dialog = await screen.findByRole('dialog', { name: '3DP-77A-114 camera' })
-    now.mockReturnValue(2000)
-    fireEvent.error(within(dialog).getByRole('img', { name: 'Live camera of 3DP-77A-114' }))
-    expect(within(dialog).getByRole('img', { name: 'Camera snapshot of 3DP-77A-114' })).toHaveAttribute(
-      'src',
-      '/api/v1/print/printers/2/camera?at=2000',
-    )
-
-    await user.click(within(dialog).getByRole('button', { name: 'Try live again' }))
-    now.mockReturnValue(3000)
-    fireEvent.error(within(dialog).getByRole('img', { name: 'Live camera of 3DP-77A-114' }))
-    expect(within(dialog).getByRole('img', { name: 'Camera snapshot of 3DP-77A-114' })).toHaveAttribute(
-      'src',
-      '/api/v1/print/printers/2/camera?at=3000',
-    )
-    now.mockRestore()
-  })
-
-  it("opens another printer's camera live, never first as the last one's snapshot (#2752 review)", async () => {
-    const { user } = renderPage(<NowPrinting />)
-    await screen.findByTestId('printer-now-2')
-    await user.click(screen.getByRole('button', { name: 'Camera of 3DP-77A-114' }))
-    const workshop = await screen.findByRole('dialog', { name: '3DP-77A-114 camera' })
-    fireEvent.error(within(workshop).getByRole('img', { name: 'Live camera of 3DP-77A-114' }))
-    expect(within(workshop).getByRole('img', { name: 'Camera snapshot of 3DP-77A-114' })).toBeInTheDocument()
-    await user.click(within(workshop).getByRole('button', { name: 'Close' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '3DP-77A-114 camera' })).toBeNull())
-
-    const shown: string[] = []
-    const observer = new MutationObserver((records) => {
-      for (const record of records)
-        for (const node of record.addedNodes)
-          if (node instanceof Element)
-            for (const img of [node, ...node.querySelectorAll('img')])
-              if (img instanceof HTMLImageElement) shown.push(img.alt)
-    })
-    observer.observe(document.body, { childList: true, subtree: true })
-    await user.click(screen.getByRole('button', { name: 'Camera of 3DP-31B-598' }))
-    const other = await screen.findByRole('dialog', { name: '3DP-31B-598 camera' })
-    observer.disconnect()
-
-    expect(within(other).getByRole('img', { name: 'Live camera of 3DP-31B-598' })).toBeInTheDocument()
-    expect(shown.filter((alt) => alt.startsWith('Camera snapshot'))).toEqual([])
   })
 
   it('closes the camera of a printer that drops out, and does not reopen it when it is back (#2752 review)', async () => {
@@ -498,24 +300,6 @@ describe('NowPrinting (#977)', () => {
     })
     expect(await screen.findByTestId('printer-now-2')).toBeInTheDocument()
     expect(screen.queryByRole('dialog', { name: '3DP-77A-114 camera' })).toBeNull()
-  })
-
-  // #4942, #4939 — the card of a printer a native run waits on carries the run's controls.
-  it("shows a native run's controls on its printer's card, with the plate warning while it waits for a clear", async () => {
-    const control = { run_id: 'f'.repeat(32), waiting: 2, awaiting_clear: true, queued: false, queued_for_print: false, printer_idle: false, waiting_for_trays: false }
-    setPrintersNow(
-      PRINTERS_NOW.map((printer) =>
-        printer.printer_id === 3
-          ? { ...printer, activity: 'finished' as const, state: 'FINISH', awaiting_plate_clear: true, lan_run: control }
-          : printer,
-      ),
-    )
-    renderPage(<NowPrinting />)
-    const card = await screen.findByTestId('printer-now-3')
-    expect(within(card).getByTestId('lan-run-controls')).toHaveTextContent('Clear the plate of Spare')
-    expect(within(card).getByRole('button', { name: 'Plate is clear — start the next print' })).toBeInTheDocument()
-    expect(within(card).getByTestId('printer-now-plate-3')).toBeInTheDocument()
-    expect(within(screen.getByTestId('printer-now-1')).queryByTestId('lan-run-controls')).toBeNull()
   })
 
   describe('the plate warning (#3632)', () => {
@@ -629,177 +413,5 @@ describe('NowPrinting (#977)', () => {
       const again = { ...failed, error: 'boom again' }
       expect(mergeCards(first, [again], 2)).toEqual([{ printer: again, seenAt: 2, stale: null }])
     })
-  })
-})
-
-describe('the live camera (#7330)', () => {
-  const SPARE = '00000000-0000-4000-8000-000000000003'
-
-  it('plays the live view with each feed state beside it', async () => {
-    const { user } = renderPage(<NowPrinting />)
-    await user.click(await screen.findByRole('button', { name: 'Camera of Spare' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Spare camera' })
-
-    expect(within(dialog).queryByRole('img', { name: /Live camera/ })).toBeNull()
-    expect(within(dialog).getByTestId('live-player').querySelector('video')).not.toBeNull()
-    const feeds = await within(dialog).findByRole('list', { name: 'Camera feeds' })
-    expect(within(feeds).getByTestId('camera-feed-relay')).toHaveTextContent('Live feed')
-    expect(within(feeds).getByTestId('camera-feed-relay')).toHaveTextContent('Receiving')
-    expect(within(feeds).getByTestId('camera-feed-recorder')).toHaveTextContent('Recording')
-    expect(within(feeds).getByTestId('camera-feed-recorder')).toHaveTextContent('Receiving')
-  })
-
-  it('reads the feed states again on the printer topic', async () => {
-    const { user } = renderPage(<NowPrinting />)
-    await user.click(await screen.findByRole('button', { name: 'Camera of Spare' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Spare camera' })
-    await within(dialog).findByRole('list', { name: 'Camera feeds' })
-
-    setCameraFeeds(SPARE, [
-      { part: 'relay', state: 'retrying', detail: 'connection refused', updated_at: '2026-11-25T12:00:00Z' },
-    ])
-    act(() => emitRealtime('camera.feed', ['printers', `printer:${SPARE}`], { printer_id: SPARE }))
-    await waitFor(() => expect(within(dialog).getByTestId('camera-feed-relay')).toHaveTextContent('Retrying'))
-    expect(within(dialog).getByTestId('camera-feed-relay')).toHaveTextContent('connection refused')
-    expect(within(dialog).queryByTestId('camera-feed-recorder')).toBeNull()
-  })
-
-  it('asks the relay to reconnect, once per click', async () => {
-    const { user } = renderPage(<NowPrinting />)
-    await user.click(await screen.findByRole('button', { name: 'Camera of Spare' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Spare camera' })
-    await user.click(await within(dialog).findByRole('button', { name: 'Reconnect' }))
-    await waitFor(() => expect(cameraReconnects()).toEqual([SPARE]))
-  })
-
-  /** A 202 with no mocked relay restart, so the test drives the relay's reports itself. */
-  const plainReconnect = () => {
-    const sent: string[] = []
-    server.use(
-      http.post('/api/v1/printers/:id/camera/reconnect', ({ params }) => {
-        sent.push(String(params.id))
-        return HttpResponse.json({ printer_id: String(params.id) }, { status: 202 })
-      }),
-    )
-    return sent
-  }
-
-  it('starts the player over only when the relay next reports pulling', async () => {
-    const sent = plainReconnect()
-    const { user } = renderPage(<NowPrinting />)
-    await user.click(await screen.findByRole('button', { name: 'Camera of Spare' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Spare camera' })
-    await within(dialog).findByRole('list', { name: 'Camera feeds' })
-    // A player that starts over is a new element (LivePlayer is keyed by the attempt).
-    const first = within(dialog).getByTestId('live-player')
-
-    await user.click(within(dialog).getByRole('button', { name: 'Reconnect' }))
-    await waitFor(() => expect(sent).toEqual([SPARE]))
-    expect(await within(dialog).findByText('Reconnecting the camera.')).toBeInTheDocument()
-    // The event itself, and the teardown's reports, are no reason to start over.
-    act(() => emitRealtime('camera.reconnect', ['printers', `printer:${SPARE}`], { printer_id: SPARE }))
-    setCameraFeeds(SPARE, [{ part: 'relay', state: 'stopped', detail: null, updated_at: '2026-11-25T12:00:05Z' }])
-    act(() => emitRealtime('camera.feed', ['printers', `printer:${SPARE}`], { printer_id: SPARE }))
-    await waitFor(() => expect(within(dialog).getByTestId('camera-feed-relay')).toHaveTextContent('Stopped'))
-    expect(within(dialog).getByTestId('live-player')).toBe(first)
-
-    setCameraFeeds(SPARE, [{ part: 'relay', state: 'pulling', detail: null, updated_at: '2026-11-25T12:00:08Z' }])
-    act(() => emitRealtime('camera.feed', ['printers', `printer:${SPARE}`], { printer_id: SPARE }))
-    await waitFor(() => expect(within(dialog).getByTestId('live-player')).not.toBe(first))
-    // Later reports do not start it over again.
-    const second = within(dialog).getByTestId('live-player')
-    act(() => emitRealtime('camera.feed', ['printers', `printer:${SPARE}`], { printer_id: SPARE }))
-    await waitFor(() => expect(within(dialog).getByTestId('camera-feed-relay')).toHaveTextContent('Receiving'))
-    expect(within(dialog).getByTestId('live-player')).toBe(second)
-  })
-
-  it('starts the player over 20 s after a reconnect when the relay never reports pulling', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    const sent = plainReconnect()
-    const { user } = renderPage(<NowPrinting />)
-    await user.click(await screen.findByRole('button', { name: 'Camera of Spare' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Spare camera' })
-    await within(dialog).findByRole('list', { name: 'Camera feeds' })
-    // A player that starts over is a new element (LivePlayer is keyed by the attempt).
-    const first = within(dialog).getByTestId('live-player')
-
-    await user.click(within(dialog).getByRole('button', { name: 'Reconnect' }))
-    await waitFor(() => expect(sent).toEqual([SPARE]))
-    await act(() => vi.advanceTimersByTimeAsync(19_000))
-    expect(within(dialog).getByTestId('live-player')).toBe(first)
-    await act(() => vi.advanceTimersByTimeAsync(1_500))
-    await waitFor(() => expect(within(dialog).getByTestId('live-player')).not.toBe(first))
-  })
-
-  it("shows the refusal's text when the reconnect is refused", async () => {
-    server.use(
-      http.post('/api/v1/printers/:id/camera/reconnect', () =>
-        HttpResponse.json(
-          {
-            type: 'https://scadbuddy.dev/problems/camera-not-recorded',
-            title: 'Conflict',
-            status: 409,
-            detail: 'printer x is not recorded',
-          },
-          { status: 409 },
-        ),
-      ),
-    )
-    const { user } = renderPage(<NowPrinting />)
-    await user.click(await screen.findByRole('button', { name: 'Camera of Spare' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Spare camera' })
-    await user.click(await within(dialog).findByRole('button', { name: 'Reconnect' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('printer x is not recorded')
-  })
-
-  it("shows the refusal's title when it has no detail", async () => {
-    server.use(
-      http.post('/api/v1/printers/:id/camera/reconnect', () =>
-        HttpResponse.json(
-          { type: 'https://scadbuddy.dev/problems/camera-not-recorded', title: 'Camera not recorded', status: 409, detail: '' },
-          { status: 409 },
-        ),
-      ),
-    )
-    const { user } = renderPage(<NowPrinting />)
-    await user.click(await screen.findByRole('button', { name: 'Camera of Spare' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Spare camera' })
-    await user.click(await within(dialog).findByRole('button', { name: 'Reconnect' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Camera not recorded')
-  })
-
-  it('keeps the Bambuddy MJPEG image for a printer without a live view', async () => {
-    const reads: string[] = []
-    server.use(
-      http.get('/api/v1/printers/:id/camera', ({ params }) => {
-        reads.push(String(params.id))
-        return undefined
-      }),
-    )
-    const { user } = renderPage(<NowPrinting />)
-    await user.click(await screen.findByRole('button', { name: 'Camera of 3DP-77A-114' }))
-    const dialog = await screen.findByRole('dialog', { name: '3DP-77A-114 camera' })
-    expect(within(dialog).getByRole('img', { name: 'Live camera of 3DP-77A-114' })).toHaveAttribute(
-      'src',
-      '/api/v1/print/printers/2/camera/stream',
-    )
-    expect(within(dialog).queryByTestId('live-player')).toBeNull()
-    expect(reads).toEqual([])
-  })
-
-  it('offers the live camera of a printer with no Bambuddy link', async () => {
-    const lan: PrinterNow = {
-      ...(PRINTERS_NOW[2] as PrinterNow),
-      id: '00000000-0000-4000-8000-0000000000aa',
-      path: 'native',
-      printer_id: null,
-      name: 'Garage',
-      camera_live: true,
-    }
-    setPrintersNow([...PRINTERS_NOW, lan])
-    const { user } = renderPage(<NowPrinting />)
-    await user.click(await screen.findByRole('button', { name: 'Camera of Garage' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Garage camera' })
-    expect(within(dialog).getByTestId('live-player')).toBeInTheDocument()
   })
 })

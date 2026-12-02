@@ -19,12 +19,9 @@ import { HmsErrors } from '../printers/HmsErrors'
 import { canShowCamera, PrinterCamera } from '../printers/PrinterCamera'
 import { printerCardPath } from '../printers/printerCardPath'
 import type { PrintersNowState } from '../printers/usePrintersNow'
-import { JobLink, JobProgress } from './JobParts'
-import { JobPicture } from './JobPicture'
 import { ACTIVITY, lastSeen, PATH_LABEL, type NowCard } from './nowCards'
 import { LanRunControls } from '../print/LanRunControls'
 import { PlateWarning } from './PlateWarning'
-import { QueuedFromScadBuddy } from './QueuedFromScadBuddy'
 
 /**
  * #3745 — the per-printer status strip: what each printer is, not what it prints. Each
@@ -166,35 +163,7 @@ function PrinterState({ printer }: { printer: PrinterNow }) {
   )
 }
 
-/** What the camera dialog shows beside the image: the job, its progress, and the printer's state. */
-function JobStatus({ printer }: { printer: PrinterNow }) {
-  const working = printer.activity === 'printing' || printer.activity === 'paused'
-  return (
-    <>
-      {printer.error && <p className="mt-1 text-xs text-muted-foreground">{printer.error}</p>}
-      {working && (
-        <>
-          {/* #3742 — ScadBuddy's picture of its own job, else Bambuddy's cover. */}
-          <div className="mt-1 flex items-center gap-2">
-            <JobPicture src={printer.picture} />
-            <div className="min-w-0 flex-1 [&>p]:mt-0">
-              <JobLink printer={printer} />
-            </div>
-          </div>
-          {printer.scadbuddy && <QueuedFromScadBuddy job={printer.scadbuddy} className="mt-1 self-start" />}
-          <JobProgress printer={printer} />
-        </>
-      )}
-      <PlateWarning printer={printer} />
-      <HmsErrors printer={printer} />
-    </>
-  )
-}
-
-/**
- * #981 — a dialog with the printer's camera ({@link PrinterCamera}) and what it is
- * printing beside it. Closing it unmounts the camera. Read only.
- */
+/** #981 — a dialog with the printer's camera ({@link PrinterCamera}). Closing it unmounts the camera. Read only. */
 function CameraDialog({ printer, onClose }: { printer: PrinterNow | null; onClose: () => void }) {
   return (
     <Dialog open={printer !== null} onOpenChange={(next) => !next && onClose()}>
@@ -204,21 +173,9 @@ function CameraDialog({ printer, onClose }: { printer: PrinterNow | null; onClos
       >
         <DialogHeader>
           <DialogTitle>{printer ? `${printer.name} camera` : 'Camera'}</DialogTitle>
-          <DialogDescription className="sr-only">The printer's live camera and what it is printing.</DialogDescription>
+          <DialogDescription className="sr-only">The printer's live camera.</DialogDescription>
         </DialogHeader>
-        {printer && (
-          <PrinterCamera
-            printer={printer}
-            aside={
-              <>
-                <Badge variant="outline" className={cn('font-normal', ACTIVITY[printer.activity].tone)}>
-                  {ACTIVITY[printer.activity].label}
-                </Badge>
-                <JobStatus printer={printer} />
-              </>
-            }
-          />
-        )}
+        {printer && <PrinterCamera printer={printer} />}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
             Close

@@ -6,6 +6,7 @@ import type { AmsUnitView, AmsView, NozzleView, SlotView } from '../../api/types
 import { filamentLinks } from '../../lib/filamentLinks'
 import { ACTIVITY, lastSeen, PATH_LABEL, type NowCard } from '../prints/nowCards'
 import { printerCardId } from './printerCardPath'
+import { PrinterLiveState } from './PrinterLiveState'
 import { DryingBadge, DryingNote, PrinterSensors, UnitClimate } from './PrinterSensors'
 import { SIDE, isDrying } from './units'
 import { SlotSwatch } from './SlotSwatch'
@@ -111,6 +112,7 @@ export function PrinterCard({
         </Badge>
       </header>
       {card.stale && <p className="mt-1 text-[11.5px] text-muted-foreground">{lastSeen(card)}</p>}
+      <PrinterLiveState card={card} />
 
       {read.state === 'loading' && (
         <div className="mt-4 grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
