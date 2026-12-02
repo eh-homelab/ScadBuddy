@@ -309,8 +309,21 @@ def tray_on_span(request: Request) -> None:
     params = request.path_params
     current = trace.get_current_span()
     current.set_attribute("scadbuddy.printer", str(params["printer_id"]))
-    current.set_attribute("scadbuddy.ams_id", int(params["ams_id"]))
-    current.set_attribute("scadbuddy.tray_id", int(params["tray_id"]))
+    ams_id = _int(params["ams_id"])
+    if ams_id is not None:
+        current.set_attribute("scadbuddy.ams_id", ams_id)
+    tray_id = _int(params["tray_id"])
+    if tray_id is not None:
+        current.set_attribute("scadbuddy.tray_id", tray_id)
+
+
+def _int(v: str) -> int | None:
+    """A path segment as an int, or None when it is not one; the route's own validation
+    then answers 422."""
+    try:
+        return int(v)
+    except ValueError:
+        return None
 
 
 router = APIRouter(prefix="/filament", tags=["filament"], dependencies=[Depends(nudge_after_write)])
