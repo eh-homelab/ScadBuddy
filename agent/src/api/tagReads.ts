@@ -33,6 +33,12 @@ export interface TagRead {
   ams_id: number | null
   tray_id: number | null
   job_id: string | null
+  /** `GET /tag-reads/{id}` only: what the decoder took the tag for (`bambu`, `openspool`, ...). */
+  tag_kind?: string
+  /** `GET /tag-reads/{id}` only: a Bambu Lab tag, to read only as Bambu data. */
+  bambu?: boolean
+  /** `GET /tag-reads/{id}` only: the spool that holds the tag now, or null. */
+  spool?: { id: string; number: number } | null
 }
 
 type Problem = { code?: string; detail?: string; title?: string }

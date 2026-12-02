@@ -4,6 +4,7 @@ import { filamentPresetClient } from '../api/filamentPresets.js'
 import type { components } from '../api/schema.js'
 import { labelDraftClient } from '../api/labelDrafts.js'
 import { tagReadClient } from '../api/tagReads.js'
+import { TAG_SCANS_MAX } from '../sessions/tagScans.js'
 import { unknownTrayClient } from '../api/unknownTrays.js'
 import { ok } from './call.js'
 import { command } from './command.js'
@@ -1512,10 +1513,18 @@ const tools: Tool[] = [
       "`ams`), `actor`, `uid`, `tray_uuid`, `records` (NDEF), `dump_key` (a MIFARE read's raw dump, or an OpenPrintTag read's record payload), `image` (the " +
       'photo taken with the read, `{key, media_type}`) and `location` (`{lat, lon, accuracy_m, at}`). This tool never ' +
       'sees a photo or a place: `withheld` true means the read has one, which only the person who made it sees. 404 `tag_not_found`, ' +
-      '`tag_read_not_found`. Reads ScadBuddy only.',
+      '`tag_read_not_found`. Reads ScadBuddy only. ' +
+      'Give `read_ids` for the scans a person attached to a message. `bambu` true is a Bambu Lab tag: read it only as Bambu data, never as NDEF, OpenSpool or OpenTag. ' +
+      '`spool` is the spool that holds the tag now; use filament_spool_get for more.',
     input: z.object({
       tag_id: z.string().uuid().optional().describe("A tag's `id` from filament_tag_list: list its reads"),
       read_id: z.string().uuid().optional().describe("A read's `id`: get that one read"),
+      read_ids: z
+        .array(z.uuid())
+        .min(1)
+        .max(TAG_SCANS_MAX)
+        .optional()
+        .describe('Read ids: get those reads, in order; one that is gone answers `{id, error: "tag_read_not_found"}`'),
       limit: z.number().int().min(1).max(200).default(20),
       before: z.string().uuid().optional().describe('A read id: return the reads older than it'),
     }),
@@ -1523,9 +1532,24 @@ const tools: Tool[] = [
     source: 'NDEF records and MIFARE blocks read from a physical tag, which anyone holding the tag could have written',
     // Go's routes (`tools/go/core/internal/tagreads/history.go`), which Python's OpenAPI lacks.
     routes: [],
-    handler: async ({ tag_id, read_id, limit, before }, { backend }) => {
-      if ((tag_id === undefined) === (read_id === undefined)) throw new ToolError('Give `tag_id` or `read_id`, not both and not neither.')
+    handler: async ({ tag_id, read_id, read_ids, limit, before }, { backend }) => {
+      if ([tag_id, read_id, read_ids].filter((v) => v !== undefined).length !== 1) {
+        throw new ToolError('Give `tag_id`, `read_id` or `read_ids`: exactly one.')
+      }
       const client = tagReadClient(backend)
+      if (read_ids !== undefined) {
+        const reads = await Promise.all(
+          read_ids.map(async (id) => {
+            try {
+              return await tagReadOk(client.GET('/api/v1/filament/tag-reads/{id}', { params: { path: { id } } }), `read tag read ${id}`)
+            } catch (e) {
+              if (e instanceof ToolError && e.problem === 'tag_read_not_found') return { id, error: 'tag_read_not_found' as const }
+              throw e
+            }
+          }),
+        )
+        return json({ reads })
+      }
       if (read_id !== undefined) {
         return json(await tagReadOk(client.GET('/api/v1/filament/tag-reads/{id}', { params: { path: { id: read_id } } }), `read tag read ${read_id}`))
       }
