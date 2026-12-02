@@ -27,8 +27,9 @@ import { StillWorking } from '../../pages/inventory/StillWorking'
  *
  * #4439, #4747: "Import from Bambuddy" runs the Bambuddy sync (`POST /printers/sync-bambuddy`)
  * and shows what it did. A linked row shows Bambuddy's own values beside ScadBuddy's, a
- * difference marked; a Bambuddy virtual printer's row says what it forwards to, and is not a
- * printer to print on, so it has no path and no links of its own to make here.
+ * difference marked; a Bambuddy virtual printer's row says what it forwards to; a print on
+ * it is planned on that printer and handed to Bambuddy (#9494), so it has no path and no links
+ * of its own to make here.
  */
 
 const PATHS: { value: PrintPath; label: string }[] = [

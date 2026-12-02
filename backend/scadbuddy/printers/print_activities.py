@@ -54,6 +54,7 @@ from typing import IO, Any, Protocol
 from uuid import UUID
 
 import aiomqtt
+import httpx
 from fastapi import status
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -73,6 +74,7 @@ from scadbuddy.bambuddy.trays import (
 )
 from scadbuddy.core.heartbeat import heartbeating
 from scadbuddy.core.problems import ApiError
+from scadbuddy.crud.client import CrudUnavailableError
 from scadbuddy.filament.models import HeldTrays
 from scadbuddy.filament.print_uses import PrintUses, slot_uses
 from scadbuddy.filament.unknown_tray_rows import (
@@ -169,6 +171,32 @@ TAKEN_STATES = frozenset({"PREPARE", "SLICING", "RUNNING", "PAUSE"})
 MAX_SETTINGS_BYTES = 4 * 1024 * 1024
 
 Connect = Callable[[str, str, str, str], LanPrinter]
+
+
+#: Tries of each read a hand-over makes before its upload (#9494): Bambuddy's view of the
+#: virtual printer and its CA, and the sliced file. ``lan_hand_over`` runs once, since an
+#: attempt that times out after the upload began may have handed the file over, so these
+#: reads are tried again inside it, with `HAND_OVER_READ_BACKOFF_S` doubled between tries.
+HAND_OVER_READ_TRIES = 3
+HAND_OVER_READ_BACKOFF_S = 2.0
+
+
+def _transient(error: BaseException) -> bool:
+    """Whether a read before the upload failed in a way another try may not: Bambuddy or
+    the API unavailable or answering 5xx, the CRUD route past its budget, or the
+    connection lost."""
+    if isinstance(error, ApiError):
+        return error.type == UNAVAILABLE_PROBLEM or error.status >= 500
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code >= 500
+    return isinstance(error, (CrudUnavailableError, httpx.TransportError))
+
+
+async def _read_again(attempt: int) -> None:
+    """The wait before a hand-over read's next try, heartbeating."""
+    activity.heartbeat()
+    await asyncio.sleep(HAND_OVER_READ_BACKOFF_S * 2 ** (attempt - 1))
+    activity.heartbeat()
 
 
 def _failed(
@@ -425,15 +453,22 @@ class LanActivities:
                 f"{row.name}'s target is gone from the registry. Print again.",
                 status_code=status.HTTP_409_CONFLICT,
             )
-        try:
-            async with client_for(await asyncio.to_thread(self.d.settings_store.load)) as client:
-                vp = await client.virtual_printer(row.bambuddy_vp_id)
-                ca = await client.virtual_printer_ca()
-        except ApiError as error:
-            raise _refused(
-                f"Bambuddy did not say how to reach {row.name}: {error.detail}",
-                status_code=status.HTTP_502_BAD_GATEWAY,
-            ) from None
+        for attempt in range(1, HAND_OVER_READ_TRIES + 1):
+            try:
+                async with client_for(
+                    await asyncio.to_thread(self.d.settings_store.load)
+                ) as client:
+                    vp = await client.virtual_printer(row.bambuddy_vp_id)
+                    ca = await client.virtual_printer_ca()
+                break
+            except ApiError as error:
+                if _transient(error) and attempt < HAND_OVER_READ_TRIES:
+                    await _read_again(attempt)
+                    continue
+                raise _refused(
+                    f"Bambuddy did not say how to reach {row.name}: {error.detail}",
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                ) from None
         reason: str | None = None
         if not vp.enabled:
             reason = "it is turned off in Bambuddy"
@@ -488,30 +523,15 @@ class LanActivities:
             )
         printer = report_status(target, report, now=datetime.now(UTC))
         await self._refuse_unknown(target)
-        md5 = hashlib.md5(usedforsecurity=False)
         with tempfile.SpooledTemporaryFile(max_size=SPOOL_IN_MEMORY) as spool:
-            size = 0
-            try:
-                async for chunk in self._sliced(input.sliced):
-                    await asyncio.to_thread(spool.write, chunk)
-                    md5.update(chunk)
-                    size += len(chunk)
-                    activity.heartbeat()
-            except ApiError as error:
-                retry = error.type == UNAVAILABLE_PROBLEM
-                raise raised_as(error, FAILED, non_retryable=not retry) from None
-            except BlobMissingAnswerError:
-                raise _failed(
-                    "The sliced file is no longer stored. Print again to slice it again.",
-                    status_code=status.HTTP_410_GONE,
-                ) from None
+            md5, size = await self._hand_over_download(input.sliced, spool)
             spool.seek(0)
             count = project_filament_count(spool)
             spool.seek(0)
             rack = read_rack_plan(spool, input.plate_id)
             uploaded = LanUploaded(
                 remote_name=input.remote_name,
-                md5=md5.hexdigest(),
+                md5=md5,
                 bytes=size,
                 filament_count=count,
                 rack=rack,
@@ -537,7 +557,10 @@ class LanActivities:
             spool.seek(0)
             try:
                 await heartbeating(lan.upload(spool, f"{UPLOAD_DIR}{input.remote_name}"))  # type: ignore[arg-type]
-            except ssl.SSLError:
+            except ssl.SSLCertVerificationError:
+                # A failed check refuses the TLS handshake, before a byte of the file is
+                # sent. Any other TLS error (a reset, the read of the ``226``) may come
+                # after the file was taken, so it is the "check Bambuddy" failure below.
                 raise _refused(
                     f"{row.name}'s certificate is not signed by Bambuddy's CA, so nothing"
                     " was sent.",
@@ -583,6 +606,36 @@ class LanActivities:
             options_taken=taken,
             warnings=warnings,
         )
+
+    async def _hand_over_download(self, sliced: SlicedSource, spool: IO[bytes]) -> tuple[str, int]:
+        """The sliced file spooled for a hand-over, with its MD5 and size. A transient
+        failure (`_transient`) reads it again from the start, at most
+        `HAND_OVER_READ_TRIES` times: nothing has gone to the virtual printer yet."""
+        for attempt in range(1, HAND_OVER_READ_TRIES + 1):
+            spool.seek(0)
+            spool.truncate()
+            md5 = hashlib.md5(usedforsecurity=False)
+            size = 0
+            try:
+                async for chunk in self._sliced(sliced):
+                    await asyncio.to_thread(spool.write, chunk)
+                    md5.update(chunk)
+                    size += len(chunk)
+                    activity.heartbeat()
+                return md5.hexdigest(), size
+            except BlobMissingAnswerError:
+                raise _failed(
+                    "The sliced file is no longer stored. Print again to slice it again.",
+                    status_code=status.HTTP_410_GONE,
+                ) from None
+            except (ApiError, CrudUnavailableError, httpx.HTTPError) as error:
+                if _transient(error) and attempt < HAND_OVER_READ_TRIES:
+                    await _read_again(attempt)
+                    continue
+                if isinstance(error, ApiError):
+                    raise raised_as(error, FAILED, non_retryable=True) from None
+                raise
+        raise AssertionError("unreachable")  # pragma: no cover
 
     @activity.defn(name=LAN_CHECK_ACTIVITY)
     async def lan_check(self, input: LanCheckInput) -> LanCheck:

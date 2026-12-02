@@ -10,12 +10,13 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import ssl
 import uuid
 import zipfile
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 
 import pytest
 from temporalio import activity
@@ -25,6 +26,7 @@ from temporalio.service import RPCError
 from temporalio.worker import Worker
 
 from scadbuddy.bambuddy.dispatch import QueueOutcome
+from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
 from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.models import RackAlgorithm, SlotChoice, VirtualPrinter, VirtualPrinterCa
 from scadbuddy.bambuddy.options import PrintOptions
@@ -32,6 +34,7 @@ from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan, PrintRunRequest,
 from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
 from scadbuddy.bambuddy.runs import PrintRun
 from scadbuddy.bambuddy.trays import tray_spool_id
+from scadbuddy.core.problems import ApiError
 from scadbuddy.filament.models import FilamentInventorySpool, TrayHolder, TrayView
 from scadbuddy.library.outputs import PlateSend
 from scadbuddy.library.settings_store import SettingsStore
@@ -653,6 +656,107 @@ async def test_a_stopped_virtual_printer_is_sent_nothing(
     assert run.status == "failed"
     assert run.error is not None and "not running" in run.error.detail
     assert fake_lan.received()["ftps"] == []
+
+
+class FlakyBambuddy(VirtualBambuddy):
+    """Bambuddy that answers its virtual printer's read 503 ``fails`` times first."""
+
+    def __init__(self, host: str, *, fails: int) -> None:
+        super().__init__(host)
+        self.fails = fails
+
+    async def virtual_printer(self, vp_id: int) -> VirtualPrinter:
+        if self.fails:
+            self.fails -= 1
+            raise ApiError(503, "Bambuddy is restarting", type_=UNAVAILABLE_PROBLEM)
+        return await super().virtual_printer(vp_id)
+
+
+class FlakyBlobs(Blobs):
+    """The sliced file, whose first read the API answers 503 part way through."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+
+    async def stream(self, key: str) -> AsyncGenerator[bytes]:
+        if not self.failed:
+            self.failed = True
+            self.read.append(key)
+            yield self.payload[:4096]
+            raise ApiError(503, "the store is unavailable", type_=UNAVAILABLE_PROBLEM)
+        async for chunk in super().stream(key):
+            yield chunk
+
+
+async def test_a_hand_overs_reads_are_tried_again_before_its_upload(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9494: the hand-over runs once, so a Bambuddy blip on the virtual printer's read
+    and a 503 part way through the sliced file's read are tried again inside it, before
+    anything is sent, and the whole file is handed over once."""
+    monkeypatch.setattr("scadbuddy.printers.print_activities.HAND_OVER_READ_BACKOFF_S", 0.0)
+    bambuddy = FlakyBambuddy(fake_lan.host, fails=1)
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for", lambda _settings: bambuddy
+    )
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    blobs = FlakyBlobs()
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=blobs,
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+    )
+    assert run.status == "succeeded", run.error
+    assert bambuddy.fails == 0 and blobs.read == [BLOB, BLOB]
+    [upload] = fake_lan.received()["ftps"]
+    assert upload["size"] == len(SLICED)
+
+
+async def test_a_tls_error_after_the_file_was_taken_is_not_nothing_sent(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9494: only a failed certificate check sends nothing. A TLS error once the
+    virtual printer took the file (here at the read of its ``226``) fails the run with
+    "check Bambuddy", never as a refusal that sent nothing."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host),
+    )
+
+    class ResetAfterTaken(LanPrinter):
+        async def upload(self, data: BinaryIO, remote_name: str) -> str:
+            await super().upload(data, remote_name)
+            raise ssl.SSLEOFError("EOF occurred in violation of protocol")
+
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=lambda host, _serial, code, _pem: ResetAfterTaken(
+            host, fake_lan.serial, code, fake_lan.cert_sha256
+        ),
+    )
+    assert run.status == "failed"
+    assert run.error is not None and "Check Bambuddy" in run.error.detail
+    assert "not signed" not in run.error.detail
+    assert len(fake_lan.received()["ftps"]) == 1
 
 
 async def test_a_native_file_is_read_from_scadbuddys_library(

@@ -4,7 +4,7 @@
 A run on a virtual printer is planned on its target, the registry printer it forwards to:
 its model, its trays and its spools. Then the sliced plate goes to the virtual printer as
 Bambu Studio sends a print to it: the 3MF over implicit FTPS, then ``print.project_file``
-over MQTT with ``ams_mapping`` (`printers/print_activities.py` `lan_upload`,
+over MQTT with ``ams_mapping`` (`printers/print_activities.py`
 ``lan_hand_over``).
 
 What a virtual printer answers, read in maziggy/bambuddy v1.3.2 (commit b7d894b5, the
