@@ -23,11 +23,11 @@ const item = (id: string, kind: string): Activity => ({
 describe('ActivityTable', () => {
   it('shows a thumbnail for a row whose renderer has one, and an empty cell otherwise', () => {
     const job = 'b'.repeat(32)
-    renderPage(<ActivityTable items={[item(`render:${job}`, 'render'), item('agent:a1', 'agent.plugin_package_install')]} facets={undefined} />)
-    expect(screen.getByTestId(`activity-row-render:${job}`).querySelector('img')).toHaveAttribute(
-      'src',
-      `/api/v1/jobs/${job}/views/iso.png?size=64`,
-    )
+    const render = { ...item(`render:${job}`, 'render'), subject: 'name-keychain' }
+    renderPage(<ActivityTable items={[render, item('agent:a1', 'agent.plugin_package_install')]} facets={undefined} />)
+    const img = screen.getByTestId(`activity-row-render:${job}`).querySelector('img')
+    expect(img).toHaveAttribute('src', '/api/v1/models/name-keychain/thumbnail')
+    expect(img?.getAttribute('src')).not.toContain('/views/')
     expect(screen.getByTestId('activity-row-agent:a1').querySelector('img')).toBeNull()
   })
 })

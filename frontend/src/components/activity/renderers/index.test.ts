@@ -27,11 +27,11 @@ describe('rendererFor', () => {
     expect(rendererFor('renders')).toBeNull()
   })
 
-  it("gives a finished render's view image as its thumbnail, from the row's id when source_id is not shown", () => {
+  it("gives the model's stored thumbnail by the row's subject, never the job's drawn view", () => {
     const render = rendererFor('render')!
-    const job = 'b'.repeat(32)
-    expect(render.thumbnail?.(row({ id: `render:${job}` }))).toBe(`/api/v1/jobs/${job}/views/iso.png?size=64`)
-    expect(render.thumbnail?.(row({ id: 'render:other', source_id: job }))).toBe(`/api/v1/jobs/${job}/views/iso.png?size=64`)
-    expect(render.thumbnail?.(row({ id: `render:${job}`, status: 'running' }))).toBeNull()
+    expect(render.thumbnail?.(row({ id: `render:${'b'.repeat(32)}`, subject: 'box', status: 'running' }))).toBe(
+      '/api/v1/models/box/thumbnail',
+    )
+    expect(render.thumbnail?.(row({ subject: '' }))).toBeNull()
   })
 })

@@ -12,8 +12,15 @@ import { useRowAsset } from './useRowAsset'
 /** The most of a model's newest outputs read to find the ones this render made. */
 const OUTPUTS_READ = 50
 
-function plates(job: Job): string {
-  const n = job.plates?.length || 1
+/** What a job that is not done is doing, after "the render". */
+const NOT_DONE: Record<Exclude<Job['status'], 'done'>, string> = {
+  pending: 'is queued',
+  running: 'is still running',
+  failed: 'failed',
+  cancelled: 'was cancelled',
+}
+
+function plates(n: number): string {
   return n === 1 ? '1 plate' : `${n} plates`
 }
 
@@ -47,7 +54,8 @@ export function RenderHero({ row }: RendererProps) {
     return jobId ? <Skeleton role="status" aria-label="Loading the preview" className="aspect-square w-full max-w-sm rounded-lg" /> : null
   }
 
-  const view = api.jobViewUrl(data.id)
+  const done = data.status === 'done'
+  const view = done ? api.jobViewUrl(data.id) : null
   const made = (outputs.data?.items ?? []).filter((o) => o.job_id === data.id).reverse()
   const steps: LineageStep[] = [
     ...(row.kind === 'arrange'
@@ -60,7 +68,7 @@ export function RenderHero({ row }: RendererProps) {
             to: data.model_version ? `${modelPath(data.slug)}?version=${encodeURIComponent(data.model_version)}` : modelPath(data.slug),
           },
         ]),
-    { label: row.kind === 'arrange' ? 'Arrange' : 'Render', caption: shortId(data.id), thumb: view, to: view, current: true },
+    { label: row.kind === 'arrange' ? 'Arrange' : 'Render', caption: shortId(data.id), thumb: view, to: view ?? undefined, current: true },
     ...made.map((o) => ({
       label: 'Output',
       caption: o.name ?? shortId(o.id),
@@ -73,7 +81,13 @@ export function RenderHero({ row }: RendererProps) {
     <div className="flex flex-col gap-5">
       <div className="@container">
         <div className="grid items-start gap-4 @lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-          <AssetThumb src={view} alt={`The ${thing} of ${data.slug}`} to={view} size="lg" />
+          {view ? (
+            <AssetThumb src={view} alt={`The ${thing} of ${data.slug}`} to={view} size="lg" />
+          ) : (
+            <p className="flex aspect-square w-full items-center justify-center rounded-lg border border-line bg-surface p-4 text-center text-[13px] text-muted-foreground">
+              No preview: the {thing} {data.status === 'done' ? '' : NOT_DONE[data.status]}.
+            </p>
+          )}
           <dl className="flex flex-col gap-2">
             {(data.colors?.length ?? 0) > 0 && (
               <Fact label="Colours">
@@ -86,7 +100,7 @@ export function RenderHero({ row }: RendererProps) {
                 </ul>
               </Fact>
             )}
-            <Fact label="Plates">{plates(data)}</Fact>
+            {(data.plates?.length ?? 0) > 0 && <Fact label="Plates">{plates(data.plates?.length ?? 0)}</Fact>}
             {data.bbox_mm && <Fact label="Size">{formatBbox(data.bbox_mm, unit)}</Fact>}
           </dl>
         </div>

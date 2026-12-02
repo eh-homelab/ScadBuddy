@@ -2,16 +2,17 @@ import { api } from '../../../api/client'
 import type { Activity } from '../../../api/types'
 import { sourceIdOf } from './useRowAsset'
 
-/** The list's thumbnail edge: the route's smallest view, drawn at 32 px. */
-const LIST_VIEW_SIZE = 64
-
 /** A render or arrange row's job id. */
 export function jobIdOf(row: Activity): string | null {
   return sourceIdOf(row, 'render')
 }
 
-/** A finished render's or arrange's view image, read with no fetch of the job. */
+/**
+ * The list's picture of a render or arrange row: its model's thumbnail, by the row's
+ * subject (the job's slug). The model route serves a stored image with an `ETag`; the
+ * job's own view (`/jobs/{id}/views/{view}.png`) is drawn at every request, so the list
+ * never asks for it.
+ */
 export function renderThumbnail(row: Activity): string | null {
-  const id = jobIdOf(row)
-  return id && row.status === 'succeeded' ? api.jobViewUrl(id, 'iso', LIST_VIEW_SIZE) : null
+  return row.subject ? api.modelThumbnailUrl({ slug: row.subject }) : null
 }
