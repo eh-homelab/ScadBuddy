@@ -895,6 +895,29 @@ page's error), or, when none comes within 10 minutes of the backup, `failed` wit
 `no_read_back` (the tag may hold the new records, and its backup can restore it). The agent
 waits for either.
 
+### A spool draft from a photo of its label (#8069)
+
+The person shows the assistant a photo of a spool's label (plan
+`docs/superpowers/plans/2026-12-01-label-photo-draft.md`). The assistant reads the label's text
+itself and calls `filament_label_draft` with what it says: brand, material, variant, colour name
+or hex, weight, diameter and temperatures. To read a QR code or a barcode, the tool also takes the
+photo from the session's workspace (`workspace_path` with its `workspace_sha256`). The agent
+streams the bytes to `POST /api/v1/scan/images` and sends only the key. A photo sent in the chat is
+not in the workspace: the person adds it in the panel's Files, or the assistant gives a code's text
+as `codes`.
+
+Core answers the draft at `POST /api/v1/scan/label-drafts` (area `scan`, `scan/label.go` over
+`tools/go/core/internal/labeldraft`; how it matches: `tools/go/core/README.md`, "Code scans"). It
+decodes the photo, records it as a scan (source `file`), and resolves each code. A code's JSON
+fills the label in place of the text the assistant read; a URL is answered as it is; a ScadBuddy
+code that names a spool answers `existing`. Each name is matched to the catalog with a fuzzy match,
+and a spool type of the matched material, brand and subtype is found by its colour. The answer
+shows each match with its score and the other rows to choose from.
+
+Nothing makes the spool until the person says yes. The tool's description tells the assistant to
+show the draft, ask the person, and only then call `filament_spool_upsert` with the draft as its
+`fields`.
+
 ### The swap wizard (#7168)
 
 `/filament/swap` ("Swap spools" on the Spools tab's toolbar; `pages/filament/SwapPage.tsx`) is a
@@ -1079,6 +1102,9 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
 - Workflows:
   - `backend/scadbuddy/workflows/spool_refresh.py:104`;
   - `filament_sync.py:68`, `filament_pull.py:43`, `sensor_notify.py:58`.
+- A spool draft from a label photo (#8069): `tools/go/core/internal/labeldraft` and
+  `tools/go/core/internal/scan/label.go`; the agent tool `filament_label_draft` in
+  `agent/src/tools/filament.ts`, over `agent/src/api/labelDrafts.ts`.
 - Agent tools: `agent/src/tools/filament.ts`, `filamentPurchasing.ts` (the colour table, and the purchasing aliases of `purchasing.ts`), `traySpools.ts`, `printerSlots.ts`,
   `printerKProfiles.ts`, `printerCommand.ts` (a printer command's 202, followed or read with `printer_command_get`).
 
@@ -1321,6 +1347,8 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   the #7151 operations in `components/filament/BulkBar.test.tsx`, `pages/filament/LocationPage.test.tsx`,
   `pages/filament/SpoolsTab.search.test.tsx` and `pages/filament/TagsTab.test.tsx`.
 - Agent: `agent/test/printerSlots.test.ts`, `agent/test/printerKProfiles.test.ts`.
+- A spool draft from a label photo (#8069): the Go tests in `tools/go/core/internal/labeldraft/`
+  and `tools/go/core/internal/scan/label_test.go`, and `agent/test/labelDraft.test.ts`.
 
 ## Limits and known issues
 

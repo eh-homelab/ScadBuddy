@@ -751,6 +751,8 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'unlink_tray_spool',
   // #7150: a spool made from a tray is an SB spool, which is no recorded kind either.
   'create_tray_spool',
+  // #8069: a label draft writes only a scan of its photo, which is no recorded kind either.
+  'filament_label_draft',
   // #7153, #7276: an AMS slot's commands reach the printer over the LAN link; a slot's saved
   // preset is ScadBuddy's own row, and a unit's label names the unit's place: no recorded
   // resource kind.
