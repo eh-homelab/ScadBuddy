@@ -64,7 +64,9 @@ class GoRule:
     """Go's ``inventory.Cost`` use queries by its rule: a spool's cost per kg is its own
     above 0, else its type's above 0, else ``default`` (the setting
     ``filament_default_cost_per_kg``) above 0; a use's cost is its grams at that cost, both
-    to 4 places, half to even. Called, it is a `SpoolPrices` for a store read;
+    to 4 places, half to even (Go prices a use from the unrounded cost per kg; this stand-in
+    rounds the cost per kg first, so it differs from Go only for a cost with more than 4
+    places). Called, it is a `SpoolPrices` for a store read;
     `install_go_rule` puts it behind an app's `InventoryCore`. ``calls`` keeps each call's
     queries; with ``down`` each call fails as Go out of reach does."""
 
