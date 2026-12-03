@@ -84,10 +84,12 @@ VALUE_MIN = 4
 VALUE_ORDER = ("S", "T", "L", "I", "K")
 
 
-def _normal(sql: str) -> str:
-    """A text in the form two equal texts share: 8 to 14 digits as a GTIN-14 (padded with
-    leading zeros), any other text in lower case (#8372, frontend `filamentSearch.ts`)."""
-    return f"(CASE WHEN {sql} ~ '^[0-9]{{8,14}}$' THEN lpad({sql}, 14, '0') ELSE lower({sql}) END)"
+#: The values whose texts hold the text's own, compared in the form two equal texts share
+#: (#8372: 8 to 14 digits as a GTIN-14, any other text in lower case). The expression is the
+#: one the index `entity_properties_value_texts` holds (migration
+#: `20261203T2049Z_property_value_texts.sql`, #9517); Go's `codes/resolve.go` `valueMatch`
+#: is the same text.
+_VALUE_MATCH = "property_value_texts(p.value) @> property_value_texts(to_jsonb(%(text)s::text))"
 
 
 def _value_sql() -> str:
@@ -95,7 +97,6 @@ def _value_sql() -> str:
     then in `VALUE_ORDER`. A string value, or one string item of a list, must equal it; a
     number or a yes/no value never does. The table, kind and name come from `PREFIXES` and
     `NAME_SQL`, never from the text; a name's SQL names only its table's columns."""
-    same = _normal("%(text)s::text")
     each = " UNION ALL ".join(
         f"SELECT {rank} AS rank, '{PREFIXES[p].kind}' AS kind, t.id::text AS id,"
         f" '{p}-' || t.number AS code, {NAME_SQL[PREFIXES[p].table]}::text AS name,"
@@ -105,17 +106,11 @@ def _value_sql() -> str:
         for rank, p in enumerate(VALUE_ORDER)
     )
     kinds = ", ".join(f"'{PREFIXES[p].kind}'" for p in VALUE_ORDER)
-    whole = _normal("(p.value #>> '{}')")
-    item = _normal("(item.v #>> '{}')")
     return (
         "WITH hit AS ("
         " SELECT DISTINCT e.kind, e.ref FROM entity_properties p"
         " JOIN entities e ON e.id = p.entity_id"
-        f" WHERE e.kind IN ({kinds}) AND ("
-        f" (jsonb_typeof(p.value) = 'string' AND {whole} = {same})"
-        " OR (jsonb_typeof(p.value) = 'array' AND EXISTS ("
-        " SELECT 1 FROM jsonb_array_elements(p.value) AS item(v)"
-        f" WHERE jsonb_typeof(item.v) = 'string' AND {item} = {same})))"
+        f" WHERE e.kind IN ({kinds}) AND {_VALUE_MATCH}"
         "), found AS ("
         f" SELECT DISTINCT ON (id) * FROM ({each}) AS one ORDER BY id, rank"
         ")"

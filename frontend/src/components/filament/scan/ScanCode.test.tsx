@@ -13,7 +13,7 @@ import { renderPage } from '../../../test/utils'
 import { ScanCameraProvider } from './ScanCameraProvider'
 import { ScanCode } from './ScanCode'
 import { useScanCamera } from './scanCamera'
-import { type ScanSpool, ScanSpoolContext } from './scanSpool'
+import { type ScanSpool, ScanSpoolContext, useScanSpool } from './scanSpool'
 
 /** The Scan page's open spool (#8470), as `ScanPage` keeps it. */
 function WithOpenSpool({ children }: { children: ReactNode }) {
@@ -254,6 +254,37 @@ describe('ScanCode (#8155, a code scanned from a photo)', () => {
     const codes = screen.getByRole('list', { name: 'Codes in this photo' })
     expect(within(codes).getByRole('region', { name: 'Spool S-1' })).toBeInTheDocument()
     expect(within(codes).queryByRole('link', { name: /^Search spools for/ })).toBeNull()
+  })
+
+  it('opens the spool of an earlier scan again after another spool was picked (#9517)', async () => {
+    queueScanCodes([{ format: 'qr_code', text: `scadbuddy:spool:${spoolId(1)}` }])
+    /** The page's open spool, and a pick of S-2 as the page's picker makes it. */
+    function OpenSpool() {
+      const scanSpool = useScanSpool()!
+      return (
+        <>
+          <output aria-label="Open spool">{scanSpool.spool ? `S-${scanSpool.spool.number}` : 'none'}</output>
+          <button type="button" onClick={() => scanSpool.open({ id: spoolId(2), number: 2 })}>
+            Pick S-2
+          </button>
+        </>
+      )
+    }
+    const { user } = renderPage(
+      <WithOpenSpool>
+        <ScanCameraProvider>
+          <ScanCode />
+          <OpenSpool />
+        </ScanCameraProvider>
+      </WithOpenSpool>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Start camera' }))
+    await user.upload(screen.getByLabelText('Photo of a code'), new File(['jpeg'], 'a.jpg', { type: 'image/jpeg' }))
+    await waitFor(() => expect(screen.getByLabelText('Open spool')).toHaveTextContent('S-1'))
+    await user.click(screen.getByRole('button', { name: 'Pick S-2' }))
+    expect(screen.getByLabelText('Open spool')).toHaveTextContent('S-2')
+    await user.click(within(screen.getByRole('list', { name: 'Codes scanned' })).getByRole('button', { name: /Spool S-1/ }))
+    await waitFor(() => expect(screen.getByLabelText('Open spool')).toHaveTextContent('S-1'))
   })
 
   it('lists a lot that more than one spool has, and offers the picker when no spool is open (#8470)', async () => {
