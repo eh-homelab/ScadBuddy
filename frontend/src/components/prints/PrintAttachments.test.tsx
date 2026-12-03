@@ -235,6 +235,33 @@ describe('a print’s own photos and videos (#309, #311)', () => {
     sent.mockRestore()
   })
 
+  it('hands a failed upload’s slot to the next waiting one, and says it failed (#9544)', async () => {
+    const pending: Array<{ name: string; done: () => void; fail: () => void }> = []
+    const sent = vi.spyOn(api, 'addPrintAttachment').mockImplementation(
+      (_archive, file) =>
+        new Promise((resolve, reject) =>
+          pending.push({ name: file.name, done: () => resolve(undefined as never), fail: () => reject(new Error('the store refused it')) }),
+        ),
+    )
+    const { user } = render()
+    const section = await attachments()
+    const named = (name: string) => new File([new Uint8Array([0xff, 0xd8, 0xff])], name, { type: 'image/jpeg' })
+    await user.upload(
+      within(section).getByLabelText('Choose files'),
+      ['1', '2', '3', '4', '5', '6'].map((n) => named(`${n}.jpg`)),
+    )
+    await waitFor(() => expect(pending.map((p) => p.name)).toEqual(['1.jpg', '2.jpg', '3.jpg', '4.jpg']))
+
+    pending[1]!.fail()
+    await waitFor(() => expect(pending.map((p) => p.name)).toEqual(['1.jpg', '2.jpg', '3.jpg', '4.jpg', '5.jpg']))
+    expect(await within(section).findByRole('alert')).toHaveTextContent('2.jpg:')
+    for (const p of [...pending]) p.done()
+    await waitFor(() => expect(pending).toHaveLength(6))
+    pending[5]!.done()
+    await waitFor(() => expect(within(section).queryByRole('list', { name: 'Uploading' })).toBeNull())
+    sent.mockRestore()
+  })
+
   it('shows each upload as it lands, not once the batch has (#3114)', async () => {
     const pending: Array<() => void> = []
     const add = api.addPrintAttachment.bind(api)
