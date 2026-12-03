@@ -136,6 +136,30 @@ async def test_a_copy_laid_out_otherwise_is_not_reused(
     assert (await native.library_file(fresh)).file_hash == hashlib.sha256(laid_out).hexdigest()
 
 
+async def test_a_copy_laid_out_otherwise_is_forgotten(
+    native: NativeLibrary,
+    uploads: BambuddyUploadStore,
+    fetches: _Fetches,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9565: a recorded copy whose bytes are not this build's layout is forgotten, so
+    later runs do not read it again and the sweep trashes it as a copy nothing records
+    (it keeps its run's mark)."""
+    from scadbuddy.print_library import copies
+
+    monkeypatch.setattr(copies, "_laid_out_for", lambda payload, _target: payload)
+    old = await ensure_native_copy(native, uploads, fetches.printable(), target=H2D, folder_id=None)
+    monkeypatch.undo()
+
+    fresh = await ensure_native_copy(
+        native, uploads, fetches.printable(), target=H2D, folder_id=None
+    )
+
+    assert [c.id for c in await uploads.for_output(KEY, native=True)] == [fresh]
+    assert await uploads.recorded_files([old]) == set()
+    assert (await native._file(old)).print_subject == KEY
+
+
 async def test_another_target_uploads_another_copy(
     native: NativeLibrary, uploads: BambuddyUploadStore, fetches: _Fetches
 ) -> None:
