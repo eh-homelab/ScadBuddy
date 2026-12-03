@@ -181,7 +181,7 @@ describe('PrintItem', () => {
 
   // #9545 — Print sends Checks' fixes only once the person changes them in the dialog and
   // they are not the quote's; a list Checks loads and nobody changes prints as quoted.
-  it("sends no fixes and no notice when Checks lacks a quote's fix the person did not change", async () => {
+  it("prints as quoted, and says so, when Checks lacks a quote's fix the person did not change", async () => {
     setQuotedFixes(['a'.repeat(32)])
     const printed = vi.spyOn(api, 'printItem')
     const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
@@ -191,6 +191,9 @@ describe('PrintItem', () => {
     await waitFor(() => expect(run).toBeEnabled())
     await within(dialog).findByTestId('checks-headline')
     expect(within(dialog).queryByTestId('fixes-unquoted')).toBeNull()
+    expect(await within(dialog).findByTestId('accepted-changes')).toHaveTextContent(
+      'This print goes as quoted, with its quote’s 1 accepted change, not these.',
+    )
     await user.click(run)
     await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
     expect(printed.mock.calls[0]![2]).not.toHaveProperty('accepted_fixes')
