@@ -106,8 +106,9 @@ func Client(c Config, tracer trace.TracerProvider, meter metric.MeterProvider) (
 // MeterScope is the instrumentation scope of the SDK's metrics.
 const MeterScope = "go.temporal.io/sdk"
 
-// latencyBuckets are the bounds, in seconds, of the SDK's latency histograms. The SDK's
-// default bounds (0, 5, 10 … 10000) suit milliseconds; a poll waits up to about a minute.
+// latencyBuckets are the bounds, in seconds, of the SDK's latency histograms. The
+// OpenTelemetry SDK's default bounds (0, 5, 10 … 10000) suit milliseconds; a poll waits up
+// to about a minute.
 var latencyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120}
 
 // options is the client.Options of Client. With no meter, MetricsHandler stays nil and the

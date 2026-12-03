@@ -13,9 +13,9 @@ plus ``/v1/metrics``; ``OTEL_SDK_DISABLED=true`` or an ``OTEL_METRICS_EXPORTER``
 names no ``otlp`` turns it off; the protocol is ``http/protobuf`` unless
 ``OTEL_EXPORTER_OTLP_METRICS_PROTOCOL`` (or ``OTEL_EXPORTER_OTLP_PROTOCOL``) says
 ``grpc``; ``OTEL_EXPORTER_OTLP_METRICS_HEADERS`` (or ``OTEL_EXPORTER_OTLP_HEADERS``)
-and ``OTEL_METRIC_EXPORT_INTERVAL`` (milliseconds, default 60 000) as the OpenTelemetry
-SDKs read them. The core reads ``OTEL_RESOURCE_ATTRIBUTES`` itself; ``service.name`` and
-``service.instance.id`` are set here and win over it.
+and ``OTEL_METRIC_EXPORT_INTERVAL`` (milliseconds, default 60 000, at least 1) as the
+OpenTelemetry SDKs read them. The core reads ``OTEL_RESOURCE_ATTRIBUTES`` itself;
+``service.name`` and ``service.instance.id`` are set here and win over it.
 
 The series are cumulative (Prometheus's OTLP receiver refuses delta) and durations are
 seconds. The collector names each series' ``job`` after ``service.name`` and its
@@ -80,13 +80,17 @@ def metrics_config() -> OpenTelemetryConfig | None:
             return None
         url = base if grpc else base.rstrip("/") + "/v1/metrics"
     interval = _env("OTEL_METRIC_EXPORT_INTERVAL")
+    period_ms = int(interval or DEFAULT_INTERVAL_MS)
+    if period_ms < 1:
+        # The core may refuse a zero or negative period with something other than a ValueError.
+        raise ValueError(f"OTEL_METRIC_EXPORT_INTERVAL={interval!r} is not a positive number of ms")
     return OpenTelemetryConfig(
         url=url,
         headers=parse_env_headers(
             _env("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS"),
             liberal=True,
         ),
-        metric_periodicity=timedelta(milliseconds=int(interval or DEFAULT_INTERVAL_MS)),
+        metric_periodicity=timedelta(milliseconds=period_ms),
         metric_temporality=OpenTelemetryMetricTemporality.CUMULATIVE,
         durations_as_seconds=True,
         http=not grpc,
@@ -110,11 +114,11 @@ def sdk_runtime(service_name: str) -> Runtime | None:
 
 def worker_runtime(service_name: str) -> Runtime | None:
     """`sdk_runtime` for a process that connects its own client, or none when a variable
-    cannot be used, logged once: the series are optional, the process is not."""
+    cannot be used, with a warning: the series are optional, the process is not."""
     try:
         return sdk_runtime(service_name)
     except ValueError as err:
         # A malformed endpoint URL or export interval: temporalio 1.37 raises a plain
-        # ValueError for the first, int() for the second.
+        # ValueError for the first, int() or `metrics_config` for the second.
         logger.warning("exporting no Temporal SDK metrics: %s", err)
         return None
