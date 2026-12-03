@@ -14,9 +14,9 @@ export function useQueryText(key: string, fromUrl: string) {
     text: held ? typed.text : fromUrl,
     /** The person typed `text`, which makes the URL `next`. */
     typed: (text: string, next: string) => setTyped({ text, from: key, key: next }),
-    /** Another control (the time range, a view) makes the URL `next`; the typed text stays. */
     /** The page set the filters itself (Clear, a view): the box shows the URL's text. */
     reset: () => setTyped(null),
+    /** Another control (the time range, a view) makes the URL `next`; the typed text stays. */
     keep: (next: string) => setTyped((t) => (t && (t.key === key || t.from === key) ? { text: t.text, from: key, key: next } : null)),
   }
 }

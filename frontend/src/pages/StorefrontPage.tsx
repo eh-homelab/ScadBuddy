@@ -162,12 +162,14 @@ export function StorefrontPage() {
     const { values, free } = readQueryText(text, KEYS)
     const last = (key: string) => values.get(key)?.at(-1) ?? ''
     const status = last('status')
+    const model = last('model')
+    const material = last('material')
     const next: ListingsQuery = {
       ...query,
       q: free,
       status: status === 'published' || status === 'draft' ? status : '',
-      model: last('model'),
-      material: last('material'),
+      model: model === query.model || (models.data ?? []).some((m) => m.slug === model) ? model : '',
+      material: material === query.material || materials.includes(material.toUpperCase()) ? material : '',
       page: 1,
     }
     box.typed(text, toListingsParams(next).toString())

@@ -2105,8 +2105,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `agent/src/tools/orders.ts` (`read` lists and gets, `write` records the shop keeps,
   `outward` what commits it to the customer: accept, a quote's acceptance, fulfil, ship,
   close, cancel, a deposit, shipping without full payment). Frontend: `pages/OrdersPage.tsx`, `OrderPage.tsx`, `CustomersPage.tsx`,
-  `CustomerPage.tsx` over `components/records/` (`DataTable`, `FilterBar`, `RecordDrawer`,
-  extracted from the Activity components, which wrap them) and `components/orders/`; the
+  `CustomerPage.tsx` over `components/records/` (`DataTable`, `RecordDrawer`,
+  extracted from the Activity components, which wrap them), `components/search/` (`ListSearch`, the query box, #9487) and `components/orders/`; the
   Customize page's "Add to order…" and an output's "Order this" (`AddToOrderDialog`); mocks
   `src/mocks/features/orders/`; `lib/ordersQuery.ts` keeps the list's filters in the URL.
   Phase 4, flows (#4252): `builtin_flow.py` is the built-in `order-fulfilment` flow (its
