@@ -1916,6 +1916,14 @@ export function PrintPicker({
     checksLoaded !== null &&
     !sameIds(checksFixes, checksLoaded) &&
     !sameIds(checksFixes, itemSeed.accepted_fixes ?? NO_IDS)
+  /**
+   * #9545 — the quote's fix count when this item prints as quoted while Checks lists other
+   * fixes the person did not change: `AnalyzerPanel` says the print goes without them.
+   */
+  const fixesAsQuoted =
+    itemSeed !== null && !sliced && checksFixes !== null && !fixesUnquoted && !sameIds(checksFixes, itemSeed.accepted_fixes ?? NO_IDS)
+      ? (itemSeed.accepted_fixes ?? NO_IDS).length
+      : undefined
 
   /** #2672 — this step's run request, what the review lists, and what the check refuses. */
   function stepChoice(): BatchStepChoice | null {
@@ -3150,6 +3158,7 @@ export function PrintPicker({
                       request={analysisRequest}
                       allPlates={single === null}
                       onAcceptedFixes={onAcceptedFixes}
+                      asQuoted={fixesAsQuoted}
                       // A single print, a batch step's Queue all (#9479) and a quote send
                       // `accepted_fixes`; an item's print sends them when `fixesUnquoted`.
                     >

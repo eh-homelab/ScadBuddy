@@ -232,7 +232,9 @@ describe('PrintItem', () => {
       const run = within(dialog).getByTestId('run-item-print')
       await waitFor(() => expect(run).toBeEnabled())
       await waitFor(() =>
-        expect(within(dialog).getByTestId('accepted-changes')).toHaveTextContent('1 accepted change'),
+        expect(within(dialog).getByTestId('accepted-changes')).toHaveTextContent(
+          'This print goes as quoted, without these accepted changes.',
+        ),
       )
       expect(within(dialog).queryByTestId('fixes-unquoted')).toBeNull()
       await user.click(run)
