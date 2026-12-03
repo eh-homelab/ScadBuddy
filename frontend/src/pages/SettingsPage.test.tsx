@@ -112,7 +112,6 @@ describe('SettingsPage, every page opened (#2171)', { timeout: 60_000 }, () => {
     await seeded()
     await openEveryPage()
     // Once the agent's sections have loaded too: their cards bring headings of their own.
-    await waitFor(() => expect(screen.queryByTestId('ai-audit-heading')).not.toBeNull())
     await waitFor(() => expect(document.getElementById('ai-credential-heading')).not.toBeNull())
     const misplaced: string[] = []
     for (const { id } of SECTION_REGISTRY) {

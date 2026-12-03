@@ -1924,7 +1924,7 @@ call (`agent/src/access/live.ts`), so `off` refuses a call in a turn under way.
   replica that ran the call, under `durable-turns/flow-<id>/http/`, removed by every
   pod's hourly sweep after 7 days (#2496); that sweep also clears a `durable-turns/<id>/`
   directory a pod left before #2374.
-- Every request is listed in Settings › Access & security › Audit log › **AI activity** under **HTTP requests**, with
+- Every request is listed on the Audit log page (`/activity/audit`) › **AI activity** under **HTTP requests**, with
   its method, host, status and size. A request whose body was saved has a **View /
   download body** link (#1292): plain text and JSON open as text, anything else
   downloads. It works while the body is among the session's 10 newest, on the replica

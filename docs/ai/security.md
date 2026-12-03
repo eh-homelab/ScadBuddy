@@ -1414,7 +1414,7 @@ its decider as the principal.
 - **Reading it.** `GET /api/v1/ai/audit` (`routes/audit.ts`) behind `uiReadProblem`,
   newest first, filtered by kind, outcome, surface, action, session, principal and time,
   paged by an id cursor (`next` → `before`). `PUT /api/v1/ai/audit/settings` behind
-  `uiRequestProblem`. The UI is Settings › Access & security › Audit log › **AI activity**
+  `uiRequestProblem`. The UI is the Audit log page (`/activity/audit`) › **AI activity**
   ([`frontend/src/components/audits/AiActivityLog.tsx`](../../frontend/src/components/audits/AiActivityLog.tsx)).
 - **Recording never blocks the action.** A failed insert goes to the log
   (`onError`); refusing to act would let a database blip stop every session, and the

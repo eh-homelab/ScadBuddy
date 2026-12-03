@@ -1,15 +1,15 @@
 import { expect, test, type Page } from '@playwright/test'
 
-// #2170 — Settings' Hotend usage: each rack hotend's serial, wear and loaded filament, and
+// #2170 — the Printers page's Hotend usage: each rack hotend's serial, wear and loaded filament, and
 // every spool that ran through it. msw-backed (`src/mocks/features/rack.ts`): printer 1
 // has a rack, printer 2 has none.
 test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack is covered by real-backend.spec.ts')
 
 async function openHotendUsage(page: Page) {
-  await page.goto('/settings/printers/hotend-usage#hotend-usage')
+  await page.goto('/printers#hotend-usage')
   const rack = page.getByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
-  await rack.scrollIntoViewIfNeeded()
-  await expect(rack).toBeVisible()
+  // The page scrolls the section into view itself.
+  await expect(rack).toBeInViewport()
   return rack
 }
 

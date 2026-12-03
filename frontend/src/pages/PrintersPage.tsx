@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
+import { api } from '../api/client'
+import { HotendUsagePanel } from '../components/printers/HotendUsagePanel'
 import { PrinterCard, type SlotTarget } from '../components/printers/PrinterCard'
 import { printerCardId } from '../components/printers/printerCardPath'
 import { SlotDialog } from '../components/printers/SlotDialog'
 import { usePrintersNow } from '../components/prints/NowPrinting'
 import { filamentLinks } from '../lib/filamentLinks'
-import type { AmsView } from '../api/types'
+import { useAsync } from '../lib/useAsync'
+import type { AmsView, BambuddyTargets } from '../api/types'
 import { Skeleton } from '@/components/ui/skeleton'
 
 /** The element id the address's hash names; `null` with no hash or one that does not decode. */
@@ -29,17 +32,26 @@ function liveTarget(opened: SlotTarget, view: AmsView | undefined): SlotTarget {
  * #8948 — every printer (`usePrintersNow`, the read the `/prints` strip makes), each with its
  * nozzles and the filament in each slot (`PrinterCard`). An address with `#printer-<id>` (the
  * strip's "Slots" link) scrolls that printer's card into view once the card is drawn, and again
- * once its slots are read. A swatch opens the slot's dialog (`SlotDialog`).
+ * once its slots are read. `#hotend-usage` scrolls to the hotend usage once it draws, and again
+ * as each card's slots are read, as the cards above it grow then. A swatch opens the slot's dialog (`SlotDialog`). Below the cards, each
+ * rack hotend's use (`HotendUsagePanel`), read from Bambuddy's printers; with no Bambuddy, or no
+ * rack, the section does not show.
  */
+/** The hotend usage section's id, and the hash that scrolls to it. */
+const HOTEND_USAGE = 'hotend-usage'
+
 export function PrintersPage() {
   const { cards, error } = usePrintersNow()
+  const targets = useAsync(() => api.getBambuddyTargets().catch(() => null), [])
   const { hash } = useLocation()
   const target = hashTarget(hash)
   /** The target already scrolled to once its card was drawn, and once its slots were read. */
   const drawnFor = useRef<string | null>(null)
   const settledFor = useRef<string | null>(null)
+  /** Whether the hotend usage has drawn, so a card that grows after it scrolls to it again. */
+  const hotendDrawn = useRef(false)
   useEffect(() => {
-    if (target === null || drawnFor.current === target || cards === null) return
+    if (target === null || target === HOTEND_USAGE || drawnFor.current === target || cards === null) return
     const card = document.getElementById(target)
     if (!card) return
     drawnFor.current = target
@@ -48,12 +60,20 @@ export function PrintersPage() {
   // The card grows when its slots come in, so the page scrolls to it again then.
   const settled = useCallback(
     (printerId: string) => {
+      if (target === HOTEND_USAGE) {
+        if (hotendDrawn.current) document.getElementById(HOTEND_USAGE)?.scrollIntoView?.({ block: 'start' })
+        return
+      }
       if (target !== printerCardId(printerId) || settledFor.current === target) return
       settledFor.current = target
       document.getElementById(target)?.scrollIntoView?.({ block: 'start' })
     },
     [target],
   )
+  const hotendShown = useCallback(() => {
+    hotendDrawn.current = true
+    if (target === HOTEND_USAGE) document.getElementById(HOTEND_USAGE)?.scrollIntoView?.({ block: 'start' })
+  }, [target])
   /** The slot a swatch opened, and each card's newest view, which the open dialog follows. */
   const [opened, setOpened] = useState<SlotTarget | null>(null)
   const [views, setViews] = useState<Record<string, AmsView>>({})
@@ -105,8 +125,29 @@ export function PrintersPage() {
             ))}
           </ul>
         )}
+        <HotendUsageSection targets={targets.data} onDrawn={hotendShown} />
       </div>
       <SlotDialog target={slot} onClose={closeSlot} onWrote={wroteSlot} />
     </div>
+  )
+}
+
+/** The hotend usage under its own heading; the heading shows only once the panel draws something. */
+function HotendUsageSection({
+  targets,
+  onDrawn,
+}: {
+  targets: BambuddyTargets | null | undefined
+  onDrawn: () => void
+}) {
+  return (
+    <section id={HOTEND_USAGE} aria-labelledby="hotend-usage-title" className="mt-8 scroll-mt-4 has-[>div:empty]:hidden">
+      <h2 id="hotend-usage-title" className="mb-3 text-base font-semibold tracking-tight">
+        Hotend usage
+      </h2>
+      <div>
+        <HotendUsagePanel targets={targets} onDrawn={onDrawn} />
+      </div>
+    </section>
   )
 }

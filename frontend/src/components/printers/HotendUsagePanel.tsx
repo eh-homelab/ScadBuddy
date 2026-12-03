@@ -1,8 +1,9 @@
+import { useEffect } from 'react'
 import { api, ApiError } from '../../api/client'
 import type { BambuddyTargets, PrinterRackUsage, RackHotendUsage, RackSpoolUse } from '../../api/types'
-import { flowLabel } from '../../components/print/rackLabels'
+import { flowLabel } from '../print/rackLabels'
 import { Badge } from '@/components/ui/badge'
-import { LoadingLines, Tip } from '../../components/settings/form'
+import { LoadingLines, Tip } from '../settings/form'
 import { formatDuration, normalizeHex, timeAgo } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
 
@@ -132,23 +133,34 @@ function HotendRow({ hotend }: { hotend: RackHotendUsage }) {
  * with no rack are left out, and one whose read failed is named in one quiet note (#2102):
  * an offline printer with no rack is no rack problem.
  */
-export function HotendUsagePanel({ targets }: { targets: BambuddyTargets | null | undefined }) {
+export function HotendUsagePanel({
+  targets,
+  onDrawn,
+}: {
+  targets: BambuddyTargets | null | undefined
+  /** Called once the panel shows a rack or the failed note, so a page can scroll to it. */
+  onDrawn?: () => void
+}) {
   const state = useAsync(() => (targets ? readAll(targets) : Promise.resolve([])), [targets])
+  const reads = state.data ?? []
+  const racks = reads.filter((read) => (read.usage?.hotends.length ?? 0) > 0)
+  const failed = reads.filter((read) => read.error !== null)
+  const drawn = !!targets && !state.loading && (racks.length > 0 || failed.length > 0)
+  useEffect(() => {
+    if (drawn) onDrawn?.()
+  }, [drawn, onDrawn])
 
   if (!targets) return null
   if (state.loading) {
     return <LoadingLines label="Loading hotend usage" lines={['w-1/3', 'w-full', 'w-5/6']} />
   }
-  const reads = state.data ?? []
-  const racks = reads.filter((read) => (read.usage?.hotends.length ?? 0) > 0)
-  const failed = reads.filter((read) => read.error !== null)
-  if (racks.length === 0 && failed.length === 0) return null
+  if (!drawn) return null
 
   return (
     <div className="space-y-3">
       {racks.map((read) => (
         <section key={read.printerId} aria-label={`Hotend usage for ${read.name}`} className="min-w-0">
-          <h4 className="text-sm font-medium">Hotend usage · {read.name}</h4>
+          <h3 className="text-sm font-medium">{read.name}</h3>
           <ul className="text-sm">
             {read.usage?.hotends.map((hotend) => (
               <HotendRow key={hotend.serial ?? `position-${hotend.position}`} hotend={hotend} />

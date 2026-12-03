@@ -17,7 +17,6 @@ const sections: readonly SectionRef[] = [
   { id: 'packages', group: 'tools', page: 'packages' },
   { id: 'model', group: 'assistant', page: 'status' },
   { id: 'assistant-credentials', group: 'assistant', page: 'status' },
-  { id: 'audit-log', group: 'access', page: 'audit-log' },
 ]
 
 describe('groups and pages', () => {
@@ -58,7 +57,6 @@ describe('groups and pages', () => {
       'tools/hosted',
       'tools/remote',
       'access/mcp',
-      'access/audit-log',
     ])
   })
 
@@ -120,7 +118,6 @@ describe('resolveLocation', () => {
     expect(OLD_AREA_PAGE).toEqual({
       general: { group: 'bambuddy', page: 'connection' },
       mcp: { group: 'access', page: 'mcp' },
-      audits: { group: 'access', page: 'audit-log' },
     })
     for (const [area, { group, page }] of Object.entries(OLD_AREA_PAGE)) {
       expect(resolveLocation(`/settings/${area}`, '', sections), area).toEqual({ group, page, hash: '' })
@@ -140,7 +137,6 @@ describe('resolveLocation', () => {
 describe('settingsTarget', () => {
   it('maps an old anchor to the page of its new section', () => {
     expect(settingsTarget('#assistant-plugins', sections)).toEqual({ group: 'tools', page: 'packages', hash: '#packages' })
-    expect(settingsTarget('#assistant-audit', sections)).toEqual({ group: 'access', page: 'audit-log', hash: '#audit-log' })
   })
 
   it('knows nothing of an id no page holds, or a malformed escape (#2113)', () => {

@@ -636,7 +636,7 @@ turns per reply) and **Assistant images**. The assistant's HTTP request tool is 
 **Make an HTTP request** row (`http_request`) of **Settings › Tools & plugins → Built-in**,
 on its **HTTP requests** card: **By call (default)** runs GET and HEAD at once and waits
 for your approval on anything else, and **Enabled** turns the tool off or on (see
-[Tool access](#tool-access)). **AI activity** is the log of what the assistant did, under **Settings › Access & security › Audit log**.
+[Tool access](#tool-access)). **AI activity** is the log of what the assistant did, on the **Audit log** page (`/activity/audit`, linked from the Activity page).
 
 **Settings › Assistant › Sessions & limits › Runtime** tunes how replies run
 ([operating.md §1.2](ai/operating.md#12-where-a-sessions-turns-run)). **Park hold** is how

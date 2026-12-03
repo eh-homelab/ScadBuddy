@@ -332,7 +332,7 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
                   {/* One line says why the page is empty. While the service is down, the line above says it. */}
                   {allEmpty && (!page.servedByAgent || ai.state === 'configured') && (
                     <p role="status" className="col-span-full text-sm text-muted-foreground">
-                      {page.emptyNote ?? 'Nothing to set on this page yet.'}
+                      Nothing to set on this page yet.
                     </p>
                   )}
                   {allEmpty && page.servedByAgent && ai.state === 'checking' && (
