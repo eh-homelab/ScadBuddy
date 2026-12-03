@@ -20,7 +20,7 @@ namespace ScadBuddy;
 /// the process it starts the service again (sticky) where it allows; a refused start stops it.
 /// Each stop is a <c>task_service.stop</c> span with its reason (<see cref="ServiceStop"/>).
 /// </summary>
-[Service(Exported = false, ForegroundServiceType = ForegroundService.TypeConnectedDevice)]
+[Service(Exported = false, ForegroundServiceType = (ForegroundService)ServiceLife.ForegroundType)]
 public sealed class TaskService : Service
 {
 	const int ListeningId = 8574;
@@ -44,9 +44,9 @@ public sealed class TaskService : Service
 	/// <summary>Stops the service: the pairing ended.</summary>
 	public static void Stop(Context context)
 	{
-		Stops.Mark(ServiceStop.PairingEnded);
-		// Not running: nothing stops, and the next stop has a reason of its own.
-		if (!context.StopService(new Intent(context, typeof(TaskService)))) Stops.Take();
+		// One lock around the mark and the stop: OnDestroy's Take never reads this mark before
+		// StopService answers, and a StopService that stopped nothing takes back only this mark.
+		Stops.Stop(ServiceStop.PairingEnded, () => context.StopService(new Intent(context, typeof(TaskService))));
 	}
 
 	public override IBinder? OnBind(Intent? intent) => null;
@@ -58,7 +58,7 @@ public sealed class TaskService : Service
 		try
 		{
 			if (Build.VERSION.SdkInt >= BuildVersionCodes.Q)
-				StartForeground(ListeningId, listening, ForegroundService.TypeConnectedDevice);
+				StartForeground(ListeningId, listening, (ForegroundService)ServiceLife.ForegroundType);
 			else
 				StartForeground(ListeningId, listening);
 		}
@@ -109,7 +109,7 @@ public sealed class TaskService : Service
 		using (var span = Telemetry.Source.StartActivity("task_service.stop"))
 		{
 			span?.SetTag("task_service.reason", name);
-			span?.SetTag("task_service.type", ServiceLife.ForegroundType);
+			span?.SetTag("task_service.type", ServiceLife.TypeName(ServiceLife.ForegroundType));
 			if (ran is { } r) span?.SetTag("task_service.ran_s", (long)r.TotalSeconds);
 			if (errorType is not null)
 			{
