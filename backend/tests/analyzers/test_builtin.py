@@ -48,6 +48,7 @@ from tests.analyzers.conftest import (
     tee,
     touching_cubes,
 )
+from tests.bambuddy.test_towers import _painted
 from tests.test_bambu3mf import _restated
 
 
@@ -348,15 +349,21 @@ def _four_filaments(path: Path) -> Path:
 TWO_COLOURS = output(size=(300, 265, 4), colours=["#FF0000", "#00FF00"])
 
 
-def test_an_author_file_sizes_the_tower_from_every_filament_it_lists(tmp_path: Path) -> None:
-    """#6770: the send sizes an author's tower from every `filament_colour` the file
-    lists (`send.file_tower`), so plate fit does too."""
+def test_an_author_file_sizes_the_tower_from_the_plates_own_filaments(tmp_path: Path) -> None:
+    """#6770, #8237: the send sizes an author's tower from the filaments the plate prints
+    with (`send.plate_filaments`), else from every `filament_colour` the file lists
+    (`send.file_tower`), so plate fit does too. A painted plate's filaments cannot be
+    read, so it is judged with every filament the file lists."""
     written = _four_filaments(tmp_path / "four.3mf")
     author = tmp_path / "author.3mf"
     author.write_bytes(_restated(written.read_bytes(), print_settings_id=["0.20mm Standard"]))
     assert layout_of(author.read_bytes()) == "author"
     assert _run(PLATE_FIT, output=TWO_COLOURS) == []
-    [found] = _run(PLATE_FIT, output=TWO_COLOURS, model_3mf=author)
+    assert _run(PLATE_FIT, output=TWO_COLOURS, model_3mf=author) == []
+    painted = tmp_path / "painted.3mf"
+    painted.write_bytes(_painted(author.read_bytes()))
+    assert layout_of(painted.read_bytes()) == "author"
+    [found] = _run(PLATE_FIT, output=TWO_COLOURS, model_3mf=painted)
     assert any(e.label == "placement" for e in found.evidence)
 
 
