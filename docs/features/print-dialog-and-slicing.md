@@ -113,7 +113,10 @@ adds the warning `virtual-options-not-taken`.
 - Analyzers beyond the built-ins are [#284](https://github.com/eh-homelab/ScadBuddy/issues/284).
 - Accepted analyzer fixes go with a single print, with each file of a batch's Queue all
   ([#9479](https://github.com/eh-homelab/ScadBuddy/issues/9479)), and with a quote and an
-  order item's print ([#9492](https://github.com/eh-homelab/ScadBuddy/issues/9492)).
+  order item's print ([#9492](https://github.com/eh-homelab/ScadBuddy/issues/9492)). An
+  item's print sends the fixes in Checks only when the person changed them in the dialog
+  and they are not the quote's; otherwise it prints with the quote's
+  ([#9545](https://github.com/eh-homelab/ScadBuddy/issues/9545)).
 - A print handed to a Bambuddy virtual printer is not followed after the hand-over, and
   its spool use is not booked
   ([#9500](https://github.com/eh-homelab/ScadBuddy/issues/9500)).

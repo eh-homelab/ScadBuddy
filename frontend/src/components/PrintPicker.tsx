@@ -381,6 +381,13 @@ function withoutMove<T extends Record<string, unknown>>(move: TowerMove | null):
 const NO_IDS: string[] = []
 const NO_VIRTUAL: VirtualTarget[] = []
 
+/** The same decision ids, as sets. */
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  const left = new Set(a)
+  const right = new Set(b)
+  return left.size === right.size && [...left].every((id) => right.has(id))
+}
+
 /** Whether two JSON values are equal, whatever the order of their keys. */
 function sameJson(a: unknown, b: unknown): boolean {
   const sorted = (value: unknown): unknown =>
@@ -649,6 +656,12 @@ export function PrintPicker({
    * while it holds no report (loading, failed, or not shown).
    */
   const [checksFixes, setChecksFixes] = useState<string[] | null>(null)
+  /** #9545 — the first list Checks reported: what it held before the person changed it. */
+  const [checksLoaded, setChecksLoaded] = useState<string[] | null>(null)
+  const onAcceptedFixes = useCallback((ids: string[] | null) => {
+    setChecksFixes(ids)
+    if (ids !== null) setChecksLoaded((loaded) => loaded ?? ids)
+  }, [])
   const acceptedFixes = checksFixes ?? NO_IDS
   const slicedPlates = useMemo(() => (sliced?.plates ?? []).map((entry) => entry.index), [sliced])
   const plates = useMemo(
@@ -1890,16 +1903,27 @@ export function PrintPicker({
     if ((itemSeed.print_sequence ?? null) !== printSequence) unquotedSetup.push('print sequence')
   }
   /**
-   * #9492 — the accepted analyzer fixes this item's print sends are not its quote's, so
-   * the server refuses the print (`requote_needed`). It sends Checks' list once Checks
-   * holds a report, an empty one included; before that it sends none, which prints the
-   * quote's. "Use the quote's" cannot change them: a fix is accepted or removed in Checks.
+   * #9492, #9545 — the accepted analyzer fixes this item's print sends, which are not its
+   * quote's, so the server refuses the print (`requote_needed`). It sends Checks' list only
+   * when the person changed it in this dialog and it is not the quote's (null and `[]` are
+   * both none); otherwise it sends none, which prints the quote's. "Use the quote's"
+   * cannot change them: a fix is accepted or removed in Checks.
    */
   const fixesUnquoted =
     itemSeed !== null &&
     !sliced &&
     checksFixes !== null &&
-    [...checksFixes].sort().join(',') !== [...(itemSeed.accepted_fixes ?? [])].sort().join(',')
+    checksLoaded !== null &&
+    !sameIds(checksFixes, checksLoaded) &&
+    !sameIds(checksFixes, itemSeed.accepted_fixes ?? NO_IDS)
+  /**
+   * #9545 — the quote's fix count when this item prints as quoted while Checks lists other
+   * fixes the person did not change: `AnalyzerPanel` says the print goes without them.
+   */
+  const fixesAsQuoted =
+    itemSeed !== null && !sliced && checksFixes !== null && !fixesUnquoted && !sameIds(checksFixes, itemSeed.accepted_fixes ?? NO_IDS)
+      ? (itemSeed.accepted_fixes ?? NO_IDS).length
+      : undefined
 
   /** #2672 — this step's run request, what the review lists, and what the check refuses. */
   function stepChoice(): BatchStepChoice | null {
@@ -2038,10 +2062,9 @@ export function PrintPicker({
         // #9179: the filament settings follow the same rule. Simple sends the quote's,
         // never the remembered ones (#9230).
         ...(sliced ? {} : { filament_settings: sentFilament }),
-        // #9492: the accepted analyzer fixes Checks holds, none included; none sent (no
-        // report yet) applies the quote's. Others than the quote's are refused
-        // `requote_needed`, which `fixesUnquoted` says.
-        ...(!sliced && checksFixes !== null ? { accepted_fixes: [...checksFixes] } : {}),
+        // #9492, #9545: the accepted analyzer fixes Checks holds, only when `fixesUnquoted`
+        // (the server refuses them `requote_needed`); none sent applies the quote's.
+        ...(fixesUnquoted && checksFixes !== null ? { accepted_fixes: [...checksFixes] } : {}),
       })
       // #9476: the plate the printer now has on it, as a print remembers it. Not the
       // model's choices: an item's spools and setup are the customer's.
@@ -3134,9 +3157,10 @@ export function PrintPicker({
                       target={analysisTarget}
                       request={analysisRequest}
                       allPlates={single === null}
-                      onAcceptedFixes={setChecksFixes}
-                      // A single print, a batch step's Queue all (#9479), a quote and an
-                      // item's print (#9492) all send `accepted_fixes`.
+                      onAcceptedFixes={onAcceptedFixes}
+                      asQuoted={fixesAsQuoted}
+                      // A single print, a batch step's Queue all (#9479) and a quote send
+                      // `accepted_fixes`; an item's print sends them when `fixesUnquoted`.
                     >
                       {verdict}
                     </AnalyzerPanel>

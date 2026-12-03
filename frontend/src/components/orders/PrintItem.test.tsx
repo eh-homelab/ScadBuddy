@@ -30,6 +30,26 @@ function render(route: string) {
   )
 }
 
+/** The accepted quote of `ITEM_APPROVED`, its print setup recorded with these fixes. */
+function setQuotedFixes(fixes: string[] | null) {
+  for (const quote of state.quotes) {
+    if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+      Object.assign(quote, {
+        choices: {
+          printer_id: null,
+          printer: null,
+          path: null,
+          choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
+          prime_tower: null,
+          supports: null,
+          print_sequence: null,
+          accepted_fixes: fixes,
+        },
+      })
+    }
+  }
+}
+
 // #4719 — an approved item of an accepted order prints from its accepted quote: the print
 // dialog in its item mode posts the item's print, and the item is queued.
 describe('PrintItem', () => {
@@ -159,25 +179,10 @@ describe('PrintItem', () => {
     expect(quotedSeed({ ...quote, choices: { choices, accepted_fixes: null } })).not.toHaveProperty('accepted_fixes')
   })
 
-  // #9492 review — a fix the quote recorded that Checks no longer holds is said too, and
-  // Print sends Checks' empty list, not none (none would apply the quote's unseen).
-  it("names a quote's fix that Checks no longer holds, and sends none of it", async () => {
-    for (const quote of state.quotes) {
-      if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
-        Object.assign(quote, {
-          choices: {
-            printer_id: null,
-            printer: null,
-            path: null,
-            choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
-            prime_tower: null,
-            supports: null,
-            print_sequence: null,
-            accepted_fixes: ['a'.repeat(32)],
-          },
-        })
-      }
-    }
+  // #9545 — Print sends Checks' fixes only once the person changes them in the dialog and
+  // they are not the quote's; a list Checks loads and nobody changes prints as quoted.
+  it("prints as quoted, and says so, when Checks lacks a quote's fix the person did not change", async () => {
+    setQuotedFixes(['a'.repeat(32)])
     const printed = vi.spyOn(api, 'printItem')
     const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
     await user.click(await screen.findByTestId('print-item'))
@@ -185,13 +190,16 @@ describe('PrintItem', () => {
     const run = within(dialog).getByTestId('run-item-print')
     await waitFor(() => expect(run).toBeEnabled())
     await within(dialog).findByTestId('checks-headline')
-    expect(await within(dialog).findByTestId('fixes-unquoted')).toBeInTheDocument()
+    expect(within(dialog).queryByTestId('fixes-unquoted')).toBeNull()
+    expect(await within(dialog).findByTestId('accepted-changes')).toHaveTextContent(
+      'This print goes as quoted, with its quote’s 1 accepted change, not these.',
+    )
     await user.click(run)
     await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
-    expect(printed.mock.calls[0]![2].accepted_fixes).toEqual([])
+    expect(printed.mock.calls[0]![2]).not.toHaveProperty('accepted_fixes')
   })
 
-  it("sends Checks' empty list once it holds none, and no notice for a quote without fixes", async () => {
+  it('sends no fixes when Checks holds none and the person changed nothing', async () => {
     const printed = vi.spyOn(api, 'printItem')
     const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
     await user.click(await screen.findByTestId('print-item'))
@@ -202,7 +210,57 @@ describe('PrintItem', () => {
     expect(within(dialog).queryByTestId('fixes-unquoted')).toBeNull()
     await user.click(run)
     await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
-    expect(printed.mock.calls[0]![2].accepted_fixes).toEqual([])
+    expect(printed.mock.calls[0]![2]).not.toHaveProperty('accepted_fixes')
+  })
+
+  for (const [label, quoted] of [
+    ['null', null],
+    ['[]', []],
+  ] as const) {
+    it(`prints as quoted when a quote with accepted_fixes ${label} meets a stored fix the person did not change`, async () => {
+      setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
+      setQuotedFixes(quoted === null ? null : [...quoted])
+      const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+      // An earlier dialog stored the fix; this one loads it in Checks unchanged.
+      await user.click(await screen.findByTestId('print-item'))
+      const first = await screen.findByRole('dialog', { name: 'Print the line item' })
+      await waitFor(() => expect(within(first).getByTestId('run-item-print')).toBeEnabled())
+      await acceptTimelapseFix(user, first)
+      await user.click(within(first).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Print the line item' })).toBeNull())
+
+      const printed = vi.spyOn(api, 'printItem')
+      await user.click(await screen.findByTestId('print-item'))
+      const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+      const run = within(dialog).getByTestId('run-item-print')
+      await waitFor(() => expect(run).toBeEnabled())
+      await waitFor(() =>
+        expect(within(dialog).getByTestId('accepted-changes')).toHaveTextContent(
+          'This print goes as quoted, without these accepted changes.',
+        ),
+      )
+      expect(within(dialog).queryByTestId('fixes-unquoted')).toBeNull()
+      await user.click(run)
+      await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+      expect(printed.mock.calls[0]![2]).not.toHaveProperty('accepted_fixes')
+      await waitFor(() => expect(state.items.find((i) => i.id === ITEM_APPROVED)!.status).toBe('queued'))
+    })
+  }
+
+  it('sends the fixes the person accepts in a quote without fixes, and says the quote lacks them', async () => {
+    setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
+    setQuotedFixes(null)
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    const decision = await acceptTimelapseFix(user, dialog)
+    expect(await within(dialog).findByTestId('fixes-unquoted')).toBeInTheDocument()
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2].accepted_fixes).toEqual([decision])
   })
 
   // #9476 — a setup other than the quote's is said before Print, with a way back to it.
