@@ -913,6 +913,25 @@ export function mockLibraryChoices(fileId: number): Required<ModelPrintChoices> 
   return { ...NO_MODEL_CHOICES, ...state.modelChoices[`library:${fileId}`] }
 }
 
+/** Each printer's remembered plate, by the key the bed-type route keeps it under. */
+export function mockPrinterBedTypes(): Record<string, string> {
+  return { ...state.printerBedTypes }
+}
+
+/**
+ * #9520 — remembers a printer's plate as the bed-type route does, for Queue all's start of
+ * a batch file (`print_batches.py` `_remember`); a printer the registry lacks keeps none.
+ */
+export function rememberMockPrinterBedType(asked: string, bedType: string): void {
+  const bambuddyId = /^\d+$/.test(asked) ? Number(asked) : null
+  const row = printersState().find((printer) =>
+    bambuddyId === null ? printer.id === asked : printer.bambuddy_printer_id === bambuddyId,
+  )
+  if (!row) return
+  const linked = row.bambuddy_printer_id ?? null
+  state.printerBedTypes[linked === null ? row.id : String(linked)] = bedType
+}
+
 /** Remembers one library file's choices; the empty choice forgets them, as the store does. */
 export function setMockLibraryChoices(fileId: number, choices: ModelPrintChoices): Required<ModelPrintChoices> {
   if (isNoModelChoices(choices)) delete state.modelChoices[`library:${fileId}`]

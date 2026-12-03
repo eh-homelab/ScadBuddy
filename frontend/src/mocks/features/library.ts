@@ -47,6 +47,7 @@ import {
   nextNumber,
   problem,
   recordMockPrintRun,
+  rememberMockPrinterBedType,
   setMockLibraryChoices,
 } from '../handlers'
 import { SLICED_REASON, mockLibraryObjects } from '../libraryObjects'
@@ -666,6 +667,19 @@ function sendOne(batch: PrintBatch, position: number) {
   item.outcome = refused
     ? { status: 'refused', run_id: null, detail: `${item.filename} cannot be printed.`, attempt: 0, stale: false }
     : { status: 'started', run_id: startLibraryRun(item.library_file_id, item.request).id, detail: null, attempt: 0, stale: false }
+  if (!refused) rememberStarted(item)
+}
+
+/**
+ * #9520 — a started file's step choices and its printer's plate, remembered as the
+ * backend's Queue all remembers them (`print_batches.py` `_remember`).
+ */
+function rememberStarted(item: PrintBatch['items'][number]) {
+  if (item.remember) setMockLibraryChoices(item.library_file_id, item.remember)
+  const request = item.request
+  const printer = request?.printer ?? (request?.printer_id == null ? null : String(request.printer_id))
+  const bedType = request?.choices.bed_type
+  if (printer !== null && bedType) rememberMockPrinterBedType(printer, bedType)
 }
 
 /** Open until every file kept has started, as the backend leaves it (#2718 review). */
@@ -758,6 +772,7 @@ function batchHandlers() {
       }
       Object.assign(item, {
         request: choice.request ?? null,
+        remember: choice.remember ?? null,
         skipped: choice.skipped ?? false,
         removed: choice.removed ?? false,
         summary: choice.summary ?? null,

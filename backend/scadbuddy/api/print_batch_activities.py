@@ -59,6 +59,8 @@ def queue_deps(state: AppState) -> QueueDeps:
             printers=components.get(PRINTERS),
             filament=components.get(FILAMENT),
         ),
+        uploads=state.uploads,
+        printers=components.get(PRINTERS),
     )
 
 

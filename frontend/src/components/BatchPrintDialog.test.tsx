@@ -7,7 +7,7 @@ import { verifiedFixDiagnostic } from '../mocks/analyzers'
 import { choicesView } from '../mocks/choices'
 import { setMockAnalyzerDiagnostics } from '../mocks/features/analyzers'
 import { libraryFiles, setMockPrintBatchOutcome } from '../mocks/features/library'
-import { resetMockState } from '../mocks/handlers'
+import { mockLibraryChoices, mockPrinterBedTypes, resetMockState } from '../mocks/handlers'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { openPicker } from '../test/projectPicker'
@@ -165,8 +165,6 @@ describe('BatchPrintDialog (#2672)', () => {
   // #9476, #9520 — once Queue all starts a file, the file's choices from its step's Next
   // and the printer's plate are remembered, as a print remembers them.
   it("remembers the file's choices and the printer's plate once queued", async () => {
-    const remembered = vi.spyOn(api, 'putLibraryChoices')
-    const plate = vi.spyOn(api, 'putPrinterBedType')
     const batch = await newBatch(89)
     const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
     await step(1, 1)
@@ -174,21 +172,17 @@ describe('BatchPrintDialog (#2672)', () => {
     await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
     await user.click(screen.getByTestId('batch-next'))
     await screen.findByRole('dialog', { name: 'Review 1 files' })
-    expect(remembered).not.toHaveBeenCalled()
-    expect(plate).not.toHaveBeenCalled()
+    expect(mockLibraryChoices(89).tier).toBeNull()
+    expect(mockPrinterBedTypes()).toEqual({})
 
     await user.click(screen.getByTestId('batch-queue-all'))
     await screen.findByRole('dialog', { name: 'Batch print queued' })
-    await waitFor(() => expect(remembered).toHaveBeenCalledWith(89, expect.objectContaining({ tier: expect.any(String) })))
-    expect(remembered).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(plate).toHaveBeenCalledTimes(1))
-    expect(plate.mock.calls[0]![1]).toEqual(expect.any(String))
+    await waitFor(() => expect(mockLibraryChoices(89).tier).toEqual(expect.any(String)))
+    await waitFor(() => expect(Object.values(mockPrinterBedTypes())).toEqual([expect.any(String)]))
   })
 
   // #9520 — a batch cancelled after Next queued nothing, so it remembers nothing.
   it('remembers no choices for a batch cancelled after Next', async () => {
-    const remembered = vi.spyOn(api, 'putLibraryChoices')
-    const plate = vi.spyOn(api, 'putPrinterBedType')
     const onClose = vi.fn()
     const batch = await newBatch(89, 91)
     const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={onClose} />)
@@ -200,8 +194,33 @@ describe('BatchPrintDialog (#2672)', () => {
     await user.click(within(second).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     await new Promise((resolve) => setTimeout(resolve, 200))
-    expect(remembered).not.toHaveBeenCalled()
-    expect(plate).not.toHaveBeenCalled()
+    expect(mockLibraryChoices(89).tier).toBeNull()
+    expect(mockLibraryChoices(91).tier).toBeNull()
+    expect(mockPrinterBedTypes()).toEqual({})
+  })
+
+  // #9520 review — a batch opened again after a step's Next still remembers that step's
+  // file once Queue all starts it: the choices go with the stored file, not the dialog.
+  it('remembers the choices of a file whose Next came before the dialog was opened again', async () => {
+    const batch = await newBatch(89, 91)
+    const first = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
+    await step(1, 2)
+    await loaded()
+    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
+    await first.user.click(screen.getByTestId('batch-next'))
+    await step(2, 2)
+    first.unmount()
+
+    const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={vi.fn()} />)
+    await step(2, 2)
+    await loaded()
+    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
+    await user.click(screen.getByTestId('batch-next'))
+    await screen.findByRole('dialog', { name: 'Review 2 files' })
+    await user.click(screen.getByTestId('batch-queue-all'))
+    await screen.findByRole('dialog', { name: 'Batch print queued' })
+    await waitFor(() => expect(mockLibraryChoices(89).tier).toEqual(expect.any(String)))
+    expect(mockLibraryChoices(91).tier).toEqual(expect.any(String))
   })
 
   it('opens a file whose slots differ on its own suggestion', async () => {

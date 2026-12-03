@@ -5,6 +5,7 @@ import type {
   ChoicesView,
   FilamentSettings,
   FilamentWarning,
+  ModelPrintChoices,
   PartSettingsMap,
   PrintOptions,
   PrintRunRequest,
@@ -278,15 +279,19 @@ export function useRunPrint({
    * started.
    */
   function rememberChoices() {
-    rememberLater()?.()
+    const body = rememberedChoices()
+    if (body && source)
+      void sourceApi(source)
+        .remember(body)
+        .catch(() => undefined)
   }
 
   /**
-   * #9520 — the save `rememberChoices` makes, of the choices as they are now, to call once
-   * the print has started (a batch step's, when Queue all starts it); null when they are
-   * what is remembered already.
+   * #9520 — what `rememberChoices` saves, of the choices as they are now; null when they
+   * are what is remembered already. A batch step stores it with the file
+   * (`BatchChoice.remember`), and Queue all saves it once the file's print has started.
    */
-  function rememberLater(): (() => void) | null {
+  function rememberedChoices(): ModelPrintChoices | null {
     const last = choices?.model_choices
     // #6796: the tower place fits this file only; the next print starts from its own.
     const remembered = rememberedOverrides(processOverrides)
@@ -322,17 +327,13 @@ export function useRunPrint({
     )
       return null
     if (!source) return null
-    const body = {
+    return {
       ...next,
       part_settings: apiParts(partSettings),
       process_overrides: remembered,
       // #9179: the filament settings per slot, kept per model or file as the slots are.
       filament_settings: filamentSettings,
     }
-    return () =>
-      void sourceApi(source)
-        .remember(body)
-        .catch(() => undefined)
   }
 
   /**
@@ -418,7 +419,7 @@ export function useRunPrint({
     setUnanswered(null)
   }
 
-  // #9476, #9520: a batch step hands its save of the model's choices (`rememberLater`) to
-  // Queue all, and an item's print remembers the bed type.
-  return { run, running, runError, runWarnings, refused, result, unanswered, reset, rememberLater, rememberBedType }
+  // #9476, #9520: a batch step stores what it remembers (`rememberedChoices`) with its
+  // file, and an item's print remembers the bed type.
+  return { run, running, runError, runWarnings, refused, result, unanswered, reset, rememberedChoices, rememberBedType }
 }

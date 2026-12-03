@@ -10,6 +10,7 @@ import type {
   BatchSummary,
   FilamentOptions,
   FilamentWarning,
+  ModelPrintChoices,
   NozzlePlan as NozzlePlanView,
   Output,
   PartSettingsMap,
@@ -189,6 +190,9 @@ import { Link } from 'react-router'
 /** What a batch step saves: its run request, what the review lists, what the check refuses. */
 export interface BatchStepChoice {
   request: PrintRunRequest
+  /** #9520: what a print of `request` remembers for the file; Queue all saves it once the
+   * file's print starts. */
+  remember: ModelPrintChoices | null
   summary: BatchSummary
   problems: string[]
 }
@@ -211,9 +215,7 @@ export interface BatchStep {
   seedSlots: string[]
   onBack: (() => void) | null
   onSkip: () => void
-  /** Next, with the save of this file's remembered choices (`useRunPrint` `rememberLater`),
-   * to make only once the file's print starts. */
-  onNext: (choice: BatchStepChoice, remember: (() => void) | null) => void
+  onNext: (choice: BatchStepChoice) => void
   /** A strip button: to `step`, with this step's choices when it has any to save. */
   onJump: (step: number, choice: BatchStepChoice | null) => void
   /** The last file: Next goes to the review. */
@@ -404,7 +406,7 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b))
 }
 
-/** #9476 — each field of `dumpedChoices`, as the item print's notice names it. */
+/** #9520 — each field of `dumpedChoices`, as the item print's notice names it. */
 const CHOICE_NAMES: Record<string, string> = {
   nozzles: 'nozzles',
   tier: 'quality',
@@ -1981,15 +1983,15 @@ export function PrintPicker({
     }
     // A sliced file is never refused (#2671): what its check says is only ever a warning.
     const problems = check.current && !sliced ? (check.verdict?.errors ?? []) : []
-    return { request, summary, problems }
+    // #9476, #9520: what the file remembers goes with the step, and Queue all saves it once
+    // it starts the file's print, as a print remembers its choices; the bed type then too.
+    return { request, remember: runPrint.rememberedChoices(), summary, problems }
   }
 
   function nextStep() {
     const choice = stepChoice()
     if (!batch || !choice) return
-    // #9476, #9520: the file's choices go with the step, to be remembered once Queue all
-    // starts its print, as a print remembers them; the bed type is remembered then too.
-    batch.onNext(choice, runPrint.rememberLater())
+    batch.onNext(choice)
   }
 
   /**

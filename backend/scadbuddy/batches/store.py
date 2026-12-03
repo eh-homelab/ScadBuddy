@@ -20,6 +20,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
 from scadbuddy.bambuddy.print_run import PrintRunRequest
+from scadbuddy.library.settings_store import ModelPrintChoices
 
 BatchStatus = Literal["open", "queued"]
 
@@ -78,6 +79,8 @@ class BatchItem(BaseModel):
     #: Removed in the review: Queue all leaves it out, and the strip no longer shows it.
     removed: bool = False
     request: PrintRunRequest | None = None
+    #: #9520 — what the step remembers for the file, saved by Queue all once its run starts.
+    remember: ModelPrintChoices | None = None
     summary: BatchSummary | None = None
     problems: list[str] = Field(default_factory=list)
     outcome: BatchOutcome | None = None
@@ -106,6 +109,10 @@ class BatchChoice(BaseModel):
     """One step's choices, saved as the person leaves it."""
 
     request: PrintRunRequest | None = None
+    #: #9520 — what a print of these choices would remember for the file (the dialog's
+    #: ``PUT /print/library/{file_id}/choices`` body), or ``None`` for nothing to remember.
+    #: Queue all saves it once the file's run starts, so a batch cancelled saves none.
+    remember: ModelPrintChoices | None = None
     skipped: bool = False
     removed: bool = False
     summary: BatchSummary | None = None
@@ -119,6 +126,10 @@ def _request_json(request: PrintRunRequest | None) -> Jsonb | None:
     # Unset fields stay unset: an omitted ``project_id`` is the remembered project, an
     # explicit null is none (``chosen_project``).
     return None if request is None else Jsonb(request.model_dump(mode="json", exclude_unset=True))
+
+
+def _remember_json(remember: ModelPrintChoices | None) -> Jsonb | None:
+    return None if remember is None else Jsonb(remember.model_dump(mode="json"))
 
 
 def _summary_json(summary: BatchSummary | None) -> Jsonb | None:
@@ -284,8 +295,8 @@ class PrintBatchStore:
                 return None
             request = _request_json(choice.request)
             changed = conn.execute(
-                "UPDATE print_batch_items SET request = %s, skipped = %s, removed = %s,"
-                " summary = %s, problems = %s,"
+                "UPDATE print_batch_items SET request = %s, remember = %s, skipped = %s,"
+                " removed = %s, summary = %s, problems = %s,"
                 # A refusal of other choices than these says so (#3798), and one edited
                 # back to the choices it refused does not (#3932 review).
                 " outcome = CASE WHEN outcome->>'status' = 'refused'"
@@ -296,6 +307,7 @@ class PrintBatchStore:
                 " AND (outcome IS NULL OR outcome->>'status' NOT IN ('started', 'pending'))",
                 (
                     request,
+                    _remember_json(choice.remember),
                     choice.skipped,
                     choice.removed,
                     _summary_json(choice.summary),
@@ -331,12 +343,13 @@ class PrintBatchStore:
         ]
         if if_unchanged is not None:
             guard = (
-                " AND request IS NOT DISTINCT FROM %s AND skipped = %s AND removed = %s"
-                " AND outcome IS NOT DISTINCT FROM %s"
+                " AND request IS NOT DISTINCT FROM %s AND remember IS NOT DISTINCT FROM %s"
+                " AND skipped = %s AND removed = %s AND outcome IS NOT DISTINCT FROM %s"
             )
             was = if_unchanged.outcome
             params += [
                 _request_json(if_unchanged.request),
+                _remember_json(if_unchanged.remember),
                 if_unchanged.skipped,
                 if_unchanged.removed,
                 None if was is None else Jsonb(was.model_dump(mode="json")),
@@ -415,8 +428,8 @@ class Pruned:
 
 
 _ITEM_COLUMNS = (
-    "position, library_file_id, filename, sliced, skipped, removed, request, summary,"
-    " problems, outcome"
+    "position, library_file_id, filename, sliced, skipped, removed, request, remember,"
+    " summary, problems, outcome"
 )
 
 
@@ -439,6 +452,9 @@ def _item(row: dict[str, Any]) -> BatchItem:
         skipped=row["skipped"],
         removed=row["removed"],
         request=None if row["request"] is None else PrintRunRequest.model_validate(row["request"]),
+        remember=(
+            None if row["remember"] is None else ModelPrintChoices.model_validate(row["remember"])
+        ),
         summary=None if row["summary"] is None else BatchSummary.model_validate(row["summary"]),
         problems=list(row["problems"] or []),
         outcome=None if row["outcome"] is None else BatchOutcome.model_validate(row["outcome"]),

@@ -251,6 +251,40 @@ def test_a_refused_file_never_stops_the_files_after_it(client: TestClient) -> No
     assert gone.call_count == refused_reads
 
 
+@respx.mock
+def test_queue_all_remembers_each_started_files_choices_and_plate(client: TestClient) -> None:
+    """#9520: a started file's step choices (`remember`) are remembered for the file, and its
+    printer keeps the plate of the last file started on it, as a print remembers them. A
+    refused file, and a file chosen with nothing to remember, remember nothing."""
+    configure(client)
+    sliced_file(104)
+    sliced_file(105)
+    respx.get(f"{API}/library/files/109").mock(return_value=httpx.Response(404))
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104, 109, 105)
+    remember = {"tier": "fine", "process_name": "0.12mm Fine @BBL X1C"}
+
+    def plate(bed_type: str) -> dict[str, Any]:
+        choices = cast(dict[str, Any], SLICED_RUN["choices"])
+        return {**SLICED_RUN, "choices": {**choices, "bed_type": bed_type}}
+
+    choose(client, batch["id"], 0, request=plate("Cool Plate"), remember=remember)
+    choose(client, batch["id"], 1, request=plate("Cool Plate"), remember=remember)
+    choose(client, batch["id"], 2, request=plate("Engineering Plate"))
+    store = _state(client).settings_store
+    assert store.library_choices(104).tier is None  # nothing until the file starts
+
+    done = queue_all(client, batch["id"])
+
+    assert [i["outcome"]["status"] for i in done["items"]] == ["started", "refused", "started"]
+    assert store.library_choices(104).tier == "fine"
+    assert store.library_choices(104).process_name == "0.12mm Fine @BBL X1C"
+    assert store.library_choices(109).tier is None
+    assert store.library_choices(105).tier is None
+    assert store.load().bed_type_of(bambuddy_printer_id=1) == "Engineering Plate"
+
+
 def _gated_starts(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, list[int]]:
     """Each file's start waits for the returned gate, and records its file id first."""
     gate = threading.Event()

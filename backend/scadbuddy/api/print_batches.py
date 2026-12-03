@@ -11,6 +11,7 @@ and records what happened to each.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -24,10 +25,12 @@ from temporalio.service import RPCError
 from scadbuddy.activity.component import ActivityComponent
 from scadbuddy.api.accepted_fixes import Amend, Fixes
 from scadbuddy.api.deps import PrintCommands, PrintRunsDep, StateDep
-from scadbuddy.api.library_print import start_library_run
+from scadbuddy.api.library_print import choices_file, start_library_run
 from scadbuddy.api.operations import MAY_HAVE_STARTED, temporal_unavailable
+from scadbuddy.api.printing import printer_keys
 from scadbuddy.bambuddy.print_run import DISAGREEING_PRINTER_PROBLEM
 from scadbuddy.bambuddy.runs import PrintRun, PrintRunStore
+from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.batches.component import PrintBatchesDep
 from scadbuddy.batches.queue import queueing, start_queue
 from scadbuddy.batches.store import (
@@ -43,6 +46,7 @@ from scadbuddy.core.problems import ApiError
 from scadbuddy.library.settings_store import SettingsStore
 from scadbuddy.print_library.component import PrintLibrary
 from scadbuddy.print_library.reads import LibraryReads
+from scadbuddy.printers.component import Printers
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.store.download_cache import DownloadCache
 
@@ -312,6 +316,9 @@ class QueueDeps:
     downloads: DownloadCache | None
     library: PrintLibrary
     fixes: Fixes
+    #: #9520: where a started file's remembered choices and its printer's plate are kept.
+    uploads: BambuddyUploadStore
+    printers: Printers
 
 
 async def plan_queue(deps: QueueDeps, batch_id: str) -> list[int]:
@@ -366,8 +373,38 @@ async def queue_file(deps: QueueDeps, batch_id: str, position: int) -> str | Non
         # The step's accepted analyzer fixes, checked and applied as a single print's.
         amend=deps.fixes.for_library(item.library_file_id),
     )
+    if outcome.status == "started":
+        # Before the record: a try after a failed record re-attaches to the run and
+        # remembers again, which writes the same values.
+        await _remember(deps, item)
     await deps.batches.record_outcome(batch_id, position, outcome)
     return outcome.status
+
+
+async def _remember(deps: QueueDeps, item: BatchItem) -> None:
+    """#9520 — what a print remembers once it has started, for a file Queue all started:
+    the choices its step saved (``BatchItem.remember``, the dialog's ``PUT
+    /print/library/{file_id}/choices`` body) and its printer's plate (``PUT
+    /print/printers/{id}/bed-type``). Files start in order, so a printer keeps the plate
+    of the last file started on it. Best effort, as the dialog's saves are: a failure is
+    logged, and the file's run stands."""
+    try:
+        if item.remember is not None:
+            chosen = await choices_file(item.library_file_id, deps.uploads, deps.store)
+            await asyncio.to_thread(deps.store.set_library_choices, chosen, item.remember)
+        request = item.request
+        if request is None or not request.choices.bed_type:
+            return
+        named = request.printer or (None if request.printer_id is None else str(request.printer_id))
+        if named is None:
+            return
+        keys = await asyncio.to_thread(printer_keys, deps.printers.store, named, forget=False)
+        if keys.printer is not None:
+            await asyncio.to_thread(
+                deps.store.set_printer_bed_type, keys.printer, request.choices.bed_type
+            )
+    except Exception:
+        logger.exception("batch file %s: remembering its choices failed", item.position)
 
 
 async def finish_queue(deps: QueueDeps, batch_id: str) -> bool:
