@@ -48,14 +48,18 @@ function When({ at }: { at: string }) {
 }
 
 /**
- * Why the host offers no send, or undefined when it may: core's checks, in the order the send
- * route makes them, so no control shows that core would refuse. Null hides the controls with no
- * word: core does not serve the tmux routes (404), or the read has not answered yet.
+ * Why the host offers no send, or undefined when it may: core's checks for the send route, so no
+ * control shows that core would refuse. Null hides the controls with no word: the read has not
+ * answered, or it answered 404 (core does not serve the tmux routes). Any other failed read says
+ * that the send settings could not be read.
  */
 function controlsBlocked(host: SessionHost, tmux: SessionTmux): string | null | undefined {
   if (tmux.refused instanceof ApiError && tmux.refused.status === 403)
     return 'Typing into a session needs you signed in yourself: a token, a delegated session or an anonymous caller cannot.'
-  if (!tmux.tmux) return null
+  if (!tmux.tmux) {
+    if (!tmux.refused || (tmux.refused instanceof ApiError && tmux.refused.status === 404)) return null
+    return 'Could not read the send settings.'
+  }
   if (!host.live) return 'The session has ended.'
   if (!host.tmux_pane) return 'fleetd did not see this session in a tmux pane.'
   if (!tmux.tmux.send) return 'Typing into sessions is off (Settings, Administration: fleet_tmux_send).'
