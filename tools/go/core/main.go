@@ -278,9 +278,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err != nil {
 		return err
 	}
-	if stream.used {
-		hub.Start(5 * time.Second)
-	}
+	// Listen whether or not a stream is served: each CRUD answer's cursor is the last event
+	// the hub heard (crud.Router.Cursor), and a hub that never listens hears none.
+	hub.Start(5 * time.Second)
 	address := or(env("SCADBUDDY_CORE_LISTEN"), ":8080")
 	servers := map[string]http.Handler{address: tel.Server(router, untraced...)}
 	// The CRUD port, which pods that may reach nothing else are admitted to (crud/listener.py).
@@ -683,8 +683,6 @@ var sealed = map[string]bool{
 type streams struct {
 	hub *bus.Hub
 	env func(string) string
-	// used says whether an area named uses the hub.
-	used bool
 }
 
 // routerOptions are newRouter's optional parts: the event stream's areas' hub, the
@@ -756,7 +754,6 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		if st == nil {
 			st = &streams{hub: bus.NewHub(pool, nil), env: os.Getenv}
 		}
-		st.used = true
 		return st
 	}
 	socket := false
@@ -765,6 +762,11 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		Tokens:   resolver,
 		Enforce:  mode == auth.Enforce,
 		Next:     next,
+	}
+	if opts.stream != nil {
+		// Live, not Last: after the LISTEN connection comes back, a NOTIFY sent in the gap was
+		// never heard here, so no answer carries a cursor until a fresh event is heard.
+		router.Cursor = opts.stream.hub.Live
 	}
 	gate := auth.NewGate(resolver, mode, meter)
 	public := http.NewServeMux()
