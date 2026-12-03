@@ -161,6 +161,23 @@ it("scrolls the address's printer into view once its card is drawn, and again on
   await waitFor(() => expect(scrolled.map((element) => element.id)).toEqual([`printer-${GARAGE}`, `printer-${GARAGE}`]))
 })
 
+it('scrolls to the hotend usage once it draws, and again as the cards above it grow', async () => {
+  // Each scroll, and whether the rack had drawn by then: a scroll to a section still empty is lost.
+  const scrolled: string[] = []
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(`${this.id}:${this.querySelector('[aria-label^="Hotend usage for"]') ? 'drawn' : 'empty'}`)
+  }
+  setLanLinked(H2C)
+  setLanLinked(GARAGE)
+  renderPage(<PrintersPage />, { route: '/printers#hotend-usage' })
+
+  await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
+  await swatches(await card('Garage'))
+  await swatches(await card(H2C_NAME))
+  await waitFor(() => expect(scrolled).toContain('hotend-usage:drawn'))
+  expect(scrolled.every((one) => one === 'hotend-usage:drawn')).toBe(true)
+})
+
 it('ignores a hash that does not decode', async () => {
   const scrolled: Element[] = []
   Element.prototype.scrollIntoView = function (this: Element) {

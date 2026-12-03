@@ -5,7 +5,7 @@ import { renderPage } from '../test/utils'
 import { AUDIT_LOGS } from '../components/audits/logs'
 import { AuditLogPage } from './AuditLogPage'
 
-const availability = vi.hoisted(() => ({ available: true }))
+const availability = vi.hoisted(() => ({ available: true, state: 'configured', reason: null as string | null }))
 vi.mock('../agent/chat/availability', () => ({
   useAiAvailability: () => availability,
 }))
@@ -26,6 +26,8 @@ vi.mock('../components/audits/logs', async (importOriginal) => {
 describe('Audit log', () => {
   afterEach(() => {
     availability.available = true
+    availability.state = 'configured'
+    availability.reason = null
     extraLog.on = false
   })
 
@@ -77,6 +79,7 @@ describe('Audit log', () => {
 
   it('shows the Activity link while the assistant is unavailable', async () => {
     availability.available = false
+    availability.state = 'not_configured'
     renderPage(<AuditLogPage />, { route: '/activity/audit' })
     expect(await screen.findByRole('link', { name: 'Activity page' })).toHaveAttribute('href', '/activity')
     expect(screen.getByText('The assistant service is not set up, so there is no audit log to show.')).toBeInTheDocument()
@@ -84,5 +87,16 @@ describe('Audit log', () => {
     // The AI card keeps its own gate.
     expect(screen.queryByRole('list', { name: 'AI activity entries' })).toBeNull()
     expect(screen.queryByTestId('ai-audit-heading')).toBeNull()
+  })
+
+  it('says why when the assistant is set up but cannot serve', async () => {
+    availability.available = false
+    availability.state = 'unavailable'
+    availability.reason = 'The API did not answer.'
+    renderPage(<AuditLogPage />, { route: '/activity/audit' })
+    expect(
+      await screen.findByText('The assistant service is unavailable, so the audit log cannot be shown. The API did not answer.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('tablist')).toBeNull()
   })
 })
