@@ -580,6 +580,45 @@ async def test_a_superseded_copy_used_within_the_grace_is_kept(
     assert trashed(native, old)
 
 
+async def test_a_copy_laid_out_by_another_build_goes_once_nothing_reads_it(
+    native: NativeLibrary,
+    uploads: BambuddyUploadStore,
+    pool: Pool,
+    payload: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9565, #9738: a copy whose bytes are not this build's layout is never reused, and
+    the copy laid out beside it supersedes it. It goes to the trash with its slices only
+    once no slice reads it and its last use is past `COPY_REUSE_GRACE`: an older build's
+    dialog or quote slice may still be about to read it."""
+    from scadbuddy.print_library import copies
+
+    slices = NativeSliceStore(pool)
+    monkeypatch.setattr(copies, "_laid_out_for", lambda laid, _target: laid)
+    old = await copy_of(native, uploads, payload)
+    monkeypatch.undo()
+    old_slice = await slice_of(native, uploads, old)
+    fresh = await copy_of(native, uploads, payload)
+    assert fresh != old
+    running = await slices.start(
+        workflow_id="slice-9738", subject=KEY, library_file_id=old, plate_id=1, preset_key="k"
+    )
+
+    later = COPY_REUSE_GRACE + timedelta(minutes=1)
+    assert (await sweep(native, uploads, after=later, slicing=slices)).superseded == 0
+    assert (await sweep(native, uploads, reuse_grace=COPY_REUSE_GRACE)).superseded == 0
+    assert live(native, old) and live(native, old_slice)
+
+    await slices.finish(
+        running.id, status="failed", sliced_blob_key=None, failure="stopped", warnings=[]
+    )
+    done = await sweep(native, uploads, after=later, slicing=slices, reuse_grace=COPY_REUSE_GRACE)
+
+    assert done.superseded == 2
+    assert trashed(native, old) and trashed(native, old_slice) and live(native, fresh)
+    assert [c.id for c in await uploads.for_output(KEY, native=True)] == [fresh]
+
+
 async def test_a_run_that_takes_the_subject_up_under_the_lock_keeps_its_copies(
     native: NativeLibrary, uploads: BambuddyUploadStore, payload: bytes
 ) -> None:

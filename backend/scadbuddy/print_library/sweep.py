@@ -21,8 +21,7 @@ path, and they follow the inbox's rules:
   slices.
 * A copy or slice nothing records goes (cases 1 and 2): its output was deleted without
   its copies (the History page lists only Bambuddy's copies, so a native output's delete
-  never asks), or with its model, whose delete touches no file, or its layout is not the
-  one a later run's build gives (`copies.ensure_native_copy` forgets it). Bambuddy keeps such a
+  never asks), or with its model, whose delete touches no file. Bambuddy keeps such a
   copy as an ordinary file in its inbox, which a person can see and clear there; a native
   copy has nothing else that ever would. `COPY_ORPHAN_GRACE` covers a run between its
   upload and its record.
