@@ -4,9 +4,10 @@ activity ``price_book_import`` (#9301, costing design §4 and §5).
 `run_price_book_import` reads the spool groups, asks Go for every group's cost in one
 `InventoryCore.costs` call and every priced spool type identity's cost in a second, each
 with its record's cost as ``keep`` (`spool_import.book_costs`), then runs
-`spool_import.import_spools` in a thread. A core that refuses the type call
-(`CostRefusedError`, as a core without type queries does during a rolling deploy) gives no
-type answers: the groups are still priced, and the types are linked and not priced. The route
+`spool_import.import_spools` in a thread. A core without type queries (during a rolling
+deploy) refuses the type call with `OLD_CORE_REFUSAL`, and then there are no type answers:
+the groups are still priced, and the types are linked and not priced. Any other refusal of
+the type call is raised. The route
 ``POST /orders/price-book/import-spools`` and the activity both call it. Core's
 ``price_book`` subscriber starts the activity on the ``library`` queue through its
 workflow ``LibraryRun`` when spools, types or settings change; the API process serves it,
@@ -45,6 +46,10 @@ PRICE_BOOK_IMPORT: Final = "price_book_import"
 #: Who the activity's import runs as.
 PRICE_BOOK_ACTOR: Final = "system:price-book"
 INVALID_INPUT: Final = "invalid_input"
+#: The end of the refusal a core without type queries gives a type query: such a core's
+#: `costing.ErrNoSpools` text (``query <n>: costing: a query names no spool``). A core with
+#: type queries words it ``... no spool or type``, which is raised.
+OLD_CORE_REFUSAL: Final = "costing: a query names no spool"
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +92,8 @@ async def run_price_book_import(orders: OrdersComponent, inventory: InventoryCor
                 [CostQuery(type_ids=t.type_ids, keep=t.keep) for t in book.types]
             )
         except CostRefusedError as refused:
+            if not refused.detail.endswith(OLD_CORE_REFUSAL):
+                raise
             logger.warning("Go refused the type queries; types are linked, not priced: %s", refused)
         else:
             type_costs = {t.key: a for t, a in zip(book.types, answers, strict=True)}

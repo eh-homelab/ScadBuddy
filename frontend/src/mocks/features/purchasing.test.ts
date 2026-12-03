@@ -35,6 +35,7 @@ import {
 } from '../../api/purchasing'
 import { inventoryApi } from '../../pages/inventory/api'
 import { resetMockState } from '../handlers'
+import { linkBookType } from './filament'
 import { M, spoolId, T } from './filament/seed'
 import { INVENTORY } from './inventorySeed'
 import { INVOICE, ITEM, LINE, PRODUCT, SUPPLIER } from './purchasingSeed'
@@ -155,6 +156,25 @@ describe('the purchasing mocks (#9006 K3)', () => {
     const points = await listItemPrices(T.BLACK)
     expect(points.find((point) => point.invoice_line_id === done.lines[1]!.id)?.price).toBe('12.5')
     expect((await getType(T.BLACK)).cost_per_kg).toBe('24.5')
+  })
+
+  it("names the price book row of the $0 line's type again when it takes the type cost, as Go's linkBook does (#9588)", async () => {
+    resetMockState()
+    const before = (await getType(T.BLACK)).filament_id
+    linkBookType(T.BLACK, 'stale-row')
+    const gift = await createInvoice({
+      supplier_id: SUPPLIER.BAMBU,
+      invoice_date: '2026-11-16',
+      currency: 'USD',
+      subtotal: '10',
+      total: '10',
+      lines: [
+        { description: 'Jade', quantity: 1, unit_price: '10', item_id: T.JADE },
+        { description: 'Free black', quantity: 1, unit_price: '0', item_id: T.BLACK },
+      ],
+    })
+    await confirmInvoice(gift.id, [{ position: 2, offer_value_minor: 1250, type_cost_per_kg: '24.5' }])
+    expect((await getType(T.BLACK)).filament_id).toBe(before)
   })
 
   /** A Bambu draft whose `free` lines cost 0, each of type `T.MISTLETOE`, after one paid Jade line. */

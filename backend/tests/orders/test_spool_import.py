@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
-from uuid import uuid4
 
 import pytest
 
@@ -21,12 +20,11 @@ from scadbuddy.orders.integrations import SpoolGroup
 from scadbuddy.orders.models import FilamentPatch, SpoolImport, SpoolImportRow
 from scadbuddy.orders.spool_import import (
     TypeQuery,
-    _identities,
     book_costs,
     import_spools,
     spool_groups,
 )
-from scadbuddy.orders.store import ImportType, OrderStore, SpoolLink
+from scadbuddy.orders.store import OrderStore, SpoolLink
 from tests.conftest import PgPool
 from tests.orders.test_spools import book_row, priced
 
@@ -411,23 +409,17 @@ def test_a_record_a_group_stops_holding_mid_import_is_priced_at_the_next_import(
     assert (row.filament_id, row.action, row.cost_per_kg) == (held.filament_id, "updated", "20")
 
 
-def test_types_whose_names_differ_by_surrounding_spaces_are_two_identities() -> None:
-    """`OrderStore.existing_filament` does not trim, so the identity does not either."""
+def test_types_whose_names_postgres_upper_cases_apart_are_two_identities(
+    rows: OrderStore, pool: PgPool
+) -> None:
+    """#9588: Python upper-cases ``ß`` to ``SS`` and Postgres keeps it, so the identity is
+    Postgres's, as `OrderStore.existing_filament` compares it: two queries, two records,
+    and each type linked to its own."""
+    sharp = spool_type(pool, "PLA-SZ", brand_name="Straße")
+    double = spool_type(pool, "PLA-SS", brand_name="STRASSE", cost="30")
 
-    def kind(material: str) -> ImportType:
-        return ImportType(
-            id=uuid4(),
-            number=1,
-            material=material,
-            subtype=None,
-            brand=None,
-            colour_name=None,
-            rgba="#ffffffff",
-            extra_colours=[],
-            effect_keys=[],
-            cost_per_kg=None,
-            filament_id=None,
-        )
+    made, asked = _with_types(rows, [], [], lambda q: "25")
 
-    assert len(_identities([kind("PLA"), kind("PLA ")])) == 2
-    assert len(_identities([kind("PLA"), kind("pla")])) == 1
+    assert sorted(q.type_ids for q in asked) == sorted([[sharp.id], [double.id]])
+    assert len({r.filament_id for r in made}) == 2
+    assert {_linked(pool, t) for t in (sharp, double)} == {r.filament_id for r in made}

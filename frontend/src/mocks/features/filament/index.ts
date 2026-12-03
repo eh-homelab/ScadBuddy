@@ -1921,7 +1921,8 @@ export function adoptableSpools(typeId: string): { id: string; costed: boolean; 
 export const spoolLabelWeight = (id: string) => state.spools.find((one) => one.id === id)?.label_weight_g ?? null
 
 /**
- * A $0 invoice line's type takes the cost per kg the person gave (no price book write), and each
+ * A $0 invoice line's type takes the cost per kg the person gave and names its identity's price
+ * book row, or none (`linkBook`; no price book write), and each
  * unarchived spool of the type with no cost of its own gets one `edited` event by the person
  * (Go's `store/zero_cost.go` `setTypeCost`, #9301). A cost the type has already writes nothing.
  */
@@ -1930,7 +1931,7 @@ export function setInvoicedTypeCost(id: string, costPerKg: string): void {
   if (at < 0) return
   const before = state.types[at]!.cost_per_kg ?? null
   if (before !== null && cmpDecimals(before, costPerKg) === 0) return
-  state.types[at] = { ...state.types[at]!, cost_per_kg: costPerKg }
+  state.types[at] = linkBook({ ...state.types[at]!, cost_per_kg: costPerKg })
   for (const spool of state.spools) {
     if (spool.type_id !== id || spool.archived_at || spool.cost_per_kg != null) continue
     addEvent(spool.id, 'edited', { actor: 'mock@example.com', data: { changes: { cost_per_kg: [before, fromScaled(toScaled(costPerKg, 4), 4)] }, type_id: id } })

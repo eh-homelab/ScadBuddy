@@ -77,8 +77,8 @@ from scadbuddy.orders.store import ImportRecord, ImportType, OrderStore
 from scadbuddy.slicing.own_presets import OwnPresets, sb_id, sb_ref
 
 SkipReason = Literal["no_colour", "too_long"]
-#: A spool type's identity: material, subtype and brand (upper-cased, not trimmed) and
-#: ``#RRGGBBAA``.
+#: A spool type's identity, `ImportType.key`: material, subtype and brand and
+#: ``#RRGGBBAA``, upper-cased by Postgres, not trimmed.
 TypeKey = tuple[str, str, str, str]
 Conn = Connection[DictRow]
 
@@ -412,22 +412,11 @@ class BookCosts:
     types: list[TypeQuery]
 
 
-def _type_key(kind: ImportType) -> TypeKey:
-    """The identity `OrderStore.existing_filament` matches on: names upper-cased, never
-    trimmed."""
-    return (
-        kind.material.upper(),
-        (kind.subtype or "").upper(),
-        (kind.brand or "").upper(),
-        kind.rgba.upper(),
-    )
-
-
 def _identities(kinds: Iterable[ImportType]) -> dict[TypeKey, list[ImportType]]:
     """The types by identity, in key order; each list by number."""
     out: dict[TypeKey, list[ImportType]] = defaultdict(list)
     for kind in kinds:
-        out[_type_key(kind)].append(kind)
+        out[kind.key].append(kind)
     return {key: out[key] for key in sorted(out)}
 
 
