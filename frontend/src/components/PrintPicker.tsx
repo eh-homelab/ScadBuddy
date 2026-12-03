@@ -1619,12 +1619,20 @@ export function PrintPicker({
     }
     picker.reload()
   }
-  /** Who a tray question's answer is recorded for: the registry row natively, else Bambuddy's printer. */
-  const trayTarget = trayRow
-    ? { native: { printer: trayRow } }
-    : printerId !== null
-      ? { printerId }
-      : null
+  /**
+   * Who a tray question's answer is recorded for: the registry row natively, else Bambuddy's
+   * printer. None until the path is known (#9102): before the registry read lands, a row
+   * that prints natively would get Bambuddy's question, which counts only the spools
+   * Bambuddy places. A printer whose registry row prints natively never gets Bambuddy's.
+   */
+  const bambuddyRowNative = nativeRows.some((row) => row.bambuddy_printer_id === printerId)
+  const trayTarget = !pathKnown
+    ? null
+    : trayRow
+      ? { native: { printer: trayRow } }
+      : printerId !== null && !bambuddyRowNative
+        ? { printerId }
+        : null
   // #836 — a hand pick the current check no longer offers (no rack this time, or the
   // position gone from its options) would be sent unseen, so it goes back to Automatic.
   // Only a current verdict decides: one still on its way keeps the pick.
@@ -2607,10 +2615,8 @@ export function PrintPicker({
                       .filter((tray) => !nativeRow || !claimed?.trays.includes(`${tray.ams_id}:${tray.tray_id}`))
                       .map((tray) => (
                       <TrayQuestion
-                        // Keyed by its target too: a Bambuddy printer's view whose registry
-                        // row prints natively asks Bambuddy's question until the registry
-                        // read lands, and the native one must start over on the shelf. The
-                        // printer is in it, so one printer's error and key are not the next one's.
+                        // Keyed by its target and printer, so one printer's error and key
+                        // are not the next one's.
                         key={`${nativeRow ? `native:${nativeRow.id}` : `bambuddy:${printerId}`}:${tray.ams_id}:${tray.tray_id}`}
                         {...trayTarget}
                         tray={tray}

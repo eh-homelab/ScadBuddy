@@ -38,6 +38,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
+from opentelemetry import trace
 from psycopg import errors as pg_errors
 from pydantic import AwareDatetime, BaseModel, JsonValue, TypeAdapter, ValidationError
 from temporalio.service import RPCError
@@ -300,6 +301,29 @@ async def nudge_after_write(request: Request, state: StateDep) -> AsyncIterator[
     if getattr(request.state, SKIP_NUDGE, False):
         return
     state.filament_sync.nudge_soon()
+
+
+def tray_on_span(request: Request) -> None:
+    """A tray route's dependency (#9102): the request span names the printer, the AMS and
+    the tray of the path, so Tempo alone tells which tray a request read or wrote."""
+    params = request.path_params
+    current = trace.get_current_span()
+    current.set_attribute("scadbuddy.printer", str(params["printer_id"]))
+    ams_id = _int(params["ams_id"])
+    if ams_id is not None:
+        current.set_attribute("scadbuddy.ams_id", ams_id)
+    tray_id = _int(params["tray_id"])
+    if tray_id is not None:
+        current.set_attribute("scadbuddy.tray_id", tray_id)
+
+
+def _int(v: str) -> int | None:
+    """A path segment as an int, or None when it is not one; the route's own validation
+    then answers 422."""
+    try:
+        return int(v)
+    except ValueError:
+        return None
 
 
 router = APIRouter(prefix="/filament", tags=["filament"], dependencies=[Depends(nudge_after_write)])

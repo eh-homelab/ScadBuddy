@@ -21,7 +21,7 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from fastapi import APIRouter, Path, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, Field
@@ -51,6 +51,7 @@ from scadbuddy.api.deps import (
     UploadsDep,
 )
 from scadbuddy.api.filament import actor as filament_actor
+from scadbuddy.api.filament import tray_on_span
 from scadbuddy.api.models import require_model_exists
 from scadbuddy.api.operations import (
     OPERATION_RESPONSES,
@@ -706,6 +707,7 @@ def _tray_link_refused(error: Exception) -> ApiError:
 
 @router.post(
     "/printers/{printer_id}/trays/{ams_id}/{tray_id}/spool",
+    dependencies=[Depends(tray_on_span)],
     response_model=TrayAssigned,
     summary="Record which spool is in a tray",
     description=(

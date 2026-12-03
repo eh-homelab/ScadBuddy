@@ -12,6 +12,7 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import SpanKind
 
 from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.bambuddy.filaments import FilamentOptions, gather_plate_options
@@ -223,6 +224,29 @@ def test_tray_spool_links_routes(
         assert _held(client, lan_printer) is None
         after = _filament(client).spools.get(spool)
         assert after is not None and after.location_id is None
+
+
+def test_a_tray_route_names_its_tray_on_the_request_span(
+    client: TestClient, lan_printer: str, spans: InMemorySpanExporter
+) -> None:
+    """#9102: a tray write's request span names the printer, the AMS and the tray, so
+    Tempo alone tells which tray it wrote."""
+    spans.clear()
+    assert client.delete(_path(lan_printer, 0, 3)).status_code == 204
+    (request,) = [
+        s
+        for s in spans.get_finished_spans()
+        if s.kind is SpanKind.SERVER and "/trays/" in str((s.attributes or {}).get("http.route"))
+    ]
+    attributes = request.attributes or {}
+    assert attributes.get("scadbuddy.printer") == lan_printer
+    assert (attributes.get("scadbuddy.ams_id"), attributes.get("scadbuddy.tray_id")) == (0, 3)
+
+
+def test_a_tray_path_that_is_no_number_is_still_422(client: TestClient, lan_printer: str) -> None:
+    """#9102: the span hook skips a segment that is no int, so the route's own validation
+    answers 422, never a 500."""
+    assert client.delete(f"/api/v1/printers/{lan_printer}/trays/a/3/spool").status_code == 422
 
 
 def test_a_link_held_until_the_trays_colour_changes(client: TestClient, lan_printer: str) -> None:
