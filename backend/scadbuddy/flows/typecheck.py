@@ -64,7 +64,7 @@ async def check_script(
     report = await _type_check(run_flow_tool(inputs_schema=inputs_schema), script)
     if report is not None:
         return _problems(report)
-    return _literal_ranges(script)
+    return _literal_ranges(script, stored=stored)
 
 
 async def _type_check(tool: Any, script: str) -> str | None:
@@ -99,10 +99,12 @@ def _problems(report: str) -> list[ScriptProblem]:
     return problems
 
 
-def _literal_ranges(script: str) -> list[ScriptProblem]:
-    """A `wait_for_human` or `prompt` whose `timeout_s` is a literal that is too short, and
-    a `prompt` whose literal schema `prompt()` refuses (`prompt_schema_problems`, #8524). A
-    computed one is checked when the call runs."""
+def _literal_ranges(script: str, *, stored: bool = False) -> list[ScriptProblem]:
+    """A `wait_for_human` or `prompt` whose `timeout_s` is a literal that is too short, and,
+    unless ``stored``, a `prompt` whose literal schema `prompt()` refuses
+    (`prompt_schema_problems`, #8524). A computed schema, and a literal one in a registered
+    version starting, is checked when the call runs, so a run that never reaches the call
+    still starts (as :func:`schema_problems` is lenient with ``stored``)."""
     problems: list[ScriptProblem] = []
     try:
         tree = ast.parse(script)
@@ -135,7 +137,11 @@ def _literal_ranges(script: str) -> list[ScriptProblem]:
                         f" seconds, not {timeout.value}",
                     )
                 )
-            if node.func.id == "prompt" and (found := _literal_schema_problems(node)):
+            if (
+                not stored
+                and node.func.id == "prompt"
+                and (found := _literal_schema_problems(node))
+            ):
                 problems.append(
                     ScriptProblem(line=node.lineno, message="prompt's schema: " + "; ".join(found))
                 )

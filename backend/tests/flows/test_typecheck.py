@@ -82,6 +82,14 @@ async def test_a_literal_prompt_schema_is_checked_as_the_run_checks_it(call: str
     assert "'dry', a boolean, which is never missing" in problems[0].message
 
 
+async def test_a_stored_version_leaves_a_literal_prompt_schema_to_the_call() -> None:
+    """#8524: a registered version still starts; a run that never reaches the prompt ends."""
+    schema = "{'type': 'object', 'properties': {'dry': {'type': 'boolean'}}, 'required': ['dry']}"
+    body = _script("if False:", f"    await prompt('q', {schema})")
+    assert await check_script(body)
+    assert await check_script(body, stored=True) == []
+
+
 async def test_a_computed_prompt_schema_is_left_to_the_run() -> None:
     body = _script(
         "fields = {'dry': {'type': 'boolean'}}",
