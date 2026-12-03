@@ -50,7 +50,9 @@ is fixed.
 It reads a link and downloads nothing. It answers:
 
 - `model_id`: the design's id. `import_makerworld_model` takes it.
-- `profile_id`: the profile that the link's `#profileId-<n>` names, or null.
+- `profile_id`: the profile that the link's `#profileId-<n>` names, or null. The link's
+  `<n>` is an instance's `id`; `profile_id` is that instance's `profileId`, the number
+  the import takes. Never pass the link's `<n>` to the import.
 - `design`: MakerWorld's own design record, as Bambuddy passed it on.
 - `instances`: the print profiles. Each one's `profileId` is the import's `profile_id`.
 - `already_imported_library_ids`: the library files of earlier imports of this model.
@@ -170,7 +172,7 @@ run page, unless the run has an approved grant that allows it.
 - Use `import_makerworld_model` for one link, or for a file in a native library folder
   that the user names (`folder_id`). The flow sets only `bambuddy_folder_id`.
 - The flow does not pick a profile. Pick it first (below), and put `#profileId-<n>` in
-  each link.
+  each link, where `<n>` is the chosen instance's `id`, not its `profileId`.
 
 ## Pick a profile
 

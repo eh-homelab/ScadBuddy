@@ -126,6 +126,53 @@ def test_resolve_on_bambuddy_names_bambuddys_files(bambuddy_client: TestClient) 
 
 
 @respx.mock
+def test_resolve_answers_the_profile_of_the_instance_the_link_names(
+    bambuddy_client: TestClient,
+) -> None:
+    """A link's `#profileId-` number is an instance's `id`; the import takes that
+    instance's `profileId` (#9461, measured on prod for model 914674)."""
+    respx.post(f"{API}/makerworld/resolve").mock(
+        return_value=Response(
+            200,
+            json={
+                "model_id": 914674,
+                "profile_id": 876010,
+                "design": {"instances": [{"id": 876010, "profileId": 186541616}]},
+                "instances": [
+                    {"id": 876011, "profileId": 186541617},
+                    {"id": 876010, "profileId": 186541616},
+                ],
+            },
+        )
+    )
+    url = "https://makerworld.com/en/models/914674#profileId-876010"
+    answer = bambuddy_client.post("/api/v1/makerworld/resolve", json={"url": url})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["profile_id"] == 186541616
+
+
+@respx.mock
+def test_resolve_takes_a_design_instance_when_instances_lack_it(
+    bambuddy_client: TestClient,
+) -> None:
+    respx.post(f"{API}/makerworld/resolve").mock(
+        return_value=Response(
+            200,
+            json={
+                "model_id": 914674,
+                "profile_id": 876010,
+                "design": {"instances": [{"id": 876010, "profileId": 186541616}]},
+                "instances": [],
+            },
+        )
+    )
+    url = "https://makerworld.com/en/models/914674#profileId-876010"
+    answer = bambuddy_client.post("/api/v1/makerworld/resolve", json={"url": url})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["profile_id"] == 186541616
+
+
+@respx.mock
 def test_resolve_on_native_names_the_native_files_of_the_same_bytes(
     native_client: TestClient,
 ) -> None:
