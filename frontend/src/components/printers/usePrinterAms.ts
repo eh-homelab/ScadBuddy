@@ -11,12 +11,15 @@ export type AmsRead =
   /** `view` is the last good read, if any: a card keeps its swatches beside the alert. */
   | { state: 'failed'; detail: string; view?: AmsView }
 
+/** A write's view, or how to build it on the newest view the hook holds (none before a read landed). */
+export type WrittenView = AmsView | ((latest: AmsView | undefined) => AmsView)
+
 export interface PrinterAms {
   read: AmsRead
   /** Reads again in the background. */
   refresh: () => void
-  /** Shows `view` at once; a read that started before this call does not land. Then reads again. */
-  wrote: (view: AmsView) => void
+  /** Shows the written view at once; a read that started before this call does not land. Then reads again. */
+  wrote: (written: WrittenView) => void
 }
 
 /**
@@ -110,7 +113,8 @@ export function usePrinterAms(printerId: string): PrinterAms {
   }, [printerId])
 
   const refresh = useCallback(() => readNow.current(), [])
-  const wrote = useCallback((view: AmsView) => {
+  const wrote = useCallback((next: WrittenView) => {
+    const view = typeof next === 'function' ? next(lastView.current) : next
     written.current = issued.current
     lastView.current = view
     setHeld({ id: printerId, read: { state: 'ready', view } })

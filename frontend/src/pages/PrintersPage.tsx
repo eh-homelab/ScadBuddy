@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router'
 import { api } from '../api/client'
 import { HotendUsagePanel } from '../components/printers/HotendUsagePanel'
 import { PrinterCard, type SlotTarget } from '../components/printers/PrinterCard'
+import type { WrittenView } from '../components/printers/usePrinterAms'
 import { printerCardId } from '../components/printers/printerCardPath'
 import { SlotDialog } from '../components/printers/SlotDialog'
 import { usePrintersNow } from '../components/prints/NowPrinting'
@@ -89,7 +90,7 @@ export function PrintersPage() {
   const shown = opened !== null && (listed === null || listed.has(opened.printerId)) ? opened : null
   const slot = shown && liveTarget(shown, views[shown.printerId])
   const closeSlot = useCallback(() => setOpened(null), [])
-  const wroteSlot = useCallback((view: AmsView) => opened?.ams.wrote(view), [opened])
+  const wroteSlot = useCallback((written: WrittenView) => opened?.ams.wrote(written), [opened])
 
   const loading = cards === null && error === null
   return (
