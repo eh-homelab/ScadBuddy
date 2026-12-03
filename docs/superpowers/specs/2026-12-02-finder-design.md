@@ -213,7 +213,7 @@ The clients are generic: they hold no ScadBuddy kinds or routes.
 
 ### Web
 
-- A package (a pnpm workspace package, with an import lint that refuses ScadBuddy imports) with `useFinder(backend)`, `<Reader>`, `<FindResults>` and `<Picker>`, plus slots so a host can draw a richer card for one kind. (My call: start it in this repo, not its own repo; it moves out later.)
+- A package (a pnpm workspace package, with an import lint that refuses ScadBuddy imports) with `useFinder(backend)`, `<Reader>`, `<FindResults>` and `<Picker>`, plus slots so a host can draw a richer card for one kind. (Owner, 2026-12-02: it starts in this repo and moves out when a second consumer exists; see "Decisions after review".)
 - `<Reader>`: the live camera (the browser's `BarcodeDetector`, with a wasm decoder where the browser has none; which one is the builder's call) and Web NFC (`lib/webNfc.ts` `NfcSession`, MIFARE through `takeMifare`). The first read wins and stops the other. The mode is the set of active inputs.
 - Input modules: a host adds input types the package lacks. ScadBuddy adds the Bambu MIFARE decode and "use my phone" (`DeviceCall`).
 - Built-in UX: local decode as a hint, the code boxes drawn on the live view, the success moment, remembered mode and sort, haptics where the platform has them.
@@ -221,7 +221,7 @@ The clients are generic: they hold no ScadBuddy kinds or routes.
 ### Native (the phone app)
 
 - A `FinderView` in a MAUI class library with no ScadBuddy references, with `IFinderBackend` and input interfaces.
-- Live camera: CameraX with ML Kit barcode scanning (my call; the builder confirms licensing and size). NFC: the app's reader (`NfcBridge`), armed at the same time, first read wins.
+- Live camera: CameraX with ML Kit's bundled barcode model (owner, 2026-12-02; see "Decisions after review"). NFC: the app's reader (`NfcBridge`), armed at the same time, first read wins.
 - It replaces the task form's one-photo-plus-button flow (`TaskControls.cs` `ScanControl`) and draws the grouped hits and the sorted picker from the reply.
 
 ### Settings
