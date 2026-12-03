@@ -190,8 +190,8 @@ func personMay(ctx context.Context, tx pgx.Tx, mine bool) (bool, error) {
 	return SettingOn(ctx, tx, TmuxAnyPersonSetting)
 }
 
-// clearExpiredTexts clears the text of every machine's send that expired unclaimed. Each command
-// write, each list of a machine's commands, each fleetd's rescan poll and each Fleet page read
+// clearExpiredTexts clears the text of every machine's send that expired unclaimed. Each enqueue
+// (a spawn or a send), each list of a machine's commands, each fleetd's rescan poll and each Fleet page read
 // runs it, and so does the activity TextExpiryActivity every TextExpiryEvery (text_expiry.go).
 func clearExpiredTexts(ctx context.Context, q execer) error {
 	_, err := clearTexts(ctx, q)
