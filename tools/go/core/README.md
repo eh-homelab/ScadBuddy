@@ -286,7 +286,7 @@ The area also serves caller `fleet` a person's continue (#8693; design
 `docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.8), which the
 fleet chat server's `POST /api/continue` calls: `POST /continue` with exactly one of
 `{"all": true}`, `{"machine_id"}` or `{"session_id"}`, an optional `seen_since` (a date and
-time: only the sessions whose registry row was last seen at or after it count and are told), an
+time: only the sessions whose registry row was last seen at or after it count and are told),
 and no other field (422; so no text and no sender). A signed-in person's `POST
 /api/v1/fleet/continue` (class person, `ContinuePublic`; the Fleet page sends it) takes the same
 body and an optional `text` (1 to `ContinueTextMax` characters, not all space). Each continue is
