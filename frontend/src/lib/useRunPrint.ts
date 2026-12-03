@@ -278,6 +278,15 @@ export function useRunPrint({
    * started.
    */
   function rememberChoices() {
+    rememberLater()?.()
+  }
+
+  /**
+   * #9520 — the save `rememberChoices` makes, of the choices as they are now, to call once
+   * the print has started (a batch step's, when Queue all starts it); null when they are
+   * what is remembered already.
+   */
+  function rememberLater(): (() => void) | null {
     const last = choices?.model_choices
     // #6796: the tower place fits this file only; the next print starts from its own.
     const remembered = rememberedOverrides(processOverrides)
@@ -311,16 +320,18 @@ export function useRunPrint({
       sameOverrides(remembered, last?.process_overrides) &&
       sameFilamentSettings(filamentSettings, last?.filament_settings)
     )
-      return
-    if (source)
+      return null
+    if (!source) return null
+    const body = {
+      ...next,
+      part_settings: apiParts(partSettings),
+      process_overrides: remembered,
+      // #9179: the filament settings per slot, kept per model or file as the slots are.
+      filament_settings: filamentSettings,
+    }
+    return () =>
       void sourceApi(source)
-        .remember({
-          ...next,
-          part_settings: apiParts(partSettings),
-          process_overrides: remembered,
-          // #9179: the filament settings per slot, kept per model or file as the slots are.
-          filament_settings: filamentSettings,
-        })
+        .remember(body)
         .catch(() => undefined)
   }
 
@@ -407,6 +418,7 @@ export function useRunPrint({
     setUnanswered(null)
   }
 
-  // #9476: a batch step remembers the model's choices at Next, and an item's print the bed type.
-  return { run, running, runError, runWarnings, refused, result, unanswered, reset, rememberChoices, rememberBedType }
+  // #9476, #9520: a batch step hands its save of the model's choices (`rememberLater`) to
+  // Queue all, and an item's print remembers the bed type.
+  return { run, running, runError, runWarnings, refused, result, unanswered, reset, rememberLater, rememberBedType }
 }

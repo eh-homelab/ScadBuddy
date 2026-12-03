@@ -293,6 +293,83 @@ describe('PrintItem', () => {
     expect(printed.mock.calls[0]![2].choices).toMatchObject({ tier: 'draft', process_name: null })
   })
 
+  // #9520 — the notice compares what `setup_differences` compares: a quote that recorded no
+  // bed type was sliced on the default plate, so another plate is named.
+  it("names a bed plate the quote did not record, and puts the quote's back", async () => {
+    const quoted = { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null }
+    for (const quote of state.quotes) {
+      if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+        Object.assign(quote, {
+          choices: { printer_id: null, printer: null, path: null, choices: quoted, prime_tower: null, supports: null, print_sequence: null },
+        })
+      }
+    }
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    expect(within(dialog).queryByTestId('setup-unquoted')).toBeNull()
+
+    await user.click(within(dialog).getByTestId('print-summary-plate-open'))
+    await choose(user, within(dialog).getByLabelText('Plate'), 'Engineering Plate')
+    const notice = await within(dialog).findByTestId('setup-unquoted')
+    expect(notice).toHaveTextContent("This print's bed plate is not the accepted quote's, so the print would be refused.")
+
+    await user.click(within(notice).getByTestId('setup-use-quoted'))
+    await waitFor(() => expect(within(dialog).queryByTestId('setup-unquoted')).toBeNull())
+    await waitFor(() => expect(run).toBeEnabled())
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2].choices).toMatchObject({ bed_type: 'Textured PEI Plate' })
+  })
+
+  // #9520 — Print waits for the quote's setup: before it seeds the dialog, Print would send
+  // the dialog's own choices, which the server refuses `requote_needed`.
+  it("holds Print until the quote's setup has seeded the dialog", async () => {
+    const quoted = { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null }
+    for (const quote of state.quotes) {
+      if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+        Object.assign(quote, {
+          choices: {
+            printer_id: null,
+            printer: null,
+            path: null,
+            choices: quoted,
+            prime_tower: { enabled: true },
+            supports: null,
+            print_sequence: 'by object',
+          },
+        })
+      }
+    }
+    // The project list holds the seed back until it answers.
+    let answer!: () => void
+    const held = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const projects = api.getProjects
+    vi.spyOn(api, 'getProjects').mockImplementation(async (...args) => {
+      await held
+      return projects(...args)
+    })
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await within(dialog).findByTestId('filament-slot-1')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(run).toBeDisabled()
+
+    answer()
+    await waitFor(() => expect(run).toBeEnabled())
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2]).toMatchObject({ print_sequence: 'by object', prime_tower: { enabled: true } })
+  })
+
   // #5761 review — a quote with a setup but no spools seeds no plan: the dialog's own picks
   // (21 then 27) are what Print sends.
   it('keeps the dialog spools for a quote with choices and no filament plan', async () => {

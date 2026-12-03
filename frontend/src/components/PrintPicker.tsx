@@ -18,7 +18,6 @@ import type {
   PrintRunRequest,
   PrintRunResult,
   PrintSequence,
-  PrintChoices,
   OrderItemPrintRequest,
   SliceQuoteRequest,
   SupportsChoice,
@@ -58,7 +57,7 @@ import {
   withoutDefaults,
   withoutSeededDefaults,
 } from '../lib/partSettings'
-import { printChoicesOf, sliceOverrides } from '../lib/printChoices'
+import { dumpedChoices, printChoicesOf, sliceOverrides } from '../lib/printChoices'
 import {
   filamentChangedCount,
   filamentSettingsText,
@@ -212,7 +211,9 @@ export interface BatchStep {
   seedSlots: string[]
   onBack: (() => void) | null
   onSkip: () => void
-  onNext: (choice: BatchStepChoice) => void
+  /** Next, with the save of this file's remembered choices (`useRunPrint` `rememberLater`),
+   * to make only once the file's print starts. */
+  onNext: (choice: BatchStepChoice, remember: (() => void) | null) => void
   /** A strip button: to `step`, with this step's choices when it has any to save. */
   onJump: (step: number, choice: BatchStepChoice | null) => void
   /** The last file: Next goes to the review. */
@@ -401,6 +402,16 @@ function sameJson(a: unknown, b: unknown): boolean {
           )
         : value
   return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b))
+}
+
+/** #9476 — each field of `dumpedChoices`, as the item print's notice names it. */
+const CHOICE_NAMES: Record<string, string> = {
+  nozzles: 'nozzles',
+  tier: 'quality',
+  process_name: 'quality',
+  bed_type: 'bed plate',
+  filament_overrides: 'filament presets',
+  sides: 'nozzle sides',
 }
 
 /** `['a', 'b', 'c']` as "a, b and c". */
@@ -1804,7 +1815,8 @@ export function PrintPicker({
     if (!sliced && seedChoices) {
       if ((seedChoices.nozzles ?? []).length > 0) changeNozzles(seedChoices.nozzles ?? [])
       changeQuality({ tier: seedChoices.tier ?? null, processName: seedChoices.process_name ?? null })
-      if (handSeed && seedChoices.bed_type) setBedType(seedChoices.bed_type)
+      // #9520: a quote recorded with no bed type was sliced on the default plate.
+      if (handSeed) setBedType(String(dumpedChoices(seedChoices).bed_type))
     }
     // #9480: a partial seed (Print again's) sets only what it names; the rest keeps the
     // dialog's own choice, as another step's seed does.
@@ -1875,32 +1887,30 @@ export function PrintPicker({
   /**
    * #9476 — the parts of an item's print setup that are not its accepted quote's
    * (`itemPrint.seed`), named as the dialog names them. The server refuses such a print
-   * (`requote_needed`, `orders/printing.py` `setup_differences`); this says so before
-   * Print. A printer name either side leaves null is not compared, as the server does.
+   * (`requote_needed`). #9520: this mirrors `orders/printing.py` `setup_differences` field
+   * for field: each key of `COMPARED_SETUP` that `runItemPrint` sends, `choices` compared
+   * whole as both sides dump it (`dumpedChoices`), and a printer name either side leaves
+   * null not compared. `accepted_fixes` are `fixesUnquoted`'s.
    */
   const unquotedSetup: string[] = []
   if (itemSeed && seedDone && printChoices && !sliced) {
-    const quoted = itemSeed.choices
     const printerDiffers =
       (itemSeed.printer_id != null && sentPrinterId !== null && itemSeed.printer_id !== sentPrinterId) ||
       (itemSeed.printer != null && registryPrinter !== null && itemSeed.printer !== registryPrinter)
     if (printerDiffers) unquotedSetup.push('printer')
-    if (quoted) {
-      const nozzlesOf = (list: PrintChoices['nozzles'] | undefined) =>
-        (list ?? []).map((nozzle) => `${nozzle.size}:${nozzle.flow ?? 'standard'}`).join(',')
-      if (nozzlesOf(quoted.nozzles) !== nozzlesOf(printChoices.nozzles)) unquotedSetup.push('nozzles')
-      if (
-        (quoted.tier ?? null) !== (printChoices.tier ?? null) ||
-        (quoted.process_name ?? null) !== (printChoices.process_name ?? null)
-      )
-        unquotedSetup.push('quality')
-      if (quoted.bed_type != null && quoted.bed_type !== printChoices.bed_type) unquotedSetup.push('bed plate')
-      if (!sameJson(quoted.filament_overrides ?? {}, printChoices.filament_overrides ?? {}))
-        unquotedSetup.push('filament presets')
+    if (itemSeed.choices) {
+      const quoted = dumpedChoices(itemSeed.choices)
+      const sent = dumpedChoices(printChoices)
+      for (const [key, name] of Object.entries(CHOICE_NAMES)) {
+        if (!sameJson(quoted[key], sent[key]) && !unquotedSetup.includes(name)) unquotedSetup.push(name)
+      }
     }
     if (!sameJson(itemSeed.prime_tower ?? null, primeTower)) unquotedSetup.push('prime tower')
     if (!sameJson(slicedSupports(itemSeed.supports ?? null), slicedSupports(supports))) unquotedSetup.push('supports')
     if ((itemSeed.print_sequence ?? null) !== printSequence) unquotedSetup.push('print sequence')
+    if (!sameJson(itemSeed.process_overrides ?? null, sentProcess)) unquotedSetup.push('slicer settings')
+    // #9294: a quote's filament settings that Bambuddy's slicer refuses have a notice of their own.
+    if (!quoteFilamentRefused && !sameJson(itemSeed.filament_settings ?? null, sentFilament)) unquotedSetup.push('filament settings')
   }
   /**
    * #9492, #9545 — the accepted analyzer fixes this item's print sends, which are not its
@@ -1977,10 +1987,9 @@ export function PrintPicker({
   function nextStep() {
     const choice = stepChoice()
     if (!batch || !choice) return
-    // #9476: the file's choices, remembered as a print remembers them (the bed type is
-    // remembered by Queue all, once the printer has the file).
-    runPrint.rememberChoices()
-    batch.onNext(choice)
+    // #9476, #9520: the file's choices go with the step, to be remembered once Queue all
+    // starts its print, as a print remembers them; the bed type is remembered then too.
+    batch.onNext(choice, runPrint.rememberLater())
   }
 
   /**
@@ -2401,7 +2410,9 @@ export function PrintPicker({
             <Button
               type="button"
               onClick={() => guardMissing(() => void runItemPrint())}
-              disabled={handingHolds || partsUnquoted || quoteFilamentRefused}
+              // #9520: and until the quote's setup has seeded the dialog, or Print would send
+              // the dialog's own, which the server refuses `requote_needed`.
+              disabled={handingHolds || (itemSeed !== null && !seedDone) || partsUnquoted || quoteFilamentRefused}
               data-testid="run-item-print"
               {...USER_ONLY}
             >

@@ -78,6 +78,11 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
   useEffect(() => () => queueRun.current?.abort(), [])
   /** Whether a Queue all was seen running, so its end remembers the plates once. */
   const followedQueue = useRef(false)
+  /**
+   * #9520 — each file's remembered choices from its step's Next, by position, saved only
+   * once Queue all starts its print (`rememberStarted`): a cancelled batch saves none.
+   */
+  const remembers = useRef(new Map<number, () => void>())
 
   useEffect(() => {
     let live = true
@@ -108,6 +113,7 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
           if (!next.queueing && followedQueue.current) {
             followedQueue.current = false
             rememberBedTypes(next)
+            rememberStarted(next, remembers.current)
           }
         })
         // A failed read is read again: the effect runs anew once the batch changes.
@@ -297,7 +303,9 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
                 step: after(current.position),
               }),
             ),
-          onNext: (choice) =>
+          onNext: (choice, remember) => {
+            if (remember) remembers.current.set(current.position, remember)
+            else remembers.current.delete(current.position)
             void save(() =>
               api.putPrintBatchItem(batchId, current.position, {
                 ...choice,
@@ -305,7 +313,8 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
                 removed: false,
                 step: after(current.position),
               }),
-            ),
+            )
+          },
           // Left through the strip: the choices go with the step, as with Next (#2718 review),
           // unless the file's print has started or may have, whose choices no longer change.
           onJump: (step, choice) =>
@@ -337,7 +346,10 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
       if (run.signal.aborted) return
       setBatch(started)
       // Every kept file had started already: nothing runs, so nothing is followed.
-      if (!started.queueing) rememberBedTypes(started)
+      if (!started.queueing) {
+        rememberBedTypes(started)
+        rememberStarted(started, remembers.current)
+      }
     } catch (cause) {
       if (run.signal.aborted) return
       setError(cause instanceof ApiError ? cause.detail : 'Could not queue the batch print.')
@@ -561,6 +573,19 @@ function rememberBedTypes(batch: PrintBatch) {
     last.set(printer, bedType)
   }
   for (const [printer, bedType] of last) void api.putPrinterBedType(printer, bedType).catch(() => undefined)
+}
+
+/**
+ * #9520 — each started file's remembered choices, saved once (`remembers`, from its step's
+ * Next), as a print saves them once it has started. Called where `rememberBedTypes` is.
+ */
+function rememberStarted(batch: PrintBatch, remembers: Map<number, () => void>) {
+  for (const item of batch.items) {
+    const remember = remembers.get(item.position)
+    if (item.outcome?.status !== 'started' || !remember) continue
+    remembers.delete(item.position)
+    remember()
+  }
 }
 
 /** A file whose print has started, or may have: its choices no longer change. */

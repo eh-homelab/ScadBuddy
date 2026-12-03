@@ -162,8 +162,9 @@ describe('BatchPrintDialog (#2672)', () => {
     await waitFor(() => expect(screen.getByTestId('project-select')).toHaveTextContent('Folder: MakerWorld'))
   })
 
-  // #9476 — a step remembers the file's choices at Next; Queue all, the printer's plate.
-  it("remembers the file's choices at Next and the printer's plate once queued", async () => {
+  // #9476, #9520 — once Queue all starts a file, the file's choices from its step's Next
+  // and the printer's plate are remembered, as a print remembers them.
+  it("remembers the file's choices and the printer's plate once queued", async () => {
     const remembered = vi.spyOn(api, 'putLibraryChoices')
     const plate = vi.spyOn(api, 'putPrinterBedType')
     const batch = await newBatch(89)
@@ -173,13 +174,34 @@ describe('BatchPrintDialog (#2672)', () => {
     await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
     await user.click(screen.getByTestId('batch-next'))
     await screen.findByRole('dialog', { name: 'Review 1 files' })
-    await waitFor(() => expect(remembered).toHaveBeenCalledWith(89, expect.objectContaining({ tier: expect.any(String) })))
+    expect(remembered).not.toHaveBeenCalled()
     expect(plate).not.toHaveBeenCalled()
 
     await user.click(screen.getByTestId('batch-queue-all'))
     await screen.findByRole('dialog', { name: 'Batch print queued' })
+    await waitFor(() => expect(remembered).toHaveBeenCalledWith(89, expect.objectContaining({ tier: expect.any(String) })))
+    expect(remembered).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(plate).toHaveBeenCalledTimes(1))
     expect(plate.mock.calls[0]![1]).toEqual(expect.any(String))
+  })
+
+  // #9520 — a batch cancelled after Next queued nothing, so it remembers nothing.
+  it('remembers no choices for a batch cancelled after Next', async () => {
+    const remembered = vi.spyOn(api, 'putLibraryChoices')
+    const plate = vi.spyOn(api, 'putPrinterBedType')
+    const onClose = vi.fn()
+    const batch = await newBatch(89, 91)
+    const { user } = renderPage(<BatchPrintDialog batchId={batch.id} onClose={onClose} />)
+    await step(1, 2)
+    await loaded()
+    await waitFor(() => expect(screen.getByTestId('batch-next')).toBeEnabled())
+    await user.click(screen.getByTestId('batch-next'))
+    const second = await step(2, 2)
+    await user.click(within(second).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(remembered).not.toHaveBeenCalled()
+    expect(plate).not.toHaveBeenCalled()
   })
 
   it('opens a file whose slots differ on its own suggestion', async () => {
