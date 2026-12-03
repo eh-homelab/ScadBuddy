@@ -929,7 +929,8 @@ for an anonymous handshake whose `Origin` is exactly the public URL's origin or 
 `SCADBUDDY_ALLOWED_ORIGINS` entry (`ownOrigin`; the socket's loopback shortcut does not apply; a socket carries no request
 header; `realtime.Socket.anonymousReader`), and again at each `settings.changed` and resync,
 when a changed or withdrawn principal drops every `fleet:session:` topic it followed
-(`anonymousReaderLive`). Anyone who reaches core past the front
+(`anonymousReaderLive`) and, when it followed one, closes the socket with
+`FleetAccessChanged`, so the page reconnects and subscribes again as the new principal. Anyone who reaches core past the front
 door then has that principal's fleet powers; nothing else changes for an anonymous caller. The rule is `internal/auth/person.go` (`PassesPerson`, read by `WouldRefuse`), held to
 Python's `auth/routes.py` `would_refuse` by `backend/tests/fixtures/auth-vectors.json`
 (`person_also`). The gate reads the setting only for the caller of a route that sets
