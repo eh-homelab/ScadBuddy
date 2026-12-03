@@ -637,6 +637,15 @@ export const PRINT_OUTPUT_INPUT = withSource({
     .catchall(presetRef)
     .optional()
     .describe('A filament preset per slot id, in place of the spool\'s own'),
+  // `catchall`, not `z.record`: see `params` in common.ts.
+  sides: z
+    .object({})
+    .catchall(z.enum(['L', 'R']))
+    .optional()
+    .describe(
+      'Advanced (#2166): the nozzle side, "L" or "R", a slot id prints on, in place of the side ScadBuddy ' +
+        'plans for it. A slot not named is planned.',
+    ),
   project_id: nullable(z.number().int()).describe('Omit for the default project; null for "No project"'),
   folder_id: z.number().int().optional().describe('A library folder of no project, in place of a project'),
   options: printOptions,
@@ -687,6 +696,22 @@ function refuseProject(name: string, args: PrintOutputArgs): void {
     `${name} prints over the LAN, so the print has no Bambuddy project: omit project_id. ` +
       "folder_id may name one of ScadBuddy's own library folders (list_print_projects with native: true).",
   )
+}
+
+/**
+ * #9562 — whether print_output's arguments print over the LAN, as its approval decides it:
+ * a registry row that links no Bambuddy printer, or a linked one the choices name in
+ * `lan_printers`, unless the call asks for Bambuddy's queue.
+ */
+export async function printsOverLan(ctx: ToolContext, args: PrintOutputArgs): Promise<boolean> {
+  if (args.printer === undefined) return false
+  const row = await ok(
+    ctx.backend.GET('/api/v1/printers/{printer_id}', { params: { path: { printer_id: args.printer } }, signal: ctx.signal }),
+    'read the printer',
+  )
+  if (row.bambuddy_printer_id == null) return true
+  if (args.path === 'bambuddy') return false
+  return linkedNative(ctx, sourceOf(args), args.printer, row.bambuddy_printer_id)
 }
 
 /**
@@ -1971,6 +1996,7 @@ export const printTools: Tool[] = [
           process_name: processName ?? null,
           bed_type: bedType,
           filament_overrides: args.filament_overrides ?? {},
+          ...(args.sides === undefined ? {} : { sides: args.sides }),
         },
         // Omitted stays omitted (the remembered project); null is "No project" (#317). Over
         // the LAN there is no project to name (#4646, plan 2026-10-18 D6), so none is sent.

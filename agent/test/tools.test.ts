@@ -3000,6 +3000,40 @@ describe('print_again and pull_print_timelapse (#311)', () => {
     expect(run.body).toMatchObject({ printer_id: 1, plate_id: 2, copies: 1 })
   })
 
+  it('prints each slot on the side the print chose by hand (#9562)', async () => {
+    const run: { body?: unknown } = {}
+    const seed = { ...SEED, choices: { ...SEED.choices, sides: { '1': 'R' } } }
+    server.use(
+      detail({ output_id: OUT, slug: 'sign', library_file_id: null, library_file_name: null, sliced: false, seed }),
+      ...capturedRun(`/api/v1/print/outputs/${OUT}/run`, run),
+    )
+    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+    expect(result.isError).toBeFalsy()
+    expect(run.body).toMatchObject({ choices: { sides: { '1': 'R' } } })
+  })
+
+  it("leaves out the recorded project when the printer prints over the LAN now (#9562)", async () => {
+    const PRINTER = '00000000-0000-4000-8000-000000000001'
+    const run: { body?: unknown } = {}
+    const sliced = { output_id: null, slug: null, library_file_id: 77, library_file_name: 'sign.gcode.3mf', sliced: true }
+    server.use(
+      detail({ ...sliced, seed: { ...SEED, printer_id: null, printer: PRINTER } }),
+      ...capturedRun('/api/v1/print/library/77/run', run),
+      http.get(`${BACKEND}/api/v1/printers/${PRINTER}`, () =>
+        HttpResponse.json({ id: PRINTER, name: 'H2C', bambuddy_printer_id: null }),
+      ),
+    )
+    const pending = firstText(
+      await runTool(tool('print_again'), { archive_id: 35 }, { ...ctx(), pending: new PendingActionStore() }),
+    ) as { arguments: { run: Record<string, unknown> } }
+    expect(pending.arguments.run).not.toHaveProperty('project_id')
+
+    const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+    expect(result.isError).toBeFalsy()
+    expect(run.body).toMatchObject({ printer: PRINTER, printer_id: null })
+    expect(run.body).not.toHaveProperty('project_id')
+  })
+
   it('refuses a print with nothing to print again', async () => {
     server.use(detail(null))
     const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())

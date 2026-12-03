@@ -7,7 +7,7 @@ import { ok } from './call.js'
 import { slug } from './common.js'
 import { NATIVE_ID_BASE } from '../sessions/touched.js'
 import { canonicalJson } from '../approvals/service.js'
-import { FOLLOW_NAMES, PRINT_OUTPUT_INPUT, printOutputTool, type PrintOutputArgs } from './print.js'
+import { FOLLOW_NAMES, PRINT_OUTPUT_INPUT, printOutputTool, printsOverLan, type PrintOutputArgs } from './print.js'
 import { type ApprovalNeeds, blob, defineTool, json, ToolError, type Tool, type ToolContext } from './registry.js'
 
 // Print history (issue #308): ScadBuddy's own prints, each a Bambuddy archive linked
@@ -73,6 +73,7 @@ function againArgs(archive_id: number, again: PrintAgain): Record<string, unknow
           ...(chosen.process_name ? { process_name: chosen.process_name } : set('tier', chosen.tier)),
           bed_type: chosen.bed_type,
           ...(again.sliced ? {} : set('filament_overrides', chosen.filament_overrides)),
+          ...(chosen.sides && Object.keys(chosen.sides).length > 0 ? { sides: chosen.sides } : {}),
         }
       : {}),
     ...set('project_id', seed.project_id),
@@ -95,13 +96,16 @@ function againArgs(archive_id: number, again: PrintAgain): Record<string, unknow
 /**
  * The print_output arguments a print's record resolves to (#9480), as print_output's own
  * approval resolves them (a registry printer's Bambuddy id), and print_output's line for them.
+ * A print over the LAN has no Bambuddy project (#9562): the recorded one is left out when
+ * the printer prints over the LAN now, so print_output does not refuse it.
  */
 async function resolvedRun(
   ctx: ToolContext,
   archive_id: number,
   needs: ApprovalNeeds,
 ): Promise<{ run: PrintOutputArgs; summary: string }> {
-  const args = againArgs(archive_id, await printAgainOf(ctx, archive_id))
+  const args = againArgs(archive_id, await printAgainOf(ctx, archive_id)) as PrintOutputArgs
+  if (args.project_id != null && (await printsOverLan(ctx, args))) delete args.project_id
   const { input, summary } = await printOutputTool().prepareApproval(args, ctx, needs)
   return { run: input as PrintOutputArgs, summary }
 }
