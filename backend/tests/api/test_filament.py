@@ -553,6 +553,11 @@ def test_a_presets_write_with_a_stale_if_match_is_refused(client: TestClient) ->
     assert fresh == first.headers["ETag"]
     both = client.put(f"{one}/presets", json=[p1, p2], headers={"If-Match": fresh})
     assert both.status_code == 200, both.text
+    # A gzipped read's tag is weak (`W/"…"`); the tag names the rows, so it still matches.
+    weak = client.put(
+        f"{one}/presets", json=[p2], headers={"If-Match": f"W/{both.headers['ETag']}"}
+    )
+    assert weak.status_code == 200, weak.text
     # Without If-Match the write replaces the rows as before.
     assert client.put(f"{one}/presets", json=[]).status_code == 200
 
