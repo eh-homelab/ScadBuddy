@@ -678,7 +678,7 @@ function rememberStarted(item: PrintBatch['items'][number]) {
   if (item.remember) setMockLibraryChoices(item.library_file_id, item.remember)
   const request = item.request
   const printer = request?.printer ?? (request?.printer_id == null ? null : String(request.printer_id))
-  const bedType = request?.choices.bed_type
+  const bedType = request?.choices?.bed_type
   if (printer !== null && bedType) rememberMockPrinterBedType(printer, bedType)
 }
 
