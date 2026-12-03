@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -37,6 +38,10 @@ const colourCodeKey = "colour_code"
 // colourAnswerMax bounds Python's answer to a colour code lookup.
 const colourAnswerMax = 64 << 10
 
+// colourCodeBudget bounds a colour code lookup: the code is optional, so a slow answer holds
+// the tag read no longer than this, and the draft stands without it.
+var colourCodeBudget = 3 * time.Second
+
 // draft is a spool as a Bambu tag describes it, in SpoolCreate's shape: filament/tags.py
 // `draft_of` for a Bambu read. A value SpoolCreate would refuse is left out.
 type draft struct {
@@ -64,8 +69,8 @@ type colourCode struct {
 // withColourCode adds the tag's Bambu colour code to d: the spool property colourCodeKey,
 // and the table's name of the colour as colour_name. Python finds the one code of the tag's
 // material ID whose colours begin with the tag's colours. A tag with no material ID or no
-// colour, or an answer that is not a 200 with a code, adds nothing: the draft stands
-// without the code.
+// colour, an answer that is not a 200 with a code, or no answer within colourCodeBudget,
+// adds nothing: the draft stands without the code.
 func (s *Reads) withColourCode(r *http.Request, d *draft, tag bambutag.Tag) {
 	if s.Upstream == nil || tag.MaterialID == nil || strings.TrimSpace(*tag.MaterialID) == "" || tag.Color == nil {
 		return
@@ -74,7 +79,9 @@ func (s *Reads) withColourCode(r *http.Request, d *draft, tag bambutag.Tag) {
 	if tag.SecondColor != nil {
 		q.Add("rgba", *tag.SecondColor)
 	}
-	out := r.Clone(r.Context())
+	lookupCtx, cancel := context.WithTimeout(r.Context(), colourCodeBudget)
+	defer cancel()
+	out := r.Clone(lookupCtx)
 	out.Method = http.MethodGet
 	out.URL = &url.URL{Path: colourCodesPath, RawQuery: q.Encode()}
 	out.RequestURI = ""
@@ -87,6 +94,10 @@ func (s *Reads) withColourCode(r *http.Request, d *draft, tag bambutag.Tag) {
 	rec := &recorder{header: http.Header{}}
 	s.Upstream.ServeHTTP(rec, out)
 	ctx := r.Context()
+	if lookupCtx.Err() != nil {
+		slog.WarnContext(ctx, "the Bambu colour code lookup did not answer in time; the draft has none", "budget", colourCodeBudget)
+		return
+	}
 	if rec.status() != http.StatusOK {
 		slog.DebugContext(ctx, "no Bambu colour code for the tag; the draft has none", "status", rec.status())
 		return
