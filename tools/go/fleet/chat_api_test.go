@@ -67,3 +67,48 @@ func TestChatRoutes(t *testing.T) {
 		t.Fatalf("core saw %v, want %v", asked, want)
 	}
 }
+
+// leakyChannels and leakyMessages answer the chat reads with secret-like fields beside the
+// real ones: none of them may reach a response.
+const leakyChannels = `{"channels":[{"name":"ops","members":["0a1b2c3d"],"last_seq":3,
+	"last_sent_at":"2026-12-01T12:00:00Z","access_token":"sk-ant-oat01-leaked","email":"someone@example.com",
+	"owner":{"login":"someone","oauth_token":"eyJhbGciOiJIUzI1NiJ9.e30.sig"}}],"refresh_token":"sk-ant-ort01-leaked"}`
+
+const leakyMessages = `{"messages":[{"seq":3,"from":"0a1b2c3d","channel":"ops","text":"hello",
+	"sent_at":"2026-12-01T12:00:00Z","secret":"sk-ant-oat01-leaked","sender_email":"someone@example.com",
+	"session":{"credential":{"refresh_token":"sk-ant-ort01-leaked"}}}],"more":false,"bearer":"eyJhbGciOiJIUzI1NiJ9.e30.sig"}`
+
+func TestChatRoutesNoSecrets(t *testing.T) {
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/messages") {
+			_, _ = io.WriteString(w, leakyMessages)
+			return
+		}
+		_, _ = io.WriteString(w, leakyChannels)
+	}))
+	defer core.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	token := func() (string, error) { return "tok", nil }
+	svc := fleetchat.NewService(nil, idleBus{}, fleetchat.DefaultConfig()).
+		WithChatReader(sbfleet.ChatReader(sbfleet.NewRegistry(core.URL, token)))
+	srv := httptest.NewServer(newMux(ctx, svc, nil))
+	defer srv.Close()
+
+	for _, path := range []string{"/api/channels", "/api/messages?channel=ops"} {
+		res, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("GET %s: %d %s", path, res.StatusCode, body)
+		}
+		assertNoSecrets(t, body)
+		if strings.Contains(string(body), "leaked") || strings.Contains(string(body), "example.com") {
+			t.Errorf("GET %s: a secret reached the response: %s", path, body)
+		}
+	}
+}

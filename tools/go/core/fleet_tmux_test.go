@@ -332,7 +332,21 @@ func TestTheTextExpiryActivityClearsOnlyAnExpiredText(t *testing.T) {
 	l.inTmux(s)
 	old := l.sendText(l.cookie, s, "old").body["id"].(string)
 	young := l.sendText(l.cookie, s, "young").body["id"].(string)
-	l.sql(`UPDATE fleet_machine_commands SET requested_at = now() - interval '6 minutes' WHERE id = $1::uuid`, old)
+	// A send claimed before it expired: the claim cleared its text, so the activity leaves it be.
+	claimed := l.sendText(l.cookie, s, "claimed").body["id"].(string)
+	l.rotator("POST", "/machines/"+machineID+"/commands/"+claimed+"/claim", "", 200)
+	l.sql(`UPDATE fleet_machine_commands SET requested_at = now() - interval '6 minutes'
+		WHERE id = ANY($1::uuid[])`, []string{old, claimed})
+	row := func() string {
+		t.Helper()
+		var r string
+		if err := l.pool.QueryRow(t.Context(), `SELECT to_jsonb(c)::text FROM fleet_machine_commands c
+			WHERE id = $1::uuid`, claimed).Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	before := row()
 
 	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
 	env.RegisterActivityWithOptions((&fleet.TextExpiry{Pool: l.pool}).Activity,
@@ -349,6 +363,7 @@ func TestTheTextExpiryActivityClearsOnlyAnExpiredText(t *testing.T) {
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE id = $1::uuid AND text IS NULL
 		AND text_length = 3`, old), 1)
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE id = $1::uuid AND text = 'young'`, young), 1)
+	expect(t, row(), before)
 }
 
 func TestAMachineHoldsABoundedQueue(t *testing.T) {

@@ -27,6 +27,8 @@ with workflow.unsafe.imports_passed_through():
 
 #: Go's ``printbatch.FileAttempts``.
 FILE_ATTEMPTS = 3
+#: Go's ``printbatch.FileHeartbeat``.
+FILE_HEARTBEAT_S = 30
 
 
 @workflow.defn(name=PRINT_BATCH_WORKFLOW, versioning_behavior=VersioningBehavior.AUTO_UPGRADE)
@@ -52,6 +54,7 @@ class PrintBatchDouble:
                     {"batch_id": batch_id, "position": position},
                     task_queue=queue,
                     start_to_close_timeout=timedelta(minutes=10),
+                    heartbeat_timeout=timedelta(seconds=FILE_HEARTBEAT_S),
                     retry_policy=RetryPolicy(
                         maximum_attempts=FILE_ATTEMPTS,
                         maximum_interval=timedelta(seconds=1),

@@ -52,6 +52,12 @@ export function ScanCode() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
+  // Each open of a scan, the same scan again included, counts one: the effect below opens its spool once more.
+  const [opens, setOpens] = useState(0)
+  const openScan = (id: string) => {
+    setOpenId(id)
+    setOpens((count) => count + 1)
+  }
   const file = useRef<HTMLInputElement>(null)
   const fileId = useId()
   const navigate = useNavigate()
@@ -63,14 +69,14 @@ export function ScanCode() {
       latest.current = 0
     }
   }, [])
-  // #8470: a spool that the opened scan names is the page's open spool.
+  // #8470: a spool that the opened scan names is the page's open spool, at each open of the scan (#9517).
   const openSpool = useScanSpool()?.open
   const named = spoolOfResolved(camera?.scans.find((one) => one.id === openId)?.codes.find((one) => one.resolved?.kind === 'spool')?.resolved)
   const namedId = named?.id
   const namedNumber = named?.number
   useEffect(() => {
     if (openSpool && namedId && namedNumber) openSpool({ id: namedId, number: namedNumber })
-  }, [openSpool, namedId, namedNumber])
+  }, [openSpool, namedId, namedNumber, opens])
   if (!camera) return null
   const { state, reason, scans, start, stop, bindVideo, capture, scanFile, replace, forget } = camera
 
@@ -81,7 +87,7 @@ export function ScanCode() {
     let taken
     try {
       taken = await take()
-      if (taken) setOpenId(taken.scan.id)
+      if (taken) openScan(taken.scan.id)
     } catch (cause) {
       setError(failureOf(cause, 'The scan did not go through'))
     } finally {
@@ -178,7 +184,7 @@ export function ScanCode() {
               <button
                 type="button"
                 aria-current={scan.id === openId ? 'true' : undefined}
-                onClick={() => setOpenId(scan.id)}
+                onClick={() => openScan(scan.id)}
                 className="grid min-h-14 w-full grid-cols-[auto_auto_1fr] items-center gap-3 px-3 py-2 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-muted"
               >
                 <img src={scanImageUrl(scan.id)} alt="" className="size-10 rounded-md bg-muted object-cover" />

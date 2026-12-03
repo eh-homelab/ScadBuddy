@@ -18,7 +18,9 @@ protocol (`backend/scadbuddy/print_library/reads.py:1-4`). Printing a library fi
 Copies between libraries run as the `LibraryCopy` workflow on `library`. A batch's Queue all
 runs as core's `PrintBatch` workflow (#9479), which starts each kept file's library run in
 turn with the step's saved request, its accepted analyzer fixes included; the dialog reads
-the batch again while its `queueing` is true.
+the batch again while its `queueing` is true. When Temporal does not answer, `queueing` is
+true, and `DELETE /print/batches/{id}` refuses (409) while the workflow runs or Temporal
+cannot tell, so the workflow never loses its batch mid-run (#9573).
 
 ## Code
 

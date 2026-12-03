@@ -112,6 +112,7 @@ function MessagePane({
   const below = useRef<number | null>(null)
   const url = channelUrl(name)
   const messages = view?.messages
+  const loading = view ? view.reads > 0 : true
 
   // Newest at the bottom: a first page or a new message keeps the pane on the newest one, unless
   // the person scrolled up; an older page keeps the message they were reading in place.
@@ -155,11 +156,11 @@ function MessagePane({
           </p>
         )}
       </div>
-      <div ref={scroller} onScroll={onScroll} className="max-h-[28rem] min-h-40 flex-1 overflow-y-auto px-4 py-3 md:max-h-none" aria-busy={view?.loading ?? true}>
+      <div ref={scroller} onScroll={onScroll} className="max-h-[28rem] min-h-40 flex-1 overflow-y-auto px-4 py-3 md:max-h-none" aria-busy={loading}>
         {view?.more && (
           <div className="pb-3">
-            <Button type="button" variant="outline" size="sm" onClick={onOlder} disabled={view.loading} aria-busy={view.loading}>
-              {view.loading ? <Spinner /> : 'Show older messages'}
+            <Button type="button" variant="outline" size="sm" onClick={onOlder} disabled={loading} aria-busy={loading}>
+              {loading ? <Spinner /> : 'Show older messages'}
             </Button>
           </div>
         )}
@@ -228,19 +229,20 @@ function Sender({ from, sessionId }: { from: string; sessionId: string | undefin
   return <span className={isHandle(from) ? 'font-mono' : 'italic'}>{from}</span>
 }
 
-/** One channel's messages as read: oldest first, and whether older ones remain. */
+/** One channel's messages as read: oldest first, whether older ones remain, and the reads in flight. */
 interface ChannelView {
   messages?: FleetMessage[]
   more: boolean
-  loading: boolean
+  reads: number
   error?: Error
 }
 
 /**
  * The Chat's reads. A refresh reads the channels and the newest page of the channel shown, and
  * lays that page over the messages already read; "Show older messages" reads the page below
- * the oldest. A failed read keeps what is on screen. An unmount aborts every read, and an answer
- * that comes after it changes no state: a read must not outlive the page.
+ * the oldest, and lays it under them only while that oldest is still the first one shown. A
+ * refresh aborts the refresh before it. A failed read keeps what is on screen. An unmount aborts
+ * every read, and an answer that comes after it lays no messages: a read must not outlive the page.
  */
 function useChat(readAt: number | undefined) {
   const [channels, setChannels] = useState<FleetChannel[]>()
@@ -253,7 +255,7 @@ function useChat(readAt: number | undefined) {
   useEffect(() => {
     viewsRef.current = views
   }, [views])
-  const channelsSeq = useRef(0)
+  const refreshing = useRef<AbortController | null>(null)
   // The reads of this mount: aborted when it unmounts. A read keeps the signal it started with,
   // so a StrictMode remount gives new reads a new controller and the old answers stay dropped.
   // Made on the first read that comes before the effect, never on each render.
@@ -267,13 +269,15 @@ function useChat(readAt: number | undefined) {
   }, [])
 
   const patch = useCallback((name: string, change: (view: ChannelView) => ChannelView) => {
-    setViews((shown) => new Map(shown).set(name, change(shown.get(name) ?? { more: false, loading: false })))
+    setViews((shown) => new Map(shown).set(name, change(shown.get(name) ?? { more: false, reads: 0 })))
   }, [])
+  const started = useCallback((name: string) => patch(name, (view) => ({ ...view, reads: view.reads + 1 })), [patch])
+  // Every read that started ends here, aborted or not, so no read leaves the channel busy.
+  const ended = useCallback((name: string) => patch(name, (view) => ({ ...view, reads: Math.max(0, view.reads - 1) })), [patch])
 
   const readNewest = useCallback(
-    async (name: string) => {
-      const signal = lifeSignal()
-      patch(name, (view) => ({ ...view, loading: true }))
+    async (name: string, signal: AbortSignal) => {
+      started(name)
       try {
         const page = await readChannelMessages(name, {}, signal)
         if (signal.aborted) return
@@ -283,25 +287,29 @@ function useChat(readAt: number | undefined) {
           // More arrived than one page holds: the page does not reach what is shown, so it
           // replaces it rather than leave a gap.
           if (!view.messages || (page.more && oldestRead !== undefined && oldestRead > newestShown)) {
-            return { messages: mergeMessages([], page.messages), more: page.more, loading: false }
+            return { ...view, messages: mergeMessages([], page.messages), more: page.more, error: undefined }
           }
           // The older pages already read keep their own "more".
-          return { messages: mergeMessages(view.messages, page.messages), more: view.more, loading: false }
+          return { ...view, messages: mergeMessages(view.messages, page.messages), error: undefined }
         })
       } catch (cause) {
         if (signal.aborted) return
-        patch(name, (view) => ({ ...view, loading: false, error: cause instanceof Error ? cause : new Error(String(cause)) }))
+        patch(name, (view) => ({ ...view, error: cause instanceof Error ? cause : new Error(String(cause)) }))
+      } finally {
+        ended(name)
       }
     },
-    [patch, lifeSignal],
+    [patch, started, ended],
   )
 
   const refresh = useCallback(async () => {
-    const mine = ++channelsSeq.current
-    const signal = lifeSignal()
+    refreshing.current?.abort()
+    const controller = new AbortController()
+    refreshing.current = controller
+    const signal = AbortSignal.any([lifeSignal(), controller.signal])
     try {
       const { channels: list } = await readChannels(signal)
-      if (signal.aborted || mine !== channelsSeq.current) return
+      if (signal.aborted) return
       setChannels(list)
       setChannelsError(undefined)
       setAbsent(false)
@@ -310,9 +318,9 @@ function useChat(readAt: number | undefined) {
         selectedRef.current = shown
         setSelected(shown)
       }
-      if (shown !== null) void readNewest(shown)
+      if (shown !== null) void readNewest(shown, signal)
     } catch (cause) {
-      if (signal.aborted || mine !== channelsSeq.current) return
+      if (signal.aborted) return
       if (cause instanceof FleetAbsentError) setAbsent(true)
       else setChannelsError(cause instanceof Error ? cause : new Error(String(cause)))
     }
@@ -332,9 +340,9 @@ function useChat(readAt: number | undefined) {
     (name: string) => {
       selectedRef.current = name
       setSelected(name)
-      void readNewest(name)
+      void readNewest(name, lifeSignal())
     },
-    [readNewest],
+    [readNewest, lifeSignal],
   )
 
   const older = useCallback(() => {
@@ -342,15 +350,20 @@ function useChat(readAt: number | undefined) {
     const oldest = name ? viewsRef.current.get(name)?.messages?.[0] : undefined
     if (!name || !oldest) return
     const signal = lifeSignal()
-    patch(name, (view) => ({ ...view, loading: true }))
+    started(name)
     readChannelMessages(name, { before: oldest.seq }, signal)
       .then((page) => {
-        if (!signal.aborted) patch(name, (view) => ({ messages: mergeMessages(view.messages ?? [], page.messages), more: page.more, loading: false }))
+        if (signal.aborted) return
+        // A refresh that replaced the view meanwhile shows no message the page reaches: drop it.
+        patch(name, (view) =>
+          view.messages?.[0]?.seq !== oldest.seq ? view : { ...view, messages: mergeMessages(view.messages, page.messages), more: page.more, error: undefined },
+        )
       })
       .catch((cause: unknown) => {
-        if (!signal.aborted) patch(name, (view) => ({ ...view, loading: false, error: cause instanceof Error ? cause : new Error(String(cause)) }))
+        if (!signal.aborted) patch(name, (view) => ({ ...view, error: cause instanceof Error ? cause : new Error(String(cause)) }))
       })
-  }, [patch, lifeSignal])
+      .finally(() => ended(name))
+  }, [patch, lifeSignal, started, ended])
 
   return { channels, channelsError, absent, selected, view: selected === null ? undefined : views.get(selected), select, older }
 }

@@ -63,9 +63,9 @@ that takes spools and one that does not:
    other field again. Nothing sends: a code that no lookup has checked holds the read (#8828).
    With the field required, nothing sends whether or not the code holds the read.
 
-`DeviceMethods.NfcWrite`'s wiring of `WriteBackup` and `OverwriteConsent` is Android-only
-(`DeviceProtocolTests` `AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps` tests the two
-classes together, not the call loop), so check it by hand with an `nfc.write` call to a tag
+`DeviceMethods.NfcWrite` takes each tap's backup and consent step through `WriteBackup.Tap`
+(`DeviceProtocolTests` `AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps`). The call screen
+and the uploads are Android-only, so check them by hand with an `nfc.write` call to a tag
 that holds other records:
 
 1. Tap the tag. The screen asks "Keep the tag" or "Write over it", and the call has one
@@ -237,15 +237,15 @@ That stays until a release key signs every build (the #8376 follow-up).
   is refused. "Keep the tag", or the deadline with the question open, fails the call
   `overwrite_not_confirmed`. The deadline after "Write over it" with no later tap of the tag fails
   it `overwrite_not_tapped` (`DeviceProtocol.LastWriteTap`). It reads every write back and fails `read_back_mismatch` on a difference.
-- `Platforms/Android/TagLaunchActivity.cs` and `TagLaunch.cs` (pure, tested; #9550): a tag
+- `Platforms/Android/TagLaunchActivity.cs` and `TagLaunch.cs` (the filter's action; #9550): a tag
   tapped while the app is closed or behind opens the app through the activity's
   `TECH_DISCOVERED` filter (`Platforms/Android/Resources/xml/nfc_tech_filter.xml`: MIFARE
-  Classic, NFC-A, NDEF). The activity only brings `MainActivity` forward with the launcher's
+  Classic, NDEF). The activity only brings `MainActivity` forward with the launcher's
   own intent and finishes; reader mode then takes the person's next tap. The intent's tag is
   never read: the activity is exported, so any app can send it with a forged `EXTRA_TAG`, and
   neither the extras nor the Tag parcel can be authenticated. None of its extras or data reach
-  `MainActivity` (`TagLaunch.Forwarded`, `TagLaunch.ForwardedData`), so no device call, task
-  scan or page scan gets a launch tag.
+  `MainActivity`: the activity starts `GetLaunchIntentForPackage`'s intent, never its own, so
+  no device call, task scan or page scan gets a launch tag.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the
   [RFID Tag Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide)'s HKDF), NDEF
   reads and writes, and the bridge to `Resources/Raw/nfc-polyfill.js` (Web NFC's `NDEFReader`).

@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { delay, http, HttpResponse } from 'msw'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { MESSAGES_PAGE } from '../../api/fleet'
 import { postChatMessage, setChatAbsent } from '../../mocks/features/fleet'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
@@ -157,4 +158,81 @@ it('aborts a message read at unmount (#9571)', async () => {
   unmount()
   await waitFor(() => expect(signals.every((signal) => signal.aborted)).toBe(true))
   expect(errors).not.toHaveBeenCalled()
+})
+
+// #9541 — overlapping reads of one channel: an older page, a refresh, and focus reads.
+
+/** Holds every "Show older messages" read until `release`, then lets the mock answer it. */
+function holdOlderReads(): { release: () => void } {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.get('/fleet/api/messages', async ({ request }) => {
+      if (new URL(request.url).searchParams.has('before')) await held
+      return undefined
+    }),
+  )
+  return { release }
+}
+
+it('drops an older page that lands after a refresh replaced the view (#9541)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  await messages('agent-fleet')
+  const { release } = holdOlderReads()
+  await user.click(screen.getByRole('button', { name: 'Show older messages' }))
+
+  // More than one page arrives, so the refresh's newest page replaces the view.
+  for (let n = 1; n <= MESSAGES_PAGE + 1; n++) postChatMessage('agent-fleet', 'c8b24e1d', `Burst ${n}.`)
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  const shown = await messages('agent-fleet')
+  await waitFor(() => expect(within(shown).getAllByRole('listitem').at(-1)).toHaveTextContent(`Burst ${MESSAGES_PAGE + 1}.`))
+
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const items = within(screen.getByRole('list', { name: 'Messages in agent-fleet, oldest first' })).getAllByRole('listitem')
+  expect(items).toHaveLength(MESSAGES_PAGE)
+  expect(items[0]).toHaveTextContent('Burst 2.')
+  expect(screen.queryByText(/^Status \d+:/)).not.toBeInTheDocument()
+})
+
+it('keeps an older read busy when a refresh finishes first (#9541)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  await messages('agent-fleet')
+  const { release } = holdOlderReads()
+  const olderButton = screen.getByRole('button', { name: 'Show older messages' })
+  await user.click(olderButton)
+  expect(olderButton).toBeDisabled()
+
+  postChatMessage('agent-fleet', 'c8b24e1d', 'A new message.')
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('A new message.')).toBeInTheDocument()
+  expect(olderButton).toBeDisabled()
+
+  release()
+  const shown = await messages('agent-fleet')
+  await waitFor(() => expect(within(shown).getAllByRole('listitem')).toHaveLength(63))
+  expect(olderButton).not.toBeInTheDocument()
+})
+
+it('aborts a refresh read when the next refresh starts (#9541)', async () => {
+  renderPage(<FleetPage />)
+  await messages('agent-fleet')
+  const signals: AbortSignal[] = []
+  server.use(
+    http.get('/fleet/api/messages', async ({ request }) => {
+      signals.push(request.signal)
+      await delay('infinite')
+      return undefined
+    }),
+  )
+  act(() => {
+    fireEvent.focus(window)
+  })
+  await waitFor(() => expect(signals).toHaveLength(1))
+  act(() => {
+    fireEvent.focus(window)
+  })
+  await waitFor(() => expect(signals).toHaveLength(2))
+  await waitFor(() => expect(signals[0]!.aborted).toBe(true))
+  expect(signals[1]!.aborted).toBe(false)
 })

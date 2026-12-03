@@ -7,8 +7,8 @@ import { useMoney } from './useMoney'
 /**
  * #6266 — on a spool's page, under its cost: the invoice it was bought on (a link to the
  * invoice, with its line and unit cost) and where its type can be bought, each supplier's
- * SKU and newest price per kg, in that price's currency. When the cost service did not
- * answer (`pricesUnknown`), the suppliers are listed without prices and a line says so.
+ * SKU and newest price per kg, in that price's currency. When the prices are unknown
+ * (`pricesUnknown`), the suppliers are listed without prices and a line says so.
  * Nothing when the spool has neither.
  */
 export function SpoolPurchasing({
@@ -66,7 +66,7 @@ export function SpoolPurchasing({
                 </li>
               ))}
             </ul>
-            {pricesUnknown && <p className="mt-1 text-muted-foreground">Price unknown, the cost service did not answer.</p>}
+            {pricesUnknown && <p className="mt-1 text-muted-foreground">Prices are unavailable right now.</p>}
           </dd>
         </div>
       )}

@@ -82,20 +82,25 @@ class _Spools:
         return {}
 
 
-class _Go:
-    """`InventoryCore.costs`, answering 21 per kg for every query; with ``old``, a core
-    with no type queries, which refuses a call that has one."""
+#: What a core before type queries answers a type query: `ErrNoSpools` as it read then.
+OLD_REFUSAL = "query 0: costing: a query names no spool"
 
-    def __init__(self, *, old: bool = False) -> None:
+
+class _Go:
+    """`InventoryCore.costs`, answering 21 per kg for every query; with ``refusal``, Go's
+    refusal of a call that has a type query (a core with no type queries gives
+    `OLD_REFUSAL`)."""
+
+    def __init__(self, *, refusal: str | None = None) -> None:
         self.calls: list[list[CostQuery]] = []
-        self._old = old
+        self._refusal = refusal
 
     async def costs(
         self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
     ) -> list[CostAnswer]:
         self.calls.append(list(queries))
-        if self._old and any(q.type_ids for q in queries):
-            raise CostRefusedError(500, "the inventory activity failed: unknown field type_ids")
+        if self._refusal is not None and any(q.type_ids for q in queries):
+            raise CostRefusedError(500, f"the inventory activity failed: {self._refusal}")
         return [
             CostAnswer(
                 cost_per_kg=Decimal(21), currency="USD", method="average", source="x", priced=1
@@ -142,7 +147,7 @@ async def test_a_core_that_refuses_type_queries_still_prices_the_groups(
     and each type is linked to its identity's row and not priced."""
     green = spool_type(pool, "PLA-GRN", rgba="#00FF00")
     white = spool_type(pool, "PLA-WHT", cost="30")
-    go = _Go(old=True)
+    go = _Go(refusal=OLD_REFUSAL)
 
     done = await run_price_book_import(_orders(rows), go)  # type: ignore[arg-type]
 
@@ -153,3 +158,24 @@ async def test_a_core_that_refuses_type_queries_still_prices_the_groups(
     types = SpoolTypeStore(pool)
     linked = [found.filament_id for t in (green, white) if (found := types.get(t.id))]
     assert linked == [None, row.filament_id]
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "query 0: costing: a query names no spool or type",
+        'query 0: costing: a type id is no UUID: "x"',
+    ],
+)
+async def test_any_other_refusal_of_the_type_queries_is_raised(
+    rows: OrderStore, pool: PgPool, refusal: str
+) -> None:
+    """#9588: only a core without type queries leaves the types unpriced; any other
+    refusal is a fault, and the import writes nothing."""
+    spool_type(pool, "PLA-GRN", rgba="#00FF00")
+
+    with pytest.raises(CostRefusedError):
+        await run_price_book_import(_orders(rows), _Go(refusal=refusal))  # type: ignore[arg-type]
+
+    assert rows.filaments() == []

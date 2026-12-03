@@ -337,26 +337,38 @@ public class DeviceProtocolTests
 	}
 
 	[Fact]
-	public void AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps()
+	public async Task AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps()
 	{
 		var consent = new OverwriteConsent();
 		var backup = new WriteBackup();
 		var uploads = 0;
-		// One tap as DeviceMethods.NfcWrite runs it: a backup only when none holds these records, then the consent's step.
-		DeviceProtocol.OverwriteStep Tap(string uid, string records, DeviceProtocol.WriteHolds holds)
-		{
-			if (backup.KeyFor(uid, records) is null) backup.Took(uid, records, $"dump-{++uploads}");
-			return consent.Tap(uid, records, holds);
-		}
-		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		Task<DeviceProtocol.OverwriteStep> Tap() => Step(backup, consent, "04A1", Held, DeviceProtocol.WriteHolds.OtherData, () => ++uploads);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, await Tap());
 		// Taps while the question is open, then the tap after "Write over it", reuse the first backup.
-		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
-		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, await Tap());
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, await Tap());
 		consent.Answer(true);
-		Assert.Equal(DeviceProtocol.OverwriteStep.Write, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		Assert.Equal(DeviceProtocol.OverwriteStep.Write, await Tap());
 		Assert.Equal(1, uploads);
 		Assert.Equal("dump-1", backup.KeyFor("04A1", Held));
 	}
+
+	[Fact]
+	public async Task ATagTappedAgainAfterAnotherTagIsBackedUpAgain()
+	{
+		// WriteBackup keeps only the last tag's backup, so tag A, then B, then A uploads two dumps of A.
+		var backup = new WriteBackup();
+		var uploads = new List<string>();
+		foreach (var uid in new[] { "04A1", "04B2", "04A1" })
+			await Step(backup, new OverwriteConsent(), uid, "[]", DeviceProtocol.WriteHolds.None, () => { uploads.Add(uid); return uploads.Count; });
+		Assert.Equal(["04A1", "04B2", "04A1"], uploads);
+		Assert.Equal("dump-3", backup.KeyFor("04A1", "[]"));
+	}
+
+	/// <summary>One tap through <see cref="WriteBackup.Tap"/>, as <c>DeviceMethods.NfcWrite</c> runs it; <paramref name="upload"/> numbers the dump.</summary>
+	static async Task<DeviceProtocol.OverwriteStep> Step(
+		WriteBackup backup, OverwriteConsent consent, string uid, string records, DeviceProtocol.WriteHolds holds, Func<int> upload) =>
+		(await backup.Tap(consent, uid, records, holds, () => Task.FromResult($"dump-{upload()}"))).Step;
 
 	[Fact]
 	public void AWriteBacksUpATagAgainOnlyWhenItsRecordsOrItsUidChanged()

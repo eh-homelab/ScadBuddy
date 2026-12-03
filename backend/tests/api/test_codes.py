@@ -98,10 +98,14 @@ def test_a_property_value_names_its_one_spool(client: TestClient) -> None:
         assert client.get(f"{CODES}/{text}").status_code == 404, text
 
 
-def test_a_typed_code_shape_is_never_a_property_value(client: TestClient) -> None:
+@pytest.mark.parametrize("shape", ["S-00", "S12345678901"])
+def test_a_typed_code_shape_is_never_a_property_value(client: TestClient, shape: str) -> None:
+    """A typed code's shape that `parse_code` refuses (number 0, or past 10 digits), long
+    enough to compare, reaches `api/codes.py` `_TYPED_SHAPE`, which keeps it from the
+    property values."""
     spool = _spool(client)
-    _set(client, f"spool:{spool['id']}", {"alias": "S-999999"})
-    assert client.get(f"{CODES}/S-999999").status_code == 404
+    _set(client, f"spool:{spool['id']}", {"alias": shape})
+    assert client.get(f"{CODES}/{shape}").status_code == 404
 
 
 def test_a_gtin_list_item_matches_as_a_gtin_14(client: TestClient, pg_pool: PgPool) -> None:
