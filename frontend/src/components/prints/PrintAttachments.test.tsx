@@ -255,6 +255,8 @@ describe('a print’s own photos and videos (#309, #311)', () => {
     pending[1]!.fail()
     await waitFor(() => expect(pending.map((p) => p.name)).toEqual(['1.jpg', '2.jpg', '3.jpg', '4.jpg', '5.jpg']))
     expect(await within(section).findByRole('alert')).toHaveTextContent('2.jpg:')
+    // The failure freed one slot only: a sixth upload would run five at once (#9716).
+    expect(pending.map((p) => p.name)).not.toContain('6.jpg')
     for (const p of [...pending]) p.done()
     await waitFor(() => expect(pending).toHaveLength(6))
     pending[5]!.done()
