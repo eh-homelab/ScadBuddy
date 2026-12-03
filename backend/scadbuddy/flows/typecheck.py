@@ -8,13 +8,19 @@ from __future__ import annotations
 import ast
 import logging
 import re
+import time
 from typing import Any, Literal
 
 import pydantic_monty
 from pydantic import BaseModel
 from temporal_agent_harness.harness import agent
 
-from scadbuddy.core.input_schema import schema_problems
+from scadbuddy.core.input_schema import (
+    PATTERNS_BUDGET_S,
+    PatternsTimedOutError,
+    patterns_deadline,
+    schema_problems,
+)
 from scadbuddy.flows.inputs import INPUTS_FILE
 from scadbuddy.tasks.schema import prompt_schema_problems
 from scadbuddy.workflows.flow_tools import MIN_WAIT_S, run_flow_tool
@@ -102,32 +108,40 @@ def _literal_ranges(script: str) -> list[ScriptProblem]:
         tree = ast.parse(script)
     except SyntaxError:  # the type check reports syntax; this only reads literals
         return problems
-    for node in ast.walk(tree):
-        if not (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in _WAITS
-        ):
-            continue
-        timeout = next((k.value for k in node.keywords if k.arg == "timeout_s"), None)
-        if timeout is None and len(node.args) > _WAITS[node.func.id]:
-            timeout = node.args[_WAITS[node.func.id]]
-        if (
-            isinstance(timeout, ast.Constant)
-            and isinstance(timeout.value, int)
-            and timeout.value < MIN_WAIT_S
-        ):
-            problems.append(
-                ScriptProblem(
-                    line=node.lineno,
-                    message=f"{node.func.id}'s timeout_s must be at least {MIN_WAIT_S}"
-                    f" seconds, not {timeout.value}",
+    # One pattern budget for the whole pass, not one per literal schema.
+    token = None
+    if patterns_deadline.get() is None:
+        token = patterns_deadline.set(time.monotonic() + PATTERNS_BUDGET_S)
+    try:
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in _WAITS
+            ):
+                continue
+            timeout = next((k.value for k in node.keywords if k.arg == "timeout_s"), None)
+            if timeout is None and len(node.args) > _WAITS[node.func.id]:
+                timeout = node.args[_WAITS[node.func.id]]
+            if (
+                isinstance(timeout, ast.Constant)
+                and isinstance(timeout.value, int)
+                and timeout.value < MIN_WAIT_S
+            ):
+                problems.append(
+                    ScriptProblem(
+                        line=node.lineno,
+                        message=f"{node.func.id}'s timeout_s must be at least {MIN_WAIT_S}"
+                        f" seconds, not {timeout.value}",
+                    )
                 )
-            )
-        if node.func.id == "prompt" and (found := _literal_schema_problems(node)):
-            problems.append(
-                ScriptProblem(line=node.lineno, message="prompt's schema: " + "; ".join(found))
-            )
+            if node.func.id == "prompt" and (found := _literal_schema_problems(node)):
+                problems.append(
+                    ScriptProblem(line=node.lineno, message="prompt's schema: " + "; ".join(found))
+                )
+    finally:
+        if token is not None:
+            patterns_deadline.reset(token)
     return problems
 
 
@@ -142,4 +156,7 @@ def _literal_schema_problems(node: ast.Call) -> list[str]:
         value = ast.literal_eval(schema)
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         return []
-    return prompt_schema_problems(value)
+    try:
+        return prompt_schema_problems(value, retry_timeouts=True)
+    except PatternsTimedOutError:  # left to the run, as a computed schema is
+        return []
