@@ -58,6 +58,10 @@ const (
 	QueueSize = 256
 	// SignedOut is realtime.py SIGNED_OUT: the close code of a revoked session's socket.
 	SignedOut = 4401
+	// FleetAccessChanged is the close code of an anonymous socket whose fleet session topics
+	// were dropped because the stored principal changed or the allowance went off
+	// (fleet.go anonymousReaderLive). The page reconnects on it and subscribes again.
+	FleetAccessChanged = 4403
 	// DefaultSockets is core/config.py DEFAULT_REALTIME_SOCKETS.
 	DefaultSockets = 256
 	via            = "ws"
@@ -276,8 +280,6 @@ func (c caller) person() string {
 	return c.viewer
 }
 
-// originAllowed is core/origins.py origin_allowed with the public URL and the allowed
-// origins: no Origin (not a browser page), a loopback one, or one of those.
 // anonymousReader is the person routes' `anonymous` entry (#9453) for an anonymous caller c:
 // the stored principal whose fleet sessions the socket reads, as the HTTP reads do
 // (auth.FleetReader), and true. A socket carries no X-ScadBuddy-Request, so only a handshake
@@ -302,6 +304,8 @@ func (s *Socket) ownOrigin(r *http.Request) bool {
 	return ok && s.namedOrigin(r, norm)
 }
 
+// originAllowed is core/origins.py origin_allowed with the public URL and the allowed
+// origins: no Origin (not a browser page), a loopback one, or one of those.
 func (s *Socket) originAllowed(r *http.Request) bool {
 	values, given := r.Header["Origin"]
 	if !given || len(values) == 0 {
@@ -448,6 +452,8 @@ func (s *Socket) serve(ctx context.Context, c *conn, who caller) {
 		c.close(SignedOut, "signed out")
 	case "end":
 		c.close(1000, "")
+	case "fleet access changed":
+		c.close(FleetAccessChanged, "fleet access changed")
 	case "rate":
 		c.close(1008, "too many frames")
 	case "panic":
@@ -538,8 +544,8 @@ func (x *session) pump(ctx context.Context) string {
 		if (resync || e != nil && e.Kind == "settings.changed") && !x.frontDoorLive(ctx) {
 			return "signed out"
 		}
-		if resync || e != nil && e.Kind == "settings.changed" {
-			x.anonymousReaderLive(ctx)
+		if (resync || e != nil && e.Kind == "settings.changed") && x.anonymousReaderLive(ctx) {
+			return "fleet access changed"
 		}
 		// Events were lost, a revocation among them maybe: the session is read again.
 		if revocable && resync && !x.live(ctx) {

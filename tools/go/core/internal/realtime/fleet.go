@@ -59,9 +59,12 @@ func (x *session) currentReader() string {
 // for a socket that took it, at each settings change and resync. When the principal changed,
 // or the allowance is off (a failed read is off), the socket stops following every fleet
 // session topic, so turning it off ends access at once; it reads as the new principal after.
-func (x *session) anonymousReaderLive(ctx context.Context) {
+// It says whether it dropped a topic: then pump closes the socket with FleetAccessChanged, so
+// the page reconnects and each fleet session topic it subscribes again is checked against the
+// new principal.
+func (x *session) anonymousReaderLive(ctx context.Context) bool {
 	if !x.who.anonymousReader || x.s.Gate == nil || x.s.Gate.Resolver == nil {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -69,12 +72,15 @@ func (x *session) anonymousReaderLive(ctx context.Context) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if now == x.reader {
-		return
+		return false
 	}
 	x.reader = now
+	dropped := false
 	for t := range x.topics {
 		if fleetSessionTopic.MatchString(t) {
 			delete(x.topics, t)
+			dropped = true
 		}
 	}
+	return dropped
 }
