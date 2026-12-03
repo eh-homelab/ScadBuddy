@@ -483,6 +483,11 @@ export function mockModels(): readonly ModelSummary[] {
   return state.models
 }
 
+/** #8186 — the mock's render jobs by id, in the order they were made, for a feature module (`features/`). */
+export function mockJobs(): ReadonlyMap<string, Job> {
+  return state.jobs
+}
+
 /** #1290 — a model's `model.scad` as the mock has it now, for a feature module (`features/`). */
 export function mockSource(slug: string): string | undefined {
   return state.sources[slug]
