@@ -141,7 +141,7 @@ session, which may run tools. The boundary is:
 | A tmux session of that name exists | `failed` `name-taken` |
 | fleetd restarts after a claim | the command reads as `lost`; it is never run again |
 | No fleetd poll in 5 minutes | the command reads as `expired`; its text is cleared at core's next spawn or send, list, rescan read by any fleetd, or Fleet page read, and at the latest by the text expiry Schedule's next run, at most 5 minutes later |
-| Temporal out of reach, or no `SCADBUDDY_TEMPORAL_ADDRESS` | the Schedule does not run; an expired text is cleared only by those requests, and core logs the missing address at start |
+| Temporal out of reach, or no `SCADBUDDY_TEMPORAL_ADDRESS` | the Schedule does not run; an expired text is cleared only by those requests. Core logs the missing address at start, or, when Temporal is out of reach, each failed try to make the Schedule |
 | Remote Control was still connected after the rotation | `/remote-control` opens its disconnect choice in that session; a person answers it with Send |
 | Setting turned off while a command waits | core refuses the claim (409 `tmux-off`), the command fails |
 | `fleet_tmux_any_person` turned off, or the machine's owner changed, while another person's command waits | core refuses the claim (403 `tmux-not-allowed`), the command fails |
