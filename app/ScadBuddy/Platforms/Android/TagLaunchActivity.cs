@@ -19,7 +19,7 @@ public sealed class TagLaunchActivity : Activity
 	{
 		base.OnCreate(savedInstanceState);
 		// The launcher's own intent: it opens the app's task as it was, and carries none of this
-		// intent's extras or data (TagLaunch.Forwarded, TagLaunch.ForwardedData).
+		// intent's extras or data.
 		var open = PackageManager?.GetLaunchIntentForPackage(PackageName!);
 		if (open is not null)
 		{
