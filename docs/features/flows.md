@@ -197,6 +197,16 @@ drawn as that block (`context_problems`, `frontend/src/components/flows/ContextB
 kept) and `expect` (`{weight_g, tolerance_g}`, which a `weight` field checks the weighing
 against). Any other item is stored and drawn as before.
 
+**Codes and ids** (#8530). The API's spool and location routes, and the entities routes
+(`/api/v1/entities/spool:<id>/…`), take ids only. A client that holds a code (`S-36`, `L-29`,
+or a folded form such as `s36` or `L-07`) resolves it first through `GET /api/v1/codes/{code}`
+and then uses the `id` of the answer. The pages `/filament/spools/<id or code>` and
+`/filament/locations/<id or code>` do this (`frontend/src/components/filament/ByCode.tsx`):
+they replace a code in the address with the row's id, and a code of another kind, or one that
+names no row, shows the page's not-found text. So an `entity` block may name a spool or a
+place by its code, and the block links to the page with the code. An `image` block whose
+`entity` names a spool or a place by its code reads the attachment by the resolved id.
+
 **Assignee.** `prompt(..., assignee=...)` names who the task is for. The task card shows it,
 and `GET /api/v1/tasks?assignee=me` lists the tasks of the signed-in person. It does not
 limit who may answer.
