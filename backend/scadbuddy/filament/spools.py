@@ -1384,7 +1384,7 @@ class FilamentSpoolStore:
             with self._pool.connection() as conn, conn.transaction():
                 if self._lock(conn, spool_id) is None:
                     return None
-                if if_match is not None and if_match != presets_version(
+                if if_match is not None and if_match.removeprefix("W/") != presets_version(
                     p.effective_presets(conn, spool_id)
                 ):
                     raise PresetsChangedError()
