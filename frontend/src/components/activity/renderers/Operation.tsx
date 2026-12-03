@@ -5,7 +5,7 @@ import { printPath } from '../../prints/prints'
 import { AssetThumb } from './Lineage'
 import { Failed, Fact, HeroLayout as Layout, Loading } from './parts'
 import type { RendererProps } from './types'
-import { subjectOfOperation } from './operations'
+import { orderOfOperation, subjectOfOperation, type OrderRef } from './operations'
 import { libraryFilePath } from './prints'
 import { useRowAsset } from './useRowAsset'
 
@@ -89,13 +89,37 @@ function ModelAsset({ slug, kind }: { slug: string; kind: string }) {
   )
 }
 
+/** The order and its line item, each a link to the order page (the item opens its row there). */
+function OrderAsset({ order }: { order: OrderRef }) {
+  const orderPath = `/orders/${encodeURIComponent(order.orderId)}`
+  return (
+    <Layout image={null}>
+      <Fact label="Order">
+        <Link to={orderPath} className={LINK}>
+          {order.orderId}
+        </Link>
+      </Fact>
+      {order.itemId && (
+        <Fact label="Line item">
+          <Link to={`${orderPath}?item=${encodeURIComponent(order.itemId)}`} className={LINK}>
+            {order.itemId}
+          </Link>
+        </Fact>
+      )}
+    </Layout>
+  )
+}
+
 /**
- * The asset an operation acted on, from the row's subject: its picture, its facts and
- * a link to its page. An order line item has no page of its own, and the Orders list has
- * no filter for one, so it is named only.
+ * The asset an operation acted on: its picture, its facts and a link to its page. An
+ * order and its line item come from the request's ids on the row (`orderOfOperation`);
+ * anything else from the row's subject. A line item of a row with no order id (one
+ * written before #9488) is named only.
  */
 export function OperationHero({ row }: RendererProps) {
   const subject = subjectOfOperation(row)
+  const order = orderOfOperation(row)
+  if (order && (!subject || subject.type === 'order_item')) return <OrderAsset order={order} />
   if (!subject) return null
   switch (subject.type) {
     case 'output':

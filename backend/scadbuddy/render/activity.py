@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+from scadbuddy.activity.detail import stage, summary_line
 from scadbuddy.activity.models import (
     ActivityKind,
     ActivityLink,
@@ -22,6 +25,25 @@ _STATUS: dict[str, ActivityStatus] = {
 }
 
 
+def _detail(job: Job) -> dict[str, Any]:
+    """The render's steps as ``stages`` and, once it failed or was cancelled with a
+    reason, that reason in one line as ``summary`` (#9490)."""
+    detail: dict[str, Any] = {}
+    if job.steps:
+        detail["stages"] = [
+            stage(
+                step.name,
+                _STATUS[step.state],
+                **{k: v for k, v in (("done", step.done), ("total", step.total)) if v is not None},
+            )
+            for step in job.steps
+        ]
+    summary = summary_line(job.error) if job.state in ("failed", "cancelled") else None
+    if summary:
+        detail["summary"] = summary
+    return detail
+
+
 def row_of(job: Job) -> ActivityRow:
     verb = "Arrange" if job.kind == "arrange" else "Render"
     return ActivityRow(
@@ -33,6 +55,7 @@ def row_of(job: Job) -> ActivityRow:
         source="render_jobs",
         source_id=job.id,
         facets={"slug": job.slug, "model_version": job.model_version},
+        detail=_detail(job),
         workflow_id=job.workflow_id or workflow_id_for(job.id),
         traceparent=job.traceparent,
     )

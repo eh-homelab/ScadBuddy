@@ -561,10 +561,13 @@ class ActivityIndex:
                 "operation:",
                 "operations",
                 "r.id, r.kind, r.subject, r.status, r.result, r.error, r.created_at,"
-                " r.finished_at, r.workflow_id, r.workflow_run_id",
+                " r.finished_at, r.workflow_id, r.workflow_run_id, r.request",
                 lambda f: timed(
                     operation_row_of(
-                        Operation.model_validate(f), f["workflow_id"], f["workflow_run_id"]
+                        Operation.model_validate(f),
+                        f["workflow_id"],
+                        f["workflow_run_id"],
+                        f["request"],
                     ),
                     f,
                 ),

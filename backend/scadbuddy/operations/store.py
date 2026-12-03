@@ -173,7 +173,7 @@ class OperationStore:
         if self.activity is not None:
             self.activity.upsert_in(
                 conn,
-                lambda: row_of(op, row["workflow_id"], row["workflow_run_id"]),
+                lambda: row_of(op, row["workflow_id"], row["workflow_run_id"], row["request"]),
                 attribution=attribution,
             )
         if self.events is not None:
@@ -253,7 +253,7 @@ class OperationStore:
                 " workflow_id, workflow_run_id, idempotency_key)"
                 " VALUES (%s, %s, %s, %s, 'running', %s, %s, %s, %s)"
                 " ON CONFLICT (workflow_id, workflow_run_id) DO NOTHING"
-                f" RETURNING {_COLUMNS}",
+                f" RETURNING {_COLUMNS}, request",
                 (
                     op_id,
                     kind,
@@ -292,7 +292,7 @@ class OperationStore:
         with self._pool.connection() as conn, conn.transaction():
             row = conn.execute(
                 "UPDATE operations SET status = %s, result = %s, error = %s, finished_at = now()"
-                f" WHERE id = %s AND status = 'running' RETURNING {_COLUMNS}",
+                f" WHERE id = %s AND status = 'running' RETURNING {_COLUMNS}, request",
                 (
                     status,
                     Jsonb(result) if error is None else None,

@@ -12,6 +12,7 @@ from starlette.datastructures import Headers
 from scadbuddy.activity.index import ActivityIndex
 from scadbuddy.api.operations import _author
 from scadbuddy.bambuddy.activity import row_of as run_row_of
+from scadbuddy.bambuddy.print_run import PrintRunResult
 from scadbuddy.bambuddy.runs import PrintRun, PrintRunError, PrintRunStore
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.core.authorship import AgentAuthor, author_from, authored_as
@@ -95,6 +96,50 @@ async def test_operation_without_activity_index_still_inserts(jobs: JobProjectio
     assert op.status == "running"
 
 
+async def test_an_operation_row_names_its_requests_ids_and_why_it_failed(
+    jobs: JobProjection, index: ActivityIndex
+) -> None:
+    """#9488: the request's ids, and only those, reach the row as `detail.refs`; #9490:
+    a failure says why in `detail.summary`. The repair builds the same row."""
+    store = OperationStore(jobs.pool, activity=index)
+    op = await store.insert(
+        "o1",
+        kind="order_item_edit",
+        subject="order_item:i3",
+        operation_key="k",
+        request={
+            "order_id": "o9",
+            "item_id": "i3",
+            "archive_id": 35,
+            "fulfilment_id": "f" * 129,
+            "dry_id": True,
+            "note": "keep it",
+            "body": {"nested_id": "x"},
+        },
+        workflow_id="op-order_item_edit-k",
+        workflow_run_id="r1",
+        retention=None,
+    )
+    got = await index.get("operation:o1")
+    assert got is not None
+    assert got.detail == {"refs": {"order_id": "o9", "item_id": "i3", "archive_id": 35}}
+    await store.finish(
+        op.id,
+        error=PrintRunError(title="t", detail="The item is shipped.\nmore", status=409),
+    )
+    got = await index.get("operation:o1")
+    assert got is not None and got.status == "failed"
+    assert got.detail == {
+        "refs": {"order_id": "o9", "item_id": "i3", "archive_id": 35},
+        "summary": "The item is shipped.",
+    }
+    with jobs.pool.connection() as conn:
+        conn.execute("DELETE FROM activity")
+    assert await index.repair(3600) >= 1
+    restored = await index.get("operation:o1")
+    assert restored is not None and restored.detail == got.detail
+
+
 def make_run(status: str = "running", may_have_queued: bool = False) -> PrintRun:
     return PrintRun(
         id="p1",
@@ -131,9 +176,50 @@ async def test_print_run_insert_and_finish_write_activity(
     got = await index.get("print_run:p1")
     assert got is not None and (got.status, got.subject) == ("running", run.subject)
     assert got.title == "Print demo" and got.workflow_id == "print-k" and got.run_id == "w1"
+    assert got.detail == {
+        "stages": [
+            {"name": "Prepare and slice", "status": "running"},
+            {"name": "Queue or start the print", "status": "queued"},
+        ]
+    }
     await store.fail(run.id, "demo", PrintRunError(title="t", detail="d", status=502))
     got = await index.get("print_run:p1")
     assert got is not None and got.status == "failed" and got.workflow_id == "print-k"
+    assert got.detail == {
+        "stages": [
+            {"name": "Prepare and slice", "status": "failed"},
+            {"name": "Queue or start the print", "status": "cancelled"},
+        ],
+        "summary": "d",
+    }
+
+
+def test_a_print_run_that_may_have_queued_failed_at_the_queue() -> None:
+    run = make_run(status="failed", may_have_queued=True).model_copy(
+        update={"error": PrintRunError(title="t", detail="Bambuddy timed out.", status=504)}
+    )
+    assert run_row_of(run).detail == {
+        "stages": [
+            {"name": "Prepare and slice", "status": "succeeded"},
+            {"name": "Queue or start the print", "status": "failed"},
+        ],
+        "summary": "Bambuddy timed out.",
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "name"), [("bambuddy", "Queue in Bambuddy"), ("native", "Send to the printer")]
+)
+def test_a_succeeded_print_run_names_its_path(path: str, name: str) -> None:
+    """Only the result records the path: a running or failed run names neither."""
+    result = PrintRunResult(library_file_id=1, copies=1, path=path)  # type: ignore[arg-type]
+    run = make_run(status="succeeded").model_copy(update={"result": result})
+    assert run_row_of(run).detail == {
+        "stages": [
+            {"name": "Prepare and slice", "status": "succeeded"},
+            {"name": name, "status": "succeeded"},
+        ]
+    }
 
 
 def test_author_from_tool_alone_is_none() -> None:

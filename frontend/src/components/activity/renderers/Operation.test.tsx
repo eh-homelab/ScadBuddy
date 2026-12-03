@@ -81,6 +81,18 @@ describe('the operation renderer', () => {
     expect(screen.getByRole('link', { name: 'name-keychain' })).toHaveAttribute('href', '/m/name-keychain')
   })
 
+  it('links the order and its line item from the ids on the row', async () => {
+    await open(opRow('order_item_edit', 'order_item:i3', { detail: { refs: { order_id: 'o9', item_id: 'i3' } } }))
+    expect(await screen.findByRole('link', { name: 'o9' })).toHaveAttribute('href', '/orders/o9')
+    expect(screen.getByRole('link', { name: 'i3' })).toHaveAttribute('href', '/orders/o9?item=i3')
+  })
+
+  it('links the order of any operation whose row names one', async () => {
+    await open(opRow('order_ship', 'fulfilment:f1', { detail: { refs: { order_id: 'o9', fulfilment_id: 'f1' } } }))
+    expect(await screen.findByRole('link', { name: 'o9' })).toHaveAttribute('href', '/orders/o9')
+    expect(screen.queryByText('Line item')).toBeNull()
+  })
+
   it('names an order line item and shows no link', async () => {
     await open(opRow('order_item_edit', 'order_item:7'))
     expect(await screen.findByText('Line item')).toBeInTheDocument()
