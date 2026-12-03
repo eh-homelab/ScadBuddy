@@ -1,4 +1,5 @@
 import { isAmsReport, type TagReadView } from '../../api/tagReads'
+import { amsUnitLabel } from '../../lib/filaments'
 import { timeAgo } from '../../lib/format'
 
 /** A colour a swatch may show: `#RRGGBB` or `#RRGGBBAA`. A tag is untrusted, so nothing else is drawn. */
@@ -25,6 +26,7 @@ export function tagScanLabel(
   const spool = view.spool ? `Spool #${view.spool.number}` : 'No spool holds this tag'
   const decoded = view.decoded
   if (isAmsReport(decoded)) {
+    const unit = view.ams_id === null ? 'AMS ?' : amsUnitLabel(view.ams_id)
     const tray = view.tray_id === null ? '?' : String(view.tray_id + 1)
     // `timeAgo` throws on a date that does not parse, so a bad report time says no time.
     const reportedAt = text(decoded.reported_at)
@@ -33,7 +35,7 @@ export function tagScanLabel(
       title: text(decoded.tray_sub_brands) ?? text(decoded.tray_type) ?? 'AMS tag',
       colour: swatchColour(text(decoded.tray_color) && `#${decoded.tray_color}`),
       spool,
-      origin: `From AMS ${view.ams_id ?? '?'}, slot ${tray}${reported}`,
+      origin: `From ${unit}, slot ${tray}${reported}`,
     }
   }
   if (view.bambu) {

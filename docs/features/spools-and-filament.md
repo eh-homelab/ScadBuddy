@@ -1048,7 +1048,8 @@ A scan is a ref to a recorded read, `{kind: 'tag_read', id}`, and the id is core
 again." The composer shows each scan as a chip (`TagScanChip`) and
 keeps one scan per tag: a later scan of the same read, or of a tag already attached (each scan
 records a new read), is dropped with the note "This tag is already attached." It holds at most `TAG_SCANS_MAX` (`frontend/src/agent/chat/protocol.ts`); a scan past that is dropped with the note "This message holds the most scans it can." A message needs words
-to go with its scans. The message sends them as `tagScans`, and the model reads them with the
+to go with its scans. A message that did not go (the panel's `useAgentChat` `send` answers
+false) keeps its words, images and scans in the composer. The message sends them as `tagScans`, and the model reads them with the
 tool `filament_tag_reads` (`read_ids`), as untrusted data.
 
 ### A spool draft from a photo of its label (#8069)

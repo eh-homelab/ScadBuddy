@@ -333,3 +333,65 @@ func TestTheListRowsCarryNoTagFields(t *testing.T) {
 		}
 	}
 }
+
+// foldTags folds the tag from into the tag into, as a read that names both sides of a spool does.
+func (h *harness) foldTags(from, into string) {
+	h.t.Helper()
+	ctx := context.Background()
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := fold(ctx, tx, from, into); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// onBetweenReadAndTag sets the betweenReadAndTag hook for the test.
+func onBetweenReadAndTag(t *testing.T, hook func()) {
+	betweenReadAndTag = hook
+	t.Cleanup(func() { betweenReadAndTag = nil })
+}
+
+// #9658: a fold between the read and its tag query moves the read to the tag that stays, and
+// the answer names that tag.
+func TestAFoldBetweenTheReadAndItsTagAnswersTheTagThatStays(t *testing.T) {
+	h := newHarness(t)
+	from, into := h.newTag(), h.newTag()
+	read := h.readWithDecoded(from, "")
+	folded := false
+	onBetweenReadAndTag(t, func() {
+		if !folded {
+			folded = true
+			h.foldTags(from, into)
+		}
+	})
+	status, body, _ := h.history()("/api/v1/filament/tag-reads/" + read)
+	got := decodeJSON(t, body)
+	if status != http.StatusOK || got["tag_id"] != into || got["tag_kind"] != "other" {
+		t.Fatalf("%d %s, want the read on %s", status, body, into)
+	}
+}
+
+// #9658: the read is read again once; a tag folded away again is 404 tag_read_not_found, not 500.
+func TestATagFoldedAwayTwiceIsNotFound(t *testing.T) {
+	h := newHarness(t)
+	tags := []string{h.newTag(), h.newTag(), h.newTag()}
+	read := h.readWithDecoded(tags[0], "")
+	folds := 0
+	onBetweenReadAndTag(t, func() {
+		if folds < 2 {
+			h.foldTags(tags[folds], tags[folds+1])
+			folds++
+		}
+	})
+	status, body, _ := h.history()("/api/v1/filament/tag-reads/" + read)
+	got := decodeJSON(t, body)
+	if status != http.StatusNotFound || got["code"] != "tag_read_not_found" || folds != 2 {
+		t.Fatalf("%d %s after %d folds", status, body, folds)
+	}
+}

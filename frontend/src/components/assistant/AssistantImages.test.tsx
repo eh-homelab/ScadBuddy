@@ -242,6 +242,32 @@ describe('assistant images (#1866)', () => {
     expect(box).toHaveValue('one picture')
   })
 
+  it('keeps the images and the text when the message did not go (#9658)', async () => {
+    // The transport refuses the message, as it does with too much held for the reconnect.
+    const refusing = () => {
+      const inner = factory()
+      return { ...inner, send: (m: ClientMessage) => (m.type === 'user.message' ? ('refused' as const) : inner.send(m)) }
+    }
+    const view = renderPage(
+      <Routes>
+        <Route element={<AppShell embedded={false} assistantTransport={refusing} />}>
+          <Route path="*" element={<p>page</p>} />
+        </Route>
+      </Routes>,
+      { route: '/m/name-keychain' },
+    )
+    await view.user.click(screen.getByRole('button', { name: 'Assistant' }))
+    const box = await screen.findByRole('textbox', { name: 'Message the assistant' })
+    paste(box, [png()])
+    const list = await screen.findByRole('list', { name: 'Images to send' })
+    await within(list).findByRole('img', { name: 'shot.png' })
+    await view.user.type(box, 'What is this?{Enter}')
+    expect(await screen.findByText(/too much is waiting to be sent/)).toBeInTheDocument()
+    expect(within(queued()!).getByRole('img', { name: 'shot.png' })).toBeInTheDocument()
+    expect(box).toHaveValue('What is this?')
+    expect(revoked).toEqual([])
+  })
+
   it('takes images dropped on the composer', async () => {
     const { box } = await openComposer()
     fireEvent.drop(box, { dataTransfer: { files: [png('dropped.png')], items: [], types: ['Files'] } })

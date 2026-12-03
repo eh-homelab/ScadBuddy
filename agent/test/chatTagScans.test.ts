@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { ChatConnection } from '../src/routes/chat.js'
 import { parseClientFrame } from '../src/sessions/clientProtocol.js'
+import type { SessionManager } from '../src/sessions/manager.js'
+import type { ServerEvent } from '../src/sessions/protocol.js'
 import { TAG_SCANS_MAX } from '../src/sessions/tagScans.js'
 
 // #7905: a `user.message` names the tag scans the person attached, by read id.
@@ -34,5 +37,23 @@ describe('user.message tag scans', () => {
   it('takes scans beside images', () => {
     const images = [{ kind: 'attachment', id: '0b6f7a1e-3c2d-4e5f-8a9b-0c1d2e3f4a5b' }]
     expect(parseClientFrame(frame([ref()], images))).toMatchObject({ ok: true, value: { tagScans: [ref()], images } })
+  })
+})
+
+describe('user.message tag scans with a blank prompt', () => {
+  // The REST start route and sessions_start refuse it too: a new session trims its
+  // prompt, so its scans would go nowhere.
+  it('refuses a new session whose text is spaces only, and starts none', async () => {
+    const start = vi.fn()
+    const manager = { start, snapshot: vi.fn() } as unknown as SessionManager
+    const events: ServerEvent[] = []
+    const connection = new ChatConnection(manager, (e) => events.push(e), { log: () => {} })
+    await connection.receive(
+      JSON.stringify({ v: 1, type: 'user.message', text: '   ', context: { route: '/filament' }, tagScans: [ref()] }),
+    )
+    expect(start).not.toHaveBeenCalled()
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'error', code: 'invalid', message: 'tag scans are sent with a prompt: give the prompt too' }),
+    )
   })
 })

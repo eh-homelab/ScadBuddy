@@ -65,8 +65,12 @@ export interface AgentChat {
    * `attached`: the pasted, dropped or attached images for the model, uploaded first (#1866,
    * #1941), and the tag scans the person attached, by read id (#7905).
    */
-  /** `browser` (#7027) goes only with a message that starts a new chat; empty, the agent's defaults apply. */
-  send: (text: string, context: PageContext, attached?: Attached, browser?: SessionBrowserInput) => void
+  /**
+   * `browser` (#7027) goes only with a message that starts a new chat; empty, the agent's defaults apply.
+   * True when the message went or the transport holds it for the reconnect; false when it did not go
+   * (no text, no transport, or the transport refused it).
+   */
+  send: (text: string, context: PageContext, attached?: Attached, browser?: SessionBrowserInput) => boolean
   /** Answers an approval. Nothing outward proceeds until this is called (§8.2). */
   decide: (sessionId: string, approvalId: string, approve: boolean) => void
   /** #940 — answers the agent's question: one answer per question, in order. */
@@ -144,9 +148,9 @@ export function useAgentChat(factory: ChatTransportFactory): AgentChat {
     }
   }, [factory])
 
-  const send = useCallback((text: string, context: PageContext, attached?: Attached, browser?: SessionBrowserInput) => {
+  const send = useCallback((text: string, context: PageContext, attached?: Attached, browser?: SessionBrowserInput): boolean => {
     const trimmed = text.trim()
-    if (!trimmed || !transport.current) return
+    if (!trimmed || !transport.current) return false
     const activeId = latest.current.activeId
     if (!activeId) dispatch({ type: 'started-new' })
     const traceparent = messageTraceparent()
@@ -170,6 +174,7 @@ export function useAgentChat(factory: ChatTransportFactory): AgentChat {
       if (!activeId) startQueued.current = true
       dispatch({ type: 'queued', message: QUEUED })
     }
+    return result !== 'refused'
   }, [])
 
   /** The card, if it is still pending and has no response in flight; claims it for one. */

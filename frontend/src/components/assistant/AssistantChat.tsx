@@ -510,12 +510,14 @@ export function AssistantChat({
     const { tools, dialogs, page } = bridge.snapshot()
     const images = attachedNow.current.map((a) => ({ kind: 'attachment' as const, id: a.id }))
     const tagScans = scansNow.current.map((one) => one.ref)
-    chat.send(
+    const went = chat.send(
       text,
       pageContext(pathname, { tools, dialogs, page }),
       images.length || tagScans.length ? { images, tagScans } : undefined,
       active ? undefined : browserOptions(newChatBrowser),
     )
+    // A message that did not go keeps its words, images and scans, to send again.
+    if (!went) return
     writeDraft('')
     writeAttached([])
     setImageErrors([])

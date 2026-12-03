@@ -18,7 +18,7 @@ describe('TagScanChip (#7905)', () => {
     render(<TagScanChip scan={ref(read.id)} />)
     expect(await screen.findByText('PLA')).toBeInTheDocument()
     expect(screen.getByText('Spool #4')).toBeInTheDocument()
-    expect(screen.getByText(/^From AMS 0, slot 1, reported /)).toBeInTheDocument()
+    expect(screen.getByText(/^From AMS-A, slot 1, reported /)).toBeInTheDocument()
     expect(screen.getByTestId('rgba-swatch')).toHaveAttribute('data-colour', '#000000FF')
   })
 
@@ -89,7 +89,7 @@ describe('TagScanChip (#7905)', () => {
       decoded: { format: 'ams_report', decoder_version: 1, bambu: true, tray_type: 'PLA', reported_at: new Date(now - 3 * 3600_000).toISOString() },
     } as unknown as TagReadView
     render(<TagScanChip scan={ref(SEED_READ.BLACK)} view={view} />)
-    expect(screen.getByText('From AMS 0, slot 1, reported 3 hours ago')).toBeInTheDocument()
+    expect(screen.getByText('From AMS-A, slot 1, reported 3 hours ago')).toBeInTheDocument()
   })
 
   it('reads a scan once per mount, when its parent renders again with an equal ref', async () => {

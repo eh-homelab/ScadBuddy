@@ -1033,6 +1033,29 @@ describe('tag scans in the composer (#7905)', () => {
     expect(await screen.findByRole('list', { name: 'Tag scans sent' })).toBeInTheDocument()
   })
 
+  it('keeps the scans and the text when the message did not go (#9658)', async () => {
+    // The transport refuses the message, as it does with too much held for the reconnect.
+    const refusing = () => {
+      const inner = factory()
+      return { ...inner, send: (m: ClientMessage) => (m.type === 'user.message' ? ('refused' as const) : inner.send(m)) }
+    }
+    const view = renderPage(
+      <Routes>
+        <Route element={<AppShell embedded={false} assistantTransport={refusing} />}>
+          <Route path="*" element={<p>page</p>} />
+        </Route>
+      </Routes>,
+      { route: '/m/name-keychain' },
+    )
+    await view.user.click(screen.getByRole('button', { name: 'Assistant' }))
+    const box = await screen.findByRole('textbox', { name: 'Message the assistant' })
+    await scanSlot(view.user)
+    await view.user.type(box, 'Which spool is this?{Enter}')
+    expect(await screen.findByText(/too much is waiting to be sent/)).toBeInTheDocument()
+    expect(within(toSend()!).getAllByTestId('tag-scan-chip')).toHaveLength(1)
+    expect(box).toHaveValue('Which spool is this?')
+  })
+
   it('with scans and no text, asks for words and keeps Send off', async () => {
     const { view, box } = await openComposer()
     await scanSlot(view.user)
