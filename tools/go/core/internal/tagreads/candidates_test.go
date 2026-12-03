@@ -334,6 +334,15 @@ func TestAnNDEFReadListsCandidates(t *testing.T) {
 		t.Errorf("blank: candidates %v, want only %s", ids, last)
 	}
 
+	// #9504: a tag a spool holds lists no candidates, whatever its next step says.
+	h.py.answer = `{"tag":{"id":"` + tag + `"},"spool":{"id":"` + same + `"},"decoded":{"format":"openspool","material":"PLA","rgba":"#FF8800FF"},"draft":null,"next":"bind_or_create"}`
+	if status, answer = h.post(read); status != http.StatusOK {
+		t.Fatalf("%d %v", status, answer)
+	}
+	if _, ok := answer["candidates"]; ok {
+		t.Errorf("held: candidates %v", answer["candidates"])
+	}
+
 	h.py.answer = `{"tag":{"id":"` + tag + `"},"spool":null,"decoded":null,"draft":null,"resolved":{},"next":"open_code"}`
 	if status, answer = h.post(read); status != http.StatusOK {
 		t.Fatalf("%d %v", status, answer)
