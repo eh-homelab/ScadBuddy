@@ -465,6 +465,8 @@ API_ONLY = (
     "forget_project_target",
     "forget_all_project_targets",
     "destination_touches",
+    # The print routes' read of a per-print copy's source file (#9094, `choices_file`).
+    "library_copied_from",
     # The import routes' link pass for one archive (#4698, `linking.link_archive`).
     "slice_owners",
     "unhashed_near",
