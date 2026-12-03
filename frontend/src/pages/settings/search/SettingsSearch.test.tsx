@@ -1,8 +1,11 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { http, HttpResponse } from 'msw'
 import { useState } from 'react'
 import { useLocation } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
+import { resetAiAvailability } from '../../../agent/chat/availability'
+import { server } from '../../../mocks/server'
 import { Section } from '../controls'
 import { useReportDirty } from '../dirty'
 import type { SettingsSection } from '../registry'
@@ -47,7 +50,10 @@ const tree = () => screen.queryByRole('navigation', { name: 'Settings pages' })
 const field = () => screen.findByRole('combobox', { name: 'Search settings' })
 
 describe('SettingsSearch', () => {
-  afterEach(() => localStorage.clear())
+  afterEach(() => {
+    localStorage.clear()
+    resetAiAvailability()
+  })
 
   it('lists a match with its place, in place of the tree', async () => {
     const user = userEvent.setup()
@@ -224,6 +230,67 @@ describe('SettingsSearch', () => {
     await user.keyboard('{Enter}')
     const heading = await screen.findByRole('heading', { name: 'Render timeout' })
     await waitFor(() => expect(heading).toHaveFocus())
+  })
+
+  it('focuses a read-only value that has no control, so the focus is not lost', async () => {
+    const user = userEvent.setup()
+    function ReadOnly() {
+      return (
+        <Section id="administration" title="Administration">
+          <label htmlFor="setting-person_routes_anonymous_as">Anonymous requests act as</label>
+          <output id="setting-person_routes_anonymous_as">No one</output>
+        </Section>
+      )
+    }
+    const readOnly: readonly SettingsSection[] = [
+      {
+        id: 'administration',
+        group: 'access',
+        page: 'sign-in',
+        title: 'Administration',
+        order: 10,
+        Component: ReadOnly,
+        keys: ['person_routes_anonymous_as'],
+      },
+    ]
+    renderSettingsShell(readOnly, { route: '/settings/bambuddy/connection' })
+    await user.type(await field(), 'person_routes_anonymous_as')
+    await screen.findByRole('listbox')
+    await user.keyboard('{Enter}')
+    const value = await screen.findByText('No one', { selector: 'output' })
+    await waitFor(() => expect(value).toHaveFocus())
+    expect(value).toHaveAttribute('data-search-hit')
+  })
+
+  it('lists no section the agent serves while the assistant is not configured', async () => {
+    server.use(
+      http.get('/api/v1/ai/status', () =>
+        HttpResponse.json({ available: false, state: 'disabled', reason: 'No Claude credential is configured yet.' }),
+      ),
+    )
+    resetAiAvailability()
+    const user = userEvent.setup()
+    const mixed: readonly SettingsSection[] = [
+      { id: 'zebra-packages', group: 'tools', page: 'packages', title: 'Zebra packages', order: 10, Component: () => null },
+      { id: 'zebra-fonts', group: 'library', page: 'fonts', title: 'Zebra fonts', order: 10, Component: () => null },
+    ]
+    renderSettingsSection(<SettingsSearch sections={mixed} />)
+    await user.type(await field(), 'zebra')
+    const list = await screen.findByRole('listbox')
+    await waitFor(() => expect(within(list).queryByText('Zebra packages')).toBeNull())
+    expect(within(list).getByText('Zebra fonts')).toBeInTheDocument()
+  })
+
+  it('lists a section the agent serves once the assistant answers configured', async () => {
+    resetAiAvailability()
+    const user = userEvent.setup()
+    const mixed: readonly SettingsSection[] = [
+      { id: 'zebra-packages', group: 'tools', page: 'packages', title: 'Zebra packages', order: 10, Component: () => null },
+    ]
+    renderSettingsSection(<SettingsSearch sections={mixed} />)
+    await user.type(await field(), 'zebra')
+    const list = await screen.findByRole('listbox')
+    expect(await within(list).findByText('Zebra packages')).toBeInTheDocument()
   })
 
   it('keeps the active row inside the list when the index shrinks under the same query', async () => {

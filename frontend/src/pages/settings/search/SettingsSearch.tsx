@@ -1,10 +1,11 @@
 import { XIcon } from 'lucide-react'
 import { useContext, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
+import { useAiAvailability } from '../../../agent/chat/availability'
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { useSettingsCache } from '../cache'
 import { CollapseContext, useReveal } from '../collapseState'
-import type { SettingsSection } from '../registry'
+import { pageOf, type SettingsSection } from '../registry'
 import { scrollPaneTo } from '../sectionNav'
 import { buildIndex, controlId, searchSettings, type SearchEntry } from './index'
 
@@ -49,7 +50,7 @@ function highlightWhenThere(id: string, sectionId: string, reveal: (id: string) 
     if (pane) scrollPaneTo(pane, null, element)
     let focusable = element.matches(FOCUSABLE) ? element : element.querySelector<HTMLElement>(FOCUSABLE)
     if (!focusable) {
-      // A heading names a group of controls: it takes the focus itself.
+      // A heading that names a group of controls, or a read-only value: it takes the focus itself.
       element.tabIndex = -1
       focusable = element
     }
@@ -98,7 +99,17 @@ export function SettingsSearch({
   const reveal = useReveal()
   const docs = useSettingsCache().settings?.docs
   const empty = useContext(CollapseContext)?.empty
-  const index = useMemo(() => buildIndex(sections, docs ?? {}, (id) => empty?.has(id) ?? false), [sections, docs, empty])
+  // A section on a page the agent serves is listed only once the assistant answers configured:
+  // before that it may hide itself, and an unmounted one is not in `empty` yet.
+  const agentReady = useAiAvailability().state === 'configured'
+  const index = useMemo(() => {
+    const agentServed = new Set(sections.filter((s) => pageOf(s)?.servedByAgent).map((s) => s.id))
+    return buildIndex(
+      sections,
+      docs ?? {},
+      (id) => (empty?.has(id) ?? false) || (!agentReady && agentServed.has(id)),
+    )
+  }, [sections, docs, empty, agentReady])
 
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)

@@ -155,11 +155,6 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
     [visited, sections],
   )
 
-  // Search leaves out the sections of the pages `pageHidden` hides.
-  const searchable = useMemo(
-    () => sections.filter((section) => !pageHidden(pageOf(section)!)),
-    [sections, pageHidden],
-  )
   const targetPage = pageOf(target)!
   const breadcrumb = `${groupOf(target.group).title} › ${targetPage.title}`
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -239,7 +234,7 @@ export function SettingsShell({ sections = SECTION_REGISTRY }: { sections?: read
 
   /** Search above the tree; its results take the tree's place while it holds text. */
   const column = (onPage?: () => void, onHit?: (focusing: boolean) => void) => (
-    <SettingsSearch sections={searchable} onOpen={onHit}>
+    <SettingsSearch sections={sections} onOpen={onHit}>
       <SettingsTree location={target} sections={sections} dirtyIds={dirtyIds} hidden={pageHidden} onNavigate={onPage} />
     </SettingsSearch>
   )

@@ -1,11 +1,12 @@
-// Every documented setting (`settingDocs`) is found in the Settings search in one of these
-// ways: a section claims it (`SettingsSection.keys`, `HAND_LAID`, `RUNTIME_FIELDS`), or it is
-// in exactly one of the lists below, each with its reason. `coverage.test.ts` checks this.
+// Every documented setting (`settingDocs`) is claimed once: by a section (`SettingsSection.keys`,
+// `HAND_LAID`, `RUNTIME_FIELDS`), or by exactly one of the lists below, each with its reason.
+// Search lists the sections' keys and `EDITED_ELSEWHERE`; it does not list `DEPLOYMENT_ONLY` or
+// `NO_CONTROL`. `coverage.test.ts` checks this.
 
 /**
  * Keys only the deployment sets (`core/settings.py` `BOOTSTRAP_FIELDS`). About's
  * "Set by the deployment only" table renders the settings view's `bootstrap` list, which
- * `api/settings.py` `_bootstrap` builds from `BOOTSTRAP_FIELDS`, so search sends the person there.
+ * `api/settings.py` `_bootstrap` builds from `BOOTSTRAP_FIELDS`. Search does not list them.
  */
 const BOOTSTRAP = [
   'agent_internal_url',
