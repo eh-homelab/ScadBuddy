@@ -36,7 +36,9 @@ import {
 import { inventoryApi } from '../../pages/inventory/api'
 import { resetMockState } from '../handlers'
 import { M, spoolId, T } from './filament/seed'
+import { inventoryMock, newOffer } from './inventory'
 import { INVENTORY } from './inventorySeed'
+import { typeSuppliersOf } from './purchasing'
 import { INVOICE, ITEM, LINE, PRODUCT, SUPPLIER } from './purchasingSeed'
 
 const refusal = async (promise: Promise<unknown>) => {
@@ -570,6 +572,25 @@ describe('a draft changing supplier', () => {
     resetMockState()
     const counts = new Map((await listInvoices()).map((row) => [row.id, row.line_count]))
     expect([counts.get(INVOICE.DRAFT_A), counts.get(INVOICE.CONFIRMED_A)]).toEqual([2, 2])
+  })
+})
+
+describe('typeSuppliersOf (#9542)', () => {
+  it("takes Go's newest point (date, then written at, then id, all descending) and rounds per kg half to even", () => {
+    resetMockState()
+    typeSuppliersOf(T.JADE)
+    const offer = newOffer({ supplier_id: SUPPLIER.MICRO, item_id: T.JADE, type_id: T.JADE, sku: 'TIE-1', pack_size: '2', pack_uom: 'each' })
+    const point = (id: string, price: string, on_date: string, created_at: string): (typeof inventoryMock.prices)[number] => ({ id, offer_id: offer.id, price, currency: 'USD', on_date, source: 'manual', invoice_line_id: null, created_at })
+    // Pushed in this order, so the last one pushed is neither the newest date nor the newest id.
+    inventoryMock.prices.push(
+      point('95420000-0000-4000-8000-0000000000c1', '21.4001', '2026-11-20', '2026-11-20T12:00:00Z'),
+      point('95420000-0000-4000-8000-0000000000c0', '50', '2026-11-20', '2026-11-20T12:00:00Z'),
+      point('95420000-0000-4000-8000-0000000000b0', '99', '2026-11-20', '2026-11-20T10:00:00Z'),
+      point('95420000-0000-4000-8000-0000000000ff', '7', '2026-11-01', '2026-11-30T00:00:00Z'),
+    )
+    const row = typeSuppliersOf(T.JADE).find((one) => one.sku === 'TIE-1')
+    // 21.4001 for two 1 kg spools is 10.70005 per kg: half to even gives 10.7, half up 10.7001.
+    expect(row).toMatchObject({ newest_price: '21.4001', price_per_kg: '10.7', currency: 'USD' })
   })
 })
 

@@ -55,6 +55,7 @@ from scadbuddy.filament.component import Filament
 from scadbuddy.filament.presets import effective_k_values_of, effective_presets_of
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import OVERRIDABLE
+from scadbuddy.inventory.core_client import NewestPrice, unavailable
 from scadbuddy.inventory.pricer import NewestPrices, newest_by_offer
 
 Conn = Connection[DictRow]
@@ -244,6 +245,63 @@ def hold_sync(conn: Conn, instance: str) -> None:
         raise SyncBusyError(f"a sync call of Bambuddy {instance} is running")
 
 
+def _offers_of(conn: Conn, type_ids: list[UUID]) -> list[DictRow]:
+    """The offers of the spool types' items (only filament reaches Bambuddy, D16), of
+    unarchived suppliers, unarchived, by ``upper(sku)`` and id."""
+    if not type_ids:
+        return []
+    return conn.execute(
+        "SELECT p.id, p.supplier_id, p.sku, t.id AS type_id FROM supplier_offers p"
+        " JOIN filament_spool_types t ON t.item_id = p.item_id"
+        " JOIN suppliers s ON s.id = p.supplier_id"
+        " WHERE t.id = ANY(%s) AND p.archived_at IS NULL"
+        " AND s.archived_at IS NULL ORDER BY upper(p.sku), p.id",
+        (type_ids,),
+    ).fetchall()
+
+
+class ReadPrices:
+    """Offers' newest price points that `read_prices` read from Go before a sync call
+    opened its transaction, answered as a `NewestPrices` in that transaction without
+    asking Go (#9542). An offer the read did not cover (one made, or a spool's type
+    changed, since), or any offer when the read failed, is 503 ``inventory_unavailable``:
+    `SpoolFacts.read` then sets ``prices_unknown`` and the call pushes no supplier list,
+    and the next call reads again."""
+
+    def __init__(self, points: Mapping[UUID, NewestPrice | None] | None) -> None:
+        self._points = points
+
+    def __call__(self, offer_ids: Sequence[UUID]) -> list[NewestPrice | None]:
+        points = self._points
+        if points is None or any(i not in points for i in offer_ids):
+            raise unavailable("The offers' prices changed after they were read. Try again.")
+        return [points[i] for i in offer_ids]
+
+
+def read_prices(
+    store: Filament, prices: NewestPrices | None, spool_ids: Sequence[UUID] | None = None
+) -> ReadPrices | None:
+    """Go's newest price points for the offers of the spools' types (every spool's when
+    ``spool_ids`` is ``None``), asked after the read of the offer ids has closed its
+    transaction, so a sync call asks Go before it takes `hold_sync` and holds no lock
+    while Go is slow or out of reach. ``None`` when there is no ``prices``."""
+    if prices is None:
+        return None
+    with store.spools.transaction() as conn:
+        if spool_ids is None:
+            types = conn.execute(
+                "SELECT DISTINCT type_id FROM filament_spools WHERE type_id IS NOT NULL"
+            ).fetchall()
+        else:
+            types = conn.execute(
+                "SELECT DISTINCT type_id FROM filament_spools"
+                " WHERE type_id IS NOT NULL AND id = ANY(%s)",
+                (list(spool_ids),),
+            ).fetchall()
+        offers = [row["id"] for row in _offers_of(conn, [row["type_id"] for row in types])]
+    return ReadPrices(newest_by_offer(prices, offers))
+
+
 def field_hash(value: Any) -> str:
     """The hash of one field's value (Decision 7): the first 16 hex of SHA-256 of its
     canonical JSON (sorted keys, no spaces). Callers hash the compare form
@@ -364,19 +422,10 @@ class SpoolFacts:
         unknown = False
         bought: dict[UUID, UUID] = {}
         if pushes(sync.suppliers):
-            if type_ids:
-                for row in conn.execute(
-                    # Only filament reaches Bambuddy (D16): the offers of a spool type's item.
-                    "SELECT p.id, p.supplier_id, p.sku, t.id AS type_id FROM supplier_offers p"
-                    " JOIN filament_spool_types t ON t.item_id = p.item_id"
-                    " JOIN suppliers s ON s.id = p.supplier_id"
-                    " WHERE t.id = ANY(%s) AND p.archived_at IS NULL"
-                    " AND s.archived_at IS NULL ORDER BY upper(p.sku), p.id",
-                    (type_ids,),
-                ).fetchall():
-                    products.setdefault(row["type_id"], []).append(row)
-            # Inside the sync's transaction: the Pricer waits at most
-            # COST_READ_SCHEDULE_TO_CLOSE, and not at all within GO_DOWN_MEMO of Go down.
+            for row in _offers_of(conn, type_ids):
+                products.setdefault(row["type_id"], []).append(row)
+            # `plan` and `apply_results` pass a `ReadPrices`, read before their transaction,
+            # so they ask Go nothing here.
             points = newest_by_offer(prices, [r["id"] for rs in products.values() for r in rs])
             unknown = points is None
             per_kg = {
@@ -1859,11 +1908,13 @@ def plan(
     another is `SyncBusyError`. ``cancel`` stops the plan, which then writes nothing,
     unless it had already passed its last check, just before the commit (`core/cancel.py`).
     A plan sent again finds the intents a committed one recorded. ``prices`` reads the
-    products' newest prices from Go (`SpoolFacts.read`): without them no supplier list
-    is planned."""
+    products' newest prices from Go (`SpoolFacts.read`), asked before the transaction and
+    the lock (`read_prices`): without them no supplier list is planned."""
     empty = SyncPlan(writes=[], deferred=0, directions=sync, interval_s=interval_s)
     if not pushes_anything(sync):
         return empty
+    if pushes(sync.suppliers):
+        prices = read_prices(store, prices)
     with store.spools.transaction() as conn, watched(cancel, conn):
         hold_sync(conn, snap.instance)
         state = conn.execute("SELECT instance FROM filament_bb_sync_state").fetchone()

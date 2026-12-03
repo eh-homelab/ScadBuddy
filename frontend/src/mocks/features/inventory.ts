@@ -1,5 +1,5 @@
 import { HttpResponse, http } from 'msw'
-import { addDecimals, cmpDecimals, divDecimal, mulDecimal, mulDecimals, roundDecimal, subDecimals } from '../../lib/decimal'
+import { addDecimals, cmpDecimals, divDecimal, fromScaled, mulDecimal, mulDecimals, roundDecimal, subDecimals, toScaled } from '../../lib/decimal'
 import type { components } from '../../api/schema'
 import { mockSettings } from '../handlers'
 import { itemKeysInUse, marksOf, rowPropertiesRefusal, saveRowProperties, schemaProblem } from './entities'
@@ -49,7 +49,7 @@ type MockItem = {
 }
 type MockOffer = Omit<S['Offer'], 'supplier_name' | 'item_name' | 'latest_price'>
 /** `price_per_unit` is worked out from the offer's pack when answered. */
-type MockPrice = Omit<S['OfferPricePoint'], 'price_per_unit'> & { written: number }
+type MockPrice = Omit<S['OfferPricePoint'], 'price_per_unit'>
 type MockLot = {
   id: string
   item_id: string
@@ -463,18 +463,38 @@ function answerKind(k: MockKind): S['ItemKind'] {
   return { ...k, code: `K-${k.number}`, item_count: inventoryMock.items.filter((i) => i.kind_id === k.id && !i.archived_at).length }
 }
 
+/** Code-point order, as Postgres compares these strings. */
+const cmpText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+
+/** Go's `costing.NewestFirst`: by date, then by when it was written, then by id, all descending. */
+const newestFirst = (a: MockPrice, b: MockPrice) => cmpText(b.on_date, a.on_date) || cmpText(b.created_at, a.created_at) || cmpText(b.id, a.id)
+
+/** `a / b` to 4 places, half to even, as Go's `costing.Round4` rounds a price per unit or per kg. */
+function round4(a: string, b: string): string {
+  const scale = Math.max(a.split('.')[1]?.length ?? 0, b.split('.')[1]?.length ?? 0)
+  const num = toScaled(a, scale) * 10000n
+  const den = toScaled(b, scale)
+  const negative = num < 0n !== den < 0n
+  const n = num < 0n ? -num : num
+  const d = den < 0n ? -den : den
+  let q = n / d
+  const twice = 2n * (n % d)
+  if (twice > d || (twice === d && q % 2n === 1n)) q += 1n
+  return fromScaled(negative ? -q : q, 4)
+}
+
 function latestPrice(offerId: string): S['OfferPricePoint'] | null {
-  const newest = inventoryMock.prices.filter((p) => p.offer_id === offerId).sort((a, b) => b.on_date.localeCompare(a.on_date) || b.written - a.written)[0]
+  const newest = inventoryMock.prices.filter((p) => p.offer_id === offerId).sort(newestFirst)[0]
   return newest ? answerPrice(newest) : null
 }
 
-function answerPrice({ written: _written, ...point }: MockPrice): S['OfferPricePoint'] {
+function answerPrice(point: MockPrice): S['OfferPricePoint'] {
   const offer = inventoryMock.offers.find((o) => o.id === point.offer_id)
   const pack = offer?.pack_size ?? '1'
   // A filament offer's price per kg of its type's label weight (`OfferPricePoint.price_per_kg`).
   const label = offer?.type_id ? typeInfo(offer.type_id)?.label_weight_g : undefined
-  const perKg = label ? dec(divDecimal(mulDecimal(point.price, 1000), mulDecimal(pack, label), 4)) : null
-  return { ...point, invoice_id: point.invoice_id ?? null, price_per_unit: dec(divDecimal(point.price, pack, 6)), price_per_kg: perKg }
+  const perKg = label ? dec(round4(mulDecimal(point.price, 1000), mulDecimal(pack, label))) : null
+  return { ...point, invoice_id: point.invoice_id ?? null, price_per_unit: dec(round4(point.price, pack)), price_per_kg: perKg }
 }
 
 function answerOffer(offer: MockOffer): S['Offer'] {
@@ -487,7 +507,7 @@ function answerOffer(offer: MockOffer): S['Offer'] {
 }
 
 function addPrice(offerId: string, price: string, currency: string, onDate: string): S['OfferPricePoint'] {
-  const point: MockPrice = { id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'manual', invoice_line_id: null, created_at: now(), written: inventoryMock.prices.length }
+  const point: MockPrice = { id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'manual', invoice_line_id: null, created_at: now() }
   inventoryMock.prices.push(point)
   return answerPrice(point)
 }
@@ -920,19 +940,19 @@ export function newOffer(fields: Partial<MockOffer> & { item_id: string; supplie
 export function offerPrices(offerId: string): S['OfferPricePoint'][] {
   return inventoryMock.prices
     .filter((p) => p.offer_id === offerId)
-    .sort((a, b) => b.on_date.localeCompare(a.on_date) || b.written - a.written)
+    .sort(newestFirst)
     .map(answerPrice)
 }
 
-/** Every price point, by date then as written, for the metrics. */
-export const allPrices = (): S['OfferPricePoint'][] => [...inventoryMock.prices].sort((a, b) => a.on_date.localeCompare(b.on_date) || a.written - b.written).map(answerPrice)
+/** Every price point, oldest first (Go's `costing.OldestFirst`), for the metrics. */
+export const allPrices = (): S['OfferPricePoint'][] => [...inventoryMock.prices].sort((a, b) => newestFirst(b, a)).map(answerPrice)
 
 /** A manual price point, as a seed lays one. */
 export const seedPrice = (offerId: string, price: string, currency: string, onDate: string) => addPrice(offerId, price, currency, onDate)
 
 /** The price point a confirmed line makes: the price of one pack. */
 export function invoicePrice(offerId: string, price: string, currency: string, onDate: string, lineId: string, invoiceId: string): void {
-  inventoryMock.prices.push({ id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'invoice', invoice_line_id: lineId, invoice_id: invoiceId, created_at: now(), written: inventoryMock.prices.length })
+  inventoryMock.prices.push({ id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'invoice', invoice_line_id: lineId, invoice_id: invoiceId, created_at: now() })
 }
 
 /** Deletes a manual price point: `'missing'` or `'invoice'` when it cannot. */
@@ -1241,7 +1261,7 @@ export const handlers = [
       return {
         prices: inventoryMock.prices
           .filter((x) => x.offer_id === p.id)
-          .sort((a, b) => b.on_date.localeCompare(a.on_date) || b.written - a.written)
+          .sort(newestFirst)
           .map(answerPrice),
       }
     }),

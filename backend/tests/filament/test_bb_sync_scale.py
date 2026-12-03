@@ -143,7 +143,8 @@ def _free(pool: PgPool) -> None:
 def test_a_full_round_at_prods_size(pg_pool: PgPool) -> None:
     """Prod's 2026-11-21 shape: 110 spools, 99k ledger events, every data type
     ``two_way``. The plan reads every spool in a fixed number of queries (it made 2448
-    before #6902), and the round's 200 results are one commit (200 before)."""
+    before #6902), and the round's 200 results are one commit (200 before). Each call
+    also reads its offer ids in a transaction of its own, before it asks Go (#9542)."""
     f = _filament(pg_pool)
     made = scale.build(pg_pool, f)
 
@@ -153,9 +154,9 @@ def test_a_full_round_at_prods_size(pg_pool: PgPool) -> None:
         report = _apply(f, writes, results)
 
     assert len(writes) == 200
-    assert planned.transactions == 1
+    assert planned.transactions == 2
     assert planned.statements < 250
-    assert recorded.transactions == 1
+    assert recorded.transactions == 2
     assert recorded.statements < 10 * len(results)
     assert report.updated == 200
     # Sent again (a lost answer): the same counts, nothing booked twice.
