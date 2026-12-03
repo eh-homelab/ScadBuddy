@@ -3035,8 +3035,8 @@ variables apply: `OTEL_RESOURCE_ATTRIBUTES` (add `deployment.environment`),
 `OTEL_TRACES_SAMPLER` (replaces the default, which drops parentless client spans:
 database queries and Bambuddy calls from background loops; it keeps everything that
 starts at a request, a workflow or a named span), and `OTEL_SDK_DISABLED=true`, the kill switch for an SDK
-problem. A Python process's `service.name` is its Deployment's name (`scadbuddy-intake`,
-`scadbuddy-profile-fetch`, `scadbuddy-camera-relay` and so on). Design: `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md`.
+problem. A Python worker's or edge's `service.name` is its Deployment's name (`scadbuddy-intake`,
+`scadbuddy-profile-fetch`, `scadbuddy-camera-relay` and so on); the API's is `scadbuddy-api`. Design: `docs/superpowers/specs/2026-10-01-distributed-tracing-design.md`.
 
 The agent (the sidecar and the agent-worker) also exports metrics over OTLP/HTTP when
 `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set, with the Go

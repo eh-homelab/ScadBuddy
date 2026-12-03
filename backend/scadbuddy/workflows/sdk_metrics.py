@@ -114,7 +114,7 @@ def sdk_runtime(service_name: str) -> Runtime | None:
 
 def worker_runtime(service_name: str) -> Runtime | None:
     """`sdk_runtime` for a process that connects its own client, or none when a variable
-    cannot be used, logged once: the series are optional, the process is not."""
+    cannot be used, with a warning: the series are optional, the process is not."""
     try:
         return sdk_runtime(service_name)
     except ValueError as err:
