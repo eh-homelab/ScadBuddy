@@ -560,7 +560,9 @@ class ImportRecord:
 class ImportType:
     """An unarchived spool type as the spool import links and prices it (#9301): its
     identity (material, subtype and brand names, ``#RRGGBBAA``), look and cost, and the
-    book row it names. ``effect_keys`` are its effect's name keys, canonical first."""
+    book row it names. ``effect_keys`` are its effect's name keys, canonical first. ``key``
+    is the identity as `existing_filament` compares it: each value through Postgres
+    ``upper()``, a missing name as ``''``, never trimmed."""
 
     id: UUID
     number: int
@@ -573,6 +575,7 @@ class ImportType:
     effect_keys: list[str]
     cost_per_kg: Decimal | None
     filament_id: str | None
+    key: tuple[str, str, str, str]
 
 
 @dataclass(frozen=True)
@@ -1085,13 +1088,15 @@ class OrderStore:
             " t.colour_name, t.rgba, coalesce(t.extra_colours, '{}') AS extra_colours,"
             " coalesce((SELECT array_agg(n.key ORDER BY NOT n.canonical, upper(n.name), n.name)"
             " FROM filament_effect_names n WHERE n.effect_id = t.effect_id), '{}')"
-            " AS effect_keys, t.cost_per_kg, t.filament_id"
+            " AS effect_keys, t.cost_per_kg, t.filament_id,"
+            " ARRAY[upper(m.name), upper(coalesce(s.name, '')), upper(coalesce(b.name, '')),"
+            " upper(t.rgba)] AS key"
             " FROM filament_spool_types t JOIN filament_materials m ON m.id = t.material_id"
             " LEFT JOIN filament_subtypes s ON s.id = t.subtype_id"
             " LEFT JOIN filament_brands b ON b.id = t.brand_id"
             f" WHERE t.archived_at IS NULL ORDER BY t.number{' FOR UPDATE OF t' if lock else ''}"
         ).fetchall()
-        return [ImportType(**row) for row in rows]
+        return [ImportType(**(row | {"key": tuple(row["key"])})) for row in rows]
 
     def link_type(self, conn: Conn, type_id: UUID, filament_id: str | None) -> None:
         """Make spool type ``type_id`` name book row ``filament_id`` (``None``: none)."""
