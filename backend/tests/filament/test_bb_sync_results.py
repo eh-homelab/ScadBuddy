@@ -3,6 +3,7 @@ copies, the echo event, errors and the instance."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -36,6 +37,7 @@ from scadbuddy.filament.models import (
 )
 from scadbuddy.filament.rfid_push import error_label
 from scadbuddy.filament.spools import SpoolBambuddyCreatingError, SpoolBambuddyLinkedError
+from scadbuddy.inventory.core_client import NewestPrice, unavailable
 from scadbuddy.inventory.pricer import NewestPrices
 from tests.conftest import PgPool
 from tests.filament.test_bb_sync_plan import (
@@ -55,6 +57,7 @@ from tests.filament.test_bb_sync_plan import (
     _snap,
     _spool,
     _type,
+    sync_lock_free,
 )
 from tests.support import purchasing as seed
 from tests.support.costing import GoRule
@@ -813,6 +816,26 @@ def test_a_stale_supplier_list_in_an_answer_is_not_seen(pg_pool: PgPool, go: str
     later = _plan(f, _snap([_row(50, suppliers=_named(stale))]), _SUPPLIERS_ONLY).writes
     assert [w.op for w in later] == ["suppliers"]
     assert isinstance(later[0].body, list) and later[0].body[0]["quoted_price_per_kg"] == 20.0
+
+
+def test_results_ask_go_without_the_sync_lock(pg_pool: PgPool) -> None:
+    """#9542: the results ask Go for the offers' prices before they take the sync lock, so
+    a cost read that runs out its time holds no lock; the round is still recorded."""
+    f = _filament(pg_pool)
+    spool = _priced_spool(pg_pool, f)
+    (write,) = _plan(f, _snap([_row(50, suppliers=[])]), _SUPPLIERS_ONLY).writes
+    assert isinstance(write.body, list)
+    free: list[bool] = []
+
+    def timed_out(offer_ids: Sequence[UUID]) -> list[NewestPrice | None]:
+        free.append(sync_lock_free(pg_pool))
+        raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+
+    _apply(f, [write], [_ok(write, {"suppliers": _named(write.body)})], prices=timed_out)
+
+    assert free == [True]
+    link = _link_row(pg_pool, spool)
+    assert link is not None and link["bb_seen"]["suppliers"] == write.body
 
 
 def _child_under_parent(pool: PgPool, f: Filament) -> tuple[UUID, UUID]:

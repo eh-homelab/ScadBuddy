@@ -32,13 +32,13 @@ describe('SpoolPurchasing (#9301)', () => {
     await waitFor(() => expect(book).toHaveBeenCalled())
     expect(await screen.findByText(/€18\.50 per kg/)).toBeInTheDocument()
     expect(screen.queryByText(/\$18\.50/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/did not answer/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument()
   })
 
-  it('lists the suppliers without prices when the cost service did not answer', async () => {
+  it('lists the suppliers without prices when the prices are unknown', async () => {
     vi.spyOn(api, 'priceBook').mockResolvedValue({ currency: 'USD', minor_exponent: 2 } as never)
     show([seller({ newest_price: null, price_per_kg: null, currency: null })], true)
-    expect(await screen.findByText('Price unknown, the cost service did not answer.')).toBeInTheDocument()
+    expect(await screen.findByText('Prices are unavailable right now.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Shop' })).toBeInTheDocument()
     expect(screen.queryByText(/per kg/)).not.toBeInTheDocument()
   })

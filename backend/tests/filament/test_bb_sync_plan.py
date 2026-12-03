@@ -3,6 +3,7 @@ hold, field hashes, "newer change wins", and `plan`."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -20,6 +21,7 @@ from scadbuddy.filament.bb_sync_plan import (
     _FILAMENT_FIELDS,
     _LOCATION_FIELDS,
     _SUPPLIER_FIELDS,
+    SYNC_LOCK,
     UNSEEN,
     UNSEEN_KEY,
     BbRefs,
@@ -51,6 +53,7 @@ from scadbuddy.filament.rfid_mode import RfidModeStore
 from scadbuddy.filament.sensors import SensorStore
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
+from scadbuddy.inventory.core_client import NewestPrice, unavailable
 from scadbuddy.inventory.models import ItemInput
 from scadbuddy.inventory.pricer import NewestPrices
 from scadbuddy.orders.models import Actor
@@ -698,6 +701,64 @@ def test_go_out_of_reach_plans_no_supplier_list_and_the_rest(pg_pool: PgPool) ->
     assert row is not None and "suppliers" not in (row["bb_seen"] or {})
     later = _plan(f, _snap([_row(50)]), sync).writes
     assert "suppliers" in [w.op for w in later]
+
+
+def sync_lock_free(pool: PgPool, instance: str = INSTANCE) -> bool:
+    """Whether another connection can take the instance's sync lock (`hold_sync`)."""
+    with pool.connection() as conn, conn.transaction():
+        row = conn.execute(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS held",
+            (SYNC_LOCK + instance,),
+        ).fetchone()
+    return row is not None and bool(row["held"])
+
+
+def test_go_not_answering_is_asked_without_the_sync_lock(pg_pool: PgPool) -> None:
+    """#9542: the plan asks Go for the offers' prices before it takes the sync lock, so a
+    cost read that runs out its time holds no lock; the plan then pushes no supplier
+    list and asks Go no more."""
+    f = _filament(pg_pool)
+    kind = _type(f)
+    spool = _spool(f, kind)
+    shop = seed.supplier(pg_pool, "Shop", bb_supplier_id=7)
+    seed.price(pg_pool, seed.offer(pg_pool, shop, kind, "A-1"), "20")
+    sync = SPOOLS.model_copy(update={"suppliers": "sb_to_bb"})
+    _link(pg_pool, spool, 50)
+    free: list[bool] = []
+
+    def timed_out(offer_ids: Sequence[UUID]) -> list[NewestPrice | None]:
+        free.append(sync_lock_free(pg_pool))
+        raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+
+    writes = _plan(f, _snap([_row(50)]), sync, prices=timed_out).writes
+
+    assert free == [True]
+    assert [w.op for w in writes] == ["update"]
+    assert isinstance(writes[0].body, dict) and "suppliers" not in writes[0].body
+
+
+def test_an_offer_added_after_the_price_read_leaves_the_list_out(pg_pool: PgPool) -> None:
+    """#9542: an offer made between Go's answer and the plan's transaction has no price
+    the plan read, so this plan pushes no supplier list; the next one pushes it."""
+    f = _filament(pg_pool)
+    kind = _type(f)
+    spool = _spool(f, kind)
+    shop = seed.supplier(pg_pool, "Shop", bb_supplier_id=7)
+    seed.price(pg_pool, seed.offer(pg_pool, shop, kind, "A-1"), "20")
+    sync = SPOOLS.model_copy(update={"spools": "off", "suppliers": "sb_to_bb"})
+    _link(pg_pool, spool, 50)
+    go = GoRule(pg_pool)
+
+    def then_an_offer(offer_ids: Sequence[UUID]) -> list[NewestPrice | None]:
+        answers = go.newest(offer_ids)
+        other = seed.supplier(pg_pool, "Other", bb_supplier_id=8)
+        seed.price(pg_pool, seed.offer(pg_pool, other, kind, "B-1"), "30")
+        return answers
+
+    assert _plan(f, _snap([_row(50)]), sync, prices=then_an_offer).writes == []
+    (write,) = _plan(f, _snap([_row(50)]), sync).writes
+    assert write.op == "suppliers" and isinstance(write.body, list)
+    assert sorted(b["supplier_article_number"] for b in write.body) == ["A-1", "B-1"]
 
 
 def test_a_supplier_with_only_item_offers_has_no_link(pg_pool: PgPool) -> None:
