@@ -287,10 +287,10 @@ function useChat(readAt: number | undefined) {
           // More arrived than one page holds: the page does not reach what is shown, so it
           // replaces it rather than leave a gap.
           if (!view.messages || (page.more && oldestRead !== undefined && oldestRead > newestShown)) {
-            return { ...view, messages: mergeMessages([], page.messages), more: page.more }
+            return { ...view, messages: mergeMessages([], page.messages), more: page.more, error: undefined }
           }
           // The older pages already read keep their own "more".
-          return { ...view, messages: mergeMessages(view.messages, page.messages) }
+          return { ...view, messages: mergeMessages(view.messages, page.messages), error: undefined }
         })
       } catch (cause) {
         if (signal.aborted) return
@@ -356,7 +356,7 @@ function useChat(readAt: number | undefined) {
         if (signal.aborted) return
         // A refresh that replaced the view meanwhile shows no message the page reaches: drop it.
         patch(name, (view) =>
-          view.messages?.[0]?.seq !== oldest.seq ? view : { ...view, messages: mergeMessages(view.messages, page.messages), more: page.more },
+          view.messages?.[0]?.seq !== oldest.seq ? view : { ...view, messages: mergeMessages(view.messages, page.messages), more: page.more, error: undefined },
         )
       })
       .catch((cause: unknown) => {
