@@ -157,17 +157,22 @@ export function StorefrontPage() {
     setParams(toListingsParams(next), { replace: typing })
   }
 
-  /** The box's text as the list's filters: one value a key (the last typed), back to page 1. */
+  /**
+   * The box's text as the list's filters: one value a key (the last typed), back to page 1. A
+   * value the key does not offer filters nothing: it is being typed.
+   */
   function onText(text: string, { typing }: { typing: boolean }) {
     const { values, free } = readQueryText(text, KEYS)
     const last = (key: string) => values.get(key)?.at(-1) ?? ''
     const status = last('status')
+    const model = last('model')
+    const material = last('material')
     const next: ListingsQuery = {
       ...query,
       q: free,
       status: status === 'published' || status === 'draft' ? status : '',
-      model: last('model'),
-      material: last('material'),
+      model: model === query.model || models.data?.some((m) => m.slug === model) ? model : '',
+      material: material === query.material ? material : (materials.find((m) => m === material.toUpperCase()) ?? ''),
       page: 1,
     }
     box.typed(text, toListingsParams(next).toString())

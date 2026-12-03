@@ -75,17 +75,18 @@ function ordersText(query: OrdersQuery): string {
  * row's filters stay). A value the key does not know filters nothing: it is being typed.
  * Statuses keep the list's order, so a view's statuses read as that view.
  */
-function queryFromText(text: string, base: OrdersQuery): OrdersQuery {
+function queryFromText(text: string, base: OrdersQuery, customerIds: ReadonlySet<string>): OrdersQuery {
   const { values, free } = readQueryText(text, KEYS)
   const of = (key: string) => values.get(key) ?? []
   const typed = new Set(of('status'))
   const is = new Set(of('is'))
   const source = of('source').at(-1) ?? ''
+  const customer = of('customer').at(-1) ?? ''
   return {
     ...base,
     q: free,
     status: STATUSES.filter((s) => typed.has(s)).join(','),
-    customer: of('customer').at(-1) ?? '',
+    customer: customer === base.customer || customerIds.has(customer) ? customer : '',
     margin: of('margin').includes(LOSS_OR_THIN) ? LOSS_OR_THIN : '',
     source: SOURCES.some((s) => s.value === source) ? source : '',
     ...Object.fromEntries(IS_VALUES.map((f) => [f.value, is.has(f.value)])),
@@ -282,7 +283,7 @@ export function OrdersPage() {
     onChange(next)
   }
   function onText(text: string, { typing }: { typing: boolean }) {
-    const next = queryFromText(text, urlQuery)
+    const next = queryFromText(text, urlQuery, new Set((customers.data ?? []).map((c) => c.id)))
     box.typed(text, toOrdersParams(next).toString())
     onChange(next, { typing })
   }

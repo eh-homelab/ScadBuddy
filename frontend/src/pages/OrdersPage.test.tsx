@@ -107,6 +107,20 @@ describe('OrdersPage (#4249)', () => {
     expect(screen.getByRole('combobox', { name: 'Search orders' })).toHaveValue('')
   })
 
+  it('filters nothing on a customer value that is still being typed (#9487)', async () => {
+    const { user } = renderPage(
+      <>
+        <OrdersPage />
+        <Location />
+      </>,
+      { route: '/orders' },
+    )
+    await screen.findByTestId(`order-row-${ORDER_DRAFT}`)
+    await search(user, 'customer:Ad')
+    expect(screen.getByTestId('location')).toHaveTextContent(/\/orders$/)
+    expect(screen.getByTestId(`order-row-${ORDER_ACCEPTED}`)).toBeInTheDocument()
+  })
+
   it('reads an old link into the box, and its made-from date into the time range (#9487)', async () => {
     renderPage(<OrdersPage />, { route: '/orders?status=draft,ready&margin=loss_thin&q=ada&from=2026-10-01T00:00:00Z' })
     const box = await screen.findByRole('combobox', { name: 'Search orders' })

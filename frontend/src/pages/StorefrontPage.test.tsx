@@ -7,6 +7,7 @@ import type { StorefrontListing } from '../api/types'
 import { resetMockState } from '../mocks/handlers'
 import { FILAMENT_PETG } from '../mocks/features/orders/state'
 import { server } from '../mocks/server'
+import { addToQueryBox } from '../test/queryBox'
 import { renderPage } from '../test/utils'
 import { StorefrontListingPage } from './StorefrontListingPage'
 import { StorefrontPage } from './StorefrontPage'
@@ -207,6 +208,17 @@ describe('StorefrontPage (#5282, #6157)', () => {
     await user.keyboard('{ArrowDown}{Enter}')
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/storefront?status=draft'))
     expect(box).toHaveValue('status:draft ')
+  })
+
+  it('filters nothing on a model or material value that is still being typed, and matches a material in any case (#9487)', async () => {
+    await seed('Owl cup')
+    const { user } = renderStorefront('/storefront')
+    await waitFor(() => expect(titles()).toContain('Owl cup'))
+    await addToQueryBox(user, 'Search listings', 'model:grid material:pl')
+    expect(screen.getByTestId('where')).toHaveTextContent(/^\/storefront$/)
+    expect(titles()).toContain('Owl cup')
+    await addToQueryBox(user, 'Search listings', 'a')
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/storefront?material=PLA'))
   })
 
   it('puts the cursor in the search on "/"', async () => {
