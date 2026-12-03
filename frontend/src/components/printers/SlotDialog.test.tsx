@@ -13,6 +13,7 @@ import { server } from '../../mocks/server'
 import { PrintersPage } from '../../pages/PrintersPage'
 import { renderPage } from '../../test/utils'
 import { clearToasts, getToasts } from '../../lib/toast'
+import { REMEMBER_ATTEMPTS } from './presetMemory'
 
 /** The H2C row's card, as `printersNow.ts` names it. */
 const H2C_NAME = '3DP-31B-598'
@@ -585,6 +586,31 @@ it('keeps the dialog open when the spool does not remember the preset', async ()
   expect(await within(dialog).findByText(/S-3 does not remember the preset/)).toBeInTheDocument()
   expect(bodies('POST', '/trays/0/2/configure')).toEqual([{ spool_id: S3, preset_id: 'GFA01', preset_name: MATTE }])
   expect(dialog).toBeInTheDocument()
+  expect(getToasts()).toEqual([])
+})
+
+it('says the spool does not remember the preset when every retry meets another edit', async () => {
+  let writes = 0
+  server.use(
+    http.put('/api/v1/filament/spools/:id/presets', () => {
+      writes += 1
+      return HttpResponse.json(
+        { detail: "the spool's presets changed since they were read: read them again", code: 'presets_changed' },
+        { status: 412 },
+      )
+    }),
+  )
+  setMockSuggested(BASIC)
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  await user.click(within(group).getByRole('radio', { name: new RegExp(MATTE) }))
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+
+  expect(
+    await within(dialog).findByText(/S-3 does not remember the preset: the spool's presets changed since they were read/),
+  ).toBeInTheDocument()
+  expect(writes).toBe(REMEMBER_ATTEMPTS)
   expect(getToasts()).toEqual([])
 })
 
