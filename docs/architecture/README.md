@@ -148,6 +148,12 @@ document's claim and the code. These specs and docs were not changed in this PR.
   (`backend/scadbuddy/workflows/print_activities.py:596`,
   `backend/scadbuddy/api/library_print.py:1481`).
 
+**Native task screens spec** (`…/2026-11-28-native-task-screens-design.md`)
+
+- `:139` the service needs the `dataSync` type's permission / `TaskService` is a
+  `connectedDevice` service with `FOREGROUND_SERVICE_CONNECTED_DEVICE` (#9551,
+  `app/ScadBuddy/Platforms/Android/TaskService.cs`, `app/ScadBuddy/ServiceLife.cs` `ForegroundType`).
+
 **Durable printing, agents and flows spec** (`…/2026-10-01-durable-printing-agents-flows-design.md`)
 
 - `:361` the `agent` queue served by agent-durable / agent-durable runs no worker
