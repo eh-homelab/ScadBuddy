@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
@@ -16,16 +17,17 @@ import (
 // steps is what the fake activities saw: each call's activity and position (-1 for the plan
 // and the finish), and the queue each ran on.
 type steps struct {
-	calls  []string
-	queues []string
-	tries  map[int]int
+	calls      []string
+	queues     []string
+	tries      map[int]int
+	heartbeats map[string]time.Duration
 }
 
 func batchEnv(t *testing.T, positions []int, fail func(position, try int) error) (*testsuite.TestWorkflowEnvironment, *steps) {
 	t.Helper()
 	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 	Register(env)
-	seen := &steps{tries: map[int]int{}}
+	seen := &steps{tries: map[int]int{}, heartbeats: map[string]time.Duration{}}
 	env.RegisterActivityWithOptions(func(_ context.Context, in BatchRef) (Plan, error) {
 		if in.BatchID != "b1" {
 			t.Errorf("plan of %q", in.BatchID)
@@ -49,6 +51,7 @@ func batchEnv(t *testing.T, positions []int, fail func(position, try int) error)
 	}, activity.RegisterOptions{Name: FinishActivity})
 	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, args converter.EncodedValues) {
 		seen.queues = append(seen.queues, info.TaskQueue)
+		seen.heartbeats[info.ActivityType.Name] = info.HeartbeatTimeout
 	})
 	return env, seen
 }
@@ -73,6 +76,18 @@ func TestEachFileIsSentInOrderOnTheLibraryQueueThenTheBatchFinishes(t *testing.T
 		if queue != "library" {
 			t.Errorf("queues %v", seen.queues)
 		}
+	}
+}
+
+// #9573: a file's step heartbeats, so a lost API pod costs FileHeartbeat, not FileTimeout.
+func TestAFilesStepHasAShortHeartbeatTimeout(t *testing.T) {
+	env, seen := batchEnv(t, []int{0}, nil)
+	env.ExecuteWorkflow(WorkflowName, Input{BatchID: "b1", LibraryQueue: "library"})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen.heartbeats[FileActivity]; got != FileHeartbeat || got <= 0 || got >= FileTimeout {
+		t.Errorf("the file step's heartbeat timeout is %v, not %v", got, FileHeartbeat)
 	}
 }
 

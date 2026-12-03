@@ -28,10 +28,15 @@ from scadbuddy.batches.queue import (
     INVALID_INPUT,
     PLAN_ACTIVITY,
 )
+from scadbuddy.core.heartbeat import heartbeating
 from scadbuddy.filament.component import FILAMENT
 from scadbuddy.print_library.component import PRINT_LIBRARY
 from scadbuddy.printers.component import PRINTERS
 from scadbuddy.render.read_budget import budget_of
+
+#: How often a file's step heartbeats while it works. It must stay well under Go's
+#: ``printbatch.FileHeartbeat``, the step's heartbeat timeout (#9573).
+FILE_HEARTBEAT_S = 10.0
 
 
 def queue_deps(state: AppState) -> QueueDeps:
@@ -94,7 +99,10 @@ def print_batch_activities(state: Callable[[], AppState]) -> list[Callable[..., 
     @activity.defn(name=FILE_ACTIVITY)
     async def print_batch_queue_file(raw: Any) -> dict[str, Any]:
         batch_id, position = _batch_id(raw), _position(raw)
-        return {"status": await queue_file(queue_deps(state()), batch_id, position)}
+        # Heartbeats from a task beside the step, so a library run's start that waits on
+        # its PrintRun's answer still tells Temporal the step is alive.
+        work = queue_file(queue_deps(state()), batch_id, position)
+        return {"status": await heartbeating(work, FILE_HEARTBEAT_S)}
 
     @activity.defn(name=FINISH_ACTIVITY)
     async def print_batch_finish(raw: Any) -> dict[str, Any]:

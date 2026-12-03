@@ -13,7 +13,7 @@ from typing import Final
 
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
-from temporalio.service import RPCError
+from temporalio.service import RPCError, RPCStatusCode
 
 PRINT_BATCH_WORKFLOW: Final = "PrintBatch"
 PLAN_ACTIVITY: Final = "print_batch_plan"
@@ -21,8 +21,14 @@ FILE_ACTIVITY: Final = "print_batch_queue_file"
 FINISH_ACTIVITY: Final = "print_batch_finish"
 #: An activity's failure type for an input no retry mends; Go's ``printbatch.InvalidInput``.
 INVALID_INPUT: Final = "invalid_input"
-#: How long a start or a describe may take before Temporal counts as out of reach.
+#: How long a start may take before Temporal counts as out of reach.
 CALL_TIMEOUT_S: Final = 10.0
+#: How long a describe may take before Temporal counts as out of reach. The dialog reads
+#: the batch every second while it follows a Queue all, so a hung Temporal holds each read
+#: for this long only (#9573).
+READ_TIMEOUT_S: Final = 2.0
+#: The pause before a failed describe is tried again, within ``READ_TIMEOUT_S``.
+READ_RETRY_S: Final = 0.2
 
 
 def queue_workflow_id(batch_id: str) -> str:
@@ -43,12 +49,28 @@ async def start_queue(client: Client, batch_id: str, *, queue: str, library_queu
         )
 
 
-async def queueing(client: Client, batch_id: str) -> bool:
-    """Whether the batch's Queue all runs. False when it never ran, or Temporal does not
-    answer: then nothing goes on sending its files either."""
+async def queue_state(client: Client, batch_id: str) -> bool | None:
+    """True while the batch's Queue all runs, False when it never ran or has ended, and
+    None when Temporal does not answer within ``READ_TIMEOUT_S``: then it may still run
+    (#9573). A describe that fails is tried again within that bound."""
+    handle = client.get_workflow_handle(queue_workflow_id(batch_id))
     try:
-        async with asyncio.timeout(CALL_TIMEOUT_S):
-            described = await client.get_workflow_handle(queue_workflow_id(batch_id)).describe()
-    except (RPCError, RuntimeError, TimeoutError, ConnectionError):
-        return False
-    return described.status == WorkflowExecutionStatus.RUNNING
+        async with asyncio.timeout(READ_TIMEOUT_S):
+            while True:
+                try:
+                    described = await handle.describe()
+                    return described.status == WorkflowExecutionStatus.RUNNING
+                except RPCError as error:
+                    if error.status == RPCStatusCode.NOT_FOUND:
+                        return False
+                except (RuntimeError, ConnectionError):
+                    pass
+                await asyncio.sleep(READ_RETRY_S)
+    except TimeoutError:
+        return None
+
+
+def queueing(state: bool | None) -> bool:
+    """What a batch read answers as ``queueing``: true while the Queue all runs, and while
+    Temporal cannot tell, so the dialog goes on following it and keeps Close (#9573)."""
+    return state is not False

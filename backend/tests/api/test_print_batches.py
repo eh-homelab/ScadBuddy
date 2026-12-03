@@ -35,7 +35,13 @@ from scadbuddy.bambuddy.print_run import (
 )
 from scadbuddy.bambuddy.runs import PrintRunError, PrintRunStore
 from scadbuddy.batches.component import PRINT_BATCHES
-from scadbuddy.batches.queue import FILE_ACTIVITY, FINISH_ACTIVITY, INVALID_INPUT, PLAN_ACTIVITY
+from scadbuddy.batches.queue import (
+    FILE_ACTIVITY,
+    FINISH_ACTIVITY,
+    INVALID_INPUT,
+    PLAN_ACTIVITY,
+    queue_state,
+)
 from scadbuddy.batches.store import (
     BatchChoice,
     BatchItem,
@@ -734,6 +740,54 @@ async def test_a_batch_following_a_pending_file_cannot_be_deleted(client: TestCl
     await store.record_outcome(batch["id"], 0, BatchOutcome(status="refused", detail="no"))
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 404
+
+
+@respx.mock
+def test_a_batch_whose_queue_all_runs_cannot_be_deleted(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9573: between two files no file is pending, but the workflow still has files to
+    send. A delete then would leave them unsent with no error: it is refused until the
+    workflow ends."""
+    gate, _started = _gated_starts(monkeypatch)
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    assert client.post(f"{BATCHES}/{batch['id']}/queue").status_code == 202
+
+    refused = client.delete(f"{BATCHES}/{batch['id']}")
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["type"] == print_batches.QUEUE_RUNNING_PROBLEM
+    gate.set()
+    done = settled(client, batch["id"])
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+
+
+def test_a_batch_whose_queue_all_temporal_cannot_describe_is_kept(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9573: when Temporal does not answer, the batch's Queue all may still run, so the
+    delete is refused and the read says it is queueing, so the dialog keeps following."""
+    batch = new_batch(client, 104)
+    real = queue_state
+
+    async def unknown(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(print_batches, "queue_state", unknown)
+
+    refused = client.delete(f"{BATCHES}/{batch['id']}")
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["type"] == print_batches.QUEUE_UNKNOWN_PROBLEM
+    assert client.get(f"{BATCHES}/{batch['id']}").json()["queueing"] is True
+    monkeypatch.setattr(print_batches, "queue_state", real)
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
 
 
 async def test_the_pending_batches_are_read_together(
