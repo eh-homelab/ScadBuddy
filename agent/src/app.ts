@@ -8,6 +8,7 @@ import type { Attachments } from './attachments/store.js'
 import { auditWrites, RefusalCoalescer } from './audit/writes.js'
 import type { CredentialRepo, SettingsRepo } from './credentials.js'
 import type { Resolver } from './http/egress.js'
+import { forwardLastEvent } from './http/lastEvent.js'
 import type { OriginPolicy } from './http/origins.js'
 import { type McpEndpointDeps, type McpHandle, mountMcp } from './mcp/http.js'
 import type { RemoteAddress } from './routes/guard.js'
@@ -156,6 +157,17 @@ function pluginVerb(method: string, path: string): string | undefined {
 
 export type { AiStatus } from './aiStatus.js'
 
+/**
+ * #8647 — the reads that answer with the API's realtime cursor (`http/lastEvent.ts`): those a page
+ * judges with `readAgain` at a subscription's confirmation. In each one's answer, what a bus event
+ * announces comes only from backend calls made while it serves the request; the rest is code that
+ * changes only on a deploy, or state of this pod that no event announces (the capabilities
+ * tree's load check, `plugins/packages/install.ts` `packageLoadCheck`, keyed by the pins it reads
+ * each time). A read that holds in memory what an event announces stays out: the cursor would
+ * vouch for it.
+ */
+export const CURSOR_ROUTES: readonly string[] = ['/api/v1/ai/plugin-packages', '/api/v1/ai/capabilities']
+
 /** The response header naming the service (see the module comment). */
 export const SERVICE_HEADER = 'X-ScadBuddy-Service'
 
@@ -230,6 +242,8 @@ export function createApp(deps: AppDeps): AgentApp {
   // signed-in person whose session cookie it carries, else the anonymous browser user.
   // Before the route groups, so every one of them reads it through `browserUser(c)`.
   app.use('/api/v1/ai/*', personSessions(deps.browserSessions, deps.authMode ?? 'off'))
+  // After the session lookup, so only the route's own reads count toward its cursor.
+  app.on('GET', [...CURSOR_ROUTES], forwardLastEvent())
 
   const shutdown = new AbortController()
   for (const { route } of ROUTES) route.register(app, deps, shutdown.signal)

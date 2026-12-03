@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import type { Middleware } from 'openapi-fetch'
+import { backendCallStarted } from '../http/lastEvent.js'
 import { backendNotUp } from './backendUp.js'
 
 // #4975 phase 4 (spec 2026-11-01 §7.1, §7.2): the agent's service credential on every call
@@ -243,7 +244,8 @@ function abortOf(signal: AbortSignal | undefined): { promise: Promise<undefined>
  * `fetchImpl` with the bearer added to requests under `baseUrl` (the backend) only, so a
  * presigned transfer URL elsewhere never sees it. A 401 drops that token, so the next
  * request carries a fresh one; the refused request is not sent again (a write might run twice).
- * A request to the backend follows no redirect (#7180).
+ * A request to the backend follows no redirect (#7180). Each backend call's answer is counted
+ * toward an opted-in route's cursor (`http/lastEvent.ts`, #8647).
  */
 export function withServiceCredential(fetchImpl: typeof fetch, credential: CredentialSource, baseUrl: string): typeof fetch {
   const base = baseUrl.replace(/\/+$/, '') + '/'
@@ -256,10 +258,17 @@ export function withServiceCredential(fetchImpl: typeof fetch, credential: Crede
     const backendInit: RequestInit = { ...init, redirect: 'error' }
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
     const token = await (credential.untilCurrent?.(signal ?? undefined) ?? credential.current())
-    if (token === undefined) return fetchImpl(input, backendInit)
+    if (token === undefined) {
+      const answered = backendCallStarted()
+      const response = await fetchImpl(input, backendInit)
+      answered(response)
+      return response
+    }
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
     if (!headers.has('authorization')) headers.set('authorization', `Bearer ${token}`)
+    const answered = backendCallStarted()
     const response = await fetchImpl(input, { ...backendInit, headers })
+    answered(response)
     if (response.status === 401 && headers.get('authorization') === `Bearer ${token}`) credential.invalidate(token)
     return response
   }
@@ -270,8 +279,11 @@ export function withServiceCredential(fetchImpl: typeof fetch, credential: Crede
  * of `untilCurrent`, which the request's signal ends); a 401 drops it.
  */
 export function serviceCredentialMiddleware(credential: CredentialSource): Middleware {
+  // Each call's cursor, for an opted-in route's scope (http/lastEvent.ts, #8647).
+  const calls = new WeakMap<Request, (response: Response) => void>()
   return {
     async onRequest({ request }) {
+      calls.set(request, backendCallStarted())
       const token = await (credential.untilCurrent?.(request.signal) ?? credential.current())
       if (token !== undefined && !request.headers.has('authorization')) {
         request.headers.set('authorization', `Bearer ${token}`)
@@ -279,6 +291,7 @@ export function serviceCredentialMiddleware(credential: CredentialSource): Middl
       return request
     },
     onResponse({ request, response }) {
+      calls.get(request)?.(response)
       const sent = request.headers.get('authorization')
       if (response.status === 401 && sent?.startsWith('Bearer sbsvc_')) credential.invalidate(sent.slice('Bearer '.length))
       return undefined

@@ -11,6 +11,7 @@
  */
 import type { Omitted } from './capabilities'
 import { ApiError, command } from './client'
+import { trackRequest } from '../lib/readCursor'
 import { fetchNotingSignedOut } from '../lib/signedOut'
 
 export type RiskTier = 'read' | 'write' | 'outward'
@@ -295,14 +296,24 @@ export type PackageInstall =
 export const AI_BASE = '/api/v1/ai'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetchNotingSignedOut(`${AI_BASE}${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      ...init?.headers,
-    },
-  })
+  // What the answer saw of the event bus, for the read this request is part of (#1039): the
+  // agent forwards the API's cursor on the reads a page confirms (agent `http/lastEvent.ts`, #8647).
+  const answered = trackRequest()
+  let response: Response
+  try {
+    response = await fetchNotingSignedOut(`${AI_BASE}${path}`, {
+      ...init,
+      headers: {
+        Accept: 'application/json',
+        ...(init?.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...init?.headers,
+      },
+    })
+  } catch (cause) {
+    answered(undefined)
+    throw cause
+  }
+  answered(response.headers)
   if (!response.ok) {
     let body: { detail?: string; problems?: unknown } = {}
     try {

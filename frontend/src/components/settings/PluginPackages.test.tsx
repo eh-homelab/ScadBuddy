@@ -4,11 +4,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { isUserOnly } from '../../agent/dom'
 import { aiPlugins } from '../../api/aiPlugins'
 import { aiCapabilities } from '../../api/capabilities'
-import { BUILT_IN_ANSWER, seedHostedPackage, seedStoredPackage, GREETER_V1, GREETER_V2, MOVED_URL, RESERVED_PROBLEMS, SHELL, SHELL_PROBLEMS } from '../../mocks/aiPlugins'
+import { BUILT_IN_ANSWER, seedHostedPackage, seedStoredPackage, setPackageEnabled, GREETER_V1, GREETER_V2, MOVED_URL, RESERVED_PROBLEMS, SHELL, SHELL_PROBLEMS } from '../../mocks/aiPlugins'
 import { GREETER_SKILL, LONG_CHANGELOG, PREVIEW_CHARS } from '../../mocks/features/pluginPackageFiles'
 import { setPackageChecking, setPackageProblem } from '../../mocks/features/capabilities'
-import { emitRealtime } from '../../mocks/realtime'
+import { emitRealtime, realtimeLink } from '../../mocks/realtime'
 import { server } from '../../mocks/server'
+import { CURSOR_HEADER } from '../../lib/readCursor'
 import { accessName, choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { PluginPackagesPanel } from './PluginPackages'
@@ -393,6 +394,102 @@ describe('PluginPackagesPanel', () => {
 
     const card = await screen.findByRole('listitem', { name: 'Plugin package greeter' })
     expect(await within(card).findByLabelText('Pending re-pin')).toBeInTheDocument()
+  })
+
+  /**
+   * The confirmation of the packages topic, held until `confirm()`, carrying `last`; and each
+   * `cursors` path answered with that cursor (the agent forwards the API's, #8647).
+   */
+  const INNER = 'x-test-inner'
+  function confirmedAt(last: string, cursors: Record<string, string>) {
+    let confirm: () => void = () => {}
+    const confirmed = new Promise<void>((resolve) => (confirm = resolve))
+    server.use(
+      ...Object.entries(cursors).map(([path, cursor]) =>
+        http.get(path, async ({ request }) => {
+          // The mock's own answer, read past this handler (it then falls through to the mock).
+          if (request.headers.has(INNER)) return undefined
+          const real = await fetch(request.url, { headers: { [INNER]: '1' } })
+          return HttpResponse.json((await real.json()) as JsonBodyType, { status: real.status, headers: { [CURSOR_HEADER]: cursor } })
+        }),
+      ),
+      realtimeLink.addEventListener('connection', ({ client }) => {
+        client.addEventListener('message', (message) => {
+          const frame = JSON.parse(String(message.data)) as { type: string; topics?: string[] }
+          if (frame.type !== 'subscribe') return
+          message.stopImmediatePropagation()
+          void confirmed.then(() => client.send(JSON.stringify({ type: 'subscribed', topics: frame.topics ?? [], last })))
+        })
+      }),
+    )
+    return confirm
+  }
+
+  it('reads the list and the tree once when both saw the confirmation\'s last event (#8647, #8642)', async () => {
+    seedStoredPackage('greeter')
+    // The pin's first check settles here, so no poll reads the tree again on its own.
+    await aiCapabilities.list()
+    const confirm = confirmedAt('ev-5', { '/api/v1/ai/plugin-packages': 'ev-5', '/api/v1/ai/capabilities': 'ev-5' })
+    const reads: string[] = []
+    const onRequest = ({ request }: { request: Request }) => {
+      const path = new URL(request.url).pathname
+      // The handlers above fetch the mocks' own answer: count only the page's reads.
+      if (request.headers.has(INNER)) return
+      if (path === '/api/v1/ai/plugin-packages' || path === '/api/v1/ai/capabilities') reads.push(path)
+    }
+    server.events.on('request:start', onRequest)
+    try {
+      renderPage(<PluginPackagesPanel />)
+      await screen.findByRole('listitem', { name: 'Plugin package greeter' })
+      await waitFor(() => expect(reads).toHaveLength(2))
+      confirm()
+      // Long enough for a confirmation's read again to have started.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+      expect(reads.filter((p) => p === '/api/v1/ai/capabilities')).toHaveLength(1)
+      expect(reads.filter((p) => p === '/api/v1/ai/plugin-packages')).toHaveLength(1)
+    } finally {
+      server.events.removeListener('request:start', onRequest)
+    }
+  })
+
+  it('reads the tree again when only the list saw a change made between their first reads (#8647)', async () => {
+    seedStoredPackage('greeter')
+    await aiCapabilities.list()
+    let treeAnswered: () => void = () => {}
+    const answered = new Promise<void>((resolve) => (treeAnswered = resolve))
+    const onResponse = ({ request }: { request: Request }) => {
+      if (new URL(request.url).pathname === '/api/v1/ai/capabilities') treeAnswered()
+    }
+    server.events.on('response:mocked', onResponse)
+    // The list's first read is held until the tree's has answered and the switch has changed;
+    // it then answers with the confirmation's last event. The tree's answers carry no cursor.
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const confirm = confirmedAt('ev-5', {})
+    server.use(
+      http.get(
+        '/api/v1/ai/plugin-packages',
+        async ({ request }) => {
+          await held
+          return HttpResponse.json((await (await fetch(request.url)).json()) as JsonBodyType, { headers: { [CURSOR_HEADER]: 'ev-5' } })
+        },
+        { once: true },
+      ),
+    )
+    try {
+      renderPage(<PluginPackagesPanel />)
+      await answered
+      setPackageEnabled('greeter', false)
+      release()
+      const card = await screen.findByRole('listitem', { name: 'Plugin package greeter' })
+      // The tree still shows the switch as its first read saw it.
+      expect(within(card).getByText('Enabled', { selector: '[data-slot="badge"]' })).toBeInTheDocument()
+
+      confirm()
+      expect(await within(card).findByText('Approved, disabled')).toBeInTheDocument()
+    } finally {
+      server.events.removeListener('response:mocked', onResponse)
+    }
   })
 
   it('keeps a package stored under a built-in name marked not loaded, saying why, and removable', async () => {
