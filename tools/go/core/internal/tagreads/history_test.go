@@ -155,6 +155,13 @@ func TestATagsReadsAreListedNewestFirstAndOneReadHasItsFields(t *testing.T) {
 		t.Errorf("page: %d %s", status, body)
 	}
 
+	// #9530: a before that names a read of another tag lists nothing.
+	other := h.readWithDecoded(h.newTag(), "")
+	status, body, _ = get("/api/v1/filament/tags/" + tag + "/reads?before=" + other)
+	if page := decodeJSON(t, body)["reads"].([]any); status != http.StatusOK || len(page) != 0 {
+		t.Errorf("before another tag's read: %d %s", status, body)
+	}
+
 	// One read: its decoded fields too.
 	id := older["id"].(string)
 	status, body, _ = get("/api/v1/filament/tag-reads/" + id)
@@ -168,6 +175,10 @@ func TestATagsReadsAreListedNewestFirstAndOneReadHasItsFields(t *testing.T) {
 	if status != http.StatusOK || string(body) != string(photo) || header.Get("Content-Type") != "image/jpeg" ||
 		header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Errorf("image: %d %q %v", status, body, header)
+	}
+	// #9530: who may see the photo depends on who is signed in, so no cache keeps it.
+	if got := header.Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("image Cache-Control %q", got)
 	}
 
 	// Its raw dump: the UID and the data blocks, never a key trailer.
