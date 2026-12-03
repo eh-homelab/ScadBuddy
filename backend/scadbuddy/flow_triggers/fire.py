@@ -152,7 +152,7 @@ class TriggerFires:
             return "skipped", reason
         if flows.client is None:
             return "failed", "flows are unavailable"
-        if problems := await check_script(definition.script, definition.inputs_schema):
+        if problems := await check_script(definition.script, definition.inputs_schema, stored=True):
             return "failed", "the flow no longer type-checks: " + problems[0].message
         try:
             inputs = resolve_inputs(definition.inputs_schema, trigger.inputs)
