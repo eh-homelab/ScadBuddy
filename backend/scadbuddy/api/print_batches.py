@@ -29,7 +29,7 @@ from scadbuddy.api.operations import MAY_HAVE_STARTED, temporal_unavailable
 from scadbuddy.bambuddy.print_run import DISAGREEING_PRINTER_PROBLEM
 from scadbuddy.bambuddy.runs import PrintRun, PrintRunStore
 from scadbuddy.batches.component import PrintBatchesDep
-from scadbuddy.batches.queue import queueing, start_queue
+from scadbuddy.batches.queue import queue_state, queueing, start_queue
 from scadbuddy.batches.store import (
     BatchChoice,
     BatchItem,
@@ -185,7 +185,8 @@ async def get_batch(
 ) -> PrintBatch:
     # A read keeps the batch from the prune, as a change does (#2718 review).
     batch = await _read_runs(batches, runs.store, await _batch(batches, batch_id, touch=True))
-    return batch.model_copy(update={"queueing": await queueing(runs.client, batch_id)})
+    state = await queue_state(runs.client, batch_id)
+    return batch.model_copy(update={"queueing": queueing(state)})
 
 
 @router.put("/{batch_id}/step", response_model=PrintBatch, summary="The step a batch print shows")
@@ -493,11 +494,34 @@ def batch_request_id(batch_id: str, item: BatchItem, attempt: int = 0) -> str:
     return f"batch:{batch_id}:{item.position}:{digest}{retry}"
 
 
+QUEUE_RUNNING_PROBLEM = "https://scadbuddy.dev/problems/batch-queue-running"
+QUEUE_UNKNOWN_PROBLEM = "https://scadbuddy.dev/problems/batch-queue-unknown"
+
+
 @router.delete("/{batch_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Drop a batch print")
-async def delete_batch(batch_id: BatchIdPath, batches: PrintBatchesDep) -> None:
+async def delete_batch(batch_id: BatchIdPath, batches: PrintBatchesDep, runs: PrintRunsDep) -> None:
     """Forgets the batch. Nothing it queued is touched: that is Bambuddy's queue. One
     with a file still being checked is kept, 409: it is what follows that file's run, so
-    a new batch does not send it again (#3798)."""
+    a new batch does not send it again (#3798). One whose Queue all runs is kept too,
+    409, and so is one whose Queue all Temporal cannot describe: the workflow would find
+    the batch gone and send none of its remaining files (#9573)."""
+    await _batch(batches, batch_id)
+    state = await queue_state(runs.client, batch_id)
+    if state is True:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "Queue all is still sending this batch print's files, so the batch is kept."
+            " Delete it once Queue all has ended.",
+            type_=QUEUE_RUNNING_PROBLEM,
+        )
+    if state is None:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "ScadBuddy's background service did not answer, so it cannot tell whether"
+            " Queue all is still sending this batch print's files. The batch is kept; try"
+            " again later.",
+            type_=QUEUE_UNKNOWN_PROBLEM,
+        )
     deleted = await batches.delete(batch_id)
     if deleted == "missing":
         raise ApiError(status.HTTP_404_NOT_FOUND, "There is no such batch print.")
