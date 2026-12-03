@@ -345,7 +345,7 @@ func (s *Reads) readImage(r *http.Request) (any, error) {
 		return nil, noImage
 	}
 	mediaType := one.Image.MediaType
-	headers := map[string]string{"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400, immutable"}
+	headers := map[string]string{"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"}
 	if !imageTypePattern.MatchString(mediaType) {
 		mediaType = "application/octet-stream"
 		headers["Content-Disposition"] = "attachment"
