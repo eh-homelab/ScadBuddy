@@ -581,6 +581,34 @@ async def test_a_run_waiting_for_a_cleared_plate_says_so() -> None:
     ]
 
 
+async def test_a_run_waiting_for_a_cleared_plate_offers_no_clear_while_the_printer_prints() -> None:
+    """A run queued on a busy printer waits for a clear once that print ended. When
+    someone starts another print meanwhile, the plate holds it: the controls offer no
+    clear, and the run says it waits for the print the printer runs."""
+    theirs = LanStarted(subtask_name="theirs", started_at=at())
+    result = PrintRunResult(
+        library_file_id=41,
+        copies=1,
+        path="native",
+        lan_waiting=[1],
+        lan_queued=LanQueued(state="RUNNING", job=theirs, place=1),
+        lan_awaiting_clear=True,
+    )
+    running = ({"subtask_name": "another", "gcode_state": "RUNNING"}, at(seconds=10))
+    progress = await _lan(_run(result), running).read("o" * 32)
+    assert progress is not None and progress.lan_run is not None
+    assert not progress.lan_run.awaiting_clear
+    assert progress.lan_run.queued_for_print
+    assert [copy.waiting_reason for copy in progress.copies_detail] == [
+        QUEUED_BUSY.format(printer="H2C")
+    ]
+    # Once that print ends, the clear is offered again.
+    finished = ({"subtask_name": "another", "gcode_state": "FINISH"}, at(seconds=10))
+    progress = await _lan(_run(result), finished).read("o" * 32)
+    assert progress is not None and progress.lan_run is not None
+    assert progress.lan_run.awaiting_clear
+
+
 async def test_a_run_whose_plate_was_said_clear_says_the_next_print_starts() -> None:
     """#9155: once the plate is said clear, the next print is starting: the controls
     offer no clear, and a queued run's next print no longer says it waits for one."""
@@ -742,7 +770,7 @@ async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls(
         QUEUED_PLATE.format(printer="H2C")
     ]
     clear = result.model_copy(update={"lan_awaiting_clear": True})
-    progress = await _lan(_run(clear), value).read("o" * 32)
+    progress = await _lan(_run(clear), ended).read("o" * 32)
     assert progress is not None and progress.lan_run is not None
     assert progress.lan_run.awaiting_clear
     assert [copy.waiting_reason for copy in progress.copies_detail] == [

@@ -338,7 +338,9 @@ def lan_control(
     print while the printer prints one, whatever it was queued behind, and not once it has
     ended (#6871); with no state read, the job the run was queued behind says so.
     ``idle`` (`idle_now`) marks a queued run whose printer reads idle, whose plate may
-    still hold the print before."""
+    still hold the print before. A run that waits for a cleared plate while the printer
+    prints (a print started on the printer or in Bambuddy meanwhile) is not offered the
+    clear: the plate holds that print until it ends."""
     result = run.result
     if run.status != "succeeded" or result is None or result.path != "native":
         return None
@@ -348,7 +350,7 @@ def lan_control(
     return LanRunControl(
         run_id=run.id,
         waiting=len(result.lan_waiting),
-        awaiting_clear=result.lan_awaiting_clear,
+        awaiting_clear=result.lan_awaiting_clear and printing is not True,
         queued=result.lan_queued is not None,
         queued_for_print=result.lan_queued is not None
         and (printing is True or (printing is None and result.lan_queued.job is not None)),
@@ -439,7 +441,7 @@ class LanProgress:
             reasons[0] = AWAITING_TRAY_READ.format(printer=name or "the printer")
         elif reasons and result.lan_clear_said:
             reasons[0] = STARTING_NEXT.format(printer=name or "the printer")
-        elif reasons and result.lan_awaiting_clear:
+        elif reasons and control is not None and control.awaiting_clear:
             reasons[0] = AWAITING_CLEAR.format(printer=name or "the printer")
         elif reasons and control is not None and control.queued_for_print:
             reasons[0] = QUEUED_BUSY.format(printer=name or "the printer")
