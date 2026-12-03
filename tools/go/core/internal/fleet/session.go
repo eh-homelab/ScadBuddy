@@ -268,22 +268,42 @@ func credentialOf(id, name, kind, last4 *string) *credentialInfo {
 	return c
 }
 
-// rotationsOf is up to hostRotationsMax rotations of a machine's config dir, the latest first,
-// each with the session's check result, and whether more wait.
-func (f *Files) rotationsOf(ctx context.Context, session, machine, configDir string) ([]hostRotation, bool, error) {
-	rows, err := f.Pool.Query(ctx, `SELECT r.id::text, r.rotated_at, r.reason, r.verified_at, r.sessions,
-			r.remote_control, r.created_at, fc.id, fc.name, fc.kind, fc.last4, tc.id, tc.name, tc.kind, tc.last4
-		FROM fleet_rotations r
-		`+fleetCredential("fc", "r.from_credential_id")+`
-		`+fleetCredential("tc", "r.to_credential_id")+`
-		WHERE r.machine_id = $1 AND r.config_dir = $2
-		ORDER BY r.rotated_at DESC, r.id DESC LIMIT $3`, machine, configDir, hostRotationsMax+1)
+// hostRotationRow is a rotation and the index of the host whose config dir it rotated.
+type hostRotationRow struct {
+	host     int
+	rotation hostRotation
+}
+
+// fillRotations sets each host's Rotations, up to hostRotationsMax of its machine's config dir, the
+// latest first, each with the session's check result, and RotationsMore when older ones wait. One
+// query reads every host's rotations: hostRotationsMax+1 per host, the extra row only for RotationsMore.
+func (f *Files) fillRotations(ctx context.Context, session string, hosts []hostRow) error {
+	machines, dirs := make([]string, len(hosts)), make([]string, len(hosts))
+	for i := range hosts {
+		machines[i], dirs[i] = hosts[i].MachineID, hosts[i].ConfigDir
+		hosts[i].Rotations = []hostRotation{}
+	}
+	rows, err := f.Pool.Query(ctx, `SELECT h.i - 1, x.id::text, x.rotated_at, x.reason, x.verified_at, x.sessions,
+			x.remote_control, x.created_at, x.fc_id, x.fc_name, x.fc_kind, x.fc_last4,
+			x.tc_id, x.tc_name, x.tc_kind, x.tc_last4
+		FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS h(machine_id, config_dir, i)
+		CROSS JOIN LATERAL (
+			SELECT r.id, r.rotated_at, r.reason, r.verified_at, r.sessions, r.remote_control, r.created_at,
+				fc.id AS fc_id, fc.name AS fc_name, fc.kind AS fc_kind, fc.last4 AS fc_last4,
+				tc.id AS tc_id, tc.name AS tc_name, tc.kind AS tc_kind, tc.last4 AS tc_last4
+			FROM fleet_rotations r
+			`+fleetCredential("fc", "r.from_credential_id")+`
+			`+fleetCredential("tc", "r.to_credential_id")+`
+			WHERE r.machine_id = h.machine_id AND r.config_dir = h.config_dir
+			ORDER BY r.rotated_at DESC, r.id DESC LIMIT $3) x
+		ORDER BY h.i, x.rotated_at DESC, x.id DESC`, machines, dirs, hostRotationsMax+1)
 	if err != nil {
-		return nil, false, err
+		return err
 	}
 	now := time.Now()
-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (hostRotation, error) {
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (hostRotationRow, error) {
 		var (
+			at                    hostRotationRow
 			o                     hostRotation
 			rotated, created      time.Time
 			verified              *time.Time
@@ -291,19 +311,19 @@ func (f *Files) rotationsOf(ctx context.Context, session, machine, configDir str
 			fID, fName, fKind, f4 *string
 			tID, tName, tKind, t4 *string
 		)
-		if err := row.Scan(&o.ID, &rotated, &o.Reason, &verified, &raw, &control, &created,
+		if err := row.Scan(&at.host, &o.ID, &rotated, &o.Reason, &verified, &raw, &control, &created,
 			&fID, &fName, &fKind, &f4, &tID, &tName, &tKind, &t4); err != nil {
-			return o, err
+			return at, err
 		}
 		o.RotatedAt, o.VerifiedAt = crud.Time(rotated), crud.TimeOf(verified)
 		o.FromCredential, o.ToCredential = credentialOf(fID, fName, fKind, f4), credentialOf(tID, tName, tKind, t4)
 		closed, err := CloseStale(raw, created, now)
 		if err != nil {
-			return o, err
+			return at, err
 		}
 		var told []toldSession
 		if err := json.Unmarshal(closed, &told); err != nil {
-			return o, err
+			return at, err
 		}
 		for i := range told {
 			if told[i].SessionID == session {
@@ -313,7 +333,7 @@ func (f *Files) rotationsOf(ctx context.Context, session, machine, configDir str
 		}
 		var controls []controlResult
 		if err := json.Unmarshal(control, &controls); err != nil {
-			return o, err
+			return at, err
 		}
 		for i := range controls {
 			if controls[i].SessionID == session {
@@ -321,19 +341,21 @@ func (f *Files) rotationsOf(ctx context.Context, session, machine, configDir str
 				break
 			}
 		}
-		return o, nil
+		at.rotation = o
+		return at, nil
 	})
 	if err != nil {
-		return nil, false, err
+		return err
 	}
-	more := len(list) > hostRotationsMax
-	if more {
-		list = list[:hostRotationsMax]
+	for _, at := range list {
+		h := &hosts[at.host]
+		if len(h.Rotations) == hostRotationsMax {
+			h.RotationsMore = true
+			continue
+		}
+		h.Rotations = append(h.Rotations, at.rotation)
 	}
-	if list == nil {
-		list = []hostRotation{}
-	}
-	return list, more, nil
+	return nil
 }
 
 // touches is what the session touched (the latest first), the references it named, and where
@@ -412,11 +434,8 @@ func (f *Files) touches(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for i := range hosts {
-		hosts[i].Rotations, hosts[i].RotationsMore, err = f.rotationsOf(ctx, session, hosts[i].MachineID, hosts[i].ConfigDir)
-		if err != nil {
-			return nil, err
-		}
+	if err := f.fillRotations(ctx, session, hosts); err != nil {
+		return nil, err
 	}
 	if touches == nil {
 		touches = []touchRow{}
