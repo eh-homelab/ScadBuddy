@@ -67,10 +67,16 @@ const propertyString = (max: number) =>
   z.string().refine(codePoints(max), `up to ${max} characters`).refine(noNul, 'no U+0000')
 const propertyValue = z.union([propertyString(2000), z.number().finite(), z.boolean(), z.array(propertyString(500)).max(50)])
 
+const propertyRecord = z.record(z.string().regex(PROPERTY_KEY, 'a key is `^[a-z][a-z0-9_]{0,63}$`'), propertyValue.nullable())
+
 /** A properties patch: each key to its new value, `null` removes it. */
-export const propertySet = z
-  .record(z.string().regex(PROPERTY_KEY, 'a key is `^[a-z][a-z0-9_]{0,63}$`'), propertyValue.nullable())
-  .refine((set) => Object.keys(set).length > 0 && Object.keys(set).length <= MAX_KEYS, `give 1 to ${MAX_KEYS} keys`)
+export const propertySet = propertyRecord.refine((set) => Object.keys(set).length > 0 && Object.keys(set).length <= MAX_KEYS, `give 1 to ${MAX_KEYS} keys`)
+
+/** `entity_property_set`'s `set`: an empty object is no `set`, so a call with only `detail` works (#9533). */
+const optionalPropertySet = propertyRecord
+  .refine((set) => Object.keys(set).length <= MAX_KEYS, `give at most ${MAX_KEYS} keys`)
+  .transform((set) => (Object.keys(set).length > 0 ? set : undefined))
+  .optional()
 
 export type PropertySet = z.infer<typeof propertySet>
 
@@ -511,7 +517,7 @@ export const entityTools = [
       "Answers the entity's properties. Writes ScadBuddy only.",
     input: z.object({
       entity,
-      set: propertySet.optional().describe('Each key to its new value; `null` removes the key'),
+      set: optionalPropertySet.describe('Each key to its new value; `null` removes the key; `{}` is no `set`'),
       detail: propertyDetail.optional().describe("Each key to its value's unit, test method and basis"),
     }),
     risk: 'write',

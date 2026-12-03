@@ -590,6 +590,13 @@ describe('the filament mocks', () => {
     expect([again.added, again.kept, again.unchanged]).toEqual([0, 1, 1])
   })
 
+  it('keeps a colour’s basis when its own hex is sent again with no basis, as `catalog.py` `update` does (#9533)', async () => {
+    const jade = (await listCatalog('colours')).find((row) => row.name === 'Jade White')!
+    expect(jade.rgba_basis).toBe('official')
+    expect(await upsertCatalog('colours', { rgba: jade.rgba }, jade.id)).toMatchObject({ rgba: jade.rgba, rgba_basis: 'official' })
+    expect(await upsertCatalog('colours', { rgba: '#F4F4F0FF' }, jade.id)).toMatchObject({ rgba: '#F4F4F0FF', rgba_basis: 'approximate' })
+  })
+
   it('keeps a colour unique per manufacturer, name and material, as `filament_colours_name` does', async () => {
     const black = { name: 'Black', rgba: '#000000FF', sort_order: 0 }
     expect(await upsertCatalog('colours', { ...black, manufacturer: 'Bambu Lab' })).toMatchObject({ name: 'Black' })
