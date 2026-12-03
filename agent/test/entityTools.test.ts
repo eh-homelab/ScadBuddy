@@ -453,9 +453,24 @@ describe('entity property tools', () => {
     expect(() => tool('entity_property_set').parse({ entity: TYPE, detail: { td: { colour: 'x' } } })).toThrow()
   })
 
-  it('refuses a bad key or an empty set before it sends anything', () => {
+  it('takes an empty `set` beside a `detail` as no `set` (#9533)', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.patch(`${base(TYPE)}/properties`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ properties: [] })
+      }),
+    )
+    const detail = { td: { unit: 'mm', method: null, basis: 'measured' } }
+    await runTool(tool('entity_property_set'), { entity: TYPE, set: {}, detail }, ctx())
+    expect(bodies).toEqual([{ detail }])
+    await expect(tool('entity_property_set').execute({ entity: TYPE, set: {} }, ctx())).rejects.toThrow('`set`, `detail` or both')
+    expect(bodies).toHaveLength(1)
+  })
+
+  it('refuses a bad key or too many keys before it sends anything', () => {
     expect(() => tool('entity_property_set').parse({ entity: TYPE, set: { 'Bad-Key': 'x' } })).toThrow()
-    expect(() => tool('entity_property_set').parse({ entity: TYPE, set: {} })).toThrow()
+    expect(() => tool('entity_property_set').parse({ entity: TYPE, set: Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`k${i}`, 1])) })).toThrow()
     expect(() => tool('entity_property_set').parse({ entity: TYPE, set: { td: 1.8, ok: true, lot: 'L1', gtins: ['a'], gone: null } })).not.toThrow()
   })
 

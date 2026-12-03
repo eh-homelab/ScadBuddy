@@ -2647,11 +2647,12 @@ export const handlers = [
     // A copy of the backend's `_SYNCED_VALUES` (`backend/scadbuddy/filament/catalog.py`).
     const values = ['name', 'manufacturer', 'rgba', 'rgba_basis', 'material_name', 'material_id', 'extra_colours', 'effect_id']
     if (kind === 'colours' && values.some((field) => field in body)) (next as unknown as { synced_at: string | null }).synced_at = null
-    // #8070 `catalog.py` `update`: a new hex with no basis is approximate; a correction keeps the maker's hex.
+    // #8070 `catalog.py` `update`: a new hex with no basis is approximate, and the row's own hex
+    // sent again keeps its basis; a correction keeps the maker's hex.
     if (kind === 'colours' && 'rgba' in body) {
       const was = rows[at] as unknown as S['Colour']
       const colour = next as unknown as S['Colour']
-      if (!('rgba_basis' in body)) colour.rgba_basis = 'approximate'
+      if (!('rgba_basis' in body)) colour.rgba_basis = was.rgba === colour.rgba ? was.rgba_basis : 'approximate'
       else if (body.rgba_basis === 'corrected' && !('vendor_rgba' in body) && !was.vendor_rgba && was.rgba !== colour.rgba) colour.vendor_rgba = was.rgba
     }
     // #7280 D6: a person's weight is `person` unless it says `placeholder`.
