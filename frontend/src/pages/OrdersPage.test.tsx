@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { useLocation } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import { resetMockState } from '../mocks/handlers'
@@ -30,6 +30,15 @@ const search = (user: UserEvent, text: string) => addToQueryBox(user, 'Search or
 function Location() {
   const location = useLocation()
   return <output data-testid="location">{`${location.pathname}${location.search}`}</output>
+}
+
+function Back() {
+  const navigate = useNavigate()
+  return (
+    <button type="button" onClick={() => navigate(-1)}>
+      Go back
+    </button>
+  )
 }
 
 describe('OrdersPage (#4249)', () => {
@@ -105,6 +114,26 @@ describe('OrdersPage (#4249)', () => {
     await user.click(screen.getByRole('button', { name: 'Show all' }))
     expect(screen.getByTestId('location')).toHaveTextContent(/\/orders$/)
     expect(screen.getByRole('combobox', { name: 'Search orders' })).toHaveValue('')
+  })
+
+  it('shows the earlier query in the box after Back from a picked value (#9487)', async () => {
+    const { user } = renderPage(
+      <>
+        <OrdersPage />
+        <Location />
+        <Back />
+      </>,
+      { route: '/orders' },
+    )
+    await screen.findByTestId(`order-row-${ORDER_ACCEPTED}`)
+    await search(user, 'status:')
+    await user.click(await screen.findByRole('option', { name: /^Draft/ }))
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/orders?status=draft'))
+    await waitFor(() => expect(screen.queryByTestId(`order-row-${ORDER_ACCEPTED}`)).toBeNull())
+    await user.click(screen.getByRole('button', { name: 'Go back' }))
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/\/orders$/))
+    expect(screen.getByRole('combobox', { name: 'Search orders' })).toHaveValue('')
+    expect(await screen.findByTestId(`order-row-${ORDER_ACCEPTED}`)).toBeInTheDocument()
   })
 
   it('filters nothing on a customer value that is still being typed (#9487)', async () => {
