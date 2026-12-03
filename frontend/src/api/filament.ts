@@ -415,9 +415,20 @@ export const unbindTag = (tagId: string, reason: 'unbound' | 'cleared' = 'unboun
 /** The spool's effective presets: its own rows (`overridden`) and its type's for the keys it has none for. */
 export const getSpoolPresets = (id: string) => request<EffectivePreset[]>(`${BASE}/spools/${seg(id)}/presets`)
 
-/** Replaces the spool's own presets; the answer is its effective set. */
-export const setSpoolPresets = (id: string, rows: PresetInput[]) =>
-  request<EffectivePreset[]>(`${BASE}/spools/${seg(id)}/presets`, json('PUT', rows))
+/** `getSpoolPresets` with the `ETag` that names the spool's own rows, for `setSpoolPresets`' `ifMatch` (#9225). */
+export async function readSpoolPresets(id: string): Promise<{ rows: EffectivePreset[]; version: string | null }> {
+  const response = await requestRaw(`${BASE}/spools/${seg(id)}/presets`, { headers: { Accept: 'application/json' } })
+  return { rows: (await response.json()) as EffectivePreset[], version: response.headers.get('ETag') }
+}
+
+/**
+ * Replaces the spool's own presets; the answer is its effective set. With `ifMatch` (a
+ * `readSpoolPresets` version), a change since that read is a 412 `presets_changed` (#9225).
+ */
+export const setSpoolPresets = (id: string, rows: PresetInput[], ifMatch?: string | null) => {
+  const init = json('PUT', rows)
+  return request<EffectivePreset[]>(`${BASE}/spools/${seg(id)}/presets`, ifMatch ? { ...init, headers: { 'If-Match': ifMatch } } : init)
+}
 
 /** Replaces the spool's own K values; the answer is its effective set. */
 export const setSpoolKValues = (id: string, rows: KValueInput[]) =>

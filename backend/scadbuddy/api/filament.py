@@ -36,7 +36,7 @@ from functools import partial
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, Header, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
 from psycopg import errors as pg_errors
@@ -194,6 +194,7 @@ from scadbuddy.filament.spools import (
     NoBelowLabelError,
     NoEmptyWeightError,
     OverrideKindError,
+    PresetsChangedError,
     ReadingBelowEmptyError,
     ResetBeforeLinkError,
     SpoolBambuddyLinkedError,
@@ -205,6 +206,7 @@ from scadbuddy.filament.spools import (
     SpoolUnitLockedError,
     TagKeysClashError,
     TagUnnamedError,
+    presets_version,
 )
 from scadbuddy.filament.tdfp import CREATE_WAIT, SEARCH_WAIT, Tdfp, tdfp
 from scadbuddy.filament.types import (
@@ -1892,13 +1894,17 @@ async def unbind_tag(
     description=(
         "The presets the spool prints with: one slicer filament per printer model and "
         "nozzle diameter, the spool's own row for a key over its type's (`overridden` is "
-        "true for the spool's own). 404 for no such spool."
+        "true for the spool's own). The `ETag` names the spool's own rows, for a write's "
+        "`If-Match`. 404 for no such spool."
     ),
 )
-async def get_spool_presets(filament: FilamentDep, spool_id: UUID) -> list[m.EffectivePreset]:
+async def get_spool_presets(
+    filament: FilamentDep, spool_id: UUID, response: Response
+) -> list[m.EffectivePreset]:
     found = await asyncio.to_thread(filament.spools.presets, spool_id)
     if found is None:
         raise _no_spool(spool_id)
+    response.headers["ETag"] = presets_version(found)
     return found
 
 
@@ -1909,20 +1915,33 @@ async def get_spool_presets(filament: FilamentDep, spool_id: UUID) -> list[m.Eff
     description=(
         "The whole list of the spool's own presets; the answer is the effective set. An "
         "empty list resets the spool to its type's presets. Writes one `edited` event. "
-        "404 for no such spool, 422 for two rows with the same model and nozzle."
+        "With `If-Match` (the read's `ETag`), 412 `presets_changed` when the spool's own "
+        "rows changed since that read: read them again and write from that. The answer's "
+        "`ETag` names the rows written. 404 for no such spool, 422 for two rows with the "
+        "same model and nozzle."
     ),
 )
 async def put_spool_presets(
-    filament: FilamentDep, caller: CallerDep, spool_id: UUID, body: list[m.SpoolPresetCreate]
+    filament: FilamentDep,
+    caller: CallerDep,
+    spool_id: UUID,
+    body: list[m.SpoolPresetCreate],
+    response: Response,
+    if_match: Annotated[str | None, Header(alias="If-Match", max_length=128)] = None,
 ) -> list[m.EffectivePreset]:
     try:
         saved = await asyncio.to_thread(
-            filament.spools.set_presets, spool_id, body, actor=actor(caller)
+            filament.spools.set_presets, spool_id, body, actor=actor(caller), if_match=if_match
         )
+    except PresetsChangedError as exc:
+        raise ApiError(
+            status.HTTP_412_PRECONDITION_FAILED, str(exc), code="presets_changed"
+        ) from None
     except _SPOOL_REFUSED as exc:
         raise _refused(exc) from None
     if saved is None:
         raise _no_spool(spool_id)
+    response.headers["ETag"] = presets_version(saved)
     return saved
 
 

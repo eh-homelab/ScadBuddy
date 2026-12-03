@@ -411,7 +411,7 @@ function labelPages(choice: S['LabelTemplateChoice'] | null | undefined, layout:
   return grid ? Math.ceil(count / (grid.cols * grid.rows)) : count
 }
 
-const TITLES = { 404: 'Not Found', 409: 'Conflict', 422: 'Unprocessable Content', 428: 'Precondition Required' } as const
+const TITLES = { 404: 'Not Found', 409: 'Conflict', 412: 'Precondition Failed', 422: 'Unprocessable Content', 428: 'Precondition Required' } as const
 
 /** A refusal as `core/problems.py` `problem_response` writes it: every error here. */
 const problem = (status: keyof typeof TITLES, detail: string, extensions: object = {}) =>
@@ -653,6 +653,15 @@ function trayOf(row: SpoolRow): S['TrayPlace'] | null {
   const place = state.locations.find((one) => one.id === row.location_id)
   if (!place?.printer_id || place.ams_id == null || place.tray_id == null) return null
   return { ...H2C, printer_id: place.printer_id, ams_id: place.ams_id, tray_id: place.tray_id }
+}
+
+/** `spools.py` `presets_version`: names the spool's own rows (a quoted string of them, not the server's hash). */
+function presetsVersion(spoolId: string): string {
+  const own = effectivePresets(spoolId)
+    .filter((one) => one.overridden)
+    .map((one) => [one.printer_model, one.nozzle_diameter, one.slicer_filament, one.slicer_filament_name, one.migrated].join('|'))
+    .sort()
+  return `"${encodeURIComponent(own.join(';'))}"`
 }
 
 function effectivePresets(spoolId: string): S['EffectivePreset'][] {
@@ -3236,11 +3245,18 @@ export const handlers = [
     return HttpResponse.json(binding)
   }),
   http.get(`${BASE}/spools/:id/presets`, ({ params }) =>
-    findSpool(String(params.id)) ? HttpResponse.json(effectivePresets(String(params.id))) : problem(404, `no spool ${String(params.id)}`),
+    findSpool(String(params.id))
+      ? HttpResponse.json(effectivePresets(String(params.id)), { headers: { ETag: presetsVersion(String(params.id)) } })
+      : problem(404, `no spool ${String(params.id)}`),
   ),
   http.put(`${BASE}/spools/:id/presets`, async ({ params, request }) => {
     const spoolId = String(params.id)
     if (!findSpool(spoolId)) return problem(404, `no spool ${spoolId}`)
+    // #9225: `If-Match` must name the spool's own rows as they are (`presets_version`).
+    const ifMatch = request.headers.get('If-Match')
+    if (ifMatch !== null && ifMatch !== presetsVersion(spoolId)) {
+      return problem(412, "the spool's presets changed since they were read: read them again", { code: 'presets_changed' })
+    }
     const sent = await request.json()
     const extra = extraKeys(sent, FIELDS.preset)
     if (extra) return extra
@@ -3253,7 +3269,7 @@ export const handlers = [
     })
     if (duplicated(rows, (row) => `${row.printer_model}|${row.nozzle_diameter}`)) return problem(422, REFUSED.rowsDuplicate)
     state.spoolPresets = [...state.spoolPresets.filter((one) => one.spool_id !== spoolId), ...rows]
-    return HttpResponse.json(effectivePresets(spoolId))
+    return HttpResponse.json(effectivePresets(spoolId), { headers: { ETag: presetsVersion(spoolId) } })
   }),
   http.get(`${BASE}/spools/:id/k-values`, ({ params }) =>
     findSpool(String(params.id)) ? HttpResponse.json(effectiveKValues(String(params.id))) : problem(404, `no spool ${String(params.id)}`),
