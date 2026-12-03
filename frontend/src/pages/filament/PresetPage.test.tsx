@@ -69,7 +69,7 @@ describe('the preset page', () => {
     const doc = await screen.findByRole('region', { name: 'Document' })
     expect(await within(doc).findByText('nozzle_temperature')).toBeInTheDocument()
     expect(within(doc).getByText('filament_max_volumetric_speed')).toBeInTheDocument()
-    const box = within(doc).getByRole('searchbox', { name: 'Filter keys' })
+    const box = within(doc).getByRole('combobox', { name: 'Filter keys' })
     await user.type(box, 'volumetric')
     expect(within(doc).queryByText('nozzle_temperature')).not.toBeInTheDocument()
     expect(within(doc).getByText('filament_max_volumetric_speed')).toBeInTheDocument()

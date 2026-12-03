@@ -1,11 +1,14 @@
 import { useMemo, useRef, useState } from 'react'
 import { copyPreset, editPreset, type PresetDetail, type PresetEdit, type PresetEdited } from '../../api/filamentPresets'
-import { FilamentSearchBox } from '../../components/filament/FilamentSearchBox'
+import { QueryBox, type QueryField } from '../../components/search/QueryBox'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { writeFailure, type WriteFailure } from './presetWrites'
+
+/** The key filter is free text only: it has no keys to complete. */
+const NO_KEYS: QueryField[] = []
 
 type Doc = Record<string, unknown>
 
@@ -162,7 +165,9 @@ export function EditForm({
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-[13px] font-medium">Settings</span>
-          <FilamentSearchBox label="Filter keys to edit" placeholder="Filter keys  /" value={filter} onChange={setFilter} className="w-full sm:w-72" />
+          <div className="w-full sm:w-72">
+            <QueryBox label="Filter keys to edit" placeholder="Filter keys" value={filter} fields={NO_KEYS} onChange={(text) => setFilter(text)} />
+          </div>
         </div>
         <div className="max-h-96 overflow-y-auto rounded-md border">
           <table aria-label="Settings to edit" className="w-full text-left text-[13px]">
@@ -199,7 +204,7 @@ export function EditForm({
               })}
               {shown.length === 0 && (
                 <tr>
-                  <td className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter}”.`}</td>
+                  <td className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter.trim()}”.`}</td>
                 </tr>
               )}
             </tbody>

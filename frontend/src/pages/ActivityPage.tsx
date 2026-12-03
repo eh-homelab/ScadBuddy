@@ -11,10 +11,11 @@ import { ACTIVITY_STATUSES } from "../components/activity/labels";
 import { ActivityDrawer } from "../components/activity/ActivityDrawer";
 import { ActivityTable } from "../components/activity/ActivityTable";
 import { NeedsYouSection } from "../components/activity/NeedsYou";
-import { QueryBox } from "../components/activity/QueryBox";
+import { QueryBox } from "../components/search/QueryBox";
 import { activityFields } from "../components/activity/queryFields";
 import { HeldFacets } from "../components/activity/renderers/prints";
-import { TimeRangePicker } from "../components/activity/TimeRangePicker";
+import { TimeRangePicker } from "../components/search/TimeRangePicker";
+import { useQueryText } from "../components/search/useQueryText";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -197,13 +198,7 @@ export function ActivityPage() {
     };
   }, []);
 
-  // The box's text as typed, with the URL it was typed on (`from`) and the URL it produced
-  // (`key`). While the URL is either, the box shows the text as typed: a half-typed `status:`
-  // filters nothing, the caret stays, and the router applies the navigation as a transition,
-  // after the text. Any other URL (a link, back to another query, Clear) shows `textFromQuery`.
-  const [typed, setTyped] = useState<{ text: string; from: string; key: string } | null>(null);
-  const boxText =
-    typed && (typed.key === key || typed.from === key) ? typed.text : textFromQuery(query);
+  const box = useQueryText(key, textFromQuery(query));
   // Memoized: the box re-reads an open list when its fields change identity.
   const fields = useMemo(
     () => activityFields(facets.data, splitList(query.kind)),
@@ -222,20 +217,18 @@ export function ActivityPage() {
     const next = toActivityParams(
       knownOnly(queryFromText(text, names, query), facets.data),
     );
-    setTyped({ text, from: key, key: next.toString() });
+    box.typed(text, next.toString());
     setParams(next, { replace: typing });
   }
 
   function onRange(range: TimeRange) {
     const next = toActivityParams({ ...query, ...range });
-    setTyped((t) =>
-      t && (t.key === key || t.from === key) ? { text: t.text, from: key, key: next.toString() } : null,
-    );
+    box.keep(next.toString());
     setParams(next);
   }
 
   function clear() {
-    setTyped(null);
+    box.reset();
     setParams(new URLSearchParams());
   }
 
@@ -313,7 +306,7 @@ export function ActivityPage() {
         >
           <div className="w-full min-w-0 sm:w-auto sm:flex-1">
             <QueryBox
-              value={boxText}
+              value={box.text}
               fields={fields}
               onChange={onText}
               label="Search activity"

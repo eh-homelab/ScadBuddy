@@ -14,7 +14,8 @@ import { installCamera } from '../../test/cameraStub'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
 import { FilamentQuickFind } from './FilamentQuickFind'
-import { FilamentSearchBox } from './FilamentSearchBox'
+import type { QueryField } from '../search/QueryBox'
+import { ScanQueryBox } from './ScanQueryBox'
 
 // #6894: the quick find over the spools and types, on the Filament page.
 
@@ -37,7 +38,7 @@ function render(route = '/filament/spools') {
           <>
             <FilamentQuickFind />
             <textarea aria-label="Composer" />
-            <FilamentSearchBox value="" onChange={() => {}} label="Search spools" placeholder="Search" />
+            <ScanQueryBox value="" fields={[]} onChange={() => {}} label="Search spools" placeholder="Search" />
             <Here />
           </>
         }
@@ -48,6 +49,8 @@ function render(route = '/filament/spools') {
 }
 
 const list = () => screen.findByRole('listbox', { name: 'Spools and types' })
+/** The quick find's own search, in its dialog (the tab's query box is a combobox too). */
+const finder = async () => within(await screen.findByRole('dialog')).findByRole('combobox')
 const options = async () => within(await list()).getAllByRole('option')
 
 afterEach(() => localStorage.removeItem(PICKER_FILTERS_KEY))
@@ -56,7 +59,7 @@ describe('the filament quick find', () => {
   it('opens on Ctrl+K and opens spool #4 on Enter', async () => {
     const { user } = render()
     await user.keyboard('{Control>}k{/Control}')
-    const input = await screen.findByRole('combobox')
+    const input = await finder()
     await user.type(input, '#4')
     await waitFor(async () => expect((await options()).map((one) => one.textContent)).toEqual([expect.stringContaining('#4 ·')]))
     await user.keyboard('{Enter}')
@@ -67,7 +70,7 @@ describe('the filament quick find', () => {
   it('opens from its button and finds spools and types together, in groups', async () => {
     const { user } = render()
     await user.click(screen.getByRole('button', { name: /Find filament/ }))
-    await user.type(await screen.findByRole('combobox'), 'elegoo gold')
+    await user.type(await finder(), 'elegoo gold')
     const listbox = await list()
     await waitFor(() => expect(within(listbox).getAllByRole('option')).toHaveLength(2))
     expect(within(listbox).getByRole('group', { name: 'Spools' })).toHaveTextContent('#9')
@@ -81,7 +84,7 @@ describe('the filament quick find', () => {
     seedEntityProperties(`spool_type:${T.GOLD}`, { gtin: ['0099887766'] })
     const { user } = render()
     await user.keyboard('{Control>}k{/Control}')
-    const input = await screen.findByRole('combobox')
+    const input = await finder()
     await user.type(input, 'LOT-77')
     await waitFor(async () => expect((await options()).map((one) => one.textContent)).toEqual([expect.stringContaining('#3 ·')]))
     await user.clear(input)
@@ -96,7 +99,7 @@ describe('the filament quick find', () => {
     seedEntityProperties(`spool_type:${T.GOLD}`, { gtin: ['6975373321234'] })
     const { user } = render()
     await user.keyboard('{Control>}k{/Control}')
-    await user.type(await screen.findByRole('combobox'), 'gtin:6975373321234')
+    await user.type(await finder(), 'gtin:6975373321234')
     await waitFor(async () =>
       expect((await options()).map((one) => one.textContent)).toEqual([expect.stringContaining('#9 ·'), expect.stringContaining('EL-PLA-SILK-GOLD')]),
     )
@@ -106,14 +109,14 @@ describe('the filament quick find', () => {
     server.use(http.get('/api/v1/entity-kinds/:kind/properties', () => HttpResponse.json({ detail: 'down' }, { status: 503 })))
     const { user } = render()
     await user.keyboard('{Control>}k{/Control}')
-    await user.type(await screen.findByRole('combobox'), 'elegoo gold')
+    await user.type(await finder(), 'elegoo gold')
     await waitFor(async () => expect(await options()).toHaveLength(2))
   })
 
   it('finds by hex without # and says when nothing matches', async () => {
     const { user } = render()
     await user.keyboard('{Control>}k{/Control}')
-    const input = await screen.findByRole('combobox')
+    const input = await finder()
     await user.type(input, 'ff6a13')
     await waitFor(async () => expect(await options()).toHaveLength(2))
     await user.clear(input)
@@ -145,7 +148,7 @@ describe('the filament quick find', () => {
 
   it('opens on Ctrl+K from the tab\'s own search box', async () => {
     const { user } = render()
-    await user.click(screen.getByRole('searchbox', { name: 'Search spools' }))
+    await user.click(screen.getByRole('combobox', { name: 'Search spools' }))
     await user.keyboard('{Control>}k{/Control}')
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
   })
@@ -153,7 +156,7 @@ describe('the filament quick find', () => {
   it('hands the open tab search back only on the Spools and Types tabs', async () => {
     const spools = render('/filament/spools?q=gold')
     await spools.user.keyboard('{Control>}k{/Control}')
-    await spools.user.type(await screen.findByRole('combobox'), '#4')
+    await spools.user.type(await finder(), '#4')
     await waitFor(async () => expect(await options()).toHaveLength(1))
     await spools.user.keyboard('{Enter}')
     await waitFor(() => expect(screen.getByTestId('back').textContent).toBe('{"back":"?q=gold"}'))
@@ -161,7 +164,7 @@ describe('the filament quick find', () => {
 
     const ledger = render('/filament/ledger?since=2026-01-01')
     await ledger.user.keyboard('{Control>}k{/Control}')
-    await ledger.user.type(await screen.findByRole('combobox'), '#4')
+    await ledger.user.type(await finder(), '#4')
     await waitFor(async () => expect(await options()).toHaveLength(1))
     await ledger.user.keyboard('{Enter}')
     await waitFor(() => expect(screen.getByTestId('here').textContent).toBe(`/filament/spools/${spoolId(4)}`))
@@ -293,11 +296,14 @@ describe('the scan button on the search box (#9030)', () => {
     nfc = null
   })
 
-  function Box({ onChange }: { onChange: (value: string) => void }) {
-    const [value, setValue] = useState('')
+  const MATERIAL: QueryField[] = [{ key: 'material', label: 'Material', values: () => Promise.resolve([]) }]
+
+  function Box({ onChange, initial = '', fields = [] }: { onChange: (value: string) => void; initial?: string; fields?: QueryField[] }) {
+    const [value, setValue] = useState(initial)
     return (
-      <FilamentSearchBox
+      <ScanQueryBox
         value={value}
+        fields={fields}
         onChange={(next) => {
           setValue(next)
           onChange(next)
@@ -311,7 +317,7 @@ describe('the scan button on the search box (#9030)', () => {
   function show() {
     const onChange = vi.fn()
     const view = renderPage(<Box onChange={onChange} />)
-    return { ...view, onChange, box: () => screen.getByRole('searchbox', { name: 'Search spools' }) }
+    return { ...view, onChange, box: () => screen.getByRole('combobox', { name: 'Search spools' }) }
   }
 
   it('fills the box with a read that names no spool', async () => {
@@ -320,6 +326,15 @@ describe('the scan button on the search box (#9030)', () => {
     await user.click(screen.getByRole('button', { name: 'Scan' }))
     await waitFor(() => expect(box()).toHaveValue('6975373321234'))
     expect(onChange).toHaveBeenLastCalledWith('6975373321234')
+  })
+
+  it('fills the free text and keeps the box keys (#9487)', async () => {
+    camera = installCamera('https://sb.example.com/x/S-04')
+    const onChange = vi.fn()
+    const { user } = renderPage(<Box onChange={onChange} initial="material:PLA gold gtin:0123" fields={MATERIAL} />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Search spools' })).toHaveValue('material:PLA #4'))
+    expect(onChange).toHaveBeenLastCalledWith('material:PLA #4')
   })
 
   it('searches for the spool a label names by its number', async () => {
@@ -456,9 +471,9 @@ describe("the scan button's photo of a label (#9041)", () => {
 
   function Box() {
     const [value, setValue] = useState('')
-    return <FilamentSearchBox value={value} onChange={setValue} label="Search spools" placeholder="Search" />
+    return <ScanQueryBox value={value} fields={[]} onChange={setValue} label="Search spools" placeholder="Search" />
   }
-  const box = () => screen.getByRole('searchbox', { name: 'Search spools' })
+  const box = () => screen.getByRole('combobox', { name: 'Search spools' })
   const attach = () => screen.findByRole('button', { name: 'Attach a photo' })
 
   it('shows the button with no reader and no phones, and a photo of a spool label opens the spool', async () => {
@@ -631,9 +646,9 @@ describe('the scan button with a paired phone (#9030)', () => {
 
   function Box() {
     const [value, setValue] = useState('')
-    return <FilamentSearchBox value={value} onChange={setValue} label="Search spools" placeholder="Search" />
+    return <ScanQueryBox value={value} fields={[]} onChange={setValue} label="Search spools" placeholder="Search" />
   }
-  const box = () => screen.getByRole('searchbox', { name: 'Search spools' })
+  const box = () => screen.getByRole('combobox', { name: 'Search spools' })
 
   it('offers the phone on a device that reads nothing itself, and its label scan fills the search box', async () => {
     queueScanCodes([{ format: 'qr_code', text: 'S-7' }])

@@ -65,6 +65,14 @@ describe('print history URL state (#310)', () => {
     })
   })
 
+  it('keeps a relative time range, and sends the local days it falls on (#9487)', () => {
+    const query = parsePrintsQuery(new URLSearchParams('from=now-7d&to=now'))
+    expect([query.from, query.to]).toEqual(['now-7d', 'now'])
+    expect(toPrintsParams(query).toString()).toBe('from=now-7d&to=now')
+    const now = new Date(2026, 8, 30, 15, 0)
+    expect(apiFilters(query, undefined, now)).toEqual({ from: '2026-09-23', to: '2026-09-30' })
+  })
+
   it('filters by one library file, which a template filter or tab leaves out (#1755)', () => {
     const query = parsePrintsQuery(new URLSearchParams('file=89&status=failed'))
     expect(query.file).toBe('89')

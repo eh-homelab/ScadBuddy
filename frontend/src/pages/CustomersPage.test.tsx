@@ -23,9 +23,29 @@ describe('CustomersPage (#4249)', () => {
     )
     const table = await screen.findByRole('table', { name: 'Customers' })
     expect(within(table).getAllByRole('link').map((l) => l.textContent)).toEqual(['Ada Lovelace', 'Bob Builder'])
-    await user.type(screen.getByRole('searchbox', { name: 'Search customers' }), '@bob')
+    await user.type(screen.getByRole('combobox', { name: 'Search customers' }), '@bob')
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('q=%40bob'))
     await waitFor(() => expect(within(screen.getByRole('table', { name: 'Customers' })).getAllByRole('link')).toHaveLength(1))
+  })
+
+  it('lists archived customers too with show:archived, the old ?archived=1 link', async () => {
+    const { user } = renderPage(
+      <>
+        <CustomersPage />
+        <Location />
+      </>,
+      { route: '/customers?archived=1&q=bob' },
+    )
+    const box = await screen.findByRole('combobox', { name: 'Search customers' })
+    expect(box).toHaveValue('show:archived bob')
+    await user.clear(box)
+    await user.type(box, 'show:')
+    expect(await screen.findByRole('option', { name: /Archived customers too/ })).toBeInTheDocument()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/customers?archived=1'))
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/customers$/))
+    expect(box).toHaveValue('')
   })
 
   it('creates a customer from the drawer and moves to it', async () => {

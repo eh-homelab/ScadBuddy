@@ -2,17 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
 import { cancelNfcJob, createNfcJob, getNfcJob, getTag, listSpools, listTags, type TagDetail, type TagRow } from '../../api/filament'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TD, TH, when } from '../../components/filament/formClasses'
 import { KINDS } from '../../components/filament/tagKinds'
 import { EntityLink } from '../../components/filament/EntityLink'
 import { TagDumpView } from '../../components/filament/TagDumpView'
-import { FilamentSearchBox } from '../../components/filament/FilamentSearchBox'
+import { ScanQueryBox } from '../../components/filament/ScanQueryBox'
+import { fixed } from '../../components/search/fields'
+import type { QueryField } from '../../components/search/QueryBox'
+import { useQueryText } from '../../components/search/useQueryText'
+import { readQueryText, writeQueryText } from '../../lib/queryTokens'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { matchesSearch, parseSearch } from '../../lib/filamentSearch'
 import { Button } from '@/components/ui/button'
-
-const ANY = '__any'
 
 const kindName = (kind: string) => KINDS.find((one) => one.id === kind)?.name ?? kind
 
@@ -127,6 +128,20 @@ function ChipCell({ tag, onRead }: { tag: TagRow; onRead: () => unknown }) {
   )
 }
 
+/** The query box's keys (#9487): the tag's kind, and whether it is on a spool. */
+const TAG_FIELDS: QueryField[] = [
+  { key: 'kind', label: 'Kind', values: fixed(KINDS.map((one) => ({ value: one.id, label: one.name }))) },
+  {
+    key: 'show',
+    label: 'Show',
+    values: fixed([
+      { value: 'bound', label: 'On a spool' },
+      { value: 'unbound', label: 'Not on a spool' },
+    ]),
+  },
+]
+const TAG_KEYS = new Set(TAG_FIELDS.map((field) => field.key))
+
 /** A tag's key as a person finds it printed: the UID, else the tray UUID. */
 const keyOf = (tag: Pick<TagRow, 'tag_uid' | 'tray_uuid'>) => tag.tag_uid ?? tag.tray_uuid ?? ''
 
@@ -134,7 +149,8 @@ const keyOf = (tag: Pick<TagRow, 'tag_uid' | 'tray_uuid'>) => tag.tag_uid ?? tag
  * #6262 — the Tags tab: every RFID tag the spools have had, the spool each is on now, since
  * when, and whether it was taken over from another spool. A row opens the tag's history,
  * newest first, and the raw dump of a tag that has one (#8271). The kind and bound filters are in the URL, and so is the search (#7151):
- * `q=` finds a tag by its UID or tray UUID, as a reader prints it, or by its spool's number.
+ * `q=` finds a tag by its UID or tray UUID, as a reader prints it, or by its spool's number. The query box
+ * holds all three (#9487: `kind:`, `show:bound` or `show:unbound`, and the free text).
  */
 export function TagsTab() {
   const [params, setParams] = useSearchParams()
@@ -163,10 +179,18 @@ export function TagsTab() {
     void load()
   }, [load])
 
-  const change = (name: string, value: string, fallback: string) => {
+  const box = useQueryText(params.toString(), writeQueryText([['kind', kind], ['show', shown === 'all' ? '' : shown]], search, TAG_KEYS))
+  /** The box's text as the URL's `q`, `kind` and `show`; a kind or show it does not know (a half-typed one) filters nothing. */
+  const onText = (text: string) => {
+    const { values, free } = readQueryText(text, TAG_KEYS)
+    const typedKind = values.get('kind')?.at(-1) ?? ''
+    const typedShow = values.get('show')?.at(-1) ?? ''
     const next = new URLSearchParams(params)
-    if (value === fallback) next.delete(name)
-    else next.set(name, value)
+    const put = (key: string, value: string) => (value ? next.set(key, value) : next.delete(key))
+    put('q', free.trim())
+    put('kind', typedKind === kind || KINDS.some((one) => one.id === typedKind) ? typedKind : '')
+    put('show', typedShow === 'bound' || typedShow === 'unbound' ? typedShow : '')
+    box.typed(text, next.toString())
     setParams(next, { replace: true })
   }
 
@@ -208,36 +232,7 @@ export function TagsTab() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3 text-[13px]">
-        <FilamentSearchBox label="Search tags" placeholder="Search: tag UID, tray UUID, #87  /" value={search} onChange={(text) => change('q', text.trim(), '')} className="w-full sm:w-72" />
-        <label className="flex items-center gap-2 text-muted-foreground">
-          Kind
-          <Select value={kind || ANY} onValueChange={(next) => change('kind', next === ANY ? '' : next, '')}>
-            <SelectTrigger aria-label="Kind" className="h-8 w-auto text-[13px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ANY}>Every kind</SelectItem>
-              {KINDS.map((one) => (
-                <SelectItem key={one.id} value={one.id}>
-                  {one.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </label>
-        <label className="flex items-center gap-2 text-muted-foreground">
-          Show
-          <Select value={shown} onValueChange={(next) => change('show', next, 'all')}>
-            <SelectTrigger aria-label="Show" className="h-8 w-auto text-[13px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All tags</SelectItem>
-              <SelectItem value="bound">On a spool</SelectItem>
-              <SelectItem value="unbound">Not on a spool</SelectItem>
-            </SelectContent>
-          </Select>
-        </label>
+        <ScanQueryBox label="Search tags" placeholder="Search: tag UID, tray UUID, #87, or key:value" value={box.text} fields={TAG_FIELDS} onChange={onText} className="w-full sm:w-96" />
       </div>
       {error && (
         <p role="alert" className="text-[13px] text-warn">

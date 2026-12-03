@@ -174,6 +174,8 @@ export function QueryBox({
   }
 
   const shown = open && items.length > 0
+  /** The Ctrl+Space hint, while the box is empty and has keys to list. */
+  const hint = text === '' && !focused && fields.length > 0
   const activeIndex = shown ? Math.min(active, items.length - 1) : -1
   const activeItem = activeIndex >= 0 ? items[activeIndex] : undefined
 
@@ -254,9 +256,9 @@ export function QueryBox({
                 close()
               }
             }}
-            className={cn('h-8 font-mono text-[13px]', text === '' && !focused && 'pr-24')}
+            className={cn('h-8 font-mono text-[13px]', hint && 'pr-24')}
           />
-          {text === '' && !focused && (
+          {hint && (
             <kbd
               aria-hidden
               className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border px-1 font-mono text-[11px] text-muted-foreground"

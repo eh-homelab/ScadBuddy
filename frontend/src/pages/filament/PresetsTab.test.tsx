@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { listTypes } from '../../api/filament'
 import { listPresets } from '../../api/filamentPresets'
@@ -6,6 +6,7 @@ import { mirrorShows, presetsOff, writesOff } from '../../mocks/features/filamen
 import { T } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { http, HttpResponse } from 'msw'
+import { addToQueryBox } from '../../test/queryBox'
 import { renderPage } from '../../test/utils'
 import { PresetsTab } from './PresetsTab'
 
@@ -33,7 +34,9 @@ describe('the Presets tab', () => {
   it('filters by source', async () => {
     const { user } = renderPage(<PresetsTab />)
     await presets()
-    await user.click(screen.getByRole('button', { name: 'Bambuddy' }))
+    await addToQueryBox(user, 'Search presets', 'source:')
+    await user.click(await screen.findByRole('option', { name: 'Bambuddy' }))
+    expect(screen.getByRole('combobox', { name: 'Search presets' })).toHaveValue('source:bambuddy ')
     const rows = presetRows(await presets())
     expect(rows).toHaveLength(1)
     expect(within(rows[0]!).getByText('Bambuddy')).toBeInTheDocument()
@@ -43,13 +46,14 @@ describe('the Presets tab', () => {
     const { user } = renderPage(<PresetsTab />, { route: `/?type_id=${T.ORANGE}` })
     const types = await listTypes({ includeArchived: true })
     const code = types.find((type) => type.id === T.ORANGE)!.code
-    const chip = await screen.findByRole('button', { name: `Clear the type filter (Type: ${code})` })
     const rows = presetRows(await presets())
     expect(rows).toHaveLength(1)
     expect(within(rows[0]!).getByRole('link', { name: code })).toHaveAttribute('href', `/filament/types/${T.ORANGE}`)
-    await user.click(chip)
+    // The box names the type by its code (#9487).
+    const box = screen.getByRole('combobox', { name: 'Search presets' })
+    await waitFor(() => expect(box).toHaveValue(`type:${code}`))
+    await user.clear(box)
     expect(presetRows(await presets()).length).toBeGreaterThan(1)
-    expect(screen.queryByRole('button', { name: /^Clear the type filter/ })).not.toBeInTheDocument()
   })
 
   it('says no preset has the type when the type filter matches nothing', async () => {
@@ -78,7 +82,7 @@ describe('the Presets tab', () => {
         return undefined
       }),
     )
-    await user.click(screen.getByRole('button', { name: /^Clear the type filter/ }))
+    await user.clear(screen.getByRole('combobox', { name: 'Search presets' }))
     expect(await screen.findByText('Loading presets…')).toBeInTheDocument()
     expect(screen.queryByRole('table', { name: 'Presets' })).not.toBeInTheDocument()
     release()

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
-import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, Loader2Icon, SlidersHorizontalIcon } from 'lucide-react'
+import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, Loader2Icon } from 'lucide-react'
 import { api } from '../api/client'
-import type { Customer, OrderRow, OrderStatus } from '../api/types'
+import type { OrderRow, OrderStatus } from '../api/types'
 import { CustomerPicker } from '../components/orders/CustomerPicker'
 import { NEW_CUSTOMER, useCustomerPicker } from '../components/orders/useCustomerPicker'
 import { NEXT_SORT, sortByMargin, type MarginSort } from '../components/orders/marginSort'
@@ -11,7 +11,11 @@ import { OrderStatusBadge } from '../components/orders/OrderStatusBadge'
 import { OrdersTabs } from '../components/orders/OrdersTabs'
 import { refusalText } from '../components/orders/refusal'
 import { DataTable, type Column } from '../components/records/DataTable'
-import { FilterBar, SearchField } from '../components/records/FilterBar'
+import { fixed, withCurrent } from '../components/search/fields'
+import { ListSearch } from '../components/search/ListSearch'
+import type { QueryField } from '../components/search/QueryBox'
+import { TimeRangePicker } from '../components/search/TimeRangePicker'
+import { useQueryText } from '../components/search/useQueryText'
 import { statusLabel } from '../components/prints/status'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -23,7 +27,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { dueAt, formatDueDate, timeAgo } from '../lib/format'
 import { formatMoney } from '../lib/money'
-import { DEFAULT_ORDERS_QUERY, isReportFiltered, LOSS_OR_THIN, moreFiltersOn, parseOrdersQuery, REPORT_KEYS, statusesOf, toOrdersParams, type OrdersQuery } from '../lib/ordersQuery'
+import { DEFAULT_ORDERS_QUERY, type FLAGS, isReportFiltered, LOSS_OR_THIN, parseOrdersQuery, REPORT_KEYS, statusesOf, toOrdersParams, type OrdersQuery } from '../lib/ordersQuery'
+import { readQueryText, writeQueryText } from '../lib/queryTokens'
 import { applyView, endedSince, HIDE_DAYS, ORDER_VIEWS, readOrdersMemory, storeOrdersMemory, viewOf } from '../lib/orderViews'
 import { useAsync } from '../lib/useAsync'
 import { inventoryPaths, PART_KINDS, PARTS_KIND } from '../lib/inventoryLinks'
@@ -31,20 +36,62 @@ import { inventoryApi, type Item } from './inventory/api'
 
 const PAGE = 50
 const STATUSES: OrderStatus[] = ['draft', 'quoted', 'accepted', 'in_production', 'ready', 'shipped', 'closed', 'cancelled']
-const ANY = 'any'
 /** #5282: where an order was made. A storefront order is a cart until it is submitted. */
 const SOURCES = [
   { value: 'back_office', label: 'Back office' },
   { value: 'storefront', label: 'Storefront' },
 ]
-const UNSUBMITTED = 'unsubmitted'
-const OWING = 'owing'
-/** #6133 (spec 2026-11-13 §11): a storefront customer's own models and things to buy. */
-const MODEL_FILTERS = [
+/**
+ * The yes-or-no filters as `is:` values: an order that owes money (#6334), the storefront's
+ * unsubmitted carts (#5282), and a customer's own models and things to buy (#6133, spec
+ * 2026-11-13 §11).
+ */
+const IS_VALUES: { value: (typeof FLAGS)[number]; label: string }[] = [
+  { value: 'owing', label: 'Owes money' },
+  { value: 'unsubmitted', label: 'Unsubmitted carts' },
   { value: 'own_model', label: 'Own model' },
   { value: 'purchase_pending', label: 'Purchase pending' },
   { value: 'import_stuck', label: 'Import stuck' },
-] as const
+]
+/** The query box's keys. Free text is the API's `q`; the time range is `from` and `to`. */
+const KEYS = new Set(['status', 'customer', 'is', 'margin', 'source'])
+
+/** The box's text for the list's filters: the statuses, customer, `is:` flags, margin and source, then the search. */
+function ordersText(query: OrdersQuery): string {
+  return writeQueryText(
+    [
+      ...statusesOf(query).map((s) => ['status', s] as const),
+      ['customer', query.customer],
+      ...IS_VALUES.filter((f) => query[f.value]).map((f) => ['is', f.value] as const),
+      ['margin', query.margin],
+      ['source', query.source],
+    ],
+    query.q,
+  )
+}
+
+/**
+ * The query the box's text means, on top of `base` (the range, `old` and a profit report
+ * row's filters stay). A value the key does not know filters nothing: it is being typed.
+ * Statuses keep the list's order, so a view's statuses read as that view.
+ */
+function queryFromText(text: string, base: OrdersQuery, customerIds: ReadonlySet<string>): OrdersQuery {
+  const { values, free } = readQueryText(text, KEYS)
+  const of = (key: string) => values.get(key) ?? []
+  const typed = new Set(of('status'))
+  const is = new Set(of('is'))
+  const source = of('source').at(-1) ?? ''
+  const customer = of('customer').at(-1) ?? ''
+  return {
+    ...base,
+    q: free,
+    status: STATUSES.filter((s) => typed.has(s)).join(','),
+    customer: customer === base.customer || customerIds.has(customer) ? customer : '',
+    margin: of('margin').includes(LOSS_OR_THIN) ? LOSS_OR_THIN : '',
+    source: SOURCES.some((s) => s.value === source) ? source : '',
+    ...Object.fromEntries(IS_VALUES.map((f) => [f.value, is.has(f.value)])),
+  }
+}
 
 /**
  * #5327 (job cost spec §6.2): the margin as a percent, the money in the tooltip; `≈` when a
@@ -203,7 +250,6 @@ export function OrdersPage() {
   useEffect(() => {
     if (keep !== null && restore === null) setMemory(storeOrdersMemory({ query: keep }))
   }, [keep, restore])
-  const [filtersOpen, setFiltersOpen] = useState(() => moreFiltersOn(urlQuery) > 0 && viewOf(urlQuery) === null)
   const customers = useAsync(() => api.customers({ includeArchived: true, limit: 500 }), [])
   const list = useAsync(() => api.orders(query, { limit: PAGE }), [key], ['orders'])
   // #5543: a fulfilment takes parts out of stock, so the low parts are read again on an order's change.
@@ -229,6 +275,32 @@ export function OrdersPage() {
   const onChange = useCallback(
     (next: OrdersQuery, options?: { typing?: boolean }) => setParams(toOrdersParams({ ...next, ended_since: '' }), { replace: options?.typing === true }),
     [setParams],
+  )
+  const box = useQueryText(toOrdersParams(urlQuery).toString(), ordersText(urlQuery))
+  /** A change made outside the box (a view, Show all, the report's link): the box shows it. */
+  const setQuery = (next: OrdersQuery) => {
+    box.reset()
+    onChange(next)
+  }
+  function onText(text: string, { typing }: { typing: boolean }) {
+    const next = queryFromText(text, urlQuery, new Set((customers.data ?? []).map((c) => c.id)))
+    box.typed(text, toOrdersParams(next).toString())
+    onChange(next, { typing })
+  }
+  // Memoized: the box re-reads an open list when its fields change identity.
+  const fields = useMemo<QueryField[]>(
+    () => [
+      { key: 'status', label: 'Status', values: fixed(STATUSES.map((s) => ({ value: s, label: statusLabel(s) }))) },
+      {
+        key: 'customer',
+        label: 'Customer',
+        values: fixed(withCurrent((customers.data ?? []).map((c) => ({ value: c.id, label: c.display_name })), urlQuery.customer)),
+      },
+      { key: 'is', label: 'Is', values: fixed(IS_VALUES) },
+      { key: 'margin', label: 'Margin', values: fixed([{ value: LOSS_OR_THIN, label: 'Loss or thin' }]) },
+      { key: 'source', label: 'Source', values: fixed(SOURCES) },
+    ],
+    [customers.data, urlQuery.customer],
   )
   const held = older?.key === key ? older : null
   const base = list.data?.items ?? []
@@ -344,18 +416,27 @@ export function OrdersPage() {
         <OrderViews
           query={query}
           hideDays={memory.hideDays}
-          onChange={onChange}
+          onChange={setQuery}
           onHideDays={(hideDays) => setMemory(storeOrdersMemory({ hideDays }))}
         />
-        <div className="flex flex-wrap items-center gap-2">
-          <SearchField value={query.q} onChange={(q) => onChange({ ...query, q }, { typing: true })} placeholder="Search orders" />
-          <Button variant="outline" size="sm" aria-expanded={filtersOpen} aria-controls={filtersOpen ? 'order-filters' : undefined} onClick={() => setFiltersOpen(!filtersOpen)}>
-            <SlidersHorizontalIcon aria-hidden />
-            Filters
-            {moreFiltersOn(query) > 0 && <span className="sb-num rounded-full bg-primary/15 px-1.5 text-[11px]" aria-label={`${moreFiltersOn(query)} on`}>{moreFiltersOn(query)}</span>}
-          </Button>
+        <ListSearch
+          label="Order filters"
+          boxLabel="Search orders"
+          value={box.text}
+          fields={fields}
+          onChange={onText}
+        >
+          <TimeRangePicker
+            anyTime
+            value={{ from: query.from, to: query.to }}
+            onChange={(range) => {
+              const next = { ...urlQuery, ...range }
+              box.keep(toOrdersParams(next).toString())
+              onChange(next)
+            }}
+          />
           {viewOf(query)?.key !== 'all' && (
-            <Button variant="ghost" size="sm" onClick={() => onChange({ ...DEFAULT_ORDERS_QUERY, old: query.old })}>
+            <Button variant="ghost" size="sm" onClick={() => setQuery({ ...DEFAULT_ORDERS_QUERY, old: query.old })}>
               Show all
             </Button>
           )}
@@ -367,91 +448,11 @@ export function OrdersPage() {
             />
             Remember my view
           </label>
-        </div>
-        {filtersOpen && (
-        <div id="order-filters" className="rounded-lg border border-border p-3">
-        <FilterBar
-          label="Order filters"
-          selects={[
-            {
-              key: 'customer',
-              label: 'Customer',
-              value: query.customer || ANY,
-              options: [{ value: ANY, label: 'Any customer' }, ...(customers.data ?? []).map((c: Customer) => ({ value: c.id, label: c.display_name }))],
-              onChange: (customer) => onChange({ ...query, customer: customer === ANY ? '' : customer }),
-            },
-          ]}
-          chips={[
-            {
-              key: 'status',
-              label: 'Status',
-              multiple: true,
-              chips: STATUSES.map((s) => ({ value: s, label: statusLabel(s) })),
-              selected: statusesOf(query),
-              // In the list's order, so a view's statuses read as that view.
-              onChange: (on) => onChange({ ...query, status: STATUSES.filter((s) => on.includes(s)).join(',') }),
-            },
-            {
-              key: 'owing',
-              label: 'Money',
-              chips: [{ value: OWING, label: 'Owes money' }],
-              selected: query.owing ? [OWING] : [],
-              onChange: ([on]) => onChange({ ...query, owing: on === OWING }),
-            },
-            {
-              key: 'margin',
-              label: 'Margin',
-              chips: [{ value: LOSS_OR_THIN, label: 'Loss or thin' }],
-              selected: query.margin ? [query.margin] : [],
-              onChange: ([margin]) => onChange({ ...query, margin: margin ?? '' }),
-            },
-            {
-              key: 'source',
-              label: 'Source',
-              chips: SOURCES,
-              selected: query.source ? [query.source] : [],
-              onChange: ([source]) => onChange({ ...query, source: source ?? '' }),
-            },
-            {
-              key: 'unsubmitted',
-              label: 'Carts',
-              chips: [{ value: UNSUBMITTED, label: 'Unsubmitted carts' }],
-              selected: query.unsubmitted ? [UNSUBMITTED] : [],
-              onChange: ([on]) => onChange({ ...query, unsubmitted: on === UNSUBMITTED }),
-            },
-            {
-              key: 'models',
-              label: "Customer's models",
-              multiple: true,
-              chips: [...MODEL_FILTERS],
-              selected: MODEL_FILTERS.filter((f) => query[f.value]).map((f) => f.value),
-              onChange: (on) => onChange({ ...query, ...Object.fromEntries(MODEL_FILTERS.map((f) => [f.value, on.includes(f.value)])) }),
-            },
-          ]}
-          filtered={moreFiltersOn(query) > 0}
-          onClear={() => onChange({ ...DEFAULT_ORDERS_QUERY, q: query.q, old: query.old })}
-        >
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="orders-from" className="text-xs font-normal text-muted-foreground">
-                Made from
-              </Label>
-              <Input id="orders-from" type="date" className="w-40" value={query.from.slice(0, 10)} onChange={(e) => onChange({ ...query, from: e.target.value ? `${e.target.value}T00:00:00Z` : '' })} />
-            </div>
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="orders-to" className="text-xs font-normal text-muted-foreground">
-                to
-              </Label>
-              <Input id="orders-to" type="date" className="w-40" value={query.to.slice(0, 10)} onChange={(e) => onChange({ ...query, to: e.target.value ? `${e.target.value}T23:59:59Z` : '' })} />
-            </div>
-          </div>
-        </FilterBar>
-        </div>
-        )}
+        </ListSearch>
         {isReportFiltered(query) && (
           <div role="status" data-testid="orders-report-filter" className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-[13px]">
             <span>The orders behind a profit report row: {reportFilterText(query)}.</span>
-            <Button variant="link" size="sm" className="h-auto p-0" onClick={() => onChange({ ...query, ...Object.fromEntries(REPORT_KEYS.map((k) => [k, ''])) })}>
+            <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setQuery({ ...query, ...Object.fromEntries(REPORT_KEYS.map((k) => [k, ''])) })}>
               Show every order
             </Button>
           </div>

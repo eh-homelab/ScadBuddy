@@ -2,6 +2,9 @@ export type TimeRange = { from: string; to: string }
 
 export const DEFAULT_RANGE: TimeRange = { from: 'now-7d', to: 'now' }
 
+/** No bound on either side: a list's range before one is picked (the picker's `anyTime`). */
+export const ANY_TIME: TimeRange = { from: '', to: '' }
+
 export const QUICK_RANGES: { from: string; to: string; label: string }[] = [
   { from: 'now-5m', to: 'now', label: 'Last 5 minutes' },
   { from: 'now-15m', to: 'now', label: 'Last 15 minutes' },
@@ -141,7 +144,21 @@ function sideLabel(text: string, edge: 'from' | 'to'): string {
 export function rangeLabel(range: TimeRange): string {
   const quick = QUICK_RANGES.find((q) => q.from === range.from && q.to === range.to)
   if (quick) return quick.label
+  if (range.from === '' && range.to === '') return 'Any time'
+  if (range.to === '') return `Since ${sideLabel(range.from, 'from')}`
+  if (range.from === '') return `Until ${sideLabel(range.to, 'to')}`
   return `${sideLabel(range.from, 'from')} to ${sideLabel(range.to, 'to')}`
+}
+
+/**
+ * A list's optional date range (the picker's `anyTime`): an empty side is open. Each side
+ * resolved to a `Date`, or null when it is empty or does not resolve.
+ */
+export function resolveOpenRange(range: TimeRange, now: Date): { from: Date | null; to: Date | null } {
+  return {
+    from: range.from ? resolveTime(range.from, now, 'from') : null,
+    to: range.to ? resolveTime(range.to, now, 'to') : null,
+  }
 }
 
 export function shiftRange(range: TimeRange, direction: -1 | 1, now: Date): TimeRange {

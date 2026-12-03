@@ -137,7 +137,7 @@ describe('StorefrontListingPage (#5282, #6157)', () => {
     // The list's search is kept.
     expect(await screen.findByRole('link', { name: 'Second!' })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'First' })).toBeNull()
-    expect(screen.getByRole('searchbox', { name: 'Search title or model' })).toHaveValue('sec')
+    expect(screen.getByRole('combobox', { name: 'Search listings' })).toHaveValue('sec')
   })
 
   it('moves a new listing’s address to its id at its first save', async () => {

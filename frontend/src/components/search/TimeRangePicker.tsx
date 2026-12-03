@@ -10,11 +10,13 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
+  ANY_TIME,
   QUICK_RANGES,
   type TimeRange,
   rangeLabel,
   readRecent,
   rememberRange,
+  resolveOpenRange,
   resolveTime,
   shiftRange,
   zoomOut,
@@ -132,12 +134,21 @@ function scrollIntoView(el: HTMLElement | null) {
   el?.scrollIntoView?.({ block: 'nearest' })
 }
 
+/**
+ * A Grafana-style time range: quick ranges, recently used ones, a typed From and To, and
+ * buttons that move the range earlier or later and zoom out. With `anyTime` (a list that
+ * shows every date until one is picked) either side may be empty, which is open, and
+ * "Any time" is the first quick range; the move and zoom buttons show only while both
+ * sides resolve.
+ */
 export function TimeRangePicker({
   value,
   onChange,
+  anyTime = false,
 }: {
   value: TimeRange
   onChange: (next: TimeRange) => void
+  anyTime?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [from, setFrom] = useState(value.from)
@@ -148,7 +159,8 @@ export function TimeRangePicker({
   const [recent, setRecent] = useState<TimeRange[]>([])
 
   const pick = (next: TimeRange) => {
-    rememberRange(next)
+    // A range with an open side is a list's own; the shared recent list keeps whole ones.
+    if (next.from && next.to) rememberRange(next)
     onChange(next)
     setOpen(false)
   }
@@ -158,17 +170,22 @@ export function TimeRangePicker({
 
   const apply = () => {
     const now = new Date()
+    const open = (text: string) => anyTime && text.trim() === ''
     const f = resolveTime(from, now, 'from')
     const t = resolveTime(to, now, 'to')
-    if (!f) return setError({ side: 'from', text: BAD_TIME })
-    if (!t) return setError({ side: 'to', text: BAD_TIME })
-    if (f.getTime() >= t.getTime()) return setError({ side: 'order', text: BAD_ORDER })
+    if (!f && !open(from)) return setError({ side: 'from', text: BAD_TIME })
+    if (!t && !open(to)) return setError({ side: 'to', text: BAD_TIME })
+    if (f && t && f.getTime() >= t.getTime()) return setError({ side: 'order', text: BAD_ORDER })
     setError(null)
     pick({ from: from.trim(), to: to.trim() })
   }
 
   const needle = query.trim().toLowerCase()
-  const quick = QUICK_RANGES.filter((q) => q.label.toLowerCase().includes(needle))
+  const quick = [...(anyTime ? [{ ...ANY_TIME, label: 'Any time' }] : []), ...QUICK_RANGES].filter((q) =>
+    q.label.toLowerCase().includes(needle),
+  )
+  const sides = resolveOpenRange(value, new Date())
+  const movable = !anyTime || (sides.from !== null && sides.to !== null)
 
   return (
     <div className="inline-flex items-center gap-1">
@@ -252,6 +269,8 @@ export function TimeRangePicker({
           </div>
         </PopoverContent>
       </Popover>
+      {movable && (
+        <>
       <Button type="button" variant="outline" size="icon-sm" aria-label="Earlier" onClick={() => onChange(shiftRange(value, -1, new Date()))}>
         <ChevronLeftIcon />
       </Button>
@@ -261,6 +280,8 @@ export function TimeRangePicker({
       <Button type="button" variant="outline" size="icon-sm" aria-label="Zoom out" onClick={() => onChange(zoomOut(value, new Date()))}>
         <ZoomOutIcon />
       </Button>
+        </>
+      )}
     </div>
   )
 }
