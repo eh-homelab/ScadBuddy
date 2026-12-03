@@ -230,6 +230,12 @@ dir that became a symlink after the scan is not read. It skips a file larger tha
 (core's limit, a paste too) and a name with a character core does not keep, and logs each
 once. An empty file is not uploaded.
 
+Core deletes old uploads (core's README, "Retention (#9617)"). fleetd reads core's
+`GET …/machines/{machine_id}/swept-sessions` at a pass, at most every 30 minutes
+(`internal/upload/swept.go`), and uploads no file of a session on that list while the session
+has ended. A failed read keeps the last list. A 404 (a core without the route) is an empty list.
+A swept session that runs again is uploaded again.
+
 ## What it reads
 
 - **The machine id:** `/etc/machine-id`. fleetd sends only `sha256(<machine id> ":" <OS user>)`,

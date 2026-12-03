@@ -94,6 +94,9 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'service_credential_retention_days',
     // #8612 — whether fleetd uploads session files (stored only, off by default).
     'fleet_session_files_upload',
+    // #9617 — how long and how many bytes of those uploads are kept (stored only).
+    'fleet_uploads_max_age_days',
+    'fleet_uploads_max_total_bytes',
     // #9063 — whether fleetd captures a machine's Claude login (stored only, off by default).
     'fleet_capture_logins',
     // #8450 — whether every person may forget any fleet machine (stored only, off by default).
@@ -213,6 +216,9 @@ export const ACTIVITY_TTL = { min: 86400, max: RETENTION_MAX_DAYS * 86400, defau
 export const ACTIVITY_REPAIR = { min: 600, max: 7 * 86400, default: 86400 }
 /** #8539 — `service_credential_retention_days`: 0 keeps every one; empty is the defaults. */
 export const CREDENTIAL_RETENTION = { min: 0, max: 3650 }
+/** #9617 — the fleet uploads' retention (`settings_store.py`): 0 turns a limit off; empty is the default. */
+export const FLEET_UPLOAD_AGE = { min: 0, max: 3650, default: 30 }
+export const FLEET_UPLOAD_BYTES = { min: 0, max: 2 ** 50, default: 20 * 2 ** 30 }
 /** `activity_follow` empty is the default (`["browser"]`); this word follows nobody (`[]`). */
 export const FOLLOW_NOBODY = 'none'
 /**
@@ -403,6 +409,20 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
       return { problem: `Enter ${SYNC_PASS_TTL.min} to ${SYNC_PASS_TTL.max} days, or leave it empty for ${SYNC_PASS_TTL.default}.` } satisfies Problem
     }
     return days
+  }
+  if (name === 'fleet_uploads_max_age_days' || name === 'fleet_uploads_max_total_bytes') {
+    if (raw.trim() === '') return null
+    const n = Number(raw)
+    const age = name === 'fleet_uploads_max_age_days'
+    const { max } = age ? FLEET_UPLOAD_AGE : FLEET_UPLOAD_BYTES
+    if (!Number.isSafeInteger(n) || n < 0 || n > max) {
+      return {
+        problem: age
+          ? `Enter 1 to ${max} days, 0 to keep them at any age, or leave it empty for ${FLEET_UPLOAD_AGE.default}.`
+          : `Enter a number of bytes up to ${max}, 0 for no limit, or leave it empty for ${FLEET_UPLOAD_BYTES.default}.`,
+      } satisfies Problem
+    }
+    return n
   }
   if (name === 'service_credential_retention_days') {
     if (raw.trim() === '') return null

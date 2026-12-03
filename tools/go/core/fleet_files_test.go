@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
@@ -32,6 +33,8 @@ type filesAPI struct {
 	// fleetToken is alice's machine's fleet token; cookie is alice signed in herself.
 	fleetToken, cookie string
 	session            string
+	// blobs is the blob store the routes write, for the retention's tests (#9617).
+	blobs *blobstore.Blobs
 }
 
 func newFilesAPI(t *testing.T) *filesAPI {
@@ -65,7 +68,7 @@ func newFilesAPI(t *testing.T) *filesAPI {
 	t.Cleanup(server.Close)
 	a := &api{t: t, pool: pool, url: server.URL, bootstrap: bootstrap}
 	a.token = a.credential("agent", "api", "crud.agent")
-	f := &filesAPI{api: a, bucket: bucket, session: uuid()}
+	f := &filesAPI{api: a, bucket: bucket, session: uuid(), blobs: blobstore.New(pool, keys, lookupEnv, nil)}
 	f.fleetToken, _ = accessToken(a, "fleet")
 	f.cookie = signIn(a, alice)
 	// Uploads are off by default (fleet_session_files_upload); these tests turn them on.

@@ -9,7 +9,15 @@ import { docOf } from '../fields'
 import { Advanced, RuntimeRows, SavedSection } from '../formParts'
 import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
-import { ACTIVITY_REPAIR, ACTIVITY_TTL, CREDENTIAL_RETENTION, fieldsOf, personAlsoValue } from '../values'
+import {
+  ACTIVITY_REPAIR,
+  ACTIVITY_TTL,
+  CREDENTIAL_RETENTION,
+  FLEET_UPLOAD_AGE,
+  FLEET_UPLOAD_BYTES,
+  fieldsOf,
+  personAlsoValue,
+} from '../values'
 
 /** #9412 — the callers `person_routes_also_allow` may name, with the switch that names each. */
 const PERSON_ALSO = [
@@ -41,11 +49,13 @@ export const fieldIds = {
   activity_ttl_seconds: 'activity-ttl',
   activity_repair_window_seconds: 'activity-repair',
   service_credential_retention_days: 'credential-retention',
+  fleet_uploads_max_age_days: 'fleet-upload-age',
+  fleet_uploads_max_total_bytes: 'fleet-upload-bytes',
 } as const
 
 /**
  * Who the activity bell follows, how long activity and ended service credentials are kept
- * (#8539), whether fleetd uploads session files (#8612), who else passes the fleet person routes
+ * (#8539), whether fleetd uploads session files (#8612) and how long they are kept (#9617), who else passes the fleet person routes
  * (#9412), whom the front door signs in (#9444), and the Temporal UI (#668).
  */
 export function Component() {
@@ -150,6 +160,47 @@ export function Component() {
           onCheckedChange={(checked) => setField('fleet_session_files_upload', checked ? 'true' : 'false')}
         />
       </FieldRow>
+      <Advanced
+        label="Advanced: fleet upload retention"
+        invalid={Boolean(errors.fleet_uploads_max_age_days || errors.fleet_uploads_max_total_bytes)}
+      >
+        <FieldRow
+          id="fleet-upload-age"
+          {...docOf(form.settings, 'fleet_uploads_max_age_days')}
+          error={errors.fleet_uploads_max_age_days}
+        >
+          <Input
+            id="fleet-upload-age"
+            type="number"
+            min={FLEET_UPLOAD_AGE.min}
+            max={FLEET_UPLOAD_AGE.max}
+            step={1}
+            inputMode="numeric"
+            placeholder={String(FLEET_UPLOAD_AGE.default)}
+            value={value('fleet_uploads_max_age_days')}
+            onChange={(event) => setField('fleet_uploads_max_age_days', event.target.value)}
+            className="sb-num"
+          />
+        </FieldRow>
+        <FieldRow
+          id="fleet-upload-bytes"
+          {...docOf(form.settings, 'fleet_uploads_max_total_bytes')}
+          error={errors.fleet_uploads_max_total_bytes}
+        >
+          <Input
+            id="fleet-upload-bytes"
+            type="number"
+            min={FLEET_UPLOAD_BYTES.min}
+            max={FLEET_UPLOAD_BYTES.max}
+            step={1}
+            inputMode="numeric"
+            placeholder={String(FLEET_UPLOAD_BYTES.default)}
+            value={value('fleet_uploads_max_total_bytes')}
+            onChange={(event) => setField('fleet_uploads_max_total_bytes', event.target.value)}
+            className="sb-num"
+          />
+        </FieldRow>
+      </Advanced>
       <FieldRow
         id="setting-fleet_capture_logins"
         {...docOf(form.settings, 'fleet_capture_logins')}
