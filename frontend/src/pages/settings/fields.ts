@@ -38,6 +38,10 @@ export type FieldKind =
   | 'bytes'
   | 'bool'
   | 'level'
+  /** A list of key and seconds rows (`event_log_retention_kinds`), held as `kindsValue` lines. */
+  | 'kind-seconds'
+  /** An object or a list with no editor of its own (`values.ts` `extraSpecs`): pretty JSON. */
+  | 'json'
 
 /** Every field `PUT /settings` takes, other than `reset`. */
 export type FieldName = Exclude<keyof SettingsUpdate, 'reset'>
@@ -477,11 +481,11 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'live-updates',
     kind: 'count',
   },
-  // A JSON object of kind prefix to seconds (`values.ts` `toPatchValue`).
+  // A row per kind prefix and its seconds (`values.ts` `kindsValue`, `toPatchValue`).
   {
     name: 'event_log_retention_kinds',
     section: 'live-updates',
-    kind: 'text',
+    kind: 'kind-seconds',
   },
   {
     name: 'realtime_sockets',
@@ -585,6 +589,8 @@ export function serverValue(settings: Settings, name: FieldName): string {
     return ''
   const value = (settings as Record<string, unknown>)[name]
   if (value === null || value === undefined) return ''
+  // An object or a list is shown as JSON, never as `[object Object]`.
+  if (typeof value === 'object') return JSON.stringify(value, null, 2)
   return String(value)
 }
 

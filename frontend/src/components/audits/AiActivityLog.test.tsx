@@ -91,6 +91,32 @@ describe('AiActivityLog', () => {
     expect(within((await filterOptions('Kind')).list).getByRole('option', { name: 'Memory' })).toBeInTheDocument()
   })
 
+  it('shows an empty JSON summary as nothing and an object as its pairs (#9626)', async () => {
+    const row = (id: string, fields: Partial<AuditPage['entries'][number]>) => ({
+      ...AUDIT_FIXTURES[3]!,
+      id,
+      kind: 'settings' as const,
+      tier: null,
+      detail: null,
+      ...fields,
+    })
+    server.use(
+      http.get('/api/v1/ai/audit', () =>
+        HttpResponse.json<AuditPage>({
+          entries: [row('2', { input_summary: '{}' }), row('1', { input_summary: '{"key":"model","n":2}' })],
+          next: null,
+          retention_days: 90,
+        }),
+      ),
+    )
+    renderPage(<AiActivityLog />)
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    const [empty, pairs] = rows()
+    expect(empty).not.toHaveTextContent('{}')
+    expect(pairs).toHaveTextContent('key: model, n: 2')
+    expect(pairs).not.toHaveTextContent('{')
+  })
+
   it('shows http rows as method, host, status and size (#827)', async () => {
     const row = (id: string, fields: Partial<AuditPage['entries'][number]>) => ({
       ...AUDIT_FIXTURES[3]!,

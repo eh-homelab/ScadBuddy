@@ -43,6 +43,7 @@ from scadbuddy.api.deps import (
     ImportsDep,
     LibrariesDep,
     PathsDep,
+    Permits,
     SlugPath,
 )
 from scadbuddy.api.library_pins import pin_fixer, require_library_names, with_pin_fixes
@@ -700,7 +701,7 @@ async def _guard_source(
     *,
     config: Config,
     force: bool,
-    limit: asyncio.Semaphore,
+    limit: Permits,
     context: Path | None = None,
     fixer: Callable[[], PinFixer] | None = None,
 ) -> CheckedSource | None:
@@ -1125,7 +1126,7 @@ def _slug_from_name(name: str) -> str:
 async def _create(
     catalogue: Catalogue,
     config: Config,
-    limit: asyncio.Semaphore,
+    limit: Permits,
     events: EventBus,
     *,
     slug: str,
@@ -1926,7 +1927,7 @@ async def _save_source(
     catalogue: Catalogue,
     paths: DataPaths,
     config: Config,
-    checks: asyncio.Semaphore,
+    checks: Permits,
     events: EventBus,
     fetcher: CheckoutFetcher,
     libraries: LibraryStore,

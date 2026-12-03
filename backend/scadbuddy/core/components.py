@@ -23,9 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 import scadbuddy
 
 if TYPE_CHECKING:
-    import asyncio
-
-    from scadbuddy.api.deps import PrintCommands
+    from scadbuddy.api.deps import Permits, PrintCommands
     from scadbuddy.bambuddy.follow import Follower
     from scadbuddy.bambuddy.print_links import PrintLinkStore
     from scadbuddy.bambuddy.uploads import BambuddyUploadStore
@@ -64,7 +62,7 @@ class Core(Protocol):
     checkouts: CheckoutGate
     libraries: LibraryStore
     installs: InstallPermits
-    checks: asyncio.Semaphore
+    checks: Permits
     settings_store: SettingsStore
     print_links: PrintLinkStore
     print_follower: Follower

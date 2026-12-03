@@ -194,11 +194,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "store_s3_bucket": SettingDoc(
             "Bucket",
-            "An existing bucket. ScadBuddy does not create it.",
+            "An existing bucket. ScadBuddy does not create it. Takes effect when ScadBuddy and"
+            " its render workers restart.",
         ),
         "store_s3_prefix": SettingDoc(
             "Prefix",
-            "Every object goes under this key prefix in the bucket.",
+            "Every object goes under this key prefix in the bucket. Takes effect when"
+            " ScadBuddy and its render workers restart.",
         ),
         "store_s3_access_key_id": SettingDoc(
             "Access key id",
@@ -216,12 +218,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "store_max_total_bytes": SettingDoc(
             "Blob store, total size",
             "A new file past this total is refused, unless the store already holds it. 0 is"
-            " no limit. Applies on restart.",
+            " no limit.",
         ),
         "store_max_count": SettingDoc(
             "Blob store, file count",
             "A new file past this count is refused, unless the store already holds it. 0 is"
-            " no limit. Applies on restart.",
+            " no limit.",
         ),
         "worker_cache_max_bytes": SettingDoc(
             "Render worker cache size",
@@ -587,8 +589,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " Bambuddy sync runs a full pass of what ScadBuddy sends to Bambuddy. 0 turns the"
             " pull, the presets import and the backstop off, and stops the sync's timer: the"
             " sync then runs only after a filament change or Sync now."
-            " A change applies to the pull at the next start, and to the sync after its"
-            " next pass.",
+            " A change applies to the pull at once, and to the sync after its next pass.",
         ),
         "filament_low_stock_pct": SettingDoc(
             "Low stock below, percent",
@@ -743,9 +744,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "event_log_retention_kinds": SettingDoc(
             "Keep events of a kind for",
-            "Seconds to keep each kind of event, by kind prefix, as a JSON object such as"
-            ' {"job": 3600}. A'
-            " prefix covers its sub-kinds, and the longest matching prefix wins. 0 keeps"
+            "Seconds to keep each kind of event, one row per kind prefix, such as job and"
+            " 3600. A prefix covers its sub-kinds, and the longest matching prefix wins. 0 keeps"
             " that kind forever. An event's own retention beats this, and the first two"
             " settings apply to the kinds left over.",
         ),

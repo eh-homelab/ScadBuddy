@@ -324,7 +324,7 @@ back after a drop, every subscriber gets a gap. Two areas read it; each is off u
 
 `ws` reads `SCADBUDDY_PUBLIC_URL` (the setting `public_url`'s stored value comes first, read
 at each handshake), `SCADBUDDY_ALLOWED_ORIGINS` and `SCADBUDDY_REALTIME_SOCKETS` (default 256;
-the stored setting comes first, read at the start), as the API does. A refused handshake is a
+the stored setting comes first, read at each handshake), as the API does. A refused handshake is a
 403 with no body, as uvicorn answers a socket closed before it was accepted.
 
 Python's frames and core's are the same bytes: `backend/tests/fixtures/event-stream-vectors.json`
