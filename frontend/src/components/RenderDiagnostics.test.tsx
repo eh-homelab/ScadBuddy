@@ -64,6 +64,15 @@ describe('RenderDiagnostics (#8186)', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it("leaves out another render's answer: a done render reused from cache keeps its first finished_at", async () => {
+    // done(j1), then failed(j2), then the first parameters again: the page gets j1 back
+    // from cache, and the route still answers j2, the newest by finished_at.
+    const reads = answer({ ...failed, job_id: 'j2' })
+    const { container } = renderPage(<RenderDiagnostics slug={SLUG} job={{ id: 'j1', status: 'done' }} />)
+    await waitFor(() => expect(reads).toEqual(['j2']))
+    expect(container).toBeEmptyDOMElement()
+  })
+
   it('reads again when the next render settles, and not while it runs', async () => {
     const reads = answer(failed)
     const { rerender } = renderPage(<RenderDiagnostics slug={SLUG} job={{ id: 'j1', status: 'failed' }} />)
