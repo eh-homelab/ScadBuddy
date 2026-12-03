@@ -390,7 +390,7 @@ export function AnalyzerPanel({
         </>
       )}
 
-      {accepted > 0 && (
+      {(accepted > 0 || (asQuoted ?? 0) > 0) && (
         // backend/scadbuddy/analyzers/apply.py: a print that names its accepted fixes is
         // checked against them again and sends them with it.
         <p data-testid="accepted-changes" className="mt-1.5 text-[12px] text-faint">
