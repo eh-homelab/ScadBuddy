@@ -365,6 +365,18 @@ describe('the write guard (#8068)', () => {
     expect(stub.writes).toEqual([])
   })
 
+  it('writes nothing when a plain stop comes with the confirming tap', async () => {
+    const controller = new AbortController()
+    const { outcome, steps } = writeSpool(SPOOL, async () => true, controller.signal)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('checking_tag'))
+    stub.tap(tapOf(UID, [openPrintTag]))
+    controller.abort()
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'Stopped. Nothing was written.', backupId: expect.any(String) })
+    expect(stub.writes).toEqual([])
+  })
+
   it('asks for a second tap when the tag does not answer again after the yes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
