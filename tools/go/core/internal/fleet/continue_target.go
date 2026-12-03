@@ -344,12 +344,13 @@ func (c *continueRoute) start(ctx context.Context, in ContinueInput, principal s
 // continue runs removes it (nothing happened), any other failure finishes it failed.
 func (c *continueRoute) unstarted(ctx context.Context, op string, cause error) {
 	var running *ContinueRunning
-	err := pgx.BeginFunc(context.WithoutCancel(ctx), c.pool, func(tx pgx.Tx) error {
+	bg := context.WithoutCancel(ctx)
+	err := pgx.BeginFunc(bg, c.pool, func(tx pgx.Tx) error {
 		if errors.As(cause, &running) {
-			_, err := tx.Exec(ctx, `DELETE FROM ai_operations WHERE id = $1`, op)
+			_, err := tx.Exec(bg, `DELETE FROM ai_operations WHERE id = $1`, op)
 			return err
 		}
-		return finishOperation(ctx, tx, op, nil, "the continue could not be started")
+		return finishOperation(bg, tx, op, nil, "the continue could not be started")
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "a continue's record was not closed", "operation", op, "error", err)

@@ -3,7 +3,8 @@
  * `NewSessionsHandler` and `rotations.go` `NewRotationsHandler`) and its chat reads
  * (`chat.go`), and core's continue ({@link continueFleet}). The fleet server is not
  * the API, so `schema.d.ts` has no types for them: the types below follow its JSON. The
- * browser reaches them on its own origin under `/fleet/api/`. The LAN host routes that path
+ * browser reaches the fleet server's views and reads on its own origin under `/fleet/api/`,
+ * and core's continue at {@link CONTINUE_PATH}. The LAN host routes that path
  * to the fleet server (eh-homelab/clusters#4657); any other host serves it only when core has
  * `SCADBUDDY_CORE_FLEET_URL` set (`tools/go/core/fleet_proxy.go`), which forwards it for a
  * caller of the class `person` (a person signed in themselves, or one the setting
