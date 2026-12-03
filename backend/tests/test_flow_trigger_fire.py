@@ -59,7 +59,7 @@ async def test_an_attempt_refused_its_start_settles_with_the_reason_and_starts_n
     is settled `skipped` with the store's reason, and no grant is seeded nor run started."""
     started: list[str] = []
 
-    async def no_problems(*args: Any) -> list[Any]:
+    async def no_problems(*args: Any, **kwargs: Any) -> list[Any]:
         return []
 
     async def not_running(*args: Any) -> None:
@@ -109,7 +109,7 @@ async def test_a_checker_that_did_not_answer_raises_so_the_fire_is_tried_again(
     """#6123: a checker whose worker died says nothing about the script, so the attempt
     raises (the activity's retry tries again) and never settles "no longer type-checks"."""
 
-    async def unavailable(*args: Any) -> list[Any]:
+    async def unavailable(*args: Any, **kwargs: Any) -> list[Any]:
         raise CheckerUnavailableError
 
     async def get_definition(definition_id: str) -> Any:
