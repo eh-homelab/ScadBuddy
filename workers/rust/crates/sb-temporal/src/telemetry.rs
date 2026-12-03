@@ -211,6 +211,12 @@ fn resource(env: &impl Fn(&str) -> Option<String>, host: Option<String>) -> Reso
     let named = Resource::builder()
         .with_service_name(service_name(env))
         .build();
+    with_host(named, host)
+}
+
+/// `named` with `service.instance.id` set to `host`, unless `named` (the env detector's
+/// `OTEL_RESOURCE_ATTRIBUTES`) already sets one.
+fn with_host(named: Resource, host: Option<String>) -> Resource {
     let instance = opentelemetry::Key::from_static_str("service.instance.id");
     match host {
         Some(host) if named.get(&instance).is_none() => Resource::builder_empty()
@@ -670,6 +676,21 @@ mod tests {
         );
         let no_host = resource(&env(&[]), None);
         assert!(no_host.get(&key("service.instance.id")).is_none());
+    }
+
+    #[test]
+    fn a_set_instance_id_wins_over_the_host_name() {
+        let key = opentelemetry::Key::from_static_str;
+        let named = Resource::builder_empty()
+            .with_attribute(KeyValue::new("service.instance.id", "x"))
+            .build();
+        let r = with_host(named, Some("scadbuddy-slicer-abc".to_owned()));
+        assert_eq!(
+            r.get(&key("service.instance.id"))
+                .map(|v| v.to_string())
+                .as_deref(),
+            Some("x")
+        );
     }
 
     #[test]
