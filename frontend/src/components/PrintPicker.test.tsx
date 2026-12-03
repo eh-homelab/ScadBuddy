@@ -6028,6 +6028,29 @@ describe('PrintPicker · Print again', () => {
     })
   })
 
+  it('prints on the bed plate the print recorded (#9562)', async () => {
+    const { bodies } = watch('POST', '/run')
+    const { user } = renderAgain({
+      printer_id: 1,
+      plate_id: 1,
+      copies: 1,
+      choices: {
+        nozzles: [{ size: '0.4', flow: 'standard' }],
+        tier: 'standard',
+        process_name: null,
+        bed_type: 'Engineering Plate',
+        filament_overrides: {},
+        sides: {},
+      },
+    })
+    await loaded()
+
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+
+    expect(bodies[0]).toMatchObject({ choices: { bed_type: 'Engineering Plate' } })
+  })
+
   it('keeps the choices the print did not record', async () => {
     const { bodies } = watch('POST', '/run')
     const registry = watch('GET', '/printers', '/api/v1/printers')

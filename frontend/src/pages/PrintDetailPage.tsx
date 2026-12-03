@@ -41,10 +41,10 @@ function background(): string {
 type Run = PrintDetail['outcome']['runs'][number]
 
 /** #9480 — the file Print again opens the print dialog on. */
-function againSource(print: PrintDetail, again: PrintAgain): PrintSource | undefined {
+function againSource(again: PrintAgain): PrintSource | undefined {
   if (again.library_file_id !== null)
     return { kind: 'library', file: { id: again.library_file_id, filename: again.library_file_name ?? `File ${again.library_file_id}` } }
-  if (again.output_id !== null) return { kind: 'output', output: { id: again.output_id, slug: print.slug ?? '' } }
+  if (again.output_id !== null && again.slug !== null) return { kind: 'output', output: { id: again.output_id, slug: again.slug } }
   return undefined
 }
 
@@ -169,7 +169,7 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
   // #9480: a print run on the print's own file; it needs nothing of Bambuddy's archive,
   // so a print deleted in Bambuddy is printed again too.
   const again = print.print_again
-  const againFrom = useMemo(() => (again ? againSource(print, again) : undefined), [print, again])
+  const againFrom = useMemo(() => (again ? againSource(again) : undefined), [again])
   const seed = useMemo(() => (again ? { seed: againSeed(again) } : undefined), [again])
   const [attaching, setAttaching] = useState(false)
   const title = print.output_name ?? `Print ${print.archive_id}`

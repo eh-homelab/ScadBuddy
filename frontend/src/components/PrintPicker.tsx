@@ -1804,7 +1804,7 @@ export function PrintPicker({
     if (!sliced && seedChoices) {
       if ((seedChoices.nozzles ?? []).length > 0) changeNozzles(seedChoices.nozzles ?? [])
       changeQuality({ tier: seedChoices.tier ?? null, processName: seedChoices.process_name ?? null })
-      if (handSeed && seedChoices.bed_type) setBedType(seedChoices.bed_type)
+      if ((handSeed || againSeed) && seedChoices.bed_type) setBedType(seedChoices.bed_type)
     }
     // #9480: a partial seed (Print again's) sets only what it names; the rest keeps the
     // dialog's own choice, as another step's seed does.
@@ -1858,6 +1858,7 @@ export function PrintPicker({
     changeNozzles,
     changeQuality,
     handSeed,
+    againSeed,
     setBedType,
     setPlan,
     setForceColourMatch,

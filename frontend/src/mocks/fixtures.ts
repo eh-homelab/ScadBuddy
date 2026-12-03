@@ -2003,6 +2003,7 @@ function printOf(
     // #9480: Print again opens the dialog on the output, on this print's printer and plate.
     print_again: {
       output_id: output.id,
+      slug: output.slug,
       library_file_id: null,
       library_file_name: null,
       sliced: false,

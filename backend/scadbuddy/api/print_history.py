@@ -527,6 +527,9 @@ class PrintAgain(_Response):
 
     #: The output it opens on; null when it opens on a library file.
     output_id: str | None = None
+    #: The model of that output, which the dialog reads its remembered choices under;
+    #: null when it opens on a library file.
+    slug: str | None = None
     #: The library file it opens on: the print's own sliced file while the library still
     #: holds it, else the library file the print was made from; null for an output.
     library_file_id: int | None = None
@@ -783,7 +786,7 @@ async def _print_again(
             library_file_id=sliced_id, library_file_name=sliced.filename, sliced=True, seed=seed
         )
     if meta is not None:
-        return PrintAgain(output_id=meta.id, seed=seed)
+        return PrintAgain(output_id=meta.id, slug=meta.slug, seed=seed)
     if link.library_file_id is not None and file is not None:
         return PrintAgain(
             library_file_id=link.library_file_id,
