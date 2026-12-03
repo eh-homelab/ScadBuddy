@@ -39,9 +39,14 @@ export function AuditLogPage() {
               </TabsContent>
             ))}
           </Tabs>
-        ) : (
+        ) : ai.state === 'checking' ? null : ai.state === 'not_configured' ? (
           <p className="text-[13px] text-muted-foreground">
             The assistant service is not set up, so there is no audit log to show.
+          </p>
+        ) : (
+          <p className="text-[13px] text-muted-foreground">
+            The assistant service is unavailable, so the audit log cannot be shown.
+            {ai.reason ? ` ${ai.reason}` : ''}
           </p>
         )}
       </div>
