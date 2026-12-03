@@ -2273,14 +2273,27 @@ def _solid_concurrency(values: Mapping[str, Any], defaults: Settings) -> int:
     return int(value)
 
 
-def front_door_settings(store: SettingsStore) -> FrontDoorSettings:
+def front_door_settings(store: SettingsStore, *, fresh: bool = False) -> FrontDoorSettings:
     """The settings `auth/front_door.py` `FrontDoor` reads (#9444), from the cache while
-    the store follows its listener."""
-    people: list[str] | None = store.get(FRONT_DOOR_PEOPLE)
+    the store follows its listener. ``fresh`` reads the rows in one query, past the cache:
+    another replica's change can reach this process's event bus before the NOTIFY that
+    drops the cache (#9477)."""
+    names = (
+        FRONT_DOOR_IDENTITY,
+        FRONT_DOOR_ISSUER,
+        FRONT_DOOR_AUDIENCE,
+        FRONT_DOOR_JWKS_URL,
+        FRONT_DOOR_PEOPLE,
+    )
+    if fresh:
+        read = store.read([setting.name for setting in names])
+        enabled, issuer, audience, jwks_url, people = (read[s.name] for s in names)
+    else:
+        enabled, issuer, audience, jwks_url, people = (store.get(s) for s in names)
     return FrontDoorSettings(
-        enabled=store.get(FRONT_DOOR_IDENTITY),
-        issuer=store.get(FRONT_DOOR_ISSUER),
-        audience=store.get(FRONT_DOOR_AUDIENCE),
-        jwks_url=store.get(FRONT_DOOR_JWKS_URL),
+        enabled=bool(enabled),
+        issuer=issuer,
+        audience=audience,
+        jwks_url=jwks_url,
         people=tuple(people or ()),
     )
