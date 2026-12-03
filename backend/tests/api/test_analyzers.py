@@ -34,11 +34,12 @@ from scadbuddy.library.outputs import OutputMeta, OutputStore
 from scadbuddy.render.bambu3mf import write_bambu_3mf
 from scadbuddy.render.schema import CustomizerSchema, Parameter, ParamValue
 from scadbuddy.render.split import ColourPart
-from tests.api.conftest import wait_for_job
+from tests.api.conftest import set_fake_env, wait_for_job
 from tests.api.test_events import Recorded
 from tests.api.test_print_run_choices import declare_print_settings
 from tests.api.test_send import BASE, configure, make_output
 from tests.bambuddy.conftest import recording
+from tests.conftest import write_openscad_3mf
 from tests.support.operations import press
 from tests.support.printers import linked_printer
 from tests.support.saved_outputs import rewrite_model
@@ -157,6 +158,59 @@ def test_plate_fit_reads_the_templates_tower_and_the_runs_overrides(
             {"wipe_tower_no_sparse_layers": "1"},
         )
     ]
+
+
+#: Two colours over 280 x 200 x 10 mm: the H2C fits it with a prime tower, but not with
+#: the ~100 mm keep-out "No sparse layers" needs from objects taller than
+#: ``nozzle_height`` (`render/plate.py` `tower_footprint`).
+DEEP_PLATE = (280.0, 200.0, 10.0)
+
+
+@pytest.mark.parametrize(
+    ("request_body", "fits"),
+    [
+        ({}, False),
+        ({"print_sequence": "by object"}, True),
+        ({"process_overrides": {"wipe_tower_no_sparse_layers": "0"}}, True),
+    ],
+)
+def test_plate_fit_refuses_a_plate_too_deep_for_the_no_sparse_layers_keep_out(
+    client: TestClient,
+    model: str,
+    paths: DataPaths,
+    fake_openscad: str,
+    request_body: dict[str, Any],
+    fits: bool,
+) -> None:
+    """#9565: SB4001 reports a plate the template's "No sparse layers" leaves no room on,
+    from the real plate rules; "By object" or the run's override "0" lets it fit."""
+    width, depth, height = DEEP_PLATE
+    drawn = write_openscad_3mf(
+        Path(fake_openscad).parent / "deep.3mf",
+        [
+            ("Color 1", "#FF000000", trimesh.creation.box(extents=(width - 10, depth, height))),
+            (
+                "Color 2",
+                "#00FF0000",
+                trimesh.creation.box(extents=(10, 10, height)).apply_translation((width / 2, 0, 0)),
+            ),
+        ],
+    )
+    set_fake_env(Path(fake_openscad).parent, "FAKE_3MF", str(drawn))
+    _ok(client.put("/api/v1/settings", json={"default_plate": "H2C"}))
+    output_id = make_output(client, model)
+    declare_print_settings(paths, model, {"wipe_tower_no_sparse_layers": "1"})
+
+    report = _run(client, output_id, request=request_body, detail="advanced")
+
+    assert "SB4001" not in {row["id"] for row in report["skipped"]}
+    found = [row for row in report["diagnostics"] if row["id"] == "SB4001"]
+    if fits:
+        assert found == []
+        return
+    [diagnostic] = found
+    assert diagnostic["message"].startswith("This does not fit Bambu Lab H2C:")
+    assert '100 mm from the objects as "No sparse layers" needs' in diagnostic["message"]
 
 
 def test_the_report_is_built_off_the_loop(

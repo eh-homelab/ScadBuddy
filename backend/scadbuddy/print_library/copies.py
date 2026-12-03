@@ -16,8 +16,9 @@ in place (`NativeLibraryStore` has no update of ``sha256``), so the row is the c
 Bambuddy's ``file_hash`` comparison is there. Nothing here deletes: the copy carries
 its run's subject (``print_subject``), and its lifetime is the housekeeping sweep's
 (`sweep.sweep_print_copies`, #4337): a superseded copy, and one nothing records once its
-output or model is gone, go to the trash there. A copy a person moved is theirs
-(`release_moved`).
+output or model is gone, go to the trash there. A recorded copy whose bytes are not the
+layout this build gives is forgotten (#9565), so the sweep trashes it as one nothing
+records. A copy a person moved is theirs (`release_moved`).
 """
 
 from __future__ import annotations
@@ -181,9 +182,14 @@ async def ensure_native_copy(
             found = await _still_there(native, uploads, printable.key, copy)
             # The target key stays the same when the layout code or the read budget
             # changes what a layout gives, so a copy is reused only for the same bytes.
-            if found is not None and found.file_hash == digest:
+            if found is None:
+                continue
+            if found.file_hash == digest:
                 await _touch(uploads, printable.key, copy.id)
                 return copy.id
+            # Another build's layout: never reused, so its record goes. It keeps its run's
+            # mark, and the sweep trashes it, with its slices, as a copy nothing records.
+            await uploads.forget_files([copy.id])
         earlier = await left_unrecorded(
             native,
             uploads,
