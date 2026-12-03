@@ -16,6 +16,7 @@ from temporal_agent_harness.harness import agent
 
 from scadbuddy.core.input_schema import schema_problems
 from scadbuddy.flows.inputs import INPUTS_FILE
+from scadbuddy.tasks.schema import prompt_schema_problems
 from scadbuddy.workflows.flow_tools import MIN_WAIT_S, run_flow_tool
 
 log = logging.getLogger(__name__)
@@ -93,7 +94,8 @@ def _problems(report: str) -> list[ScriptProblem]:
 
 
 def _literal_ranges(script: str) -> list[ScriptProblem]:
-    """A `wait_for_human` or `prompt` whose `timeout_s` is a literal that is too short. A
+    """A `wait_for_human` or `prompt` whose `timeout_s` is a literal that is too short, and
+    a `prompt` whose literal schema `prompt()` refuses (`prompt_schema_problems`, #8524). A
     computed one is checked when the call runs."""
     problems: list[ScriptProblem] = []
     try:
@@ -122,4 +124,22 @@ def _literal_ranges(script: str) -> list[ScriptProblem]:
                     f" seconds, not {timeout.value}",
                 )
             )
+        if node.func.id == "prompt" and (found := _literal_schema_problems(node)):
+            problems.append(
+                ScriptProblem(line=node.lineno, message="prompt's schema: " + "; ".join(found))
+            )
     return problems
+
+
+def _literal_schema_problems(node: ast.Call) -> list[str]:
+    """What `prompt()` would refuse in this call's schema, when the schema is a literal."""
+    schema = next((k.value for k in node.keywords if k.arg == "schema"), None)
+    if schema is None and len(node.args) > 1:
+        schema = node.args[1]
+    if schema is None:
+        return []
+    try:
+        value = ast.literal_eval(schema)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return []
+    return prompt_schema_problems(value)
