@@ -10,10 +10,11 @@ const silk: SpoolOption = {
   slicer_filament: 'sb-151',
   slicer_filament_name: 'DEEPLEE PLA Silk Multi-Color Black / Red (SB) @H2C',
   slicer_filament_from: 'type',
+  slicer_filament_size: '0.4',
 }
 
-function show(spool: SpoolOption | undefined) {
-  render(<SlotPreset slot={slot} presets={[]} chosen={undefined} size="0.4" spool={spool} onChange={vi.fn()} />)
+function show(spool: SpoolOption | undefined, size = '0.4') {
+  render(<SlotPreset slot={slot} presets={[]} chosen={undefined} size={size} spool={spool} onChange={vi.fn()} />)
   return screen.getByLabelText('Filament preset for slot 1')
 }
 
@@ -40,6 +41,13 @@ describe('SlotPreset (#9094)', () => {
     expect(show({ spool_id: 75, material: 'PLA' })).toHaveTextContent("Bambu's Generic PLA")
     expect(screen.getByTestId('slot-preset-from-1')).toHaveTextContent(
       "The spool has no preset for a 0.4 mm nozzle, so the slicer uses Bambu's Generic PLA.",
+    )
+  })
+
+  it('names no preset for a nozzle size other than the one it was read for', () => {
+    expect(show(silk, '0.6')).toHaveTextContent("The spool's own preset")
+    expect(screen.getByTestId('slot-preset-from-1')).toHaveTextContent(
+      "The slicer takes the spool's preset for a 0.6 mm nozzle, else the tray's, else Bambu's Generic.",
     )
   })
 

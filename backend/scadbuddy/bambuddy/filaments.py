@@ -172,6 +172,10 @@ class SpoolOption(BaseModel):
     #: Where the SB spool's preset for the nozzle size comes from (#9094): its own row
     #: (``spool``) or its filament type's (``type``). ``None`` when it names none.
     slicer_filament_from: Literal["spool", "type"] | None = None
+    #: The nozzle size (mm) `slicer_filament_name` and `slicer_filament_from` were read
+    #: for: an SB spool's preset is one per size, so the dialog states it only for this
+    #: size. ``None`` when no size was read.
+    slicer_filament_size: str | None = None
     #: The SB spool's grams left (its ledger), or Bambuddy's own reconciled figure for a
     #: spool loaded in the chosen printer, which wins where both exist.
     remaining_g: float | None = None
@@ -538,6 +542,7 @@ def build_options(
             slicer_filament=preset.slicer_filament if preset else None,
             slicer_filament_name=preset.slicer_filament_name if preset else None,
             slicer_filament_from=preset_from(preset),
+            slicer_filament_size=nozzle,
             storage_location=spool.names.location,
             loaded=(
                 LoadedAt(
@@ -585,6 +590,7 @@ def name_presets(
         option.slicer_filament = preset.slicer_filament if preset else None
         option.slicer_filament_name = preset.slicer_filament_name if preset else None
         option.slicer_filament_from = preset_from(preset)
+        option.slicer_filament_size = nozzle
     return options
 
 
@@ -605,6 +611,7 @@ def name_held_presets(
         preset = preset_for(presets.get(option.sb_number, ()), PRINTER_MODEL, nozzle)
         option.slicer_filament_name = preset.slicer_filament_name if preset else None
         option.slicer_filament_from = preset_from(preset)
+        option.slicer_filament_size = nozzle
     return options
 
 

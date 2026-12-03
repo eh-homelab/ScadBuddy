@@ -529,10 +529,12 @@ def test_the_dialogs_tray_names_the_held_spools_preset(
     assert filaments.status_code == 200, filaments.text
     for read in (choices.json()["filaments"], filaments.json()):
         (held,) = [option for option in read["spools"] if option["sb_number"] == spool.number]
-        assert (held["slicer_filament_name"], held["slicer_filament_from"]) == (
-            "Generic PLA",
-            "spool",
-        )
+        # The size the name was read for, so the dialog states it only for that size.
+        assert (
+            held["slicer_filament_name"],
+            held["slicer_filament_from"],
+            held["slicer_filament_size"],
+        ) == ("Generic PLA", "spool", "0.4")
 
 
 def test_the_preview_request_carries_no_spool_hint(

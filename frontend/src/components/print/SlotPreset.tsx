@@ -22,10 +22,18 @@ const OWN = 'own'
 /**
  * The option that keeps the spool's own preset, named as the slicer takes it
  * (`bambuddy/resolver.py` `resolve`, #9094): the spool's preset for the nozzle size, else
- * the tray's reported preset, else Bambu's Generic preset of the spool's material.
+ * the tray's reported preset, else Bambu's Generic preset of the spool's material. The
+ * server names the spool's preset for one nozzle size (`slicer_filament_size`); for any
+ * other size the option states no name, only the order the slicer reads them in.
  */
 function ownPreset(spool: SpoolOption | undefined, size: string): { label: string; from: string | null } {
   if (!spool) return { label: "The spool's own preset", from: null }
+  if (spool.slicer_filament_size && Number(spool.slicer_filament_size) !== Number(size)) {
+    return {
+      label: "The spool's own preset",
+      from: `The slicer takes the spool's preset for a ${size} mm nozzle, else the tray's, else Bambu's Generic.`,
+    }
+  }
   if (spool.slicer_filament_name) {
     return {
       label: `Spool's preset: ${spool.slicer_filament_name}`,
