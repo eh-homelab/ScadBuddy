@@ -32,6 +32,10 @@ const Prefix = "/api/v1/internal/crud/"
 
 const problems = "https://scadbuddy.dev/problems/auth/"
 
+// CursorHeader is api/realtime.py CURSOR_HEADER: the id of the last bus event the process
+// had heard when the request arrived (#1039, "The cursor" there).
+const CursorHeader = "X-ScadBuddy-Last-Event"
+
 // Handler answers a guarded request: a value to write as JSON, or a Problem, or another error.
 type Handler func(r *http.Request, p Params) (any, error)
 
@@ -72,6 +76,10 @@ type Router struct {
 	// Enforce is SCADBUDDY_AUTH_MODE=enforce, whose refusals auth/check.py words.
 	Enforce bool
 	Next    http.Handler
+	// Cursor is the id of the last bus event this process heard, "" when it cannot vouch
+	// for one (bus.Hub.Live). Each answer of a route added here carries it in CursorHeader;
+	// an answer from Next carries what Next sets. Nil stamps nothing.
+	Cursor func() string
 
 	routes []mounted
 }
@@ -121,10 +129,18 @@ func (rt *Router) AddShared(area string, routes ...Route) {
 }
 
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Read before the route runs: an event heard during it may not be in its answer.
+	last := ""
+	if rt.Cursor != nil {
+		last = rt.Cursor()
+	}
 	route, params := rt.match(r)
 	if route == nil {
 		rt.Next.ServeHTTP(w, r)
 		return
+	}
+	if last != "" {
+		w.Header().Set(CursorHeader, last)
 	}
 	telemetry.SetRoute(r.Context(), route.template)
 	// The body gate stands outside the routes, so its refusal has no CRUD headers.

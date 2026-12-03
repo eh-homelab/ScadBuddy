@@ -238,3 +238,27 @@ func pairs(v Value) []any {
 	}
 	return out
 }
+
+// A CRUD answer's cursor (#9683) is the hub's Live: for a logged event, the same id that
+// Python's bus keeps as last_event_id, which its change frame carries.
+func TestTheCursorIsTheIDPythonHeard(t *testing.T) {
+	seen := 0
+	for _, c := range ReadVectors(t, VectorsFile).Changes {
+		if c.Channel != "" && c.Channel != "scadbuddy_events" {
+			continue
+		}
+		e, err := Decode(c.Payload)
+		if err != nil || e.NotifyOnly() {
+			continue
+		}
+		h := NewHub(nil, nil)
+		h.Publish("scadbuddy_events", c.Payload)
+		if got := ChangeFrame("scadbuddy_events", c.Payload, h.Live()); got != c.Want.Live {
+			t.Errorf("%s: cursor %q is not the id of Python's frame %q", c.Name, h.Live(), c.Want.Live)
+		}
+		seen++
+	}
+	if seen == 0 {
+		t.Fatal("no logged event in the vectors")
+	}
+}

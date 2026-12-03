@@ -327,6 +327,18 @@ at each handshake), `SCADBUDDY_ALLOWED_ORIGINS` and `SCADBUDDY_REALTIME_SOCKETS`
 the stored setting comes first, read at each handshake), as the API does. A refused handshake is a
 403 with no body, as uvicorn answers a socket closed before it was accepted.
 
+The connection listens whatever the areas, for the realtime cursor (#9683, `api/realtime.py`
+"The cursor"): each answer of a CRUD route that core serves (`crud.Router.Cursor`) carries
+`X-ScadBuddy-Last-Event`, the id of the last bus event the hub had heard when the request
+arrived (`bus.Hub.Live`). An answer forwarded to Python carries Python's own cursor, or none.
+Core sends no cursor before it hears an event, and none after the connection comes back until
+it hears a fresh one. Python's `EventCursor` keeps its cursor across a reconnect; core's rule is
+the stricter one. Core has nothing like Python's `settle`: on 2026-12-03 (#9683, `grep -rn
+"Subscribe(bus.Options"`) the hub's subscribers were the `changes` and `ws` streams alone, so
+no CRUD route read in-process state that follows events. A route that comes to read such
+state must not carry the cursor while that state lags. `internal/bus` `TestTheCursorIsTheIDPythonHeard` checks that the cursor is
+the id Python's change frame carries for each logged event in the shared vectors.
+
 Python's frames and core's are the same bytes: `backend/tests/fixtures/event-stream-vectors.json`
 holds each payload's change frame live and in replay, which callers keep it, its topics and its
 socket frame, the typed kinds' fields, and the topic rules. The backend's
