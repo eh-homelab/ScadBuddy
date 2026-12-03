@@ -712,6 +712,32 @@ it('reads no rescans until the person asks a machine for one', async () => {
   expect(reads).toBe(after)
 })
 
+it('keeps a pending rescan on screen when a read of the rescans fails, and reads again at the next poll (#9563)', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  let reads = 0
+  const seen = ({ request }: { request: Request }) => {
+    if (new URL(request.url).pathname === '/api/v1/fleet/rescans') reads++
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` }))
+  await screen.findByText(/waiting for fleetd$/)
+
+  server.use(http.get('/api/v1/fleet/rescans', () => HttpResponse.json({ detail: 'down' }, { status: 503 }), { once: true }))
+  const before = reads
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  await waitFor(() => expect(reads).toBe(before + 1))
+  expect(screen.getByText(/waiting for fleetd$/)).toBeInTheDocument()
+
+  ranFleetRescan(LAPTOP.id)
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  expect(await screen.findByText(/^Logins checked /)).toBeInTheDocument()
+  expect(reads).toBe(before + 2)
+})
+
 it('says why core refused a check of the logins (#9297)', async () => {
   refuseFleetRescans()
   const { user } = renderPage(<FleetPage />)
