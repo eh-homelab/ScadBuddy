@@ -14,6 +14,7 @@ import { entityMock, seedEntityProperties } from '../../mocks/features/entities'
 import { rememberAdvanced } from '../../test/advanced'
 import { choose } from '../../test/select'
 import { schemaKeyword } from '../../test/spec'
+import { Address } from '../../test/address'
 import { renderPage } from '../../test/utils'
 import { SpoolPage } from './SpoolPage'
 import { SpoolsTab } from './SpoolsTab'
@@ -44,6 +45,27 @@ function recorded(method: string, match: RegExp) {
 }
 
 describe('the spool page', () => {
+  it('opens a spool by its code and puts its id in the address (#8530)', async () => {
+    renderPage(
+      <>
+        <Routes>
+          <Route path="/filament/spools/:id" element={<SpoolPage />} />
+        </Routes>
+        <Address />
+      </>,
+      { route: '/filament/spools/s4' },
+    )
+    await heading(4)
+    expect(screen.getByRole('status', { name: 'Address' })).toHaveTextContent(`/filament/spools/${spoolId(4)}`)
+  })
+
+  it('says no spool has an unknown code, and a place code is not a spool (#8530)', async () => {
+    render('/filament/spools/S-999')
+    expect(await screen.findByRole('alert')).toHaveTextContent('No spool has the code S-999.')
+    render('/filament/spools/L-4')
+    expect(await screen.findByText('L-4 is not a spool.')).toBeInTheDocument()
+  })
+
   it('has the seven sections, each a landmark with a heading, and an index', async () => {
     open(1)
     await heading(1)

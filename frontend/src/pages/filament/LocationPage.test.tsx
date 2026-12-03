@@ -7,12 +7,36 @@ import { H2C, L, spoolId } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { NeedsYouHarness } from '../../test/needsYou'
+import { Address } from '../../test/address'
 import { renderPage } from '../../test/utils'
 import { LocationPage } from './LocationPage'
 
 const open = (id: string) => renderPage(<LocationPage />, { route: `/filament/locations/${id}`, path: '/filament/locations/:id' })
 
 describe('the location page', () => {
+  it('opens a place by its code and puts its id in the address (#8530)', async () => {
+    renderPage(
+      <>
+        <LocationPage />
+        <Address />
+      </>,
+      { route: '/filament/locations/l04', path: '/filament/locations/:id' },
+    )
+    expect(await screen.findByRole('heading', { level: 1, name: 'H2C AMS-A slot 1' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Address' })).toHaveTextContent(`/filament/locations/${L.AMS_A1}`)
+  })
+
+  it('says no place has an unknown code (#8530)', async () => {
+    open('L-999')
+    expect(await screen.findByRole('alert')).toHaveTextContent('No place has the code L-999.')
+  })
+
+  it('says a spool code is not a place, and links to the spool (#8530)', async () => {
+    open('S-4')
+    expect(await screen.findByRole('alert')).toHaveTextContent('S-4 is not a place.')
+    expect(screen.getByRole('link', { name: 'Open Spool S-4' })).toHaveAttribute('href', `/filament/spools/${spoolId(4)}`)
+  })
+
   it('shows a slot: name, code, path, its spool and a label link', async () => {
     open(L.AMS_A1)
     expect(await screen.findByRole('heading', { level: 1, name: 'H2C AMS-A slot 1' })).toBeInTheDocument()

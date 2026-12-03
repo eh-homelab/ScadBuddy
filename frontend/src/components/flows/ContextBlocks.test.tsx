@@ -1,5 +1,9 @@
 import { screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { Route, Routes } from 'react-router'
+import { spoolId } from '../../mocks/features/filament/seed'
+import { LocationPage } from '../../pages/filament/LocationPage'
+import { SpoolPage } from '../../pages/filament/SpoolPage'
 import { renderPage } from '../../test/utils'
 import { ContextBlocks } from './ContextBlocks'
 
@@ -42,6 +46,26 @@ describe('context blocks', () => {
     draw([{ entity: 'order:abc-1' }, { entity: 'spool:s-9' }])
     expect(screen.getByRole('link', { name: /order/i })).toHaveAttribute('href', '/orders/abc-1')
     expect(screen.getByRole('link', { name: /spool/i })).toHaveAttribute('href', '/filament/spools/s-9')
+  })
+
+  it('links a spool or place code to a page that opens that row (#8530)', async () => {
+    const { user } = renderPage(
+      <Routes>
+        <Route path="/" element={<ContextBlocks items={[{ entity: 'spool:S-4' }, { entity: 'location:l04' }]} />} />
+        <Route path="/filament/spools/:id" element={<SpoolPage />} />
+        <Route path="/filament/locations/:id" element={<LocationPage />} />
+      </Routes>,
+    )
+    expect(screen.getByRole('link', { name: 'spool S-4' })).toHaveAttribute('href', '/filament/spools/S-4')
+    expect(screen.getByRole('link', { name: 'location l04' })).toHaveAttribute('href', '/filament/locations/l04')
+    await user.click(screen.getByRole('link', { name: 'spool S-4' }))
+    expect(await screen.findByRole('heading', { level: 1, name: /Spool #4\b/ })).toBeInTheDocument()
+  })
+
+  it('reads a coded entity image by the row id (#8530)', async () => {
+    draw([{ image: { entity: 'spool:S-4', attachment_id: 'a-7' } }, { image: { entity: 'location:L-999', attachment_id: 'a-8' } }])
+    expect(await screen.findByRole('img')).toHaveAttribute('src', `/api/v1/entities/spool%3A${spoolId(4)}/attachments/a-7/content`)
+    expect(await screen.findByText('No location has the code L-999.')).toBeInTheDocument()
   })
 
   it('draws an image from the attachment content route', () => {
