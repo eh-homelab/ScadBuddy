@@ -425,8 +425,8 @@ resumes it; **Cancel** forgets it. A batch with a file still being checked is ke
 Cancel, so its **Queue all** follows that file's print rather than starting it twice; the
 Library page offers it again with **Resume it**.
 
-Choices are remembered per library file, the way an output's are remembered per
-model. There's no ScadBuddy progress panel or History entry for a library print —
+Choices are remembered per library file (a per-print copy shares the choices of the
+file it copies), the way an output's are remembered per model. There's no ScadBuddy progress panel or History entry for a library print —
 Bambuddy's queue and archives are the record — so once it's queued, the dialog
 links to Bambuddy's queue instead. The queue item is tagged with the last-used
 project, the same as an output's.

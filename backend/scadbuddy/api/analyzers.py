@@ -70,7 +70,7 @@ from scadbuddy.api.deps import (
     UploadsDep,
     downloads_of,
 )
-from scadbuddy.api.library_print import native_library_source
+from scadbuddy.api.library_print import choices_file, native_library_source
 from scadbuddy.api.models import require_model_exists
 from scadbuddy.api.params import require_valid_params, schema_of
 from scadbuddy.api.printing import native_filaments
@@ -371,15 +371,12 @@ async def _newest_render(
 
 
 def _remembered(
-    target: AnalysisTarget, slug: str | None, settings: StoredSettings
+    library_file: int | None, slug: str | None, settings: StoredSettings
 ) -> ModelPrintChoices | None:
-    """What the dialog reopens with for this subject: a library file's own (#313), else
-    the template's, both in the one store under the subject's options scope (#1754)."""
-    scope = (
-        library_options_scope(target.library_file_id)
-        if target.library_file_id is not None
-        else slug
-    )
+    """What the dialog reopens with for this subject: a library file's (#313; a per-print
+    copy's are its source's, `choices_file`), else the template's, both in the one store
+    under the subject's options scope (#1754)."""
+    scope = library_options_scope(library_file) if library_file is not None else slug
     return settings.model_print_choices.get(scope) if scope is not None else None
 
 
@@ -409,7 +406,12 @@ async def analysis_context(
     if meta is None and target.output_id is None and slug is not None:
         meta = await _newest_render(slug, params, outputs, schema)
     settings = store.load()
-    remembered = _remembered(target, slug, settings)
+    library_file = (
+        await choices_file(target.library_file_id, uploads, store)
+        if target.library_file_id is not None
+        else None
+    )
+    remembered = _remembered(library_file, slug, settings)
     # The template's slicer defaults as the print run reads them (`LocalOutputs`, the
     # run's `OutputSource.print_settings`), so plate fit judges the tower the send lays
     # out. A model.json that refuses them is the run's 409, which the print check says;
