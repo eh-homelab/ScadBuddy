@@ -30,6 +30,11 @@ export const PAGES = [
   '/settings',
   '/settings/tools/builtin',
   '/activity',
+  // The audit log (left Settings), and the old Settings addresses that redirect.
+  '/activity/audit',
+  '/settings/audits',
+  '/settings/access/audit-log',
+  '/settings/printers/hotend-usage',
   // Orders (#4249), with the mock's fixtures (src/mocks/features/orders/state.ts).
   '/orders',
   // The profit report (#5329): its tab is "Profit by model · ScadBuddy".

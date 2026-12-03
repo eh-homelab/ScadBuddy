@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { Loader2Icon } from "lucide-react";
 import { api } from "../api/client";
 import type {
@@ -296,7 +296,15 @@ export function ActivityPage() {
     // <main> clips, so a page that does not scroll cannot reach what is below the fold.
     <div className="h-full overflow-y-auto" data-testid="activity-page">
       <div className="mx-auto flex max-w-page flex-col gap-4 px-4 py-6">
-        <h1 className="text-xl font-semibold tracking-tight">Activity</h1>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h1 className="text-xl font-semibold tracking-tight">Activity</h1>
+          <Link
+            to="/activity/audit"
+            className="text-[13px] text-muted-foreground underline decoration-border underline-offset-2 hover:text-primary"
+          >
+            Audit log
+          </Link>
+        </div>
         {/* #6399 — everything waiting on the person (#4813: what an MCP client prepared among it). */}
         <NeedsYouSection />
         <div

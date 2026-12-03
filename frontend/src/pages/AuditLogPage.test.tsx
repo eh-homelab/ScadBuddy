@@ -1,18 +1,18 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { renderSettingsSection } from '../testing'
-import { AUDIT_LOGS } from '../../../components/audits/logs'
-import { Component as AuditLog } from './audit-log'
+import { renderPage } from '../test/utils'
+import { AUDIT_LOGS } from '../components/audits/logs'
+import { AuditLogPage } from './AuditLogPage'
 
 const availability = vi.hoisted(() => ({ available: true }))
-vi.mock('../../../agent/chat/availability', () => ({
+vi.mock('../agent/chat/availability', () => ({
   useAiAvailability: () => availability,
 }))
 
 // The arrow-key test needs a second log; the module's list gets one only while it runs.
 const extraLog = vi.hoisted(() => ({ on: false }))
-vi.mock('../../../components/audits/logs', async (importOriginal) => {
+vi.mock('../components/audits/logs', async (importOriginal) => {
   const original = await importOriginal<{ AUDIT_LOGS: readonly unknown[] }>()
   return {
     get AUDIT_LOGS() {
@@ -30,16 +30,17 @@ describe('Audit log', () => {
   })
 
   it('links to the Activity page for background jobs (spec §3.2)', async () => {
-    renderSettingsSection(<AuditLog />, { route: '/settings/audits' })
-    const section = await screen.findByRole('region', { name: 'Audit log' })
-    expect(section).toHaveTextContent('Background jobs are on the Activity page.')
-    expect(within(section).getByRole('link', { name: 'Activity page' })).toHaveAttribute('href', '/activity')
+    renderPage(<AuditLogPage />, { route: '/activity/audit' })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Audit log' })).toBeInTheDocument()
+    expect(screen.getByText(/Background jobs are on the/)).toHaveTextContent('Background jobs are on the Activity page.')
+    expect(screen.getAllByRole('link', { name: 'Activity page' })).toHaveLength(1)
+    expect(screen.getByRole('link', { name: 'Activity page' })).toHaveAttribute('href', '/activity')
     const panel = screen.getByRole('tabpanel', { name: 'AI activity' })
     expect(within(panel).queryByRole('link', { name: 'Activity page' })).toBeNull()
   })
 
   it('names the log once: the panel has the tab name, the card no region of its own', async () => {
-    renderSettingsSection(<AuditLog />, { route: '/settings/audits' })
+    renderPage(<AuditLogPage />, { route: '/activity/audit' })
     const panel = await screen.findByRole('tabpanel', { name: 'AI activity' })
     await within(panel).findByRole('list', { name: 'AI activity entries' })
     expect(within(panel).queryByRole('region')).toBeNull()
@@ -47,7 +48,7 @@ describe('Audit log', () => {
 
   it('moves between tabs with the arrow keys', async () => {
     extraLog.on = true
-    renderSettingsSection(<AuditLog />, { route: '/settings/audits' })
+    renderPage(<AuditLogPage />, { route: '/activity/audit' })
     const first = await screen.findByRole('tab', { name: 'AI activity' })
     const user = userEvent.setup()
     await user.click(first)
@@ -59,7 +60,7 @@ describe('Audit log', () => {
   })
 
   it('shows the logs as tabs, even with one (#781)', async () => {
-    renderSettingsSection(<AuditLog />, { route: '/settings/audits' })
+    renderPage(<AuditLogPage />, { route: '/activity/audit' })
     const tabs = await screen.findByRole('tablist', { name: 'Audit logs' })
     const names = within(tabs)
       .getAllByRole('tab')
@@ -76,12 +77,12 @@ describe('Audit log', () => {
 
   it('shows the Activity link while the assistant is unavailable', async () => {
     availability.available = false
-    renderSettingsSection(<AuditLog />, { route: '/settings/audits' })
-    const section = await screen.findByRole('region', { name: 'Audit log' })
-    expect(within(section).getByRole('link', { name: 'Activity page' })).toHaveAttribute('href', '/activity')
-    expect(within(section).queryByRole('tablist')).toBeNull()
+    renderPage(<AuditLogPage />, { route: '/activity/audit' })
+    expect(await screen.findByRole('link', { name: 'Activity page' })).toHaveAttribute('href', '/activity')
+    expect(screen.getByText('The assistant service is not set up, so there is no audit log to show.')).toBeInTheDocument()
+    expect(screen.queryByRole('tablist')).toBeNull()
     // The AI card keeps its own gate.
-    expect(within(section).queryByRole('list', { name: 'AI activity entries' })).toBeNull()
+    expect(screen.queryByRole('list', { name: 'AI activity entries' })).toBeNull()
     expect(screen.queryByTestId('ai-audit-heading')).toBeNull()
   })
 })

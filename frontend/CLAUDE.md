@@ -455,7 +455,7 @@ same way, `vite.config.ts`).
 - `frontend/src/pages/PrintersPage.tsx` and `components/printers/` — the Printers page (#8948):
   a card per printer with its nozzles and a swatch per AMS slot. `usePrinterAms` reads a
   printer's slots, `SlotDialog` sets a slot, `SlotActions` holds its commands and
-  `presetMemory` stores a spool's own preset. `PrinterSensors` (#9252) has each unit's humidity,
+  `presetMemory` stores a spool's own preset. `HotendUsagePanel` (below the cards, `#hotend-usage`) is each rack hotend's use, read from Bambuddy's printers. `PrinterSensors` (#9252) has each unit's humidity,
   temperature and drying, and the folded "Sensors" panel (nozzles, bed, chamber, track switch,
   fans, lights); a report value whose meaning is not verified shows as a code. Mocks:
   `mocks/features/printerAmsSlots.ts` (`setMockAms`, with `sensors`; `dryingHt`;

@@ -1,8 +1,8 @@
 import { api, ApiError } from '../../api/client'
 import type { BambuddyTargets, PrinterRackUsage, RackHotendUsage, RackSpoolUse } from '../../api/types'
-import { flowLabel } from '../../components/print/rackLabels'
+import { flowLabel } from '../print/rackLabels'
 import { Badge } from '@/components/ui/badge'
-import { LoadingLines, Tip } from '../../components/settings/form'
+import { LoadingLines, Tip } from '../settings/form'
 import { formatDuration, normalizeHex, timeAgo } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
 
@@ -148,7 +148,7 @@ export function HotendUsagePanel({ targets }: { targets: BambuddyTargets | null 
     <div className="space-y-3">
       {racks.map((read) => (
         <section key={read.printerId} aria-label={`Hotend usage for ${read.name}`} className="min-w-0">
-          <h4 className="text-sm font-medium">Hotend usage · {read.name}</h4>
+          <h3 className="text-sm font-medium">{read.name}</h3>
           <ul className="text-sm">
             {read.usage?.hotends.map((hotend) => (
               <HotendRow key={hotend.serial ?? `position-${hotend.position}`} hotend={hotend} />

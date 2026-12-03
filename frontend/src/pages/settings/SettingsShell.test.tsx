@@ -324,13 +324,13 @@ describe('SettingsShell (#2171, #9493)', () => {
   })
 
   it('keeps a page whose sections all hid themselves, and says why', async () => {
-    const withHotend: readonly SettingsSection[] = [
+    const withWatcher: readonly SettingsSection[] = [
       ...fakes,
-      { id: 'hotend', group: 'printers', page: 'hotend-usage', title: 'Hotend', order: 10, Component: empty('hotend', 'Hotend'), hideWhenEmpty: true },
+      { id: 'watcher', group: 'printing', page: 'print-watcher', title: 'Watcher', order: 10, Component: empty('watcher', 'Watcher'), hideWhenEmpty: true },
     ]
-    renderSettingsShell(withHotend, { route: '/settings/printers/hotend-usage' })
-    expect(await screen.findByText(/^Nothing here yet:/)).toHaveAttribute('role', 'status')
-    expect(linkIn(tree(), 'Hotend usage')).toHaveAttribute('aria-current', 'page')
+    renderSettingsShell(withWatcher, { route: '/settings/printing/print-watcher' })
+    expect(await screen.findByText('Nothing to set on this page yet.')).toHaveAttribute('role', 'status')
+    expect(linkIn(tree(), 'Print watcher')).toHaveAttribute('aria-current', 'page')
   })
 
   describe('while the assistant service is not set up', () => {

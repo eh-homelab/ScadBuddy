@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
+import { api } from '../api/client'
+import { HotendUsagePanel } from '../components/printers/HotendUsagePanel'
 import { PrinterCard, type SlotTarget } from '../components/printers/PrinterCard'
 import { printerCardId } from '../components/printers/printerCardPath'
 import { SlotDialog } from '../components/printers/SlotDialog'
 import { usePrintersNow } from '../components/prints/NowPrinting'
 import { filamentLinks } from '../lib/filamentLinks'
-import type { AmsView } from '../api/types'
+import { useAsync } from '../lib/useAsync'
+import type { AmsView, BambuddyTargets } from '../api/types'
 import { Skeleton } from '@/components/ui/skeleton'
 
 /** The element id the address's hash names; `null` with no hash or one that does not decode. */
@@ -29,10 +32,13 @@ function liveTarget(opened: SlotTarget, view: AmsView | undefined): SlotTarget {
  * #8948 — every printer (`usePrintersNow`, the read the `/prints` strip makes), each with its
  * nozzles and the filament in each slot (`PrinterCard`). An address with `#printer-<id>` (the
  * strip's "Slots" link) scrolls that printer's card into view once the card is drawn, and again
- * once its slots are read. A swatch opens the slot's dialog (`SlotDialog`).
+ * once its slots are read. A swatch opens the slot's dialog (`SlotDialog`). Below the cards, each
+ * rack hotend's use (`HotendUsagePanel`), read from Bambuddy's printers; with no Bambuddy, or no
+ * rack, the section does not show.
  */
 export function PrintersPage() {
   const { cards, error } = usePrintersNow()
+  const targets = useAsync(() => api.getBambuddyTargets().catch(() => null), [])
   const { hash } = useLocation()
   const target = hashTarget(hash)
   /** The target already scrolled to once its card was drawn, and once its slots were read. */
@@ -105,8 +111,23 @@ export function PrintersPage() {
             ))}
           </ul>
         )}
+        <HotendUsageSection targets={targets.data} />
       </div>
       <SlotDialog target={slot} onClose={closeSlot} onWrote={wroteSlot} />
     </div>
+  )
+}
+
+/** The hotend usage under its own heading; the heading shows only once the panel draws something. */
+function HotendUsageSection({ targets }: { targets: BambuddyTargets | null | undefined }) {
+  return (
+    <section id="hotend-usage" aria-labelledby="hotend-usage-title" className="mt-8 scroll-mt-4 has-[>div:empty]:hidden">
+      <h2 id="hotend-usage-title" className="mb-3 text-base font-semibold tracking-tight">
+        Hotend usage
+      </h2>
+      <div>
+        <HotendUsagePanel targets={targets} />
+      </div>
+    </section>
   )
 }
