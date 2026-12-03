@@ -124,24 +124,24 @@ static class DeviceMethods
 					}
 					var held = before["records"] as JsonArray ?? new JsonArray();
 					var heldJson = held.ToJsonString();
-					// No write without its backup: an upload that fails ends the call. A later tap of the
-					// same tag with the same records uses that backup again (#9585).
-					var backup = backups.KeyFor(uid, heldJson);
-					if (backup is null)
-					{
-						try { (backup, _, _, _) = await SendDump(call, tag, before); }
-						catch (OperationCanceledException) when (call.Token.IsCancellationRequested)
-						{
-							return DeviceProtocol.Failed(DeviceProtocol.WriteStopped(call.CancelledByPerson, call.Ended));
-						}
-						backups.Took(uid, heldJson, backup);
-					}
-					call.Event(DeviceProtocol.TagFound(uid, tech, 0, 0, backup));
 					// #8068: a tag that holds data is written only after "Write over it" on this screen,
 					// and then only at a later tap of that tag that still holds the same records. A tag that
 					// reads as blank but holds other data outside an NDEF message is asked about too (#9566).
 					var holds = DeviceProtocol.WriteGuard(held, wanted, TagMemory.HoldsRawData(before));
-					var step = consent.Tap(uid, heldJson, holds);
+					// No write without its backup: an upload that fails ends the call. A later tap of the
+					// same tag with the same records uses that backup again (#9585).
+					string backup;
+					DeviceProtocol.OverwriteStep step;
+					try
+					{
+						(backup, step) = await backups.Tap(consent, uid, heldJson, holds,
+							async () => (await SendDump(call, tag, before)).Key);
+					}
+					catch (OperationCanceledException) when (call.Token.IsCancellationRequested)
+					{
+						return DeviceProtocol.Failed(DeviceProtocol.WriteStopped(call.CancelledByPerson, call.Ended));
+					}
+					call.Event(DeviceProtocol.TagFound(uid, tech, 0, 0, backup));
 					if (step == DeviceProtocol.OverwriteStep.Kept) return DeviceProtocol.Failed(DeviceProtocol.OverwriteKept);
 					if (step == DeviceProtocol.OverwriteStep.OtherTag)
 					{

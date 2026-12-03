@@ -63,9 +63,9 @@ that takes spools and one that does not:
    other field again. Nothing sends: a code that no lookup has checked holds the read (#8828).
    With the field required, nothing sends whether or not the code holds the read.
 
-`DeviceMethods.NfcWrite`'s wiring of `WriteBackup` and `OverwriteConsent` is Android-only
-(`DeviceProtocolTests` `AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps` tests the two
-classes together, not the call loop), so check it by hand with an `nfc.write` call to a tag
+`DeviceMethods.NfcWrite` takes each tap's backup and consent step through `WriteBackup.Tap`
+(`DeviceProtocolTests` `AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps`). The call screen
+and the uploads are Android-only, so check them by hand with an `nfc.write` call to a tag
 that holds other records:
 
 1. Tap the tag. The screen asks "Keep the tag" or "Write over it", and the call has one
