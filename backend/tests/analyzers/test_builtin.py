@@ -447,6 +447,32 @@ def test_no_sparse_layers_is_read_from_the_template_as_the_send_reads_it(tmp_pat
     send(off, template)
 
 
+def test_plate_fit_sizes_the_tower_with_the_side_scrape_as_the_print_check_does() -> None:
+    """#9639: the print check grows the tower by its side scrape
+    (`tower_check.chosen_tower`; ``prime_tower_side_scrape_margin`` in
+    ``src/libslic3r/GCode/WipeTower.cpp`` at v02.09.02.62), so plate fit does too. A
+    300 x 268 mm two-colour model on the H2C leaves the tower room with the scrape off,
+    and not with a 10.2 mm scrape, whether the print's overrides or the template's
+    ``print_settings`` turn it on."""
+    h2c = plate_for("H2C")
+    wide = output(size=(300, 268, 4), colours=["#FF0000", "#00FF00"])
+    scrape = {
+        "prime_tower_side_scrape": "1",
+        "prime_tower_side_scrape_wall_gap": "0.2",
+        "prime_tower_side_scrape_length": "10",
+    }
+    assert _run(PLATE_FIT, output=wide, plate=h2c) == []
+    [found] = _run(
+        PLATE_FIT, output=wide, plate=h2c, request=AnalysisRequest(process_overrides={**scrape})
+    )
+    assert "prime tower" in str({e.label: e.value for e in found.evidence}["placement"])
+    [found] = _run(PLATE_FIT, output=wide, plate=h2c, print_settings=scrape)
+    assert "prime tower" in str({e.label: e.value for e in found.evidence}["placement"])
+    # The print's override turns the template's scrape off again.
+    off = AnalysisRequest(process_overrides={"prime_tower_side_scrape": "0"})
+    assert _run(PLATE_FIT, output=wide, plate=h2c, request=off, print_settings=scrape) == []
+
+
 # --- the runner ---------------------------------------------------------------------
 
 

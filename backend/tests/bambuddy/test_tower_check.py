@@ -153,6 +153,11 @@ def test_the_side_scrape_grows_the_tower_the_check_judges(tmp_path: Path) -> Non
     assert check is not None and check.fix is not None
     [conflict] = check.conflicts
     assert conflict.reason == "on-objects"
+    # #9639: the brim is clear of the objects, so the message names the scrape.
+    assert conflict.message == (
+        "Plate 1: the prime tower's side scrape reaches the objects. Move the prime tower"
+        " to a free spot."
+    )
     fixed = tower_check(
         payload,
         H2C,
@@ -213,6 +218,13 @@ def test_a_tower_on_the_objects_is_said_to_stand_on_them(tmp_path: Path) -> None
     assert check is not None
     [conflict] = check.conflicts
     assert conflict.reason == "on-objects" and (conflict.x, conflict.y) == (165.0, 150.0)
+    assert "the prime tower stands on the objects" in conflict.message
+    # With the side scrape on too, the brim itself still overlaps: the same message.
+    scraped = {**on, "prime_tower_side_scrape": "1"}
+    check = tower_check(payload, H2C, choice=None, overrides=scraped, template={}, plates=None)
+    assert check is not None
+    [conflict] = check.conflicts
+    assert "the prime tower stands on the objects" in conflict.message
 
 
 def test_the_templates_tower_place_is_judged_under_the_overrides(tmp_path: Path) -> None:
