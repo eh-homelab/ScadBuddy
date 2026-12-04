@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
@@ -47,6 +49,59 @@ async def test_a_new_key_pair_opens_a_new_client_for_the_next_request() -> None:
         # The same settings again keep the client.
         assert await backend.rekey(rotated) is True
         assert await backend.client() is after
+    finally:
+        await backend.aclose()
+
+
+class CountingSession:
+    """A session whose clients only count how many are open."""
+
+    def __init__(self) -> None:
+        self.open = 0
+        self.made = 0
+
+    def create_client(self, *args: object, **kwargs: object) -> AbstractAsyncContextManager[object]:
+        @asynccontextmanager
+        async def client() -> AsyncIterator[object]:
+            self.open += 1
+            self.made += 1
+            try:
+                yield object()
+            finally:
+                self.open -= 1
+
+        return client()
+
+
+async def test_a_rekey_closes_the_client_it_replaced() -> None:
+    """#9668: each key rotation kept one more open client until the process stopped."""
+    backend = S3ContentBackend(S3)
+    session = CountingSession()
+    backend._session = cast(Any, session)
+    try:
+        for n in range(3):
+            await backend.client()
+            assert await backend.rekey(S3.model_copy(update={"access_key_id": f"k{n}"}))
+        await backend.client()
+        assert (session.made, session.open) == (4, 1)
+    finally:
+        await backend.aclose()
+    assert session.open == 0
+
+
+async def test_a_request_in_flight_keeps_its_client_until_it_ends() -> None:
+    backend = S3ContentBackend(S3)
+    session = CountingSession()
+    backend._session = cast(Any, session)
+    try:
+        async with backend._lease() as held:
+            assert await backend.rekey(S3.model_copy(update={"access_key_id": "k2"}))
+            assert await backend.client() is not held
+            assert session.open == 2
+        assert session.open == 1
+        # A second rekey with nothing in flight closes the newer one at once.
+        assert await backend.rekey(S3.model_copy(update={"access_key_id": "k3"}))
+        assert session.open == 0
     finally:
         await backend.aclose()
 

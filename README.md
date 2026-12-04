@@ -1724,7 +1724,8 @@ workers restart.
   values, each seeded by the `SCADBUDDY_<FIELD>` variable of the same name. The bucket and
   the prefix apply at restart: they name where every stored object is. The others apply
   without one (#9626): a process re-reads them on each change it reads (the API at once, a
-  render worker within 30 seconds) and opens a new S3 client for its next request.
+  render worker within 30 seconds) and opens a new S3 client for its next request. The old
+  client closes when the last request sent on it ends (#9668).
 
   | Setting | Default | What it is |
   |---|---|---|

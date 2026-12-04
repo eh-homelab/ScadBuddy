@@ -13,9 +13,14 @@ import asyncio
 import logging
 import re
 import socket
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, contextmanager
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    contextmanager,
+)
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, BinaryIO, Final, get_args
 
@@ -177,6 +182,26 @@ def _kind_of(prefix: str, key: str) -> str:
     return first if first in get_args(BlobKind) or first == "staging" else "other"
 
 
+@dataclass(eq=False)
+class _Clients:
+    """One set of settings' clients, each opened on first use, and the requests that hold
+    them (`S3ContentBackend._lease`)."""
+
+    exits: AsyncExitStack = field(default_factory=AsyncExitStack)
+    client: S3Client | None = None
+    signer: S3Client | None = None
+    leases: int = 0
+
+
+async def _close(clients: _Clients) -> None:
+    """Close ``clients`` and their connection pools. A failure is logged, not raised: the
+    request that ended or the settings change goes on."""
+    try:
+        await clients.exits.aclose()
+    except Exception:
+        logger.warning("could not close a replaced S3 client", exc_info=True)
+
+
 class S3ContentBackend:
     backend = "s3"
 
@@ -206,27 +231,32 @@ class S3ContentBackend:
         )
         if config is not None:
             self.config = self.config.merge(config)
-        self._exits = AsyncExitStack()
-        self._client: S3Client | None = None
-        self._signer: S3Client | None = None
+        self._clients = _Clients()
+        #: Clients a `rekey` replaced while a request still held them.
+        self._retired: set[_Clients] = set()
         self._session: AioSession | None = None
         self._opening = asyncio.Lock()
 
     async def rekey(self, settings: S3Settings) -> bool:
         """Connect with ``settings`` from the next request on (#9626): a new endpoint,
         region, key pair or addressing style. A request already sent ends on the client it
-        was sent on, which closes with the backend. The bucket and the prefix name where
-        every indexed object is, so ``settings`` with another of either is not taken
-        (a store move is `/store/migrate`): False."""
+        was sent on, which closes when the last such request ends (`_lease`, #9668). The
+        bucket and the prefix name where every indexed object is, so ``settings`` with
+        another of either is not taken (a store move is `/store/migrate`): False."""
         if (settings.bucket, settings.prefix) != (self.settings.bucket, self.settings.prefix):
             return False
+        replaced: _Clients | None = None
         async with self._opening:
             if settings != self.settings:
                 self.settings = settings
                 style = "path" if settings.path_style else "auto"
                 self.config = self.config.merge(AioConfig(s3={"addressing_style": style}))
-                self._client = None
-                self._signer = None
+                replaced, self._clients = self._clients, _Clients()
+                if replaced.leases:
+                    self._retired.add(replaced)
+                    replaced = None
+        if replaced is not None:
+            await _close(replaced)
         return True
 
     async def _loaded_session(self) -> AioSession:
@@ -247,46 +277,56 @@ class S3ContentBackend:
             raise ValueError(f"not an S3 object key: {backend_id!r}")
         return backend_id
 
-    async def _s3(self) -> S3Client:
-        async with self._opening:
-            client = self._client
-            if client is None:
-                session = await self._loaded_session()
-                client = self._client = await self._exits.enter_async_context(
-                    session.create_client(
-                        "s3",
-                        endpoint_url=self.settings.endpoint,
-                        region_name=self.settings.region,
-                        aws_access_key_id=self.settings.access_key_id,
-                        aws_secret_access_key=self.settings.secret_access_key,
-                        config=self.config,
-                    )
+    async def _opened(self, clients: _Clients, *, signing: bool) -> S3Client:
+        """``clients``' request client, or with ``signing`` its signer, opened on first use.
+        The signer signs with Signature V4 whatever the region: only V4 signs a presigned
+        PUT's length and type (`presign_put`), and botocore presigns with V2 for a client
+        with no region. Kept apart so the other calls sign as before. Called under
+        `_opening`."""
+        opened = clients.signer if signing else clients.client
+        if opened is None:
+            session = await self._loaded_session()
+            config = self.config
+            if signing:
+                config = config.merge(AioConfig(signature_version="s3v4"))
+            opened = await clients.exits.enter_async_context(
+                session.create_client(
+                    "s3",
+                    endpoint_url=self.settings.endpoint,
+                    region_name=self.settings.region,
+                    aws_access_key_id=self.settings.access_key_id,
+                    aws_secret_access_key=self.settings.secret_access_key,
+                    config=config,
                 )
-            return client
+            )
+            if signing:
+                clients.signer = opened
+            else:
+                clients.client = opened
+        return opened
 
-    async def _v4(self) -> S3Client:
-        """A client that signs with Signature V4 whatever the region: only V4 signs a
-        presigned PUT's length and type (`presign_put`), and botocore presigns with V2
-        for a client with no region. Kept apart so the other calls sign as before."""
+    @asynccontextmanager
+    async def _lease(self, *, signing: bool = False) -> AsyncIterator[S3Client]:
+        """The current settings' client (with ``signing``, its signer) for one request,
+        held open until the block ends. Clients a `rekey` replaced close when their last
+        lease ends (#9668)."""
         async with self._opening:
-            signer = self._signer
-            if signer is None:
-                session = await self._loaded_session()
-                signer = self._signer = await self._exits.enter_async_context(
-                    session.create_client(
-                        "s3",
-                        endpoint_url=self.settings.endpoint,
-                        region_name=self.settings.region,
-                        aws_access_key_id=self.settings.access_key_id,
-                        aws_secret_access_key=self.settings.secret_access_key,
-                        config=self.config.merge(AioConfig(signature_version="s3v4")),
-                    )
-                )
-            return signer
+            clients = self._clients
+            opened = await self._opened(clients, signing=signing)
+            clients.leases += 1
+        try:
+            yield opened
+        finally:
+            clients.leases -= 1
+            if clients.leases == 0 and clients in self._retired:
+                self._retired.discard(clients)
+                await _close(clients)
 
     async def client(self) -> S3Client:
-        """The backend's client, opened on first use."""
-        return await self._s3()
+        """The backend's client, opened on first use. It is not leased: a `rekey` may
+        close it once no request of the backend's own holds it."""
+        async with self._opening:
+            return await self._opened(self._clients, signing=False)
 
     async def _connect_retried[T](self, operation: str, call: Callable[[], Awaitable[T]]) -> T:
         """``call`` (one request), made again after each wait of `connect_backoff` while
@@ -310,9 +350,12 @@ class S3ContentBackend:
         return await call()
 
     async def aclose(self) -> None:
-        await self._exits.aclose()
-        self._client = None
-        self._signer = None
+        async with self._opening:
+            every = [self._clients, *self._retired]
+            self._clients = _Clients()
+            self._retired.clear()
+        for clients in every:
+            await _close(clients)
 
     async def upload(
         self,
@@ -338,39 +381,39 @@ class S3ContentBackend:
             # (`ContentStore.stage` with a `StageHold`) holds the object's stage lock
             # across this HEAD, which every removal claims (#7477); other puts take none.
             return key
-        client = await self._s3()
-        bucket = self.settings.bucket
-        if isinstance(data, bytes):
-            body = data
+        async with self._lease() as client:
+            bucket = self.settings.bucket
+            if isinstance(data, bytes):
+                body = data
 
-            async def put_bytes() -> None:
-                with _request("PutObject", kind, size=size):
-                    await client.put_object(Bucket=bucket, Key=key, Body=body)
-
-            # The key is the bytes' sha256: a second PUT writes the same object.
-            await self._connect_retried("PutObject", put_bytes)
-            return key
-        # Where the bytes start: each try starts there, and the stream is left there, so
-        # a caller that hands the same stream on (`ContentStore.put`) sends the same bytes.
-        start = data.tell()
-        try:
-            if size <= self.multipart_threshold:
-                stream = data
-
-                async def put_file() -> None:
-                    stream.seek(start)
-                    # The file itself: botocore and aiohttp read it a chunk at a time.
+                async def put_bytes() -> None:
                     with _request("PutObject", kind, size=size):
-                        await client.put_object(
-                            Bucket=bucket, Key=key, Body=stream, ContentLength=size
-                        )
+                        await client.put_object(Bucket=bucket, Key=key, Body=body)
 
-                await self._connect_retried("PutObject", put_file)
-            else:
-                await self._multipart(client, key, data, kind)
-        finally:
-            data.seek(start)
-        return key
+                # The key is the bytes' sha256: a second PUT writes the same object.
+                await self._connect_retried("PutObject", put_bytes)
+                return key
+            # Where the bytes start: each try starts there, and the stream is left there, so
+            # a caller that hands the same stream on (`ContentStore.put`) sends the same bytes.
+            start = data.tell()
+            try:
+                if size <= self.multipart_threshold:
+                    stream = data
+
+                    async def put_file() -> None:
+                        stream.seek(start)
+                        # The file itself: botocore and aiohttp read it a chunk at a time.
+                        with _request("PutObject", kind, size=size):
+                            await client.put_object(
+                                Bucket=bucket, Key=key, Body=stream, ContentLength=size
+                            )
+
+                    await self._connect_retried("PutObject", put_file)
+                else:
+                    await self._multipart(client, key, data, kind)
+            finally:
+                data.seek(start)
+            return key
 
     async def _multipart(self, client: S3Client, key: str, data: BinaryIO, kind: str) -> None:
         bucket = self.settings.bucket
@@ -419,46 +462,46 @@ class S3ContentBackend:
 
     async def download(self, backend_id: str) -> AsyncGenerator[bytes]:
         key = self._key(backend_id)
-        client = await self._s3()
-        # The request up to its headers only: a span held across this generator's
-        # `yield` would be current in its consumer. The consumer's own span (the
-        # download cache's) covers the body's read.
+        async with self._lease() as client:
+            # The request up to its headers only: a span held across this generator's
+            # `yield` would be current in its consumer. The consumer's own span (the
+            # download cache's) covers the body's read.
 
-        async def get() -> Any:
-            with _request("GetObject", _kind_of(self.settings.prefix, key)) as current:
-                try:
-                    response = await client.get_object(Bucket=self.settings.bucket, Key=key)
-                except ClientError as error:
-                    if _missing(error):
-                        current.set_attribute("scadbuddy.blob_found", False)
-                        raise BlobMissingError(backend_id) from None
-                    raise
-                current.set_attribute("scadbuddy.bytes", response["ContentLength"])
-            return response
+            async def get() -> Any:
+                with _request("GetObject", _kind_of(self.settings.prefix, key)) as current:
+                    try:
+                        response = await client.get_object(Bucket=self.settings.bucket, Key=key)
+                    except ClientError as error:
+                        if _missing(error):
+                            current.set_attribute("scadbuddy.blob_found", False)
+                            raise BlobMissingError(backend_id) from None
+                        raise
+                    current.set_attribute("scadbuddy.bytes", response["ContentLength"])
+                return response
 
-        response = await self._connect_retried("GetObject", get)
-        body = response["Body"]
-        async with body:
-            async for chunk in body.iter_chunks(_CHUNK):
-                yield chunk
+            response = await self._connect_retried("GetObject", get)
+            body = response["Body"]
+            async with body:
+                async for chunk in body.iter_chunks(_CHUNK):
+                    yield chunk
 
     async def exists(self, backend_id: str) -> bool:
         key = self._key(backend_id)
-        client = await self._s3()
+        async with self._lease() as client:
 
-        async def head() -> bool:
-            with _request("HeadObject", _kind_of(self.settings.prefix, key)) as current:
-                try:
-                    await client.head_object(Bucket=self.settings.bucket, Key=key)
-                except ClientError as error:
-                    if _missing(error):
-                        current.set_attribute("scadbuddy.blob_found", False)
-                        return False
-                    raise
-                current.set_attribute("scadbuddy.blob_found", True)
-            return True
+            async def head() -> bool:
+                with _request("HeadObject", _kind_of(self.settings.prefix, key)) as current:
+                    try:
+                        await client.head_object(Bucket=self.settings.bucket, Key=key)
+                    except ClientError as error:
+                        if _missing(error):
+                            current.set_attribute("scadbuddy.blob_found", False)
+                            return False
+                        raise
+                    current.set_attribute("scadbuddy.blob_found", True)
+                return True
 
-        return await self._connect_retried("HeadObject", head)
+            return await self._connect_retried("HeadObject", head)
 
     async def presign_get(
         self,
@@ -478,14 +521,15 @@ class S3ContentBackend:
             params["ResponseContentType"] = media_type
         if disposition is not None:
             params["ResponseContentDisposition"] = disposition
-        client = await self._s3()
-        return await client.generate_presigned_url(
-            "get_object", Params=params, ExpiresIn=int(expires.total_seconds())
-        )
+        async with self._lease() as client:
+            return await client.generate_presigned_url(
+                "get_object", Params=params, ExpiresIn=int(expires.total_seconds())
+            )
 
     async def remove(self, backend_id: str) -> None:
         key = self._key(backend_id)
-        await self._delete(await self._s3(), key, _kind_of(self.settings.prefix, key))
+        async with self._lease() as client:
+            await self._delete(client, key, _kind_of(self.settings.prefix, key))
 
     def _staged(self, key: str) -> str:
         prefix = f"{self.settings.prefix}/"
@@ -509,10 +553,10 @@ class S3ContentBackend:
             "ContentLength": size,
             "ACL": STAGED_ACL,
         }
-        client = await self._v4()
-        return await client.generate_presigned_url(
-            "put_object", Params=params, ExpiresIn=int(expires.total_seconds())
-        )
+        async with self._lease(signing=True) as client:
+            return await client.generate_presigned_url(
+                "put_object", Params=params, ExpiresIn=int(expires.total_seconds())
+            )
 
     async def presign_staged_get(
         self,
@@ -533,30 +577,30 @@ class S3ContentBackend:
             params["ResponseContentType"] = media_type
         if disposition is not None:
             params["ResponseContentDisposition"] = disposition
-        client = await self._s3()
-        return await client.generate_presigned_url(
-            "get_object", Params=params, ExpiresIn=int(expires.total_seconds())
-        )
+        async with self._lease() as client:
+            return await client.generate_presigned_url(
+                "get_object", Params=params, ExpiresIn=int(expires.total_seconds())
+            )
 
     async def staged_size(self, key: str) -> int | None:
         """The staging object's size by a ``HEAD``, or None when there is none. No byte of
         it is read."""
         checked = self._staged(key)
-        client = await self._s3()
+        async with self._lease() as client:
 
-        async def head() -> int | None:
-            with _request("HeadObject", "staging") as current:
-                try:
-                    answer = await client.head_object(Bucket=self.settings.bucket, Key=checked)
-                except ClientError as error:
-                    if _missing(error):
-                        current.set_attribute("scadbuddy.blob_found", False)
-                        return None
-                    raise
-                current.set_attribute("scadbuddy.blob_found", True)
-            return int(answer["ContentLength"])
+            async def head() -> int | None:
+                with _request("HeadObject", "staging") as current:
+                    try:
+                        answer = await client.head_object(Bucket=self.settings.bucket, Key=checked)
+                    except ClientError as error:
+                        if _missing(error):
+                            current.set_attribute("scadbuddy.blob_found", False)
+                            return None
+                        raise
+                    current.set_attribute("scadbuddy.blob_found", True)
+                return int(answer["ContentLength"])
 
-        return await self._connect_retried("HeadObject", head)
+            return await self._connect_retried("HeadObject", head)
 
     async def freeze_staged(self, key: str, frozen: str) -> Frozen | None:
         """The staging object copied, server side, to ``frozen`` (a key no presigned URL
@@ -566,68 +610,70 @@ class S3ContentBackend:
         and ETag from a ``HEAD`` of it. None when there is no object to copy. No byte
         passes through this process."""
         source, target = self._staged(key), self._staged(frozen)
-        client = await self._s3()
+        async with self._lease() as client:
 
-        async def copy() -> Any:
-            with _request("CopyObject", "staging") as current:
-                try:
-                    return await client.copy_object(
-                        Bucket=self.settings.bucket,
-                        Key=target,
-                        CopySource={"Bucket": self.settings.bucket, "Key": source},
-                        ACL=STAGED_ACL,
-                        ChecksumAlgorithm="SHA256",
-                    )
-                except ClientError as error:
-                    if _missing(error):
-                        current.set_attribute("scadbuddy.blob_found", False)
-                        return None
-                    raise
+            async def copy() -> Any:
+                with _request("CopyObject", "staging") as current:
+                    try:
+                        return await client.copy_object(
+                            Bucket=self.settings.bucket,
+                            Key=target,
+                            CopySource={"Bucket": self.settings.bucket, "Key": source},
+                            ACL=STAGED_ACL,
+                            ChecksumAlgorithm="SHA256",
+                        )
+                    except ClientError as error:
+                        if _missing(error):
+                            current.set_attribute("scadbuddy.blob_found", False)
+                            return None
+                        raise
 
-        async def head_copy() -> Any:
-            with _request("HeadObject", "staging"):
-                return await client.head_object(Bucket=self.settings.bucket, Key=target)
+            async def head_copy() -> Any:
+                with _request("HeadObject", "staging"):
+                    return await client.head_object(Bucket=self.settings.bucket, Key=target)
 
-        # The target is unique to the claim attempt: a second copy writes the same object.
-        copied = await self._connect_retried("CopyObject", copy)
-        if copied is None:
-            return None
-        head = await self._connect_retried("HeadObject", head_copy)
-        sha256 = copied.get("CopyObjectResult", {}).get("ChecksumSHA256")
-        return Frozen(int(head["ContentLength"]), str(head["ETag"]), sha256 or None)
+            # The target is unique to the claim attempt: a second copy writes the same object.
+            copied = await self._connect_retried("CopyObject", copy)
+            if copied is None:
+                return None
+            head = await self._connect_retried("HeadObject", head_copy)
+            sha256 = copied.get("CopyObjectResult", {}).get("ChecksumSHA256")
+            return Frozen(int(head["ContentLength"]), str(head["ETag"]), sha256 or None)
 
     async def read_staged(self, key: str, max_bytes: int) -> bytes | None:
         """The staging object's bytes, as opaque bytes (its caller stores them, never opens
         them), or None when there is none or it is past ``max_bytes``."""
         checked = self._staged(key)
-        client = await self._s3()
+        async with self._lease() as client:
 
-        async def get() -> bytes | None:
-            with _request("GetObject", "staging") as current:
-                try:
-                    response = await client.get_object(Bucket=self.settings.bucket, Key=checked)
-                except ClientError as error:
-                    if _missing(error):
-                        current.set_attribute("scadbuddy.blob_found", False)
-                        return None
-                    raise
-                body = response["Body"]
-                taken = bytearray()
-                async with body:
-                    async for chunk in body.iter_chunks(_CHUNK):
-                        taken += chunk
-                        if len(taken) > max_bytes:
+            async def get() -> bytes | None:
+                with _request("GetObject", "staging") as current:
+                    try:
+                        response = await client.get_object(Bucket=self.settings.bucket, Key=checked)
+                    except ClientError as error:
+                        if _missing(error):
+                            current.set_attribute("scadbuddy.blob_found", False)
                             return None
-                current.set_attribute("scadbuddy.bytes", len(taken))
-            return bytes(taken)
+                        raise
+                    body = response["Body"]
+                    taken = bytearray()
+                    async with body:
+                        async for chunk in body.iter_chunks(_CHUNK):
+                            taken += chunk
+                            if len(taken) > max_bytes:
+                                return None
+                    current.set_attribute("scadbuddy.bytes", len(taken))
+                return bytes(taken)
 
-        # A failure during the body is not a connect failure, so only a GET that never
-        # connected is made again, and it reads the body from its start.
-        return await self._connect_retried("GetObject", get)
+            # A failure during the body is not a connect failure, so only a GET that never
+            # connected is made again, and it reads the body from its start.
+            return await self._connect_retried("GetObject", get)
 
     async def remove_staged(self, key: str) -> None:
         """The staging object deleted (none is no error: S3's delete is idempotent)."""
-        await self._delete(await self._s3(), self._staged(key), "staging")
+        checked = self._staged(key)
+        async with self._lease() as client:
+            await self._delete(client, checked, "staging")
 
     async def remove_staged_of(self, key: str) -> None:
         """Every staging object of the upload ``key`` deleted: the upload, its preview and
@@ -635,21 +681,21 @@ class S3ContentBackend:
         checked = self._staged(key)
         if staged_upload(self.settings.prefix, checked) != checked:
             raise ValueError(f"not an upload's own staging key: {key!r}")
-        client = await self._s3()
-        async for items in self._listed(client, checked, "staging"):
-            for item in items:
-                if staged_upload(self.settings.prefix, item["Key"]) == checked:
-                    await self._delete(client, item["Key"], "staging")
+        async with self._lease() as client:
+            async for items in self._listed(client, checked, "staging"):
+                for item in items:
+                    if staged_upload(self.settings.prefix, item["Key"]) == checked:
+                        await self._delete(client, item["Key"], "staging")
 
     async def staged_objects(self) -> AsyncGenerator[tuple[str, datetime]]:
         """Every staging object's key and its last write."""
         prefix = f"{self.settings.prefix}/staging/"
-        client = await self._s3()
-        async for items in self._listed(client, prefix, "staging"):
-            for item in items:
-                key = item["Key"]
-                if _STAGED.fullmatch(key.removeprefix(f"{self.settings.prefix}/")):
-                    yield key, item["LastModified"]
+        async with self._lease() as client:
+            async for items in self._listed(client, prefix, "staging"):
+                for item in items:
+                    key = item["Key"]
+                    if _STAGED.fullmatch(key.removeprefix(f"{self.settings.prefix}/")):
+                        yield key, item["LastModified"]
 
     async def sweep_unrecorded(
         self,
@@ -669,28 +715,28 @@ class S3ContentBackend:
         if cutoff.tzinfo is None:
             cutoff = cutoff.replace(tzinfo=UTC)
         prefix = f"{self.settings.prefix}/"
-        client = await self._s3()
-        removed = 0
-        async for items in self._listed(client, prefix, "other"):
-            for item in items:
-                key = item["Key"]
-                if not _OBJECT.fullmatch(key.removeprefix(prefix)):
-                    continue
-                if item["LastModified"] >= cutoff:
-                    continue
-                # One query for an object a row names, the most of them; only one no row
-                # names is claimed (#7477 review M3).
-                if await asyncio.to_thread(recorded, key):
-                    continue
-                if claim is None:
-                    await self._delete_unrecorded(client, key)
-                    removed += 1
-                    continue
-                async with claim(key) as free:
-                    if free:
+        async with self._lease() as client:
+            removed = 0
+            async for items in self._listed(client, prefix, "other"):
+                for item in items:
+                    key = item["Key"]
+                    if not _OBJECT.fullmatch(key.removeprefix(prefix)):
+                        continue
+                    if item["LastModified"] >= cutoff:
+                        continue
+                    # One query for an object a row names, the most of them; only one no row
+                    # names is claimed (#7477 review M3).
+                    if await asyncio.to_thread(recorded, key):
+                        continue
+                    if claim is None:
                         await self._delete_unrecorded(client, key)
                         removed += 1
-        return removed
+                        continue
+                    async with claim(key) as free:
+                        if free:
+                            await self._delete_unrecorded(client, key)
+                            removed += 1
+            return removed
 
     async def _delete_unrecorded(self, client: S3Client, key: str) -> None:
         await self._delete(client, key, _kind_of(self.settings.prefix, key))

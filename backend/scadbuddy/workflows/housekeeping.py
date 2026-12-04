@@ -694,6 +694,7 @@ async def ensure_workflow_schedule(
     action: ScheduleActionStartWorkflow,
     *,
     boot_window: float | None = None,
+    live: bool = False,
 ) -> bool:
     """The Schedule starting ``action`` every ``interval`` seconds (0: none), then one
     run now: the boot's, unless a run is open or one started within ``boot_window``
@@ -702,7 +703,11 @@ async def ensure_workflow_schedule(
     or changing a sweep) runs it anyway, queued behind an open run (#3057). A
     Schedule an operator paused stays paused, and is not run: True says so (review
     #1095 2), since then nothing converges until it resumes. Every Schedule the API
-    keeps (housekeeping, the preview backfill) is made here."""
+    keeps (housekeeping, the preview backfill) is made here.
+
+    ``live``: a saved setting's change, which every replica applies (#9668). An existing
+    Schedule is updated and not run; only the replica whose create made the Schedule
+    runs it, so one save runs it once, not once per replica."""
     handle = client.get_schedule_handle(schedule_id)
     if interval <= 0:
         try:
@@ -716,7 +721,9 @@ async def ensure_workflow_schedule(
     #: open or recent run did the old action's work, so it converges nothing new.
     changed = False
     try:
-        await client.create_schedule(schedule_id, schedule)
+        # Live, the create and its run are one call: a retry after a lost answer finds the
+        # Schedule there and runs nothing, never a second time.
+        await client.create_schedule(schedule_id, schedule, trigger_immediately=live)
     except ScheduleAlreadyRunningError:
         previous: list[Any] = []
 
@@ -728,6 +735,8 @@ async def ensure_workflow_schedule(
 
         await handle.update(replace)
         changed = bool(previous) and await _action_changed(client, previous[-1], action)
+    if live:
+        return schedule.state.paused
     window = BOOT_TRIGGER_WINDOW if boot_window is None else boot_window
     if not schedule.state.paused and (
         changed or not await _ran_lately(handle, min(window, interval))
@@ -784,9 +793,11 @@ async def ensure_schedule(
     schedule_id: str | None = None,
     sweeps: tuple[str, ...] = SWEEPS,
     boot_window: float | None = None,
+    live: bool = False,
 ) -> bool:
     """The sweeps' Schedule at ``interval`` seconds (0: none), then one run now: the
-    boot's converging sweep (`ensure_workflow_schedule`). True when it is paused."""
+    boot's converging sweep (`ensure_workflow_schedule`, which says what ``live``
+    changes). True when it is paused."""
     schedule_id = schedule_id or schedule_id_for(task_queue)
     action = ScheduleActionStartWorkflow(
         HOUSEKEEPING_WORKFLOW,
@@ -796,11 +807,13 @@ async def ensure_schedule(
         execution_timeout=housekeeping_timeout(sweeps),
     )
     return await ensure_workflow_schedule(
-        client, schedule_id, interval, action, boot_window=boot_window
+        client, schedule_id, interval, action, boot_window=boot_window, live=live
     )
 
 
-async def ensure_schedules(client: Client, task_queue: str, interval: float) -> bool:
+async def ensure_schedules(
+    client: Client, task_queue: str, interval: float, *, live: bool = False
+) -> bool:
     """Both Schedules: the prune's fixed one, and every sweep at ``interval``. True
     when an operator has paused the sweeps' one."""
     await ensure_schedule(
@@ -809,5 +822,6 @@ async def ensure_schedules(client: Client, task_queue: str, interval: float) -> 
         PRUNE_INTERVAL,
         schedule_id=prune_schedule_id_for(task_queue),
         sweeps=PRUNE_SWEEPS,
+        live=live,
     )
-    return await ensure_schedule(client, task_queue, interval)
+    return await ensure_schedule(client, task_queue, interval, live=live)

@@ -64,6 +64,13 @@ describe('settings values', () => {
     expect(rowsValue([{ prefix: ' job ', seconds: '60' }, { prefix: '', seconds: '' }])).toBe('job=60')
     expect(kindsValue({})).toBe('')
   })
+  it('says a prefix typed with "=" is not a kind, not that its seconds are wrong (#9668)', () => {
+    const raw = rowsValue([{ prefix: 'job=x', seconds: '5' }])
+    expect(kindRows(raw)).toEqual([{ prefix: 'job=x', seconds: '5' }])
+    expect(toPatchValue('event_log_retention_kinds', raw, settings)).toEqual({
+      problem: '"job=x" is not a kind: use lowercase words joined by dots, such as job.progress.',
+    })
+  })
   it('shows an object-valued fallback field as JSON and saves it parsed (#9626)', () => {
     const extra = {
       ...settings,
