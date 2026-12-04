@@ -21,7 +21,7 @@ export interface LocationEditorProps {
   kinds: readonly { id: string; name: string; dry_storage: boolean }[] | undefined
   /** The place tree "Inside" offers from (`parentChoices`); `undefined` while it loads. */
   nodes: readonly LocationNode[] | undefined
-  /** The path of the place's parent, shown when "Inside" leaves that parent out. */
+  /** The path of the place's parent, shown when "Inside" leaves that parent out; `undefined` while it loads. */
   parentPath?: string
   /** The kind's name, shown until the kinds load. */
   kindName?: string
@@ -38,8 +38,8 @@ export interface LocationEditorProps {
 }
 
 /**
- * #9830 — the one editor of a place's own fields, which the Locations tab (adding and changing a
- * place) and a place's page ("Edit details") share. What it shows and sends follows
+ * #9830 — the editor of a place's own fields that the Locations tab (adding and changing a place)
+ * and a place's page ("Edit details") share. What it shows and sends follows
  * `locationRules.ts`: `editsOf` (the fields per role), `parentChoices` ("Inside") and `patchOf`
  * (the changed fields only).
  */
@@ -50,16 +50,18 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
   const [draft, setDraft] = useState<Draft>(() => draftOf(place, kinds?.[0]?.id ?? ''))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** The capacity field's `validity.badInput`: its text is not a number the browser can read. */
+  const [capacityUnreadable, setCapacityUnreadable] = useState(false)
   const set = (change: Partial<Draft>) => setDraft((was) => ({ ...was, ...change }))
 
-  const current = place?.parent_id ? { id: place.parent_id, name: parentPath ?? place.parent_id } : undefined
+  const current = place?.parent_id ? { id: place.parent_id, name: parentPath ?? 'Loading…' } : undefined
   const choices = parentChoices(nodes ?? [], place?.id ?? null, current)
   const dryKind = (kinds ?? []).some((kind) => kind.id === draft.kind_id && kind.dry_storage)
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (shows('kind_id') && !draft.kind_id) return setError('Choose a kind.')
-    const capacity = shows('capacity') ? capacityProblem(draft.capacity) : null
+    const capacity = shows('capacity') ? capacityProblem(draft.capacity, capacityUnreadable) : null
     if (capacity) return setError(capacity)
     let change: LocationChange
     if (place) {
@@ -121,7 +123,19 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
         {shows('capacity') && (
           <div className="flex flex-col gap-1">
             <Label htmlFor={`${id}-capacity`}>Capacity (spools)</Label>
-            <Input id={`${id}-capacity`} type="number" min={1} step={1} inputMode="numeric" value={draft.capacity} onChange={(e) => set({ capacity: e.target.value })} className="w-24" />
+            <Input
+              id={`${id}-capacity`}
+              type="number"
+              min={1}
+              step={1}
+              inputMode="numeric"
+              value={draft.capacity}
+              onChange={(e) => {
+                setCapacityUnreadable(e.target.validity.badInput)
+                set({ capacity: e.target.value })
+              }}
+              className="w-24"
+            />
           </div>
         )}
       </div>
@@ -129,7 +143,14 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
       {shows('capacity') && dryKind && (
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-2">
-            <Switch id={`${id}-dry-box`} checked={draft.capacity.trim() === '1'} onCheckedChange={(on) => set({ capacity: on ? '1' : '' })} />
+            <Switch
+              id={`${id}-dry-box`}
+              checked={draft.capacity.trim() === '1'}
+              onCheckedChange={(on) => {
+                setCapacityUnreadable(false)
+                set({ capacity: on ? '1' : '' })
+              }}
+            />
             <Label htmlFor={`${id}-dry-box`}>Dry box</Label>
           </div>
           <p className="text-muted-foreground">Holds one spool. When that spool comes out of a printer, ScadBuddy asks which spool goes back in.</p>

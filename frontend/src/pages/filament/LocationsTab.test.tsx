@@ -1,7 +1,7 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import { listLocations } from '../../api/filament'
+import { listLocations, upsertLocation } from '../../api/filament'
 import { L, spoolId } from '../../mocks/features/filament/seed'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { server } from '../../mocks/server'
@@ -110,6 +110,54 @@ describe('the Locations tab', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('That place is no longer in the list')
     expect(JSON.stringify(await listLocations({ includeArchived: true })).split('"name":"Dry box 1"')).toHaveLength(2)
+  })
+
+  it("names an active place's archived parent under Inside, never by its id (#9843)", async () => {
+    await upsertLocation({ archived: true }, L.WORKSHOP)
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const inside = await screen.findByRole('combobox', { name: 'Inside' })
+    await waitFor(() => expect(inside).toHaveTextContent('Workshop'))
+    expect(inside).not.toHaveTextContent(L.WORKSHOP)
+  })
+
+  it('says "(archived place)" under Inside when the archived parent cannot be read (#9843)', async () => {
+    await upsertLocation({ archived: true }, L.WORKSHOP)
+    server.use(http.get('*/api/v1/filament/locations/:id', () => HttpResponse.json({ detail: 'no' }, { status: 500 })))
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const inside = await screen.findByRole('combobox', { name: 'Inside' })
+    await waitFor(() => expect(inside).toHaveTextContent('(archived place)'))
+    expect(inside).not.toHaveTextContent(L.WORKSHOP)
+  })
+
+  it('refuses a capacity the browser cannot read, and saves nothing (#9843)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const capacity = await screen.findByLabelText('Capacity (spools)')
+    // A number field holding text it cannot parse ("1e") reports an empty value and `validity.badInput`.
+    Object.defineProperty(capacity, 'validity', { configurable: true, get: () => ({ badInput: true }) })
+    fireEvent.change(capacity, { target: { value: '' } })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Capacity is a whole number of spools')
+    expect(screen.getByRole('form', { name: 'Place' })).toBeInTheDocument()
+    expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)?.capacity).toBe(12)
+  })
+
+  it('diffs against the reloaded place, not the one the editor opened on (#9843)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const capacity = await screen.findByLabelText('Capacity (spools)')
+    // Someone else changes the capacity, and the tab reloads while the editor is open.
+    await upsertLocation({ capacity: 20 }, L.SHELF_A)
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    await waitFor(async () => expect(within(await place(L.SHELF_A)).getAllByText('Shelf A').length).toBeGreaterThan(0))
+    // The person sets it back to 12: the editor opened on 12, but the place holds 20 now.
+    await user.clear(capacity)
+    await user.type(capacity, '12')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved')
+    expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)?.capacity).toBe(12)
   })
 
   it('archives a place, which leaves the tree', async () => {

@@ -2,7 +2,7 @@ import { PlusIcon, PrinterIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
-import { listCatalog, listLocations, listSensors, listSpools, upsertLocation, type LocationNode, type Sensor, type Spool } from '../../api/filament'
+import { getLocation, listCatalog, listLocations, listSensors, listSpools, upsertLocation, type LocationNode, type Sensor, type Spool } from '../../api/filament'
 import { LocationEditor, type LocationChange } from '../../components/filament/LocationEditor'
 import { LocationTree } from '../../components/filament/LocationTree'
 import { PlaceLabelsBar } from '../../components/filament/PlaceLabelsBar'
@@ -142,6 +142,25 @@ export function LocationsTab() {
   const paths = useMemo(() => placePaths(data?.nodes ?? []), [data])
   const filtered = useMemo(() => filterPlaces(data?.nodes ?? [], q), [data, q])
   const order = useMemo(() => treeOrder(data?.nodes ?? []), [data])
+
+  /** The edited place as the newest load holds it, so a save diffs against what is stored; the opened one once it left the list. */
+  const editedPlace = editing?.node ? ((data && find(data.nodes, editing.node.id)) ?? editing.node) : null
+  /** #9843: a parent the loaded tree leaves out (an archived one under Active) is read by id, and named "(archived place)" when that read fails. */
+  const parentId = editedPlace?.parent_id ?? null
+  const loadedParentPath = parentId ? paths.find((one) => one.node.id === parentId)?.path : undefined
+  const [readParent, setReadParent] = useState<{ id: string; path: string } | null>(null)
+  useEffect(() => {
+    if (!parentId || loadedParentPath !== undefined) return
+    let live = true
+    getLocation(parentId).then(
+      (parent) => live && setReadParent({ id: parentId, path: [...parent.path.map((step) => step.name), parent.name].join(' / ') }),
+      () => live && setReadParent({ id: parentId, path: '(archived place)' }),
+    )
+    return () => {
+      live = false
+    }
+  }, [parentId, loadedParentPath])
+  const parentPath = loadedParentPath ?? (readParent?.id === parentId ? readParent.path : undefined)
 
   /** The kind and the place a filter names, as the box writes them; by id while the list is not loaded. */
   const kindText = q.kind ? (kinds.get(q.kind) ?? q.kind) : ''
@@ -299,10 +318,10 @@ export function LocationsTab() {
       {editing && data && (
         <LocationEditor
           key={editing.opened}
-          place={editing.node}
+          place={editedPlace}
           kinds={data.kinds}
           nodes={data.nodes}
-          parentPath={paths.find((one) => one.node.id === editing.node?.parent_id)?.path}
+          parentPath={parentPath}
           label="Place"
           submitText="Save"
           onSave={save}

@@ -2,7 +2,7 @@ import type { Location, LocationCreate, LocationNode, LocationPatch } from '../.
 import type { Place as PlaceChoice } from '../../pages/inventory/places'
 
 /**
- * #9830 — the rules of the one place editor (`LocationEditor.tsx`), which the Locations tab and a
+ * #9830 — the rules of the place editor (`LocationEditor.tsx`), which the Locations tab and a
  * place's page share.
  *
  * What a place is to the printer: a person's own `place`, a printer's own place (`printer_root`),
@@ -73,10 +73,14 @@ export const draftOf = (place: Location | null, kindId: string): Draft => ({
   station: place?.station ?? false,
 })
 
-/** Why the capacity text is refused, or `null`: it is empty or a whole number of 1 or more. */
-export function capacityProblem(text: string): string | null {
+/**
+ * Why the capacity text is refused, or `null`: it is empty or a whole number of 1 or more.
+ * `unreadable` is the field's `validity.badInput`: a number field holding text the browser cannot
+ * parse (`1e`) gives its value as empty, which must not save as no capacity (#9843).
+ */
+export function capacityProblem(text: string, unreadable = false): string | null {
   const capacity = text.trim()
-  return capacity && !(/^\d+$/.test(capacity) && Number(capacity) >= 1) ? 'Capacity is a whole number of spools, 1 or more, or empty.' : null
+  return unreadable || (capacity && !(/^\d+$/.test(capacity) && Number(capacity) >= 1)) ? 'Capacity is a whole number of spools, 1 or more, or empty.' : null
 }
 
 /** The draft as the API's values: trimmed, and a blank label, capacity or note as none. */
