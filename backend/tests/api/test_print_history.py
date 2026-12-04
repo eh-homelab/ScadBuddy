@@ -715,6 +715,26 @@ def test_the_runs_list_the_reprint_still_printing(client: TestClient, model: str
 
 
 @respx.mock
+def test_a_first_print_still_printing_lists_its_one_run(client: TestClient, model: str) -> None:
+    """#9643: an archive's first print, still going, has no run in Bambuddy's list. Its
+    runs are that one run, printing, named by ``latest_run_id``."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1)
+    started = "2026-11-27T15:30:55"
+    mock_archive(35, status="printing", started_at=started, completed_at=None, latest_run_id=27)
+    respx.routes["runs-35"].mock(return_value=httpx.Response(200, json={"items": [], "total": 0}))
+    mock_detail_reads()
+
+    outcome = client.get("/api/v1/prints/35").json()["outcome"]
+
+    assert [(run["id"], run["status"]) for run in outcome["runs"]] == [(27, "printing")]
+    [run] = outcome["runs"]
+    assert run["started_at"] == f"{started}Z"
+    assert run["completed_at"] is None
+
+
+@respx.mock
 def test_a_finished_archive_adds_no_run(client: TestClient, model: str) -> None:
     """#8297: only a run still going is missing from Bambuddy's list."""
     configure(client)

@@ -135,6 +135,20 @@ describe('printRows (#3745): each print once, in one list', () => {
     ])
   })
 
+  it('takes the print that started last, not an older one Bambuddy left printing (#9643)', () => {
+    const stale = print(300, { status: 'printing', printer_id: 4, started_at: '2026-11-01T08:00:00' })
+    const current = print(361, { status: 'printing', printer_id: 4, started_at: '2026-11-27T15:30:55' })
+    const { top, rest } = printRows(liveJobs([reprint], []), [stale, current], false)
+    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+    expect(rest.map((row) => row.print.archive_id)).toEqual([300])
+  })
+
+  it('takes a print Bambuddy calls running', () => {
+    const prints = [print(361, { status: 'running', printer_id: 4 })]
+    const { top } = printRows(liveJobs([reprint], []), prints, false)
+    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+  })
+
   it('takes no print of another printer, nor one that has finished', () => {
     const prints = [print(361, { status: 'printing', printer_id: 5 }), print(36, { printer_id: 4 })]
     const { top, rest } = printRows(liveJobs([reprint], []), prints, false)
