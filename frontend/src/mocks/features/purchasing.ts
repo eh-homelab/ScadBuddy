@@ -751,16 +751,32 @@ async function confirmRow(row: Stored, zeroCost: S['ZeroCostValue'][]): Promise<
 export type ImportRun = {
   id: string
   inputs: Record<string, unknown> | null | undefined
-  change: (fields: Pick<S['Run'], 'status'> & Partial<Pick<S['Run'], 'waiting_on' | 'result'>>) => void
+  change: (fields: Pick<S['Run'], 'status'> & Partial<Pick<S['Run'], 'waiting_on' | 'result' | 'result_value'>>) => void
 }
 
-/** A run's end as the harness writes the script's value: `result: ` and its Python `repr`. */
-function importResult(invoiceId: string, outcome: string, fields: { reason?: string; existing_invoice_id?: string; run_id?: string; session_id?: string } = {}): string {
-  const text = (value: string | undefined) => (value === undefined ? 'None' : `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`)
-  return (
-    `result: {'outcome': ${text(outcome)}, 'invoice_id': ${text(invoiceId)}, 'reason': ${text(fields.reason)}, ` +
-    `'existing_invoice_id': ${text(fields.existing_invoice_id)}, 'run_id': ${text(fields.run_id)}, 'session_id': ${text(fields.session_id)}, 'lines': []}`
-  )
+/**
+ * A run's end as the API keeps it: the script's value as `result_value` (Ruling T8-1), and the
+ * harness's text of it (`result: ` and its Python `repr`), which the run page shows.
+ */
+function importResult(
+  invoiceId: string,
+  outcome: string,
+  fields: { reason?: string; existing_invoice_id?: string; run_id?: string; session_id?: string } = {},
+): Pick<S['Run'], 'result' | 'result_value'> {
+  const value = {
+    outcome,
+    invoice_id: invoiceId,
+    reason: fields.reason ?? null,
+    existing_invoice_id: fields.existing_invoice_id ?? null,
+    run_id: fields.run_id ?? null,
+    session_id: fields.session_id ?? null,
+    lines: [],
+  }
+  const text = (one: string | null) => (one === null ? 'None' : `'${one.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`)
+  const result =
+    `result: {'outcome': ${text(value.outcome)}, 'invoice_id': ${text(invoiceId)}, 'reason': ${text(value.reason)}, ` +
+    `'existing_invoice_id': ${text(value.existing_invoice_id)}, 'run_id': ${text(value.run_id)}, 'session_id': ${text(value.session_id)}, 'lines': []}`
+  return { result, result_value: value }
 }
 
 const IMPORT_CONFIRM = {
@@ -774,7 +790,7 @@ export function invoiceImportStarted(run: ImportRun): void {
   const invoiceId = String(run.inputs?.['invoice_id'] ?? '')
   const row = invoiceOf(invoiceId)
   const end = (outcome: string, fields?: Parameters<typeof importResult>[2]) =>
-    run.change({ status: 'succeeded', waiting_on: [], result: importResult(invoiceId, outcome, fields) })
+    run.change({ status: 'succeeded', waiting_on: [], ...importResult(invoiceId, outcome, fields) })
   if (!row) return run.change({ status: 'failed', result: `Script error (no invoice ${invoiceId})` })
   if (row.status === 'confirmed') return end('confirmed')
   if (row.file?.media_type.toLowerCase() !== 'application/pdf') return end('assistant', { reason: 'not_a_pdf' })
@@ -804,7 +820,7 @@ export async function invoiceImportAnswered(run: ImportRun, answer: Record<strin
   const row = invoiceOf(invoiceId)
   const end = (outcome: string, reason?: string) => {
     state.importRuns.delete(run.id)
-    run.change({ status: 'succeeded', waiting_on: [], result: importResult(invoiceId, outcome, reason === undefined ? {} : { reason }) })
+    run.change({ status: 'succeeded', waiting_on: [], ...importResult(invoiceId, outcome, reason === undefined ? {} : { reason }) })
   }
   if (!row || answer?.['confirm'] !== true) return end('left_as_draft')
   if (row.status === 'confirmed') return end('confirmed')

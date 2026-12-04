@@ -211,11 +211,31 @@ export function runningImportId(error: unknown): string | null {
   return type === 'import_running' && typeof session_id === 'string' ? session_id : null
 }
 
+/** The flow run an `import_running` 409 names (`holder` `run`), else `null`. */
+export function runningImportRun(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null
+  const { type, holder, run_id } = error.problem as { type?: string; holder?: unknown; run_id?: unknown }
+  return type === 'import_running' && holder === 'run' && typeof run_id === 'string' ? run_id : null
+}
+
 /** #8774 — the built-in flow that imports a draft from its PDF (`backend/scadbuddy/inventory/invoice_import_flow.py` `NAME`). */
 export const INVOICE_IMPORT_FLOW = 'invoice-import'
 
-/** How long a run grant may last (`backend/scadbuddy/flows/grants.py` `MAX_EXPIRY`). */
-const GRANT_MAX_MS = 7 * 24 * 3_600_000
+/**
+ * Whether a flow version is the built-in's as the build wrote it: its `created_by` is the
+ * `BuiltinFlow.author` the build registers (Ruling T8-4). Only such a version gets the import's
+ * grant; the API refuses the grant to any other (`api/flows.py` `BUILTIN_GRANT_TOOLS`).
+ */
+export function isBuiltinImportFlow(createdBy: Record<string, unknown>): boolean {
+  return Object.keys(createdBy).length === 2 && createdBy['kind'] === 'builtin' && createdBy['name'] === INVOICE_IMPORT_FLOW
+}
+
+/**
+ * How long the import's grant lasts: a minute under `MAX_EXPIRY` (`backend/scadbuddy/flows/grants.py`,
+ * seven days), which the API checks on its own clock, so a browser clock a little ahead of the API's
+ * still gets the grant (Ruling T8-2).
+ */
+const GRANT_MS = 7 * 24 * 3_600_000 - 60_000
 
 /**
  * #8774 — the grant an import run starts with: one `invoice_confirm` of this invoice, which the
@@ -224,7 +244,7 @@ const GRANT_MAX_MS = 7 * 24 * 3_600_000
  */
 export function invoiceImportGrant(invoiceId: string, now: Date): FlowGrantSpec {
   return {
-    expires_at: new Date(now.getTime() + GRANT_MAX_MS).toISOString(),
+    expires_at: new Date(now.getTime() + GRANT_MS).toISOString(),
     sessions: false,
     ask_starter_session: false,
     rules: [{ fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [invoiceId] }], max_calls: 1 }],
@@ -234,7 +254,7 @@ export function invoiceImportGrant(invoiceId: string, now: Date): FlowGrantSpec 
 export type InvoiceImportOutcome = 'confirmed' | 'left_as_draft' | 'assistant' | 'duplicate' | 'import_running'
 const OUTCOMES: readonly string[] = ['confirmed', 'left_as_draft', 'assistant', 'duplicate', 'import_running'] satisfies InvoiceImportOutcome[]
 
-/** How an import run ended, from its result. `run_id` and `session_id` name an `import_running` end's holder; both may be null (Ruling T6-1). */
+/** How an import run ended. `run_id` and `session_id` name an `import_running` end's holder; both may be null (Ruling T6-1). */
 export type InvoiceImportEnd = {
   outcome: InvoiceImportOutcome
   reason: string | null
@@ -244,131 +264,22 @@ export type InvoiceImportEnd = {
 }
 
 /**
- * The end of an import run, from the run's `result`: the harness writes the script's value as
- * `result: ` and its Python `repr` (temporal_agent_harness `code_mode/driver.py`), and the row
- * keeps its first `RESULT_MAX` characters (`flows/store.py`). The fields read here come before
- * the result's `lines`, so a cut list still reads. `null` for a result that is not an import's end.
+ * The end of an import run, from the run's `result_value`: the value the flow's script ended
+ * with (`invoice_import_flow.py` `result`), which the run keeps as data (Ruling T8-1). `null`
+ * for a value that is not an import's end, or none (a value past the API's cap).
  */
-export function invoiceImportEnd(result: string | null | undefined): InvoiceImportEnd | null {
-  if (!result) return null
-  const at = result.startsWith('result: ') ? 0 : result.lastIndexOf('\nresult: ') + 1
-  if (at === 0 && !result.startsWith('result: ')) return null
-  const fields = pythonDictHead(result.slice(at + 'result: '.length))
-  if (!fields || typeof fields['outcome'] !== 'string' || !OUTCOMES.includes(fields['outcome'])) return null
+export function invoiceImportEnd(value: unknown): InvoiceImportEnd | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const fields = value as Record<string, unknown>
+  const outcome = fields['outcome']
+  if (typeof outcome !== 'string' || !OUTCOMES.includes(outcome)) return null
   const text = (name: string) => (typeof fields[name] === 'string' ? (fields[name] as string) : null)
   return {
-    outcome: fields['outcome'] as InvoiceImportOutcome,
+    outcome: outcome as InvoiceImportOutcome,
     reason: text('reason'),
     existing_invoice_id: text('existing_invoice_id'),
     run_id: text('run_id'),
     session_id: text('session_id'),
-  }
-}
-
-/** The text ran out inside a value. */
-class Cut extends Error {}
-
-/**
- * The entries of a Python dict `repr` of JSON data, read from the start: every entry whose
- * value ends before the text does. `null` when the text is not a dict.
- */
-function pythonDictHead(text: string): Record<string, unknown> | null {
-  let at = 0
-  const blank = () => {
-    while (at < text.length && /\s/.test(text[at]!)) at++
-  }
-  const next = () => {
-    if (at >= text.length) throw new Cut()
-    return text[at]!
-  }
-  const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', '\\': '\\', "'": "'", '"': '"', a: '\x07', b: '\b', f: '\f', v: '\v', '0': '\0' }
-  function string(): string {
-    const quote = next()
-    if (quote !== "'" && quote !== '"') throw new Error('not a string')
-    at++
-    let out = ''
-    for (;;) {
-      const char = next()
-      at++
-      if (char === quote) return out
-      if (char !== '\\') {
-        out += char
-        continue
-      }
-      const kind = next()
-      at++
-      const width = kind === 'x' ? 2 : kind === 'u' ? 4 : kind === 'U' ? 8 : 0
-      if (width > 0) {
-        if (at + width > text.length) throw new Cut()
-        out += String.fromCodePoint(parseInt(text.slice(at, at + width), 16))
-        at += width
-      } else {
-        out += ESCAPES[kind] ?? `\\${kind}`
-      }
-    }
-  }
-  function value(): unknown {
-    blank()
-    const char = next()
-    if (char === "'" || char === '"') return string()
-    if (char === '{' || char === '[') return many(char === '{' ? '}' : ']')
-    for (const [word, meaning] of [['None', null], ['True', true], ['False', false]] as const) {
-      if (text.startsWith(word, at)) {
-        at += word.length
-        return meaning
-      }
-      if (word.startsWith(text.slice(at))) throw new Cut()
-    }
-    const number = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(at))
-    if (!number) throw new Error('not a value')
-    at += number[0].length
-    if (at >= text.length) throw new Cut()
-    return Number(number[0])
-  }
-  /** A list's items or a dict's entries, to the closing mark. */
-  function many(close: '}' | ']'): unknown {
-    at++
-    const items: unknown[] = []
-    const entries: Record<string, unknown> = {}
-    for (;;) {
-      blank()
-      if (next() === close) {
-        at++
-        return close === '}' ? entries : items
-      }
-      if (close === '}') {
-        const key = string()
-        blank()
-        if (next() !== ':') throw new Error('no colon')
-        at++
-        entries[key] = value()
-      } else {
-        items.push(value())
-      }
-      blank()
-      if (next() === ',') at++
-    }
-  }
-  blank()
-  if (text[at] !== '{') return null
-  at++
-  const head: Record<string, unknown> = {}
-  try {
-    for (;;) {
-      blank()
-      if (next() === '}') return head
-      const key = string()
-      blank()
-      if (next() !== ':') return null
-      at++
-      const read = value()
-      head[key] = read
-      blank()
-      if (next() === ',') at++
-    }
-  } catch (cause) {
-    if (cause instanceof Cut) return head
-    return null
   }
 }
 

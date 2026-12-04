@@ -1,8 +1,10 @@
 import { SparklesIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import { useAssistantOpener } from '../../../agent/chat/opener'
 import { api, ApiError } from '../../../api/client'
-import { runningImportId, startInvoiceImport, type InvoiceDetail } from '../../../api/purchasing'
+import { runningImportId, runningImportRun, startInvoiceImport, type InvoiceDetail } from '../../../api/purchasing'
+import { flowRunPath } from '../../../lib/flows'
 import { Button } from '@/components/ui/button'
 
 const POLL_MS = 15_000
@@ -46,17 +48,28 @@ function explain(cause: unknown): Problem {
  * running" (pulsing); an idle one, or one that waits for an answer or an approval, reads "The
  * assistant is waiting for you". Both offer "Open". The session is read again on window focus and
  * every 15 s while one is linked, so a session that ends during a visit brings the button back.
- * A 409 `import_running` names the running session and opens it; a 409 `confirmed` removes the
+ * A 409 `import_running` names the running session and opens it, or the flow run that holds the
+ * import (#8774), which it links and the reloaded invoice shows; a 409 `confirmed` removes the
  * button (the invoice is reloaded). A refusal reads as a plain sentence. Without the assistant (AI off) there
- * is nothing to open, so nothing shows.
+ * is nothing to open, so nothing shows. `onHolding` tells the page whether a live session holds the
+ * import (or the linked id is still being read), so the flow's "Import" is not offered beside it.
  */
-export function InvoiceImport({ invoice, onChanged }: { invoice: Pick<InvoiceDetail, 'id' | 'status' | 'file' | 'import_run_id'>; onChanged: () => void }) {
+export function InvoiceImport({
+  invoice,
+  onChanged,
+  onHolding,
+}: {
+  invoice: Pick<InvoiceDetail, 'id' | 'status' | 'file' | 'import_run_id'>
+  onChanged: () => void
+  onHolding?: (holding: boolean) => void
+}) {
   const opener = useAssistantOpener()
   const [session, setSession] = useState<{ id: string; phase: Phase } | null>(null)
   const [ended, setEnded] = useState<string | null>(null)
   const [checked, setChecked] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Problem | null>(null)
+  const [heldByRun, setHeldByRun] = useState<string | null>(null)
   const [closed, setClosed] = useState(false)
   // A second press in the same tick, before `busy` has rendered, must not send a second request.
   const pressed = useRef(false)
@@ -64,6 +77,12 @@ export function InvoiceImport({ invoice, onChanged }: { invoice: Pick<InvoiceDet
   // The session to watch: the one just started or opened, else the one the invoice names, until it ends.
   const target = session?.id ?? linked
   const watched = target !== null && target !== ended ? target : null
+  const checking = linked !== null && session === null && ended !== linked && checked !== linked
+  const holding = opener !== null && (session !== null || checking)
+  useEffect(() => {
+    onHolding?.(holding)
+    return () => onHolding?.(false)
+  }, [holding, onHolding])
 
   useEffect(() => {
     // No assistant (AI off): there is no session to read, so nothing polls.
@@ -105,7 +124,7 @@ export function InvoiceImport({ invoice, onChanged }: { invoice: Pick<InvoiceDet
   }, [watched, opener])
 
   if (!opener || closed || invoice.status !== 'draft' || !invoice.file) return null
-  if (linked !== null && session === null && ended !== linked && checked !== linked) return null
+  if (checking) return null
 
   function open(sessionId: string) {
     setSession({ id: sessionId, phase: 'working' })
@@ -118,14 +137,20 @@ export function InvoiceImport({ invoice, onChanged }: { invoice: Pick<InvoiceDet
     pressed.current = true
     setBusy(true)
     setError(null)
+    setHeldByRun(null)
     try {
       const { session_id } = await startInvoiceImport(invoice.id)
       open(session_id)
       onChanged()
     } catch (cause) {
       const running = runningImportId(cause)
+      const runHolder = runningImportRun(cause)
       if (running) {
         open(running)
+        onChanged()
+      } else if (runHolder) {
+        // The reloaded invoice names the run, and the flow's import shows it.
+        setHeldByRun(runHolder)
         onChanged()
       } else if (cause instanceof ApiError && cause.status === 409 && (cause.problem as { type?: string }).type === 'confirmed') {
         setClosed(true)
@@ -158,6 +183,14 @@ export function InvoiceImport({ invoice, onChanged }: { invoice: Pick<InvoiceDet
         <SparklesIcon aria-hidden />
         {busy ? 'Starting the import…' : error?.retry ? 'Retry' : 'Import with the assistant'}
       </Button>
+      {heldByRun && (
+        <p role="status" className="flex basis-full items-center gap-2 text-[13px]">
+          An import flow run is importing this invoice.
+          <Button asChild variant="outline" size="xs">
+            <Link to={flowRunPath(heldByRun)}>Open the run</Link>
+          </Button>
+        </p>
+      )}
       {error && (
         <p role="alert" className="basis-full text-[13px] text-warn">
           {error.text}

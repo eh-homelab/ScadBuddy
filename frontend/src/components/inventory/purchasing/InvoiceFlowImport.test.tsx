@@ -27,8 +27,11 @@ function render(invoice: Parameters<typeof InvoiceFlowImport>[0]['invoice'] = dr
   return { ...view, onChanged, opener }
 }
 
-/** A run's view as `GET /workflow-runs/{id}` answers it. */
-function runView(id: string, status: FlowRunView['status'], result: string | null = null, pending: FlowPending[] = []): FlowRunView {
+/**
+ * A run's view as `GET /workflow-runs/{id}` answers it. Its `result` text is one the page must
+ * not parse: only `result_value` says how the run ended (Ruling T8-1).
+ */
+function runView(id: string, status: FlowRunView['status'], value: unknown = null, pending: FlowPending[] = []): FlowRunView {
   return {
     id,
     status,
@@ -43,7 +46,8 @@ function runView(id: string, status: FlowRunView['status'], result: string | nul
       status,
       waiting_on: [],
       steps: [],
-      result,
+      result: value === null ? null : 'result: <not for the page>',
+      result_value: value,
       result_truncated: false,
       approval_timeout_s: 0,
       workflow_id: `flow-${id}`,
@@ -59,10 +63,27 @@ function runView(id: string, status: FlowRunView['status'], result: string | nul
   }
 }
 
-/** The harness's line for a run's end (`result: ` and the script value's Python `repr`). */
-function ended(outcome: string, fields: Record<string, string> = {}): string {
-  const text = (name: string) => (fields[name] === undefined ? 'None' : `'${fields[name]}'`)
-  return `result: {'outcome': '${outcome}', 'invoice_id': '${draft.id}', 'reason': ${text('reason')}, 'existing_invoice_id': ${text('existing_invoice_id')}, 'run_id': ${text('run_id')}, 'session_id': ${text('session_id')}, 'lines': [{'position': 1, 'sku': 'A00-W1', 'variant_id': None, 'refill': False, 'quantity': 3, 'item_id': None}]}`
+/** A run's end as its `result_value` holds it (`invoice_import_flow.py` `result`). */
+function ended(outcome: string, fields: Record<string, string> = {}): Record<string, unknown> {
+  const text = (name: string) => fields[name] ?? null
+  return {
+    outcome,
+    invoice_id: draft.id,
+    reason: text('reason'),
+    existing_invoice_id: text('existing_invoice_id'),
+    run_id: text('run_id'),
+    session_id: text('session_id'),
+    lines: [{ position: 1, sku: 'A00-W1', variant_id: null, refill: false, quantity: 3, item_id: null }],
+  }
+}
+
+/** The flow list answers `flow` as the newest `invoice-import` version. */
+function newestImportFlow(createdBy: Record<string, unknown>) {
+  server.use(
+    http.get('/api/v1/workflows', () =>
+      HttpResponse.json([{ id: 'def-edited', name: 'invoice-import', version: 2, created_by: createdBy, created_at: '2026-12-04T09:00:00Z' }]),
+    ),
+  )
 }
 
 /** The start answers `id`, and each run's read answers its view. */
@@ -114,9 +135,32 @@ describe('InvoiceFlowImport', () => {
       ask_starter_session: false,
       rules: [{ fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [draft.id] }], max_calls: 1 }],
     })
+    // A minute under the API's seven days, so a browser clock a little ahead still gets it (Ruling T8-2).
     const expires = Date.parse(grant['expires_at'] as string)
-    expect(expires - before).toBeGreaterThanOrEqual(7 * 24 * 3_600_000)
-    expect(expires - Date.now()).toBeLessThanOrEqual(7 * 24 * 3_600_000)
+    expect(expires - before).toBeGreaterThanOrEqual(7 * 24 * 3_600_000 - 60_000)
+    expect(expires - Date.now()).toBeLessThanOrEqual(7 * 24 * 3_600_000 - 60_000)
+  })
+
+  it("hides Import and says why when the newest invoice-import version is not the build's", async () => {
+    newestImportFlow({ kind: 'browser' })
+    render()
+    expect(await screen.findByText(/Import is off: someone changed the invoice-import flow/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Import with the assistant' })).toBeInTheDocument()
+  })
+
+  it("starts the build's own version, pinned by its id", async () => {
+    newestImportFlow({ kind: 'builtin', name: 'invoice-import' })
+    const pinned = vi.fn()
+    server.use(
+      http.post('/api/v1/workflows/:id/runs', ({ params }) => {
+        pinned(params['id'])
+        return HttpResponse.json({ id: 'run-p', status: 'starting', repeated: false }, { status: 202 })
+      }),
+    )
+    const { user } = render()
+    await user.click(await importButton())
+    await waitFor(() => expect(pinned).toHaveBeenCalledWith('def-edited'))
   })
 
   it('shows the running run with its waiting questions and a link to it', async () => {
@@ -174,21 +218,56 @@ describe('InvoiceFlowImport', () => {
     expect(starts()).toHaveLength(0)
   })
 
-  it('neither reloads the invoice nor says anything for a run that had ended before the page opened', async () => {
-    runs('run-new', { 'run-old': runView('run-old', 'succeeded', ended('left_as_draft', { reason: 'refused' })) })
+  it('says how a run that had ended before the page opened left the invoice, and does not reload it', async () => {
+    // The person answered on the run page and came back: this mount never saw the run live.
+    runs('run-new', { 'run-old': runView('run-old', 'succeeded', ended('left_as_draft', { reason: 'refused: not reconciled' })) })
     const { onChanged } = render({ ...draft, import_run_id: 'run-old' })
+    expect(await screen.findByText(/The import left this invoice as a draft \(refused: not reconciled\)\./)).toBeInTheDocument()
     expect(await importButton()).toBeEnabled()
-    expect(screen.queryByText(/left this invoice as a draft/)).not.toBeInTheDocument()
     expect(onChanged).not.toHaveBeenCalled()
   })
 
-  it('says why a run it started left the invoice as a draft, and reloads the invoice', async () => {
+  it('says how a run live at load ended once it ends, and reloads the invoice once', async () => {
+    const views = { 'run-live': runView('run-live', 'running') }
+    runs('run-new', views)
+    const { onChanged } = render({ ...draft, import_run_id: 'run-live' })
+    expect(await screen.findByText('Import running')).toBeInTheDocument()
+    views['run-live'] = runView('run-live', 'succeeded', ended('left_as_draft'))
+    await waitFor(() => {
+      window.dispatchEvent(new Event('focus'))
+      expect(screen.getByText(/The import left this invoice as a draft\./)).toBeInTheDocument()
+    })
+    // The reload runs in a passive effect after the render that shows the note.
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+    expect(starts()).toHaveLength(0)
+  })
+
+  it('says why a run it started left the invoice as a draft, what to do next, and reloads the invoice', async () => {
     runs('run-l', { 'run-l': runView('run-l', 'succeeded', ended('left_as_draft', { reason: 'zero_cost_line_needs_value: line 3' })) })
     const { user, onChanged } = render()
     await user.click(await importButton())
-    expect(await screen.findByText('The import left this invoice as a draft: zero_cost_line_needs_value: line 3')).toBeInTheDocument()
-    expect(onChanged).toHaveBeenCalledTimes(1)
+    expect(
+      await screen.findByText(
+        'The import left this invoice as a draft (zero_cost_line_needs_value: line 3). Check the lines, then confirm the invoice here, or press Import to run the import again.',
+      ),
+    ).toBeInTheDocument()
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
     expect(await importButton()).toBeEnabled()
+  })
+
+  it("links the run when a succeeded run's result cannot be read", async () => {
+    runs('run-n', { 'run-n': runView('run-n', 'succeeded', null) })
+    const { user } = render()
+    await user.click(await importButton())
+    expect(await screen.findByText(/The import ended\. Its result shows on the run's page\./)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/workflows/runs/run-n')
+  })
+
+  it("says the flow's own reasons for the assistant", async () => {
+    runs('run-p', { 'run-p': runView('run-p', 'succeeded', ended('assistant', { reason: 'proposal_pending' })) })
+    const { user } = render()
+    await user.click(await importButton())
+    expect(await screen.findByText(/cannot read this invoice: the PDF was not read in time\./)).toBeInTheDocument()
   })
 
   it('reads the run import_run_id names again before a start, and opens it when it is live', async () => {
@@ -216,14 +295,47 @@ describe('InvoiceFlowImport', () => {
       expect(screen.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/workflows/runs/run-holder')
     })
 
-    it("a session: the assistant's session", async () => {
+    it("a session: the assistant's session, until it ends", async () => {
       runs('run-c', { 'run-c': runView('run-c', 'succeeded', ended('import_running', { session_id: 'sess-holder' })) })
-      const { user, opener } = render()
+      let status = 'running'
+      server.use(
+        http.get('/api/v1/ai/sessions/sess-holder', () =>
+          HttpResponse.json({ id: 'sess-holder', title: 'Import invoice', status, running: status === 'running', archived: false }),
+        ),
+      )
+      const { user, opener, onChanged, rerender } = render()
       await user.click(await importButton())
       expect(await screen.findByText('The assistant is importing this invoice.')).toBeInTheDocument()
       expect(opener.openSession).toHaveBeenCalledWith('sess-holder')
       await user.click(screen.getByRole('button', { name: 'Open the session' }))
       expect(opener.openSession).toHaveBeenCalledTimes(2)
+      // The invoice is read again, and now names the session; its import shows it.
+      await waitFor(() => expect(onChanged).toHaveBeenCalled())
+      rerender(
+        <AssistantOpenerContext.Provider value={opener}>
+          <InvoiceFlowImport invoice={{ ...draft, import_run_id: 'sess-holder' }} onChanged={onChanged} />
+        </AssistantOpenerContext.Provider>,
+      )
+      expect(await screen.findByText('Import running')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument()
+      // The session ends: Import comes back with no reload of the page.
+      status = 'done'
+      await waitFor(() => {
+        window.dispatchEvent(new Event('focus'))
+        expect(screen.getByRole('button', { name: 'Import' })).toBeInTheDocument()
+      })
+      expect(screen.queryByText('The assistant is importing this invoice.')).not.toBeInTheDocument()
+    })
+
+    it("hides Import while the invoice's session is live at load", async () => {
+      server.use(
+        http.get('/api/v1/ai/sessions/sess-live', () =>
+          HttpResponse.json({ id: 'sess-live', title: 'Import invoice', status: 'running', running: true, archived: false }),
+        ),
+      )
+      render({ ...draft, import_run_id: 'sess-live' })
+      expect(await screen.findByText('Import running')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument()
     })
 
     it('neither (a session the run cannot see, Ruling T6-1): a sentence and no link', async () => {

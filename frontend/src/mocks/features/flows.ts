@@ -181,6 +181,7 @@ function run(id: string, fields: Partial<FlowRun>): FlowRun {
     waiting_on: [],
     steps: [],
     result: null,
+    result_value: null,
     result_truncated: false,
     approval_timeout_s: 0,
     workflow_id: `flow-${id}`,
@@ -214,6 +215,7 @@ function defaults(): FlowRun[] {
       status: 'succeeded',
       steps: [step(1, 'render', 'succeeded'), step(2, 'queue_print', 'succeeded'), step(3, 'sleep', 'succeeded')],
       result: 'result: 7',
+      result_value: 7,
       created_at: at(1),
     }),
     // #2482: a run started from a session, one call at its starter session and one
@@ -261,6 +263,7 @@ function defaults(): FlowRun[] {
       status: 'succeeded',
       steps: [step(1, 'render', 'succeeded')],
       result: 'result: 2',
+      result_value: 2,
       inputs: { slug: 'coaster', copies: 2, colour: 'red', dry_run: false, plates: [1] },
       created_at: at(0),
     }),
@@ -1098,6 +1101,7 @@ export const handlers = [
     found.steps = found.steps.filter((s) => s.seq < first)
     found.status = 'running'
     found.result = null
+    found.result_value = null
     found.workflow_run_id = `${found.workflow_run_id}-reset`
     return HttpResponse.json({ run_id: found.id, workflow_run_id: found.workflow_run_id, event_id: eventId })
   }),
