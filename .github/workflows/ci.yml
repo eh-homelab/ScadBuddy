@@ -1839,7 +1839,7 @@ jobs:
       # namespaces on as on the nodes, uid 10002, a read-only root, no capabilities, its
       # spool and the RPC token's directory at the pod's paths. The sandbox starts only
       # where its launcher can confine a check (it exits 3 otherwise), and one STL check
-      # must answer 200 with a verdict.
+      # and one PDF text check (`kind` `pdf_text`) must each answer 200 with a verdict.
       - name: Intake sandbox under its pod profiles
         if: ${{ matrix.group == 1 }}
         run: |
@@ -1891,6 +1891,26 @@ jobs:
             exit 1
           fi
           head -c "$n" "$RUNNER_TEMP/verdict.bin" | jq -e '.isolation == null'
+          # An invoice's text layer (#8774): PDFium loads a native library in the child,
+          # under the same profiles and the same address-space cap as the invoice read.
+          # The one-page PDF is made here and holds no real data.
+          docker run --rm scadbuddy:ci-test python -c 'import io, sys
+          from reportlab.pdfgen import canvas
+          out = io.BytesIO()
+          pdf = canvas.Canvas(out)
+          pdf.drawString(72, 720, "INVOICE TEST")
+          pdf.showPage()
+          pdf.save()
+          sys.stdout.buffer.write(out.getvalue())' > "$RUNNER_TEMP/t.pdf"
+          code="$(curl -sS -o "$RUNNER_TEMP/text.bin" -D "$RUNNER_TEMP/text.headers" -w '%{http_code}' \
+            -H "Authorization: Bearer $token" -H 'Content-Type: application/octet-stream' \
+            -H 'X-Intake-Request: {"filename":"t.pdf","timeout":120,"address_space":4294967296,"id":"fedcba9876543210fedcba9876543210","kind":"pdf_text"}' \
+            --data-binary @"$RUNNER_TEMP/t.pdf" http://127.0.0.1:8090/check || true)"
+          echo "pdf_text check: HTTP $code"
+          head -c 300 "$RUNNER_TEMP/text.bin" | tr -c '[:print:]' '.'; echo
+          test "$code" = 200
+          jq -e '.outcome == "text" and .isolation == null and (.pages[0] | contains("INVOICE TEST"))' \
+            "$RUNNER_TEMP/text.bin"
 
       # Even when pytest failed, so the split check still says what ran.
       # The timings go along only when they are this run's: one entry per test it

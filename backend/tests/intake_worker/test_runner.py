@@ -27,6 +27,7 @@ from scadbuddy.intake_worker.child import PREVIEW, UPLOAD, VERDICT
 from scadbuddy.intake_worker.runner import CheckCrashedError, run_check
 from scadbuddy.intake_worker.wire import MAX_PREVIEW_BYTES
 from tests.intake_worker.test_check import box_stl
+from tests.intake_worker.test_pdf_text import pdf_with
 
 OWN = os.geteuid()
 
@@ -577,6 +578,18 @@ def test_the_launcher_refuses_root_with_strict(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(SystemExit) as stopped:
         confine.main(["--strict", "/nowhere", "--", "/bin/true"])
     assert stopped.value.code == 126
+
+
+@needs_confinement
+def test_a_confined_child_reads_a_pdfs_text_layer(tmp_path: Path) -> None:
+    """Final review I4: PDFium loads a native library in the confined child, under the
+    address-space cap (and, in CI's confinement step, the pod's seccomp file), and the
+    verdict says it ran isolated."""
+    job = _job(tmp_path, pdf_with(tmp_path, ["INVOICE TEST\nNo real data"]).read_bytes())
+    verdict = asyncio.run(run_check(job / UPLOAD, "invoice.pdf", job, kind="pdf_text"))
+    assert verdict.outcome == "text", verdict.reason
+    assert verdict.pages is not None and "INVOICE TEST" in verdict.pages[0]
+    assert json.loads((job / VERDICT).read_text())["isolation"] is None
 
 
 def test_the_childs_verdict_says_whether_it_was_isolated(tmp_path: Path) -> None:
