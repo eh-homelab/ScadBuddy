@@ -102,8 +102,12 @@ as `S-3`). The route refuses an answer whose code is none of them, or names an a
 one of kind `library_file` must name a library file that is not in the trash. An
 unknown `x-sb-widget` is logged and draws the plain control of the type. A widget on a type
 it does not fit, `kind` on a field that is not an `entity`, and `expects` on one that is not
-a `scan` are refused when the prompt opens (`widget_problems`). The inputs of a flow refuse
-all three keys.
+a `scan` are refused when the prompt opens (`widget_problems`). The inputs of a flow take a
+`scan` field (with its `expects`) and an `entity` field (with its `kind`), and refuse every
+other widget, `attach_to`, `role` and `x-sb-autosubmit`
+(`backend/scadbuddy/core/input_schema.py` `flow_inputs_problems`, #9833; see
+[A scan offers flows](#a-scan-offers-flows)). The start route does not check such an input
+against `expects` or the database: the script gets the code as it was sent.
 
 **A photo on an entity** (#9003). A `photo` or `file` field may have `attach_to`, and then
 its upload attaches to that entity, not to the task. `attach_to` is a fixed entity
@@ -234,6 +238,8 @@ field. `tasks.expects` holds the entries (`kind:<kind>`, `code:<CODE>`) that the
 code reads. A spool label's QR holds `<label base>/x/S-<n>` since #8550, as a place label's
 holds `/x/L-<n>`. The scan page (`/scan`) opens `/x/<code>` when a read of any of its ways
 (Web NFC, the camera or a photo, a paired phone) names a spool or place that a task waits for.
+With no task waiting, the code page offers the flows that take the thing before it opens it
+([A scan offers flows](#a-scan-offers-flows)).
 
 **The schema.** A prompt's `schema` is the subset of a flow's `inputs.json`
 (`backend/scadbuddy/core/input_schema.py` `schema_problems`,
@@ -388,6 +394,33 @@ answers 409 for an entry that had already ended (such as an answer in the panel 
 time) sends `ended`: the task is cancelled with no answer and never opens again, so the phone
 is not notified once more. A respond that answers 503 is tried again on the next pass.
 
+## A scan offers flows
+
+A flow declares that it takes a scanned thing in its inputs schema (#9833): a string input
+with `x-sb-widget` `scan` takes the codes its `expects` names (`kinds` of `spool`,
+`location`, `spool_type`, `item` or `item_kind`, or `codes`; with no `expects`, any code), and
+one with `x-sb-widget` `entity` and `kind` `spool` or `location` takes a code of that kind.
+A trigger's `subject` names a template, an order or a line item
+(`backend/scadbuddy/flow_triggers/models.py` `SUBJECTS`), so no trigger makes a flow take a
+scanned thing.
+
+When a scan resolves to a thing and no task waits for it, the thing's card offers "Start a
+flow" with each flow whose inputs take it, and Start beside each
+(`frontend/src/components/flows/FlowsForScan.tsx`, the rule
+`frontend/src/lib/flowsForSubject.ts` `flowsForSubject`). The card shows on the scan page
+(`/scan`, every reader) and on the code page (`/x/<code>`), which shows it in place of opening
+the thing; with no flow that takes the thing, the code page opens the thing as before. With
+"Open what I scan at once" on, the scan page opens `/x/<code>`. A flow takes the thing by its
+first input that fits; an archived thing and an archived or deleted flow are not offered.
+Start opens the flow's start form (Start run's) with the code in that input, looked up but not
+sent, so the person fills the rest and taps Start run. When that input is the flow's only one,
+Start starts the run at once. The run starts through `POST /api/v1/workflows/{id}/runs`, as
+Start run does, with the same access rules.
+
+`GET /api/v1/workflows` lists the flows without their inputs schemas, so the offer reads each
+listed flow's version by id (`GET /api/v1/workflows/{id}`). A task's scan field answers its
+task, so it offers no flow.
+
 ## Decisions on an outward call
 
 A person approves or denies a waiting call with `POST /api/v1/workflow-runs/{run_id}/decide`,
@@ -430,7 +463,9 @@ change: the call does what the new decision says.
   `frontend/src/components/flows/PendingCard.tsx`, `TaskCard.tsx` (a prompt's card),
   `SchemaForm.tsx` (the form, which Start run also uses), `TaskPanel.tsx` (the context and
   the form, shared by the card, the station and the code page), `ContextBlocks.tsx`,
-  `widgets/` (the controls), `inputsForm.tsx` and `frontend/src/lib/flowInputs.ts`.
+  `widgets/` (the controls), `inputsForm.tsx` and `frontend/src/lib/flowInputs.ts`. A scan's
+  offer: `FlowsForScan.tsx`, `useStartableFlows.ts`, `StartRun.tsx` (`fill`),
+  `frontend/src/lib/flowsForSubject.ts`, `frontend/src/components/filament/scan/CodeCard.tsx`.
   Stations: `frontend/src/pages/StationPage.tsx`, `CodePage.tsx`.
 - Routes: `backend/scadbuddy/api/flows.py` (`register_flow`, `start_flow_run`),
   `backend/scadbuddy/api/flow_triggers.py:65`, `backend/scadbuddy/api/flow_script.py:18`,
@@ -468,7 +503,10 @@ change: the call does what the new decision says.
   `backend/tests/crud/test_crud_tasks.py`, and the histories that
   `backend/tests/flows/test_project_replay.py` replays.
 - Frontend: `frontend/src/components/flows/PendingCard.test.tsx`, `SchemaForm.test.tsx`,
-  `frontend/src/lib/flowInputs.test.ts`.
+  `frontend/src/lib/flowInputs.test.ts`. A scan's offer: `frontend/src/lib/flowsForSubject.test.ts`,
+  `StartRun.test.tsx`, `CodeCard.test.tsx`, `frontend/src/pages/CodePage.test.tsx` and
+  `frontend/src/pages/filament/ScanPage.test.tsx`; a flow's inputs that take a scan:
+  `backend/tests/flows/test_flow_inputs.py`.
 - e2e: `frontend/e2e/workflows.spec.ts`, `frontend/e2e/flow-station.spec.ts`.
 
 ## Limits and known issues

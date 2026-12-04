@@ -11,11 +11,17 @@ import { server } from '../../mocks/server'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { HttpResponse, http } from 'msw'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useParams } from 'react-router'
 import { renderPage } from '../../test/utils'
 import { LOCATION_WAIT_MS, READ_PHOTO_WAIT_MS } from '../../components/filament/scan/scanCamera'
 import { LIST_POLL_MS } from '../../components/devices/useDevices'
 import { ScanPage } from './ScanPage'
+
+/** A stand-in for `CodePage` at `/x/<code>`, where "Open what I scan at once" opens a thing (#9833). */
+function Opened() {
+  const { code } = useParams()
+  return <h1>{`Opened ${code}`}</h1>
+}
 
 const open = () => renderPage(<ScanPage />, { route: '/scan', path: '/scan' })
 const json = (text: string) => new TextEncoder().encode(text)
@@ -571,6 +577,17 @@ describe('the scan page (#7273)', () => {
     expect(screen.queryByRole('button', { name: 'Create a spool from this tag' })).toBeNull()
   })
 
+  // #9833 — the mocks' `count-shelf` takes a place (src/mocks/features/flows.ts).
+  it('offers the flows that take the place a tapped label names, when no task waits for it', async () => {
+    const { user } = open()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+    stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
+    const card = await screen.findByRole('region', { name: 'Place L-4' })
+    const offer = await within(card).findByRole('region', { name: 'Start a flow' })
+    expect(within(offer).getByRole('button', { name: 'Start count-shelf' })).toBeInTheDocument()
+  })
+
   it('announces a place label by its code', async () => {
     const { user } = open()
     await user.click(screen.getByRole('button', { name: 'Scan' }))
@@ -641,14 +658,13 @@ describe('the scan page (#7273)', () => {
   describe('Open what I scan at once', () => {
     beforeEach(() => localStorage.clear())
 
-    /** The page with a stand-in for the place's and the spool's pages, so a navigation shows. */
+    /** The page with a stand-in for `/x/<code>`, where a thing opens (#9833), so a navigation shows. */
     const openWithTargets = () =>
       render(
         <MemoryRouter initialEntries={['/scan']}>
           <Routes>
             <Route path="/scan" element={<ScanPage />} />
-            <Route path="/filament/locations/:id" element={<h1>Place page</h1>} />
-            <Route path="/filament/spools/:id" element={<h1>Spool page</h1>} />
+            <Route path="/x/:code" element={<Opened />} />
           </Routes>
         </MemoryRouter>,
       )
@@ -662,7 +678,7 @@ describe('the scan page (#7273)', () => {
       expect(await screen.findByRole('region', { name: 'Place L-4' })).toBeInTheDocument()
     })
 
-    it('with Open at once on, a tapped place label navigates to the place', async () => {
+    it('with Open at once on, a tapped place label opens its code', async () => {
       openWithTargets()
       const { default: userEvent } = await import('@testing-library/user-event')
       const user = userEvent.setup()
@@ -670,10 +686,10 @@ describe('the scan page (#7273)', () => {
       await user.click(screen.getByRole('button', { name: 'Scan' }))
       await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
       stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
-      expect(await screen.findByRole('heading', { name: 'Place page' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Opened L-4' })).toBeInTheDocument()
     })
 
-    it("with Open at once on, a known tag navigates to its spool", async () => {
+    it("with Open at once on, a known tag opens its spool's code", async () => {
       openWithTargets()
       const { default: userEvent } = await import('@testing-library/user-event')
       const user = userEvent.setup()
@@ -681,7 +697,7 @@ describe('the scan page (#7273)', () => {
       await user.click(screen.getByRole('button', { name: 'Scan' }))
       await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
       stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
-      expect(await screen.findByRole('heading', { name: 'Spool page' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Opened S-3' })).toBeInTheDocument()
     })
 
     it('with Open at once on, two taps in flight navigate once, to the first', async () => {
@@ -705,12 +721,12 @@ describe('the scan page (#7273)', () => {
       )
       stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
       stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
-      expect(await screen.findByRole('heading', { name: 'Place page' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Opened L-4' })).toBeInTheDocument()
       release()
       // The answer that would open the spool lands on a page that is gone, and is dropped.
       await new Promise((resolve) => setTimeout(resolve, 50))
-      expect(screen.queryByRole('heading', { name: 'Spool page' })).toBeNull()
-      expect(screen.getByRole('heading', { name: 'Place page' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Opened S-3' })).toBeNull()
+      expect(screen.getByRole('heading', { name: 'Opened L-4' })).toBeInTheDocument()
     })
 
     it('with Open at once on, a new tag stays on the page', async () => {
@@ -723,7 +739,7 @@ describe('the scan page (#7273)', () => {
       stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [] })
       // Nothing to open: the New tag card (a blank tag has no draft, so it offers the form).
       expect(await screen.findByRole('link', { name: 'Make the spool by hand' })).toBeInTheDocument()
-      expect(screen.queryByRole('heading', { name: 'Place page' })).toBeNull()
+      expect(screen.queryByRole('heading', { name: 'Opened L-4' })).toBeNull()
       expect(screen.getByRole('heading', { name: 'Scan', level: 1 })).toBeInTheDocument()
     })
 
@@ -1099,15 +1115,13 @@ describe("a tag read's photo and place (#8271)", () => {
 })
 
 describe('one way on for every reader (#9825)', () => {
-  /** The page with stand-ins for the pages a scan opens, so a navigation shows. */
+  /** The page with a stand-in for `/x/<code>`, where a scan opens a waiting task or, with the switch on, a thing (#9833). */
   const openWithTargets = () =>
     render(
       <MemoryRouter initialEntries={['/scan']}>
         <Routes>
           <Route path="/scan" element={<ScanPage />} />
           <Route path="/x/:code" element={<h1>Code page</h1>} />
-          <Route path="/filament/locations/:id" element={<h1>Place page</h1>} />
-          <Route path="/filament/spools/:id" element={<h1>Spool page</h1>} />
         </Routes>
       </MemoryRouter>,
     )
@@ -1141,7 +1155,7 @@ describe('one way on for every reader (#9825)', () => {
       await u.click(screen.getByRole('switch', { name: 'Open what I scan at once' }))
       queueScanCodes([{ format: 'qr_code', text: PLACE_URL }])
       await photo(u)
-      expect(await screen.findByRole('heading', { name: 'Place page' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
     })
 
     it('answers a task that waits for the spool a photo names', async () => {
@@ -1193,7 +1207,7 @@ describe('one way on for every reader (#9825)', () => {
       await u.click(screen.getByRole('button', { name: 'Scan' }))
       await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
       stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
-      expect(await screen.findByRole('heading', { name: 'Spool page' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
     })
   })
 
@@ -1220,7 +1234,7 @@ describe('one way on for every reader (#9825)', () => {
       await u.click(screen.getByRole('switch', { name: 'Open what I scan at once' }))
       await waitFor(() => expect(screen.getByRole('button', { name: 'Read a tag' })).toBeEnabled())
       await u.click(screen.getByRole('button', { name: 'Read a tag' }))
-      expect(await screen.findByRole('heading', { name: 'Spool page' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
     })
 
     it('opens the place a phone scans at once with the switch on', async () => {
@@ -1229,7 +1243,7 @@ describe('one way on for every reader (#9825)', () => {
       await u.click(screen.getByRole('switch', { name: 'Open what I scan at once' }))
       queueScanCodes([{ format: 'qr_code', text: PLACE_URL }])
       await u.click(await screen.findByRole('button', { name: 'Scan a code' }))
-      expect(await screen.findByRole('heading', { name: 'Place page' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
     })
   })
 

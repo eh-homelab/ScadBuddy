@@ -280,7 +280,7 @@ for (const { name, viewport } of [
       await expect(dialog.getByRole('button', { name: 'Archive' })).toBeInViewport()
       await dialog.getByRole('button', { name: 'Archive' }).click()
       await expect(swap).toHaveCount(0)
-      await expect(page.locator('[data-flow]')).toHaveCount(2)
+      await expect(page.locator('[data-flow]')).toHaveCount(4)
 
       await page.getByRole('switch', { name: 'Show archived' }).click()
       await expect(swap).toContainText('Archived by you, in the browser')

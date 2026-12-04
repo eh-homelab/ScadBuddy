@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import BaseModel
 from temporal_agent_harness.harness.code_mode.stubs import render_host_interface
 
-from scadbuddy.core.input_schema import schema_problems
+from scadbuddy.core.input_schema import flow_inputs_problems
 from scadbuddy.workflows.flow_tools import HOST_FUNCTIONS, inputs_tool
 
 
@@ -56,7 +56,7 @@ def host_interface(
     `inputs_schema` (#2651), `inputs()` and its `FlowInputs` too, as the type check gives
     that flow; a schema the check refuses gives none, its problems being the check's."""
     functions_offered = HOST_FUNCTIONS
-    if inputs_schema is not None and not schema_problems(inputs_schema):
+    if inputs_schema is not None and not flow_inputs_problems(inputs_schema):
         functions_offered = [*HOST_FUNCTIONS, inputs_tool(inputs_schema)]
     source = render_host_interface(functions_offered)
     functions: list[HostFunction] = []

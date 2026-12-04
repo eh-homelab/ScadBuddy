@@ -111,9 +111,34 @@ const COASTER_SCRIPT = `async def main():
     return i["copies"]
 `
 
+/** #9833 — inputs that take a scanned spool: a scan of one offers `weigh-spool`, its weight still to type. */
+export const WEIGH_INPUTS = {
+  type: 'object',
+  properties: {
+    spool: { type: 'string', title: 'Spool', 'x-sb-widget': 'scan', expects: { kinds: ['spool'] } },
+    grams: { type: 'number', title: 'Weight (g)', minimum: 0 },
+  },
+  required: ['spool', 'grams'],
+}
+
+/** #9833 — inputs that take a scanned place and nothing else: a scan of one starts `count-shelf` at a tap. */
+export const SHELF_INPUTS = {
+  type: 'object',
+  properties: { shelf: { type: 'string', title: 'Shelf', 'x-sb-widget': 'entity', kind: 'location' } },
+  required: ['shelf'],
+}
+
 function defaultDefinitions(): FlowDefinition[] {
   return [
     { ...definition('def-coasters', 'coasters', 1, COASTER_SCRIPT, 0), inputs_schema: COASTER_INPUTS },
+    {
+      ...definition('def-weigh', 'weigh-spool', 1, 'async def main():\n    i = await inputs()\n    return i["grams"]\n', 2),
+      inputs_schema: WEIGH_INPUTS,
+    },
+    {
+      ...definition('def-count-shelf', 'count-shelf', 1, 'async def main():\n    i = await inputs()\n    return i["shelf"]\n', 2),
+      inputs_schema: SHELF_INPUTS,
+    },
     definition('def-swap', 'swap', 1, SWAP_SCRIPT, 0),
     definition('def-plates-1', 'plates', 1, 'async def main():\n    return 1\n', 0),
     {

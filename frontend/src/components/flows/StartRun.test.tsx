@@ -19,6 +19,39 @@ function render(flowId: string, schema?: Record<string, unknown> | null) {
 
 const starts = () => flowRequests().filter((r) => r.path.endsWith('/runs'))
 
+// #9833 — a scanned thing's offer (`FlowsForScan`) starts a flow with the thing's code in the
+// input that takes it: src/mocks/features/flows.ts's `weigh-spool` and `count-shelf`.
+describe('StartRun with a scanned code (#9833)', () => {
+  function renderFilled(flowId: string, name: string, fill: { field: string; code: string }) {
+    return renderPage(
+      <Routes>
+        <Route path="/" element={<StartRun flowId={flowId} name={name} label="Start" fill={fill} />} />
+        <Route path="/workflows/runs/:id" element={<p>Run page</p>} />
+      </Routes>,
+    )
+  }
+
+  it('opens the form with the code in its field, and starts only when the person does', async () => {
+    const { user } = renderFilled('def-weigh', 'weigh-spool', { field: 'spool', code: 'S-3' })
+    await user.click(screen.getByRole('button', { name: 'Start weigh-spool' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Start weigh-spool' })
+    expect(within(dialog).getByRole('textbox', { name: /Spool/ })).toHaveValue('S-3')
+    expect(await within(dialog).findByLabelText('Fits')).toBeInTheDocument()
+    expect(starts()).toEqual([])
+    await user.type(within(dialog).getByRole('spinbutton', { name: /Weight/ }), '640')
+    await user.click(within(dialog).getByRole('button', { name: 'Start run' }))
+    expect(await screen.findByText('Run page')).toBeInTheDocument()
+    expect(starts().map((r) => r.body)).toEqual([{ inputs: { spool: 'S-3', grams: 640 } }])
+  })
+
+  it('starts at once when the code is the flow’s only input', async () => {
+    const { user } = renderFilled('def-count-shelf', 'count-shelf', { field: 'shelf', code: 'L-3' })
+    await user.click(screen.getByRole('button', { name: 'Start count-shelf' }))
+    expect(await screen.findByText('Run page')).toBeInTheDocument()
+    expect(starts().map((r) => r.body)).toEqual([{ inputs: { shelf: 'L-3' } }])
+  })
+})
+
 describe('StartRun (#2483)', () => {
   it('starts a flow with no inputs at once', async () => {
     const { user } = render('def-swap', null)

@@ -616,9 +616,10 @@ same way, `vite.config.ts`).
   New tag card. Every reader on the page (Web NFC, `ScanCode`'s camera or photo, `UseMyPhone`)
   hands its read to one router (#9825, `components/filament/scan/scanRouter.ts`
   `useScanRouterState`, over `lib/scanOutcome.ts` `hitOfTagRead`, `hitOfCodeScan` and
-  `scanRoute`): a task that waits for the spool or place opens `/x/<code>` (#8550), else the
-  thing's page opens with the switch on, else the read shows on the page; only the newest read of
-  any reader navigates. The switch "Open what I scan at once" (the page's, for every reader;
+  `scanRoute`): a task that waits for the spool or place opens `/x/<code>` (#8550), else
+  `/x/<code>` opens with the switch on (#9833: `CodePage` offers the thing's flows or opens the
+  thing), else the read shows on the page, where `CodeCard` offers the flows whose inputs take
+  the thing (`components/flows/FlowsForScan.tsx`); only the newest read of any reader navigates. The switch "Open what I scan at once" (the page's, for every reader;
   localStorage `scadbuddy.scan.openAtOnce`, `"1"` when on, read in try/catch) also starts the
   Web NFC scan by itself when the page opens, falling back to the Scan button with the reason
   when the browser refuses. `ScanPage.tsx` `primaryWay` puts one way first (the app's own
@@ -709,7 +710,18 @@ same way, `vite.config.ts`).
   the answer. A picked photo, like an upload, may send the answer by itself.
   `pages/StationPage.tsx` is `/station` and `/station/:place` (a location's id; it lists the
   tasks whose place is that location's code, `L-7`), and `pages/CodePage.tsx` offers
-  the task that waits for a scanned code before it opens the place or spool. The place's
+  the task that waits for a scanned code before it opens the place or spool. With no task, it
+  shows `CodeCard` with the flows whose inputs take the thing, and opens the thing when there is
+  none (#9833).
+  A scan's flows (#9833, `docs/features/flows.md` "A scan offers flows"): `lib/flowsForSubject.ts`
+  `flowsForSubject` is the rule (an input with `x-sb-widget` `scan` whose `expects` the thing
+  fits, `scanMisfit.ts` `misfit`, or `entity` of its kind; the first such input of each flow) and
+  `readStartableFlows` the read (`GET /workflows`, then each flow by id, as the list has no
+  schema); `components/flows/useStartableFlows.ts` holds it, and `FlowsForScan.tsx` draws "Start
+  a flow" with a `StartRun` per flow (`fill`: the form opens with the code in that input as a
+  `ScanOffer` with `send: false`; a flow whose only input it is starts at once). Mocks:
+  `src/mocks/features/flows.ts` `weigh-spool` (`WEIGH_INPUTS`, a spool and a weight) and
+  `count-shelf` (`SHELF_INPUTS`, a place only). The place's
   "Station for flow tasks" switch is in `pages/filament/LocationsTab.tsx`. e2e
   `e2e/flow-station.spec.ts`.
 - "Needs you" (#6399): `lib/needsYou.ts` is every request that waits on the person in one list

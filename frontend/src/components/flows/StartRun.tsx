@@ -27,6 +27,10 @@ type Mode = 'inputs' | 'grant'
  *
  * `schema` is the version's (`FlowDefinition.inputs_schema`); left out (the Flows tab,
  * whose list carries no schema), the version is read when a button is pressed.
+ *
+ * #9833 — `fill` is a scanned thing's code for the input that takes it (`FlowsForScan`): the
+ * form opens with it in that input, looked up but not sent. A flow whose only input it is
+ * starts at once. `label` is the button's text; with it, the button is named for the flow.
  */
 export function StartRun({
   flowId,
@@ -36,6 +40,8 @@ export function StartRun({
   size = 'default',
   variant = 'default',
   withGrant = false,
+  fill,
+  label = 'Start run',
 }: {
   flowId: string
   name?: string
@@ -44,6 +50,8 @@ export function StartRun({
   size?: 'sm' | 'default'
   variant?: 'default' | 'outline'
   withGrant?: boolean
+  fill?: { field: string; code: string }
+  label?: string
 }) {
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
@@ -79,6 +87,9 @@ export function StartRun({
     }
     const fields = inputFields(found.schema)
     if (mode === 'inputs' && fields.length === 0) return void start({})
+    if (mode === 'inputs' && fill && fields.length === 1 && fields[0]!.name === fill.field) {
+      return void start({ inputs: { [fill.field]: fill.code } })
+    }
     setForm({ mode, name: found.name, schema: found.schema ?? null, fields })
   }
 
@@ -96,9 +107,10 @@ export function StartRun({
         onClick={() => void press('inputs')}
         disabled={disabled || busy}
         aria-busy={busy && !form}
+        aria-label={label !== 'Start run' && name ? `${label} ${name}` : undefined}
       >
         {busy && !form && <Spinner />}
-        Start run
+        {label}
       </Button>
       {withGrant && (
         <Button variant="outline" size={size} onClick={() => void press('grant')} disabled={disabled || busy} {...USER_ONLY}>
@@ -116,6 +128,7 @@ export function StartRun({
           schema={form.schema}
           busy={busy}
           error={error}
+          fill={fill}
           onStart={(inputs) => void start({ inputs })}
           onClose={close}
         />
@@ -145,6 +158,7 @@ function InputsDialog({
   schema,
   busy,
   error,
+  fill,
   onStart,
   onClose,
 }: {
@@ -152,6 +166,7 @@ function InputsDialog({
   schema: Schema
   busy: boolean
   error?: string
+  fill?: { field: string; code: string }
   onStart: (inputs: Record<string, unknown>) => void
   onClose: () => void
 }) {
@@ -170,6 +185,8 @@ function InputsDialog({
           submitLabel="Start run"
           busy={busy}
           error={error}
+          // The code came from a scan elsewhere: the person still taps Start run.
+          offer={fill && { ...fill, n: 1, send: false }}
           onSubmit={onStart}
           actions={(start) => (
             <DialogFooter>
