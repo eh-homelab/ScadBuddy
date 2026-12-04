@@ -252,7 +252,7 @@ lines. With `respread`, every line is allocated again, and the answer lists each
 spool whose unit cost changed, for "Re-cost past uses". An amend that does not reconcile is
 refused. `GET /inventory/invoices/review` lists the confirmed invoices to complete: a header
 off its lines by more than the tolerance, or a note that starts `Not filament:`. The
-back-fill flow over that list is not built.
+back-fill flow over that list is not built (#9868).
 
 **Links** (`inventory.LineLinkSet`, `store/line_links.go`; `PUT
 /inventory/invoice-lines/{id}/links`). A line links to any entity, each link with a share of
@@ -282,22 +282,23 @@ the fallback. Both are hidden while a flow run or a session holds the import.
    nothing.
 2. **The claim.** The flow calls `invoice_import_claim`, so no second import runs on the
    draft. A live holder ends the run `import_running`.
-3. **The questions.** The flow asks a person only where a choice exists: a supplier that
-   differs from the draft's, the item of a part line, the stock that a line adopts when it
-   has costed or archived candidates, the pack worth and cost per kg of a line that costs 0,
+3. **The questions.** The flow asks a person only where a choice exists: a Bambu colour the
+   table lacks (its name and hex), a supplier that differs from the draft's, an item that a
+   line matches more than once or a part line that matches none (its line kind, item kind
+   and name), the stock that a line adopts when it has costed or archived candidates, the pack worth and cost per kg of a line that costs 0,
    and a last confirm task. Uncosted candidates of the line's item are adopted with no
    question, oldest first, and the confirm task lists them.
 4. **The writes.** The flow writes the header and the lines with `invoice_upsert`, then
    `invoice_confirm` after the confirm task's yes. The grant admits that one call.
 5. **The end.** The run's `result_value.outcome` is `confirmed`, `left_as_draft`,
-   `assistant` (with a `reason`; a photo, a scan and every file no parser reads go there),
-   `import_running` (with the holder's `run_id` or `session_id`) or `duplicate`. Its lines
+   `assistant` (with a `reason`; a scan (`no_text`) and a file no parser reads (`no_parser`) go there; a photo goes to the assistant from the page),
+   `import_running` (with the holder's `run_id` for a run or `session_id` for a session; both are null when the holder is a session the caller may not see) or `duplicate`. Its lines
    carry `variant_id` and `refill`, which #8778 uses to join a tag's variant to a line; the
    import itself does not use them.
 
 An order-level discount, a coupon, a gift card or store credit makes the invoice
 `unsupported`. The flow needs the intake Deployments and an S3 blob store; with a local
-store the route answers `store_not_s3` and the invoice goes to the assistant. A proposal
+store the proposal is `unread` with the reason `store_not_s3`, and the invoice goes to the assistant. A proposal
 that returns a spool type with a Bambu filament id gets the image's presets after the
 confirm (the `library` activity `invoice_fila_presets`).
 
