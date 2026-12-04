@@ -714,7 +714,8 @@ def file_tower(settings: dict[str, object]) -> TowerSettings:
 def plate_filaments(payload: bytes) -> dict[int, int]:
     """How many filaments each plate of ``payload`` prints with, by plate index, for the
     plates where that can be read (:func:`~scadbuddy.bambuddy.filaments3mf.read_filaments`
-    ``plate_slots``: each part's extruder, or its object's, and the support filaments).
+    ``plate_slots``: each part's extruder, or its object's, its wall, sparse infill and
+    solid infill filaments, and the support filaments).
     Bambu Studio sizes a plate's prime tower by that plate's own filaments
     (``Print::extruders`` in ``Print::validate`` and ``estimated_wipe_tower_footprint``,
     ``src/libslic3r/Print.cpp`` at v02.09.02.62), as Arrange and ``write_plates_3mf`` do
