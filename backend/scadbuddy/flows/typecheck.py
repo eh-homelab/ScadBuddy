@@ -6,6 +6,7 @@ cannot see."""
 from __future__ import annotations
 
 import ast
+import asyncio
 import logging
 import re
 import time
@@ -16,8 +17,8 @@ from pydantic import BaseModel
 from temporal_agent_harness.harness import agent
 
 from scadbuddy.core.input_schema import (
-    PATTERNS_BUDGET_S,
     PatternsTimedOutError,
+    UnstartedBudget,
     patterns_deadline,
     schema_problems,
 )
@@ -57,14 +58,37 @@ async def check_script(
     schema (#2483), against which `inputs()` is typed; empty when it may run. ``stored``
     for a registered version starting: see :func:`schema_problems`. Raises
     :class:`CheckerUnavailableError` when the checker never answered."""
-    if inputs_schema is not None and (found := schema_problems(inputs_schema, stored=stored)):
-        return [ScriptProblem(message=message, file=INPUTS_FILE) for message in found]
-    if len(script.encode()) > MAX_SCRIPT_BYTES:
-        return [ScriptProblem(message="script is over 64 KiB")]
+    # Off the event loop: its patterns may take PATTERNS_BUDGET_S, and every other request
+    # would wait that long behind them (#3417).
+    found, budget = await asyncio.to_thread(_inputs_problems, script, inputs_schema, stored)
+    if found:
+        return found
     report = await _type_check(run_flow_tool(inputs_schema=inputs_schema), script)
     if report is not None:
         return _problems(report)
-    return _literal_ranges(script, stored=stored)
+    return await asyncio.to_thread(_literal_ranges, script, stored=stored, budget=budget)
+
+
+def _inputs_problems(
+    script: str, inputs_schema: dict[str, Any] | None, stored: bool
+) -> tuple[list[ScriptProblem], UnstartedBudget]:
+    """The inputs schema's problems or the script's size, and what is left of the pattern
+    budget for `_literal_ranges`: every pattern in the inputs schema and in each literal
+    `prompt` schema runs within one `PATTERNS_BUDGET_S` (#9711). It starts at the first
+    pattern and does not run during the type check between the two passes."""
+    token = patterns_deadline.set(UnstartedBudget())
+    try:
+        if inputs_schema is not None and (found := schema_problems(inputs_schema, stored=stored)):
+            found_problems = [ScriptProblem(message=m, file=INPUTS_FILE) for m in found]
+            return found_problems, UnstartedBudget()
+        if len(script.encode()) > MAX_SCRIPT_BYTES:
+            return [ScriptProblem(message="script is over 64 KiB")], UnstartedBudget()
+        deadline = patterns_deadline.get()
+        if isinstance(deadline, float):
+            return [], UnstartedBudget(deadline - time.monotonic())
+        return [], UnstartedBudget()
+    finally:
+        patterns_deadline.reset(token)
 
 
 async def _type_check(tool: Any, script: str) -> str | None:
@@ -99,55 +123,55 @@ def _problems(report: str) -> list[ScriptProblem]:
     return problems
 
 
-def _literal_ranges(script: str, *, stored: bool = False) -> list[ScriptProblem]:
+def _literal_ranges(
+    script: str, *, stored: bool = False, budget: UnstartedBudget | None = None
+) -> list[ScriptProblem]:
     """A `wait_for_human` or `prompt` whose `timeout_s` is a literal that is too short, and,
     unless ``stored``, a `prompt` whose literal schema `prompt()` refuses
     (`prompt_schema_problems`, #8524). A computed schema, and a literal one in a registered
     version starting, is checked when the call runs, so a run that never reaches the call
-    still starts (as :func:`schema_problems` is lenient with ``stored``)."""
-    problems: list[ScriptProblem] = []
+    still starts (as :func:`schema_problems` is lenient with ``stored``). The literal
+    schemas' patterns run within ``budget``, from the first of them; a whole
+    `PATTERNS_BUDGET_S` when it is None."""
     try:
         tree = ast.parse(script)
     except SyntaxError:  # the type check reports syntax; this only reads literals
-        return problems
-    # One pattern budget for the whole pass, not one per literal schema.
-    token = None
-    if patterns_deadline.get() is None:
-        token = patterns_deadline.set(time.monotonic() + PATTERNS_BUDGET_S)
+        return []
+    token = patterns_deadline.set(budget or UnstartedBudget())
     try:
-        for node in ast.walk(tree):
-            if not (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id in _WAITS
-            ):
-                continue
-            timeout = next((k.value for k in node.keywords if k.arg == "timeout_s"), None)
-            if timeout is None and len(node.args) > _WAITS[node.func.id]:
-                timeout = node.args[_WAITS[node.func.id]]
-            if (
-                isinstance(timeout, ast.Constant)
-                and isinstance(timeout.value, int)
-                and timeout.value < MIN_WAIT_S
-            ):
-                problems.append(
-                    ScriptProblem(
-                        line=node.lineno,
-                        message=f"{node.func.id}'s timeout_s must be at least {MIN_WAIT_S}"
-                        f" seconds, not {timeout.value}",
-                    )
-                )
-            if (
-                not stored
-                and node.func.id == "prompt"
-                and (found := _literal_schema_problems(node))
-            ):
-                problems.append(
-                    ScriptProblem(line=node.lineno, message="prompt's schema: " + "; ".join(found))
-                )
+        return _ranges(tree, stored=stored)
     finally:
-        if token is not None:
-            patterns_deadline.reset(token)
+        patterns_deadline.reset(token)
+
+
+def _ranges(tree: ast.Module, *, stored: bool) -> list[ScriptProblem]:
+    problems: list[ScriptProblem] = []
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _WAITS
+        ):
+            continue
+        timeout = next((k.value for k in node.keywords if k.arg == "timeout_s"), None)
+        if timeout is None and len(node.args) > _WAITS[node.func.id]:
+            timeout = node.args[_WAITS[node.func.id]]
+        if (
+            isinstance(timeout, ast.Constant)
+            and isinstance(timeout.value, int)
+            and timeout.value < MIN_WAIT_S
+        ):
+            problems.append(
+                ScriptProblem(
+                    line=node.lineno,
+                    message=f"{node.func.id}'s timeout_s must be at least {MIN_WAIT_S}"
+                    f" seconds, not {timeout.value}",
+                )
+            )
+        if not stored and node.func.id == "prompt" and (found := _literal_schema_problems(node)):
+            problems.append(
+                ScriptProblem(line=node.lineno, message="prompt's schema: " + "; ".join(found))
+            )
     return problems
 
 

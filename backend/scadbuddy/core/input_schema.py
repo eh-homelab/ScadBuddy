@@ -69,8 +69,22 @@ PATTERN_TIMEOUT_S: Final = 0.1
 #: How long all of one check's patterns may take together: the per-value deadline alone
 #: lets an array of many items, or many patterned inputs, hold the event loop for each.
 PATTERNS_BUDGET_S: Final = 0.5
-#: When the patterns of the check under way must be done by (monotonic), None outside one.
-patterns_deadline: ContextVar[float | None] = ContextVar("patterns_deadline", default=None)
+
+
+@dataclass(frozen=True)
+class UnstartedBudget:
+    """A check's pattern budget that starts at its first pattern: `_pattern` turns it into
+    a deadline ``seconds`` from then (`PATTERNS_BUDGET_S` when None), so the work before
+    the first pattern, such as a metaschema check, spends none of it (#9711)."""
+
+    seconds: float | None = None
+
+
+#: When the patterns of the check under way must be done by (monotonic), None outside one,
+#: or an `UnstartedBudget` until its first pattern runs.
+patterns_deadline: ContextVar[float | UnstartedBudget | None] = ContextVar(
+    "patterns_deadline", default=None
+)
 
 
 class PatternsTimedOutError(TimeoutError):
@@ -499,7 +513,12 @@ def _pattern(
     if not validator.is_type(instance, "string"):
         return
     timeout = PATTERN_TIMEOUT_S
-    if (deadline := patterns_deadline.get()) is not None:
+    if isinstance(deadline := patterns_deadline.get(), UnstartedBudget):
+        # The check's owner resets the variable when its check ends.
+        budget = PATTERNS_BUDGET_S if deadline.seconds is None else deadline.seconds
+        deadline = time.monotonic() + budget
+        patterns_deadline.set(deadline)
+    if deadline is not None:
         timeout = min(timeout, deadline - time.monotonic())
     if timeout <= 0:
         yield jsonschema.ValidationError(
