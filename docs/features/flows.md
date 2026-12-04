@@ -409,7 +409,10 @@ flow" with each flow whose inputs take it, and Start beside each
 (`frontend/src/components/flows/FlowsForScan.tsx`, the rule
 `frontend/src/lib/flowsForSubject.ts` `flowsForSubject`). The card shows on the scan page
 (`/scan`, every reader) and on the code page (`/x/<code>`), which shows it in place of opening
-the thing; with no flow that takes the thing, the code page opens the thing as before. With
+the thing; with no flow that takes the thing, the code page opens the thing as before. The
+code page shows the card, with Open, while the flows are read, and opens the thing once they
+are read and none takes it; a waiting task, an unknown code and an archived thing do not wait
+for that read (#9846). With
 "Open what I scan at once" on, the scan page opens `/x/<code>`. A flow takes the thing by its
 first input that fits; an archived thing and an archived or deleted flow are not offered.
 Start opens the flow's start form (Start run's) with the code in that input, looked up but not
@@ -418,7 +421,9 @@ Start starts the run at once. The run starts through `POST /api/v1/workflows/{id
 Start run does, with the same access rules.
 
 `GET /api/v1/workflows` lists the flows without their inputs schemas, so the offer reads each
-listed flow's version by id (`GET /api/v1/workflows/{id}`). A task's scan field answers its
+listed flow's version by id (`GET /api/v1/workflows/{id}`), `FLOW_READS_AT_ONCE` at a time.
+Every card and the code page share one such read for `FLOWS_FRESH_MS`
+(`frontend/src/lib/flowsForSubject.ts` `readStartableFlows`, #9846). A task's scan field answers its
 task, so it offers no flow.
 
 ## Decisions on an outward call

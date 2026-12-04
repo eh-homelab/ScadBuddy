@@ -83,6 +83,7 @@ const inputsSchema = z
       '(a string or integer may be an `enum`). A string may also be a code a person scans: `x-sb-widget` scan ' +
       "(`expects` {kinds, codes} limits it, as in {kinds: ['spool']}) or entity (with `kind` spool, location or " +
       'library_file); a scanned spool, place, type, item or kind then offers the flow with that input filled. ' +
+      'An entity input is offered only to a scanned spool or place of its `kind`; a library_file one is never offered from a scan. ' +
       'The script reads them with `inputs()`, typed by it.',
   )
 export const runInputs = z

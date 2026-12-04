@@ -722,12 +722,14 @@ same way, `vite.config.ts`).
   tasks whose place is that location's code, `L-7`), and `pages/CodePage.tsx` offers
   the task that waits for a scanned code before it opens the place or spool. With no task, it
   shows `CodeCard` with the flows whose inputs take the thing, and opens the thing when there is
-  none (#9833).
+  none (#9833). The card shows while the flows are read; a task, a 404 and an archived thing do
+  not wait for that read (#9846).
   A scan's flows (#9833, `docs/features/flows.md` "A scan offers flows"): `lib/flowsForSubject.ts`
   `flowsForSubject` is the rule (an input with `x-sb-widget` `scan` whose `expects` the thing
   fits, `scanMisfit.ts` `misfit`, or `entity` of its kind; the first such input of each flow) and
   `readStartableFlows` the read (`GET /workflows`, then each flow by id, as the list has no
-  schema); `components/flows/useStartableFlows.ts` holds it, and `FlowsForScan.tsx` draws "Start
+  schema, `FLOW_READS_AT_ONCE` at a time; one read serves every caller for `FLOWS_FRESH_MS`,
+  #9846, and `vitest.setup.ts` resets it per test); `components/flows/useStartableFlows.ts` holds it, and `FlowsForScan.tsx` draws "Start
   a flow" with a `StartRun` per flow (`fill`: the form opens with the code in that input as a
   `ScanOffer` with `send: false`; a flow whose only input it is starts at once). Mocks:
   `src/mocks/features/flows.ts` `weigh-spool` (`WEIGH_INPUTS`, a spool and a weight) and
