@@ -1,0 +1,59 @@
+                                                                                                           INVOICE
+
+
+INVOICE TO                                                                                                       Bambu Lab US
+                                                                                                              BAMBULAB USA INC
+REDACTED NAME
+                                                                                                        1 EXAMPLE PARK DRIVE,
++15550000000
+                                                                                                                 EXAMPLE, TX 00000
+redacted@example.com
+                                                                                                               us.store.bambulab.com
+REDACTED ADDRESS,Example City,Example State,00000,United States
+
+
+SHIPPING ADDRESS                                                                            Invoice Number: BBLUS0000FIXTURE3
+                                                                                              Order Number: us000000000000000003
+REDACTED NAME
+                                                                                                           Invoice Date: 2026-10-12
++15550000000
+                                                                                                         Delivery Date: 2026-10-12
+redacted@example.com
+                                                                                                         Payment Date: 2026-10-12
+REDACTED ADDRESS,Example City,Example State,00000,United States
+                                                                                                                           #STRIPE
+
+
+                                                                             Product                           Tax           Items
+            Items                              Qty   Price(excl.tax)                              Tax
+                                                                             discount                       amount        SubTotal
+
+
+            PLA Matte                                                                          SAMPLE
+            SKU: A01-K1-1.75-1000-SPL           2             $19.99                     COUNTY(0.5%)         $2.60         $39.98
+            Variant: Charcoal (11101) /                                                  STATE(6%)
+            Filament with spool / 1 kg
+
+
+            Lubricant Grease                                                                   SAMPLE
+            SKU: FAZ030                         1              $3.49                     COUNTY(0.5%)         $0.23          $3.49
+            Variant: All Series                                                          STATE(6%)
+
+
+
+
+                                                         Items Subtotal                                                     $43.47
+
+                                                         Shipping                                                            $0.00
+
+                                                         Order discount                                                     -$4.35
+
+                                                         Grand total                                                        $41.95
+
+                                                         Total exclude tax                                                  $39.12
+
+                                                         Tax                       SAMPLE COUNTY(0.5%)                       $2.83
+                                             $0.20
+                                             STATE(6%) $2.63
+
+Thank you for your purchase!   Net payment                         $41.95

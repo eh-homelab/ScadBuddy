@@ -1,0 +1,51 @@
+                                                                                                    INVOICE
+
+
+INVOICE TO                                                                                                Bambu Lab US
+                                                                                                       BAMBULAB USA INC
+REDACTED NAME
+                                                                                                 1 EXAMPLE PARK DRIVE,
++15550000000
+                                                                                                          EXAMPLE, TX 00000
+redacted@example.com
+                                                                                                        us.store.bambulab.com
+REDACTED ADDRESS,Example City,Example State,00000,United States
+
+
+SHIPPING ADDRESS                                                                      Invoice Number: BBLUS0000FIXTURE4
+                                                                                       Order Number: us000000000000000004
+REDACTED NAME
+                                                                                                    Invoice Date: 2026-11-09
++15550000000
+                                                                                                   Delivery Date: 2026-11-09
+redacted@example.com
+                                                                                                   Payment Date: 2026-11-09
+REDACTED ADDRESS,Example City,Example State,00000,United States
+                                                                                                              #CHECKOUT
+
+
+                                                                        Product                         Tax           Items
+            Items                               Qty   Price(excl.tax)                      Tax
+                                                                        discount                     amount        SubTotal
+
+
+            PLA Basic
+            SKU: A00-R0-1.75-1000-                                                       SAMPLE
+            SPLFREE                              1            $13.99       $4.90   COUNTY(0.5%)        $0.59          $9.09
+            Variant: Red (10200) / Refill /                                        STATE(6%)
+            1kg
+                               Items Subtotal                            $9.09
+
+                               Shipping                                  $0.00
+
+                               Grand total                               $9.68
+
+                               Total exclude tax                         $9.09
+
+                                                   SAMPLE COUNTY(0.5%)
+                               Tax                 $0.05                 $0.59
+Thank you for your purchase!                       STATE(6%) $0.54
+
+                               Store credit                             -$9.68
+
+                               Net payment                               $0.00

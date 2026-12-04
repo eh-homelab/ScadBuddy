@@ -1,0 +1,73 @@
+                                                                                                           INVOICE
+
+
+INVOICE TO                                                                                                       Bambu Lab US
+                                                                                                              BAMBULAB USA INC
+REDACTED NAME
+                                                                                                        1 EXAMPLE PARK DRIVE,
++15550000000
+                                                                                                                 EXAMPLE, TX 00000
+redacted@example.com
+                                                                                                               us.store.bambulab.com
+REDACTED ADDRESS,Example City,Example State,00000,United States
+
+
+SHIPPING ADDRESS                                                                            Invoice Number: BBLUS0000FIXTURE2
+                                                                                              Order Number: us000000000000000002
+REDACTED NAME
+                                                                                                           Invoice Date: 2026-10-05
++15550000000
+                                                                                                         Delivery Date: 2026-10-05
+redacted@example.com
+                                                                                                         Payment Date: 2026-10-04
+REDACTED ADDRESS,Example City,Example State,00000,United States
+                                                                                                                           #STRIPE
+
+
+                                                                             Product                           Tax           Items
+            Items                              Qty   Price(excl.tax)                              Tax
+                                                                             discount                       amount        SubTotal
+
+
+            Bambu Lab AMS 2 Pro -
+            Automatic Material System                                                          SAMPLE
+            SKU: SA007                          1           $289.00           $14.45     COUNTY(0.5%)        $17.85        $274.55
+            Variant: H2D/H2C / Connect 3 or                                              STATE(6%)
+            more AMS 2 Pro units
+
+
+            PLA Basic                                                                          SAMPLE
+            SKU: A00-K0-1.75-1000-SPL           2             $19.99                     COUNTY(0.5%)         $2.60         $39.98
+            Variant: Black (10101) / Filament                                            STATE(6%)
+            with spool / 1 kg
+
+
+            Lubricant Oil                                                                      SAMPLE
+            SKU: FAZ031                         1              $5.49                     COUNTY(0.5%)         $0.36          $5.49
+            Variant: All Series                                                          STATE(6%)
+
+
+            PTFE Tubes
+                                                                                               SAMPLE
+            SKU: FAT003
+                                                2              $8.99                     COUNTY(0.5%)         $1.17         $17.98
+            Variant: H2C / 4000mm*1 White
+                                                                                         STATE(6%)
+            (Cut-to-length)
+
+
+
+
+                                                         Items Subtotal                                                    $338.00
+
+                                                         Shipping                                                            $7.49
+
+                                                         Grand total                                                       $367.96
+
+                                                         Total exclude tax                                                 $345.49
+
+                                                         Tax                       SAMPLE COUNTY(0.5%)                      $22.47
+                                             $1.73
+                                             STATE(6%) $20.74
+
+Thank you for your purchase!   Net payment                        $367.96

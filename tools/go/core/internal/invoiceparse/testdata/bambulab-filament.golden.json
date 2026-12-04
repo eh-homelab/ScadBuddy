@@ -1,0 +1,76 @@
+{
+  "parser": "bambulab",
+  "supplier": "Bambu Lab",
+  "header": {
+    "number": "BBLUS0000FIXTURE1",
+    "invoice_date": "2026-11-02",
+    "currency": "USD",
+    "subtotal": "97.18",
+    "shipping": "0.00",
+    "shipping_tax": "0.00",
+    "tax": "6.31",
+    "total": "103.49"
+  },
+  "lines": [
+    {
+      "sku": "A02-B2-1.75-1000-SPL",
+      "colour_code": "13600",
+      "quantity": 1,
+      "list_price": "23.99",
+      "discount": "8.40",
+      "line_subtotal": "15.59",
+      "line_tax": "1.01",
+      "gift": false
+    },
+    {
+      "sku": "A00-W1-1.75-1000-SPLFREE",
+      "colour_code": "10100",
+      "quantity": 2,
+      "list_price": "13.99",
+      "discount": "9.79",
+      "line_subtotal": "18.19",
+      "line_tax": "1.18",
+      "gift": false
+    },
+    {
+      "sku": "A06-R0-1.75-1000-SPL",
+      "colour_code": "13205",
+      "quantity": 1,
+      "list_price": "17.99",
+      "discount": "6.30",
+      "line_subtotal": "11.69",
+      "line_tax": "0.76",
+      "gift": false
+    },
+    {
+      "sku": "A06-Y1-1.75-1000-SPLFREE",
+      "colour_code": "13405",
+      "quantity": 1,
+      "list_price": "14.99",
+      "discount": "5.25",
+      "line_subtotal": "9.74",
+      "line_tax": "0.63",
+      "gift": false
+    },
+    {
+      "sku": "A00-B1-1.75-1000-SPLFREE",
+      "colour_code": "10602",
+      "quantity": 3,
+      "list_price": "13.99",
+      "discount": "0.00",
+      "line_subtotal": "41.97",
+      "line_tax": "2.73",
+      "gift": false
+    },
+    {
+      "sku": "G03-G01-1.75-1000-SPL",
+      "colour_code": "35501",
+      "quantity": 1,
+      "list_price": "15.99",
+      "discount": "15.99",
+      "line_subtotal": "0.00",
+      "line_tax": "0.00",
+      "gift": true
+    }
+  ]
+}

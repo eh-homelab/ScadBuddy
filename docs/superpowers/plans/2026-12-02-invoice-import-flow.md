@@ -210,15 +210,16 @@ In `internal/blobstore`: `TestRefAnswersTheRowOfAKey` (a stored key: its sha256 
 type Header struct {
     Number, InvoiceDate, Currency string        // date YYYY-MM-DD
     Subtotal, Shipping, Tax, Total   string      // decimal strings, as printed
+    ShippingTax                      string      // Tax − Σ line tax (Ruling T3-1)
 }
 type Line struct {
     Position                 int
     SKU, Description         string
     Quantity                 int
-    ListPrice, Discount      string              // per line, as printed; Discount "0" when none
+    ListPrice, Discount      string              // per line, as printed; Discount "0.00" when none (Ruling T3-3)
     LineSubtotal, LineTax    string
     ColourCode               *string             // the five digits in "(13205)"
-    Gift                     bool                // LineSubtotal 0 and ListPrice above 0
+    Gift                     bool                // a "Gift" label, or LineSubtotal 0 and ListPrice above 0 (Ruling T3-5)
 }
 type Parsed struct { Parser, SupplierName string; Header Header; Lines []Line }
 type Unread struct { Reason, Detail string }     // Reason: no_parser, does_not_add_up, unsupported
@@ -598,6 +599,11 @@ These override the rulings above where they differ.
 - Ruling C3: Task 3 Step 1 (capture the text) is the controller's step, not the implementer's. The controller reads the files read-only and hands the implementer the synthetic texts of C2. — The implementer has no owner access, and C2 needs one careful pass. — Cost if wrong: none.
 - Ruling C4: The blocker below is clear. On 2026-12-02, `kubectl -n bambuddy get deploy` listed `scadbuddy-intake` and `scadbuddy-intake-sandbox`, and prod's store is S3 (bucket `eh-scadbuddy-store`, #3818). — Cost if wrong: every import falls back to the assistant (R12).
 - T5-1: The FilaPresets workflow id is fila-presets:<invoice_id>:<first 8 hex of sha256 over the sorted new_type_ids joined by ','>, with USE_EXISTING. An amend that adds Bambu types while an earlier run still runs gets its own run; the route and the operation notice pass the same set, so they still share one. Cost if wrong: one more workflow per amend.
+- T3-1: `Header` gains `ShippingTax` (golden key `shipping_tax`) = tax − Σ line tax; the tax check is ShippingTax 0 when Shipping is 0, else 0 ≤ ShippingTax ≤ Shipping. Cost if wrong: a looser cent check on taxed shipping.
+- T3-2: The parser answers `unsupported` before any sum for a summary row it does not know (Items Subtotal, Shipping, Grand total, Total exclude tax, Tax and Net payment are known), naming the row, and for a Net payment that differs from the Grand total. Cost if wrong: such an invoice is refused.
+- T3-3: A line with no discount has Discount `0.00`, with the currency's places, not `0`. Cost if wrong: none.
+- T3-4: The parser keys on the amounts' columns and patterns, not on a tax jurisdiction's name; Tax = Grand total − Total exclude tax, checked against the printed tax. Cost if wrong: none.
+- T3-5: A line is a gift when a `Gift` label comes before it, or when its subtotal is 0 and its list price is above 0. Cost if wrong: none.
 
 ## Rulings from the pre-flight scan (2026-12-02)
 

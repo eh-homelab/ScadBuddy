@@ -1,0 +1,56 @@
+{
+  "parser": "bambulab",
+  "supplier": "Bambu Lab",
+  "header": {
+    "number": "BBLUS0000FIXTURE2",
+    "invoice_date": "2026-10-05",
+    "currency": "USD",
+    "subtotal": "338.00",
+    "shipping": "7.49",
+    "shipping_tax": "0.49",
+    "tax": "22.47",
+    "total": "367.96"
+  },
+  "lines": [
+    {
+      "sku": "SA007",
+      "colour_code": null,
+      "quantity": 1,
+      "list_price": "289.00",
+      "discount": "14.45",
+      "line_subtotal": "274.55",
+      "line_tax": "17.85",
+      "gift": false
+    },
+    {
+      "sku": "A00-K0-1.75-1000-SPL",
+      "colour_code": "10101",
+      "quantity": 2,
+      "list_price": "19.99",
+      "discount": "0.00",
+      "line_subtotal": "39.98",
+      "line_tax": "2.60",
+      "gift": false
+    },
+    {
+      "sku": "FAZ031",
+      "colour_code": null,
+      "quantity": 1,
+      "list_price": "5.49",
+      "discount": "0.00",
+      "line_subtotal": "5.49",
+      "line_tax": "0.36",
+      "gift": false
+    },
+    {
+      "sku": "FAT003",
+      "colour_code": null,
+      "quantity": 2,
+      "list_price": "8.99",
+      "discount": "0.00",
+      "line_subtotal": "17.98",
+      "line_tax": "1.17",
+      "gift": false
+    }
+  ]
+}
