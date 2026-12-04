@@ -307,7 +307,7 @@ export function QuoteEditor({
                   <span className="text-xs text-primary">Accepted</span>
                 ) : (
                   (editable || (acceptPending && quote.id === pending?.id) || (settingsRequote && quote.source === 'slice')) &&
-                  (storefront ? (
+                  (storefront && (editable || (acceptPending && quote.id === pending?.id)) ? (
                     <AcceptForCustomerButton
                       orderId={orderId}
                       itemId={itemId}
