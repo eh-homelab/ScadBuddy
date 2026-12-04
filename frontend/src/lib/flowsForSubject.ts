@@ -62,12 +62,32 @@ let followed: RealtimeClient | null = null
  * #9850 — every signal on the `flows` topic drops the shared read: an event is a flow
  * registered, restored, renamed, archived or deleted, and a `'resync'` may follow lost events.
  * The next reader reads again; the readers of the dropped read still get it.
+ *
+ * #9854 — the one exception is the first subscribe's confirming `'resync'` (it carries a
+ * `Confirmation`) while the socket has not left `live` since it was live: no event can have been
+ * missed. And the shared read drops whenever the status is not `live`, so a read from before an
+ * outage is not served in the round trip before the reconnect's `'resync'`.
  */
 function follow(): void {
   const realtime = getRealtime()
   if (followed === realtime) return
   followed = realtime
-  realtime.subscribe(FLOWS_TOPIC, () => {
+  let quiet = true
+  let wasLive = realtime.status === 'live'
+  realtime.onStatus(() => {
+    if (realtime.status === 'live') {
+      wasLive = true
+      return
+    }
+    shared = null
+    if (wasLive) quiet = false
+  })
+  realtime.subscribe(FLOWS_TOPIC, (signal, confirmation) => {
+    if (signal === 'resync' && confirmation && quiet) {
+      quiet = false
+      return
+    }
+    quiet = false
     shared = null
   })
 }

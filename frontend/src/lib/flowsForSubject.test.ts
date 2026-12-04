@@ -78,10 +78,16 @@ describe('flowsForSubject', () => {
 describe('readStartableFlows', () => {
   /** The `flows` topic's listeners, and the socket's status, with no socket. */
   let listeners: RealtimeListener[]
+  let statusListeners: (() => void)[]
   let status: RealtimeStatus
   beforeEach(() => {
     listeners = []
+    statusListeners = []
     status = 'live'
+    vi.spyOn(RealtimeClient.prototype, 'onStatus').mockImplementation((listener) => {
+      statusListeners.push(listener)
+      return () => undefined
+    })
     vi.spyOn(RealtimeClient.prototype, 'status', 'get').mockImplementation(() => status)
     vi.spyOn(RealtimeClient.prototype, 'subscribe').mockImplementation((topic, listener) => {
       if (topic === FLOWS_TOPIC) listeners.push(listener)
@@ -89,7 +95,11 @@ describe('readStartableFlows', () => {
     })
   })
   afterEach(() => vi.restoreAllMocks())
-  const signal = (event: Parameters<RealtimeListener>[0]) => listeners.forEach((listener) => listener(event))
+  const signal = (...args: Parameters<RealtimeListener>) => listeners.forEach((listener) => listener(...args))
+  const setStatus = (next: RealtimeStatus) => {
+    status = next
+    statusListeners.forEach((listener) => listener())
+  }
   const listed = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `f${i}`, name: `f${i}` }) as FlowSummary)
   const read = (id: string) => ({ id, name: id, inputs_schema: null }) as FlowDefinition
 
@@ -140,6 +150,42 @@ describe('readStartableFlows', () => {
     vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
     await readStartableFlows()
     signal('resync')
+    await readStartableFlows()
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  // #9854 — the first subscribe's confirmation misses nothing.
+  it('keeps the first read through the first subscribe\'s confirming resync, and drops it on a later one', async () => {
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    const first = readStartableFlows()
+    signal('resync', { last: 'e0' } as never)
+    const second = readStartableFlows()
+    expect(await second).toBe(await first)
+    expect(list).toHaveBeenCalledTimes(1)
+    signal('resync', { last: 'e0' } as never)
+    await readStartableFlows()
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops the read on the confirming resync after an outage', async () => {
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    await readStartableFlows()
+    setStatus('unavailable')
+    setStatus('live')
+    signal('resync', { last: 'e0' } as never)
+    await readStartableFlows()
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  // #9854 — a read from before an outage is never served after it.
+  it('reads again when the socket is live again but no resync has come yet', async () => {
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    await readStartableFlows()
+    setStatus('unavailable')
+    setStatus('live')
     await readStartableFlows()
     expect(list).toHaveBeenCalledTimes(2)
   })
