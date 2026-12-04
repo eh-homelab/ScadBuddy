@@ -10,7 +10,7 @@ import pytest
 from temporal_agent_harness.harness import agent
 
 from scadbuddy.core import input_schema
-from scadbuddy.core.input_schema import PATTERNS_BUDGET_S, patterns_deadline, schema_problems
+from scadbuddy.core.input_schema import PATTERNS_BUDGET_S, flow_inputs_problems, patterns_deadline
 from scadbuddy.flows import typecheck
 from scadbuddy.flows.typecheck import (
     CHECK_ATTEMPTS,
@@ -121,11 +121,11 @@ async def test_one_pattern_budget_covers_the_inputs_and_every_literal_prompt_sch
     monkeypatch.setattr(input_schema, "PATTERNS_BUDGET_S", 0.05)
 
     def slow_patterns(*args: Any, **kwargs: Any) -> list[str]:
-        found = schema_problems(*args, **kwargs)
+        found = flow_inputs_problems(*args, **kwargs)
         time.sleep(0.1)  # as if the inputs schema's patterns took that long
         return found
 
-    monkeypatch.setattr(typecheck, "schema_problems", slow_patterns)
+    monkeypatch.setattr(typecheck, "flow_inputs_problems", slow_patterns)
     inputs = {
         "type": "object",
         "properties": {
