@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { api } from '../api/client'
 import type { Order } from '../api/types'
+import { CustomerDuplicates, MergedInto } from '../components/orders/CustomerDuplicates'
 import { CustomerForm } from '../components/orders/CustomerForm'
 import { OrderStatusBadge } from '../components/orders/OrderStatusBadge'
 import { refusalText } from '../components/orders/refusal'
@@ -63,7 +64,11 @@ export function CustomerPage() {
           <h1 className="text-xl font-semibold tracking-tight">{customer.display_name}</h1>
           {customer.archived_at ? (
             <>
-              <span className="text-sm text-muted-foreground">Archived {timeAgo(customer.archived_at)}</span>
+              {customer.merged_into ? (
+                <MergedInto id={customer.merged_into} />
+              ) : (
+                <span className="text-sm text-muted-foreground">Archived {timeAgo(customer.archived_at)}</span>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -122,6 +127,13 @@ export function CustomerPage() {
             />
           </CardContent>
         </Card>
+        <CustomerDuplicates
+          customer={customer}
+          onMerged={() => {
+            view.refresh()
+            orders.refresh()
+          }}
+        />
         <section className="flex flex-col gap-2" aria-label="Orders">
           <h2 className="text-sm font-medium">Orders</h2>
           {orders.loading ? (
