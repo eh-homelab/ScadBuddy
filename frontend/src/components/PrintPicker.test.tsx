@@ -5676,6 +5676,44 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(within(question).getByText(new RegExp(`spool #${SHELF_NUMBER}`))).toBeInTheDocument()
   })
 
+  it('asks no Bambuddy tray question for a native row while another, non-native row is asked (#9667)', async () => {
+    setHotPath(true)
+    const garage: PrinterRow = {
+      ...HOT_PRINTER,
+      id: '00000000-0000-4000-8000-0000000000c3',
+      serial: '31B8BP000000C3',
+      name: 'Garage',
+      bambuddy_printer_id: null,
+      bambuddy_active: false,
+    }
+    server.use(
+      http.get('/api/v1/printers', () => HttpResponse.json([HOT_PRINTER, garage])),
+      http.get('/api/v1/print/outputs/:id/choices', ({ request }) => {
+        const lan = new URL(request.url).searchParams.get('printer') === garage.id
+        // Garage's read still names the H2C's Bambuddy id, and the LAN no longer reaches Garage.
+        return HttpResponse.json({
+          ...choicesView,
+          printer_id: HOT_PRINTER.bambuddy_printer_id,
+          filaments: hotFilaments(),
+          model_choices: { printer_id: null, filament_plan: [] },
+          lan_printers: lan ? [HOT_PRINTER.id] : [HOT_PRINTER.id, garage.id],
+        })
+      }),
+    )
+    const choices = watch('GET', '/choices')
+    const { user } = renderPicker()
+    await loaded()
+    await screen.findByTestId('tray-question-0-1')
+    await choose(user, await screen.findByRole('combobox', { name: 'Printer' }), /^Garage/)
+    await waitFor(() => expect(choices.urls.some((url) => url.includes(`printer=${garage.id}`))).toBe(true))
+    await waitFor(() => expect(choices.answered).toBe(choices.urls.length))
+    // The asked row is not native, so it has no question of its own. The Bambuddy printer
+    // in view prints natively through the H2C's row, so Bambuddy's question is never asked.
+    await expect(
+      waitFor(() => expect(screen.getByTestId('tray-question-0-1')).toBeInTheDocument(), { timeout: 500 }),
+    ).rejects.toThrow()
+  })
+
   it('offers a shelf row one tray claimed to no other tray, until the re-read lands', async () => {
     setHotPath(true)
     const answer = hotFilaments()
