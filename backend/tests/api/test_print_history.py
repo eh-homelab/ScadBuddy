@@ -1158,6 +1158,8 @@ def test_print_again_opens_on_the_output_with_what_its_run_chose(
     again = client.get("/api/v1/prints/35").json()["print_again"]
 
     assert again["output_id"] == output_id
+    # #9562: the output's model, so the dialog reads its remembered choices under it.
+    assert again["slug"] == model
     assert (again["library_file_id"], again["sliced"]) == (None, False)
     seed = again["seed"]
     assert (seed["printer_id"], seed["plate_id"], seed["copies"], seed["project_id"]) == (
@@ -1218,7 +1220,7 @@ def test_print_again_opens_on_the_runs_sliced_file_while_the_library_has_it(
             "sign.gcode.3mf",
             True,
         )
-        assert again["output_id"] is None
+        assert (again["output_id"], again["slug"]) == (None, None)
     else:
         assert (again["output_id"], again["library_file_id"]) == (output_id, None)
     assert again["seed"]["filament_plan"]["slots"] == [{"slot_id": 1, "spool_id": 9}]

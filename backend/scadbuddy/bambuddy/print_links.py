@@ -13,10 +13,10 @@ share both tables (#1750).
 - ``print_sends``: each queue item a run queued, written by its source's ``record()``
   as each plate is queued (`print_source.record_sends`).
 - ``print_reprints``: each queue item ScadBuddy's reprint of an archive queued
-  (#3741), with the archive it reprints. Nothing writes it since Print again became a
-  print run (#9480); the rows kept still mark their items. It is not a send: no run
-  queued it, and that archive is linked already, so the library linking pass, a
-  subject's last run and an order's archives never read it. Only `jobs` does.
+  (#3741), with the archive it reprints. No route writes it (#9480); its rows still
+  mark their items. It is not a send: no run queued it, and that archive is linked
+  already, so the library linking pass, a subject's last run and an order's archives
+  never read it. Only `jobs` does.
 - ``print_links``: each archive a subject's print produced. Two ways a link is found
   (``matched_by``): ``queue_item``, the queue item ScadBuddy created reports
   ``archive_id``; ``content_hash``, once the item is gone, an archive whose

@@ -883,6 +883,22 @@ describe('PrintDetailPage (#311)', () => {
     expect(posted).toBe(0)
   })
 
+  it("reads the dialog's model by the output's slug, though the print names none (#9562)", async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    const again = done.print_again!
+    server.use(http.get('/api/v1/prints/35', () => HttpResponse.json({ ...done, slug: null })))
+    const asked: string[] = []
+    server.events.on('request:start', ({ request }) => {
+      const { pathname } = new URL(request.url)
+      if (request.method === 'GET' && pathname.startsWith('/api/v1/models/')) asked.push(pathname)
+    })
+    onTestFinished(() => server.events.removeAllListeners())
+    const { user } = render(35)
+    await user.click(await screen.findByRole('button', { name: 'Print again' }))
+    await screen.findByRole('dialog', { name: 'Print again' })
+    await waitFor(() => expect(asked).toContain(`/api/v1/models/${again.slug}`))
+  })
+
   it('offers no Print again when the print has no file left to print', async () => {
     const done = prints.find((print) => print.archive_id === 35)!
     server.use(http.get('/api/v1/prints/35', () => HttpResponse.json({ ...done, print_again: null })))

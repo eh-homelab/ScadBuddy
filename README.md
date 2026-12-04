@@ -1373,7 +1373,7 @@ clusters. It serves `/healthz` (`{"ok": true, "build_id": …, "task_queue": …
   Print again to slice it again.", without a retry. A blob store that fails the read is
   503 `store_unavailable`, which the worker retries. The worker signs nothing. It does
   not `LISTEN`. It waits until the API lists every area in `worker.py` `PRINT_CRUD_AREAS` (`settings`, `runs`, `operations`,
-  `events`, `printer-ensure`, `uploads`, `previews`, `copy-leases`, `links`,
+  `events`, `printer-ensure`, `reprints`, `uploads`, `previews`, `copy-leases`, `links`,
   `lan-imports`, `printers`, `rack`, `spools`, `transfer-urls`, `access-codes`,
   `filament`, `filament-sync` and `filament-pull`) before
   it serves. Its

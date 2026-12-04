@@ -1819,6 +1819,7 @@ export function PrintPicker({
       changeQuality({ tier: seedChoices.tier ?? null, processName: seedChoices.process_name ?? null })
       // #9520: a quote recorded with no bed type was sliced on the default plate.
       if (handSeed) setBedType(String(dumpedChoices(seedChoices).bed_type))
+      else if (againSeed && seedChoices.bed_type) setBedType(seedChoices.bed_type)
     }
     // #9480: a partial seed (Print again's) sets only what it names; the rest keeps the
     // dialog's own choice, as another step's seed does.
@@ -1872,6 +1873,7 @@ export function PrintPicker({
     changeNozzles,
     changeQuality,
     handSeed,
+    againSeed,
     setBedType,
     setPlan,
     setForceColourMatch,
