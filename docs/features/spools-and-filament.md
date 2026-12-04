@@ -795,6 +795,43 @@ place of another kind, or with another capacity, keeps capacity as a number only
 place, so its label is the place label, `L-<n>`; the row of every place on the Locations tab
 has a "Print label" link to it (`frontend/src/components/filament/LocationTree.tsx`).
 
+### Filter the Locations list and print many place labels (#9828)
+
+The Locations tab filters its loaded tree in the browser, as the Spools tab filters its list
+(`frontend/src/components/filament/locationsQuery.ts`). The filters are in the URL (`q`,
+`kind`, `inside`, `printer`, `status`), so a reload or a shared link keeps them. The query box
+takes free text and `key:value` words:
+
+- Free text: each word must match the name, the label (`identifier`) or the whole code
+  (`L-12`).
+- `kind:<name>`: the places of that kind.
+- `inside:<path>`: the places below that place, at any depth.
+- `is:printer` shows only a printer's places; `not:printer` hides them.
+
+The Status buttons (Active, Archived, All) choose the archived places, as on the Spools tab.
+A parent that the filters hide stays in the tree, greyed and with no checkbox, so each match
+keeps its path.
+
+Each shown place has a checkbox. "Select all shown" picks or drops the shown places only. The
+selection stays when the filters change, so a person can pick from several filters in turn.
+The bar above the tree (`PlaceLabelsBar.tsx`) counts the picked places and links "Print labels"
+to the labels page with `?locations=<id>,<id>`, in the tree's order. The labels page draws at
+most `MAX_LABELS` labels; past it, the bar links the first that many and says how many stay
+selected.
+
+The selection is kept for the browser tab in `sessionStorage`, as ids only
+(`frontend/src/components/filament/placeSelection.ts`). Following "Print labels" takes the
+linked places out of it, so the labels page's "Locations" link, or the browser's Back,
+shows only the rest still picked. "Clear selection" empties it. Where the browser blocks
+storage, the selection holds only while the tab shows the Locations list. A Ctrl, Meta, Shift,
+Alt or middle click on "Print labels" leaves the selection as it is, because the list stays open
+in this tab. Once the list has loaded the archived places too (status Archived or All), a kept id
+of a place that no longer exists leaves the selection.
+
+The Locations tab's links to the labels page pass the list's query in the history state, and
+the labels page's "Locations" link returns to the list with the same filters. A direct visit to
+the labels page links to the whole list.
+
 A spool's home is the last dry box it sat in (#7167). When a spool that went into its tray
 from a place that is a live dry box now comes out of the tray, capture puts it in no place,
 makes that box its home and sets `home_asked_at`: ScadBuddy never assumes which spool goes into
@@ -1504,7 +1541,11 @@ does not reach it on its own.
   box's own page. "Inside" offers no place under the place itself, no archived place and no
   printer's place. A printer's own place changes only where it stands and its note, an AMS
   unit its name and its note, and a tray nothing: the printer names and places those. The
-  API's refusal shows in the form, with its own text. `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
+  API's refusal shows in the form, with its own text. The Locations tab adds and changes a
+  place with the same editor and the same rules (#9830,
+  `frontend/src/components/filament/LocationEditor.tsx`, rules in `locationRules.ts`). A save
+  sends only the fields that changed; an untouched form sends nothing, and a label or note
+  stored with spaces around it is saved without them (#9839). `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
   and `kind_ids` (#7169), after the spools and places. A spool type's, an item's and a kind's
   label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`), its name and the QR
   `<base>/x/<code>`. A type's name is its code and colour name, as `GET /api/v1/codes/{code}`
@@ -1638,6 +1679,7 @@ does not reach it on its own.
   `presetMemory.test.ts` (mocks `frontend/src/mocks/features/printerAmsSlots.ts`), and the e2e
   `frontend/e2e/printers-page.spec.ts`,
   and the AMS unit place's rename in `frontend/src/pages/filament/LocationsTab.test.tsx`;
+  the place editor's rules in `frontend/src/components/filament/locationRules.test.ts`;
   the #7151 operations in `components/filament/BulkBar.test.tsx`, `pages/filament/LocationPage.test.tsx`,
   `pages/filament/SpoolsTab.search.test.tsx` and `pages/filament/TagsTab.test.tsx`.
 - Agent: `agent/test/printerSlots.test.ts`, `agent/test/printerKProfiles.test.ts`.

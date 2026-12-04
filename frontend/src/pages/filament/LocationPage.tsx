@@ -1,9 +1,11 @@
 import { ArchiveIcon, ArchiveRestoreIcon, ChevronLeftIcon, LogOutIcon, PlusIcon, PrinterIcon } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError, api } from '../../api/client'
-import { getLocation, listCatalog, listLocations, upsertLocation, type Location, type LocationDetail, type LocationNode, type LocationPatch } from '../../api/filament'
+import { getLocation, listCatalog, listLocations, upsertLocation, type LocationDetail } from '../../api/filament'
 import { ByCode } from '../../components/filament/ByCode'
+import { LocationEditor } from '../../components/filament/LocationEditor'
+import { editsOf, roleOf } from '../../components/filament/locationRules'
 import { AttachmentsPanel } from '../../components/entities/AttachmentsPanel'
 import { LinksPanel } from '../../components/entities/LinksPanel'
 import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
@@ -12,13 +14,8 @@ import { UnknownSpoolButton } from '../../components/filament/UnknownSpoolButton
 import { filamentLinks } from '../../lib/filamentLinks'
 import { useUnknownTrayList } from '../../lib/unknownSpools'
 import { useAsync } from '../../lib/useAsync'
-import { PlaceSelect, PlacesError } from '../inventory/PlaceSelect'
-import type { Place as PlaceChoice } from '../inventory/places'
+import { PlacesError } from '../inventory/PlaceSelect'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
 
 /** #6955 — a place's page: what `/x/L-12` opens. Its path, what is inside it, and the link to its label. */
 export function LocationPage() {
@@ -294,198 +291,35 @@ function Place() {
   )
 }
 
-/**
- * What a place is to the printer, as the Locations tab reads it (`LocationTree.tsx`): a person's
- * own `place`, a printer's own place (`printer_root`), an AMS `unit` (not the external holder,
- * AMS 255) or a `tray`, which the printer's reports name and place.
- */
-type Role = 'place' | 'printer' | 'unit' | 'tray'
-
-function roleOf(place: Location): Role {
-  if (place.printer_id == null) return 'place'
-  if (place.printer_root) return 'printer'
-  if (place.ams_id != null && place.ams_id !== 255 && place.tray_id == null) return 'unit'
-  return 'tray'
-}
-
-type Field = 'name' | 'kind_id' | 'parent_id' | 'identifier' | 'capacity' | 'note' | 'station'
-
-/**
- * #9827 — the `LocationPatch` fields a person changes on each role. A printer's place takes its
- * name from the printer and its kind from capture, so only where it stands and its note change;
- * capture hangs a unit under its printer, so a unit keeps its parent and takes a name and a note.
- */
-const EDITS: Record<Exclude<Role, 'tray'>, readonly Field[]> = {
-  place: ['name', 'kind_id', 'parent_id', 'identifier', 'capacity', 'note', 'station'],
-  printer: ['parent_id', 'note'],
-  unit: ['name', 'note'],
-}
-
-/**
- * The places `self` can go into, by path: not itself or a place under it (the API's 409 loop),
- * not an archived one, and not a printer's (a tray or a unit holds spools, not places).
- */
-function parentChoices(nodes: LocationNode[], self: string, trail: string[] = []): PlaceChoice[] {
-  return nodes.flatMap((node) => {
-    if (node.id === self || node.archived_at) return []
-    const path = [...trail, node.name]
-    return [...(node.printer_id == null ? [{ id: node.id, name: path.join(' / ') }] : []), ...parentChoices(node.children ?? [], self, path)]
-  })
-}
-
-interface Draft {
-  name: string
-  kind_id: string
-  parent_id: string | null
-  identifier: string
-  capacity: string
-  note: string
-  station: boolean
-}
-
-const draftOf = (place: Location): Draft => ({
-  name: place.name,
-  kind_id: place.kind_id,
-  parent_id: place.parent_id,
-  identifier: place.identifier ?? '',
-  capacity: place.capacity == null ? '' : String(place.capacity),
-  note: place.note ?? '',
-  station: place.station,
-})
-
-/** #9827 — the place's own fields, edited in place as an item's and a unit's are (`ItemPage`, `UnitPage`). */
+/** #9827 — the place's own fields, edited in place as an item's and a unit's are (`ItemPage`, `UnitPage`), in the editor the Locations tab shares. */
 function DetailsForm({ place, onSaved, onCancel }: { place: LocationDetail; onSaved: () => Promise<void>; onCancel: () => void }) {
-  const id = useId()
-  const fields = EDITS[roleOf(place) as Exclude<Role, 'tray'>]
-  const shows = (field: Field) => fields.includes(field)
+  const fields = editsOf(place)
   const kinds = useAsync(() => (fields.includes('kind_id') ? listCatalog('location-kinds') : Promise.resolve([])), [fields])
   const tree = useAsync(() => (fields.includes('parent_id') ? listLocations() : Promise.resolve([])), [fields])
-  const [draft, setDraft] = useState(() => draftOf(place))
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const set = (change: Partial<Draft>) => setDraft((was) => ({ ...was, ...change }))
-
-  const choices = parentChoices(tree.data ?? [], place.id)
-  // A parent the picker leaves out (a printer's place) is still shown as the one it has.
-  if (place.parent_id && !choices.some((choice) => choice.id === place.parent_id)) {
-    choices.unshift({ id: place.parent_id, name: place.path.map((step) => step.name).join(' / ') })
-  }
-  const dryKind = (kinds.data ?? []).some((kind) => kind.id === draft.kind_id && kind.dry_storage)
-
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    const capacity = draft.capacity.trim()
-    if (shows('capacity') && capacity && !(/^\d+$/.test(capacity) && Number(capacity) >= 1)) return setError('Capacity is a whole number of spools, 1 or more, or empty.')
-    const values: Record<Field, unknown> = {
-      name: draft.name.trim(),
-      kind_id: draft.kind_id,
-      parent_id: draft.parent_id,
-      identifier: draft.identifier.trim() || null,
-      capacity: capacity ? Number(capacity) : null,
-      note: draft.note.trim() || null,
-      station: draft.station,
-    }
-    // Only what changed: a field sent as it was would still count as an edit of it.
-    const patch: LocationPatch = Object.fromEntries(fields.filter((field) => values[field] !== (place[field] ?? null)).map((field) => [field, values[field]]))
-    setError(null)
-    if (Object.keys(patch).length === 0) return onCancel()
-    setBusy(true)
-    try {
-      await upsertLocation(patch, place.id)
-      await onSaved()
-    } catch (cause) {
-      setError(cause instanceof ApiError ? cause.detail : 'The place could not be saved. Try again.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
-    <form aria-label="Place details" onSubmit={(event) => void submit(event)} className="flex flex-col gap-3 rounded-md border p-3">
-      <div className="flex flex-wrap items-end gap-3">
-        {shows('name') && (
-          <div className="flex flex-col gap-1">
-            <Label htmlFor={`${id}-name`}>Name</Label>
-            <Input id={`${id}-name`} value={draft.name} required onChange={(e) => set({ name: e.target.value })} className="w-56 max-w-full" />
-          </div>
-        )}
-        {shows('kind_id') && (
-          <div className="flex flex-col gap-1">
-            <Label htmlFor={`${id}-kind`}>Kind</Label>
-            <Select value={draft.kind_id} onValueChange={(next) => set({ kind_id: next })}>
-              <SelectTrigger id={`${id}-kind`} aria-label="Kind" className="w-40 max-w-full">
-                <SelectValue placeholder={place.kind_name} />
-              </SelectTrigger>
-              <SelectContent position="popper">
-                {(kinds.data ?? []).map((kind) => (
-                  <SelectItem key={kind.id} value={kind.id}>
-                    {kind.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        )}
-        {shows('parent_id') && (
-          <div className="flex flex-col gap-1">
-            <Label htmlFor={`${id}-inside`}>Inside</Label>
-            <PlaceSelect id={`${id}-inside`} label="Inside" none="Nowhere (top level)" places={choices} value={draft.parent_id} onChange={(next) => set({ parent_id: next })} />
-          </div>
-        )}
-        {shows('identifier') && (
-          <div className="flex flex-col gap-1">
-            <Label htmlFor={`${id}-label`}>Label</Label>
-            <Input id={`${id}-label`} value={draft.identifier} onChange={(e) => set({ identifier: e.target.value })} className="w-32 max-w-full" />
-          </div>
-        )}
-        {shows('capacity') && (
-          <div className="flex flex-col gap-1">
-            <Label htmlFor={`${id}-capacity`}>Capacity (spools)</Label>
-            <Input id={`${id}-capacity`} inputMode="numeric" value={draft.capacity} onChange={(e) => set({ capacity: e.target.value })} className="w-24" />
-          </div>
-        )}
-      </div>
-      {/* #7167: a dry box is a dry-storage place of capacity 1. */}
-      {shows('capacity') && dryKind && (
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2">
-            <Switch id={`${id}-dry-box`} checked={draft.capacity.trim() === '1'} onCheckedChange={(on) => set({ capacity: on ? '1' : '' })} />
-            <Label htmlFor={`${id}-dry-box`}>Dry box</Label>
-          </div>
-          <p className="text-muted-foreground">Holds one spool. When that spool comes out of a printer, ScadBuddy asks which spool goes back in.</p>
-        </div>
-      )}
-      {shows('station') && (
-        <div className="flex items-center gap-2">
-          <Switch id={`${id}-station`} checked={draft.station} onCheckedChange={(on) => set({ station: on })} />
-          <Label htmlFor={`${id}-station`}>Station for flow tasks</Label>
-        </div>
-      )}
-      {shows('note') && (
-        <div className="flex flex-col gap-1">
-          <Label htmlFor={`${id}-note`}>Note</Label>
-          <textarea id={`${id}-note`} rows={2} value={draft.note} onChange={(e) => set({ note: e.target.value })} className="w-full max-w-xl rounded-md border bg-transparent px-2 py-1" />
-        </div>
-      )}
-      <PlacesError error={tree.error} />
-      {kinds.error && (
-        <p role="alert" className="text-warn">
-          The kinds could not be loaded: {kinds.error.message}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" size="sm" disabled={busy}>
-          Save details
-        </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
-          Cancel
-        </Button>
-      </div>
-      {error && (
-        <p role="alert" className="text-warn">
-          {error}
-        </p>
-      )}
-    </form>
+    <LocationEditor
+      place={place}
+      kinds={kinds.data}
+      nodes={tree.data}
+      parentPath={place.path.map((step) => step.name).join(' / ')}
+      kindName={place.kind_name}
+      label="Place details"
+      submitText="Save details"
+      onSave={async (change) => {
+        if (change.id !== null) await upsertLocation(change.patch, change.id)
+        await onSaved()
+      }}
+      onCancel={onCancel}
+      problems={
+        <>
+          <PlacesError error={tree.error} />
+          {kinds.error && (
+            <p role="alert" className="text-warn">
+              The kinds could not be loaded: {kinds.error.message}
+            </p>
+          )}
+        </>
+      }
+    />
   )
 }

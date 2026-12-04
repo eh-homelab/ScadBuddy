@@ -63,6 +63,8 @@ export const filamentLinks = {
   printerLabels: (printerId: string) => `${BASE}/labels?printers=${encodeURIComponent(printerId)}`,
   /** #6955 — the labels page for one place. */
   locationLabel: (id: string) => `${BASE}/labels?locations=${encodeURIComponent(id)}`,
+  /** #9828 — the labels page for the places picked on the Locations tab. */
+  locationLabels: (ids: readonly string[]) => `${BASE}/labels?locations=${ids.map(encodeURIComponent).join(',')}`,
   /** #7169 — the labels page for one spool type. */
   typeLabel: (id: string) => `${BASE}/labels?types=${encodeURIComponent(id)}`,
   /** #7169 — the labels page for one inventory item. */

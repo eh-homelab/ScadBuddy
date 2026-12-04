@@ -1,11 +1,13 @@
 import { screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { listLocations } from '../../api/filament'
 import { L, spoolId } from '../../mocks/features/filament/seed'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
+import { server } from '../../mocks/server'
 import { NeedsYouHarness } from '../../test/needsYou'
 import { renderPage } from '../../test/utils'
-import { choose } from '../../test/select'
+import { choose, optionsOf } from '../../test/select'
 import { LocationsTab } from './LocationsTab'
 
 const tree = () => screen.findByRole('list', { name: 'Locations' })
@@ -39,14 +41,17 @@ describe('the Locations tab', () => {
     expect(within(tray).queryByRole('button', { name: /Edit|Archive/ })).toBeNull()
   })
 
-  it('shows the 409 text inline when a move would make a cycle', async () => {
+  it('offers no place under the place itself, and shows a 409 the API sends inline (#9830)', async () => {
     const { user } = renderPage(<LocationsTab />)
-    const workshop = await place(L.WORKSHOP)
-    await user.click(within(workshop).getByRole('button', { name: 'Edit Workshop' }))
-    await choose(user, await screen.findByRole('combobox', { name: 'Inside' }), 'Workshop / Shelf A')
+    await user.click(within(await place(L.WORKSHOP)).getByRole('button', { name: 'Edit Workshop' }))
+    expect(await optionsOf(user, await screen.findByRole('combobox', { name: 'Inside' }))).toEqual(['Nowhere (top level)'])
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    server.use(http.patch('*/api/v1/filament/locations/:id', () => HttpResponse.json({ detail: 'a place cannot be its own parent or sit under one of its own' }, { status: 409 })))
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await choose(user, await screen.findByRole('combobox', { name: 'Inside' }), 'Workshop / Dry box 1')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('a place cannot be its own parent or sit under one of its own')
-    expect((await listLocations()).find((node) => node.id === L.WORKSHOP)?.parent_id).toBeNull()
+    expect(screen.getByRole('form', { name: 'Place' })).toBeInTheDocument()
   })
 
   it('links a place name to its page and its spool count to the spools filter', async () => {
@@ -96,11 +101,11 @@ describe('the Locations tab', () => {
     const { user } = renderPage(<LocationsTab />)
     await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Archive Dry box 1' }))
     await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Dry box 1')).toBeNull())
-    const toggle = screen.getByRole('checkbox', { name: 'Show archived places' })
-    await user.click(toggle)
+    await user.click(screen.getByRole('button', { name: 'All' }))
     await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Edit Dry box 1' }))
-    await screen.findByLabelText('Name')
-    await user.click(toggle)
+    // A change to save: an untouched form sends nothing (#9837).
+    await user.type(await screen.findByLabelText('Name'), ' old')
+    await user.click(screen.getByRole('button', { name: 'Active' }))
     await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Dry box 1')).toBeNull())
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('That place is no longer in the list')
