@@ -251,11 +251,23 @@ def listed_plates(file: IO[bytes]) -> list[int]:
     return [index for plate in root.iter("plate") if (index := _plate_index(plate)) is not None]
 
 
+NARROW_INFLATED_MAX = 4 * 1024**3
+"""The most bytes `only_plate` inflates: the sum of the members' declared sizes. A zip
+member's reader stops at its declared size (`zipfile.ZipExtFile`), so this sum bounds
+the work."""
+
+
+class TooLargeToNarrowError(ValueError):
+    """The file's members declare more than `NARROW_INFLATED_MAX` bytes in all."""
+
+
 def only_plate(file: IO[bytes], plate_id: int, out: IO[bytes]) -> tuple[str, int] | None:
     """``file`` written to ``out`` with its `SLICE_INFO` listing ``plate_id`` alone, so a
     queue virtual printer queues that plate once (module docstring), and the copy's MD5
     and size. ``None``, with nothing written, when the file lists no other plate or does
-    not list ``plate_id``: it goes as it is. Every other member is copied unchanged."""
+    not list ``plate_id``: it goes as it is. Every other member is copied unchanged.
+    `TooLargeToNarrowError`, with nothing written, when the members declare more than
+    `NARROW_INFLATED_MAX` bytes in all."""
     file.seek(0)
     with zipfile.ZipFile(file) as archive:
         root = _slice_info(archive)
@@ -265,6 +277,8 @@ def only_plate(file: IO[bytes], plate_id: int, out: IO[bytes]) -> tuple[str, int
         others = [plate for plate in plates if _plate_index(plate) != plate_id]
         if not others or len(others) == len(plates):
             return None
+        if sum(member.file_size for member in archive.infolist()) > NARROW_INFLATED_MAX:
+            raise TooLargeToNarrowError
         for plate in others:
             root.remove(plate)
         info = ET.tostring(root, encoding="utf-8", xml_declaration=True)

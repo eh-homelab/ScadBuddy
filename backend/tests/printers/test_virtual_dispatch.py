@@ -29,6 +29,7 @@ from scadbuddy.bambuddy.print_run import RunRefusalError, registry_printer, run_
 from scadbuddy.bambuddy.trays import tray_spool_id
 from scadbuddy.filament.print_uses import SlotUse
 from scadbuddy.library.settings_store import SettingsStore, StoredSettings
+from scadbuddy.printers import virtual_dispatch
 from scadbuddy.printers.lan import ca_context
 from scadbuddy.printers.models import BambuddyView, PrinterRow
 from scadbuddy.printers.print_activities import LanActivities, LanDeps
@@ -38,6 +39,7 @@ from scadbuddy.printers.virtual_dispatch import (
     NEEDS_NATIVE_REFUSAL,
     NO_TARGET_REFUSAL,
     PROXY_REFUSAL,
+    TooLargeToNarrowError,
     listed_plates,
     only_plate,
     queued_subtask_name,
@@ -424,6 +426,23 @@ def test_a_file_that_lists_its_plate_alone_goes_as_it_is() -> None:
         out = io.BytesIO()
         assert only_plate(io.BytesIO(payload), plate, out) is None
         assert out.getvalue() == b""
+
+
+def test_a_file_too_large_to_inflate_is_refused_before_any_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The members' declared sizes bound what `only_plate` inflates: over
+    `NARROW_INFLATED_MAX`, it writes nothing."""
+    both = _sliced(_slice_info(_plate(1, "3.50"), _plate(2, "7.25")))
+    with zipfile.ZipFile(io.BytesIO(both)) as archive:
+        total = sum(member.file_size for member in archive.infolist())
+    monkeypatch.setattr(virtual_dispatch, "NARROW_INFLATED_MAX", total - 1)
+    out = io.BytesIO()
+    with pytest.raises(TooLargeToNarrowError):
+        only_plate(io.BytesIO(both), 2, out)
+    assert out.getvalue() == b""
+    monkeypatch.setattr(virtual_dispatch, "NARROW_INFLATED_MAX", total)
+    assert only_plate(io.BytesIO(both), 2, out) is not None
 
 
 class ScriptedReports:

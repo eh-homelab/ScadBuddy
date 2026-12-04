@@ -113,6 +113,7 @@ from scadbuddy.printers.store import KekMissingError, NoAccessCodeError, Printer
 from scadbuddy.printers.virtual_dispatch import (
     DISPATCH_MODES,
     NO_ADDRESS_REFUSAL,
+    TooLargeToNarrowError,
     only_plate,
     queued_subtask_name,
     vp_address,
@@ -547,9 +548,16 @@ class LanActivities:
             md5, size = await self._hand_over_download(input.sliced, downloaded)
             # A queue virtual printer queues each plate the file lists: the plate's own
             # alone goes (`virtual_dispatch.only_plate`, #9500).
-            one = await heartbeating(
-                asyncio.to_thread(only_plate, downloaded, input.plate_id, narrowed)
-            )
+            try:
+                one = await heartbeating(
+                    asyncio.to_thread(only_plate, downloaded, input.plate_id, narrowed)
+                )
+            except TooLargeToNarrowError as error:
+                raise _refused(
+                    "The sliced file lists other plates and is too large to send with "
+                    "this plate alone. Slice this plate on its own, then print again.",
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                ) from error
             spool = downloaded if one is None else narrowed
             if one is not None:
                 md5, size = one
