@@ -719,6 +719,43 @@ it('drops the mismatch once the spool remembers the sent preset', async () => {
   releaseReads()
 })
 
+it('builds the remembered view on a read that landed after the configure answered (#9697)', async () => {
+  setMockSuggested(BASIC)
+  await withSlot(2, { spool_id: S3, spool_number: 3, spool_preset_id: 'GFA00', preset_mismatch: true })
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.put('/api/v1/filament/spools/:id/presets', async () => {
+      await held
+    }),
+  )
+  const { user } = renderPage(<PrintersPage />)
+  const third = await swatch('AMS-A slot 3')
+  const fourth = await swatch('AMS-A slot 4')
+  await user.click(third)
+  const dialog = await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })
+  await pickS3(user, dialog)
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  await user.click(within(group).getByRole('radio', { name: new RegExp(MATTE) }))
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+  // The configure answered; the spool's preset write is held.
+  await waitFor(() => expect(bodies('PUT', `/spools/${S3}/presets`)).toHaveLength(1))
+
+  // A read lands before the spool remembers the preset: slot 4 now holds filament.
+  await withSlot(3, { filled: true, material: 'ABS', colour: '#202020FF', preset_name: 'Shop ABS' })
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(within(fourth).getByText('Shop ABS')).toBeInTheDocument())
+  expect(within(third).getByRole('img', { name: 'Preset does not match the spool' })).toBeInTheDocument()
+  const releaseReads = holdReads()
+  release()
+
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  expect(within(third).getByText(MATTE)).toBeInTheDocument()
+  expect(within(third).queryByRole('img', { name: 'Preset does not match the spool' })).toBeNull()
+  expect(within(fourth).getByText('Shop ABS')).toBeInTheDocument()
+  releaseReads()
+})
+
 it('fills Advanced again from a new read while nothing is changed', async () => {
   const { user, dialog } = await open('AMS-A slot 3')
   const form = await advanced(user, dialog)
