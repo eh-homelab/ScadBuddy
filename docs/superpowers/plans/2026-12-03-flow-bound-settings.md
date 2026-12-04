@@ -566,7 +566,7 @@ A stored grant is not remembered: its `expires_at` passes. The dialog asks again
 
 ```ts
 it('names the value and its source', () => {
-  expect(boundText({ key: 'bed_temperature', value: 65, flow_name: 'bed-contact', version: 2,
+  expect(boundText({ key: 'bed_temperature', value: '65', flow_name: 'bed-contact', version: 2,
     reason: 'only PETG touches the bed', flow_id: 'f', run_id: 'r' }, '°C'))
     .toBe('65 °C, from flow bed-contact v2: only PETG touches the bed')
 })
