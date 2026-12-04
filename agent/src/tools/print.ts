@@ -1092,7 +1092,7 @@ export const printTools: Tool[] = [
       'a cleared plate" on in Settings, such a run of several prints waits after each until someone says so ' +
       '(`lan_awaiting_clear`, and get_print_progress `lan_run.awaiting_clear`). A run queued on a busy printer ' +
       '(`lan_queued`, even of one print) waits so before its first print, whatever the setting says. Only call it once the user has ' +
-      'said the plate is clear: the next print starts on whatever is on the bed. 409 when the run is not waiting.',
+      'said the plate is clear: the next print starts on whatever is on the bed. 409 when the run is not waiting, or while the printer prints.',
     input: z.object({ run_id: runId }),
     risk: 'outward',
     routes: ['POST /api/v1/print/runs/{run_id}/plate-cleared'],

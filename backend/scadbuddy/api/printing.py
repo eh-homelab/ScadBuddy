@@ -84,6 +84,7 @@ from scadbuddy.bambuddy.component import ArchiveCacheDep
 from scadbuddy.bambuddy.destinations import DefaultDestination, default_destination
 from scadbuddy.bambuddy.filament_ids import filament_material, filament_name
 from scadbuddy.bambuddy.filaments import MAX_PLATES, FilamentOptions, name_held_presets
+from scadbuddy.bambuddy.follow import MAX_AGE
 from scadbuddy.bambuddy.models import DEFAULT_ALGORITHM, RackAlgorithm
 from scadbuddy.bambuddy.output_reader import LocalOutputs
 from scadbuddy.bambuddy.preview import (
@@ -1350,6 +1351,9 @@ NOTHING_WAITING = (
     "This run has no prints still to start: it started every one, or they were stopped."
 )
 NOT_AWAITING_CLEAR = "This run is not waiting for the plate to be cleared."
+PRINTER_PRINTING = (
+    "The printer is printing, so its plate is in use: say it is clear once that print ends."
+)
 SEQUENCE_GONE = (
     "This run's later prints are no longer running in ScadBuddy's background service, so"
     " they will never start; the run now records them as stopped."
@@ -1367,7 +1371,8 @@ SEQUENCE_GONE_STOP = LanStopped(
 LAN_CONTROL_RESPONSES: dict[int | str, dict[str, Any]] = {
     status.HTTP_404_NOT_FOUND: {"description": "There is no such run."},
     status.HTTP_409_CONFLICT: {
-        "description": f"Nothing to act on: {NOTHING_WAITING} {NOT_AWAITING_CLEAR} {SEQUENCE_GONE}"
+        "description": f"Nothing to act on: {NOTHING_WAITING} {NOT_AWAITING_CLEAR}"
+        f" {PRINTER_PRINTING} {SEQUENCE_GONE}"
     },
     status.HTTP_503_SERVICE_UNAVAILABLE: {
         "description": f"{TEMPORAL_DOWN_DETAIL} Nothing was sent; send it again."
@@ -1495,6 +1500,22 @@ async def post_stop_run(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     return await _shown(runs, stopped or run)
 
 
+async def _printing(printers: Printers, printer: str | None) -> bool | None:
+    """Whether ``printer`` prints now (`printing_now`), from its LAN report when one is
+    as fresh as the progress reads (`LanProgress`, `MAX_AGE`); ``None`` with no printer,
+    no such report, or a registry that cannot be read, as `lan_control` takes it."""
+    if printer is None:
+        return None
+    try:
+        report = await asyncio.to_thread(printers.reports.get, printer)
+    except DATABASE_ERRORS:
+        logger.warning("the printer's report is unreadable; a plate clear reads the run alone")
+        return None
+    if report is None or datetime.now(UTC) - report[1] > MAX_AGE:
+        return None
+    return printing_now(report[0].get("gcode_state"))
+
+
 @router.post(
     "/runs/{run_id}/plate-cleared",
     status_code=status.HTTP_202_ACCEPTED,
@@ -1502,7 +1523,9 @@ async def post_stop_run(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     responses=LAN_CONTROL_RESPONSES,
     summary="Say the plate is clear, so a native run starts its next print",
 )
-async def post_plate_cleared(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
+async def post_plate_cleared(
+    run_id: RunIdPath, runs: PrintRunsDep, printers: PrintersDep
+) -> PrintRun:
     """With ``lan_require_plate_clear`` on (#4939), a native run of several prints waits,
     once the printer has ended each, for someone to say the plate is clear, as Bambuddy's
     queue does with its ``require_plate_clear``. A run queued on a busy printer
@@ -1511,13 +1534,17 @@ async def post_plate_cleared(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     tells it the plate is clear, and it starts the next print. The run records the clear
     at once (#9155, ``lan_clear_said``, with ``lan_awaiting_clear`` false), so a read
     before the start offers no second clear. Answers **202** with the run as recorded;
-    409 when the run is not waiting for a clear, or its sequence is no longer running (the
-    run then records its prints still to start as stopped). A run queued on a busy printer
-    has its place read now, as ``GET /print/runs/{run_id}`` reads it (#8995)."""
+    409 when the run is not waiting for a clear, when the printer prints now (#9673: a
+    print started on the printer or in Bambuddy meanwhile holds the plate, as
+    `lan_control` says), or when its sequence is no longer running (the run then records
+    its prints still to start as stopped). A run queued on a busy printer has its place
+    read now, as ``GET /print/runs/{run_id}`` reads it (#8995)."""
     run = await _waiting_run(runs, run_id)
     assert run.result is not None  # `_waiting_run` answers a run with a result
     if not run.result.lan_awaiting_clear:
         raise ApiError(status.HTTP_409_CONFLICT, NOT_AWAITING_CLEAR)
+    if await _printing(printers, run.printer) is True:
+        raise ApiError(status.HTTP_409_CONFLICT, PRINTER_PRINTING)
     # The prints started when the person saw it, so a late one never clears a later wait.
     starts = len(run.result.lan)
     gone = await _to_sequence(
