@@ -425,7 +425,7 @@ listed flow's version by id (`GET /api/v1/workflows/{id}`), `FLOW_READS_AT_ONCE`
 The cards and the code page share one such read (`frontend/src/lib/flowsForSubject.ts`
 `readStartableFlows`, #9846). A finished read serves the next scans for at most `FLOWS_FRESH_MS`,
 and only while the realtime socket is live: the socket leaving live, or a signal on the `flows` topic (a flow registered,
-restored, renamed, archived or deleted, or a resync other than the confirmation of a first subscribe made while the socket was live) drops it, so the next scan reads the flows again (#9850, #9854).
+restored, renamed, archived or deleted, or a resync other than the confirmation of a first subscribe made while the socket was live) drops it, so the next scan reads the flows again (#9850, #9854). A move to live from a state that is not live also drops the read, even one still in flight, because a flow event sent during the outage may have been missed (#9863).
 A read whose list or any flow failed to read is not kept. A task's scan field answers its
 task, so it offers no flow.
 

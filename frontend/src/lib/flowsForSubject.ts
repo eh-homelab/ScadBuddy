@@ -64,9 +64,11 @@ let followed: RealtimeClient | null = null
  * The next reader reads again; the readers of the dropped read still get it.
  *
  * #9854 — the one exception is the first subscribe's confirming `'resync'` (it carries a
- * `Confirmation`) when the socket was `live` at that subscribe and has not left `live` since: no event can have been
- * missed. And the shared read drops whenever the status is not `live`, so a read from before an
- * outage is not served in the round trip before the reconnect's `'resync'`.
+ * `Confirmation`) when the socket was `live` at that subscribe and has not left `live` since: no
+ * event can have been missed. And the shared read drops when the socket leaves `live`, and on a
+ * move to `live` from a state that is not `live`, even one still in flight: a read started during
+ * an outage may have missed a `flow.changed`, so the next reader reads again. On a move between
+ * two states that are not `live`, only a finished read drops; one in flight is still shared.
  */
 function follow(): void {
   const realtime = getRealtime()
@@ -82,6 +84,7 @@ function follow(): void {
     last = now
     if (now === 'live') {
       wasLive = true
+      shared = null
       return
     }
     if (before === 'live' || shared?.keep) shared = null
