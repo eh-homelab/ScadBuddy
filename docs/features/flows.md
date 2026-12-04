@@ -35,6 +35,28 @@ sequenceDiagram
     PJ->>API: flow_task_answered
 ```
 
+## Built-in flows
+
+A built-in flow ships in the image and is registered at the API's start as an ordinary flow
+(`backend/scadbuddy/flows/builtin.py` `ensure_builtin`). Its versions carry the build as
+`created_by` (`BuiltinFlow.author`). While the newest version is the built-in's own, a build
+with another script adds a new version. After a person edits the flow, no build rewrites it.
+
+- `order-fulfilment` (`backend/scadbuddy/orders/builtin_flow.py`), switched by the setting
+  `orders_builtin_flow`.
+- `invoice-import` (`backend/scadbuddy/inventory/invoice_import_flow.py`, #8774), switched by
+  `SCADBUDDY_INVOICE_IMPORT_FLOW`. It fills a draft invoice from its PDF
+  ([Import with the flow](inventory.md#import-with-the-flow)).
+
+**The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
+`invoice_confirm`. Flow names are unique per version only, so another author could register a
+newer `invoice-import`. `backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS` lists the tools
+that a grant may name only for a version the build wrote: `invoice_confirm` and its alias
+`filament_invoice_confirm`. The API refuses such a grant, at a start and at an approval, for a
+version another author wrote. The page starts the run only on a version whose `created_by` is
+the build's, and hides "Import" when the newest version is not. A grant on a trigger, and a
+grant a run inherits, are not covered by this check: #9866.
+
 ## Questions to a person
 
 A script asks with a host function (`backend/scadbuddy/workflows/flow_tools.py`):
@@ -498,6 +520,11 @@ change: the call does what the new decision says.
   `workflow_flow_states`, `flow_grants`, `flow_grant_uses`, `flow_triggers`,
   `flow_trigger_fires`, `flow_trigger_grants`, `tasks` (`20261124T0449Z_tasks`);
   `ai_flow_blobs` for a run's images; flow payloads sealed per subject (`ai_payload_keys`).
+- A run keeps its end as text in `result` (`result: <Python repr>`, cut at 4096 characters)
+  and, when the value encodes as JSON, as data in `workflow_runs.result_value` (jsonb).
+  `backend/scadbuddy/workflows/flow_models.py` `RESULT_VALUE_MAX` caps it in bytes of JSON; over the cap, or a value that does
+  not encode, it is null. `ProjectWorkflow` reads it from the harness's last `result: ` line,
+  and `GET /api/v1/workflow-runs/{id}` returns it. A Reset clears it.
 - Only the API has SQL on these tables. The projects worker writes a task through its CRUD
   area `tasks`. A `tasks` row holds the question's schema as `json` and the answer as `jsonb`.
 

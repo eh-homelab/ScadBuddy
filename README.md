@@ -2464,6 +2464,13 @@ holds the manifest (spec §12).
   `SCADBUDDY_INTAKE_WORK_DIR` (a writable volume for downloads, since the root file system
   is read-only; default `/tmp`) and `SCADBUDDY_LOG_LEVEL`. A pod checks one file at a time,
   fixed (spec §7, the isolation rule): scale with the Deployment's replicas.
+- **Two kinds of check.** A customer's model file (`model`, the storefront's check) and an
+  invoice's PDF text (`pdf_text`, activity `invoice_text_read`, #8774: core asks for it when
+  a person presses Import on an invoice draft, and the worker reads the PDF with pypdfium2 in
+  the sandbox's child). Both run on the queue `customer-files` in the same worker, which runs
+  one activity at a time (`intake_worker/worker.py` `max_concurrent_activities`). An invoice
+  read waits behind a file check, and a file check waits behind it. Core names the queue with
+  `SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES` (`tools/go/core/README.md`).
 - **Two Deployments (spec §7, "The child's sandbox").** The worker never parses a file. It
   runs with `SCADBUDDY_INTAKE_SANDBOX=true` and `SCADBUDDY_INTAKE_SANDBOX_URL` (a plain
   `http://` URL of the sandbox's Service, e.g. `http://scadbuddy-intake-sandbox:8090`; any

@@ -252,7 +252,7 @@ lines. With `respread`, every line is allocated again, and the answer lists each
 spool whose unit cost changed, for "Re-cost past uses". An amend that does not reconcile is
 refused. `GET /inventory/invoices/review` lists the confirmed invoices to complete: a header
 off its lines by more than the tolerance, or a note that starts `Not filament:`. The
-back-fill flow over that list is #8774's.
+back-fill flow over that list is not built.
 
 **Links** (`inventory.LineLinkSet`, `store/line_links.go`; `PUT
 /inventory/invoice-lines/{id}/links`). A line links to any entity, each link with a share of
@@ -264,6 +264,42 @@ are references only. `GET /inventory/entities/{ref}/invoice-lines` is an entity'
 list. The "Bought on" column of an item's lots, and a unit's page, read the invoice of each
 line in one request, `GET /inventory/invoice-lines/invoices?ids=…` (#9222). A purchase recorded with an invoice line points at that line's cost entry and writes no
 second one.
+
+### Import with the flow
+
+An invoice draft with a PDF has an "Import" button (#8774,
+`frontend/src/components/inventory/purchasing/InvoiceFlowImport.tsx`). It starts the built-in
+flow `invoice-import` (`backend/scadbuddy/inventory/invoice_import_flow.py`) with a grant of
+`invoice_confirm` for this invoice, one call. "Import with the assistant" stays beside it as
+the fallback. Both are hidden while a flow run or a session holds the import.
+
+1. **The read.** The flow calls `invoice_proposal`. Go's route `POST
+   /inventory/invoices/{id}/proposal` (`tools/go/core/internal/invoiceproposal`) has the
+   intake worker read the PDF's text (`invoice_text_read`, pypdfium2 in the intake sandbox),
+   parses it (`tools/go/core/internal/invoiceparse`, one parser for each supplier, chosen by
+   the text, not by the draft's supplier) and answers lines that a draft takes. The parse
+   checks each line and the totals, and answers `does_not_add_up` on a miss. The route writes
+   nothing.
+2. **The claim.** The flow calls `invoice_import_claim`, so no second import runs on the
+   draft. A live holder ends the run `import_running`.
+3. **The questions.** The flow asks a person only where a choice exists: a supplier that
+   differs from the draft's, the item of a part line, the stock that a line adopts when it
+   has costed or archived candidates, the pack worth and cost per kg of a line that costs 0,
+   and a last confirm task. Uncosted candidates of the line's item are adopted with no
+   question, oldest first, and the confirm task lists them.
+4. **The writes.** The flow writes the header and the lines with `invoice_upsert`, then
+   `invoice_confirm` after the confirm task's yes. The grant admits that one call.
+5. **The end.** The run's `result_value.outcome` is `confirmed`, `left_as_draft`,
+   `assistant` (with a `reason`; a photo, a scan and every file no parser reads go there),
+   `import_running` (with the holder's `run_id` or `session_id`) or `duplicate`. Its lines
+   carry `variant_id` and `refill`, which #8778 uses to join a tag's variant to a line; the
+   import itself does not use them.
+
+An order-level discount, a coupon, a gift card or store credit makes the invoice
+`unsupported`. The flow needs the intake Deployments and an S3 blob store; with a local
+store the route answers `store_not_s3` and the invoice goes to the assistant. A proposal
+that returns a spool type with a Bambu filament id gets the image's presets after the
+confirm (the `library` activity `invoice_fila_presets`).
 
 ### The shopping list
 
@@ -443,7 +479,7 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Items | `inventory_item_list`, `inventory_item_get`, `inventory_item_upsert`, `inventory_item_archive` |
 | Suppliers | `supplier_list`, `supplier_upsert`, `supplier_stats` |
 | Offers and prices | `offer_list`, `offer_upsert`, `price_list`, `price_add`, `price_delete`, `price_sheet` |
-| Invoices | `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`, `invoice_confirm`, `invoice_amend`, `invoice_line_links_set`, `invoice_delete`, `invoice_review` |
+| Invoices | `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`, `invoice_confirm`, `invoice_amend`, `invoice_line_links_set`, `invoice_delete`, `invoice_review`, `invoice_proposal`, `invoice_import_claim` |
 | Shopping list | `shopping_list`, `shopping_add`, `shopping_update`, `shopping_remove` |
 | Purchasing reads | `purchasing_metrics`, `cost_per_unit` |
 | Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost` |
@@ -460,6 +496,12 @@ the same tool, with a description that starts "Alias of `<name>` for one release
 #9011 removes them). Settings' tool access treats an alias and its tool as one tool: a switch
 or a tier set on any of its names applies to every name, and where several names hold one,
 the strictest applies (`agent/src/access/resolver.ts` `withAliases`).
+
+`invoice_proposal` is `read`: it asks Go's proposal route what a draft's PDF says and writes nothing
+([Import with the flow](#import-with-the-flow)). `invoice_import_claim` is `write`: it runs
+only inside a flow run, takes the run's id from the call (never from its input) and sets the
+draft's `import_run_id` to it. While another run or a live assistant session holds the import,
+it writes nothing and answers `import_running` with the holder.
 
 `order_item_parts_set` sets an order item's parts by item.
 
@@ -499,6 +541,7 @@ The mock is `frontend/src/mocks/features/inventory.ts`.
 - Go: `tools/go/core/internal/inventory/` (`model`, `handlers`, `store`, `flow`, `activities`,
   `routes`, `modeldata`), `internal/temporalx`, `internal/history`.
 - Agent: `agent/src/tools/inventory.ts`, `inventoryLinks.ts`, `purchasing.ts`.
+- Invoice import: `backend/scadbuddy/inventory/invoice_import_flow.py`, `tools/go/core/internal/invoiceparse`, `internal/invoiceproposal`, `internal/invoicefiles`.
 - Frontend: `frontend/src/pages/inventory/`, `frontend/src/lib/inventoryLinks.ts`.
 
 ## Data
