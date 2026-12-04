@@ -16,7 +16,9 @@ import type {
 } from '../../api/types'
 import { changeFlowTrigger, requestedTriggers } from './flowTriggers'
 import { onTaskAnswered, PROMPT_TASK_ID, taskQuestion } from './tasks'
-import { announceNeedsYou } from '../realtime'
+import { announceNeedsYou, emitRealtime } from '../realtime'
+// A cycle (`purchasing.ts` imports `tasks.ts`, which reaches it back): only inside functions.
+import { invoiceImportAnswered, invoiceImportStarted, type ImportRun } from './purchasing'
 
 /**
  * #1057 — flow runs (backend `api/flows.py`): the list, one run's view, and a person's
@@ -53,6 +55,10 @@ import { announceNeedsYou } from '../realtime'
  *
  * #7364 — `run-prompt` waits on a prompt: its task is `tasks.ts`'s, and an answer to it
  * moves the run on.
+ *
+ * #8774 — the built-in `invoice-import` flow is registered, as the inventory component
+ * registers it at the API's start. What its run does is `purchasing.ts`'s
+ * (`invoiceImportStarted`, `invoiceImportAnswered`).
  */
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 9, 10, 9, minutes)).toISOString()
@@ -128,8 +134,25 @@ export const SHELF_INPUTS = {
   required: ['shelf'],
 }
 
+/** #8774 — the built-in `invoice-import` flow's inputs (`backend/scadbuddy/inventory/invoice_import_flow.py` `INPUTS_SCHEMA`). */
+export const INVOICE_IMPORT_INPUTS = {
+  type: 'object',
+  properties: { invoice_id: { type: 'string', title: 'Invoice', description: "The draft invoice's id", minLength: 36, maxLength: 36 } },
+  required: ['invoice_id'],
+  additionalProperties: false,
+}
+
+/** The id of the built-in `invoice-import` flow's one version. */
+export const INVOICE_IMPORT_FLOW_ID = 'def-invoice-import'
+const INVOICE_IMPORT = 'invoice-import'
+
 function defaultDefinitions(): FlowDefinition[] {
   return [
+    {
+      ...definition(INVOICE_IMPORT_FLOW_ID, 'invoice-import', 1, 'async def main():\n    return await inputs()\n', 0),
+      created_by: { kind: 'builtin', name: 'invoice-import' },
+      inputs_schema: INVOICE_IMPORT_INPUTS,
+    },
     { ...definition('def-coasters', 'coasters', 1, COASTER_SCRIPT, 0), inputs_schema: COASTER_INPUTS },
     {
       ...definition('def-weigh', 'weigh-spool', 1, 'async def main():\n    i = await inputs()\n    return i["grams"]\n', 2),
@@ -529,6 +552,19 @@ export function moveFlowRunOn(id: string): void {
   if (found) found.waiting_on = []
 }
 
+/** A run moves on (its status, what it waits on, its result), as its workflow writes it; its followers hear of it. */
+function changeRun(id: string, fields: Partial<FlowRun>): void {
+  const found = runs.find((r) => r.id === id)
+  if (!found) return
+  Object.assign(found, fields, { updated_at: new Date().toISOString() })
+  emitRealtime('flow_run.changed', ['workflow-runs', `workflow-run:${id}`], { run_id: id })
+}
+
+/** #8774 — a run of the built-in `invoice-import` flow, handed to the purchasing mock, which plays its script. */
+function importRun(found: FlowRun): ImportRun {
+  return { id: found.id, inputs: found.inputs, change: (fields) => changeRun(found.id, fields) }
+}
+
 /** Tests: every answer and decision sent, in order. */
 export function flowRequests(): readonly { path: string; key: string | null; body: Record<string, unknown> }[] {
   return requests
@@ -607,7 +643,11 @@ function resolve(id: string, callId: string): boolean {
   return true
 }
 
-onTaskAnswered((task) => task.run_id !== null && resolve(task.run_id, task.id))
+onTaskAnswered((task) => {
+  if (task.run_id === null || !resolve(task.run_id, task.id)) return
+  const found = runs.find((r) => r.id === task.run_id)
+  if (found?.name === INVOICE_IMPORT) void invoiceImportAnswered(importRun(found), task.answer)
+})
 
 /** #4445: backend flows/operations.py PRINTER_CHANGED. */
 const PRINTER_CHANGED = 'https://scadbuddy.dev/problems/flow-printer-changed'
@@ -1017,6 +1057,7 @@ export const handlers = [
       }),
       ...runs,
     ]
+    if (found.name === INVOICE_IMPORT) invoiceImportStarted(importRun(runs[0]!))
     return HttpResponse.json({ id, status: 'starting', repeated: false }, { status: 202 })
   }),
   http.delete('/api/v1/workflow-runs/:id', async ({ request, params }) => {

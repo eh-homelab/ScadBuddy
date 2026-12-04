@@ -29,6 +29,8 @@ import {
 } from './inventory'
 import { isSessionLive, startImportSession } from './assistantSessions'
 import { seedInput, SHOP_CURRENCY, type SeedInvoice } from './purchasingSeed'
+// A cycle too (`tasks.ts` imports `filament/index.ts`, which imports from here): only inside functions.
+import { addTask } from './tasks'
 
 type S = components['schemas']
 
@@ -44,6 +46,10 @@ type S = components['schemas']
  * by the largest remainder). A confirm receives each stock line through its item's counting:
  * a lot, units, or (filament) spools from the Filament mock's `addInvoicedSpools`. Every refusal
  * is checked before anything is written, with Go's status and code.
+ *
+ * #8774 — the built-in `invoice-import` flow's run (`invoiceImportStarted`,
+ * `invoiceImportAnswered`), which `flows.ts` hands over, and the assistant's start route's 409
+ * `import_running` naming its `holder`, a live session or a live flow run.
  */
 
 const BASE = '/api/v1/inventory'
@@ -93,7 +99,8 @@ function build() {
   const suppliers: Supplier[] = input.suppliers.map((row) => ({ ...row, archived_at: null, created_at: '2026-08-01T09:00:00Z', updated_at: '2026-08-01T09:00:00Z' }))
   const invoices: Stored[] = input.invoices.map((row) => stored(row))
   const shopping: ShopRow[] = input.shopping.map((row, at) => ({ ...row, created_at: `2026-11-1${at}T10:00:00Z`, updated_at: `2026-11-1${at}T10:00:00Z` }))
-  return { suppliers, invoices, shopping, seeding: false }
+  // #8774: the invoice-import runs that hold their invoice and have not ended.
+  return { suppliers, invoices, shopping, seeding: false, importRuns: new Set<string>() }
 }
 
 /**
@@ -717,6 +724,96 @@ function headRefusal(invoice: Stored): Response | null {
   return null
 }
 
+/** Confirms a draft as Go's `InvoiceConfirm` does: its refusal, or the new types' ids once it is confirmed. */
+async function confirmRow(row: Stored, zeroCost: S['ZeroCostValue'][]): Promise<Response | string[]> {
+  if (!row.lines.length) return problem(409, 'invoice_no_lines', 'an invoice with no lines cannot be confirmed')
+  const refused = headRefusal(row)
+  if (refused) return refused
+  const zero = zeroCostValues(row.lines, zeroCost)
+  if (zero instanceof Response) return zero
+  const linesProblem = await linesRefusal(row, row.lines)
+  if (linesProblem) return linesProblem
+  const newTypes = confirmLines(row, row.lines, zero)
+  row.status = 'confirmed'
+  row.confirmed_at = now()
+  row.updated_at = now()
+  return newTypes
+}
+
+// -- #8774: the built-in `invoice-import` flow's run ------------------------------------------
+//
+// `flows.ts` starts the run and hands it here (`invoiceImportStarted`), and hands over the answer
+// to its confirm task (`invoiceImportAnswered`), each with the run's handle (`ImportRun`): this
+// module imports nothing from `flows.ts`, which imports it. The mock reads no PDF: it asks to
+// confirm the draft as it stands, and on a yes confirms it as the flow's one `invoice_confirm` does.
+
+/** A run of the flow, as `flows.ts` hands it over: its inputs, and a write of it. */
+export type ImportRun = {
+  id: string
+  inputs: Record<string, unknown> | null | undefined
+  change: (fields: Pick<S['Run'], 'status'> & Partial<Pick<S['Run'], 'waiting_on' | 'result'>>) => void
+}
+
+/** A run's end as the harness writes the script's value: `result: ` and its Python `repr`. */
+function importResult(invoiceId: string, outcome: string, fields: { reason?: string; existing_invoice_id?: string; run_id?: string; session_id?: string } = {}): string {
+  const text = (value: string | undefined) => (value === undefined ? 'None' : `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`)
+  return (
+    `result: {'outcome': ${text(outcome)}, 'invoice_id': ${text(invoiceId)}, 'reason': ${text(fields.reason)}, ` +
+    `'existing_invoice_id': ${text(fields.existing_invoice_id)}, 'run_id': ${text(fields.run_id)}, 'session_id': ${text(fields.session_id)}, 'lines': []}`
+  )
+}
+
+const IMPORT_CONFIRM = {
+  type: 'object',
+  properties: { confirm: { type: 'boolean', title: 'Confirm', 'x-sb-widget': 'confirm' } },
+  additionalProperties: false,
+}
+
+/** The run's start: the invoice's checks, its claim, then its confirm task. */
+export function invoiceImportStarted(run: ImportRun): void {
+  const invoiceId = String(run.inputs?.['invoice_id'] ?? '')
+  const row = invoiceOf(invoiceId)
+  const end = (outcome: string, fields?: Parameters<typeof importResult>[2]) =>
+    run.change({ status: 'succeeded', waiting_on: [], result: importResult(invoiceId, outcome, fields) })
+  if (!row) return run.change({ status: 'failed', result: `Script error (no invoice ${invoiceId})` })
+  if (row.status === 'confirmed') return end('confirmed')
+  if (row.file?.media_type.toLowerCase() !== 'application/pdf') return end('assistant', { reason: 'not_a_pdf' })
+  const held = row.import_run_id
+  if (held && isSessionLive(held)) return end('import_running', { session_id: held })
+  if (held && state.importRuns.has(held)) return end('import_running', { run_id: held })
+  row.import_run_id = run.id
+  row.updated_at = now()
+  state.importRuns.add(run.id)
+  const title = `Confirm invoice ${row.number ?? row.id}`
+  const task = addTask({
+    id: newId(),
+    run_id: run.id,
+    title,
+    schema: IMPORT_CONFIRM,
+    context: [{ text: `${row.lines.length} line${row.lines.length === 1 ? '' : 's'}, ${row.total} ${row.currency}. Confirm receives the stock.` }],
+  })
+  run.change({
+    status: 'waiting',
+    waiting_on: [{ call_id: task.id, kind: 'answer', fn: 'prompt', prompt: title, since: now(), proposed: false, hops: [] }],
+  })
+}
+
+/** The confirm task's answer: no leaves the draft; yes confirms it once, and a refusal leaves the draft with its code. */
+export async function invoiceImportAnswered(run: ImportRun, answer: Record<string, unknown> | null): Promise<void> {
+  const invoiceId = String(run.inputs?.['invoice_id'] ?? '')
+  const row = invoiceOf(invoiceId)
+  const end = (outcome: string, reason?: string) => {
+    state.importRuns.delete(run.id)
+    run.change({ status: 'succeeded', waiting_on: [], result: importResult(invoiceId, outcome, reason === undefined ? {} : { reason }) })
+  }
+  if (!row || answer?.['confirm'] !== true) return end('left_as_draft')
+  if (row.status === 'confirmed') return end('confirmed')
+  const done = await confirmRow(row, [])
+  if (!(done instanceof Response)) return end('confirmed')
+  const refusal = (await done.json()) as { code?: string; detail?: string }
+  end('left_as_draft', `${refusal.code ?? 'refused'}: ${refusal.detail ?? ''}`)
+}
+
 let state = build()
 
 export function reset() {
@@ -1008,18 +1105,9 @@ export const handlers = [
     const row = invoiceOf(String(params.id))
     if (!row) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
     if (row.status === 'confirmed') return HttpResponse.json({ ...detailView(row), new_type_ids: [] })
-    if (!row.lines.length) return problem(409, 'invoice_no_lines', 'an invoice with no lines cannot be confirmed')
-    const refused = headRefusal(row)
-    if (refused) return refused
-    const zero = zeroCostValues(row.lines, body?.zero_cost ?? [])
-    if (zero instanceof Response) return zero
-    const linesProblem = await linesRefusal(row, row.lines)
-    if (linesProblem) return linesProblem
-    const newTypes = confirmLines(row, row.lines, zero)
-    row.status = 'confirmed'
-    row.confirmed_at = now()
-    row.updated_at = now()
-    return HttpResponse.json({ ...detailView(row), new_type_ids: newTypes })
+    const done = await confirmRow(row, body?.zero_cost ?? [])
+    if (done instanceof Response) return done
+    return HttpResponse.json({ ...detailView(row), new_type_ids: done })
   }),
   http.post(`${BASE}/invoices/:id/amend`, async ({ params, request }) => {
     const row = invoiceOf(String(params.id))
@@ -1184,7 +1272,10 @@ export const handlers = [
       return refuse(422, { detail: `This file is a ${kind}. ScadBuddy reads invoices as PDF, PNG, JPEG, GIF or WebP.` })
     }
     if (row.import_run_id && isSessionLive(row.import_run_id)) {
-      return refuse(409, { detail: 'This invoice is already being imported. Open its session.', type: 'import_running', session_id: row.import_run_id })
+      return refuse(409, { detail: 'This invoice is already being imported. Open its session.', type: 'import_running', holder: 'session', session_id: row.import_run_id })
+    }
+    if (row.import_run_id && state.importRuns.has(row.import_run_id)) {
+      return refuse(409, { detail: 'This invoice is already being imported. Open its flow run.', type: 'import_running', holder: 'run', run_id: row.import_run_id })
     }
     row.import_run_id = startImportSession(`Import invoice ${row.number ?? row.file.name}`)
     row.updated_at = now()

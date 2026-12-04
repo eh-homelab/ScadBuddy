@@ -189,6 +189,36 @@ test('an invoice is imported with the assistant, and a second visit shows the im
   await expect(panel.getByTestId('active-session-title')).toHaveText('Import invoice acme-receipt.pdf')
 })
 
+// #8774 — "Import" runs the built-in invoice-import flow (mocked: `flows.ts` hands the run to
+// `purchasing.ts`, which asks to confirm the draft as it stands). Its confirm task is answered on
+// the run's page, and the flow confirms the invoice.
+test('Import runs the invoice-import flow, and its confirm task confirms the invoice', async ({ page }) => {
+  await addSupplierAndProduct(page, JADE)
+  await startDraft(page)
+  await page.getByRole('button', { name: 'Add line' }).click()
+  await typeLine(page, 1, { description: 'Jade White PLA', sku: 'ACME-JADE', packs: '2', unitPrice: '20.00' })
+  await expect(page.getByRole('combobox', { name: 'Item, line 1' })).toContainText('Jade White')
+  await header(page, { number: 'AC-3001', subtotal: '40.00', shipping: '0', tax: '0', total: '40.00' })
+  await expect(page.getByRole('status').filter({ hasText: 'Reconciles with the lines' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(page.getByText('The import waits for you')).toBeVisible()
+  await expect(page.getByRole('list', { name: "The import's questions" })).toContainText('Confirm invoice AC-3001')
+  await expect(page.getByRole('button', { name: 'Import with the assistant' })).toHaveCount(0)
+
+  // In-app: a reload would reset the msw worker's data.
+  await page.getByRole('link', { name: 'Open the run' }).click()
+  await expect(page).toHaveURL(/\/workflows\/runs\/run-new-\d+$/)
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0)
+  await page.goBack()
+
+  await expect(page).toHaveURL(/\/inventory\/invoices\/[0-9a-f-]+$/)
+  await expect(page.getByText('Confirmed', { exact: true }).first()).toBeVisible()
+  await expect(page.getByLabel('Description, line 1')).toHaveCount(0)
+  await expect(page.getByRole('table', { name: 'Invoice lines' })).toContainText('Jade White PLA')
+})
+
 test('a total that does not add up cannot be confirmed', async ({ page }) => {
   await addSupplierAndProduct(page, JADE)
   await startDraft(page)
