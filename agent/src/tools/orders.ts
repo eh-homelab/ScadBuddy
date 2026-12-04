@@ -715,6 +715,15 @@ const sliceQuote = z
         "profile's. Only the native slicer takes them (422 on Bambuddy's). Recorded in the quote's print setup " +
         '(`choices.filament_settings`), so order_item_print slices what was priced',
     ),
+    // #9091: profiles, sliced with and recorded as process_overrides are.
+    filament_profiles: z
+      .array(z.string().max(64))
+      .max(8)
+      .optional()
+      .describe(
+        'Filament profiles to slice the quote with, by id (get_filament_profiles), as print_output takes them. ' +
+          "Recorded in the quote's print setup (`choices.filament_profiles`), so order_item_print slices what was priced",
+      ),
     // #4673 PR 3: a new design first, through the revise path; the quote is of it.
     inputs: z
       .object({})
@@ -2000,7 +2009,10 @@ export const orderTools: Tool[] = [
       "the plates' grams and seconds with the price book in force, each slot at the filament `filaments` names; " +
       "those filaments are written onto the item first (a change drops its accepted quote). A slice quote may run " +
       'for minutes: past the follow window it answers the running operation, to follow with get_operation. The ' +
-      'item is quoted; order_item_accept_quote pins it. With `slice.inputs` or `slice.commit` that differ from the ' +
+      'item is quoted; order_item_accept_quote pins it. An item with an accepted quote on an accepted, in ' +
+      'production or ready order (a library file item too) takes a `slice` quote with other settings while it is ' +
+      'approved or failed and no attempt of it is accepted (#9091): its agreed price stands until ' +
+      'order_item_accept_quote takes the new quote, refused `print_in_flight` while a print of it runs. With `slice.inputs` or `slice.commit` that differ from the ' +
       "item's, a revision of that design is made first (refused as order_item_revision_add refuses one) and the " +
       'quote is of it; a revision made after it refuses the quote 409 `revision_superseded` (slice again). A ' +
       'storefront cart is refused `order_not_submitted` first. `archive` (#4777): priced from what a past print used, ' +
@@ -2200,7 +2212,8 @@ export const orderTools: Tool[] = [
       "each one sent must be the quote's (a printer, choices, tower, supports, sequence or process overrides that differ is refused " +
       '`requote_needed`: quote it again with them), except `path` (another route slices again) and the spools ' +
       "(`filament_plan`, filled from the item's filaments). A manual or archive quote records no setup: send " +
-      '`choices` and `filament_plan` (else 422 `print_setup_missing`). Answers with the attempt it recorded (outcome unknown, ' +
+      '`choices` and `filament_plan` (else 422 `print_setup_missing`); a storefront quote records its setup and no ' +
+      'spools: send `filament_plan`. Answers with the attempt it recorded (outcome unknown, ' +
       'nothing made yet), the item queued; the item then follows the print (printing, then printed or failed), and ' +
       'a print whose end could not be read is settled with order_item_fulfil. Refused with `requote_needed` (no ' +
       "accepted quote, the item's output gone, or a slice quote whose sliced file is gone or changed: quote it " +

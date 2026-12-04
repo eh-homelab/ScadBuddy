@@ -5,7 +5,7 @@ import type { ItemPartRow, OrderDetail, OrderItemDetail, OrderItemPatch } from '
 import { RevisionsPanel } from '../components/orders/RevisionsPanel'
 import { CustomerModels } from '../components/orders/CustomerModels'
 import { AddItemDialog } from '../components/orders/AddItemDialog'
-import { addMode, isCart, itemOpen, OPEN_FOR_EDITS, priceOpen, TAKES_ITEMS } from '../components/orders/afterAcceptance'
+import { addMode, isCart, itemOpen, OPEN_FOR_EDITS, priceOpen, settingsRequoteOpen, TAKES_ITEMS } from '../components/orders/afterAcceptance'
 import { ChargesEditor } from '../components/orders/ChargesEditor'
 import { DepositControls } from '../components/orders/DepositControls'
 import { ShippingOptionPicker } from '../components/orders/ShippingOptionPicker'
@@ -692,6 +692,8 @@ function ItemDrawer({
   // The design and filament edits follow it (#5582): the quote's filaments here, revisions in `RevisionsPanel` (`reviseMode`).
   const quotable = priceOpen(order, item, item.quotes)
   const settled = item.status === 'fulfilled' || item.status === 'cancelled'
+  // #9091: an accepted item takes a slice quote of other slicer settings, and its acceptance.
+  const settingsRequote = !quotable && settingsRequoteOpen(order, item, item.quotes, item.fulfilments)
   const [error, setError] = useState<string | null>(null)
   const [unfulfilling, setUnfulfilling] = useState(false)
   const unfulfilBlocked = unfulfilAllowed ? unfulfilBlock(order, detail.shipments, item) : UNFULFIL_OFF
@@ -925,14 +927,14 @@ function ItemDrawer({
         // left `quoted` (added after acceptance, or by the agent) is accepted here, unless the order is on hold (#5541).
         <QuoteEditor orderId={order.id} itemId={item.id} currency={order.currency} exponent={order.minor_exponent} quotes={item.quotes} editable={false} acceptPending={editable && !settled && !order.on_hold} onChanged={onChanged} storefront={order.source === 'storefront'} />
       ) : (
-        <QuoteEditor orderId={order.id} itemId={item.id} currency={order.currency} exponent={order.minor_exponent} quotes={item.quotes} editable={quotable && !settled} onChanged={onChanged} item={item} parts={(parts ?? []).map((p) => `${p.part_id}:${p.per_unit}`).join(',')} slice={{ run: slices.runs.get(item.id), start: (body) => slices.start(item.id, body, item.quotes.map((q) => q.id)), render: () => slices.render(item.id, item.quotes.map((q) => q.id)), dismiss: () => slices.dismiss(item.id) }} startSlicing={sliceAsked} onSliceOpened={onSliceOpened} storefront={order.source === 'storefront'} />
+        <QuoteEditor orderId={order.id} itemId={item.id} currency={order.currency} exponent={order.minor_exponent} quotes={item.quotes} editable={quotable && !settled} settingsRequote={settingsRequote} onChanged={onChanged} item={item} parts={(parts ?? []).map((p) => `${p.part_id}:${p.per_unit}`).join(',')} slice={{ run: slices.runs.get(item.id), start: (body) => slices.start(item.id, body, item.quotes.map((q) => q.id)), render: () => slices.render(item.id, item.quotes.map((q) => q.id)), dismiss: () => slices.dismiss(item.id) }} startSlicing={sliceAsked} onSliceOpened={onSliceOpened} storefront={order.source === 'storefront'} />
       )}
       </div>
       )}
       {itemProject && <BambuddyProject projectId={itemProject.project_id} label="The item's Bambuddy project" />}
       {!isCart(order) && (
         <div id="item-section-print" data-testid="item-section-print" ref={sectionRef('print')}>
-          <PrintItem order={order} item={item} onChanged={onChanged} renderFirst={{ run: slices.runs.get(item.id), start: () => slices.render(item.id, item.quotes.map((q) => q.id)) }} />
+          <PrintItem order={order} item={item} onChanged={onChanged} renderFirst={{ run: slices.runs.get(item.id), start: () => slices.render(item.id, item.quotes.map((q) => q.id)) }} requote={settingsRequote ? (body) => slices.start(item.id, body, item.quotes.map((q) => q.id)) : undefined} />
         </div>
       )}
       <div id="item-section-fulfil" data-testid="item-section-fulfil" ref={sectionRef('fulfil')}>

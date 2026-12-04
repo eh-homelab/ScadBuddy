@@ -184,6 +184,16 @@ export function requoteOpen(order: Order, item: OrderItem): boolean {
   if (!TAKES_ITEMS.has(order.status)) return false
   return item.revised_after_acceptance || !quotesOf(item.id).some((q) => q.accepted)
 }
+/** `lifecycle.py` `settings_requote_open` (#9091): an accepted item takes a slice quote of
+ * other slicer settings while it is approved or failed and no production attempt is accepted. */
+export function settingsRequoteOpen(order: Order, item: OrderItem): boolean {
+  return (
+    TAKES_ITEMS.has(order.status) &&
+    (item.status === 'approved' || item.status === 'failed') &&
+    quotesOf(item.id).some((q) => q.accepted) &&
+    !state.fulfilments.some((f) => f.order_item_id === item.id && f.purpose === 'production' && f.accepted_at != null)
+  )
+}
 /** `Lifecycle._open_for_requote` (#5350): the refusal names the route that revises an accepted item. */
 export function openForRequote(order: Order, item: OrderItem, what: string) {
   if (requoteOpen(order, item)) return
@@ -1625,9 +1635,10 @@ export const handlers = [
       notEnded(order)
       const found = itemOf(order, String(params.item))
       customerAccepts(order)
-      openForRequote(order, found, "an item's price")
-      notOnHold(order)
       const quote = state.quotes.find((q) => q.id === params.quote && q.order_item_id === found.id)
+      // #9091: a slice quote of an accepted item's settings is accepted in its place.
+      if (!(quote?.source === 'slice' && settingsRequoteOpen(order, found))) openForRequote(order, found, "an item's price")
+      notOnHold(order)
       if (!quote) throw new Refused('quote_not_found', `no quote ${String(params.quote)} of item ${found.id}`, [], true)
       return acceptQuote(order, found, quote)
     }),

@@ -243,6 +243,10 @@ class PriceRow(BaseModel):
     #: A file listing's row only (#7523): :func:`setup_key` of the slice. None on a
     #: template's row and on a row written before.
     setup_key: str | None = None
+    #: Not a column (#9086): the slice request the row's key was made from, which
+    #: :func:`firm_price` gives with the price, so the checkout's `storefront` quote records
+    #: the print setup it priced. Never dumped.
+    slice: SliceQuoteRequest | None = Field(default=None, exclude=True)
 
 
 @dataclass(frozen=True)
@@ -1373,7 +1377,8 @@ async def firm_price(
     failed, or a key that moved because what the slicer gets changed) or the row cannot be
     priced. It starts no slice. A cart line's add and the checkout read it
     (``line_prices.py``), so the server never takes a price from the browser. Its subject
-    is a render's or a file listing's file, as `planned_variant` takes it."""
+    is a render's or a file listing's file, as `planned_variant` takes it. The row carries
+    the slice request its key was made from (``slice``, #9086)."""
     planned = await planned_variant(
         state,
         reference=reference,
@@ -1386,7 +1391,8 @@ async def firm_price(
     row = await asyncio.to_thread(_orders(state).slice_prices.get, planned.key)
     if row is None:
         return None
-    return priced(row, planned.filaments, planned.pricing)
+    now = priced(row, planned.filaments, planned.pricing)
+    return None if now is None else now.model_copy(update={"slice": planned.variant.slice})
 
 
 #: What a read that would claim a new slice of a key pays first (#6710 §7.5): it takes

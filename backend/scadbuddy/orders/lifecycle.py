@@ -375,6 +375,11 @@ class FirmLine:
     #: The machine rate's parts the slice price was priced at (#5774), as its row keeps
     #: them; None for the book's rate, or a row written before it kept them.
     machine_rate_breakdown: MachineRateBreakdown | None = None
+    #: The print setup the slice priced with (#9086, ``quote.print_setup``) and its
+    #: settings per slot (``part_settings.dumped``), which the quote records as a slice
+    #: quote does, so the item's print opens on them. None when not known.
+    choices: dict[str, Any] | None = None
+    part_settings: dict[str, dict[str, Any]] | None = None
 
 
 class OrderEdit(BaseModel):
@@ -602,6 +607,26 @@ def requote_open(order: Order, item: OrderItem, quotes: Iterable[Quote]) -> bool
     if item_open(order, quotes):
         return True
     return order.status in TAKES_ITEMS and item.revised_after_acceptance
+
+
+def settings_requote_open(
+    order: Order, item: OrderItem, quotes: Iterable[Quote], attempts: Iterable[Fulfilment]
+) -> bool:
+    """Whether an accepted item takes a settings-only re-quote (#9091): a `slice` quote of
+    its agreed design with other slicer settings, and that quote's acceptance. Settings are
+    no design change, so any kind of item takes one (a library file item too), with no
+    revision. It needs an `accepted`, `in_production` or `ready` order, an accepted quote,
+    an item that is `approved` or `failed` (so no print of it runs), and no accepted
+    production attempt: an accepted attempt's units are goods of the agreed setup, as
+    `item_partly_fulfilled` holds for a design (#5592). A recorded attempt that is not
+    accepted locks nothing. The accepted quote keeps the order's total until the new one
+    is accepted."""
+    return (
+        order.status in TAKES_ITEMS
+        and item.status in FULFILLABLE
+        and any(quote.accepted for quote in quotes)
+        and not any(a.purpose == "production" and a.accepted_at for a in attempts)
+    )
 
 
 def _settle_open(items: Sequence[OrderItem]) -> OrderStatus:
@@ -1181,6 +1206,8 @@ class Lifecycle:
                 printer=line.printer,
                 plates=line.plates,
                 machine_rate_breakdown=line.machine_rate_breakdown,
+                choices=line.choices,
+                part_settings=line.part_settings,
             )
             change = self._recorded(conn, order, item, quote, by)
             order = change.order
@@ -3470,6 +3497,18 @@ class Lifecycle:
                 items=[item.id],
             )
 
+    def _open_for_slice_quote(self, conn: Conn, order: Order, item: OrderItem) -> bool:
+        """As :meth:`_open_for_requote` for a `slice` quote and its acceptance, but an
+        accepted item also takes a settings-only re-quote (:func:`settings_requote_open`,
+        #9091). Whether it is one."""
+        quotes = self.store.quotes(item.id, conn=conn)
+        if not requote_open(order, item, quotes) and settings_requote_open(
+            order, item, quotes, self.store.fulfilments(item.id, conn=conn)
+        ):
+            return True
+        self._open_for_requote(conn, order, item, "an item's price")
+        return False
+
     def _takes_item(self, order: Order, after_acceptance: bool) -> None:
         """The checks before an item is added. A plain add needs a `draft` or `quoted`
         order. An add after acceptance (#5349) needs an `accepted`, `in_production` or
@@ -4663,7 +4702,9 @@ class Lifecycle:
         whatever another attempt dropped before it. A library file item's quote (#5544)
         names no revision (``revision_id`` None): the item has none. Never on a cart
         (#5282, ``order_not_submitted``). ``choices`` and ``filament_plan`` are the print
-        setup it sliced with (#4673, ``quote.print_setup``), recorded with it."""
+        setup it sliced with (#4673, ``quote.print_setup``), recorded with it. An accepted
+        item of any kind also takes one while :func:`settings_requote_open` holds (#9091):
+        the agreed price stands until a person accepts the new quote."""
         self._not_a_cart(order_id)
         self.ensure_revision(order_id, item_id, by)
         with self.store.transaction() as conn:
@@ -4678,7 +4719,7 @@ class Lifecycle:
                     return recorded
             self._not_ended(order)
             item = self._item_of(conn, order, item_id)
-            self._open_for_requote(conn, order, item, "an item's price")
+            self._open_for_slice_quote(conn, order, item)
             if item.status in SETTLED:
                 raise LifecycleError("item_not_open", f"item {item_id} is {item.status}")
             if revision_id != item.current_revision_id:
@@ -4742,8 +4783,10 @@ class Lifecycle:
         (`revision_not_accepted`); a custom item has neither. Never on a cart (#5282,
         ``order_not_submitted``). On a storefront order only the customer accepts
         (`customer_accepts`, storefront spec §6.1), and the accept that leaves every open
-        item `approved` accepts the order (§6.2). ``within`` runs it in the caller's
-        transaction."""
+        item `approved` accepts the order (§6.2). A settings re-quote (#9091,
+        :func:`settings_requote_open`) is accepted in place of the item's agreed quote
+        while no print of the item is in flight (`print_in_flight`). ``within`` runs it in
+        the caller's transaction."""
         return self._accept_quote_of(
             order_id, item_id, quote_id, by, for_customer=None, within=within
         )
@@ -4770,9 +4813,14 @@ class Lifecycle:
             self._accepts(order, by, for_customer)
             self._not_ended(order)
             item = self._item_of(conn, order, item_id)
-            self._open_for_requote(conn, order, item, "an item's price")
-            self._not_on_hold(order)
             quote = self.store.quote(quote_id, conn=conn)
+            if quote is not None and quote.order_item_id == item.id and quote.source == "slice":
+                if self._open_for_slice_quote(conn, order, item):
+                    # #9091: a settings re-quote is not accepted while a print of the item runs.
+                    self._none_in_flight(conn, item)
+            else:
+                self._open_for_requote(conn, order, item, "an item's price")
+            self._not_on_hold(order)
             if quote is None or quote.order_item_id != item.id:
                 raise LifecycleError(
                     "quote_not_found", f"no quote {quote_id} of item {item_id}", not_found=True

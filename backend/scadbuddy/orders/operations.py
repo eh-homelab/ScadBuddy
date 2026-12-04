@@ -198,8 +198,8 @@ def _too_big(plate_id: int) -> ApiError:
 def preview_request(request: SliceQuoteRequest) -> PrintRunRequest:
     """The print run's request a quote's background slice prepares (Ruling 2): the
     dialog's choices, the route, the settings per slot (#5571), the tower, supports
-    and sequence (#4673), the process overrides (#2998) and the filament settings
-    (#9179), so the quote slices what the
+    and sequence (#4673), the process overrides (#2998), the filament settings
+    (#9179) and the filament profiles (#9091), so the quote slices what the
     print will."""
     return PrintRunRequest(
         printer=request.printer,
@@ -213,6 +213,7 @@ def preview_request(request: SliceQuoteRequest) -> PrintRunRequest:
         print_sequence=request.print_sequence,
         process_overrides=request.process_overrides,
         filament_settings=request.filament_settings,
+        filament_profiles=request.filament_profiles,
     )
 
 
