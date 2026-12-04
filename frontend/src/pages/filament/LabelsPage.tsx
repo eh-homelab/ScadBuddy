@@ -1,7 +1,7 @@
 import { ChevronLeftIcon, FileDownIcon, PencilIcon, PlusIcon, PrinterIcon, Trash2Icon } from 'lucide-react'
 import { type FocusEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Link, useSearchParams } from 'react-router'
+import { Link, useLocation, useSearchParams } from 'react-router'
 import { inventoryApi } from '../inventory/api'
 import { inventoryPaths } from '../../lib/inventoryLinks'
 import { api, ApiError } from '../../api/client'
@@ -224,6 +224,9 @@ const settingsBase = async (): Promise<string | null> => settingsLabelBase(await
  */
 export function LabelsPage() {
   const [params] = useSearchParams()
+  /** #9828: the Locations tab's links pass its filters (`?q=…`) in the history state; a direct visit has none. */
+  const backSearch = (useLocation().state as { back?: unknown } | null)?.back
+  const locationsBack = typeof backSearch === 'string' && backSearch.startsWith('?') ? `${filamentLinks.locations}${backSearch}` : filamentLinks.locations
   const raw = params.get('ids') ?? ''
   const ids = useMemo(() => splitIds(raw), [raw])
   const tooMany = ids.length > MAX_LABELS
@@ -617,7 +620,7 @@ export function LabelsPage() {
   const placeMode = placesKey !== ''
   // The page's first subject names it: places, then spool types, items and kinds (#7169).
   const mode = printersParam || locationsParam
-    ? { heading: 'Printer labels', back: filamentLinks.locations, backName: 'Locations' }
+    ? { heading: 'Printer labels', back: locationsBack, backName: 'Locations' }
     : typesParam
       ? { heading: 'Spool type labels', back: filamentLinks.types, backName: 'Types' }
       : itemsParam
