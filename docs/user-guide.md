@@ -320,8 +320,10 @@ Top to bottom, the dialog is:
 - **Filament** — a spool-inventory picker. Loaded spools are
   marked with printer and AMS slot and listed first; an unloaded spool is still allowed,
   with a warning to load it first. Advanced adds a preset dropdown per slot, listing the
-  presets Bambuddy has for the chosen nozzle size — "The spool's own preset" is always
-  the first option. The slicer picks each color's extruder, and
+  presets Bambuddy has for the chosen nozzle size. The first option always keeps the
+  spool's own preset and names the preset the slicer takes: the spool's preset for that
+  nozzle size ("Spool's preset: …", set on the spool or from its filament type), else
+  the tray's ("Tray's preset: …"), else Bambu's Generic preset of its material. The slicer picks each color's extruder, and
   ScadBuddy can't steer it. So when only one nozzle is the chosen size, a multi-color
   print is refused before upload (the slicer would put a color on the other nozzle and
   the printer would pause at the first layer), and a one-color print warns you. With the

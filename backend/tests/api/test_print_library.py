@@ -37,6 +37,7 @@ from scadbuddy.bambuddy.models import NozzleInfo, Printer, PrinterStatus
 from scadbuddy.bambuddy.print_run import PreparedPlates, PrintRunRequest
 from scadbuddy.bambuddy.print_source import LibrarySource, ReadOutOfMemoryError
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore, LibraryCopy, ProjectTarget
+from scadbuddy.library.settings_store import ModelPrintChoices
 from scadbuddy.render.bambu3mf import (
     MAX_SETTINGS_BYTES,
     laid_out_plates,
@@ -1506,6 +1507,28 @@ def test_a_per_print_copy_shares_the_choices_of_the_file_it_copies(client: TestC
     assert written.status_code == 200, written.text
     assert source["tier"] == "draft"
     assert _state(client).settings_store.library_choices(142).tier is None
+
+
+@respx.mock
+def test_forgetting_a_per_print_copys_choices_forgets_its_sources(client: TestClient) -> None:
+    """#9698: the copy shares its source's choices, so ``PUT {}`` on the copy forgets the
+    source's entry, which the source and the copy then both read as forgotten."""
+    configure(client)
+    library_file(89)
+    library_file(141)
+    run_routes()
+    uploads = _state(client).uploads
+    asyncio.run(uploads.record("library:89", LibraryCopy(id=141, folder_id=None, target_key="k")))
+    store = _state(client).settings_store
+    put = client.put("/api/v1/print/library/89/choices", json={"tier": "fine"})
+
+    forgot = client.put("/api/v1/print/library/141/choices", json={})
+
+    assert put.status_code == 200, put.text
+    assert forgot.status_code == 200, forgot.text
+    assert store.library_choices(89) == ModelPrintChoices()
+    assert store.library_choices(141) == ModelPrintChoices()
+    assert client.get("/api/v1/print/library/141/choices").json()["model_choices"]["tier"] is None
 
 
 @respx.mock
