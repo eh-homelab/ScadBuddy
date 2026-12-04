@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
 import type { Location, LocationCreate, LocationNode, LocationPatch } from '../../api/filament'
@@ -58,8 +58,7 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
   const [asked, setAsked] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  /** The capacity field's `validity.badInput`: its text is not a number the browser can read. */
-  const [capacityUnreadable, setCapacityUnreadable] = useState(false)
+  const capacityRef = useRef<HTMLInputElement>(null)
   const set = (change: Partial<Draft>) => setDraft((was) => ({ ...was, ...change }))
 
   const current = place?.parent_id ? { id: place.parent_id, name: parentPath ?? 'Loading…' } : undefined
@@ -80,7 +79,7 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
   async function submit(event?: FormEvent, anyway = false) {
     event?.preventDefault()
     if (shows('kind_id') && !draft.kind_id) return setError('Choose a kind.')
-    const capacity = shows('capacity') ? capacityProblem(draft.capacity, capacityUnreadable) : null
+    const capacity = shows('capacity') ? capacityProblem(draft.capacity, capacityRef.current?.validity.badInput ?? false) : null
     if (capacity) return setError(capacity)
     let change: LocationChange
     if (opened) {
@@ -145,15 +144,13 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
             <Label htmlFor={`${id}-capacity`}>Capacity (spools)</Label>
             <Input
               id={`${id}-capacity`}
+              ref={capacityRef}
               type="number"
               min={1}
               step={1}
               inputMode="numeric"
               value={draft.capacity}
-              onChange={(e) => {
-                setCapacityUnreadable(e.target.validity.badInput)
-                set({ capacity: e.target.value })
-              }}
+              onChange={(e) => set({ capacity: e.target.value })}
               className="w-24"
             />
           </div>
@@ -166,10 +163,7 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
             <Switch
               id={`${id}-dry-box`}
               checked={draft.capacity.trim() === '1'}
-              onCheckedChange={(on) => {
-                setCapacityUnreadable(false)
-                set({ capacity: on ? '1' : '' })
-              }}
+              onCheckedChange={(on) => set({ capacity: on ? '1' : '' })}
             />
             <Label htmlFor={`${id}-dry-box`}>Dry box</Label>
           </div>
