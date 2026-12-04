@@ -27,7 +27,7 @@ describe('the purchasing metrics (#9006 K3)', () => {
     const prices = await within(await screen.findByRole('region', { name: 'Prices' })).findByRole('list', { name: 'Prices over time' })
     expect(within(prices).getByRole('img', { name: /^BL-PLA-BASIC-JADE-WHITE at Bambu Lab: .*\/kg/ })).toBeInTheDocument()
     expect(within(prices).getByRole('link', { name: 'Silver keychain hook' })).toHaveAttribute('href', `/inventory/items/${INVENTORY.HOOK}`)
-    expect(within(prices).getByRole('img', { name: /^Silver keychain hook at Amazon: .* per each/ })).toBeInTheDocument()
+    expect(within(prices).getByRole('img', { name: /^Silver keychain hook at Amazon: \$\d+\.\d{2} each on / })).toBeInTheDocument()
     expect(within(region('Spend')).getByRole('table', { name: 'Spend by supplier and month' })).toBeInTheDocument()
     expect(within(region('Spend by kind')).getByRole('table', { name: 'Spend by kind' })).toHaveTextContent('Filament')
     // The kind's name, once the kinds are read, not its id.
@@ -132,11 +132,15 @@ describe('the purchasing metrics (#9006 K3)', () => {
     /** The hover tooltip: the chart's one `aria-hidden` box outside its SVG. */
     const tip = () => [...region('Prices').querySelectorAll('div[aria-hidden="true"]')].find((one) => one.closest('svg') === null)
 
-    it('shows the decimal price in the tooltip, as the headline does (R-T8-2)', async () => {
+    it('shows the price at the minor unit in the tooltip, as the headline does (R-T8-2, #9276)', async () => {
       render()
       await hover(320)
-      await waitFor(() => expect(tip()).toHaveTextContent('$17.305/kg'))
-      expect(within(region('Prices')).getAllByText('$17.305/kg')).toHaveLength(2)
+      await waitFor(() => expect(tip()).toHaveTextContent('$17.31/kg'))
+      const headline = within(region('Prices')).getByText('$17.31')
+      expect(headline.parentElement).toHaveTextContent(/^\$17\.31\/kg$/)
+      // The rounding dropped a digit: the headline gives it on focus.
+      headline.focus()
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Exactly $17.305')
     })
 
     it('dates a price on its calendar day for a viewer west of UTC (R-T8-3)', async () => {

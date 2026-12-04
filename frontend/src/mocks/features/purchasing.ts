@@ -948,7 +948,8 @@ export const handlers = [
     }
     if (!row) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
     if (row.status === 'confirmed') return problem(409, 'invoice_confirmed', 'a confirmed invoice takes its note only; amend it to add lines')
-    const next: Stored = { ...row, lines: (body.lines as Record<string, unknown>[]).map((line, at) => newLine(row.id, line, at + 1)), updated_at: now() }
+    // The server's ReplaceLines leaves the invoice's updated_at as it was.
+    const next: Stored = { ...row, lines: (body.lines as Record<string, unknown>[]).map((line, at) => newLine(row.id, line, at + 1)) }
     const failed = worked(next)
     if (failed) return failed
     state.invoices[state.invoices.indexOf(row)] = next

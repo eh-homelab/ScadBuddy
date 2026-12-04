@@ -1,6 +1,5 @@
 import type { ShopMoney } from '../../components/inventory/purchasing/useMoney'
-import { divDecimal, fromScaled, mulDecimals, parseDecimal, toScaled } from '../../lib/decimal'
-import { formatUnitCost } from '../../lib/money'
+import { divDecimal, exactCost, formatCost, fromScaled, mulDecimals, parseDecimal, toScaled } from '../../lib/decimal'
 import type { Offer, SettableStatus, Tracking, Unit, UnitStatus } from './api'
 
 /** What each tracking means to a person. */
@@ -15,14 +14,27 @@ export function qtyText(value: string | null | undefined, uom: string): string {
   return uom === 'each' ? text : `${text} ${uom}`
 }
 
+/** A money text and, where its rounding dropped digits, every digit (`Money`'s props, #9276). */
+export interface MoneyShown {
+  text: string
+  exact: string | null
+}
+
 /**
- * A cost in minor units of the shop currency, with its fraction. An unknown cost reads
- * "unknown", never 0.00 (R-P2-35); with the currency not yet read, the bare minor figure.
+ * A cost in minor units of the shop currency, rounded to the minor unit (`formatCost`), with
+ * every digit in `exact` where that rounds. An unknown cost reads "unknown", never 0.00
+ * (R-P2-35); with the currency not yet read, the bare minor figure.
  */
+export function minorShown(minor: string | null | undefined, money: ShopMoney, unknown = false): MoneyShown {
+  if (unknown) return { text: 'unknown', exact: null }
+  if (!money.currency) return { text: dec(minor), exact: null }
+  const major = minorToMajor(dec(minor), money.exponent)
+  return { text: formatCost(major, money.currency, money.exponent), exact: exactCost(major, money.currency, money.exponent) }
+}
+
+/** `minorShown`'s text. */
 export function minorText(minor: string | null | undefined, money: ShopMoney, unknown = false): string {
-  if (unknown) return 'unknown'
-  if (!money.currency) return dec(minor)
-  return formatUnitCost(dec(minor), money.currency, money.exponent)
+  return minorShown(minor, money, unknown).text
 }
 
 /** A currency's minor-unit digits as `Intl` knows them (ISO 4217: JPY 0, USD 2, KWD 3), or null for a code it refuses. */
@@ -41,7 +53,7 @@ export function currencyExponent(code: string): number | null {
 export function foreignCostText(minor: string, currency: string, money: ShopMoney): string {
   const exponent = currency === money.currency ? money.exponent : currencyExponent(currency)
   if (exponent === null) return `${minor} minor units of ${currency}`
-  return formatUnitCost(minor, currency, exponent)
+  return formatCost(minorToMajor(minor, exponent), currency, exponent)
 }
 
 /** A stock value: the known part, and "unknown" for what has no cost (R-P2-35). */

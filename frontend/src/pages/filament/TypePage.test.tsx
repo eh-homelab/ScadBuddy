@@ -282,7 +282,7 @@ describe('the prices panel', () => {
     const table = await history()
     expect(dates(table)).toEqual(['2026-10-08', '2026-09-14', '2026-08-02'])
     const newest = within(table).getAllByRole('row')[1]!
-    expect(within(newest).getAllByText('$17.305')).toHaveLength(2)
+    expect(within(newest).getAllByText('$17.31')).toHaveLength(2)
     expect(within(newest).getByText('Invoice')).toBeInTheDocument()
     expect(within(table).getAllByText('Added by hand')).toHaveLength(2)
     expect(screen.getByRole('img', { name: 'Price per kg of Bambu Lab A00-W1 over time' })).toBeInTheDocument()

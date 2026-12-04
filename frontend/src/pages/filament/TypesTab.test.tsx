@@ -50,7 +50,7 @@ describe('the Types tab', () => {
     renderPage(<TypesTab />)
     const rows = typeRows(await types())
     const jade = rows.find((row) => row.dataset.type === T.JADE)!
-    await waitFor(() => expect(within(jade).getByText('$17.305/kg')).toBeInTheDocument())
+    await waitFor(() => expect(within(jade).getByText('$17.31/kg')).toBeInTheDocument())
     const mistletoe = rows.find((row) => row.dataset.type === T.MISTLETOE)!
     expect(within(mistletoe).getByLabelText('No supplier price')).toBeInTheDocument()
   })
@@ -60,7 +60,7 @@ describe('the Types tab', () => {
     renderPage(<TypesTab />)
     const rows = typeRows(await types())
     const jade = rows.find((row) => row.dataset.type === T.JADE)!
-    await waitFor(() => expect(within(jade).getByText('$17.305/kg')).toBeInTheDocument())
+    await waitFor(() => expect(within(jade).getByText('$17.31/kg')).toBeInTheDocument())
     const inland = rows.find((row) => row.dataset.type === T.INLAND_BLACK)!
     expect(within(inland).getByText('Not loaded')).toBeInTheDocument()
     expect(within(inland).queryByLabelText('No supplier price')).toBeNull()
