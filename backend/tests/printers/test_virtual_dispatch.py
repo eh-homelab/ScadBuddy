@@ -517,3 +517,33 @@ async def test_a_handed_copy_starts_when_the_targets_report_names_it() -> None:
     assert booked == [
         SlotUse(slot_id=1, spool_id=spool, grams=3.5, plate_started_at=at, length_m=1.2)
     ]
+
+
+async def test_a_report_from_before_the_hand_over_is_not_the_copys_start() -> None:
+    """#9834: the target's stored report can name the copy's ``subtask_name`` from before
+    the hand-over (a reprint in Bambuddy of an earlier file of the same name, say). Only a
+    report seen after the hand-over is this copy's start."""
+    handed_at = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
+    wait = HandedWait(subtask_name="scadbuddy-run9834-p1", plate_id=1, handed_at=handed_at)
+    named = dict(REPORT, gcode_state="FINISH", subtask_name=wait.subtask_name)
+    later = handed_at + timedelta(hours=3)
+    reports = ScriptedReports(
+        [
+            (named, handed_at - timedelta(days=2)),
+            (named, handed_at),
+            (dict(named, gcode_state="RUNNING"), later),
+        ]
+    )
+    deps = LanDeps(
+        printers=cast(PrinterStore, None),
+        settings_store=cast(SettingsStore, None),
+        reports=cast(PrinterReportStore, reports),
+        uses=Uses(),
+        wait_poll=0,
+    )
+    started = await ActivityEnvironment().run(
+        LanActivities(deps).lan_handed_start,
+        LanHandedStartInput(printer=TARGET, run_id="run-9834", waiting=[wait]),
+    )
+    assert reports.reads == 3
+    assert started.subtask_name == wait.subtask_name and started.started_at == later

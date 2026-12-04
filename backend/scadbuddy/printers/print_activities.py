@@ -994,7 +994,9 @@ class LanActivities:
         its trays is booked as ``lan_print`` books it (``_save_uses``), at the report that
         named it. Any state counts, ``FINISH`` too: only Bambuddy's start of the file
         makes the target name it, and a print that ended between two reads still
-        printed. Heartbeats every read; the workflow bounds the whole wait."""
+        printed. Only a report seen after the copy's hand-over counts
+        (``HandedWait.handed_at``, #9834). Heartbeats every read; the workflow bounds the
+        whole wait."""
         reports = self.d.reports
         if reports is None:
             raise _failed(
@@ -1006,6 +1008,10 @@ class LanActivities:
         while True:
             report = await asyncio.to_thread(reports.get, input.printer)
             named = waiting.get(str(report[0].get("subtask_name"))) if report is not None else None
+            # A report from before the hand-over (a reprint in Bambuddy of an earlier file
+            # of the same name, say) is not this copy's start (#9834).
+            if report is not None and named is not None and named.handed_at is not None:
+                named = named if report[1] > named.handed_at else None
             if report is not None and named is not None:
                 seen_at = report[1]
                 await self._book(

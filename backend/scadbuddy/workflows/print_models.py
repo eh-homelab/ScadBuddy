@@ -474,6 +474,10 @@ class HandedWait(BaseModel):
     grams_by_slot: dict[int, float] = Field(default_factory=dict)
     length_by_slot: dict[int, float] = Field(default_factory=dict)
     sliced_library_file_id: int | None = None
+    #: When the virtual printer took the copy (`HandedOver.handed_at`, the print worker's
+    #: clock): only a report seen after it names this copy's start (#9834). ``None`` in a
+    #: sequence from before it, which takes a report of any age.
+    handed_at: datetime | None = None
 
 
 class LanHandedStartInput(BaseModel):
