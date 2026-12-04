@@ -185,6 +185,16 @@ it('says the send settings could not be read when the tmux read fails', async ()
   expect(screen.queryByRole('button', { name: /Type into session/ })).not.toBeInTheDocument()
 })
 
+it('says the send settings could not be read when the tmux read fails with a network error', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  server.use(http.get('/api/v1/fleet/tmux', () => HttpResponse.error()))
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Context' }))
+  expect(await screen.findByText('Could not read the send settings.')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Type into session/ })).not.toBeInTheDocument()
+})
+
 it('says the session is not found when it is not the reader’s', async () => {
   open('00000000-0000-4000-8000-000000000000')
   expect(await screen.findByRole('heading', { name: 'Session not found' })).toBeInTheDocument()
