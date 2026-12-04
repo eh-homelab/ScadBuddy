@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from psycopg import Connection
 from psycopg.rows import DictRow
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 from psycopg_pool import ConnectionPool
 
 from scadbuddy.bambuddy.runs import TransactionalEvents
@@ -105,7 +105,7 @@ class TaskStore:
                         task.id,
                         task.run_id,
                         task.title,
-                        Jsonb(task.schema_),
+                        Json(task.schema_),
                         Jsonb(task.context),
                         task.place,
                         task.ui,

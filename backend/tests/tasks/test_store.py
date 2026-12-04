@@ -843,6 +843,18 @@ def test_of_run_reads_a_runs_tasks_by_id(store: TaskStore) -> None:
     assert store.of_run("run-1", []) == {}
 
 
+def test_a_task_keeps_its_schemas_property_order(store: TaskStore) -> None:
+    """#8522: a form draws the fields in the schema's order, which jsonb did not keep."""
+    names = ["name", "font", "base_colour", "text_size", "due", "notify"]
+    schema = {"type": "object", "properties": {n: {"type": "string"} for n in names}}
+    opened = store.open(TaskOpen(id="t-order", run_id="run-1", title="Ask", schema=schema))
+    got = store.get("t-order")
+    assert got is not None
+    assert list(opened.schema_["properties"]) == list(got.schema_["properties"]) == names
+    asked = store.of_run("run-1", ["t-order"])["t-order"]
+    assert list(asked.schema_["properties"]) == names
+
+
 def test_of_run_reads_no_answer(store: TaskStore) -> None:
     store.open(_task("a"))
     store.mark_answered("a", {"ok": True}, "u1", "x")

@@ -192,6 +192,46 @@ describe('SchemaForm (#7364)', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('draws an array of choices as checkboxes and sends the ticked ones in the schema order (#8523)', async () => {
+    const { user, onSubmit } = draw({
+      extras: {
+        type: 'array',
+        title: 'Extras',
+        description: 'Pick any',
+        items: { type: 'string', enum: ['NFC pocket', 'Glow text', 'Back engraving'] },
+      },
+      sizes: { type: 'array', items: { type: 'integer', enum: [10, 20] }, default: [20] },
+    })
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    const extras = screen.getByRole('group', { name: /Extras/ })
+    expect(extras).toHaveAccessibleDescription('Pick any')
+    expect(screen.queryByText(/One per line/)).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '20' })).toBeChecked()
+    await user.click(screen.getByRole('checkbox', { name: 'Back engraving' }))
+    await user.click(screen.getByRole('checkbox', { name: 'NFC pocket' }))
+    await user.click(screen.getByRole('checkbox', { name: '10' }))
+    await user.click(press())
+    expect(onSubmit).toHaveBeenLastCalledWith({ extras: ['NFC pocket', 'Back engraving'], sizes: [10, 20] })
+    await user.click(screen.getByRole('checkbox', { name: 'NFC pocket' }))
+    await user.click(press())
+    expect(onSubmit).toHaveBeenLastCalledWith({ extras: ['Back engraving'], sizes: [10, 20] })
+  })
+
+  it('says a required array of choices is required', async () => {
+    const { user, onSubmit } = draw(
+      { extras: { type: 'array', title: 'Extras', items: { type: 'string', enum: ['a', 'b'] } } },
+      { required: ['extras'] },
+    )
+    await user.click(press())
+    expect(screen.getByRole('group', { name: /Extras/ })).toHaveAccessibleDescription('Required')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('draws the fields in the schema order (#8522)', () => {
+    draw({ name: { type: 'string' }, due: { type: 'string' }, base_colour: { type: 'string' } })
+    expect(screen.getAllByRole('textbox').map((box) => box.getAttribute('data-field'))).toEqual(['name', 'due', 'base_colour'])
+  })
+
   it('says which field it cannot draw, and sends the rest', async () => {
     const { user, onSubmit } = draw({ where: { type: 'object', title: 'Where' }, note: { type: 'string' } })
     expect(screen.getByText('Where')).toBeInTheDocument()
