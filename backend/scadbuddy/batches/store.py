@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -206,13 +207,30 @@ class PrintBatchStore:
             pending=sorted(row["id"] for row in deleted if row["pending"]),
         )
 
-    async def delete(self, batch_id: str) -> Deleted:
+    async def delete(
+        self, batch_id: str, *, unless: Callable[[], Coroutine[Any, Any, None]] | None = None
+    ) -> Deleted:
         """``pending`` refuses it: a file still being checked is followed by the batch,
-        and a new one would send it again (#3798). One statement, so the check and the
-        delete read one snapshot; a Queue all that commits ``pending`` after that
-        snapshot is not seen, and its batch goes (#3932 review). The window is the
-        statement's own few milliseconds, and the run itself is untouched."""
-        return await asyncio.to_thread(self._delete, batch_id)
+        and a new one would send it again (#3798).
+
+        The batch's row is locked ``FOR UPDATE`` first, so a file's write
+        (``_lock_batch``) waits for the delete and then finds the batch gone. ``unless``
+        runs under that lock, before the delete, and an error it raises keeps the
+        batch: no ``while_kept`` action can start between its check and the delete
+        (#9737)."""
+        loop = asyncio.get_running_loop()
+        return await asyncio.to_thread(self._delete, batch_id, unless, loop)
+
+    async def while_kept(
+        self, batch_id: str, action: Callable[[], Coroutine[Any, Any, None]]
+    ) -> bool:
+        """Runs ``action`` while the batch's row is held, so a ``delete`` waits for it to
+        end and its ``unless`` sees what the action did (#9737). False, and ``action`` not
+        run, when the batch is gone. An error ``action`` raises is raised. The hold is
+        ``FOR KEY SHARE``: the files' writes, which lock the row ``FOR NO KEY UPDATE``,
+        do not wait for it."""
+        loop = asyncio.get_running_loop()
+        return await asyncio.to_thread(self._while_kept, batch_id, action, loop)
 
     def _create(self, files: list[NewBatchFile]) -> PrintBatch:
         batch_id = uuid.uuid4().hex
@@ -373,8 +391,35 @@ class PrintBatchStore:
                 == 1
             )
 
-    def _delete(self, batch_id: str) -> Deleted:
-        with self._pool.connection() as conn:
+    def _while_kept(
+        self,
+        batch_id: str,
+        action: Callable[[], Coroutine[Any, Any, None]],
+        loop: asyncio.AbstractEventLoop,
+    ) -> bool:
+        with self._pool.connection() as conn, conn.transaction():
+            held = conn.execute(
+                "SELECT 1 FROM print_batches WHERE id = %s FOR KEY SHARE", (batch_id,)
+            ).fetchone()
+            if held is None:
+                return False
+            asyncio.run_coroutine_threadsafe(action(), loop).result()
+        return True
+
+    def _delete(
+        self,
+        batch_id: str,
+        unless: Callable[[], Coroutine[Any, Any, None]] | None,
+        loop: asyncio.AbstractEventLoop,
+    ) -> Deleted:
+        with self._pool.connection() as conn, conn.transaction():
+            locked = conn.execute(
+                "SELECT 1 FROM print_batches WHERE id = %s FOR UPDATE", (batch_id,)
+            ).fetchone()
+            if locked is None:
+                return "missing"
+            if unless is not None:
+                asyncio.run_coroutine_threadsafe(unless(), loop).result()
             found = conn.execute(
                 # Every part reads the statement's one snapshot: `kept` sees the batch as
                 # it was before the DELETE, so it is true whenever the batch existed.
