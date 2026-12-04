@@ -22,10 +22,10 @@ const starts = () => flowRequests().filter((r) => r.path.endsWith('/runs'))
 // #9833 — a scanned thing's offer (`FlowsForScan`) starts a flow with the thing's code in the
 // input that takes it: src/mocks/features/flows.ts's `weigh-spool` and `count-shelf`.
 describe('StartRun with a scanned code (#9833)', () => {
-  function renderFilled(flowId: string, name: string, fill: { field: string; code: string }) {
+  function renderFilled(flowId: string, name: string, fill: { field: string; code: string }, schema?: Record<string, unknown>) {
     return renderPage(
       <Routes>
-        <Route path="/" element={<StartRun flowId={flowId} name={name} label="Start" fill={fill} />} />
+        <Route path="/" element={<StartRun flowId={flowId} name={name} label="Start" fill={fill} schema={schema} />} />
         <Route path="/workflows/runs/:id" element={<p>Run page</p>} />
       </Routes>,
     )
@@ -47,6 +47,28 @@ describe('StartRun with a scanned code (#9833)', () => {
   it('starts at once when the code is the flow’s only input', async () => {
     const { user } = renderFilled('def-count-shelf', 'count-shelf', { field: 'shelf', code: 'L-3' })
     await user.click(screen.getByRole('button', { name: 'Start count-shelf' }))
+    expect(await screen.findByText('Run page')).toBeInTheDocument()
+    expect(starts().map((r) => r.body)).toEqual([{ inputs: { shelf: 'L-3' } }])
+  })
+
+  // #9846 — design call 4: an optional second input still opens the form.
+  it('opens the form when the flow has an optional second input, and starts only when the person does', async () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        shelf: { type: 'string', title: 'Shelf', 'x-sb-widget': 'scan', expects: { kinds: ['location'] } },
+        note: { type: 'string', title: 'Note' },
+      },
+      required: ['shelf'],
+    }
+    const { user } = renderFilled('def-count-shelf', 'count-shelf', { field: 'shelf', code: 'L-3' }, schema)
+    await user.click(screen.getByRole('button', { name: 'Start count-shelf' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Start count-shelf' })
+    expect(within(dialog).getByRole('textbox', { name: /Shelf/ })).toHaveValue('L-3')
+    expect(within(dialog).getByRole('textbox', { name: /Note/ })).toHaveValue('')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(starts()).toEqual([])
+    await user.click(within(dialog).getByRole('button', { name: 'Start run' }))
     expect(await screen.findByText('Run page')).toBeInTheDocument()
     expect(starts().map((r) => r.body)).toEqual([{ inputs: { shelf: 'L-3' } }])
   })

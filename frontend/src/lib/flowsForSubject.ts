@@ -46,28 +46,61 @@ export function flowsForSubject(flows: readonly StartableFlow[], subject: Subjec
   })
 }
 
+/** #9846 — how long one read of the flows serves every scan after it. */
+export const FLOWS_FRESH_MS = 30_000
+/** #9846 — how many flows `readStartableFlows` reads by id at once. */
+export const FLOW_READS_AT_ONCE = 4
+
+/** The read the scans share, and when it started. */
+let shared: { at: number; flows: Promise<StartableFlow[]> } | null = null
+
 /**
  * Every flow's newest version with its inputs schema: `GET /workflows` lists the flows without
- * one, so each is read by id. A flow whose read fails is left out; a failed list is no flows.
+ * one, so each is read by id, `FLOW_READS_AT_ONCE` at a time. A flow whose read fails is left
+ * out; a failed list is no flows. #9846: every caller within `FLOWS_FRESH_MS` of a read gets
+ * that read, so the cards of a scan session read the flows once; a failed list is not kept.
  */
-export async function readStartableFlows(): Promise<StartableFlow[]> {
+export function readStartableFlows(): Promise<StartableFlow[]> {
+  if (shared && Date.now() - shared.at < FLOWS_FRESH_MS) return shared.flows
+  const mine = {
+    at: Date.now(),
+    flows: readEach().then((flows) => {
+      if (flows) return flows
+      if (shared === mine) shared = null
+      return []
+    }),
+  }
+  shared = mine
+  return mine.flows
+}
+
+/** Tests: the next read starts afresh. */
+export function resetStartableFlowsForTests(): void {
+  shared = null
+}
+
+/** Each flow read by id, in the list's order; null when the list itself fails. */
+async function readEach(): Promise<StartableFlow[] | null> {
   let flows
   try {
     flows = await api.listFlows()
   } catch (cause) {
     console.warn('scan: could not list the flows', cause)
-    return []
+    return null
   }
-  const read = await Promise.all(
-    flows.map((flow) =>
-      api.getFlow(flow.id).then(
-        (found): StartableFlow => ({ ...found, display_name: flow.display_name, description: flow.description }),
-        (cause: unknown) => {
-          console.warn(`scan: could not read the flow ${flow.name}`, cause)
-          return null
-        },
-      ),
-    ),
-  )
+  const read: (StartableFlow | null)[] = new Array(flows.length).fill(null)
+  let next = 0
+  const worker = async () => {
+    while (next < flows.length) {
+      const at = next++
+      const flow = flows[at]!
+      try {
+        read[at] = { ...(await api.getFlow(flow.id)), display_name: flow.display_name, description: flow.description }
+      } catch (cause) {
+        console.warn(`scan: could not read the flow ${flow.name}`, cause)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(FLOW_READS_AT_ONCE, flows.length) }, worker))
   return read.filter((flow): flow is StartableFlow => flow !== null)
 }

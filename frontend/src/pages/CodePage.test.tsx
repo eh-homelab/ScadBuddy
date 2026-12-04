@@ -1,5 +1,5 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
-import { http } from 'msw'
+import { http, HttpResponse } from 'msw'
 import { Route, Routes, useLocation, useNavigationType } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
@@ -182,7 +182,7 @@ describe('the flows a code offers', () => {
     const card = await screen.findByRole('region', { name: 'Place L-3' })
     // The page's own heading names its tab (e2e/page-titles.spec.ts).
     expect(within(card).getByRole('heading', { level: 1, name: 'Place L-3' })).toBeInTheDocument()
-    const offer = within(card).getByRole('region', { name: 'Start a flow' })
+    const offer = await within(card).findByRole('region', { name: 'Start a flow' })
     expect(within(offer).getByRole('button', { name: 'Start count-shelf' })).toBeInTheDocument()
     expect(within(offer).queryByRole('button', { name: 'Start weigh-spool' })).toBeNull()
     expect(within(card).getByRole('link', { name: 'Open' })).toHaveAttribute('href', `/filament/locations/${L.DRY_BOX}`)
@@ -207,6 +207,53 @@ describe('the flows a code offers', () => {
     render('/x/L-3')
     expect(await screen.findByRole('heading', { name: 'Check the box' })).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Start a flow' })).toBeNull()
+  })
+
+  // #9846 — the flow reads hold only the choice between the offer and opening the thing.
+  function holdFlows() {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get('/api/v1/workflows', async () => {
+        await held
+        return undefined
+      }),
+    )
+    return release
+  }
+
+  it('shows a waiting task while the flows are still read', async () => {
+    const release = holdFlows()
+    addTask({ id: 'scan-1', title: 'Check the box', schema: { type: 'object', properties: { box: { type: 'string', 'x-sb-widget': 'scan', expects: { kinds: ['location'] } } } } })
+    render('/x/L-3')
+    expect(await screen.findByRole('heading', { name: 'Check the box' })).toBeInTheDocument()
+    release()
+  })
+
+  it('searches the spools for a barcode while the flows are still read', async () => {
+    const release = holdFlows()
+    render('/x/6975373321234')
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/filament/spools'))
+    release()
+  })
+
+  it('shows the thing with Open while the flows are still read, then the flows that take it', async () => {
+    const release = holdFlows()
+    render('/x/L-3')
+    const card = await screen.findByRole('region', { name: 'Place L-3' })
+    expect(within(card).getByRole('link', { name: 'Open' })).toHaveAttribute('href', `/filament/locations/${L.DRY_BOX}`)
+    expect(within(card).queryByRole('region', { name: 'Start a flow' })).toBeNull()
+    release()
+    expect(await within(card).findByRole('button', { name: 'Start count-shelf' })).toBeInTheDocument()
+    expect(screen.queryByTestId('where')).toBeNull()
+  })
+
+  it('opens an archived thing while the flows are still read', async () => {
+    const release = holdFlows()
+    server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ kind: 'location', id: L.DRY_BOX, code: 'L-3', name: null, archived: true })))
+    render('/x/L-3')
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/filament/locations/${L.DRY_BOX}`))
+    release()
   })
 
   it('opens the thing once the flows are read and none takes it', async () => {

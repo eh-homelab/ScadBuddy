@@ -1,7 +1,7 @@
 import { ExternalLinkIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import type { Resolved } from '../../../api/filament'
-import { flowsForSubject, type FlowOffer } from '../../../lib/flowsForSubject'
+import { flowsForSubject } from '../../../lib/flowsForSubject'
 import { codeLabel, codeTarget } from '../../../lib/resolvedCode'
 import { Button } from '@/components/ui/button'
 import { FlowsForScan } from '../../flows/FlowsForScan'
@@ -13,12 +13,12 @@ import { useStartableFlows } from '../../flows/useStartableFlows'
  * one, whether it is archived, and "Open". The tag is not offered for binding here: a tag that
  * names a place is a place's tag; a spool's own page can still bind it.
  *
- * #9833 — under it, the flows whose inputs take the thing (`FlowsForScan`). `offers` are the
- * caller's when it read them already (`CodePage`); left out, the card reads them. `page` makes
- * its heading the page's `<h1>`, which names the tab.
+ * #9833 — under it, the flows whose inputs take the thing (`FlowsForScan`), once they are read
+ * (`useStartableFlows`, one read shared by the cards of a scan session, #9846). `page` makes its
+ * heading the page's `<h1>`, which names the tab.
  */
-export function CodeCard({ resolved, offers, page = false }: { resolved: Resolved; offers?: readonly FlowOffer[]; page?: boolean }) {
-  const flows = useStartableFlows(offers === undefined)
+export function CodeCard({ resolved, page = false }: { resolved: Resolved; page?: boolean }) {
+  const flows = useStartableFlows()
   const name = codeLabel(resolved)
   const Heading = page ? 'h1' : 'h2'
   return (
@@ -33,7 +33,7 @@ export function CodeCard({ resolved, offers, page = false }: { resolved: Resolve
           <ExternalLinkIcon /> Open
         </Link>
       </Button>
-      <FlowsForScan offers={offers ?? flowsForSubject(flows.data ?? [], resolved)} code={resolved.code} />
+      <FlowsForScan offers={flowsForSubject(flows.data ?? [], resolved)} code={resolved.code} />
     </section>
   )
 }
