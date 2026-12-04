@@ -1155,12 +1155,14 @@ def _accept_library_fix(client: TestClient, file_id: int, request: dict[str, Any
     return decision
 
 
+@pytest.mark.parametrize("sends_fixes", [True, False], ids=["same-fixes", "no-fixes"])
 def test_a_library_file_items_quote_records_its_fixes_and_its_print_applies_them(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, sends_fixes: bool
 ) -> None:
     """#9545: a library file item's slice quote applies the accepted fixes it names
     (`PreviewSlicer._fixed` through `Fixes.for_library`) and records them. Its print that
-    sends the same fixes, or none, applies them; one that sends other fixes wants a new
+    sends the same fixes, or none (#9718: the print dialog omits them when the person did
+    not change Checks' fixes), applies them; one that sends other fixes wants a new
     quote."""
     # VERIFIED needs an output; a library file's print has none.
     on_files = dataclasses.replace(VERIFIED, needs=frozenset())
@@ -1214,11 +1216,9 @@ def test_a_library_file_items_quote_records_its_fixes_and_its_print_applies_them
             return_value=httpx.Response(200, json=[])
         )
         queued = queue_route()
+        fixes = {"accepted_fixes": [decision]} if sends_fixes else {}
         attempt = answered(
-            client,
-            client.post(
-                f"{path}/print", json={**body(), "accepted_fixes": [decision]}, headers=press()
-            ),
+            client, client.post(f"{path}/print", json={**body(), **fixes}, headers=press())
         )
         assert attempt["sliced_sha256"] == quote["sliced_sha256"]
         [request] = sent
