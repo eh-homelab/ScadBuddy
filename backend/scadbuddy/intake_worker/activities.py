@@ -107,7 +107,12 @@ class BucketTransferError(RuntimeError):
     does."""
 
 
-def _bucket_failure(what: str, error: httpx.HTTPError) -> BucketTransferError:
+#: What a transfer of a presigned URL can raise from httpx: its `HTTPError`s, and the
+#: errors that are not one (a URL httpx refuses, a stream used wrongly).
+_TRANSFER_ERRORS: Final = (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError)
+
+
+def _bucket_failure(what: str, error: Exception) -> BucketTransferError:
     """`BucketTransferError` for ``error``; raise it ``from None``, so the httpx error
     (whose message and request name the URL) is not its cause or context."""
     if isinstance(error, httpx.HTTPStatusError):
@@ -145,7 +150,7 @@ async def _fetch(
                         raise _SizeMismatchError
                     digest.update(chunk)
                     out.write(chunk)
-    except httpx.HTTPError as error:
+    except _TRANSFER_ERRORS as error:
         raise _bucket_failure("download", error) from None
     if taken != size:
         raise _SizeMismatchError
@@ -157,7 +162,7 @@ async def _put(http: httpx.AsyncClient, url: str, body: bytes, headers: dict[str
     try:
         response = await http.put(url, content=body, headers=headers)
         response.raise_for_status()
-    except httpx.HTTPError as error:
+    except _TRANSFER_ERRORS as error:
         raise _bucket_failure("upload", error) from None
 
 
@@ -283,6 +288,9 @@ class IntakeActivities:
                 raise _failure(
                     "invoice_files_unserved", "core does not serve invoice files"
                 ) from None
+            # A roll guard: core answers store_not_s3 with a 409 (a refusal, below), and no
+            # core build is known to answer it unavailable. Remove this branch once the
+            # deploy of #8774 has rolled every core pod.
             if error.problem.get("reason") == "store_not_s3":
                 raise _failure("store_not_s3", "the store presigns no URL") from None
             raise

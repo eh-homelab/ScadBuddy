@@ -22,6 +22,8 @@ from scadbuddy.intake_worker.activities import (
     BucketTransferError,
     FrozenCopyChangedError,
     IntakeActivities,
+    _fetch,
+    _put,
 )
 from tests.crud.test_client import Source
 from tests.intake_worker.test_check import box_stl
@@ -155,6 +157,26 @@ def test_a_download_that_cannot_reach_the_bucket_names_no_url(tmp_path: Path) ->
     with pytest.raises(BucketTransferError, match="ConnectError") as failed:
         run(fake, tmp_path)
     assert_names_no_url(failed.value)
+
+
+@pytest.mark.parametrize("path", ["x\x00", "x" * 70_000])
+def test_a_url_httpx_refuses_is_a_bucket_failure_that_names_no_url(
+    tmp_path: Path, path: str
+) -> None:
+    """httpx's `InvalidURL` is no `HTTPError`; it fails the transfer as one does, rebuilt
+    without the URL (the final review's Task 1 follow-up)."""
+    url = f"https://bucket.example/{path}?X-Amz-Signature=secret"
+
+    async def transfer() -> None:
+        async with httpx.AsyncClient() as http:
+            with pytest.raises(BucketTransferError, match="InvalidURL") as fetched:
+                await _fetch(http, url, 1, tmp_path / "f", {})
+            assert_names_no_url(fetched.value)
+            with pytest.raises(BucketTransferError, match="InvalidURL") as put:
+                await _put(http, url, b"x", {})
+            assert_names_no_url(put.value)
+
+    asyncio.run(transfer())
 
 
 def test_a_refused_preview_put_names_no_url(tmp_path: Path) -> None:

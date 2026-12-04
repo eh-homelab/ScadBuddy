@@ -624,15 +624,19 @@ async def run_check(
         except _SandboxFailedError as failure:
             SANDBOX_FAILED.labels(reason=failure.reason).inc()
             raise
-    code = await run_child(
-        scratch,
-        filename,
-        hide=str(scratch.parent),
-        strict=False,
-        timeout=timeout,
-        address_space=address_space,
-        kind=kind,
-    )
+    try:
+        code = await run_child(
+            scratch,
+            filename,
+            hide=str(scratch.parent),
+            strict=False,
+            timeout=timeout,
+            address_space=address_space,
+            kind=kind,
+        )
+    except OSError as error:
+        # As the sandbox's 500 spawn-failed, which the worker reads as `crashed`.
+        raise CheckCrashedError(f"the check could not start: {error}") from None
     if code != 0:
         raise CheckCrashedError(f"the check exited with {code}")
     scratch_fd = open_dir(scratch)
