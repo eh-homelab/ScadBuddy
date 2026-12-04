@@ -33,7 +33,7 @@
 2. **A key is both edited by hand in `process_overrides` and bound.** Expect a 422 that names the key, not a silent winner. Test: Task 3 `test_key_both_edited_and_bound_is_refused`.
 3. **A flow waits on a prompt for a long time.** Expect the print run to keep waiting with a small history, and a cancel of the print to cancel the flow run. Tests: Task 6 `test_long_wait_keeps_history_small` and `test_cancel_while_flow_waits_cancels_flow_run`.
 4. **The same print request is retried (idempotency).** Expect the same flow runs, not new ones. Test: Task 6 `test_retry_reuses_flow_runs`.
-5. **The flow's final value is not JSON-native, or is over the result cap.** Expect a clear "flow returned no value" refusal, not a crash or a truncated parse. Test: Task 2 `test_value_of_truncated_output_is_none` and Task 3 `test_no_value_is_refused`.
+5. **The flow's final value is not JSON-native, or is over the value cap.** Expect a clear "flow returned no value" refusal, not a crash or a truncated parse. Tests: Task 2 `test_value_of_truncated_output_is_none` and `test_run_value_over_cap_is_not_kept`, Task 3 `test_no_value_is_refused`.
 
 ---
 
@@ -143,6 +143,8 @@ def test_script_error_has_no_value():
 def test_value_of_truncated_output_is_none():
     assert result_value("result: {'a': '" + "x" * 5000) == (False, None)
 ```
+
+And in `test_flow_routes.py`: `test_run_value_over_cap_is_not_kept` — a run whose script ends in `{"a": "x" * 20000}` (JSON over `MAX_VALUE_BYTES`) reads back with `has_value is False` and `value is None`, and its `result` is still cut at `RESULT_MAX`.
 
 And in `test_flow_routes.py`: `test_run_read_has_value` — a run whose script ends in `{"bed_temperature": 65}` reads back with `value == {"bed_temperature": 65}` and `has_value is True`.
 
@@ -350,6 +352,8 @@ Route test: `test_list_flows_for_slice` — of two flows, only the one with a `s
 
 Read-tier tools run without a grant today (`flow_tools.py` `_run_tool`). The spec asks for a grant to read the plate's 3MF, so the plate read is a host function of its own, gated. A bound run (a run whose inputs hold `slice`) also needs that grant for any `tool(...)` call whose arguments name the slice's source (its `output_id` or `library_file_id`), so `tool("get_output_plates", …)`, `tool("analyze_geometry", …)` or `tool("download_3mf", …)` cannot read the plate around the gate. This checks the arguments, not a list of tool names.
 
+The gate does not cover other names for the same bytes: a library copy of the output (another `library_file_id`), a blob key or a download URL that a flow got from another call, or a Bambuddy archive of an earlier print of the plate. Step 5 lists them in `docs/features/flows.md`.
+
 **Files:**
 - Modify: `backend/scadbuddy/flows/grants.py` (`HostFn` gets `"plate"`; `_BOUNDS` allows no bound but `max_calls` for it)
 - Modify: `backend/scadbuddy/workflows/flow_tools.py` (new host function `plate`, in `SCRIPT_TOOLS`)
@@ -359,6 +363,7 @@ Read-tier tools run without a grant today (`flow_tools.py` `_run_tool`). The spe
 **Interfaces:**
 - Consumes: `SliceContext.source` (Task 4), passed in the run's inputs.
 - Produces: `source_named(args: dict[str, Any], source: dict[str, Any]) -> bool` in `flow_tools.py`: True when any value under `output_id` or `library_file_id` in `args` (at any depth) equals the source's id. `_run_tool` calls it in a bound run before a read call, and fails that call with `NoApprovalError` when there is no `plate` rule.
+- Produces: the gate's three answers: no `plate` rule → fail at once; a `plate` rule in a grant that is only requested (an agent's) → wait for the person's decision on the grant, as an outward call waits; an approved one → read.
 - Produces: host function `async def plate() -> PlateRead`, where `PlateRead` has `objects` (from `get_output_plates` / `GET /print/library/{id}/plates`, the source's plate only), `geometry` (`GeometryAnalysis` with per-part bed contact, Task 1) and `slots` (part → slot). It reads `inputs().slice.source`. It fails with `NoApprovalError` when the run's grant has no rule with `fn: "plate"`; it never parks for a person.
 
 - [ ] **Step 1: Write the failing tests**
@@ -379,6 +384,13 @@ async def test_tool_read_of_another_output_is_not_gated(flow_env):
                              inputs={"slice": CONTEXT}, grant=None)
     assert run.status == "succeeded"
 
+async def test_plate_waits_for_an_agent_grant(flow_env):
+    run = flow_env.start(SCRIPT_RETURNING_PLATE_CONTACT, inputs={"slice": CONTEXT},
+                         grant=grant_spec(rules=[{"fn": "plate"}]), started_by=AGENT)
+    assert (await flow_env.wait_for_status(run, "waiting")).waiting_on[0].fn == "plate"
+    await flow_env.approve_grant(run)
+    assert (await flow_env.result(run)).status == "succeeded"
+
 async def test_plate_with_grant_reads_bed_contact(flow_env):
     grant = grant_spec(rules=[{"fn": "plate"}])
     run = await flow_env.run(SCRIPT_RETURNING_PLATE_CONTACT, inputs={"slice": CONTEXT}, grant=grant)
@@ -391,7 +403,9 @@ async def test_plate_with_grant_reads_bed_contact(flow_env):
 
 - [ ] **Step 4: Run `tests/flows/` and the frontend `GrantEditor.test.tsx`.** Expected: PASS.
 
-- [ ] **Step 5: Commit** (`feat(flows): plate() host function behind a grant`).
+- [ ] **Step 5: Document the gaps.** In `docs/features/flows.md` ("Bound to a setting", Task 9 writes that section; create its heading here), list the read paths the gate does not cover, as above, and link an issue that tracks them.
+
+- [ ] **Step 6: Commit** (`feat(flows): plate() host function behind a grant`).
 
 ---
 
@@ -428,7 +442,7 @@ class BoundResolution(BaseModel):
 
 - `PlanInput` gets `bound: BoundResolution | None = None`. `plan_run(..., bound: BoundResolution | None = None)` lays `bound.process` over the merged `process_overrides` (after `request.overrides()`), and `bound.filament` over `filament_overrides` per slot (native slicer only, refused on Bambuddy's slicer as `FILAMENT_SETTINGS_REFUSAL` does).
 - The idempotency key of each start is `f"print-{print_run_id}-{index}"`, so a retry of the activity or of the request reuses the run.
-- The run is started as the print's starter (`started_by`) with `binding.grant`. A grant from the browser is approved as sent (as `RunCreate.grant`).
+- The run is started as the print's starter (`started_by`) with `binding.grant`, under the rule of `RunCreate.grant`: a grant from the browser is approved as sent; a grant from an agent (`print_output`, Task 9) is only requested until a person approves it on the flow run's page. While it is requested, `plate()` and a gated `tool(...)` read wait for that decision, under the run's approval timeout; a denial fails them with `NoApprovalError`, and the slice stops (`bound-flow-failed`).
 
 Workflow loop (behind `workflow.patched(BOUND_PATCH)`, only when `input.request.bound_settings`):
 
@@ -602,7 +616,7 @@ it('shows the flow error when the print is refused', ...) // PrintPicker: detail
 
 - **Return value.** The flow's final value is parsed from the harness output into a new `workflow_runs.result_value` (Task 2), because a run has no structured result today.
 - **`inputs()`.** It exists only with an inputs schema, so a bindable flow declares an object input named `slice` (Task 4).
-- **Grant.** Read tools run without a grant today, so the plate read is a new host function `plate()` with grant `fn: "plate"` (Task 5). In a bound run, a `tool(...)` call whose arguments name the slice's source needs the same grant. Other runs and other sources are not changed.
+- **Grant.** Read tools run without a grant today, so the plate read is a new host function `plate()` with grant `fn: "plate"` (Task 5). In a bound run, a `tool(...)` call whose arguments name the slice's source needs the same grant. Other runs and other sources are not changed. Other names for the same bytes (a library copy, a blob key, an archive) are not gated; Task 5 lists them. An agent's grant waits for a person, as `RunCreate.grant` does.
 - **Preview slice and check.** The plan runs bound flows only in the print run, not in the dialog's background preview slice or `/check`. The preview shows the binding with "set at slice time".
 - **Filament keys.** A bound filament key gets one value for every printed slot, native slicer only.
 - **Python vs. Go.** #9134's spec puts its resolver in `tools/go/core`. The print path, the flow runner and the plan are Python, so this plan stays in Python.
