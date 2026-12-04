@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { Markdown } from '../../agent/chat/Markdown'
+import { ApiError } from '../../api/client'
 import { resolveCode } from '../../api/filament'
 import type { TaskQuestion } from '../../api/types'
 import { expectedText } from '../../lib/flowInputs'
+import { codeLabel, codeTarget } from '../../lib/resolvedCode'
 import { isScadBuddyCode } from '../../lib/scanSearch'
 import { useAsync } from '../../lib/useAsync'
 import { entityApi, entityParts } from '../entities/api'
@@ -73,7 +75,24 @@ function EntityImage({ entity, attachmentId }: { entity: string; attachmentId: s
   const found = useAsync(() => (coded ? resolveCode(ref) : Promise.resolve(null)), [coded, ref])
   const id = coded ? (found.data?.kind === kind ? found.data.id : null) : ref
   if (id === null) {
-    return found.loading ? null : <span className="text-[13px] break-words">{`No ${kind} has the code ${ref}.`}</span>
+    if (found.loading) return null
+    const other = found.data
+    if (other) {
+      // The code names a row of another kind: say so, and link that row.
+      return (
+        <span className="flex flex-col gap-1 text-[13px] break-words">
+          <span>{`${other.code} is not a ${kind}.`}</span>
+          <Link to={codeTarget(other)} className="underline">
+            {`Open ${codeLabel(other)}`}
+          </Link>
+        </span>
+      )
+    }
+    const unknown = found.error instanceof ApiError && found.error.status === 404
+    const text = unknown
+      ? `No ${kind} has the code ${ref}.`
+      : `ScadBuddy could not look up ${ref}: ${found.error?.message ?? 'no answer'}. Try again.`
+    return <span className="text-[13px] break-words">{text}</span>
   }
   return (
     <img

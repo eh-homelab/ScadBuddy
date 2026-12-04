@@ -1,7 +1,9 @@
 import { screen, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { Route, Routes } from 'react-router'
-import { spoolId } from '../../mocks/features/filament/seed'
+import { L, spoolId } from '../../mocks/features/filament/seed'
+import { server } from '../../mocks/server'
 import { LocationPage } from '../../pages/filament/LocationPage'
 import { SpoolPage } from '../../pages/filament/SpoolPage'
 import { renderPage } from '../../test/utils'
@@ -66,6 +68,20 @@ describe('context blocks', () => {
     draw([{ image: { entity: 'spool:S-4', attachment_id: 'a-7' } }, { image: { entity: 'location:L-999', attachment_id: 'a-8' } }])
     expect(await screen.findByRole('img')).toHaveAttribute('src', `/api/v1/entities/spool%3A${spoolId(4)}/attachments/a-7/content`)
     expect(await screen.findByText('No location has the code L-999.')).toBeInTheDocument()
+  })
+
+  it('says what a code of the other kind names, and links it (#9692)', async () => {
+    draw([{ image: { entity: 'spool:L-4', attachment_id: 'a-7' } }])
+    expect(await screen.findByText('L-4 is not a spool.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open Place L-4' })).toHaveAttribute('href', `/filament/locations/${L.AMS_A1}`)
+    expect(screen.queryByRole('img')).toBeNull()
+  })
+
+  it('says the code could not be looked up when the lookup fails (#9692)', async () => {
+    server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ detail: 'boom' }, { status: 500 })))
+    draw([{ image: { entity: 'spool:S-4', attachment_id: 'a-7' } }])
+    expect(await screen.findByText(/^ScadBuddy could not look up S-4: .+\. Try again\.$/)).toBeInTheDocument()
+    expect(screen.queryByText(/has the code/)).toBeNull()
   })
 
   it('draws an image from the attachment content route', () => {
