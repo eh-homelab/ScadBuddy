@@ -8,6 +8,7 @@ does (Task 7)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import ssl
@@ -51,6 +52,7 @@ from scadbuddy.printers.print_activities import (
 )
 from scadbuddy.printers.spool_wait import TrayReads
 from scadbuddy.printers.store import PrinterStore
+from scadbuddy.printers.virtual_dispatch import listed_plates
 from scadbuddy.rack.usage import PickedHotend
 from scadbuddy.workflows.follow import FollowPrint, follow_queue
 from scadbuddy.workflows.print_models import (
@@ -446,6 +448,7 @@ async def _run(
     connect_virtual: ConnectVirtual | None = None,
     settings_store: object | None = None,
     unsandboxed: bool = False,
+    after: Callable[[Client, PrintRun], Awaitable[None]] | None = None,
 ) -> tuple[NativeFake, PrintRun]:
     queue = f"print-{uuid.uuid4().hex[:8]}"
     fake = NativeFake(printer, queue)
@@ -507,6 +510,14 @@ async def _run(
         if during is not None:
             await during(client, arg, fake)
         run = await ended(client, arg)
+        if after is not None:
+            await after(client, run)
+        if virtual is not None:
+            # A queue virtual printer's copies are followed by the run's sequence
+            # (#9500), which waits for the target to start each: ended here, so the
+            # next test's run of the same id starts its own.
+            with contextlib.suppress(RPCError):
+                await client.get_workflow_handle(lan_sequence_id(run.id)).terminate()
         stopped = run.result is not None and run.result.lan_stopped is not None
         waiting = run.result is not None and bool(run.result.lan_waiting)
         if waiting and run.status == "succeeded" and not stopped:
@@ -648,7 +659,87 @@ async def test_a_run_on_a_virtual_printer_hands_each_copy_over(
     sent = fake_lan.project_files()[0]
     # A queue virtual printer keeps the options under the uploaded file's name.
     assert sent["file"] == f"{stem}.3mf" and sent["ams_mapping"] == [1, 128]
-    assert "lan_update" not in fake.calls
+    # Each copy is followed by the name the target starts it under (#9500).
+    assert (first.subtask_name, second.subtask_name) == (stem, f"{stem}-c2")
+    assert first.sliced_library_file_id == 77
+    assert all(not update.lan for update in fake.succeeded)
+
+
+#: A sliced file whose ``slice_info.config`` lists plates 1 and 2, as Bambu Studio's
+#: export of every plate writes it (#9500).
+TWO_PLATES_INFO = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'
+    '  <plate>\n    <metadata key="index" value="1"/>\n  </plate>\n'
+    '  <plate>\n    <metadata key="index" value="2"/>\n  </plate>\n</config>\n'
+)
+
+
+def two_plates_3mf() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            "Metadata/project_settings.config",
+            json.dumps({"filament_colour": ["#FF0000", "#00FF00"], "filament_type": ["PLA"]}),
+        )
+        archive.writestr("Metadata/slice_info.config", TWO_PLATES_INFO)
+        archive.writestr("Metadata/plate_1.gcode", "; plate 1\n" * 2000)
+        archive.writestr("Metadata/plate_2.gcode", "; plate 2\n" * 2000)
+    return out.getvalue()
+
+
+async def test_a_queued_copy_is_handed_over_alone_and_followed_once_its_target_starts_it(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9500: a file that lists two plates goes to a queue virtual printer with its plate's
+    entry alone, so Bambuddy queues that plate once. The run succeeds at the hand-over;
+    its sequence then follows the copy once the target's report names it (here the fake
+    printer, which starts what it took)."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host),
+    )
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    run_id = f"run-{uuid.uuid4().hex[:6]}"
+    followed: list[PrintRun] = []
+
+    async def follow(client: Client, run: PrintRun) -> None:
+        sequence = client.get_workflow_handle(lan_sequence_id(run.id), result_type=PrintRun)
+        followed.append(await asyncio.wait_for(sequence.result(), timeout=60))
+
+    payload = two_plates_3mf()
+    fake, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(payload),
+        plates=[2],
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+        run_id=run_id,
+        after=follow,
+    )
+    assert run.status == "succeeded", run.error
+    assert run.result is not None and run.result.lan == []
+    stem = f"scadbuddy-{run_id[:8]}-p2"
+    [handed] = run.result.handed_over
+    assert handed.subtask_name == stem
+    [upload] = fake_lan.received()["ftps"]
+    assert upload["name"] == f"/{stem}.3mf" and upload["size"] != len(payload)
+    [sent] = fake_lan.project_files()
+    assert sent["param"] == "Metadata/plate_2.gcode" and sent["md5"] == upload["md5"]
+    taken = (fake_lan.sdcard / "cache" / f"{stem}.3mf.gcode.3mf").read_bytes()
+    assert listed_plates(io.BytesIO(payload)) == [1, 2]
+    assert listed_plates(io.BytesIO(taken)) == [2]
+    [row] = followed
+    assert row.result is not None
+    [start] = row.result.lan
+    assert (start.subtask_name, start.plate_id, start.run_id) == (stem, 2, run_id)
+    assert [update.lan[0].subtask_name for update in fake.updates] == [stem]
 
 
 async def test_a_stopped_virtual_printer_is_sent_nothing(

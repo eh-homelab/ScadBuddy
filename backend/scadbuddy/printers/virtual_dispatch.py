@@ -32,9 +32,45 @@ image prod runs, read with ``kubectl -n bambuddy get deploy`` on 2026-12-01):
   certificates, and a print through it is a print on its target, which the dialog already
   lists. It is not offered.
 - Its address: ``remote_interface_ip`` when set, else ``bind_ip`` unless that is the any
-  address (``_resolve_cert_and_advertise``, ``start_server``)."""
+  address (``_resolve_cert_and_advertise``, ``start_server``).
+
+How a queued file reaches the target (#9500), read at the same commit:
+
+- ``cmd_STOR`` stores the file under the upload's own name (``Path(arg).name``), and
+  ``_add_to_print_queue`` archives it under that name (``archive.py`` ``archive_print``:
+  ``filename`` is ``source_file.name``). The queue item it adds per plate names the
+  archive and the plate (``manager.py`` ``_extract_plate_ids``: every ``<plate>`` of
+  ``Metadata/slice_info.config``).
+- ``print_scheduler.py`` ``_start_print`` uploads the archive to the target as
+  ``derive_remote_filename(archive.filename)`` (``utils/filename.py``: the name less its
+  ``.gcode.3mf`` or ``.3mf``, plus ``.3mf``, spaces made ``_``), and ``bambu_mqtt.py``
+  ``start_print`` sends ``project_file`` with ``subtask_name`` that name less ``.3mf``
+  and ``.gcode``. The target reports that ``subtask_name`` while it prints the file:
+  `queued_subtask_name`, which the run follows the target's own LAN report by.
+- Only a ``queue`` virtual printer starts a print. An ``archive`` one archives the file
+  and a ``review`` one keeps it for a person, so nothing of either is followed: a print a
+  person starts from either later is Bambuddy's own.
+
+What ``slice_info.config`` lists in the file handed over: a native slice of a plate
+lists that plate alone. Read in BambuStudio's source at tag v02.09.02.62 (the
+Dockerfile's ``BAMBU_STUDIO_VERSION`` on 2026-12-04; read, not run): ``CLI::run``
+(``src/BambuStudio.cpp``) slices only the plate ``--slice`` names, which the slicer
+worker always passes (``workers/rust/crates/sb-slicer/src/runner.rs`` ``command_line``);
+``PartPlateList::store_to_3mf_structure`` (``src/slic3r/GUI/PartPlate.cpp``) marks only a
+plate with a valid slice result ``is_sliced_valid``; and
+``_add_slice_info_config_file_to_archive`` (``src/libslic3r/Format/bbs_3mf.cpp``) writes
+a ``<plate>`` only for such a plate. A sliced library file can list several (Bambu
+Studio's export of every plate), and a queue virtual printer would queue each of them for
+every plate handed over, so the hand-over keeps the plate's own alone (`only_plate`)."""
 
 from __future__ import annotations
+
+import hashlib
+import re
+import shutil
+import xml.etree.ElementTree as ET
+import zipfile
+from typing import IO
 
 from pydantic import BaseModel
 
@@ -156,3 +192,115 @@ def virtual_targets(rows: list[PrinterRow], *, native: bool) -> list[VirtualTarg
             )
         )
     return targets
+
+
+#: The member a queue virtual printer reads a file's plates from (module docstring).
+SLICE_INFO = "Metadata/slice_info.config"
+#: The most of `SLICE_INFO` read: a plate's entry is a few kilobytes.
+MAX_SLICE_INFO_BYTES = 16 * 1024 * 1024
+#: What Bambuddy's ``derive_remote_filename`` takes off a file's name, again and again.
+_SUFFIX = re.compile(r"(\.gcode\.3mf|\.3mf)+$")
+
+
+def queued_subtask_name(remote_name: str) -> str:
+    """The ``subtask_name`` the target reports while it prints the file a queue virtual
+    printer took as ``remote_name`` (module docstring): ``derive_remote_filename``'s name,
+    then ``start_print``'s ``.3mf`` and ``.gcode`` taken out."""
+    remote = (_SUFFIX.sub("", remote_name) + ".3mf").replace(" ", "_")
+    return remote.replace(".3mf", "").replace(".gcode", "")
+
+
+def _plate_index(plate: ET.Element) -> int | None:
+    """A ``<plate>``'s ``index``, as ``_extract_plate_ids`` reads it: its first
+    ``metadata`` with that key."""
+    for meta in plate.findall("metadata"):
+        value = meta.get("value")
+        if meta.get("key") == "index" and value:
+            try:
+                return int(value)
+            except ValueError:
+                return None
+    return None
+
+
+def _slice_info(archive: zipfile.ZipFile) -> ET.Element | None:
+    """The file's `SLICE_INFO`, parsed; ``None`` when it has none, or one too large or
+    unreadable, which Bambuddy reads as plate 1 alone."""
+    if SLICE_INFO not in archive.namelist():
+        return None
+    with archive.open(SLICE_INFO) as member:
+        text = member.read(MAX_SLICE_INFO_BYTES + 1)
+    if len(text) > MAX_SLICE_INFO_BYTES:
+        return None
+    try:
+        # As `bambuddy/filaments3mf.py` `_xml` reads the same member.
+        return ET.fromstring(text)
+    except ET.ParseError:
+        return None
+
+
+def listed_plates(file: IO[bytes]) -> list[int]:
+    """The plates a queue virtual printer queues of ``file``, one item each: every
+    ``<plate>``'s ``index`` in its `SLICE_INFO` (``_extract_plate_ids``); ``[]`` when it
+    lists none, and Bambuddy then queues plate 1."""
+    file.seek(0)
+    with zipfile.ZipFile(file) as archive:
+        root = _slice_info(archive)
+    if root is None:
+        return []
+    return [index for plate in root.iter("plate") if (index := _plate_index(plate)) is not None]
+
+
+NARROW_INFLATED_MAX = 4 * 1024**3
+"""The most bytes `only_plate` inflates: the sum of the members' declared sizes. A zip
+member's reader stops at its declared size (`zipfile.ZipExtFile`), so this sum bounds
+the work."""
+
+
+class TooLargeToNarrowError(ValueError):
+    """The file's members declare more than `NARROW_INFLATED_MAX` bytes in all."""
+
+
+def only_plate(file: IO[bytes], plate_id: int, out: IO[bytes]) -> tuple[str, int] | None:
+    """``file`` written to ``out`` with its `SLICE_INFO` listing ``plate_id`` alone, so a
+    queue virtual printer queues that plate once (module docstring), and the copy's MD5
+    and size. ``None``, with nothing written, when the file lists no other plate or does
+    not list ``plate_id``: it goes as it is. Every other member is copied unchanged.
+    `TooLargeToNarrowError`, with nothing written, when the members declare more than
+    `NARROW_INFLATED_MAX` bytes in all."""
+    file.seek(0)
+    with zipfile.ZipFile(file) as archive:
+        root = _slice_info(archive)
+        if root is None:
+            return None
+        plates = root.findall("plate")
+        others = [plate for plate in plates if _plate_index(plate) != plate_id]
+        if not others or len(others) == len(plates):
+            return None
+        if sum(member.file_size for member in archive.infolist()) > NARROW_INFLATED_MAX:
+            raise TooLargeToNarrowError
+        for plate in others:
+            root.remove(plate)
+        info = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+        with zipfile.ZipFile(out, "w") as copy:
+            for member in archive.infolist():
+                entry = zipfile.ZipInfo(member.filename, member.date_time)
+                entry.compress_type = member.compress_type
+                entry.external_attr = member.external_attr
+                if member.filename == SLICE_INFO:
+                    copy.writestr(entry, info)
+                    continue
+                large = member.file_size >= zipfile.ZIP64_LIMIT
+                with (
+                    archive.open(member) as source,
+                    copy.open(entry, "w", force_zip64=large) as target,
+                ):
+                    shutil.copyfileobj(source, target)
+    out.seek(0)
+    md5 = hashlib.md5(usedforsecurity=False)
+    size = 0
+    while chunk := out.read(1024 * 1024):
+        md5.update(chunk)
+        size += len(chunk)
+    out.seek(0)
+    return md5.hexdigest(), size

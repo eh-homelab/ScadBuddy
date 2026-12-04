@@ -4,32 +4,50 @@ CA. No printer or virtual printer is contacted."""
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import socket
 import ssl
 import threading
+import uuid
+import zipfile
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from temporalio.testing import ActivityEnvironment
 
+from scadbuddy.bambuddy.filaments import SpoolOption
 from scadbuddy.bambuddy.print_run import RunRefusalError, registry_printer, run_route
-from scadbuddy.library.settings_store import StoredSettings
+from scadbuddy.bambuddy.trays import tray_spool_id
+from scadbuddy.filament.print_uses import SlotUse
+from scadbuddy.library.settings_store import SettingsStore, StoredSettings
+from scadbuddy.printers import virtual_dispatch
 from scadbuddy.printers.lan import ca_context
 from scadbuddy.printers.models import BambuddyView, PrinterRow
+from scadbuddy.printers.print_activities import LanActivities, LanDeps
+from scadbuddy.printers.reports import PrinterReportStore
+from scadbuddy.printers.store import PrinterStore
 from scadbuddy.printers.virtual_dispatch import (
     NEEDS_NATIVE_REFUSAL,
     NO_TARGET_REFUSAL,
     PROXY_REFUSAL,
+    TooLargeToNarrowError,
+    listed_plates,
+    only_plate,
+    queued_subtask_name,
     unprintable,
     virtual_targets,
     vp_address,
 )
+from scadbuddy.workflows.print_models import HandedWait, LanHandedStartInput
 
 NOW = datetime.now(UTC)
 TARGET = "5f0c3c5e-3b0e-4a44-9b43-2f0d0a3c1111"
@@ -334,3 +352,168 @@ def test_a_leaf_another_ca_signed_is_refused(tmp_path: Path) -> None:
     _, other = _ca("Another CA")
     with pytest.raises(ssl.SSLCertVerificationError):
         _handshake(tmp_path, _pem(other))
+
+
+def test_the_target_reports_a_queued_file_by_its_name_less_the_suffix() -> None:
+    """#9500: Bambuddy uploads a queued file to the target as ``derive_remote_filename``
+    names it, and starts it with that name less ``.3mf`` and ``.gcode`` as its
+    ``subtask_name`` (v1.3.2, `virtual_dispatch` module docstring)."""
+    assert queued_subtask_name("scadbuddy-0a1b2c3d-p1.3mf") == "scadbuddy-0a1b2c3d-p1"
+    assert queued_subtask_name("scadbuddy-0a1b2c3d-p2-c3.3mf") == "scadbuddy-0a1b2c3d-p2-c3"
+    assert queued_subtask_name("Cube plate.gcode.3mf.3mf") == "Cube_plate"
+
+
+def _plate(index: int, grams: str) -> str:
+    return (
+        f'  <plate>\n    <metadata key="index" value="{index}"/>\n'
+        f'    <filament id="{index}" type="PLA" used_m="1.20" used_g="{grams}"/>\n  </plate>\n'
+    )
+
+
+def _slice_info(*plates: str) -> str:
+    """Bambu Studio's ``slice_info.config`` shape (``bbs_3mf.cpp``
+    ``_add_slice_info_config_file_to_archive``): one ``<plate>`` per sliced plate."""
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n  <header>\n'
+        '    <header_item key="X-BBL-Client-Type" value="slicer"/>\n  </header>\n'
+        + "".join(plates)
+        + "</config>\n"
+    )
+
+
+def _sliced(info: str | None) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        if info is not None:
+            archive.writestr("Metadata/slice_info.config", info)
+        archive.writestr("Metadata/plate_1.gcode", "; plate 1\n" * 500)
+        archive.writestr("Metadata/plate_2.gcode", "; plate 2\n" * 500)
+        archive.writestr("3D/3dmodel.model", "<model/>")
+    return out.getvalue()
+
+
+def test_a_hand_over_keeps_the_plates_own_entry_alone() -> None:
+    """#9500: a queue virtual printer queues each plate ``slice_info.config`` lists, so a
+    file that lists two goes with its plate's own alone. Every other member is as it was,
+    and the MD5 and size are the copy's."""
+    original = _sliced(_slice_info(_plate(1, "3.50"), _plate(2, "7.25")))
+    assert listed_plates(io.BytesIO(original)) == [1, 2]
+    out = io.BytesIO()
+    copied = only_plate(io.BytesIO(original), 2, out)
+    assert copied is not None
+    data = out.getvalue()
+    assert copied == (hashlib.md5(data, usedforsecurity=False).hexdigest(), len(data))
+    assert listed_plates(io.BytesIO(data)) == [2]
+    with (
+        zipfile.ZipFile(io.BytesIO(original)) as before,
+        zipfile.ZipFile(io.BytesIO(data)) as after,
+    ):
+        assert after.namelist() == before.namelist()
+        for name in before.namelist():
+            if name != "Metadata/slice_info.config":
+                assert after.read(name) == before.read(name)
+                assert after.getinfo(name).compress_type == zipfile.ZIP_DEFLATED
+        assert b'used_g="7.25"' in after.read("Metadata/slice_info.config")
+
+
+def test_a_file_that_lists_its_plate_alone_goes_as_it_is() -> None:
+    """A native slice lists its plate alone (`virtual_dispatch` module docstring): it, a
+    file with no ``slice_info.config``, and a plate the file does not list go
+    unchanged."""
+    native = _sliced(_slice_info(_plate(2, "7.25")))
+    both = _sliced(_slice_info(_plate(1, "3.50"), _plate(2, "7.25")))
+    for payload, plate in ((native, 2), (_sliced(None), 1), (both, 3)):
+        out = io.BytesIO()
+        assert only_plate(io.BytesIO(payload), plate, out) is None
+        assert out.getvalue() == b""
+
+
+def test_a_file_too_large_to_inflate_is_refused_before_any_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The members' declared sizes bound what `only_plate` inflates: over
+    `NARROW_INFLATED_MAX`, it writes nothing."""
+    both = _sliced(_slice_info(_plate(1, "3.50"), _plate(2, "7.25")))
+    with zipfile.ZipFile(io.BytesIO(both)) as archive:
+        total = sum(member.file_size for member in archive.infolist())
+    monkeypatch.setattr(virtual_dispatch, "NARROW_INFLATED_MAX", total - 1)
+    out = io.BytesIO()
+    with pytest.raises(TooLargeToNarrowError):
+        only_plate(io.BytesIO(both), 2, out)
+    assert out.getvalue() == b""
+    monkeypatch.setattr(virtual_dispatch, "NARROW_INFLATED_MAX", total)
+    assert only_plate(io.BytesIO(both), 2, out) is not None
+
+
+class ScriptedReports:
+    """The target's stored reports, one per read, the last one again once they run out."""
+
+    def __init__(self, reports: Sequence[tuple[dict[str, Any], datetime] | None]) -> None:
+        self.reports = list(reports)
+        self.reads = 0
+
+    def get(self, printer_id: str) -> tuple[dict[str, Any], datetime] | None:
+        self.reads += 1
+        return self.reports.pop(0) if len(self.reports) > 1 else self.reports[0]
+
+
+class Uses:
+    def __init__(self) -> None:
+        self.recorded: list[tuple[str, str, list[SlotUse]]] = []
+
+    async def record_uses(self, run_id: str, subtask: str, uses: Sequence[SlotUse]) -> int:
+        self.recorded.append((run_id, subtask, list(uses)))
+        return len(uses)
+
+    async def settle_uses(self, run_id: str, stages: Sequence[str]) -> bool:
+        return False
+
+
+async def test_a_handed_copy_starts_when_the_targets_report_names_it() -> None:
+    """#9500: a copy a queue virtual printer took is a LAN start once the target's own
+    report names it, whichever copy that is, at that report's time. Its use of the SB
+    spool in its tray is booked then, as ``lan_print`` books one. A report of another
+    print books nothing."""
+    spool = uuid.uuid4()
+    option = SpoolOption(
+        spool_id=tray_spool_id(0, 1), material="PLA", tray_only=True, sb_spool_id=spool
+    )
+    first = HandedWait(
+        subtask_name="scadbuddy-run9500-p1",
+        plate_id=1,
+        spools={1: option},
+        grams_by_slot={1: 3.5, 2: 1.0},
+        length_by_slot={1: 1.2},
+        sliced_library_file_id=77,
+    )
+    second = first.model_copy(update={"subtask_name": "scadbuddy-run9500-p1-c2"})
+    at = datetime(2026, 12, 4, 9, 30, tzinfo=UTC)
+    reports = ScriptedReports(
+        [
+            None,
+            (dict(REPORT, gcode_state="RUNNING", subtask_name="someone-elses"), at),
+            (dict(REPORT, gcode_state="RUNNING", subtask_name=second.subtask_name), at),
+        ]
+    )
+    uses = Uses()
+    deps = LanDeps(
+        printers=cast(PrinterStore, None),
+        settings_store=cast(SettingsStore, None),
+        reports=cast(PrinterReportStore, reports),
+        uses=uses,
+        wait_poll=0,
+    )
+    started = await ActivityEnvironment().run(
+        LanActivities(deps).lan_handed_start,
+        LanHandedStartInput(printer=TARGET, run_id="run-9500", waiting=[first, second]),
+    )
+    assert reports.reads == 3
+    assert started.subtask_name == second.subtask_name and started.started_at == at
+    assert (started.run_id, started.plate_id) == ("run-9500", 1)
+    assert started.grams_by_slot == {1: 3.5, 2: 1.0}
+    assert started.sliced_library_file_id == 77
+    [(run_id, subtask, booked)] = uses.recorded
+    assert (run_id, subtask) == ("run-9500", second.subtask_name)
+    assert booked == [
+        SlotUse(slot_id=1, spool_id=spool, grams=3.5, plate_started_at=at, length_m=1.2)
+    ]

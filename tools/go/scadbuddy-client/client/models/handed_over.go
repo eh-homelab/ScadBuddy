@@ -12,8 +12,12 @@ import (
 type HandedOver struct {
 	// Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.
 	additionalData map[string]any
+	// The grams_by_slot property
+	grams_by_slot HandedOver_grams_by_slotable
 	// The handed_at property
 	handed_at *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+	// The length_by_slot property
+	length_by_slot HandedOver_length_by_slotable
 	// The mode property
 	mode HandedOver_HandedOver_modeable
 	// The name property
@@ -26,6 +30,10 @@ type HandedOver struct {
 	printer *string
 	// The remote_name property
 	remote_name *string
+	// The sliced_library_file_id property
+	sliced_library_file_id HandedOver_HandedOver_sliced_library_file_idable
+	// The subtask_name property
+	subtask_name HandedOver_HandedOver_subtask_nameable
 	// The warnings property
 	warnings []FilamentWarningable
 }
@@ -202,6 +210,178 @@ func (m *HandedOver_HandedOver_plate_id) SetInteger(value *int32) {
 	m.integer = value
 }
 
+// HandedOver_HandedOver_sliced_library_file_id composed type wrapper for classes HandedOver_sliced_library_file_idMember1able, int32
+type HandedOver_HandedOver_sliced_library_file_id struct {
+	// Composed type representation for type HandedOver_sliced_library_file_idMember1able
+	handedOver_sliced_library_file_idMember1 HandedOver_sliced_library_file_idMember1able
+	// Composed type representation for type int32
+	integer *int32
+}
+
+// NewHandedOver_HandedOver_sliced_library_file_id instantiates a new HandedOver_HandedOver_sliced_library_file_id and sets the default values.
+func NewHandedOver_HandedOver_sliced_library_file_id() *HandedOver_HandedOver_sliced_library_file_id {
+	m := &HandedOver_HandedOver_sliced_library_file_id{}
+	return m
+}
+
+// CreateHandedOver_HandedOver_sliced_library_file_idFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateHandedOver_HandedOver_sliced_library_file_idFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewHandedOver_HandedOver_sliced_library_file_id()
+	if parseNode != nil {
+		if val, err := parseNode.GetInt32Value(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetInteger(val)
+		} else if val, err := parseNode.GetObjectValue(CreateHandedOver_sliced_library_file_idMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(HandedOver_sliced_library_file_idMember1able); ok {
+				result.SetHandedOverSlicedLibraryFileIdMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *HandedOver_HandedOver_sliced_library_file_id) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetHandedOverSlicedLibraryFileIdMember1 gets the HandedOver_sliced_library_file_idMember1 property value. Composed type representation for type HandedOver_sliced_library_file_idMember1able
+// returns a HandedOver_sliced_library_file_idMember1able when successful
+func (m *HandedOver_HandedOver_sliced_library_file_id) GetHandedOverSlicedLibraryFileIdMember1() HandedOver_sliced_library_file_idMember1able {
+	return m.handedOver_sliced_library_file_idMember1
+}
+
+// GetInteger gets the integer property value. Composed type representation for type int32
+// returns a *int32 when successful
+func (m *HandedOver_HandedOver_sliced_library_file_id) GetInteger() *int32 {
+	return m.integer
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *HandedOver_HandedOver_sliced_library_file_id) GetIsComposedType() bool {
+	return true
+}
+
+// Serialize serializes information the current object
+func (m *HandedOver_HandedOver_sliced_library_file_id) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetInteger() != nil {
+		err := writer.WriteInt32Value("", m.GetInteger())
+		if err != nil {
+			return err
+		}
+	} else if m.GetHandedOverSlicedLibraryFileIdMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetHandedOverSlicedLibraryFileIdMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetHandedOverSlicedLibraryFileIdMember1 sets the HandedOver_sliced_library_file_idMember1 property value. Composed type representation for type HandedOver_sliced_library_file_idMember1able
+func (m *HandedOver_HandedOver_sliced_library_file_id) SetHandedOverSlicedLibraryFileIdMember1(value HandedOver_sliced_library_file_idMember1able) {
+	m.handedOver_sliced_library_file_idMember1 = value
+}
+
+// SetInteger sets the integer property value. Composed type representation for type int32
+func (m *HandedOver_HandedOver_sliced_library_file_id) SetInteger(value *int32) {
+	m.integer = value
+}
+
+// HandedOver_HandedOver_subtask_name composed type wrapper for classes HandedOver_subtask_nameMember1able, string
+type HandedOver_HandedOver_subtask_name struct {
+	// Composed type representation for type HandedOver_subtask_nameMember1able
+	handedOver_subtask_nameMember1 HandedOver_subtask_nameMember1able
+	// Composed type representation for type string
+	string *string
+}
+
+// NewHandedOver_HandedOver_subtask_name instantiates a new HandedOver_HandedOver_subtask_name and sets the default values.
+func NewHandedOver_HandedOver_subtask_name() *HandedOver_HandedOver_subtask_name {
+	m := &HandedOver_HandedOver_subtask_name{}
+	return m
+}
+
+// CreateHandedOver_HandedOver_subtask_nameFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateHandedOver_HandedOver_subtask_nameFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewHandedOver_HandedOver_subtask_name()
+	if parseNode != nil {
+		if val, err := parseNode.GetStringValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetString(val)
+		} else if val, err := parseNode.GetObjectValue(CreateHandedOver_subtask_nameMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(HandedOver_subtask_nameMember1able); ok {
+				result.SetHandedOverSubtaskNameMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *HandedOver_HandedOver_subtask_name) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetHandedOverSubtaskNameMember1 gets the HandedOver_subtask_nameMember1 property value. Composed type representation for type HandedOver_subtask_nameMember1able
+// returns a HandedOver_subtask_nameMember1able when successful
+func (m *HandedOver_HandedOver_subtask_name) GetHandedOverSubtaskNameMember1() HandedOver_subtask_nameMember1able {
+	return m.handedOver_subtask_nameMember1
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *HandedOver_HandedOver_subtask_name) GetIsComposedType() bool {
+	return true
+}
+
+// GetString gets the string property value. Composed type representation for type string
+// returns a *string when successful
+func (m *HandedOver_HandedOver_subtask_name) GetString() *string {
+	return m.string
+}
+
+// Serialize serializes information the current object
+func (m *HandedOver_HandedOver_subtask_name) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetString() != nil {
+		err := writer.WriteStringValue("", m.GetString())
+		if err != nil {
+			return err
+		}
+	} else if m.GetHandedOverSubtaskNameMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetHandedOverSubtaskNameMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetHandedOverSubtaskNameMember1 sets the HandedOver_subtask_nameMember1 property value. Composed type representation for type HandedOver_subtask_nameMember1able
+func (m *HandedOver_HandedOver_subtask_name) SetHandedOverSubtaskNameMember1(value HandedOver_subtask_nameMember1able) {
+	m.handedOver_subtask_nameMember1 = value
+}
+
+// SetString sets the string property value. Composed type representation for type string
+func (m *HandedOver_HandedOver_subtask_name) SetString(value *string) {
+	m.string = value
+}
+
 type HandedOver_HandedOver_modeable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetHandedOverModeMember1() HandedOver_modeMember1able
@@ -216,6 +396,22 @@ type HandedOver_HandedOver_plate_idable interface {
 	GetInteger() *int32
 	SetHandedOverPlateIdMember1(value HandedOver_plate_idMember1able)
 	SetInteger(value *int32)
+}
+
+type HandedOver_HandedOver_sliced_library_file_idable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetHandedOverSlicedLibraryFileIdMember1() HandedOver_sliced_library_file_idMember1able
+	GetInteger() *int32
+	SetHandedOverSlicedLibraryFileIdMember1(value HandedOver_sliced_library_file_idMember1able)
+	SetInteger(value *int32)
+}
+
+type HandedOver_HandedOver_subtask_nameable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetHandedOverSubtaskNameMember1() HandedOver_subtask_nameMember1able
+	GetString() *string
+	SetHandedOverSubtaskNameMember1(value HandedOver_subtask_nameMember1able)
+	SetString(value *string)
 }
 
 // NewHandedOver instantiates a new HandedOver and sets the default values.
@@ -243,6 +439,16 @@ func (m *HandedOver) GetAdditionalData() map[string]any {
 // returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
 func (m *HandedOver) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 	res := make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+	res["grams_by_slot"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateHandedOver_grams_by_slotFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetGramsBySlot(val.(HandedOver_grams_by_slotable))
+		}
+		return nil
+	}
 	res["handed_at"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetTimeValue()
 		if err != nil {
@@ -250,6 +456,16 @@ func (m *HandedOver) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		if val != nil {
 			m.SetHandedAt(val)
+		}
+		return nil
+	}
+	res["length_by_slot"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateHandedOver_length_by_slotFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetLengthBySlot(val.(HandedOver_length_by_slotable))
 		}
 		return nil
 	}
@@ -313,6 +529,26 @@ func (m *HandedOver) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		return nil
 	}
+	res["sliced_library_file_id"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateHandedOver_HandedOver_sliced_library_file_idFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSlicedLibraryFileId(val.(HandedOver_HandedOver_sliced_library_file_idable))
+		}
+		return nil
+	}
+	res["subtask_name"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateHandedOver_HandedOver_subtask_nameFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSubtaskName(val.(HandedOver_HandedOver_subtask_nameable))
+		}
+		return nil
+	}
 	res["warnings"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetCollectionOfObjectValues(CreateFilamentWarningFromDiscriminatorValue)
 		if err != nil {
@@ -332,10 +568,22 @@ func (m *HandedOver) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 	return res
 }
 
+// GetGramsBySlot gets the grams_by_slot property value. The grams_by_slot property
+// returns a HandedOver_grams_by_slotable when successful
+func (m *HandedOver) GetGramsBySlot() HandedOver_grams_by_slotable {
+	return m.grams_by_slot
+}
+
 // GetHandedAt gets the handed_at property value. The handed_at property
 // returns a *Time when successful
 func (m *HandedOver) GetHandedAt() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time {
 	return m.handed_at
+}
+
+// GetLengthBySlot gets the length_by_slot property value. The length_by_slot property
+// returns a HandedOver_length_by_slotable when successful
+func (m *HandedOver) GetLengthBySlot() HandedOver_length_by_slotable {
+	return m.length_by_slot
 }
 
 // GetMode gets the mode property value. The mode property
@@ -374,6 +622,18 @@ func (m *HandedOver) GetRemoteName() *string {
 	return m.remote_name
 }
 
+// GetSlicedLibraryFileId gets the sliced_library_file_id property value. The sliced_library_file_id property
+// returns a HandedOver_HandedOver_sliced_library_file_idable when successful
+func (m *HandedOver) GetSlicedLibraryFileId() HandedOver_HandedOver_sliced_library_file_idable {
+	return m.sliced_library_file_id
+}
+
+// GetSubtaskName gets the subtask_name property value. The subtask_name property
+// returns a HandedOver_HandedOver_subtask_nameable when successful
+func (m *HandedOver) GetSubtaskName() HandedOver_HandedOver_subtask_nameable {
+	return m.subtask_name
+}
+
 // GetWarnings gets the warnings property value. The warnings property
 // returns a []FilamentWarningable when successful
 func (m *HandedOver) GetWarnings() []FilamentWarningable {
@@ -383,7 +643,19 @@ func (m *HandedOver) GetWarnings() []FilamentWarningable {
 // Serialize serializes information the current object
 func (m *HandedOver) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
 	{
+		err := writer.WriteObjectValue("grams_by_slot", m.GetGramsBySlot())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteTimeValue("handed_at", m.GetHandedAt())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("length_by_slot", m.GetLengthBySlot())
 		if err != nil {
 			return err
 		}
@@ -424,6 +696,18 @@ func (m *HandedOver) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 			return err
 		}
 	}
+	{
+		err := writer.WriteObjectValue("sliced_library_file_id", m.GetSlicedLibraryFileId())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("subtask_name", m.GetSubtaskName())
+		if err != nil {
+			return err
+		}
+	}
 	if m.GetWarnings() != nil {
 		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetWarnings()))
 		for i, v := range m.GetWarnings() {
@@ -450,9 +734,19 @@ func (m *HandedOver) SetAdditionalData(value map[string]any) {
 	m.additionalData = value
 }
 
+// SetGramsBySlot sets the grams_by_slot property value. The grams_by_slot property
+func (m *HandedOver) SetGramsBySlot(value HandedOver_grams_by_slotable) {
+	m.grams_by_slot = value
+}
+
 // SetHandedAt sets the handed_at property value. The handed_at property
 func (m *HandedOver) SetHandedAt(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time) {
 	m.handed_at = value
+}
+
+// SetLengthBySlot sets the length_by_slot property value. The length_by_slot property
+func (m *HandedOver) SetLengthBySlot(value HandedOver_length_by_slotable) {
+	m.length_by_slot = value
 }
 
 // SetMode sets the mode property value. The mode property
@@ -485,6 +779,16 @@ func (m *HandedOver) SetRemoteName(value *string) {
 	m.remote_name = value
 }
 
+// SetSlicedLibraryFileId sets the sliced_library_file_id property value. The sliced_library_file_id property
+func (m *HandedOver) SetSlicedLibraryFileId(value HandedOver_HandedOver_sliced_library_file_idable) {
+	m.sliced_library_file_id = value
+}
+
+// SetSubtaskName sets the subtask_name property value. The subtask_name property
+func (m *HandedOver) SetSubtaskName(value HandedOver_HandedOver_subtask_nameable) {
+	m.subtask_name = value
+}
+
 // SetWarnings sets the warnings property value. The warnings property
 func (m *HandedOver) SetWarnings(value []FilamentWarningable) {
 	m.warnings = value
@@ -493,20 +797,28 @@ func (m *HandedOver) SetWarnings(value []FilamentWarningable) {
 type HandedOverable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetGramsBySlot() HandedOver_grams_by_slotable
 	GetHandedAt() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+	GetLengthBySlot() HandedOver_length_by_slotable
 	GetMode() HandedOver_HandedOver_modeable
 	GetName() *string
 	GetOptionsTaken() *bool
 	GetPlateId() HandedOver_HandedOver_plate_idable
 	GetPrinter() *string
 	GetRemoteName() *string
+	GetSlicedLibraryFileId() HandedOver_HandedOver_sliced_library_file_idable
+	GetSubtaskName() HandedOver_HandedOver_subtask_nameable
 	GetWarnings() []FilamentWarningable
+	SetGramsBySlot(value HandedOver_grams_by_slotable)
 	SetHandedAt(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time)
+	SetLengthBySlot(value HandedOver_length_by_slotable)
 	SetMode(value HandedOver_HandedOver_modeable)
 	SetName(value *string)
 	SetOptionsTaken(value *bool)
 	SetPlateId(value HandedOver_HandedOver_plate_idable)
 	SetPrinter(value *string)
 	SetRemoteName(value *string)
+	SetSlicedLibraryFileId(value HandedOver_HandedOver_sliced_library_file_idable)
+	SetSubtaskName(value HandedOver_HandedOver_subtask_nameable)
 	SetWarnings(value []FilamentWarningable)
 }
