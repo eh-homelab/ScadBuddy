@@ -14,11 +14,11 @@ import { useStartableFlows } from '../../flows/useStartableFlows'
  * names a place is a place's tag; a spool's own page can still bind it.
  *
  * #9833 — under it, the flows whose inputs take the thing (`FlowsForScan`), once they are read
- * (`useStartableFlows`, one read shared by the cards of a scan session, #9846). `page` makes its
+ * (`useStartableFlows`, one read shared by the cards of a scan session until a flow changes, #9846, #9850). `page` makes its
  * heading the page's `<h1>`, which names the tab.
  */
 export function CodeCard({ resolved, page = false }: { resolved: Resolved; page?: boolean }) {
-  const flows = useStartableFlows()
+  const flows = useStartableFlows(resolved.code)
   const name = codeLabel(resolved)
   const Heading = page ? 'h1' : 'h2'
   return (

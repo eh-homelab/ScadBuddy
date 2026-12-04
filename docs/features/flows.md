@@ -422,8 +422,11 @@ Start run does, with the same access rules.
 
 `GET /api/v1/workflows` lists the flows without their inputs schemas, so the offer reads each
 listed flow's version by id (`GET /api/v1/workflows/{id}`), `FLOW_READS_AT_ONCE` at a time.
-Every card and the code page share one such read for `FLOWS_FRESH_MS`
-(`frontend/src/lib/flowsForSubject.ts` `readStartableFlows`, #9846). A task's scan field answers its
+The cards and the code page share one such read (`frontend/src/lib/flowsForSubject.ts`
+`readStartableFlows`, #9846). A finished read serves the next scans for at most `FLOWS_FRESH_MS`,
+and only while the realtime socket is live: a signal on the `flows` topic (a flow registered,
+restored, renamed, archived or deleted) drops it, so the next scan reads the flows again (#9850).
+A read whose list or any flow failed to read is not kept. A task's scan field answers its
 task, so it offers no flow.
 
 ## Decisions on an outward call
