@@ -120,8 +120,12 @@ function useRunEnd(
  *
  * The assistant's import (`InvoiceImport`) shows alone for a photo, and beside this one for a
  * PDF, except while a run is live. While a session of it holds the import, "Import" is hidden.
+ *
+ * `unsaved` is true while the page holds edits it has not saved: "Import" is off until they are
+ * saved, so the run reads the lines on screen and the page's late save cannot write over the
+ * lines the run writes.
  */
-export function InvoiceFlowImport({ invoice, onChanged }: { invoice: Invoice; onChanged: () => void }) {
+export function InvoiceFlowImport({ invoice, onChanged, unsaved = false }: { invoice: Invoice; onChanged: () => void; unsaved?: boolean }) {
   const opener = useAssistantOpener()
   const pdf = invoice.status === 'draft' && invoice.file?.media_type.toLowerCase() === 'application/pdf'
   const flows = useAsync(() => (pdf ? api.listFlows() : Promise.resolve([])), [pdf], pdf ? [FLOWS_TOPIC] : [])
@@ -211,7 +215,7 @@ export function InvoiceFlowImport({ invoice, onChanged }: { invoice: Invoice; on
     <>
       {live && <RunningRun view={view} />}
       {showImport && (
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void start()}>
+        <Button type="button" variant="outline" size="sm" disabled={busy || unsaved} onClick={() => void start()}>
           <FileInputIcon aria-hidden />
           {busy ? 'Starting the import…' : 'Import'}
         </Button>

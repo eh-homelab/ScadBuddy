@@ -16,15 +16,16 @@ const PHOTO = { name: 'receipt.png', media_type: 'image/png', size: 10 }
 const draft = { id: INVOICE.DRAFT_A, status: 'draft' as const, file: PDF as typeof PDF | null, import_run_id: null as string | null }
 const START = `/api/v1/workflows/${INVOICE_IMPORT_FLOW_ID}/runs`
 
-function render(invoice: Parameters<typeof InvoiceFlowImport>[0]['invoice'] = draft) {
+function render(invoice: Parameters<typeof InvoiceFlowImport>[0]['invoice'] = draft, unsaved = false) {
   const onChanged = vi.fn()
   const opener = { openSession: vi.fn() }
-  const view = renderPage(
+  const page = (held: boolean) => (
     <AssistantOpenerContext.Provider value={opener}>
-      <InvoiceFlowImport invoice={invoice} onChanged={onChanged} />
-    </AssistantOpenerContext.Provider>,
+      <InvoiceFlowImport invoice={invoice} onChanged={onChanged} unsaved={held} />
+    </AssistantOpenerContext.Provider>
   )
-  return { ...view, onChanged, opener }
+  const view = renderPage(page(unsaved))
+  return { ...view, onChanged, opener, saved: () => view.rerender(page(false)) }
 }
 
 /**
@@ -101,6 +102,18 @@ const starts = () => flowRequests().filter((one) => one.path === START)
 const importButton = () => screen.findByRole('button', { name: 'Import' })
 
 describe('InvoiceFlowImport', () => {
+  it('holds Import while the page has edits it has not saved, so the run reads the saved lines', async () => {
+    // The e2e on the invoice page clicked Import inside the lines' save delay: the save went out
+    // after the run started, and "Open the run" then met the page's leave guard.
+    runs('run-new', { 'run-new': runView('run-new', 'running') })
+    const { user, saved } = render(draft, true)
+    expect(await importButton()).toBeDisabled()
+    saved()
+    expect(await importButton()).toBeEnabled()
+    await user.click(await importButton())
+    expect(await screen.findByText('Import running')).toBeInTheDocument()
+  })
+
   it('shows Import for a draft with a PDF', async () => {
     const { rerender } = render()
     expect(await importButton()).toBeEnabled()

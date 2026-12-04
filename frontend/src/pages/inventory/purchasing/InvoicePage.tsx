@@ -506,7 +506,7 @@ export function InvoicePage() {
         </div>
         {draft && (
           <>
-            <InvoiceFlowImport key={invoice.id} invoice={invoice} onChanged={reload} />
+            <InvoiceFlowImport key={invoice.id} invoice={invoice} onChanged={reload} unsaved={dirty || headerSaves > 0} />
             <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setAsking('delete')}>
               Delete draft
             </Button>
