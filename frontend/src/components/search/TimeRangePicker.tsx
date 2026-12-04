@@ -184,8 +184,11 @@ export function TimeRangePicker({
   const quick = [...(anyTime ? [{ ...ANY_TIME, label: 'Any time' }] : []), ...QUICK_RANGES].filter((q) =>
     q.label.toLowerCase().includes(needle),
   )
-  const sides = resolveOpenRange(value, new Date())
+  const now = new Date()
+  const sides = resolveOpenRange(value, now)
   const movable = !anyTime || (sides.from !== null && sides.to !== null)
+  // As Grafana: a range that already ends at now has nothing later to show.
+  const atNow = sides.to !== null && sides.to.getTime() >= now.getTime()
 
   return (
     <div className="inline-flex items-center gap-1">
@@ -274,7 +277,7 @@ export function TimeRangePicker({
       <Button type="button" variant="outline" size="icon-sm" aria-label="Earlier" onClick={() => onChange(shiftRange(value, -1, new Date()))}>
         <ChevronLeftIcon />
       </Button>
-      <Button type="button" variant="outline" size="icon-sm" aria-label="Later" onClick={() => onChange(shiftRange(value, 1, new Date()))}>
+      <Button type="button" variant="outline" size="icon-sm" aria-label="Later" disabled={atNow} title={atNow ? 'The range already ends at now' : undefined} onClick={() => onChange(shiftRange(value, 1, new Date()))}>
         <ChevronRightIcon />
       </Button>
       <Button type="button" variant="outline" size="icon-sm" aria-label="Zoom out" onClick={() => onChange(zoomOut(value, new Date()))}>

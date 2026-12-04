@@ -59,7 +59,11 @@ export function orderOfOperation(row: Activity): OrderRef | null {
   return orderId ? { orderId, itemId: refText(item) } : null
 }
 
-/** An operation row's list picture: the asset's stored image, read with no fetch of its record. */
+/**
+ * An operation row's list picture: the asset's stored image, read with no fetch of its record.
+ * A print archive has none here: its thumbnail route asks Bambuddy, so the list shows the
+ * kind's icon and only the drawer (`ArchiveAsset`) reads the archive.
+ */
 export function operationThumbnail(row: Activity): string | null {
   const subject = subjectOfOperation(row)
   if (!subject) return null
@@ -68,8 +72,6 @@ export function operationThumbnail(row: Activity): string | null {
       return api.outputThumbnailUrl(subject.id)
     case 'library':
       return api.libraryThumbnailUrl(subject.id)
-    case 'archive':
-      return api.farmArchiveThumbnailUrl(subject.id)
     case 'model':
       return api.modelThumbnailUrl({ slug: subject.slug })
     default:

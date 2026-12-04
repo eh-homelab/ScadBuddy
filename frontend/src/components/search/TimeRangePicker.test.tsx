@@ -72,6 +72,25 @@ describe('TimeRangePicker', () => {
     expect(onChange).toHaveBeenCalledWith(shiftRange(value, -1, new Date('2026-12-01T12:00:00Z')))
   })
 
+  it('turns Later off while the range ends at now or later', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
+    const { rerender } = render(<TimeRangePicker value={value} onChange={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Later' })).toBeDisabled()
+    rerender(<TimeRangePicker value={{ from: '2026-12-01T09:00:00Z', to: '2026-12-01T13:00:00Z' }} onChange={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Later' })).toBeDisabled()
+  })
+
+  it('shifts later from a range that ended before now', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
+    const onChange = vi.fn()
+    const past = { from: '2026-12-01T08:00:00Z', to: '2026-12-01T10:00:00Z' }
+    render(<TimeRangePicker value={past} onChange={onChange} />)
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole('button', { name: 'Later' }))
+    expect(onChange).toHaveBeenCalledWith({ from: '2026-12-01T10:00:00.000Z', to: 'now' })
+  })
+
   it('filters quick ranges', async () => {
     const { user } = await open()
     await user.type(screen.getByRole('searchbox', { name: 'Search quick ranges' }), '90')

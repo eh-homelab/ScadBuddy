@@ -3398,8 +3398,6 @@ export const api = {
     command<LibraryFolderDeleteResult>(`/print/library/folders/${folderId}/delete`, { method: 'POST' }),
 
   libraryThumbnailUrl: (fileId: number) => `${API_BASE}/print/library/${fileId}/thumbnail`,
-  /** A Bambuddy archive's thumbnail (`GET /farm/archives/{id}/thumbnail`). */
-  farmArchiveThumbnailUrl: (archiveId: number) => `${API_BASE}/farm/archives/${archiveId}/thumbnail`,
   /** #5321 — one library file by id, whatever its type, with its folder's path. */
   getLibraryFile: (fileId: number) => request<LibraryFileEntry>(`/print/library/${fileId}`),
   /** #6395 — a library file's associations, both ways, with the implied ones (`id` null). */
