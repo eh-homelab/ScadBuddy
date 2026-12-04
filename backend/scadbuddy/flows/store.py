@@ -77,8 +77,8 @@ _GRANT_USE = (
     "request_id, grant_id, run_id, fn, tool, input_hash, rule_index, prints, filament_g,"
     " session_id, narrowed_by, pins, created_at"
 )
-_RUN = (
-    "id, definition_id, version, name, status, waiting_on, steps, result, result_value,"
+_RUN_LISTED = (
+    "id, definition_id, version, name, status, waiting_on, steps, result,"
     " result_truncated, approval_timeout_s, commit, inputs, workflow_id, workflow_run_id,"
     " started_by, created_at, updated_at,"
     # The API's own record of what the run is linked to (#4252), beside the run's row.
@@ -87,6 +87,9 @@ _RUN = (
     " (SELECT l.order_id FROM workflow_run_links l WHERE l.run_id = workflow_runs.id)"
     " AS order_id"
 )
+#: A run's columns. `_list_runs` reads `_RUN_LISTED`, which leaves out `result_value`
+#: (up to `flow_models.RESULT_VALUE_MAX` bytes a run), so a list of runs answers it as None.
+_RUN = f"{_RUN_LISTED}, result_value"
 
 
 #: How long the row stays locked waiting for Temporal's Reset to answer. The operation
@@ -1351,7 +1354,7 @@ class FlowStore:
     ) -> list[Run]:
         with self._pool.connection() as conn:
             rows = conn.execute(
-                f"SELECT {_RUN} FROM workflow_runs"
+                f"SELECT {_RUN_LISTED} FROM workflow_runs"
                 " WHERE (%(definition)s::text IS NULL OR definition_id = %(definition)s)"
                 " AND (%(session)s::text IS NULL OR started_by ->> 'session' = %(session)s)"
                 " AND (%(order)s::text IS NULL OR id IN"

@@ -243,6 +243,28 @@ async def test_a_result_value_is_kept_with_its_result_and_capped(store: FlowStor
     assert over is not None and over.result_value is None
 
 
+async def test_a_list_of_runs_leaves_the_result_value_out_and_a_runs_read_keeps_it(
+    store: FlowStore,
+) -> None:
+    """The final review's M3: a list reads no `result_value` column."""
+    value = {"outcome": "confirmed", "lines": list(range(50))}
+    await started(store)
+    await store.project(
+        ProjectionWrite(
+            run_id="r1",
+            workflow_run_id="wr1",
+            status="succeeded",
+            result=f"result: {value!r}",
+            result_value=value,
+        )
+    )
+    [listed] = await store.list_runs()
+    assert listed.id == "r1" and listed.result == f"result: {value!r}"
+    assert listed.result_value is None
+    run = await store.get_run("r1")
+    assert run is not None and run.result_value == value
+
+
 async def test_a_reset_clears_the_result_value(store: FlowStore) -> None:
     await _history(store)
     await store.project(

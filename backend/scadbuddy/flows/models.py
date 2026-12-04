@@ -142,7 +142,8 @@ class Run(BaseModel):
     result: str | None = None
     #: The value a succeeded script ended with, when it encodes as JSON within
     #: `flow_models.RESULT_VALUE_MAX` (#8774 ruling T8-1); None otherwise. A page reads
-    #: this, never `result`'s text.
+    #: this, never `result`'s text. A list of runs (`GET /workflow-runs`) answers it as
+    #: None; a run's own read (`GET /workflow-runs/{id}`) holds it.
     result_value: Any | None = None
     result_truncated: bool = False
     #: Seconds an outward call of this run waits for a decision; 0 is never.

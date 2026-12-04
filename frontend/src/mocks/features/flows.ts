@@ -1113,7 +1113,8 @@ export const handlers = [
     const listed = runs.filter(
       (r) => (!session || r.started_by['session'] === session) && (!order || r.order_id === order),
     )
-    return HttpResponse.json(listed.map((r) => ({ ...r, display_name: detailsOf(r.name).display_name })))
+    // As the API's list: no run's `result_value` (`flows/store.py` `_RUN_LISTED`).
+    return HttpResponse.json(listed.map((r) => ({ ...r, result_value: null, display_name: detailsOf(r.name).display_name })))
   }),
   http.get('/api/v1/workflow-runs/:id', ({ params }) => {
     const found = view(String(params['id']))
