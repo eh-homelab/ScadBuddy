@@ -455,6 +455,10 @@ func TestAScanStoresThePhotoDecodesItAndResolvesEachCode(t *testing.T) {
 	if status != 200 || !bytes.Equal(image, body) || headers.Get("Content-Type") != "image/png" || headers.Get("X-Content-Type-Options") != "nosniff" {
 		t.Errorf("image %d %s", status, headers)
 	}
+	// Who may see a scan depends on the caller, so no cache keeps the photo (#9714).
+	if got := headers.Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("image Cache-Control %q", got)
+	}
 	// It lists, newest first, and reads alone.
 	status, list := h.json("GET", "/api/v1/scan/scans?limit=10", nil)
 	if status != 200 || len(list["scans"].([]any)) != 1 {
