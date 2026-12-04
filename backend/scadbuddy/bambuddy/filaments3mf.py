@@ -94,13 +94,20 @@ _X1_FAMILY = frozenset({"X1", "X1C", "X1E", "P1P", "P1S"})
 _PLATE_PREFIX = len("Metadata/plate_")
 _GCODE_SUFFIX = -len(".gcode")
 #: Moves when what is read from the same bytes changes, so an older cached read is not
-#: served.
-FILAMENTS_VERSION = 1
+#: served. 2: a plate's slots include its parts' feature filaments (#9680).
+FILAMENTS_VERSION = 2
 #: Parts that never print in their extruder's filament.
 _NO_FILAMENT = {"negative_part", "support_blocker", "support_enforcer"}
 #: Project settings naming a filament for supports: a slot they name may print on any
 #: plate. ``0`` is "the object's own".
 _SUPPORT_FILAMENTS = ("support_filament", "support_interface_filament")
+#: Settings naming a filament for one feature of a part (#9680). Bambu Studio adds each
+#: to the part's filaments: the part's own value, else its object's, else the project's
+#: when that names one of the file's filaments; a ``0`` at the part or object stops the
+#: lookup and adds nothing (``ModelVolume::get_extruders`` and
+#: ``GlobalFeatureFilaments::from_config``, ``src/libslic3r/Model.cpp`` at v02.09.02.62,
+#: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Model.cpp).
+_FEATURE_FILAMENTS = ("wall_filament", "sparse_infill_filament", "solid_infill_filament")
 _PAINT = PAINT_ATTRIBUTE.encode()
 _CHUNK = 1024 * 1024
 
@@ -379,6 +386,19 @@ def _painted(archive: zipfile.ZipFile, budget: ReadBudget) -> bool | None:
     return False
 
 
+def _project_features(settings: dict[str, Any]) -> dict[str, int | None]:
+    """The project's ``_FEATURE_FILAMENTS``, each ``None`` unless it names one of the
+    file's filaments (``filament_diameter``'s length, as Bambu Studio bounds it; any
+    positive slot when the file states no diameters)."""
+    diameters = settings.get("filament_diameter")
+    count = len(diameters) if isinstance(diameters, list) and diameters else None
+    found: dict[str, int | None] = {}
+    for key in _FEATURE_FILAMENTS:
+        slot = _number(_first(settings.get(key)))
+        found[key] = slot if slot and slot > 0 and (count is None or slot <= count) else None
+    return found
+
+
 def _plate_slots(
     archive: zipfile.ZipFile,
     config: ET.Element | None,
@@ -389,14 +409,24 @@ def _plate_slots(
         return None
     if _painted(archive, budget) is not False:
         return None
+    project = _project_features(settings)
     objects: dict[str, set[int]] = {}
     for obj in config.findall("object"):
-        own = _number(_metadata(obj).get("extruder")) or 1
+        meta = _metadata(obj)
+        own = _number(meta.get("extruder")) or 1
         slots = {own}
-        for part in obj.findall("part"):
-            if (part.get("subtype") or "normal_part") in _NO_FILAMENT:
-                continue
-            slots.add(_number(_metadata(part).get("extruder")) or own)
+        parts = [
+            _metadata(part)
+            for part in obj.findall("part")
+            if (part.get("subtype") or "normal_part") not in _NO_FILAMENT
+        ]
+        for part in parts or [{}]:
+            slots.add(_number(part.get("extruder")) or own)
+            for key in _FEATURE_FILAMENTS:
+                stated = part.get(key, meta.get(key))
+                slot = project[key] if stated is None else _number(stated)
+                if slot is not None and slot > 0:
+                    slots.add(slot)
         objects[obj.get("id", "")] = slots
     support: set[int] = set()
     for key in _SUPPORT_FILAMENTS:

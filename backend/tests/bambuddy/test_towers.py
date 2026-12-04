@@ -307,6 +307,79 @@ def test_each_plate_counts_the_filaments_it_prints_unless_it_is_painted(
     assert plate_filaments(b"not a 3MF") == {}
 
 
+def _two_plates(tmp_path: Path) -> bytes:
+    """Plate 1 prints slots 1 and 2; plate 2 one object, slot 3 alone."""
+    colours = ["#D3CFB5", "#27272C", "#FF0000"]
+    body = trimesh.creation.box(extents=(30, 30, 20))
+    eye = trimesh.creation.box(extents=(4, 4, 4))
+    plates = [
+        PlateParts(
+            (ColourPart(1, "Body", colours[0], body), ColourPart(2, "Eye", colours[1], eye)), (1, 2)
+        ),
+        PlateParts((ColourPart(1, "Body", colours[2], body),), (3,)),
+    ]
+    out = tmp_path / "two.3mf"
+    write_plates_3mf(plates, colours, out, thumbnails=None, plate=H2C)
+    return out.read_bytes()
+
+
+def _plate_two_states(payload: bytes, *, on_object: str = "", on_part: str = "") -> bytes:
+    """Plate 2's object, and its part, with ``on_object`` and ``on_part`` metadata."""
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        config = archive.read(MODEL_SETTINGS_NAME).decode()
+    name = '<metadata key="name" value="model (plate 2)"/>'
+    part = '<part id="3" subtype="normal_part">'
+    assert name in config and part in config
+    config = config.replace(name, name + on_object).replace(part, part + on_part)
+    return rezipped(payload, {MODEL_SETTINGS_NAME: config.encode()})
+
+
+def _meta(key: str, value: str) -> str:
+    return f'<metadata key="{key}" value="{value}"/>'
+
+
+def test_a_plate_counts_the_filaments_its_parts_print_features_with(tmp_path: Path) -> None:
+    """#9680: Bambu Studio adds each part's wall, sparse infill and solid infill
+    filament to the filaments its plate's tower is sized for
+    (``ModelVolume::get_extruders``, v02.09.02.62): the part's value, else its
+    object's, else the project's when it names one of the file's filaments. A ``0`` at
+    the part or the object keeps the part's own filament."""
+    payload = _two_plates(tmp_path)
+
+    on_object = _plate_two_states(payload, on_object=_meta("wall_filament", "1"))
+    on_part = _plate_two_states(payload, on_part=_meta("sparse_infill_filament", "2"))
+    project = _stated(payload, solid_infill_filament=["1"])
+    kept = _plate_two_states(
+        project,
+        on_object=_meta("solid_infill_filament", "2"),
+        on_part=_meta("solid_infill_filament", "0"),
+    )
+
+    assert plate_filaments(on_object) == {1: 2, 2: 2}
+    assert plate_filaments(on_part) == {1: 2, 2: 2}
+    assert plate_filaments(project) == {1: 2, 2: 2}
+    assert plate_filaments(kept) == {1: 2, 2: 1}
+    assert plate_filaments(_stated(payload, wall_filament="4")) == {1: 2, 2: 1}
+
+
+def test_a_plates_tower_is_sized_for_its_objects_wall_filament(tmp_path: Path) -> None:
+    """#9680: a plate printing slot 3, whose object sets ``wall_filament`` to slot 1,
+    prints two filaments, so its tower is judged at the two-filament size. (290, 150)
+    holds the one-filament tower within the right nozzle's reach and not the larger
+    two-filament one."""
+    payload = _stated(
+        _two_plates(tmp_path), wipe_tower_x=["160", "290"], wipe_tower_y=["140", "150"]
+    )
+    walls = _plate_two_states(payload, on_object=_meta("wall_filament", "1"))
+    one = TowerSettings(filaments=1)
+    two = TowerSettings(filaments=2)
+    assert tower_reaches((290.0, 150.0), H2C, 20.0, one)
+    assert not tower_reaches((290.0, 150.0), H2C, 20.0, two)
+
+    assert _towers(towers_within_reach(payload, H2C))[1] == (290.0, 150.0)
+    assert _towers(towers_within_reach(walls, H2C))[1] != (290.0, 150.0)
+
+
 def _clear_of_its_objects(
     payload: bytes,
     corner: tuple[float, float],
