@@ -14,6 +14,7 @@ import { HttpResponse, http } from 'msw'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { renderPage } from '../../test/utils'
 import { LOCATION_WAIT_MS, READ_PHOTO_WAIT_MS } from '../../components/filament/scan/scanCamera'
+import { LIST_POLL_MS } from '../../components/devices/useDevices'
 import { ScanPage } from './ScanPage'
 
 const open = () => renderPage(<ScanPage />, { route: '/scan', path: '/scan' })
@@ -1254,12 +1255,16 @@ describe('one way on for every reader (#9825)', () => {
   })
 
   describe('the primary way', () => {
+    /** A way's block (`phone` or `camera`), which stays at one place in the tree; `data-place` says where CSS draws it (#9836). */
+    const way = (name: 'phone' | 'camera') => screen.getByTestId(`scan-way-${name}`)
+
     it('puts a callable phone first, the camera among the other ways, and the Web NFC set-up under Help', async () => {
       const { user } = open()
-      const primary = screen.getByTestId('scan-primary')
-      expect(await within(primary).findByRole('region', { name: 'Use my phone' })).toBeInTheDocument()
-      const others = screen.getByRole('region', { name: 'Other ways to scan' })
-      expect(within(others).getByRole('button', { name: 'Start camera' })).toBeInTheDocument()
+      expect(await within(way('phone')).findByRole('region', { name: 'Use my phone' })).toBeInTheDocument()
+      expect(way('phone')).toHaveAttribute('data-place', 'primary')
+      expect(screen.getByRole('heading', { name: 'Other ways to scan' })).toBeInTheDocument()
+      expect(way('camera')).toHaveAttribute('data-place', 'other')
+      expect(within(way('camera')).getByRole('button', { name: 'Start camera' })).toBeInTheDocument()
       const help = screen.getByRole('button', { name: 'Help' })
       expect(help).toHaveAttribute('aria-expanded', 'false')
       expect(screen.queryByRole('region', { name: 'Turn NFC on' })).not.toBeInTheDocument()
@@ -1272,9 +1277,57 @@ describe('one way on for every reader (#9825)', () => {
     it('puts the camera first with no callable phone and no Web NFC, and the phone among the other ways', async () => {
       setDevices([OLD_PHONE])
       open()
-      const others = await screen.findByRole('region', { name: 'Other ways to scan' })
-      expect(await within(others).findByRole('region', { name: 'Use my phone' })).toBeInTheDocument()
-      expect(within(screen.getByTestId('scan-primary')).getByRole('button', { name: 'Start camera' })).toBeInTheDocument()
+      expect(await within(way('phone')).findByRole('region', { name: 'Use my phone' })).toBeInTheDocument()
+      expect(way('phone')).toHaveAttribute('data-place', 'other')
+      expect(screen.getByRole('heading', { name: 'Other ways to scan' })).toBeInTheDocument()
+      expect(way('camera')).toHaveAttribute('data-place', 'primary')
+      expect(within(way('camera')).getByRole('button', { name: 'Start camera' })).toBeInTheDocument()
+    })
+
+    describe('when the phones change while a way is in use (#9836)', () => {
+      beforeEach(() => {
+        // Only the phone list's poll is faked: the call's events and the requests keep real time.
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      })
+      afterEach(() => {
+        vi.useRealTimers()
+      })
+      /** The phone stops being callable, and the page's next poll of the list sees it. */
+      const phoneLeaves = async () => {
+        setDevices([OLD_PHONE])
+        await act(() => vi.advanceTimersByTimeAsync(LIST_POLL_MS))
+        expect(await screen.findByRole('button', { name: 'Pair a phone' })).toBeInTheDocument()
+        expect(way('phone')).toHaveAttribute('data-place', 'other')
+        expect(way('camera')).toHaveAttribute('data-place', 'primary')
+      }
+
+      it("keeps the phone's read on screen when the phone stops being callable", async () => {
+        const { user } = open()
+        await user.click(await screen.findByRole('button', { name: 'Read a tag' }))
+        expect(await screen.findByText('No spool holds this tag.')).toBeInTheDocument()
+        await phoneLeaves()
+        expect(screen.getByText('No spool holds this tag.')).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: 'Bind to a spool' })).toBeInTheDocument()
+      })
+
+      it("keeps the phone's open call when the phone stops being callable, and shows its read", async () => {
+        setStepMs(300)
+        const cancels: string[] = []
+        const count = ({ request }: { request: Request }) => {
+          if (request.method === 'POST' && request.url.endsWith('/cancel')) cancels.push(request.url)
+        }
+        server.events.on('request:start', count)
+        try {
+          const { user } = open()
+          await user.click(await screen.findByRole('button', { name: 'Read a tag' }))
+          await screen.findByText('Hold the tag to the back of the phone.')
+          await phoneLeaves()
+          expect(await screen.findByText('No spool holds this tag.', {}, { timeout: 5_000 })).toBeInTheDocument()
+          expect(cancels).toEqual([])
+        } finally {
+          server.events.removeListener('request:start', count)
+        }
+      })
     })
 
     it('fills the Scan button when Web NFC is the way that works here', async () => {
@@ -1284,7 +1337,8 @@ describe('one way on for every reader (#9825)', () => {
         open()
         await screen.findByRole('region', { name: 'Use my phone' })
         expect(screen.getByRole('button', { name: 'Scan' })).toHaveClass('bg-primary')
-        expect(within(screen.getByRole('region', { name: 'Other ways to scan' })).getByRole('button', { name: 'Start camera' })).toBeInTheDocument()
+        expect(way('camera')).toHaveAttribute('data-place', 'other')
+        expect(way('phone')).toHaveAttribute('data-place', 'other')
       } finally {
         stub.restore()
       }

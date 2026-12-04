@@ -5,7 +5,7 @@ import { OLD_PHONE, PHONE, setDevices, setStepMs } from '../../mocks/features/de
 import { server } from '../../mocks/server'
 import { resetRealtime } from '../../lib/realtime'
 import { renderPage } from '../../test/utils'
-import { PHONE_METHODS, usePhones } from './phoneReads'
+import { NO_TAG_UID, PHONE_METHODS, usePhones } from './phoneReads'
 import { UseMyPhone } from './UseMyPhone'
 import { LIST_POLL_MS, PAIRING_POLL_MS } from './useDevices'
 
@@ -125,6 +125,17 @@ it('says so when the phone finishes without a stored read', async () => {
   const { user } = renderPage(<Phone />)
   await user.click(await screen.findByRole('button', { name: 'Scan a code' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('The phone finished but stored no read, so there is nothing to open. Try again.')
+})
+
+it('offers no bind for a new tag the read names no UID for, and says to read it again (#9836)', async () => {
+  setStepMs(10)
+  server.use(http.post('*/api/v1/filament/tags/reads', () => HttpResponse.json({ next: 'bind_or_create', spool: null, resolved: null, tag: null, decoded: null, draft: null })))
+  const { user } = renderPage(<Phone />)
+  await user.click(await screen.findByRole('button', { name: 'Read a tag' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(NO_TAG_UID)
+  expect(NO_TAG_UID).toMatch(/Read the tag again\.$/)
+  expect(screen.queryByRole('heading', { name: 'Bind to a spool' })).toBeNull()
+  expect(screen.queryByText('No spool holds this tag.')).toBeNull()
 })
 
 it('says why the code decoder read nothing', async () => {

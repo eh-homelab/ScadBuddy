@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../mocks/server'
 import { PHONE, setStepMs } from '../../mocks/features/devices'
+import { NO_TAG_UID } from '../devices/phoneReads'
 import { queueScanCodes } from '../../mocks/features/scan'
 import { resetRealtime } from '../../lib/realtime'
 import { seedEntityProperties } from '../../mocks/features/entities'
@@ -665,6 +666,18 @@ describe('the scan button with a paired phone (#9030)', () => {
     await user.click(screen.getByRole('button', { name: 'Scan' }))
     await user.click(await screen.findByRole('button', { name: 'Tap on my phone' }))
     expect(await screen.findByText('This tag is not on a spool yet.')).toBeInTheDocument()
+    expect(box()).toHaveValue('')
+  })
+
+  it('offers no new spool for a tag the phone taps whose read names no UID, and says to read it again (#9836)', async () => {
+    server.use(
+      http.post('/api/v1/filament/tags/reads', () => HttpResponse.json({ next: 'bind_or_create', spool: null, resolved: null, tag: null, decoded: null, draft: null })),
+    )
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await user.click(await screen.findByRole('button', { name: 'Tap on my phone' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(NO_TAG_UID)
+    expect(screen.queryByText('This tag is not on a spool yet.')).toBeNull()
     expect(box()).toHaveValue('')
   })
 
