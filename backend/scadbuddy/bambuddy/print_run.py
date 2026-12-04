@@ -14,7 +14,7 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -185,7 +185,7 @@ from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import span, traced_thread
 from scadbuddy.crud.client import CrudUnavailableError
-from scadbuddy.filament.models import EffectivePreset, HeldTrays, Spool, TrayView
+from scadbuddy.filament.models import EffectivePreset, HeldSpool, HeldTrays, TrayView
 from scadbuddy.filament.unknown_tray_rows import (
     UNKNOWN_SPOOL_LOADED,
     UnknownSpoolReads,
@@ -2498,13 +2498,13 @@ def _rack_option(candidate: RackCandidate) -> RackOption:
     )
 
 
-def _untyped(spool: Spool) -> bool:
+def _untyped(spool: HeldSpool) -> bool:
     """A spool with no type: its material name is missing or blank (R-6876-6)."""
-    return not (spool.names.material or "").strip()
+    return not (spool.material or "").strip()
 
 
-def _spool_material(spool: Spool) -> str:
-    material, subtype = spool.names.material or "", spool.names.subtype
+def _spool_material(spool: HeldSpool) -> str:
+    material, subtype = spool.material or "", spool.subtype
     return f"{material}-{subtype}" if subtype else material
 
 
@@ -2513,25 +2513,44 @@ def _chosen_spools(
     inventory: Inventory | None,
     held: TrayView | None,
     printer_id: int,
-) -> dict[int, Spool | None]:
+) -> dict[int, HeldSpool | None]:
     """The SB spool each slot's id names (#6872): a positive id is an SB number; a
     negative one is a tray chosen for itself (:func:`~scadbuddy.bambuddy.trays.tray_spool_id`),
     which names the SB spool in that tray: ``held``'s on a native check, else the
-    inventory row Bambuddy's printer ``printer_id`` holds there."""
-    by_number = {row.spool.number: row.spool for row in inventory or []}
-    by_tray: dict[tuple[int, int], Spool] = {
-        (row.loaded.ams_id, row.loaded.tray_id): row.spool
+    inventory row Bambuddy's printer ``printer_id`` holds there. An SB number is found
+    wherever the check read that spool (#9443): the inventory, and on a native check
+    ``held``'s trays, its shelf and the spools no tray of this printer holds."""
+    by_number: dict[int, HeldSpool] = {}
+    for spool in _spools_read(inventory, held):
+        by_number.setdefault(spool.number, spool)
+    by_tray: dict[tuple[int, int], HeldSpool] = {
+        (row.loaded.ams_id, row.loaded.tray_id): HeldSpool.of(row.spool)
         for row in inventory or []
         if row.loaded is not None and row.loaded.bambuddy_printer_id == printer_id
     }
     for holder in held.trays if held is not None else []:
         if holder.spool is not None:
-            by_tray[(holder.ams_id, holder.tray_id)] = holder.spool
-    found: dict[int, Spool | None] = {}
+            by_tray[(holder.ams_id, holder.tray_id)] = HeldSpool.of(holder.spool)
+    found: dict[int, HeldSpool | None] = {}
     for slot in slots:
         where = tray_of_spool_id(slot.spool_id)
         found[slot.slot_id] = by_number.get(slot.spool_id) if where is None else by_tray.get(where)
     return found
+
+
+def _spools_read(inventory: Inventory | None, held: TrayView | None) -> Iterator[HeldSpool]:
+    """Every SB spool the check read, as the Glow test reads it."""
+    for row in inventory or []:
+        yield HeldSpool.of(row.spool)
+    if held is None:
+        return
+    for holder in held.trays:
+        if holder.spool is not None:
+            yield HeldSpool.of(holder.spool)
+    for spool in held.shelf:
+        yield HeldSpool.of(spool)
+    for other in held.others:
+        yield other.spool
 
 
 def _unchecked_view(
@@ -2611,7 +2630,7 @@ async def rack_preview(
                 for slot in nozzle_plan.slots
                 if slot.side == rack_letter and slot.slot_id not in planned
             ]
-        first = known[0].effective.rgba if known else None
+        first = known[0].rgba if known else None
         group = RackGroup(
             group_id=0,
             nozzle_diameter=request.choices.nozzles[0].size,
@@ -2623,8 +2642,8 @@ async def rack_preview(
                 dict.fromkeys(_spool_material(spool) for spool in known if not _untyped(spool))
             ),
             abrasive=any(
-                abrasive_type(f"{spool.names.material or ''} {spool.names.subtype or ''}")
-                or glow(spool.names.material or "", spool.names.subtype)
+                abrasive_type(f"{spool.material or ''} {spool.subtype or ''}")
+                or glow(spool.material or "", spool.subtype)
                 for spool in known
             ),
             glow_unchecked=bool(unchecked),
