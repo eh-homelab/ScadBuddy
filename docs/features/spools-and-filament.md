@@ -1539,7 +1539,11 @@ does not reach it on its own.
   box's own page. "Inside" offers no place under the place itself, no archived place and no
   printer's place. A printer's own place changes only where it stands and its note, an AMS
   unit its name and its note, and a tray nothing: the printer names and places those. The
-  API's refusal shows in the form, with its own text. `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
+  API's refusal shows in the form, with its own text. The Locations tab adds and changes a
+  place with the same editor and the same rules (#9830,
+  `frontend/src/components/filament/LocationEditor.tsx`, rules in `locationRules.ts`). A save
+  sends only the fields that changed; an untouched form sends nothing, and a label or note
+  stored with spaces around it is saved without them (#9839). `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
   and `kind_ids` (#7169), after the spools and places. A spool type's, an item's and a kind's
   label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`), its name and the QR
   `<base>/x/<code>`. A type's name is its code and colour name, as `GET /api/v1/codes/{code}`
@@ -1673,6 +1677,7 @@ does not reach it on its own.
   `presetMemory.test.ts` (mocks `frontend/src/mocks/features/printerAmsSlots.ts`), and the e2e
   `frontend/e2e/printers-page.spec.ts`,
   and the AMS unit place's rename in `frontend/src/pages/filament/LocationsTab.test.tsx`;
+  the place editor's rules in `frontend/src/components/filament/locationRules.test.ts`;
   the #7151 operations in `components/filament/BulkBar.test.tsx`, `pages/filament/LocationPage.test.tsx`,
   `pages/filament/SpoolsTab.search.test.tsx` and `pages/filament/TagsTab.test.tsx`.
 - Agent: `agent/test/printerSlots.test.ts`, `agent/test/printerKProfiles.test.ts`.

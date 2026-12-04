@@ -6,6 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { LocationSensors } from './LocationSensors'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { EntityLink } from './EntityLink'
+import { roleOf } from './locationRules'
 
 export interface LocationTreeProps {
   nodes: LocationNode[]
@@ -62,8 +63,9 @@ function Place({ node, ...tree }: TreeProps & { node: LocationNode }) {
   // A tray is the printer's: the registry and Bambuddy name it, so it is not edited here.
   // An AMS unit's place (#7153, R-7153-8) is the one printer place a person renames here; its
   // Bambuddy label is set on the printer's card, and archiving it would only make a new one.
-  const unit = node.printer_id != null && node.ams_id != null && node.ams_id !== 255 && node.tray_id == null
-  const tray = node.printer_id != null && !unit
+  const role = roleOf(node)
+  const unit = role === 'unit'
+  const tray = role === 'printer' || role === 'tray'
   const archived = node.archived_at != null
   const spools = tree.spoolsAt.get(node.id) ?? []
   return (

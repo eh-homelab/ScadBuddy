@@ -342,6 +342,20 @@ describe('the location page · edit in place (#9827)', () => {
     }
   })
 
+  it('strips the spaces around a stored note when saved untouched (#9839)', async () => {
+    const found = await getLocation(L.SHELF_A)
+    server.use(http.get('*/api/v1/filament/locations/:id', () => HttpResponse.json({ ...found, note: ' x ', identifier: null })))
+    const watch = patches()
+    try {
+      const { user, form } = await edit(L.SHELF_A)
+      await user.click(within(form).getByRole('button', { name: 'Save details' }))
+      await waitFor(() => expect(screen.queryByRole('form', { name: 'Place details' })).toBeNull())
+      expect(await watch.sent()).toEqual([{ note: 'x' }])
+    } finally {
+      watch.stop()
+    }
+  })
+
   it('renames an AMS unit, and leaves a tray read only', async () => {
     const { form } = await edit(L.AMS_A)
     expect(within(form).getByLabelText('Name')).toHaveValue('H2C AMS-A')
