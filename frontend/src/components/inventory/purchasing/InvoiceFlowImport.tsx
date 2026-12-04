@@ -29,6 +29,19 @@ const ASSISTANT_REASONS: Record<string, string> = {
   supplier_mismatch: "the PDF names another supplier than the draft, and you kept the draft's",
   supplier_not_found: "the PDF's supplier is not in your suppliers",
   no_item_kind: 'no item kind takes its parts',
+  too_many_pages: 'the PDF has more pages than the reader takes',
+  too_much_text: 'the PDF has more text than the reader takes',
+  unreadable: 'the PDF could not be read',
+  file_changed: "the invoice's file changed while it was read",
+  store_not_s3: "this server's file store cannot hand the file to the reader",
+  invoice_files_unserved: 'this server does not hand invoice files to the reader yet',
+  temporal_timeout: 'reading the PDF took too long',
+  invoice_file_not_found: 'the invoice has no file to read',
+  proposal_not_configured: 'the import is not set up on this server',
+  // The tool's 404 with no code: core does not serve the proposal yet (`agent/src/tools/purchasing.ts` `proposalOk`).
+  proposal_unserved: 'the import is not set up on this server',
+  colour_table_missing: 'this server has no Bambu colour table to name the colours',
+  invoice_confirmed: 'the invoice is confirmed already',
 }
 
 /** A run by id; `null` when no run has it (the id is a session's, or the run is gone). */

@@ -94,15 +94,24 @@ const zeroCost = z
 
 /**
  * The proposal route is Go's (#8774). Until core serves the area `invoice-proposals`, the path goes
- * on to Python, which answers a 404 with no `code`; each refusal of Go's has one.
+ * on to Python, which answers a 404 with no `code`; each refusal of Go's has one. That 404 is
+ * `PROPOSAL_UNSERVED`, written `(HTTP 404, proposal_unserved)` as a code of Go's is, so the
+ * invoice-import flow ends `assistant` with that reason and the invoice page says why.
  */
+const PROPOSAL_UNSERVED = 'proposal_unserved'
+
 async function proposalOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
   const result = await pending
   const status = result.response.status
   const problem = result.error as { code?: unknown; detail?: unknown } | undefined
   const code = problem?.code
   if (status === 404 && typeof code !== 'string') {
-    throw new ToolError('this server does not serve the invoice proposal yet (core area invoice-proposals)', status)
+    throw new ToolError(
+      `${what} failed (HTTP ${status}, ${PROPOSAL_UNSERVED}): this server does not serve the invoice proposal yet (core area invoice-proposals)`,
+      status,
+      undefined,
+      PROPOSAL_UNSERVED,
+    )
   }
   if (!result.response.ok && typeof code === 'string') {
     // The detail is the backend's text, so it is untrusted; the code is the ToolError's `problem`.

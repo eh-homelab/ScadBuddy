@@ -299,23 +299,45 @@ GIFT = {"worth": "15.99", "cost_per_kg": "15.99"}
 
 
 def test_an_unread_proposal_ends_for_the_assistant() -> None:
-    """Review focus 1: a scan with no text."""
+    """Review focus 1: a scan with no text. Ruling T10-1: the run claims the import before
+    it reads the proposal, so the draft's `import_run_id` names a run that ends `assistant`
+    too, and the page explains that end after a reload."""
     unread = {"outcome": "unread", "reason": "no_text", "detail": "no page has text", "lines": []}
     host = _Host(invoice_proposal=[unread])
     out = host.run()
     assert out["outcome"] == "assistant" and out["reason"] == "no_text"
     assert out["lines"] == []
-    assert "invoice_upsert" not in host.names() and "invoice_import_claim" not in host.names()
+    assert host.names() == ["invoice_get", "invoice_import_claim", "invoice_proposal"]
 
 
 def test_a_refused_proposal_ends_for_the_assistant_with_its_code() -> None:
-    pending = _failure("read the proposal of invoice x failed (HTTP 503, proposal_pending): {}")
     missing = _failure("read the proposal of invoice x failed (HTTP 503, colour_table_missing): {}")
-    host = _Host(invoice_proposal=[pending, missing])
+    host = _Host(invoice_proposal=[missing])
     out = host.run()
-    # A read still running is asked again; another refusal ends the run.
-    assert host.names().count("invoice_proposal") == 2
+    assert host.names().count("invoice_proposal") == 1
     assert out["outcome"] == "assistant" and out["reason"] == "colour_table_missing"
+
+
+def test_a_proposal_this_server_does_not_serve_names_its_own_reason() -> None:
+    """The final review's M1: until core serves `invoice-proposals`, the tool answers its
+    404 with the code `proposal_unserved` (`agent/src/tools/purchasing.ts` `proposalOk`),
+    never `proposal_failed`."""
+    off = _failure(
+        "read the proposal of invoice x failed (HTTP 404, proposal_unserved): this server"
+        " does not serve the invoice proposal yet (core area invoice-proposals)"
+    )
+    out = _Host(invoice_proposal=[off]).run()
+    assert out["outcome"] == "assistant" and out["reason"] == "proposal_unserved"
+
+
+def test_a_read_still_running_falls_back_after_one_proposal() -> None:
+    """The final review's M2: the tool's own tries already wait out a slow read, so the
+    script asks once and ends `assistant` with `proposal_pending`."""
+    pending = _failure("read the proposal of invoice x failed (HTTP 503, proposal_pending): {}")
+    host = _Host(invoice_proposal=[pending])
+    out = host.run()
+    assert host.names().count("invoice_proposal") == 1
+    assert out["outcome"] == "assistant" and out["reason"] == "proposal_pending"
 
 
 def test_a_confirmed_invoice_ends_confirmed_with_no_write() -> None:
@@ -376,7 +398,7 @@ def test_a_live_import_ends_import_running_with_the_holder(
     out = host.run()
     assert out["outcome"] == "import_running"
     assert (out["run_id"], out["session_id"]) == (run_id, session_id)
-    assert "invoice_upsert" not in host.names()
+    assert "invoice_upsert" not in host.names() and "invoice_proposal" not in host.names()
 
 
 def test_a_session_the_run_cannot_see_ends_import_running_with_no_holder_id() -> None:
@@ -408,11 +430,11 @@ def test_a_claim_that_answered_still_running_waits_then_claims_again() -> None:
     out = host.run()
     assert host.names()[:7] == [
         "invoice_get",
+        "invoice_import_claim",
+        "inventory_operation_get",
+        "inventory_operation_get",
+        "invoice_import_claim",
         "invoice_proposal",
-        "invoice_import_claim",
-        "inventory_operation_get",
-        "inventory_operation_get",
-        "invoice_import_claim",
         "supplier_list",
     ]
     assert host.args("inventory_operation_get") == [{"operation_id": "op-claim"}] * 2
@@ -595,8 +617,8 @@ def test_an_unknown_colour_asks_then_proposes_again() -> None:
     assert context is not None and "35501" in context[0]["text"]
     assert host.names()[:4] == [
         "invoice_get",
-        "invoice_proposal",
         "invoice_import_claim",
+        "invoice_proposal",
         "supplier_list",
     ]
     proposals = host.args("invoice_proposal")
@@ -787,6 +809,19 @@ def test_a_confirm_with_no_answer_that_did_not_land_leaves_a_draft() -> None:
     lost = _failure(f"confirm invoice {INVOICE} failed: the agent did not answer in time")
     host = _Host([COLOUR, TAKE, GIFT, {"confirm": True}], invoice_confirm=[lost])
     host.replies["invoice_get"] = [host.invoice, host.invoice]
+    out = host.run()
+    assert out["outcome"] == "left_as_draft"
+    assert "did not answer" in out["reason"]
+    assert host.names().count("invoice_get") == 2
+    assert len(host.args("invoice_confirm")) == 1
+
+
+def test_a_confirm_with_no_answer_whose_read_fails_leaves_a_draft() -> None:
+    """The final review's Task 7 follow-up: the read after a confirm with no answer fails
+    too; the run ends `left_as_draft` with the confirm's failure, never an error."""
+    lost = _failure(f"confirm invoice {INVOICE} failed: the agent did not answer in time")
+    host = _Host([COLOUR, TAKE, GIFT, {"confirm": True}], invoice_confirm=[lost])
+    host.replies["invoice_get"] = [host.invoice, _failure("read invoice failed: no answer")]
     out = host.run()
     assert out["outcome"] == "left_as_draft"
     assert "did not answer" in out["reason"]

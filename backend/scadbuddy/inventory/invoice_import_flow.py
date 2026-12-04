@@ -1,8 +1,8 @@
 """The built-in `invoice-import` flow (#8774): a draft invoice filled from its PDF.
 
 The inventory component registers it at start through `flows/builtin.py` `ensure_builtin`.
-Its script reads the invoice's proposal (core's `invoice_proposal` tool, which writes
-nothing), claims the import for its run (`invoice_import_claim`), asks a person only where a
+Its script claims the import for its run (`invoice_import_claim`), reads the invoice's
+proposal (core's `invoice_proposal` tool, which writes nothing), asks a person only where a
 choice exists (`prompt`), writes the draft's header and lines with `invoice_upsert`, and
 confirms after one confirm task. A file no parser reads ends the run `assistant`.
 
@@ -53,8 +53,11 @@ POLL_MAX_S = 30
 POLL_READS = 120
 #: How many claims, when a claim's own write answered 202.
 CLAIM_TRIES = 5
-#: How many proposals, when the text read did not answer in time (`proposal_pending`).
-PROPOSAL_TRIES = 3
+#: How many proposals, when the text read did not answer in time (`proposal_pending`). One:
+#: the tool call already tries a read that is still running again (`flow_tools.py`, a read
+#: tool's attempts, each at most `_TOOL_TIMEOUT`), so a slow read ends `assistant` within
+#: those tries.
+PROPOSAL_TRIES = 1
 #: The line kinds a part line may be.
 LINE_KINDS = ["stock", "expense", "asset"]
 #: The choice that keeps a line's proposed item.
@@ -690,8 +693,8 @@ async def settled(answer):
 
 
 async def propose(invoice_id, colours):
-    """The proposal, asked again while its text read is still running; any refusal as an
-    unread proposal with the refusal's code."""
+    """The proposal, asked up to `PROPOSAL_TRIES` times while its text read is still
+    running; any refusal as an unread proposal with the refusal's code."""
     args = {"invoice_id": invoice_id}
     if colours:
         args["colours"] = colours
@@ -736,16 +739,18 @@ async def main():
     if invoice["status"] == "confirmed":
         return result("confirmed", invoice_id, lines=invoice_lines(invoice.get("lines") or []))
 
-    proposal = await propose(invoice_id, None)
-    if proposal["outcome"] != "read":
-        return result("assistant", invoice_id, reason=proposal.get("reason") or "unread")
-
+    # The claim comes first (Ruling T10-1), so the draft's import_run_id names this run
+    # whatever its end, and the invoice page can explain an `assistant` end after a reload.
     held = await claim(invoice_id)
     if not held.get("claimed"):
         return result(
             "import_running", invoice_id, run_id=held.get("run_id"),
             session_id=held.get("session_id"),
         )
+
+    proposal = await propose(invoice_id, None)
+    if proposal["outcome"] != "read":
+        return result("assistant", invoice_id, reason=proposal.get("reason") or "unread")
 
     supplier_id = None
     named = proposal.get("supplier_name") or ""
@@ -881,7 +886,11 @@ async def main():
         if failure_status(err) is not None:
             return result("left_as_draft", invoice_id, reason=str(err), lines=written)
         # No answer: the confirm may have landed, so read the invoice rather than confirm again.
-        again = data(await tool("invoice_get", {"invoice_id": invoice_id}))
+        # A read that fails too leaves the draft, which the page then shows.
+        try:
+            again = data(await tool("invoice_get", {"invoice_id": invoice_id}))
+        except Exception:
+            return result("left_as_draft", invoice_id, reason=str(err), lines=written)
         if again.get("status") == "confirmed":
             return result("confirmed", invoice_id, lines=invoice_lines(again.get("lines") or []))
         return result("left_as_draft", invoice_id, reason=str(err), lines=written)

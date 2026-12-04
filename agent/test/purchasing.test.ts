@@ -656,6 +656,9 @@ describe('invoice proposal and import claim (#8774)', () => {
     const off = (await run(tool('invoice_proposal'), { invoice_id: INVOICE }, ctx()).catch((e: unknown) => e)) as ToolError
     expect(off).toBeInstanceOf(ToolError)
     expect(off.message).toContain('invoice-proposals')
+    // The code the flow script reads from `(HTTP <status>, <code>)`, so the page can say why.
+    expect(off.message).toContain('(HTTP 404, proposal_unserved)')
+    expect(off.problem).toBe('proposal_unserved')
     // Core's own refusals carry their code (Ruling T4-3): a confirmed invoice, a read still running, no invoice.
     for (const [status, code] of [
       [409, 'invoice_confirmed'],

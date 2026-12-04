@@ -273,15 +273,21 @@ flow `invoice-import` (`backend/scadbuddy/inventory/invoice_import_flow.py`) wit
 `invoice_confirm` for this invoice, one call. "Import with the assistant" stays beside it as
 the fallback. Both are hidden while a flow run or a session holds the import.
 
-1. **The read.** The flow calls `invoice_proposal`. Go's route `POST
+1. **The claim.** The flow calls `invoice_import_claim`, so no second import runs on the
+   draft. A live holder ends the run `import_running`. The claim comes before the read, so
+   the draft's `import_run_id` names the run whatever its end, and the invoice page explains
+   that end after a reload too (Ruling T10-1).
+2. **The read.** The flow calls `invoice_proposal`. Go's route `POST
    /inventory/invoices/{id}/proposal` (`tools/go/core/internal/invoiceproposal`) has the
    intake worker read the PDF's text (`invoice_text_read`, pypdfium2 in the intake sandbox),
    parses it (`tools/go/core/internal/invoiceparse`, one parser for each supplier, chosen by
    the text, not by the draft's supplier) and answers lines that a draft takes. The parse
    checks each line and the totals, and answers `does_not_add_up` on a miss. The route writes
-   nothing.
-2. **The claim.** The flow calls `invoice_import_claim`, so no second import runs on the
-   draft. A live holder ends the run `import_running`.
+   nothing. A read that does not answer in time is 503 `proposal_pending`, which the flow's
+   tool call tries again; the script asks once (`PROPOSAL_TRIES`). So a slow read ends the
+   run `assistant` with `proposal_pending` within one tool call: at most a read tool's
+   attempts times `_TOOL_TIMEOUT` (`backend/scadbuddy/workflows/flow_tools.py`
+   `_call_tool`), a few minutes.
 3. **The questions.** The flow asks a person only where a choice exists: a Bambu colour the
    table lacks (its name and hex), a supplier that differs from the draft's, an item that a
    line matches more than once or a part line that matches none (its line kind, item kind

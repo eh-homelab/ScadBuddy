@@ -297,6 +297,28 @@ describe('InvoiceFlowImport', () => {
     expect(await screen.findByText(/cannot read this invoice: the PDF was not read in time\./)).toBeInTheDocument()
   })
 
+  it.each([
+    ['too_many_pages', 'the PDF has more pages than the reader takes'],
+    ['too_much_text', 'the PDF has more text than the reader takes'],
+    ['unreadable', 'the PDF could not be read'],
+    ['file_changed', "the invoice's file changed while it was read"],
+    ['store_not_s3', "this server's file store cannot hand the file to the reader"],
+    ['invoice_files_unserved', 'this server does not hand invoice files to the reader yet'],
+    ['temporal_timeout', 'reading the PDF took too long'],
+    ['invoice_file_not_found', 'the invoice has no file to read'],
+    ['proposal_not_configured', 'the import is not set up on this server'],
+    ['proposal_unserved', 'the import is not set up on this server'],
+    ['colour_table_missing', "this server has no Bambu colour table to name the colours"],
+    ['invoice_confirmed', 'the invoice is confirmed already'],
+  ])('after a reload, says why the run import_run_id names ended for the assistant (%s)', async (reason, sentence) => {
+    // Ruling T10-1: the run claims before it reads, so import_run_id names a run that ended
+    // `assistant` too, and a page opened afterwards explains it.
+    runs('run-new', { 'run-old': runView('run-old', 'succeeded', ended('assistant', { reason })) })
+    render({ ...draft, import_run_id: 'run-old' })
+    expect(await screen.findByText(`The import flow cannot read this invoice: ${sentence}. Import it with the assistant instead.`)).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Import with the assistant' })).toBeInTheDocument()
+  })
+
   it('reads the run import_run_id names again before a start, and opens it when it is live', async () => {
     // The page's first read found the run ended; it is live again by the press (a Reset).
     const views = { 'run-old': runView('run-old', 'succeeded', ended('left_as_draft')) }
