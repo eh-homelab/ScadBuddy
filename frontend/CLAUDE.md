@@ -623,7 +623,10 @@ same way, `vite.config.ts`).
   Web NFC scan by itself when the page opens, falling back to the Scan button with the reason
   when the browser refuses. `ScanPage.tsx` `primaryWay` puts one way first (the app's own
   reader, else a callable phone, else Web NFC, else the camera); the others are under "Other
-  ways to scan", and the Web NFC set-up (Chrome on Android, Turn NFC on) is under "Help". A spool's "Write tag", a backup's restore and "Clear tag" (#8362,
+  ways to scan". `UseMyPhone` and `ScanCode` each keep one place in the tree, and CSS `order`
+  moves them (`data-place`), so a change of the primary way keeps a read and an open call
+  (#9836). A phone's tag read with no UID offers no bind (`phoneReads.ts` `phoneTagUid`,
+  `NO_TAG_UID`, which `SpoolScanButton` uses too). The Web NFC set-up (Chrome on Android, Turn NFC on) is under "Help". A spool's "Write tag", a backup's restore and "Clear tag" (#8362,
   `tagWrite.ts` `clearTag`: backup `clear`, one empty record, read back, then the unbind with
   `reason=cleared`; never a Bambu tag, only the tag on screen) go through
   `lib/tagWrite.ts` `writeWithBackup` (backup, write, read back; in the ScadBuddy app a record

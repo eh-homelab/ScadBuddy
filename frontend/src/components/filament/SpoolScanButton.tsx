@@ -7,6 +7,7 @@ import { scannedCodeOf } from '../../lib/scanOutcome'
 import { devicesMissing, markDevicesMissing, markPhotosMissing, photosMissing } from '../../lib/devicesMissing'
 import { isEmbedded } from '../../lib/embed'
 import { nfcSupport, type Reading } from '../../lib/webNfc'
+import { NO_TAG_UID, phoneTagUid } from '../devices/phoneReads'
 import { ScanButton } from '../flows/widgets/ScanButton'
 import { detectorClass, jpegOf } from './identify/camera'
 import { PhoneRow } from './identify/PhoneRow'
@@ -144,7 +145,10 @@ export function SpoolScanButton({
       // The phone read the whole tag (core loads it): there is no unseen side.
       onTag={(result, mine) => {
         close()
-        take(result.tag?.tag_uid ?? '', [], result, true, mine)
+        const uid = phoneTagUid(result)
+        // A tag no spool holds is offered a new spool by its UID: with none, the read is to be taken again.
+        if (!uid && result.next === 'bind_or_create') return phoneSaid(NO_TAG_UID, mine)
+        take(uid ?? '', [], result, true, mine)
       }}
       onCodes={(scan, mine) => {
         close()

@@ -43,6 +43,18 @@ export async function decodeDeviceRead(method: DeviceMethod, end: CallEnd): Prom
   }
 }
 
+/**
+ * #9836 — the UID a phone's tag read binds by: core keeps the tag the phone read whole by its
+ * UID (`tag.tag_uid`). Null when the read names none: an empty UID binds nothing, so the Scan
+ * page's `UseMyPhone` and the scan fields' `SpoolScanButton` offer no bind and say `NO_TAG_UID`.
+ */
+export function phoneTagUid(result: TagReadResult): string | null {
+  return result.tag?.tag_uid || null
+}
+
+/** What a phone's read of a tag with no UID says instead of a bind. */
+export const NO_TAG_UID = 'The phone sent no ID for this tag, so it cannot be bound to a spool. Read the tag again.'
+
 /** "Pixel 8 is offline", "Pixel 8, Old phone are online with the app behind". */
 export function awayText(away: readonly Device[], behind: boolean): string {
   return `${away.map((one) => one.name).join(', ')} ${away.length === 1 ? 'is' : 'are'} ${behind ? 'online with the app behind' : 'offline'}`

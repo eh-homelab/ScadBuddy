@@ -12,7 +12,7 @@ import { useScanRouter } from '../filament/scan/scanRouter'
 import { spoolOfResolved, useScanSpool } from '../filament/scan/scanSpool'
 import { AddDevice } from './AddDevice'
 import { DeviceCall, type CallEnd } from './DeviceCall'
-import { awayByName, awayText, decodeDeviceRead, noCodeText, type Decoded, type Phones } from './phoneReads'
+import { awayByName, awayText, decodeDeviceRead, NO_TAG_UID, noCodeText, phoneTagUid, type Decoded, type Phones } from './phoneReads'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
@@ -186,7 +186,15 @@ function PhoneRead({ decoded, onTag }: { decoded: Decoded; onTag: (result: TagRe
   if (hit.kind === 'thing') return <CodeCard resolved={hit.resolved} />
   if (hit.kind === 'new_tag') {
     // The phone read the whole tag and core holds it by its UID, so a bind names the UID alone, as the scan fields' Scan button does.
-    return <NewTag uid={result.tag?.tag_uid ?? ''} records={[]} result={result} held={held} onHeld={setHeld} onBound={onTag} />
+    const uid = phoneTagUid(result)
+    if (!uid) {
+      return (
+        <p role="alert" className="text-warn">
+          {NO_TAG_UID}
+        </p>
+      )
+    }
+    return <NewTag uid={uid} records={[]} result={result} held={held} onHeld={setHeld} onBound={onTag} />
   }
   return <p role="status">This tag gave no serial number, so ScadBuddy cannot keep it. Scan the label instead.</p>
 }

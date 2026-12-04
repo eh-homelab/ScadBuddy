@@ -150,26 +150,34 @@ export function ScanPage() {
       <ScanRouterContext.Provider value={router}>
         <ScanSpoolContext.Provider value={openSpool}>
           <ScanCameraProvider>
-            <div data-testid="scan-primary" className="flex flex-col gap-3">
-              {primary === 'phone' && <UseMyPhone phones={phones} />}
-              {primary === 'camera' && <ScanCode />}
-              {support === 'ok' && <Scanner toggleSlot={toggleSlot} primary={primary === 'nfc'} />}
+            {/*
+              #9836: "Use my phone" and "Scan code" each keep one place in the tree, and CSS `order`
+              draws them first or under "Other ways to scan". A change of the primary way then keeps
+              a read on screen and an open call (`DeviceCall` cancels its call when it unmounts).
+              Each margin tops `gap-3` up to the old spacing: `gap-5` between groups, `gap-4` among the other ways.
+            */}
+            <div className="flex flex-col gap-3">
+              <div data-testid="scan-way-phone" data-place={wayPlace(primary === 'phone')} className={cn('empty:hidden', primary === 'phone' ? 'order-1' : 'order-5 mt-1')}>
+                <UseMyPhone phones={phones} secondary={primary !== 'phone'} />
+              </div>
+              <div data-testid="scan-way-camera" data-place={wayPlace(primary === 'camera')} className={cn('empty:hidden', primary === 'camera' ? 'order-1' : 'order-6 mt-1')}>
+                <ScanCode secondary={primary !== 'camera'} />
+              </div>
+              {support === 'ok' && (
+                <div className="order-2">
+                  <Scanner toggleSlot={toggleSlot} primary={primary === 'nfc'} />
+                </div>
+              )}
+              <div className="order-3 mt-2 flex items-center gap-3">
+                <Switch id={openAtOnceId} checked={openAtOnce} onCheckedChange={setOpenAtOnceAndRemember} />
+                <label htmlFor={openAtOnceId} className="font-medium">
+                  Open what I scan at once
+                </label>
+              </div>
+              {(otherPhone || otherCamera) && (
+                <h2 className="order-4 mt-2 border-t border-border pt-4 text-xs font-medium text-muted-foreground">Other ways to scan</h2>
+              )}
             </div>
-            <div className="flex items-center gap-3">
-              <Switch id={openAtOnceId} checked={openAtOnce} onCheckedChange={setOpenAtOnceAndRemember} />
-              <label htmlFor={openAtOnceId} className="font-medium">
-                Open what I scan at once
-              </label>
-            </div>
-            {(otherPhone || otherCamera) && (
-              <section aria-labelledby="scan-other-ways" className="flex flex-col gap-4 border-t border-border pt-4">
-                <h2 id="scan-other-ways" className="text-xs font-medium text-muted-foreground">
-                  Other ways to scan
-                </h2>
-                {otherPhone && <UseMyPhone phones={phones} secondary />}
-                {otherCamera && <ScanCode secondary />}
-              </section>
-            )}
           </ScanCameraProvider>
         </ScanSpoolContext.Provider>
       </ScanRouterContext.Provider>
@@ -178,6 +186,9 @@ export function ScanPage() {
     </div>
   )
 }
+
+/** Where a way shows: first (`primary`), or under "Other ways to scan" (`other`). */
+const wayPlace = (first: boolean) => (first ? 'primary' : 'other')
 
 /** Whether the page runs in the ScadBuddy app, whose own NFC reader is this phone's (`nativeMifare.ts`). */
 const inApp = () => window.ScadBuddyNfc?.native === true
