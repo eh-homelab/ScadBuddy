@@ -145,7 +145,7 @@ export function LocationsTab() {
 
   /** The edited place as the newest load holds it, which the editor checks for someone else's changes (#9843); the opened one once it left the list. */
   const editedPlace = editing?.node ? ((data && find(data.nodes, editing.node.id)) ?? editing.node) : null
-  /** #9843: a parent the loaded tree leaves out (an archived one under Active) is read by id, and named "(archived place)" when that read fails. */
+  /** #9843: a parent the loaded tree leaves out (an archived one under Active) is read by id, and named "(a place that could not be read)" when that read fails. */
   const parentId = editedPlace?.parent_id ?? null
   const loadedParentPath = parentId ? paths.find((one) => one.node.id === parentId)?.path : undefined
   const [readParent, setReadParent] = useState<{ id: string; path: string } | null>(null)
@@ -154,7 +154,7 @@ export function LocationsTab() {
     let live = true
     getLocation(parentId).then(
       (parent) => live && setReadParent({ id: parentId, path: [...parent.path.map((step) => step.name), parent.name].join(' / ') }),
-      () => live && setReadParent({ id: parentId, path: '(archived place)' }),
+      () => live && setReadParent({ id: parentId, path: '(a place that could not be read)' }),
     )
     return () => {
       live = false

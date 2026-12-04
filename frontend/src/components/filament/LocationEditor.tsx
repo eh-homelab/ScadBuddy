@@ -58,9 +58,12 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
   const [asked, setAsked] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** The capacity field, whose `validity.badInput` (text the browser cannot read as a number) is read at save. */
   const capacityRef = useRef<HTMLInputElement>(null)
   const set = (change: Partial<Draft>) => setDraft((was) => ({ ...was, ...change }))
 
+  /** "Inside" follows the reloaded place while the person has not changed it, as every untouched field does (`conflictsOf`). */
+  const parentValue = opened && draft.parent_id === opened.parent_id ? (place?.parent_id ?? null) : draft.parent_id
   const current = place?.parent_id ? { id: place.parent_id, name: parentPath ?? 'Loading…' } : undefined
   const choices = parentChoices(nodes ?? [], place?.id ?? null, current)
   const dryKind = (kinds ?? []).some((kind) => kind.id === draft.kind_id && kind.dry_storage)
@@ -130,7 +133,7 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
         {shows('parent_id') && (
           <div className="flex flex-col gap-1">
             <Label htmlFor={`${id}-inside`}>Inside</Label>
-            <PlaceSelect id={`${id}-inside`} label="Inside" none="Nowhere (top level)" places={choices} value={draft.parent_id} onChange={(next) => set({ parent_id: next })} />
+            <PlaceSelect id={`${id}-inside`} label="Inside" none="Nowhere (top level)" places={choices} value={parentValue} onChange={(next) => set({ parent_id: next })} />
           </div>
         )}
         {shows('identifier') && (
