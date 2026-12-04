@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Location, LocationNode } from '../../api/filament'
-import { capacityProblem, createOf, draftOf, editsOf, parentChoices, patchOf, roleOf } from './locationRules'
+import { capacityProblem, createOf, draftOf, editsOf, parentChoices, patchOf, rebaseOf, roleOf } from './locationRules'
 
 const at = '2026-11-01T00:00:00Z'
 function place(id: string, over: Partial<LocationNode> = {}): LocationNode {
@@ -135,6 +135,39 @@ describe('patchOf', () => {
     const unit = stored({ printer_id: 'h2c', ams_id: 0, name: 'AMS-A', parent_id: 'h2c' })
     const draft = { ...draftOf(unit, ''), name: 'Left rack', parent_id: null, kind_id: 'other' }
     expect(patchOf(unit, draft, editsOf(unit))).toEqual({ name: 'Left rack' })
+  })
+})
+
+describe('rebaseOf (#9845)', () => {
+  it('takes each field the person has not changed from the reloaded place, and keeps each one they changed', () => {
+    const opened = stored({ name: 'Shelf A', parent_id: 'workshop', note: 'old' })
+    const current = stored({ name: 'Shelf North', parent_id: 'dry-box', note: 'theirs', capacity: 20 })
+    const draft = { ...draftOf(opened, ''), note: 'mine' }
+    const next = rebaseOf(opened, current, draft)
+    expect(next.draft).toEqual({ ...draftOf(current, ''), note: 'mine' })
+    expect(next.opened).toMatchObject({ name: 'Shelf North', parent_id: 'dry-box', capacity: 20, note: 'old' })
+    // Only the person's change is sent.
+    expect(patchOf(next.opened, next.draft, editsOf(opened))).toEqual({ note: 'mine' })
+  })
+
+  it('sends a field the person sets back to the value it had when the editor opened', () => {
+    const opened = stored({ name: 'Shelf A' })
+    const next = rebaseOf(opened, stored({ name: 'Shelf North' }), draftOf(opened, ''))
+    expect(patchOf(next.opened, { ...next.draft, name: 'Shelf A' }, editsOf(opened))).toEqual({ name: 'Shelf A' })
+  })
+
+  it('keeps the text as typed in a field the reload did not change', () => {
+    const opened = stored({ name: 'Shelf' })
+    const draft = { ...draftOf(opened, ''), name: 'Shelf ' }
+    expect(rebaseOf(opened, stored({ name: 'Shelf', note: 'theirs' }), draft).draft.name).toBe('Shelf ')
+  })
+
+  it('answers the same draft and place when the reload changed none of the fields', () => {
+    const opened = stored()
+    const draft = draftOf(opened, '')
+    const next = rebaseOf(opened, stored({ updated_at: '2026-12-01T00:00:00Z' }), draft)
+    expect(next.draft).toBe(draft)
+    expect(next.opened).toBe(opened)
   })
 })
 

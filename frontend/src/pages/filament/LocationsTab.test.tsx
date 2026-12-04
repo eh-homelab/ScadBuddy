@@ -132,6 +132,54 @@ describe('the Locations tab', () => {
     expect(inside).not.toHaveTextContent(L.WORKSHOP)
   })
 
+  it('reads the parent again on the next load after a failed read (#9845)', async () => {
+    await upsertLocation({ archived: true }, L.WORKSHOP)
+    let fail = true
+    server.use(http.get(`*/api/v1/filament/locations/${L.WORKSHOP}`, () => (fail ? HttpResponse.json({ detail: 'no' }, { status: 500 }) : undefined)))
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('(a place that could not be read)'))
+    fail = false
+    // Another place's archive reloads the tab while the editor stays open.
+    await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Archive Dry box 1' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Workshop'))
+    expect(screen.getByRole('combobox', { name: 'Inside' })).not.toHaveTextContent('(a place that could not be read)')
+  })
+
+  it('shows the reloaded name, parent and note of a place while the person has not changed them (#9845)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await user.type(await screen.findByLabelText('Label'), 'A9')
+    await upsertLocation({ name: 'Shelf North', parent_id: L.DRY_BOX, note: 'Left side' }, L.SHELF_A)
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Shelf North'))
+    expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Dry box 1')
+    expect(screen.getByLabelText('Note')).toHaveValue('Left side')
+    expect(screen.getByLabelText('Label')).toHaveValue('A9')
+    let sent: unknown
+    server.events.on('request:start', async ({ request }) => {
+      if (request.method === 'PATCH') sent = await request.clone().json()
+    })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved')
+    server.events.removeAllListeners()
+    expect(sent).toEqual({ identifier: 'A9' })
+  })
+
+  it('sends a name set back to its value when the editor opened, after another user renamed the place (#9845)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await upsertLocation({ name: 'Shelf North' }, L.SHELF_A)
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    const name = screen.getByLabelText('Name')
+    await waitFor(() => expect(name).toHaveValue('Shelf North'))
+    await user.clear(name)
+    await user.type(name, 'Shelf A')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved')
+    expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)?.name).toBe('Shelf A')
+  })
+
   it('refuses a capacity the browser cannot read, and saves nothing (#9843)', async () => {
     const { user } = renderPage(<LocationsTab />)
     await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
@@ -216,11 +264,11 @@ describe('the Locations tab', () => {
     const shelf = async () => (await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)
     const { user } = renderPage(<LocationsTab />)
     await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
-    const note = await screen.findByLabelText('Note')
+    await user.type(await screen.findByLabelText('Note'), 'Right side')
     await upsertLocation({ note: 'Left side', capacity: 20 }, L.SHELF_A)
     await user.click(screen.getByRole('button', { name: 'All' }))
     await waitFor(async () => expect(await place(L.SHELF_A)).toHaveTextContent('/ 20'))
-    await user.type(note, 'Right side')
+    expect(screen.getByLabelText('Note')).toHaveValue('Right side')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     const form = screen.getByRole('form', { name: 'Place' })
     const changed = await within(form).findByRole('list', { name: 'Changed by someone else' })

@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
 import type { Location, LocationCreate, LocationNode, LocationPatch } from '../../api/filament'
 import { PlaceSelect } from '../../pages/inventory/PlaceSelect'
-import { capacityProblem, conflictsOf, createOf, draftOf, editsOf, parentChoices, patchOf, type Draft, type Field } from './locationRules'
+import { capacityProblem, conflictsOf, createOf, draftOf, editsOf, parentChoices, patchOf, rebaseOf, type Draft, type Field } from './locationRules'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -16,9 +16,9 @@ export type LocationChange = { id: string; patch: LocationPatch } | { id: null; 
 
 export interface LocationEditorProps {
   /**
-   * The place being changed, as last loaded; `null` for a new one. The editor keeps the place it
-   * opened on: a save sends only the fields the person changed since then, and names a field the
-   * reloaded place also changed (#9843).
+   * The place being changed, as last loaded; `null` for a new one. A field the person has not
+   * changed shows the reloaded place's value (#9845); a save sends only the fields the person
+   * changed, and names a field the reloaded place also changed (#9843).
    */
   place: Location | null
   /** The location kinds; `undefined` while they load. */
@@ -51,9 +51,22 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
   const id = useId()
   const fields = editsOf(place)
   const shows = (field: Field) => fields.includes(field)
-  /** The place as the editor opened on it: what the person's changes are counted from. */
-  const [opened] = useState(place)
+  /**
+   * What the person's changes are counted from: the place as the editor opened on it, with each
+   * field the person has not changed taken from the reloaded place (`rebaseOf`, #9845).
+   */
+  const [opened, setOpened] = useState(place)
   const [draft, setDraft] = useState<Draft>(() => draftOf(place, kinds?.[0]?.id ?? ''))
+  /** The `place` the form last took in; a new one is rebased onto during render. */
+  const [seen, setSeen] = useState(place)
+  if (place !== seen) {
+    setSeen(place)
+    if (opened && place) {
+      const next = rebaseOf(opened, place, draft)
+      setOpened(next.opened)
+      setDraft(next.draft)
+    }
+  }
   /** Save was pressed while someone else's change would be written over: the form names those fields. */
   const [asked, setAsked] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -62,8 +75,6 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
   const capacityRef = useRef<HTMLInputElement>(null)
   const set = (change: Partial<Draft>) => setDraft((was) => ({ ...was, ...change }))
 
-  /** "Inside" follows the reloaded place while the person has not changed it, as every untouched field does (`conflictsOf`). */
-  const parentValue = opened && draft.parent_id === opened.parent_id ? (place?.parent_id ?? null) : draft.parent_id
   const current = place?.parent_id ? { id: place.parent_id, name: parentPath ?? 'Loading…' } : undefined
   const choices = parentChoices(nodes ?? [], place?.id ?? null, current)
   const dryKind = (kinds ?? []).some((kind) => kind.id === draft.kind_id && kind.dry_storage)
@@ -133,7 +144,7 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
         {shows('parent_id') && (
           <div className="flex flex-col gap-1">
             <Label htmlFor={`${id}-inside`}>Inside</Label>
-            <PlaceSelect id={`${id}-inside`} label="Inside" none="Nowhere (top level)" places={choices} value={parentValue} onChange={(next) => set({ parent_id: next })} />
+            <PlaceSelect id={`${id}-inside`} label="Inside" none="Nowhere (top level)" places={choices} value={draft.parent_id} onChange={(next) => set({ parent_id: next })} />
           </div>
         )}
         {shows('identifier') && (
