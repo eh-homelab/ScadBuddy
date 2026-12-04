@@ -823,7 +823,10 @@ The selection is kept for the browser tab in `sessionStorage`, as ids only
 (`frontend/src/components/filament/placeSelection.ts`). Following "Print labels" takes the
 linked places out of it, so the labels page's "Locations" link, or the browser's Back,
 shows only the rest still picked. "Clear selection" empties it. Where the browser blocks
-storage, the selection holds only while the tab shows the Locations list.
+storage, the selection holds only while the tab shows the Locations list. A Ctrl, Meta, Shift,
+Alt or middle click on "Print labels" leaves the selection as it is, because the list stays open
+in this tab. Once the list has loaded the archived places too (status Archived or All), a kept id
+of a place that no longer exists leaves the selection.
 
 The Locations tab's links to the labels page pass the list's query in the history state, and
 the labels page's "Locations" link returns to the list with the same filters. A direct visit to

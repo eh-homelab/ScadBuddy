@@ -486,7 +486,8 @@ same way, `vite.config.ts`).
   change keeps the selection; `PlaceLabelsBar` counts it and links "Print labels" to `filamentLinks.locationLabels` in the
   tree's order, the first `MAX_LABELS` past the limit (`labelIds`). The selection is kept in `sessionStorage`, ids only
   (`placeSelection.ts`, read and written in try/catch), and following the link drops the linked ids from it, so Back shows
-  the rest still picked. The tab's links to the labels page pass its `location.search` as the history state `back`, which
+  the rest still picked; a Ctrl, Meta, Shift, Alt or non-primary click leaves the selection as it is. Once every
+  place has loaded (`Loaded.complete`), a kept id no loaded place holds leaves the selection. The tab's links to the labels page pass its `location.search` as the history state `back`, which
   `LabelsPage` `locationsBack` returns to. Tests `LocationsTab.labels.test.tsx`. The labels page also takes `?locations=<id>,<id>`
   (`CodeLabel`; a place that cannot be read is named and the rest are drawn; `?types=`, `?items=` and `?kinds=` draw spool type, item and kind labels the same way, #7169;
   `labelSheet.ts` `httpsOrigin`, `labelBase` and `locationPayload`: the QR of every code label is

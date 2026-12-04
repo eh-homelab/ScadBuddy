@@ -32,7 +32,10 @@ export function PlaceLabelsBar({
     <div role="toolbar" aria-label="Selected places" className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/40 px-2 py-1.5 text-[13px]">
       <span className="mr-1 font-medium tabular-nums">{places(selected.size)} selected</span>
       <Button size="sm" variant="outline" asChild>
-        <Link to={filamentLinks.locationLabels(ids)} state={back} onClick={() => onPrint(ids)}>
+        <Link to={filamentLinks.locationLabels(ids)} state={back} onClick={(event) => {
+            // A modifier or non-primary click opens the page elsewhere; the list stays open here.
+            if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) onPrint(ids)
+          }}>
           <PrinterIcon /> {left > 0 ? `Print the first ${MAX_LABELS} labels` : 'Print labels'}
         </Link>
       </Button>

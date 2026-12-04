@@ -24,6 +24,8 @@ export interface LocationTreeProps {
   shown: readonly string[]
   selected: ReadonlySet<string>
   onSelect: (ids: readonly string[], on: boolean) => void
+  /** The history state the labels page's Back reads. */
+  back: { back: string }
 }
 
 /** What a spool is called in a place's list: its number and colour. */
@@ -99,7 +101,7 @@ function Place({ node, ...tree }: TreeProps & { node: LocationNode }) {
           <span className="ml-auto flex gap-1">
             {/* #7167: a dry box is a place, so its label is the place label (#6955). */}
             <Button asChild size="xs" variant="ghost">
-              <Link to={filamentLinks.locationLabel(node.id)} aria-label={`Print label for ${node.name}`}>
+              <Link to={filamentLinks.locationLabel(node.id)} state={tree.back} aria-label={`Print label for ${node.name}`}>
                 <PrinterIcon /> Print label
               </Link>
             </Button>

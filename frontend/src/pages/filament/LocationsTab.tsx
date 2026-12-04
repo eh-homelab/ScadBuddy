@@ -40,6 +40,8 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 
 interface Loaded {
+  /** Whether the load included the archived places, so `nodes` holds every place. */
+  complete: boolean
   nodes: LocationNode[]
   kinds: { id: string; name: string; dry_storage: boolean }[]
   spools: Spool[]
@@ -116,6 +118,15 @@ export function LocationsTab() {
   /** #9828: the places picked for labels; a filter change keeps them, and so does a visit to the labels page (`placeSelection.ts`). */
   const [selected, setSelected] = useState<ReadonlySet<string>>(readPlaceSelection)
   useEffect(() => keepPlaceSelection(selected), [selected])
+  /** A kept id of a place no loaded tree holds (deleted since) leaves the selection once every place has loaded. */
+  useEffect(() => {
+    if (!data?.complete) return
+    const known = new Set(treeOrder(data.nodes))
+    setSelected((current) => {
+      const stale = [...current].filter((id) => !known.has(id))
+      return stale.length === 0 ? current : new Set([...current].filter((id) => known.has(id)))
+    })
+  }, [data])
 
   /** Each load takes a number; only the newest one's answer is used. */
   const latest = useRef(0)
@@ -128,7 +139,7 @@ export function LocationsTab() {
         listSpools({ includeArchived: false }),
       ])
       if (mine !== latest.current) return
-      setData({ nodes, kinds, spools })
+      setData({ complete: includeArchived, nodes, kinds, spools })
       setError(null)
     } catch (cause) {
       if (mine === latest.current) setError(message(cause, 'The places could not be loaded. Try again.'))
@@ -498,6 +509,7 @@ export function LocationsTab() {
             shown={filtered.shown}
             selected={selected}
             onSelect={select}
+            back={back}
             kinds={kinds}
             spoolsAt={spoolsAt}
             sensorsAt={sensorsAt}

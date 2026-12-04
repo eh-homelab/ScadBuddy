@@ -1,4 +1,4 @@
-import { render as renderRoot, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render as renderRoot, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
@@ -265,6 +265,36 @@ describe('the Locations tab selection and labels (#9828)', () => {
     await user.click(screen.getByRole('link', { name: 'Locations' }))
     await waitFor(async () => expect(await shown()).toEqual([L.SHELF_A]))
     expect(screen.getByTestId('search')).toHaveTextContent('q=shelf')
+  })
+
+  it('returns to the filtered list from the labels page\'s Back after a row\'s "Print label"', async () => {
+    const { user } = renderWithLabels('/filament/locations?q=shelf')
+    await waitFor(async () => expect(await shown()).toEqual([L.SHELF_A]))
+    await user.click(await screen.findByRole('link', { name: 'Print label for Shelf A' }))
+    expect(await screen.findByRole('heading', { name: 'Printer labels' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Locations' })).toHaveAttribute('href', '/filament/locations?q=shelf')
+  })
+
+  it('keeps the selection on a Ctrl-click, Shift-click or middle click of "Print labels"', async () => {
+    const { user } = renderWithLabels()
+    await user.click(await pick('Shelf A'))
+    const link = within(bar()!).getByRole('link', { name: 'Print labels' })
+    await user.keyboard('{Control>}')
+    await user.click(link)
+    await user.keyboard('{/Control}{Shift>}')
+    await user.click(link)
+    await user.keyboard('{/Shift}')
+    fireEvent(link, new MouseEvent('click', { bubbles: true, cancelable: true, button: 1 }))
+    expect(kept()).toEqual([L.SHELF_A])
+    expect(bar()).toHaveTextContent('1 place selected')
+  })
+
+  it('drops a kept place that no longer exists once every place has loaded', async () => {
+    sessionStorage.setItem(KEPT, JSON.stringify([L.SHELF_A, 'deleted-place']))
+    render('/filament/locations?status=all')
+    await waitFor(() => expect(bar()).toHaveTextContent('1 place selected'))
+    await waitFor(() => expect(kept()).toEqual([L.SHELF_A]))
+    expect(printIds()).toEqual([L.SHELF_A])
   })
 
   it('links the labels page\'s Back to the whole list on a direct visit', async () => {
