@@ -26,7 +26,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from temporalio import activity
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 
 from scadbuddy.bambuddy.catalogue import Catalogue
 from scadbuddy.bambuddy.filaments3mf import model_key
@@ -173,23 +173,26 @@ def _fila_ids(detail: Mapping[str, Any], new: Sequence[UUID]) -> dict[UUID, str]
 
 
 async def set_fila_presets(deps: FilaPresetDeps, raw: Any) -> FilaPresetsDone:
-    """The activity's body (the module's docstring). A failed read of the invoice raises,
-    so Temporal tries again; a type that cannot be set is logged and the rest go on. A
-    type that has presets when the write takes its row lock keeps them
+    """The activity's body (the module's docstring). A failed read of the invoice, the
+    targets or the catalogue raises, before any write, so Temporal tries again; a type that
+    cannot be set is logged and the rest go on. A type that has other presets when the
+    write takes its row lock keeps them, and one that has this run's rows already (a try
+    whose worker died before the fill) is filled again
     (`SpoolTypeStore.set_presets_if_none`)."""
     body = _parsed(raw)
     if not body.new_type_ids:
         return FilaPresetsDone()
     detail = await deps.read_invoice(body.invoice_id)
     done = FilaPresetsDone()
-    targets: list[ExportTarget] | None = None
-    catalogue: Catalogue | None = None
-    for type_id, fila in _fila_ids(detail, body.new_type_ids).items():
+    ids = _fila_ids(detail, body.new_type_ids)
+    if not ids:
+        return done
+    # Every type needs both reads, so a failed one is the activity's, tried again by
+    # Temporal before any write, never one type's.
+    targets = await asyncio.to_thread(deps.targets)
+    catalogue = await asyncio.to_thread(deps.catalogue)
+    for type_id, fila in ids.items():
         try:
-            if targets is None:
-                targets = await asyncio.to_thread(deps.targets)
-            if catalogue is None:
-                catalogue = await asyncio.to_thread(deps.catalogue)
             rows = [
                 m.TypePreset(type_id=type_id, **one.model_dump())
                 for one in presets_for(fila, targets, catalogue)
@@ -224,8 +227,6 @@ def app_deps(state: AppState) -> FilaPresetDeps:
     from scadbuddy.filament.profile_fetch import fetches
     from scadbuddy.filament.profile_fill import fill_quietly
     from scadbuddy.inventory.component import INVENTORY
-    from scadbuddy.slicing.catalogue import native_catalogue
-    from scadbuddy.slicing.component import SLICING
 
     filament = state.components.get(FILAMENT)
 
@@ -234,12 +235,6 @@ def app_deps(state: AppState) -> FilaPresetDeps:
             f"/invoices/{invoice_id}"
         )
         return found
-
-    def catalogue() -> Catalogue:
-        profiles = state.components.get(SLICING).profiles
-        if profiles is None:
-            raise RuntimeError("this image has no slicer profiles")
-        return native_catalogue(profiles)
 
     async def fill(type_ids: Sequence[UUID], actor: str) -> None:
         await fill_quietly(
@@ -250,9 +245,23 @@ def app_deps(state: AppState) -> FilaPresetDeps:
         read_invoice=read_invoice,
         types=filament.types,
         targets=fetches(state).targets,
-        catalogue=catalogue,
+        catalogue=lambda: image_catalogue(state),
         fill=fill,
     )
+
+
+def image_catalogue(state: AppState) -> Catalogue:
+    """The image's catalogue; an image with no slicer profiles is a non-retryable
+    ``no_slicer_profiles``, which no try of the activity fixes."""
+    from scadbuddy.slicing.catalogue import native_catalogue
+    from scadbuddy.slicing.component import SLICING
+
+    profiles = state.components.get(SLICING).profiles
+    if profiles is None:
+        raise ApplicationError(
+            "this image has no slicer profiles", type="no_slicer_profiles", non_retryable=True
+        )
+    return native_catalogue(profiles)
 
 
 def fila_presets_activity(deps: Callable[[], FilaPresetDeps]) -> Callable[..., Any]:
@@ -272,8 +281,10 @@ async def start_fila_presets(
 ) -> None:
     """Start the invoice's ``FilaPresets`` on the ``library`` queue, one per invoice and set
     of new types (`workflow_id`): a run of the same set still going is joined, and a run
-    that ended is started again. No new type starts
-    nothing. A failure, or a start slower than `START_TIMEOUT`, is logged, never raised."""
+    that failed is started again. A run that completed is not, so a late start (another
+    API replica's operation notice) never refills presets a person cleared since; that
+    refusal is logged at debug. No new type starts nothing. Any other failure, or a start
+    slower than `START_TIMEOUT`, is logged, never raised."""
     if not new_type_ids:
         return
     from scadbuddy.operations.component import OPERATIONS
@@ -289,10 +300,12 @@ async def start_fila_presets(
                 task_queue=state.settings.temporal_task_queue_library,
                 execution_timeout=EXECUTION_TIMEOUT,
                 id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
-                id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+                id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
             ),
             START_TIMEOUT,
         )
+    except WorkflowAlreadyStartedError:
+        logger.debug("the presets of invoice %s's new spool types ran already", invoice_id)
     except Exception:
         logger.warning(
             "could not start the presets of invoice %s's new spool types",

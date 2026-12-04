@@ -8,17 +8,18 @@ import hashlib
 import logging
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 
 from scadbuddy.bambuddy.catalogue import Catalogue
 from scadbuddy.filament.fila_presets import (
     FilaPresetDeps,
+    image_catalogue,
     presets_for,
     set_fila_presets,
     start_fila_presets,
@@ -119,6 +120,10 @@ def test_set_presets_if_none_writes_only_a_type_with_no_presets(pg_pool: PgPool)
     assert store.set_presets_if_none(uuid4(), [], actor="bot") is None
     assert [p.slicer_filament for p in store.presets(bare.id)] == [PLA_H2C]
     assert [p.slicer_filament for p in store.presets(held.id)] == ["Mine"]
+    # A retry that finds its own rows there (a worker died before the fill) counts as set.
+    assert store.set_presets_if_none(bare.id, rows(bare.id, PLA_H2C), actor="bot") is True
+    assert store.set_presets_if_none(held.id, rows(held.id, "Mine"), actor="bot") is True
+    assert [p.slicer_filament for p in store.presets(held.id)] == ["Mine"]
 
 
 # -- the activity body --------------------------------------------------------------------
@@ -139,7 +144,7 @@ class FakeTypes:
         if type_id in self.refuse:
             raise RuntimeError("refused")
         if self.rows.get(type_id):
-            return False
+            return self.rows[type_id] == list(rows)
         self.rows[type_id] = list(rows)
         self.actors.append(actor)
         return True
@@ -252,20 +257,46 @@ async def test_a_failed_lookup_is_logged_and_the_rest_go_on(
     assert any(str(bad) in record.getMessage() for record in caplog.records)
 
 
-async def test_a_catalogue_that_fails_is_logged_per_type(
-    catalogue: Catalogue, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("read", ["targets", "catalogue"])
+async def test_a_targets_or_catalogue_read_that_fails_raises_for_a_retry(
+    catalogue: Catalogue, read: str
 ) -> None:
+    """The final review's Task 5 follow-up: a transient failure of a read every type needs
+    is the activity's, which Temporal tries again, before any write; never one type's."""
     new = uuid4()
-    deps = _deps([_line(new, "GFA00")], FakeTypes(), catalogue, [])
+    types = FakeTypes()
+    deps = _deps([_line(new, "GFA00")], types, catalogue, [])
 
-    def broken() -> Catalogue:
-        raise RuntimeError("no tree")
+    def broken() -> Any:
+        raise OSError("not now")
 
-    deps.catalogue = broken
-    with caplog.at_level(logging.WARNING, logger="scadbuddy.filament.fila_presets"):
-        done = await set_fila_presets(deps, _input(uuid4(), new))
+    setattr(deps, read, broken)
+    with pytest.raises(OSError, match="not now"):
+        await set_fila_presets(deps, _input(uuid4(), new))
+    assert types.rows == {}
 
-    assert done.failed == [new]
+
+async def test_a_retry_after_a_lost_fill_fills_the_type(catalogue: Catalogue) -> None:
+    """The final review's Task 5 follow-up: a worker that died after the presets write and
+    before the fill left the type with this run's rows; the retry fills it."""
+    new = uuid4()
+    types, filled = FakeTypes(), Filled()
+    deps = _deps([_line(new, "GFA00")], types, catalogue, filled)
+    await set_fila_presets(deps, _input(uuid4(), new))
+    filled.clear()
+
+    done = await set_fila_presets(deps, _input(uuid4(), new))
+
+    assert done.set == [new] and filled == [([new], "ann")]
+
+
+def test_no_image_profiles_is_a_non_retryable_failure() -> None:
+    state = SimpleNamespace(
+        components=SimpleNamespace(get=lambda _key: SimpleNamespace(profiles=None))
+    )
+    with pytest.raises(ApplicationError) as failed:
+        image_catalogue(cast(Any, state))
+    assert failed.value.non_retryable and failed.value.type == "no_slicer_profiles"
 
 
 @pytest.mark.parametrize(
@@ -288,13 +319,13 @@ async def test_a_bad_input_is_a_non_retryable_refusal(catalogue: Catalogue, raw:
 
 class FakeClient:
     def __init__(self, *, fail: bool = False) -> None:
-        self.fail = fail
+        self.error: Exception | None = RuntimeError("Temporal is down") if fail else None
         self.starts: list[tuple[str, Any, dict[str, Any]]] = []
 
     async def start_workflow(self, workflow: str, arg: Any, **options: Any) -> None:
         self.starts.append((workflow, arg, options))
-        if self.fail:
-            raise RuntimeError("Temporal is down")
+        if self.error is not None:
+            raise self.error
 
 
 def _state(client: FakeClient) -> Any:
@@ -328,7 +359,20 @@ async def test_a_start_is_one_workflow_per_invoice_and_types_on_the_library_queu
     assert options["id"] == workflow_id(invoice, [new])
     assert options["task_queue"] == "library-q"
     assert options["id_conflict_policy"] == WorkflowIDConflictPolicy.USE_EXISTING
-    assert options["id_reuse_policy"] == WorkflowIDReusePolicy.ALLOW_DUPLICATE
+    # A run that completed is never started again, so a late start (another replica's
+    # notice) cannot refill presets a person cleared since; a failed one may be.
+    assert options["id_reuse_policy"] == WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY
+
+
+async def test_a_start_after_a_completed_run_is_refused_quietly(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, invoice = FakeClient(), uuid4()
+    client.error = WorkflowAlreadyStartedError(workflow_id(invoice, []), FILA_PRESETS_WORKFLOW)
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.filament.fila_presets"):
+        await start_fila_presets(_state(client), invoice, [uuid4()], actor="ann")
+    assert len(client.starts) == 1
+    assert caplog.records == []
 
 
 async def test_no_new_type_starts_nothing() -> None:

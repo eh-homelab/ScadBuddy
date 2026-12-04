@@ -413,8 +413,9 @@ class SpoolTypeStore:
     def set_presets_if_none(self, type_id: UUID, rows: _Presets, *, actor: str) -> bool | None:
         """`set_presets` only while the type has no presets, checked under the type's row
         lock in the write's own transaction, so presets that a person or a profile fetch
-        saves first stay. ``True`` when it wrote, ``False`` when the type has presets,
-        ``None`` for no such type."""
+        saves first stay. ``True`` when it wrote, or when the type's presets are ``rows``
+        already (a try again of the same write, which writes nothing); ``False`` when the
+        type has other presets; ``None`` for no such type."""
         return self._replace_presets(type_id, rows, actor=actor, only_if_none=True)
 
     def _replace_presets(
@@ -422,18 +423,29 @@ class SpoolTypeStore:
     ) -> bool | None:
         """The presets write of `set_presets` and `set_presets_if_none`: one transaction
         under the type's row lock. ``None`` for no such type; ``False`` when
-        ``only_if_none`` and the type has presets; else ``True``."""
+        ``only_if_none`` and the type has presets other than ``rows``; else ``True``."""
         try:
             with self._orders.transaction() as conn:
                 if self._row(conn, type_id, lock=True) is None:
                     return None
                 if only_if_none:
-                    has = conn.execute(
-                        "SELECT 1 FROM filament_spool_type_presets WHERE type_id = %s LIMIT 1",
+                    held = conn.execute(
+                        "SELECT printer_model, nozzle_diameter, slicer_filament,"
+                        " slicer_filament_name FROM filament_spool_type_presets"
+                        " WHERE type_id = %s",
                         (type_id,),
-                    ).fetchone()
-                    if has is not None:
-                        return False
+                    ).fetchall()
+                    if held:
+                        wanted = {
+                            (
+                                row.printer_model,
+                                row.nozzle_diameter,
+                                row.slicer_filament,
+                                row.slicer_filament_name,
+                            )
+                            for row in rows
+                        }
+                        return {tuple(h.values()) for h in held} == wanted
                 with list_edit(conn, type_id, "presets", actor):
                     conn.execute(
                         "DELETE FROM filament_spool_type_presets WHERE type_id = %s", (type_id,)
