@@ -199,6 +199,27 @@ describe('readStartableFlows', () => {
     expect(list).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps the first read through a confirmation with no cursor', async () => {
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    const first = readStartableFlows()
+    signal('resync', {} as never)
+    expect(await readStartableFlows()).toBe(await first)
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  it('shares one read in flight when the status listeners fire with no change of status', async () => {
+    status = 'connecting'
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    const first = readStartableFlows()
+    statusListeners.forEach((listener) => listener())
+    const second = readStartableFlows()
+    expect(second).toBe(first)
+    await second
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps no finished read while the socket is not live, but shares one in flight', async () => {
     status = 'unavailable'
     const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
