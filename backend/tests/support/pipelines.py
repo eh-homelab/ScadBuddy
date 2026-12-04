@@ -22,7 +22,7 @@ from scadbuddy.library.pipelines import (
     pipeline_version_of,
 )
 from scadbuddy.render.glb import BoundingBox
-from scadbuddy.render.job_models import Job, JobResult, PipelineOutput
+from scadbuddy.render.job_models import PLATE_WRITER, Job, JobResult, PipelineOutput
 from scadbuddy.render.projection import workflow_id_for
 from scadbuddy.workflows.models import (
     Failure,
@@ -109,6 +109,7 @@ class FakeWorld:
                 parts=[],
                 colors=["#FF0000"],
                 bbox_mm=BoundingBox(min=(0, 0, 0), max=(w, d, 5), size=(w, d, 5)),
+                plate_writer=PLATE_WRITER,
             ),
             log_tail=[f"rendered {req.file}"],
         )
@@ -157,6 +158,7 @@ def fake_output(req: OutputRequest) -> PipelineOutput:
             preview_glb=f"blobs/{first}/preview.glb",
             parts=[],
             bbox_mm=BoundingBox(min=(0, 0, 0), max=(1, 1, 1), size=(1, 1, 1)),
+            plate_writer=PLATE_WRITER,
         ),
     )
 

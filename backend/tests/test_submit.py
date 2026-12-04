@@ -1690,6 +1690,35 @@ async def test_a_finished_job_whose_result_is_no_longer_held_renders_again(
     assert acts.accepts == 2
 
 
+async def test_a_finished_job_an_older_writer_wrote_renders_again(
+    make_service: ServiceFactory, deps: WorkerDeps, projection: JobProjection
+) -> None:
+    """#9663: a done job whose 3MF an older `PLATE_WRITER` wrote (a result stored before
+    the field: a template plate written as one object) is never answered."""
+    width = _w()
+    async with temporal_client() as client:
+        queue = f"t-{uuid.uuid4().hex[:8]}"
+        service = make_service(client, queue)
+        acts = ProjectingActivities(deps)
+        async with _worker(client, queue, acts):
+            first = await service.submit(SLUG, {"width": width})
+            await _settled(projection, first.id)
+            with psycopg.connect(projection.conninfo) as conn:
+                conn.execute(
+                    "UPDATE render_jobs SET result = result - 'plate_writer' WHERE id = %s",
+                    (first.id,),
+                )
+            again = await service.submit(SLUG, {"width": width}, reuse_finished=True)
+            done = await _settled(projection, again.id)
+            reused = await service.submit(SLUG, {"width": width}, reuse_finished=True)
+        await service.aclose()
+
+    assert again.id != first.id and done.state == "done", done.error
+    assert acts.accepts == 2
+    # The newer job answers the key from then on.
+    assert reused.id == again.id
+
+
 async def test_a_failed_job_is_never_reused(
     make_service: ServiceFactory, deps: WorkerDeps, projection: JobProjection
 ) -> None:

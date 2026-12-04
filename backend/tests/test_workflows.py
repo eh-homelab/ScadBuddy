@@ -39,6 +39,7 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 from scadbuddy.render.glb import BoundingBox
 from scadbuddy.render.job_models import (
     CANCELLED_ERROR,
+    PLATE_WRITER,
     SUPERSEDED_ERROR,
     Job,
     JobResult,
@@ -191,6 +192,7 @@ class FakeActivities:
                 preview_glb=f"blobs/{req.piece_key}/preview.glb",
                 parts=[PartInfo(name="Color 1", colour="#FF0000", extruder=1, watertight=True)],
                 bbox_mm=BoundingBox(min=(0, 0, 0), max=(1, 1, 1), size=(1, 1, 1)),
+                plate_writer=PLATE_WRITER,
             ),
             log_tail=main.log_tail,
         )

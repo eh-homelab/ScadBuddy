@@ -16,6 +16,7 @@ from scadbuddy.library.libraries import ModelLibrary
 from scadbuddy.library.slugs import MODEL_ID_PATTERN
 from scadbuddy.render.diagnostics import Diagnostic
 from scadbuddy.render.job_models import (
+    PLATE_WRITER,
     BomEntry,
     Job,
     JobResult,
@@ -30,10 +31,23 @@ from scadbuddy.template import Blob as Blob
 from scadbuddy.template import Part as Part
 
 
-def piece_key(slug: str, revision: str | None, file: str, params: Mapping[str, ParamValue]) -> str:
+def piece_key(
+    slug: str,
+    revision: str | None,
+    file: str,
+    params: Mapping[str, ParamValue],
+    *,
+    writer: int = PLATE_WRITER,
+) -> str:
     """One openscad invocation (§3.4): the slug is in it because a revision is the
-    template's own last commit, which one commit can give to many templates."""
-    raw = json.dumps([slug, revision, file, dict(params)], sort_keys=True, separators=(",", ":"))
+    template's own last commit, which one commit can give to many templates. ``writer``
+    is the `job_models.PLATE_WRITER` the piece is written with, so a piece an older
+    writer wrote is not reused (#9663); 0 keys a piece as builds before it did, for a
+    run recorded before then."""
+    key: list[object] = [slug, revision, file, dict(params)]
+    if writer:
+        key.append(writer)
+    raw = json.dumps(key, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -78,8 +92,12 @@ class PieceRequest(BaseModel):
         if self.revision is None and self.scope is None:
             raise ValueError("a piece with no revision needs a scope, or jobs would share it")
         version = self.revision if self.revision is not None else self.scope
-        expected = piece_key(self.slug, version, self.file, self.params)
-        if self.piece_key != expected:
+        # Either writer's key: a run recorded before #9663 replays with its old one.
+        expected = {
+            piece_key(self.slug, version, self.file, self.params, writer=writer)
+            for writer in (0, PLATE_WRITER)
+        }
+        if self.piece_key not in expected:
             raise ValueError(f"piece_key {self.piece_key} does not match its request")
         return self
 

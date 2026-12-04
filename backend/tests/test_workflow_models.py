@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from scadbuddy.render.glb import BoundingBox
-from scadbuddy.render.job_models import JobResult, PartInfo, render_key
+from scadbuddy.render.job_models import PLATE_WRITER, JobResult, PartInfo, render_key
 from scadbuddy.render.schema import ParamValue
 from scadbuddy.workflows.models import Failure, PieceRequest, Projection, piece_key
 
@@ -75,6 +75,27 @@ def test_a_piece_request_carries_its_own_key() -> None:
     request = PieceRequest(slug="demo", revision="abc1234", params=params, piece_key=key)
 
     assert PieceRequest.model_validate(request.model_dump(mode="json")) == request
+
+
+def test_a_piece_key_names_its_writer() -> None:
+    """#9663: a piece an older `PLATE_WRITER` wrote is not reused, so the writer is in the
+    key; writer 0 keys a piece as builds before it did, and a request keyed so (a run
+    recorded before then, replayed) is still taken."""
+    params: dict[str, ParamValue] = {"width": 1}
+    legacy = piece_key("demo", "abc1234", "model.scad", params, writer=0)
+    current = piece_key("demo", "abc1234", "model.scad", params)
+
+    assert legacy != current
+    assert current == piece_key("demo", "abc1234", "model.scad", params, writer=PLATE_WRITER)
+    for key in (legacy, current):
+        PieceRequest(slug="demo", revision="abc1234", params=params, piece_key=key)
+    with pytest.raises(ValidationError, match="does not match"):
+        PieceRequest(
+            slug="demo",
+            revision="abc1234",
+            params=params,
+            piece_key=piece_key("demo", "abc1234", "model.scad", params, writer=PLATE_WRITER + 1),
+        )
 
 
 def test_a_revision_less_piece_request_is_keyed_by_its_scope() -> None:
