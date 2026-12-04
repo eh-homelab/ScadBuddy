@@ -155,24 +155,26 @@ export function LocationsTab() {
   const editedPlace = editing?.node ? (loadedPlace ?? (lastLoaded?.opened === editing.opened ? lastLoaded.node : editing.node)) : null
   /**
    * #9843: a parent the loaded tree leaves out (an archived one under Active) is read by id, and named "(a place that could not be read)" when that read fails.
-   * Each load reads it again while the last read failed (#9845), so a failed read does not stay until the editor closes; a good read is not repeated (#9849).
+   * Each load reads it again while the last read failed (#9845), so a failed read does not stay until the editor closes; a good read is not repeated while the editor stays open (#9849), and each opening reads it again (#9853).
    */
   const parentId = editedPlace?.parent_id ?? null
   const loadedParentPath = parentId ? paths.find((one) => one.node.id === parentId)?.path : undefined
-  const [readParent, setReadParent] = useState<{ id: string; path: string; failed: boolean } | null>(null)
-  const parentRead = readParent?.id === parentId && !readParent.failed
+  const [readParent, setReadParent] = useState<{ opened: number; id: string; path: string; failed: boolean } | null>(null)
+  const readHere = readParent?.opened === editing?.opened && readParent?.id === parentId
+  const parentRead = readHere && !readParent.failed
   useEffect(() => {
-    if (!parentId || loadedParentPath !== undefined || parentRead) return
+    if (!parentId || loadedParentPath !== undefined || parentRead || !editing) return
+    const opened = editing.opened
     let live = true
     getLocation(parentId).then(
-      (parent) => live && setReadParent({ id: parentId, path: [...parent.path.map((step) => step.name), parent.name].join(' / '), failed: false }),
-      () => live && setReadParent({ id: parentId, path: '(a place that could not be read)', failed: true }),
+      (parent) => live && setReadParent({ opened, id: parentId, path: [...parent.path.map((step) => step.name), parent.name].join(' / '), failed: false }),
+      () => live && setReadParent({ opened, id: parentId, path: '(a place that could not be read)', failed: true }),
     )
     return () => {
       live = false
     }
-  }, [parentId, loadedParentPath, parentRead, data])
-  const parentPath = loadedParentPath ?? (readParent?.id === parentId ? readParent.path : undefined)
+  }, [parentId, loadedParentPath, parentRead, data, editing])
+  const parentPath = loadedParentPath ?? (readHere ? readParent.path : undefined)
 
   /** The kind and the place a filter names, as the box writes them; by id while the list is not loaded. */
   const kindText = q.kind ? (kinds.get(q.kind) ?? q.kind) : ''

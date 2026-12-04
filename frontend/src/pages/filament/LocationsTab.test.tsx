@@ -166,6 +166,17 @@ describe('the Locations tab', () => {
     expect(reads).toBe(1)
   })
 
+  it('reads an out-of-list parent again at each opening of the editor (#9853)', async () => {
+    await upsertLocation({ archived: true }, L.WORKSHOP)
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Workshop'))
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await upsertLocation({ name: 'Garage' }, L.WORKSHOP)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Garage'))
+  })
+
   it('keeps the values the form last showed when the edited place leaves the list (#9849)', async () => {
     const { user } = renderPage(<LocationsTab />)
     await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
