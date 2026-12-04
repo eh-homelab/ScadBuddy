@@ -17,6 +17,7 @@ from scadbuddy.bambuddy.runs import PrintRun, PrintRunError, PrintRunStore
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.core.authorship import AgentAuthor, author_from, authored_as
 from scadbuddy.operations.store import OperationStore
+from scadbuddy.printers.lan_models import AwaitedSpool, LanQueued
 from scadbuddy.render.projection import JobProjection
 from scadbuddy.workflows.operation_models import OperationAuthor
 
@@ -218,6 +219,50 @@ def test_a_succeeded_print_run_names_its_path(path: str, name: str) -> None:
         "stages": [
             {"name": "Prepare and slice", "status": "succeeded"},
             {"name": name, "status": "succeeded"},
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"lan_queued": LanQueued(state="RUNNING")},
+        {"lan_awaiting_spools": [AwaitedSpool(slot_id=1, sb_number=7, label="S-7")]},
+    ],
+    ids=["lan_queued", "lan_awaiting_spools"],
+)
+async def test_a_held_lan_run_sends_once_its_print_starts(
+    jobs: JobProjection, index: ActivityIndex, held: dict[str, Any]
+) -> None:
+    """A LAN run held on a busy printer or for a spool waits at its send, and the
+    rewritten result that clears the hold rewrites its activity row as sent."""
+    store = PrintRunStore(jobs.pool, activity=index)
+    run = await store.insert_accepted(
+        "p1",
+        subject=PrintSubject.output("abc"),
+        key="k",
+        slug="demo",
+        workflow_id="print-k",
+        workflow_run_id="w1",
+        retention=None,
+    )
+    started = PrintRunResult(library_file_id=1, copies=1, path="native")
+    await store.succeed(run.id, "demo", started.model_copy(update=held))
+    got = await index.get("print_run:p1")
+    assert got is not None and got.status == "succeeded"
+    assert got.detail == {
+        "stages": [
+            {"name": "Prepare and slice", "status": "succeeded"},
+            {"name": "Send to the printer", "status": "waiting"},
+        ]
+    }
+    await store.update_result(run.id, "demo", started)
+    got = await index.get("print_run:p1")
+    assert got is not None and got.status == "succeeded"
+    assert got.detail == {
+        "stages": [
+            {"name": "Prepare and slice", "status": "succeeded"},
+            {"name": "Send to the printer", "status": "succeeded"},
         ]
     }
 
