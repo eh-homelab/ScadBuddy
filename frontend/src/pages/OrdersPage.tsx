@@ -27,7 +27,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { dueAt, formatDueDate, timeAgo } from '../lib/format'
 import { formatMoney } from '../lib/money'
-import { DEFAULT_ORDERS_QUERY, type FLAGS, isReportFiltered, LOSS_OR_THIN, parseOrdersQuery, REPORT_KEYS, statusesOf, toOrdersParams, type OrdersQuery } from '../lib/ordersQuery'
+import { DEFAULT_ORDERS_QUERY, type FLAGS, isOrdersFiltered, isReportFiltered, LOSS_OR_THIN, parseOrdersQuery, REPORT_KEYS, statusesOf, toOrdersParams, type OrdersQuery } from '../lib/ordersQuery'
 import { readQueryText, writeQueryText } from '../lib/queryTokens'
 import { applyView, endedSince, HIDE_DAYS, ORDER_VIEWS, readOrdersMemory, storeOrdersMemory, viewOf } from '../lib/orderViews'
 import { useAsync } from '../lib/useAsync'
@@ -277,7 +277,7 @@ export function OrdersPage() {
     [setParams],
   )
   const box = useQueryText(toOrdersParams(urlQuery).toString(), ordersText(urlQuery))
-  /** A change made outside the box (a view, Show all, the report's link): the box shows it. */
+  /** A change made outside the box (a view, Show all, Clear filters, the report's link): the box shows it. */
   const setQuery = (next: OrdersQuery) => {
     box.reset()
     onChange(next)
@@ -425,6 +425,8 @@ export function OrdersPage() {
           value={box.text}
           fields={fields}
           onChange={onText}
+          filtered={isOrdersFiltered(urlQuery)}
+          onClear={() => setQuery(DEFAULT_ORDERS_QUERY)}
         >
           <TimeRangePicker
             anyTime

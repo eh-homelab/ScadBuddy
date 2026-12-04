@@ -116,6 +116,28 @@ describe('OrdersPage (#4249)', () => {
     expect(screen.getByRole('combobox', { name: 'Search orders' })).toHaveValue('')
   })
 
+  it('clears the search, the range and is: keys with Clear filters (#9670)', async () => {
+    const { user } = renderPage(
+      <>
+        <OrdersPage />
+        <Location />
+      </>,
+      { route: '/orders?q=ada&old=1' },
+    )
+    await screen.findByRole('table', { name: 'Orders' })
+    // The All view: the search and `old` go with every view, so Show all is not offered.
+    expect(screen.queryByRole('button', { name: 'Show all' })).toBeNull()
+    await search(user, ' is:owing')
+    await user.click(screen.getByRole('button', { name: 'Any time' }))
+    await user.click(screen.getByRole('button', { name: 'Last 7 days' }))
+    expect(screen.getByTestId('location')).toHaveTextContent('/orders?q=ada&from=now-7d&to=now&owing=1&old=1')
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/\/orders$/))
+    expect(screen.getByRole('combobox', { name: 'Search orders' })).toHaveValue('')
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull()
+    expect(await screen.findByTestId(`order-row-${ORDER_ACCEPTED}`)).toBeInTheDocument()
+  })
+
   it('shows the earlier query in the box after Back from a picked value (#9487)', async () => {
     const { user } = renderPage(
       <>
