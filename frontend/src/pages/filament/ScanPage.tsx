@@ -1,10 +1,10 @@
-import { CopyIcon, NfcIcon } from 'lucide-react'
+import { ChevronDownIcon, CopyIcon, NfcIcon } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { useNavigate } from 'react-router'
 import { ApiError } from '../../api/client'
 import { postTagRead, type TagReadIn, type TagReadResult } from '../../api/filament'
 import { scanImageUrl } from '../../api/scan'
+import { PHONE_METHODS, usePhones, type Phones } from '../../components/devices/phoneReads'
 import { UseMyPhone } from '../../components/devices/UseMyPhone'
 import { BambuFields, type BambuTag } from '../../components/filament/scan/BambuFields'
 import { CodeCard } from '../../components/filament/scan/CodeCard'
@@ -17,10 +17,10 @@ import type { HeldPhotos } from '../../components/filament/scan/PhotoButtons'
 import { ScanCameraProvider } from '../../components/filament/scan/ScanCameraProvider'
 import { ScanCode } from '../../components/filament/scan/ScanCode'
 import { type ReadScan, scanOfRead, useScanCamera } from '../../components/filament/scan/scanCamera'
+import { ScanRouterContext, useScanRouter, useScanRouterState } from '../../components/filament/scan/scanRouter'
 import { type ScanSpool, ScanSpoolContext, spoolOfResolved, useScanSpool } from '../../components/filament/scan/scanSpool'
-import { filamentLinks } from '../../lib/filamentLinks'
-import { codeLabel, codeTarget } from '../../lib/resolvedCode'
-import { waitedCode, waitingTaskPath } from '../../lib/waitingTask'
+import { codeLabel } from '../../lib/resolvedCode'
+import { hitOfTagRead } from '../../lib/scanOutcome'
 import { takeMifare } from '../../lib/nativeMifare'
 import { chipFields, NfcSession, nfcRefusal, nfcSupport, type Reading, type TagInfo, type WireRecord } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
@@ -45,9 +45,6 @@ interface Entry {
 const timeOf = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 const outcomeOf = (result: TagReadResult) =>
   result.spool ? `Spool #${result.spool.number}` : result.resolved ? codeLabel(result.resolved) : result.next === 'none' ? 'No serial number' : 'New tag'
-/** Where a read opens, when it opens something: the spool's page, or the thing a code named. */
-const targetOf = (result: TagReadResult): string | null =>
-  result.next === 'open_spool' && result.spool ? filamentLinks.spool(result.spool.id) : result.next === 'open_code' && result.resolved ? codeTarget(result.resolved) : null
 /** What the live region says of a read, for a person who cannot see the list change. */
 const announcementOf = (uid: string, result: TagReadResult) =>
   uid ? `Read ${uid}: ${outcomeOf(result).replace(/^\w/, (first) => first.toLowerCase())}` : 'Read a tag with no serial number'
@@ -112,15 +109,32 @@ function writeOpenAtOnce(on: boolean) {
  * agent's NFC job shows on top until the person arms or declines it (`NfcJobBanner`). With "Open
  * what I scan at once" on, a read that opens something navigates there, and the page starts
  * the scan by itself when it opens. A browser without Web NFC gets the page's address to open
- * elsewhere. #8470: the spool a read or a scan opened last is the page's open spool
+ * elsewhere, under "Help". #8470: the spool a read or a scan opened last is the page's open spool
  * (`ScanSpoolContext`), which a code that names nothing can be added to.
+ *
+ * #9825: every reader's hit takes one way on (`ScanRouterContext`, `lib/scanOutcome.ts`): a
+ * task that waits for it first, else the thing at once with the switch on, else its card here.
+ * One way is the primary (`primaryWay`), the others are "Other ways to scan", and the Web NFC
+ * set-up is under "Help".
  */
 export function ScanPage() {
   const [support] = useState(nfcSupport)
+  const phones = usePhones(PHONE_METHODS)
   const [spool, setSpool] = useState<ScanSpool | null>(null)
   const openSpool = useMemo(() => ({ spool, open: setSpool }), [spool])
+  const [openAtOnce, setOpenAtOnce] = useState(readOpenAtOnce)
+  const openAtOnceId = useId()
+  const router = useScanRouterState(openAtOnce)
+  const primary = primaryWay(support, phones)
+  // A phone shows among the other ways once its list is read, unless it is the primary.
+  const otherPhone = primary !== 'phone' && !phones.hidden
+  const otherCamera = primary !== 'camera'
   // The scan toggle sits in the title row, which stays at the top, so it never covers the reads.
   const [toggleSlot, setToggleSlot] = useState<HTMLElement | null>(null)
+  const setOpenAtOnceAndRemember = (on: boolean) => {
+    setOpenAtOnce(on)
+    writeOpenAtOnce(on)
+  }
   // The shell's <main> clips overflow, so the page scrolls itself, as every page does; the sticky
   // title row sticks to the top of this pane.
   return (
@@ -131,27 +145,83 @@ export function ScanPage() {
         <h1 className="text-lg font-semibold tracking-tight">Scan</h1>
         <div ref={setToggleSlot} data-testid="scan-toggle-slot" className="flex items-center" />
       </div>
-      <div className="flex flex-col gap-1">
-        <p className="text-muted-foreground">Hold a tag or a label to the phone: a spool's tag, a place's tag, or a label with a code such as L-12 or S-142.</p>
-        <UseMyPhone />
-      </div>
-      <ScanSpoolContext.Provider value={openSpool}>
-        <ScanCameraProvider>
-          <ScanCode />
-          {support === 'ok' ? <Scanner toggleSlot={toggleSlot} /> : <Unsupported embedded={support === 'embedded'} />}
-        </ScanCameraProvider>
-      </ScanSpoolContext.Provider>
+      <p className="text-muted-foreground">Hold a tag or a label to the phone: a spool's tag, a place's tag, or a label with a code such as L-12 or S-142.</p>
+      <ScanRouterContext.Provider value={router}>
+        <ScanSpoolContext.Provider value={openSpool}>
+          <ScanCameraProvider>
+            <div data-testid="scan-primary" className="flex flex-col gap-3">
+              {primary === 'phone' && <UseMyPhone phones={phones} />}
+              {primary === 'camera' && <ScanCode />}
+              {support === 'ok' && <Scanner toggleSlot={toggleSlot} primary={primary === 'nfc'} />}
+            </div>
+            <div className="flex items-center gap-3">
+              <Switch id={openAtOnceId} checked={openAtOnce} onCheckedChange={setOpenAtOnceAndRemember} />
+              <label htmlFor={openAtOnceId} className="font-medium">
+                Open what I scan at once
+              </label>
+            </div>
+            {(otherPhone || otherCamera) && (
+              <section aria-labelledby="scan-other-ways" className="flex flex-col gap-4 border-t border-border pt-4">
+                <h2 id="scan-other-ways" className="text-xs font-medium text-muted-foreground">
+                  Other ways to scan
+                </h2>
+                {otherPhone && <UseMyPhone phones={phones} secondary />}
+                {otherCamera && <ScanCode secondary />}
+              </section>
+            )}
+          </ScanCameraProvider>
+        </ScanSpoolContext.Provider>
+      </ScanRouterContext.Provider>
+      <Help support={support} />
     </div>
     </div>
   )
 }
 
-/** Screen 4: the page cannot scan here. */
+/** Whether the page runs in the ScadBuddy app, whose own NFC reader is this phone's (`nativeMifare.ts`). */
+const inApp = () => window.ScadBuddyNfc?.native === true
+
+/**
+ * #9825 — the one way the page puts first: the ScadBuddy app's own reader when the page runs in
+ * it, else a paired phone core can call, else this browser's Web NFC (Chrome on Android), else
+ * the camera or a photo, which every browser has.
+ */
+function primaryWay(support: ReturnType<typeof nfcSupport>, phones: Pick<Phones, 'device'>): 'phone' | 'nfc' | 'camera' {
+  if (support === 'ok' && inApp()) return 'nfc'
+  if (phones.device) return 'phone'
+  if (support === 'ok') return 'nfc'
+  return 'camera'
+}
+
+/** "Help": where Web NFC works, and how to turn NFC on (#9825: out of the way of the scan). */
+function Help({ support }: { support: ReturnType<typeof nfcSupport> }) {
+  return (
+    <details className="group pb-4">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1 font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <ChevronDownIcon aria-hidden="true" className="size-4 transition-transform group-open:rotate-180" />
+        Help
+      </summary>
+      <div className="mt-3 flex flex-col gap-4">
+        {support !== 'ok' && <Unsupported embedded={support === 'embedded'} />}
+        <section aria-label="Turn NFC on" className="flex flex-col gap-1">
+          <h2 className="font-medium">Turn NFC on</h2>
+          <ol className="list-decimal space-y-1 pl-5">
+            <li>On the phone, open Settings and search for “NFC”.</li>
+            <li>Turn NFC on.</li>
+            <li>Open this page in Chrome and tap Scan. Chrome asks once to allow NFC for the site.</li>
+          </ol>
+        </section>
+      </div>
+    </details>
+  )
+}
+
+/** Screen 4: this browser cannot read tags itself. */
 function Unsupported({ embedded }: { embedded: boolean }) {
   const href = window.location.href
   const [copied, setCopied] = useState<boolean | null>(null)
   return (
-    <div className="flex flex-col gap-4 pb-4">
+    <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
         <p className="text-base font-medium">Open this page in Chrome on Android</p>
         {embedded && <p>Open it in its own tab, not inside Bambuddy: the browser lets only a page in its own tab use NFC.</p>}
@@ -177,14 +247,6 @@ function Unsupported({ embedded }: { embedded: boolean }) {
         {copied === true && 'Copied'}
         {copied === false && 'The address was not copied. Select it and copy it by hand.'}
       </p>
-      <section aria-label="Turn NFC on" className="flex flex-col gap-1">
-        <h2 className="font-medium">Turn NFC on</h2>
-        <ol className="list-decimal space-y-1 pl-5">
-          <li>On the phone, open Settings and search for “NFC”.</li>
-          <li>Turn NFC on.</li>
-          <li>Open this page in Chrome and tap Scan. Chrome asks once to allow NFC for the site.</li>
-        </ol>
-      </section>
     </div>
   )
 }
@@ -192,8 +254,8 @@ function Unsupported({ embedded }: { embedded: boolean }) {
 /** Every read of this UID, with the change; the others as they are. */
 const forTag = (entries: Entry[], uid: string, change: Partial<Entry>) => entries.map((one) => (one.uid === uid ? { ...one, ...change } : one))
 
-/** Screens 1 to 3. */
-function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
+/** Screens 1 to 3. `primary`: Web NFC is the page's primary way, so its Scan button is filled. */
+function Scanner({ toggleSlot, primary }: { toggleSlot: HTMLElement | null; primary: boolean }) {
   const [session] = useState(() => new NfcSession())
   // The scan may be started here, by an agent job's Arm or by a write: the button follows the session.
   const scanning = useSyncExternalStore(
@@ -206,30 +268,24 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
   const [openKey, setOpenKey] = useState<number | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const nextKey = useRef(0)
-  const [openAtOnce, setOpenAtOnce] = useState(readOpenAtOnce)
-  const openAtOnceId = useId()
-  const navigate = useNavigate()
   const camera = useScanCamera()
+  const router = useScanRouter()
   // Taps whose photo, place or answer the page still waits for.
   const [pending, setPending] = useState(0)
-  // The reading handler is bound once (below); these refs give it the current switch, navigate and camera.
-  const openAtOnceRef = useRef(openAtOnce)
-  const navigateRef = useRef(navigate)
+  // The reading handler is bound once (below); these refs give it the current camera and router.
   const cameraRef = useRef(camera)
+  const routerRef = useRef(router)
   useEffect(() => {
-    openAtOnceRef.current = openAtOnce
-    navigateRef.current = navigate
     cameraRef.current = camera
-  }, [openAtOnce, navigate, camera])
+    routerRef.current = router
+  }, [camera, router])
 
   useEffect(() => {
     const nfc = session
     // The session never changes (`useState`'s initialiser), so this runs once.
     // A read's answer that lands after the page is gone (a tap while an earlier tap's answer
-    // navigated away) is dropped, and the page navigates at most once: two taps in flight
-    // would otherwise each navigate, the second over the first's page.
+    // navigated away) is dropped; the page's router navigates at most once.
     let alive = true
-    let navigated = false
     const off = nfc.onReading((reading: Reading) => {
       // In the ScadBuddy app a Bambu tag's blocks come with the tap; the server decodes them (#8148).
       // A server that does not decode them yet (core's area off, 503 mifare_needs_core), or
@@ -258,23 +314,16 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
       read.then(done, done)
       read.then(
         ({ result, scanId }) => {
-          if (!alive || navigated) return
+          if (!alive) return
           const key = (nextKey.current += 1)
           setEntries((now) => [{ key, at: new Date(), uid: reading.uid, records: reading.records, result, held: {}, ...(reading.tag ? { tag: reading.tag } : {}), ...(scanId ? { photo: scanId } : {}) }, ...now])
           setOpenKey(key)
           setError(null)
           // The read's number makes each announcement new: a live region says nothing when its text stays the same.
           setAnnouncement(`${announcementOf(reading.uid, result)} (read ${key})`)
-          // #8550: a task that waits for the spool or place comes first, at `/x/<code>`. Only the
-          // newest read navigates: an older read's check that answers late is dropped.
-          const target = openAtOnceRef.current ? targetOf(result) : null
-          const code = result.spool ? `S-${result.spool.number}` : waitedCode(result.resolved)
-          void (code ? waitingTaskPath(code) : Promise.resolve(null)).then((task) => {
-            const to = task ?? target
-            if (!alive || navigated || !to || key !== nextKey.current) return
-            navigated = true
-            void navigateRef.current(to)
-          })
+          // #9825: the page's way on, as for every reader: a task that waits for the spool or
+          // place first (#8550), else the thing at once with the switch on.
+          routerRef.current?.route(hitOfTagRead(result))
         },
         (cause: unknown) => {
           if (alive) setError(`ScadBuddy could not look up the tag: ${cause instanceof ApiError ? cause.detail : 'try the tag again'}.`)
@@ -313,11 +362,6 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
     // Once, on mount: `start` reads the session, which never changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  const setOpenAtOnceAndRemember = (on: boolean) => {
-    setOpenAtOnce(on)
-    writeOpenAtOnce(on)
-  }
 
   const update = (key: number, change: Partial<Entry>) => setEntries((now) => now.map((one) => (one.key === key ? { ...one, ...change } : one)))
   /**
@@ -391,12 +435,6 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
           onAnnounce={setAnnouncement}
         />
       )}
-      <div className="flex items-center gap-3">
-        <Switch id={openAtOnceId} checked={openAtOnce} onCheckedChange={setOpenAtOnceAndRemember} />
-        <label htmlFor={openAtOnceId} className="font-medium">
-          Open what I scan at once
-        </label>
-      </div>
       <section aria-labelledby="scan-reads" className="flex flex-col gap-2">
         <div className="flex items-baseline justify-between gap-3">
           <h2 id="scan-reads" className="font-medium">
@@ -447,7 +485,11 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
             aria-label={scanning ? 'Scanning — hold a tag to the phone' : 'Scan'}
             className={cn(
               'inline-flex h-9 items-center gap-2 rounded-full px-3.5 text-[13px] font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60',
-              scanning ? 'border border-primary/60 bg-primary/10 text-foreground' : 'bg-primary text-primary-foreground hover:bg-primary/90',
+              scanning
+                ? 'border border-primary/60 bg-primary/10 text-foreground'
+                : primary
+                  ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                  : 'border border-border bg-background text-foreground hover:bg-muted',
             )}
           >
             <span className="relative flex size-4 items-center justify-center" aria-hidden="true">

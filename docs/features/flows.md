@@ -232,8 +232,8 @@ ordinary signed-in session, so each answer is the signed-in person's own.
 waits for the code before it opens the place or spool, with the code in the task's scan
 field. `tasks.expects` holds the entries (`kind:<kind>`, `code:<CODE>`) that the list by
 code reads. A spool label's QR holds `<label base>/x/S-<n>` since #8550, as a place label's
-holds `/x/L-<n>`. The scan page (`/scan`) opens `/x/<code>` when a read names a spool or place
-that a task waits for.
+holds `/x/L-<n>`. The scan page (`/scan`) opens `/x/<code>` when a read of any of its ways
+(Web NFC, the camera or a photo, a paired phone) names a spool or place that a task waits for.
 
 **The schema.** A prompt's `schema` is the subset of a flow's `inputs.json`
 (`backend/scadbuddy/core/input_schema.py` `schema_problems`,

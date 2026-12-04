@@ -313,6 +313,10 @@ same way, `vite.config.ts`).
   and gives the parent the result's `read_id`; unmounted with its call open, it cancels it, `POST /devices/calls/{id}/cancel`, #9097) and `UseMyPhone`, the Scan page's one mount: `nfc.read` or
   `code.scan` on a phone core says is `callable` (core's call rule, #8772; not `online` or `in_front`), then the read to `POST /filament/tags/reads {read_id}` or
   `POST /scan/codes {read_id}`; the pairing button when no phone is callable; nothing on a 404.
+  The page reads the phones (`phoneReads.ts` `usePhones(PHONE_METHODS)`) and hands them in; a read
+  takes the page's way on (`scanRouter.ts`, below) and shows as the page's other reads do
+  (`CodeCard`, `NewTag`, `ScanCode.tsx` `ScannedCodeView`). Offline phones that share a name show
+  once, the one seen last, with "And N older pairings" and a link to `/devices` (`awayByName`, #9825).
   The assistant composer's "Scan" (`components/assistant/TagScanPicker.tsx`, below) also calls
   `usePhones`, `DeviceCall` and `decodeDeviceRead`, with `nfc.read`. Mocks
   `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a `callable` device and plays its events 400 ms apart
@@ -609,10 +613,17 @@ same way, `vite.config.ts`).
   thing a typed code or `scadbuddy:spool:<id>` text in its records names (`next` `open_code`,
   `resolved` in the `/codes/{code}` shape; `components/filament/scan/CodeCard.tsx`, with
   `lib/resolvedCode.ts` for the label "Place L-4" / "Spool S-142" / "Type T-4" / "Item I-7" / "Kind K-3" and the target page; a kind opens `inventoryPaths.kind`), or the
-  New tag card. The switch "Open what I scan at once" (localStorage `scadbuddy.scan.openAtOnce`,
-  `"1"` when on, read in try/catch) navigates to the thing on each `open_spool` or `open_code`
-  read and starts the scan by itself when the page opens, falling back to the Scan button with
-  the reason when the browser refuses. A spool's "Write tag", a backup's restore and "Clear tag" (#8362,
+  New tag card. Every reader on the page (Web NFC, `ScanCode`'s camera or photo, `UseMyPhone`)
+  hands its read to one router (#9825, `components/filament/scan/scanRouter.ts`
+  `useScanRouterState`, over `lib/scanOutcome.ts` `hitOfTagRead`, `hitOfCodeScan` and
+  `scanRoute`): a task that waits for the spool or place opens `/x/<code>` (#8550), else the
+  thing's page opens with the switch on, else the read shows on the page; only the newest read of
+  any reader navigates. The switch "Open what I scan at once" (the page's, for every reader;
+  localStorage `scadbuddy.scan.openAtOnce`, `"1"` when on, read in try/catch) also starts the
+  Web NFC scan by itself when the page opens, falling back to the Scan button with the reason
+  when the browser refuses. `ScanPage.tsx` `primaryWay` puts one way first (the app's own
+  reader, else a callable phone, else Web NFC, else the camera); the others are under "Other
+  ways to scan", and the Web NFC set-up (Chrome on Android, Turn NFC on) is under "Help". A spool's "Write tag", a backup's restore and "Clear tag" (#8362,
   `tagWrite.ts` `clearTag`: backup `clear`, one empty record, read back, then the unbind with
   `reason=cleared`; never a Bambu tag, only the tag on screen) go through
   `lib/tagWrite.ts` `writeWithBackup` (backup, write, read back; in the ScadBuddy app a record
@@ -638,7 +649,8 @@ same way, `vite.config.ts`).
   Stop or when the tab goes. A Bambu tag shows "MIFARE Classic" and offers no read.
   "Scan code" (#8155, `components/filament/scan/ScanCode.tsx`) shows the rear camera's live
   preview, or a chosen photo where the browser gives no camera (inside Bambuddy's frame too).
-  An unresolved code that `searchesSpools` allows gets a "Search spools for" link (#8372).
+  An unresolved code that `searchesSpools` allows gets a "Search spools for" link (#8372); any
+  other unresolved code says nothing has it and links "make the spool by hand" (#9825).
   `ScanCameraProvider` wraps the page; `useScanCamera()` (`scanCamera.ts`) gives any read the
   camera: `capture(source)` takes a still of the preview as a JPEG (canvas `toBlob`), stores it
   (`POST /scan/images`, the bytes as the body) and decodes it on the server (`POST /scan/codes`
