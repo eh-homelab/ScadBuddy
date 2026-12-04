@@ -1,7 +1,10 @@
 package tagreads
 
 import (
+	"bytes"
+	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -108,6 +111,7 @@ func TestAStalledColourCodeLookupGivesUpAtItsBudget(t *testing.T) {
 	was := colourCodeBudget
 	colourCodeBudget = 50 * time.Millisecond
 	t.Cleanup(func() { colourCodeBudget = was })
+	logs := captureLogs(t)
 	d := &draft{}
 	start := time.Now()
 	(&Reads{Upstream: stalled{}}).withColourCode(tagReadRequest(), d, bambutag.Tag{MaterialID: ptr("GFA00"), Color: ptr("#000000FF")})
@@ -117,4 +121,34 @@ func TestAStalledColourCodeLookupGivesUpAtItsBudget(t *testing.T) {
 	if d.Properties != nil || d.ColourName != nil {
 		t.Errorf("draft %+v", d)
 	}
+	if !strings.Contains(logs.String(), "level=WARN msg=\"the Bambu colour code lookup did not answer in time") {
+		t.Errorf("no timeout warning; logs %q", logs)
+	}
+}
+
+// #9706: a tag read whose own request ends (the client went away) is not a lookup that ran
+// past its budget, so it logs no timeout warning.
+func TestACancelledTagReadLogsNoColourCodeTimeout(t *testing.T) {
+	logs := captureLogs(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d := &draft{}
+	(&Reads{Upstream: stalled{}}).withColourCode(tagReadRequest().WithContext(ctx), d, bambutag.Tag{MaterialID: ptr("GFA00"), Color: ptr("#000000FF")})
+	if d.Properties != nil || d.ColourName != nil {
+		t.Errorf("draft %+v", d)
+	}
+	if strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("warned on a cancelled tag read; logs %q", logs)
+	}
+}
+
+// captureLogs sends the default logger, at every level, to the buffer it gives back until
+// the test ends.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(was) })
+	return &buf
 }
