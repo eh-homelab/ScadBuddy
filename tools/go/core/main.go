@@ -352,11 +352,11 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		}))
 	}
 	if libraryRuns || invoiceTexts {
-		// The workflow of each preset write, each unknown tray's resolve and each invoice's
-		// text read (plan ruling P21,
-		// #8489 U2). Its one activity runs on the Python library queue, which the API process
-		// serves. A batch print's Queue all (#9479) runs here too: the API starts it, and its
-		// activities run on the same library queue.
+		// The workflow of each preset write, each unknown tray's resolve (plan ruling P21, #8489 U2)
+		// and each invoice's text read (#8774). Its one activity runs on the Python library queue,
+		// which the API process serves, except the text read's, which runs on the intake worker's
+		// customer-files queue. A batch print's Queue all (#9479) runs here too: the API starts it,
+		// and its activities run on the same library queue.
 		stopWorkers = append(stopWorkers, startWorker(ctx, "library-run", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FilamentPresetsQueue, worker.Options{})
 			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
@@ -724,8 +724,9 @@ type streams struct {
 }
 
 // routerOptions are newRouter's optional parts: the event stream's areas' hub, the
-// Temporal that the filament presets' writes and an unknown tray's resolve start on (none:
-// they answer 503), and the Fleet page's forwarded routes (fleet_proxy.go).
+// Temporal that the filament presets' writes, an unknown tray's resolve and an invoice's
+// text read start on (none: they answer 503), and the Fleet page's forwarded routes
+// (fleet_proxy.go).
 type routerOptions struct {
 	stream      *streams
 	libraryRuns libraryrun.Starter

@@ -90,11 +90,13 @@ const otherReason = "unreadable"
 
 // The reasons the route gives before the read.
 const (
-	reasonNoFile    = "invoice_file_not_found"
-	reasonNotAPDF   = "not_a_pdf"
-	pdfMediaType    = "application/pdf"
-	statusConfirmed = "confirmed"
+	reasonNoFile  = "invoice_file_not_found"
+	reasonNotAPDF = "not_a_pdf"
+	pdfMediaType  = "application/pdf"
 )
+
+// statusConfirmed is a confirmed invoice's status (wire.Invoice.Status).
+const statusConfirmed = "confirmed"
 
 // reasonOf is the reason of a failure type.
 func reasonOf(failureType string) string {
@@ -224,10 +226,12 @@ func (p *Proposer) Public() []auth.Public {
 // The route's own problem codes.
 const (
 	codeInvoiceNotFound = "invoice_not_found"
-	codeBadInput        = "bad_input"
-	codePending         = "proposal_pending"
-	codeNotConfigured   = "proposal_not_configured"
-	codeColourTable     = "colour_table_missing"
+	// codeConfirmed is the inventory's code for a confirmed invoice (routes/problems.go Codes).
+	codeConfirmed     = "invoice_confirmed"
+	codeBadInput      = "bad_input"
+	codePending       = "proposal_pending"
+	codeNotConfigured = "proposal_not_configured"
+	codeColourTable   = "colour_table_missing"
 )
 
 var problems = map[string]struct {
@@ -235,7 +239,7 @@ var problems = map[string]struct {
 	detail string
 }{
 	codeInvoiceNotFound: {http.StatusNotFound, "That invoice does not exist."},
-	statusConfirmed:     {http.StatusConflict, "That invoice is confirmed: a proposal is for a draft."},
+	codeConfirmed:       {http.StatusConflict, "That invoice is confirmed: a proposal is for a draft."},
 	codeBadInput:        {http.StatusUnprocessableEntity, "The body is not a proposal's body."},
 	codePending:         {http.StatusServiceUnavailable, "The invoice's text read did not answer in time, and it may still run. Ask again: the new request joins it."},
 	codeNotConfigured:   {http.StatusServiceUnavailable, "The invoice proposal needs Temporal, and this server has no address for it."},
@@ -276,7 +280,7 @@ func (p *Proposer) propose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if invoice.Status == statusConfirmed {
-		writeCode(w, r, statusConfirmed, "")
+		writeCode(w, r, codeConfirmed, "")
 		return
 	}
 	file, err := p.Source.File(ctx, id)
@@ -444,11 +448,26 @@ func (p *Proposer) failed(w http.ResponseWriter, r *http.Request, err error) {
 	httpx.WriteProblem(w, r, crud.ProblemOf(r, err))
 }
 
-var hexColour = regexp.MustCompile(`^#?[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$`)
+// hexColour is store's rgbaText (colour.py normalise_rgba's pattern).
+var hexColour = regexp.MustCompile(`^#?([0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?$`)
+
+// normalRGBA is colour.py normalise_rgba: #RRGGBBAA in upper case, six digits opaque, as the
+// colour table writes a colour. ok is false for any other text.
+func normalRGBA(v string) (string, bool) {
+	m := hexColour.FindStringSubmatch(v)
+	if m == nil {
+		return "", false
+	}
+	alpha := m[2]
+	if alpha == "" {
+		alpha = "FF"
+	}
+	return strings.ToUpper("#" + m[1] + alpha), true
+}
 
 // bodyColours reads the body's colours: by code, a name and 1 to coloursMax colours
-// (RRGGBB or RRGGBBAA hex, with or without #). An empty body gives none. bad is why the
-// body is refused.
+// (RRGGBB or RRGGBBAA hex, with or without #), each given as normalRGBA writes it. An
+// empty body gives none. bad is why the body is refused.
 func bodyColours(w http.ResponseWriter, r *http.Request) (map[string]Colour, string) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyMax))
 	if err != nil {
@@ -477,12 +496,14 @@ func bodyColours(w http.ResponseWriter, r *http.Request) (map[string]Colour, str
 		if len(c.RGBA) == 0 || len(c.RGBA) > coloursMax {
 			return nil, "colours." + code + ".rgba is 1 to 17 colours"
 		}
-		for _, v := range c.RGBA {
-			if !hexColour.MatchString(v) {
+		rgba := make([]string, len(c.RGBA))
+		for i, v := range c.RGBA {
+			var ok bool
+			if rgba[i], ok = normalRGBA(v); !ok {
 				return nil, "colours." + code + ".rgba: a colour is RRGGBB or RRGGBBAA hex digits, with or without #"
 			}
 		}
-		out[code] = Colour{Name: name, RGBA: c.RGBA}
+		out[code] = Colour{Name: name, RGBA: rgba}
 	}
 	return out, ""
 }

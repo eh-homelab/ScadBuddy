@@ -543,7 +543,11 @@ func TestAProposedItemNeedsItsKindsFields(t *testing.T) {
 	for _, bad := range []any{
 		map[string]any{"kind": "filament", "name": "PLA white"},
 		map[string]any{"kind": "filament", "spool_type": map[string]any{"code": "PLA-NEW", "rgba": "#FFFFFFFF", "label_weight_g": 1000,
-			"properties": map[string]any{"x": 1}}},
+			"properties": "x"}},
+		map[string]any{"kind": "filament", "spool_type": map[string]any{"code": "PLA-NEW", "rgba": "#FFFFFFFF", "label_weight_g": 1000,
+			"properties": map[string]any{"Colour Code": "13205"}}},
+		map[string]any{"kind": "filament", "spool_type": map[string]any{"code": "PLA-NEW", "rgba": "#FFFFFFFF", "label_weight_g": 1000,
+			"properties": map[string]any{"colour_code": map[string]any{"x": 1}}}},
 		map[string]any{"kind": "hardware"},
 		map[string]any{"kind": "hardware", "name": "Bolt", "spool_type": map[string]any{"code": "X"}},
 		map[string]any{"kind": "no-such-kind", "name": "Bolt"},
@@ -556,7 +560,9 @@ func TestAProposedItemNeedsItsKindsFields(t *testing.T) {
 	if status, out := replace(map[string]any{"kind": "hardware", "name": "Bolt"}, "item_id", item(f, "hardware", "Nut")); status != 422 || out["code"] != "bad_input" {
 		t.Fatalf("%d %v", status, out)
 	}
-	spool := map[string]any{"kind": "filament", "spool_type": map[string]any{"code": "PLA-NEW", "rgba": "#FFFFFFFF", "label_weight_g": 1000}}
+	// A proposed spool type's properties are an object of property values (Ruling D2).
+	spool := map[string]any{"kind": "filament", "spool_type": map[string]any{"code": "PLA-NEW", "rgba": "#FFFFFFFF", "label_weight_g": 1000,
+		"properties": map[string]any{"colour_code": "13205"}}}
 	if status, out := replace(spool); status != 200 || fmt.Sprint(linesOf(out)[0]["proposed_item"]) != fmt.Sprint(spool) {
 		t.Fatalf("%d %v", status, out)
 	}

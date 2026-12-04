@@ -316,13 +316,15 @@ func TestAnUnknownColourLeavesTheLineWithoutAType(t *testing.T) {
 
 // TestAColourGivenInTheBodyMakesTheType: a colour the body gives for a code makes its type,
 // with the material and subtype from the description's product words and no bambu_fila_id;
-// the table is not asked for that code.
+// the table is not asked for that code. Its colours are #RRGGBBAA in upper case, as a table
+// colour's are.
 func TestAColourGivenInTheBodyMakesTheType(t *testing.T) {
 	colours := fixtureColours()
-	body := `{"colours": {"35501": {"name": "Avocado Green", "rgba": ["#6B8E23"]}}}`
+	body := `{"colours": {"35501": {"name": "Avocado Green", "rgba": ["6b8e23", "#6B8E2380"]}}}`
 	a := proposed(t, &Proposer{Source: draft(), Texts: &starter{pages: fixturePages(t)}, Colours: colours}, body)
 	gift := a.Lines[5]
-	if gift.Colour == nil || gift.Colour.Name != "Avocado Green" || gift.Colour.FilaType != nil || gift.Line.ProposedItem == nil {
+	if gift.Colour == nil || gift.Colour.Name != "Avocado Green" || gift.Colour.FilaType != nil || gift.Line.ProposedItem == nil ||
+		!reflect.DeepEqual(gift.Colour.RGBA, []string{"#6B8E23FF", "#6B8E2380"}) {
 		t.Fatalf("line 6 = %+v", gift)
 	}
 	var st map[string]any
@@ -330,7 +332,7 @@ func TestAColourGivenInTheBodyMakesTheType(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st["material_name"] != "PETG" || st["subtype_name"] != "Matte" || st["code"] != "BAMBU-LAB-PETG-MATTE-AVOCADO-GREEN" ||
-		st["rgba"] != "#6B8E23" {
+		st["rgba"] != "#6B8E23FF" || !reflect.DeepEqual(st["extra_colours"], []any{"#6B8E2380"}) {
 		t.Errorf("spool_type = %v", st)
 	}
 	if _, has := st["bambu_fila_id"]; has {
@@ -508,14 +510,15 @@ func TestARunThatDidNotAnswerIs503(t *testing.T) {
 	}
 }
 
-// TestAConfirmedInvoiceIs409: a confirmed invoice is 409 confirmed and reads no text; an
+// TestAConfirmedInvoiceIs409: a confirmed invoice is 409 invoice_confirmed (the code
+// routes/problems.go Codes gives it, Ruling T4-3) and reads no text; an
 // invoice that does not exist is 404 invoice_not_found.
 func TestAConfirmedInvoiceIs409(t *testing.T) {
 	src, texts := draft(), &starter{pages: fixturePages(t)}
 	src.status = "confirmed"
 	var p map[string]any
 	rec := propose(t, &Proposer{Source: src, Texts: texts, Colours: fixtureColours()}, invoiceID, "", &p)
-	if rec.Code != 409 || p["code"] != "confirmed" || len(texts.writes) != 0 {
+	if rec.Code != 409 || p["code"] != "invoice_confirmed" || len(texts.writes) != 0 {
 		t.Errorf("%d %s, %d reads", rec.Code, rec.Body, len(texts.writes))
 	}
 	for _, id := range []string{"ab740000-0000-4000-8000-000000000002", "not-a-uuid"} {
@@ -558,5 +561,20 @@ func TestTheColourLookupAsksPythonsRoute(t *testing.T) {
 	}
 	if _, err := lookup.Colour(req, "99999"); !errors.Is(err, errColourTableMissing) {
 		t.Errorf("no table: %v", err)
+	}
+}
+
+// TestNoFilamentSpoolKindProposesNoItem: when no live kind has the special type
+// filament_spool, a filament line with a colour keeps its colour and proposes no item.
+func TestNoFilamentSpoolKindProposesNoItem(t *testing.T) {
+	src := draft()
+	src.kind = ""
+	a := proposed(t, &Proposer{Source: src, Texts: &starter{pages: fixturePages(t)}, Colours: fixtureColours()}, "")
+	red := a.Lines[2]
+	if red.Colour == nil || red.Colour.Name != "Candy Red" || red.Line.ProposedItem != nil {
+		t.Errorf("line 3 = %+v", red)
+	}
+	if src.kindReads != 1 {
+		t.Errorf("the kind was read %d times", src.kindReads)
 	}
 }

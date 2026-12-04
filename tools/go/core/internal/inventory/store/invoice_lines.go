@@ -231,9 +231,10 @@ func checkAdopt(ctx context.Context, tx pgx.Tx, ids []string) error {
 
 // checkProposed checks a proposed item and gives it as it is stored. Its kind must exist
 // and not be archived. A kind whose special type is filament_spool takes its spool type
-// (code, rgba and label_weight_g; its properties, when it has them, are an object, which
-// CreateSpoolType writes on the type's item) and no name; any other kind takes a name, no spool type, and its kinds' required
-// property keys. The full spool type is checked when the confirm makes it.
+// (code, rgba and label_weight_g; its properties, when it has them, as
+// typePropertiesProblem checks them, which CreateSpoolType writes on the type's item) and
+// no name; any other kind takes a name, no spool type, and its kinds' required property
+// keys. The full spool type is checked when the confirm makes it.
 func checkProposed(ctx context.Context, tx pgx.Tx, p wire.ProposedItem) ([]byte, error) {
 	if p.KindID == "" {
 		return nil, badProposed("a proposed item names its kind")
@@ -263,9 +264,15 @@ func checkProposed(ctx context.Context, tx pgx.Tx, p wire.ProposedItem) ([]byte,
 		if strings.TrimSpace(code) == "" || rgba == "" || weight <= 0 {
 			return nil, badProposed("spool_type needs code, rgba and label_weight_g")
 		}
-		if v := st["properties"]; v != nil {
-			if _, isObject := v.(map[string]any); !isObject {
-				return nil, badProposed("spool_type.properties is an object")
+		if st["properties"] != nil {
+			var raw struct {
+				Properties json.RawMessage `json:"properties"`
+			}
+			if err := json.Unmarshal(p.SpoolType, &raw); err != nil {
+				return nil, err
+			}
+			if problem := typePropertiesProblem(raw.Properties); problem != "" {
+				return nil, badProposed("%s", problem)
 			}
 		}
 	} else {
@@ -546,4 +553,28 @@ func invoicesLines(ctx context.Context, q Querier, invoiceIDs []string) ([]wire.
 		by[line].Links = append(by[line].Links, k)
 	}
 	return lines, rows.Err()
+}
+
+// typePropertiesProblem is why a proposed spool type's properties are refused, or "": they
+// are an object whose keys and non-null values ApplyProperties takes (a key of
+// propertyKey's pattern, a value of one of shapeProblem's shapes). Their fit to the item's
+// schema is checked when the confirm writes them.
+func typePropertiesProblem(raw json.RawMessage) string {
+	v, err := decodeJSON(raw)
+	props, isObject := v.(map[string]any)
+	if err != nil || !isObject {
+		return "spool_type.properties is an object"
+	}
+	for _, key := range sortedKeys(props) {
+		if !propertyKey.MatchString(key) {
+			return fmt.Sprintf("spool_type.properties: the key %q is not ^[a-z][a-z0-9_]{0,63}$", key)
+		}
+		if props[key] == nil {
+			continue
+		}
+		if problem := shapeProblem(props[key]); problem != "" {
+			return fmt.Sprintf("spool_type.properties.%s: %s", key, problem)
+		}
+	}
+	return ""
 }

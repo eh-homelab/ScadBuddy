@@ -57,3 +57,17 @@ func TestABadFilaIDIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestAProposedTypesPropertiesAreCheckedAtThePut: a proposed spool type's properties are an
+// object whose keys and values ApplyProperties would take, so a line write refuses what the
+// confirm would refuse (checkProposed).
+func TestAProposedTypesPropertiesAreCheckedAtThePut(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		`{"colour_code": "13205"}`: true, `{"n": 1, "f": false, "l": ["a"], "gone": null}`: true,
+		`"x"`: false, `[1]`: false, `{"Colour Code": "1"}`: false, `{"c": {"x": 1}}`: false, `{"c": [1]}`: false,
+	} {
+		if problem := typePropertiesProblem(json.RawMessage(raw)); (problem == "") != ok {
+			t.Errorf("%s: %q", raw, problem)
+		}
+	}
+}

@@ -287,7 +287,7 @@ func TestVariantID(t *testing.T) {
 }
 ```
 
-`outcome` is `unread` (200) with `reason` one of `invoice_file_not_found`, `not_a_pdf`, `no_text`, `encrypted`, `too_many_pages`, `too_much_text`, `unreadable`, `file_changed`, `store_not_s3`, `invoice_files_unserved`, `temporal_timeout`, `no_parser`, `does_not_add_up`, `unsupported`. A missing invoice is 404; a confirmed one is 409 `confirmed`.
+`outcome` is `unread` (200) with `reason` one of `invoice_file_not_found`, `not_a_pdf`, `no_text`, `encrypted`, `too_many_pages`, `too_much_text`, `unreadable`, `file_changed`, `store_not_s3`, `invoice_files_unserved`, `temporal_timeout`, `no_parser`, `does_not_add_up`, `unsupported`. A missing invoice is 404; a confirmed one is 409 `invoice_confirmed` (Ruling T4-3).
 
 - [ ] **Step 1: Write the failing tests.** A fake `libraryrun.Starter` answers the text of `testdata/bambulab-filament.txt`; a fake colour lookup answers from a small table.
 
@@ -563,7 +563,7 @@ it('a photo still shows only Import with the assistant')
 
 - [ ] **Step 3: Commit.** `git commit -m "docs: the invoice-import flow (#8774)"`
 
-- [ ] **Step 4: The deploy, after the merge.** In eh-homelab/clusters, add `invoice-files` and `invoice-proposals` to `SCADBUDDY_CORE_AREAS` only after the pinned core image has them. Before that, check on prod that the `scadbuddy-intake` and `scadbuddy-intake-sandbox` Deployments run, and that `store_backend` is `s3`.
+- [ ] **Step 4: The deploy, after the merge.** In eh-homelab/clusters, add `invoice-files` and `invoice-proposals` to `SCADBUDDY_CORE_AREAS` only after the pinned core image has them. Before that, check on prod that the `scadbuddy-intake` and `scadbuddy-intake-sandbox` Deployments run, and that `store_backend` is `s3`. Core reads `SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES` (default `customer-files`) for the queue of the text read. On 2026-12-04 (read-only `kubectl -n bambuddy get deploy -o json`, env names matching `TASK_QUEUE`) only `scadbuddy-intake` set it, to `customer-files`, core's default, so the deploy changes nothing for it. If the intake worker's queue ever moves, set the same value on core's container.
 
 ---
 
@@ -605,6 +605,7 @@ These override the rulings above where they differ.
 - T3-4: The parser keys on the amounts' columns and patterns, not on a tax jurisdiction's name; Tax = Grand total − Total exclude tax, checked against the printed tax. Cost if wrong: none.
 - T3-5: A line is a gift when a `Gift` label comes before it, or when its subtotal is 0 and its list price is above 0. Cost if wrong: none.
 - T4-1: The proposal's `header` carries `shipping_tax` (Task 3's `Header.ShippingTax`) beside `shipping` and `tax`; Task 7 writes the invoice's `shipping` as shipping + shipping_tax, so the tax on shipping is spread with the shipping. Cost if wrong: one field to drop, and Task 7's header write to change.
+- T4-3: A confirmed invoice's 409 from the proposal route has the inventory's existing code `invoice_confirmed` (`internal/inventory/routes/problems.go` `Codes`), not `confirmed`; Tasks 6 and 7 match it. Cost if wrong: none.
 - T4-2: Task 4 begins by merging `origin/main` into the branch (no rebase); the merge resolves `.github/scripts/select-go.sh` with both sides' vectors and keeps this branch's `bambu_fila_id` tests in `spool_types_test.go`, which main deleted with `linkPriceBook`. Cost if wrong: none.
 
 ## Rulings from the pre-flight scan (2026-12-02)
