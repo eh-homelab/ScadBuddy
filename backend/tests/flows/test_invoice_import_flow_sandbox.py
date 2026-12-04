@@ -1,0 +1,452 @@
+"""The built-in `invoice-import` flow's pure functions (#8774) in the sandbox a flow script
+really runs in: Monty, not CPython (as `test_builtin_flow_sandbox.py` runs the order flow's
+`send_refusal`). Each test defines the script's constants and its functions that make no
+host call, then runs one expression with the fixtures. The amounts are made up."""
+
+from __future__ import annotations
+
+import ast
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pydantic_monty
+
+from scadbuddy.flows.typecheck import check_script
+from scadbuddy.inventory.invoice_import_flow import INPUTS_SCHEMA, SCRIPT
+
+FIXTURES = Path(__file__).parent.parent / "fixtures" / "invoice_import"
+
+
+def _fixture(name: str) -> Any:
+    return json.loads((FIXTURES / name).read_text())
+
+
+def _pure_source() -> str:
+    """The script's imports, constants and plain functions, as it defines them: every
+    top-level statement but an `async def` and the closing `asyncio.run(main())`."""
+    tree = ast.parse(SCRIPT)
+    kept = [
+        ast.get_source_segment(SCRIPT, node) or ""
+        for node in tree.body
+        if isinstance(node, ast.Import | ast.Assign | ast.FunctionDef)
+    ]
+    return "\n\n".join(kept) + "\n"
+
+
+def _in_monty(expression: str, **values: Any) -> Any:
+    """``expression`` run in Monty after the script's pure source, with each of ``values``
+    bound to its name. The flows harness runs a script in the same sandbox
+    (`pydantic_monty.Monty`, `MontySession`)."""
+    bound = "".join(
+        f"{name} = json.loads({json.dumps(value)!r})\n" for name, value in values.items()
+    )
+    with pydantic_monty.Monty() as pool, pool.checkout() as session:
+        return session.feed_run(_pure_source() + bound + expression + "\n")
+
+
+def _line(
+    position: int,
+    *,
+    quantity: int = 1,
+    proposed: dict[str, Any] | None = None,
+    description: str = "PLA Basic / Jade White (10100) / Refill / 1kg",
+) -> dict[str, Any]:
+    """A proposal's line."""
+    return {
+        "position": position,
+        "sku": "A00-W1-1.75-1000-SPLFREE",
+        "description": description,
+        "quantity": quantity,
+        "filament": True,
+        "variant_id": "A00-W1",
+        "refill": True,
+        "colour": None,
+        "line": {
+            "description": description,
+            "sku": "A00-W1-1.75-1000-SPLFREE",
+            "quantity": quantity,
+            "unit_price": "13.99",
+            "line_subtotal": "13.99",
+            "line_tax": "0.91",
+            "colour_code": "10100",
+            "kind": "stock",
+            "pack_size": "1",
+            "proposed_item": proposed,
+        },
+    }
+
+
+SPOOL_TYPE = {
+    "kind": "filament",
+    "spool_type": {"code": "BAMBU-LAB-PLA-BASIC-JADE-WHITE", "label_weight_g": 1000},
+}
+
+
+def _spool(spool_id: str, *, costed: bool = False, archived: bool = False) -> dict[str, Any]:
+    return {
+        "unit_id": None,
+        "lot_id": None,
+        "item_id": None,
+        "spool_id": spool_id,
+        "costed": costed,
+        "archived": archived,
+        "invoice_line_id": None,
+    }
+
+
+async def test_the_script_type_checks_against_its_inputs() -> None:
+    assert await check_script(SCRIPT, INPUTS_SCHEMA) == []
+    assert await check_script(SCRIPT, INPUTS_SCHEMA, stored=True) == []
+
+
+def test_adoption_never_passes_the_quantity() -> None:
+    """Review focus 5: quantity 1, one uncosted unarchived spool and one costed spool. The
+    uncosted one is adopted, and the line is full, so the costed one is not asked."""
+    candidates = [
+        {"position": 1, "items": [], "adopt": [_spool("s-free"), _spool("s-costed", costed=True)]}
+    ]
+    lines, asks = _in_monty(
+        "decide(lines, candidates)", lines=[_line(1, proposed=SPOOL_TYPE)], candidates=candidates
+    )
+    assert lines[0]["adopt_ids"] == ["s-free"]
+    assert asks == []
+
+
+def test_uncosted_spools_are_adopted_in_the_candidates_order() -> None:
+    """Ruling R8: oldest first (the candidates' own order), up to the quantity, never an
+    archived one or one another invoice line costed."""
+    taken = {**_spool("s-taken"), "invoice_line_id": "l-other"}
+    adopt = [taken, _spool("s-old", archived=True), _spool("s-1"), _spool("s-2"), _spool("s-3")]
+    lines, asks = _in_monty(
+        "decide(lines, candidates)",
+        lines=[_line(1, quantity=2, proposed=SPOOL_TYPE)],
+        candidates=[{"position": 1, "items": [], "adopt": adopt}],
+    )
+    assert lines[0]["adopt_ids"] == ["s-1", "s-2"]
+    assert asks == []
+
+
+def test_a_costed_candidate_is_asked_when_the_line_has_room() -> None:
+    candidates = [
+        {"position": 1, "items": [], "adopt": [_spool("s-free"), _spool("s-costed", costed=True)]}
+    ]
+    lines, asks = _in_monty(
+        "decide(lines, candidates)",
+        lines=[_line(1, quantity=2, proposed=SPOOL_TYPE)],
+        candidates=candidates,
+    )
+    assert lines[0]["adopt_ids"] == ["s-free"]
+    assert asks == [{"kind": "costed", "position": 1, "spools": ["s-costed"]}]
+    # The question: a switch per spool, each shown by an entity block.
+    title, schema, context = _in_monty(
+        "costed_question(ask, line, {'s-costed': 'spool'})", ask=asks[0], line=lines[0]
+    )
+    assert title == "Line 1: take stock you have?"
+    assert schema["properties"] == {
+        "s1": {"type": "boolean", "title": "Take spool 1", "default": False}
+    }
+    assert context[1:] == [{"entity": "spool:s-costed"}]
+    # A yes adopts it while the line has room.
+    taken = _in_monty(
+        "apply_costed(line, ask, {'s1': True})\nline['adopt_ids']", line=lines[0], ask=asks[0]
+    )
+    assert taken == ["s-free", "s-costed"]
+
+
+def test_one_matched_item_replaces_the_proposed_type() -> None:
+    candidates = [
+        {
+            "position": 1,
+            "items": [{"item_id": "i-1", "offer_id": None, "by": "colour"}],
+            "adopt": [],
+        }
+    ]
+    lines, asks = _in_monty(
+        "decide(lines, candidates)", lines=[_line(1, proposed=SPOOL_TYPE)], candidates=candidates
+    )
+    assert lines[0]["item_id"] == "i-1"
+    assert lines[0]["proposed_item"] is None
+    assert asks == []
+
+
+def test_two_matched_items_are_asked() -> None:
+    matches = [
+        {"item_id": "i-1", "offer_id": None, "by": "colour"},
+        {"item_id": "i-2", "offer_id": None, "by": "name"},
+        {"item_id": "i-1", "offer_id": "o-1", "by": "sku"},
+    ]
+    lines, asks = _in_monty(
+        "decide(lines, candidates)",
+        lines=[_line(1, proposed=SPOOL_TYPE)],
+        candidates=[{"position": 1, "items": matches, "adopt": []}],
+    )
+    assert asks == [{"kind": "item", "position": 1, "items": ["i-1", "i-2"]}]
+    title, schema, _, labels = _in_monty(
+        "item_question(ask, ['Jade White', 'Jade White'], line)", ask=asks[0], line=lines[0]
+    )
+    assert title == "Line 1: which item is it?"
+    assert labels == ["Jade White", "Jade White (2)"]
+    assert schema["properties"]["item"]["enum"] == ["Jade White", "Jade White (2)", "New type"]
+    # A pick takes that item; "New type" keeps the proposed one.
+    picked = _in_monty(
+        "apply_item(line, ask, labels, {'item': 'Jade White (2)'})\nline",
+        line=lines[0],
+        ask=asks[0],
+        labels=labels,
+    )
+    assert picked["item_id"] == "i-2" and picked["proposed_item"] is None
+    kept = _in_monty(
+        "apply_item(line, ask, labels, {'item': 'New type'})\nline",
+        line=lines[0],
+        ask=asks[0],
+        labels=labels,
+    )
+    assert "item_id" not in kept and kept["proposed_item"] == SPOOL_TYPE
+
+
+def test_a_part_line_with_no_match_is_asked() -> None:
+    part = _line(1, description="AMS Hub")
+    lines, asks = _in_monty(
+        "decide(lines, candidates)",
+        lines=[part],
+        candidates=[{"position": 1, "items": [], "adopt": []}],
+    )
+    assert asks == [{"kind": "part", "position": 1, "description": "AMS Hub"}]
+    kinds = [
+        {"id": "k-filament", "name": "Filament", "tracking": "filament", "archived_at": None},
+        {"id": "k-part", "name": "AMS part", "tracking": "lot", "archived_at": None},
+        {"id": "k-old", "name": "Old", "tracking": "lot", "archived_at": "2026-01-01T00:00:00Z"},
+    ]
+    shown = _in_monty("part_kinds(kinds)", kinds=kinds)
+    assert [kind["id"] for kind in shown] == ["k-part"]
+    title, schema, _, labels = _in_monty("part_question(ask, kinds)", ask=asks[0], kinds=shown)
+    assert title == "Line 1 matches no item: what is it?"
+    properties = schema["properties"]
+    assert properties["line_kind"]["enum"] == ["stock", "expense", "asset"]
+    assert properties["item_kind"]["enum"] == ["AMS part"]
+    assert properties["name"]["default"] == "AMS Hub"
+    answered = _in_monty(
+        "apply_part(line, kinds, labels, answer)\nline",
+        answer={"line_kind": "stock", "item_kind": "AMS part", "name": "AMS Hub v2"},
+        line=lines[0],
+        kinds=shown,
+        labels=labels,
+    )
+    assert answered["kind"] == "stock"
+    assert answered["proposed_item"] == {"kind": "k-part", "name": "AMS Hub v2"}
+    expense = _in_monty(
+        "apply_part(line, kinds, labels, answer)\nline",
+        answer={"line_kind": "expense", "item_kind": "AMS part", "name": "x"},
+        line=lines[0],
+        kinds=shown,
+        labels=labels,
+    )
+    assert expense["kind"] == "expense" and expense["proposed_item"] is None
+
+
+def _zero(**changes: Any) -> dict[str, Any]:
+    """A line as written, at $0."""
+    line = {
+        "description": "PLA Basic / Gift",
+        "sku": "A00-W1-1.75-1000-SPL",
+        "quantity": 1,
+        "unit_price": "20.00",
+        "line_subtotal": "0.00",
+        "line_tax": "0.00",
+        "kind": "stock",
+        "proposed_item": None,
+    }
+    line.update(changes)
+    return line
+
+
+def test_zero_cost_values_default_to_the_list_price() -> None:
+    paid = _zero(line_subtotal="13.99", line_tax="0.91", proposed_item=SPOOL_TYPE)
+    gift = _zero(
+        proposed_item={"kind": "filament", "spool_type": {"code": "X", "label_weight_g": 1000}}
+    )
+    assert _in_monty("zero_cost_defaults(lines, 2)", lines=[paid, gift]) == [
+        {"position": 2, "offer_value_minor": 2000, "type_cost_per_kg": "20.00"}
+    ]
+    # A 750 g spool: the price over 0.75 kg, at most 4 places.
+    small = _zero(
+        proposed_item={"kind": "filament", "spool_type": {"code": "X", "label_weight_g": 750}}
+    )
+    assert _in_monty("zero_cost_defaults(lines, 2)", lines=[small]) == [
+        {"position": 1, "offer_value_minor": 2000, "type_cost_per_kg": "26.6667"}
+    ]
+    # An existing spool type's item: the label weight from the SKU.
+    named = _zero(item_id="i-1", unit_price="15.99")
+    assert _in_monty("zero_cost_defaults(lines, 2)", lines=[named]) == [
+        {"position": 1, "offer_value_minor": 1599, "type_cost_per_kg": "15.99"}
+    ]
+
+
+def test_zero_cost_values_follow_gos_rule() -> None:
+    """Ruling I10: only a line whose total is 0 and that names or proposes an item gets an
+    entry, and only a spool type's line a type cost (Go answers 422 for any other)."""
+    part = _zero(sku="AMS-HUB", item_id="i-part", unit_price="9.50")
+    nothing = _zero(sku="AMS-HUB")
+    assert _in_monty("zero_cost_defaults(lines, 2)", lines=[part, nothing]) == [
+        {"position": 1, "offer_value_minor": 950}
+    ]
+    # The question asks the cost per kg only of a spool type's line.
+    _, schema, _ = _in_monty(
+        "zero_cost_question(entry, line, 2)",
+        entry={"position": 1, "offer_value_minor": 950},
+        line=part,
+    )
+    assert set(schema["properties"]) == {"worth"}
+    assert schema["properties"]["worth"]["default"] == "9.50"
+    value = _in_monty(
+        "zero_cost_value(entry, line, {'worth': '12.5'}, 2)", entry={"position": 1}, line=part
+    )
+    assert value == {"position": 1, "offer_value_minor": 1250}
+
+
+def test_the_summary_is_one_table_and_one_confirm_field() -> None:
+    proposal = _fixture("proposal-coloured.json")
+    lines = [line["line"] for line in proposal["lines"]]
+    lines[0]["adopt_ids"] = ["s-1"]
+    zero = [{"position": 6, "offer_value_minor": 1599, "type_cost_per_kg": "15.99"}]
+    schema, context = _in_monty(
+        "summary('BBLUS0000FIXTURE1', lines, proposed, {}, zero)",
+        lines=lines,
+        proposed=proposal["lines"],
+        zero=zero,
+    )
+    assert schema == {
+        "type": "object",
+        "properties": {
+            "confirm": {"type": "boolean", "title": "Confirm", "x-sb-widget": "confirm"}
+        },
+        "additionalProperties": False,
+    }
+    assert [list(block) for block in context] == [["text"], ["table"]]
+    table = context[1]["table"]
+    assert table["columns"] == ["Line", "SKU", "Qty", "Colour", "Item", "Adopts", "Cost"]
+    assert table["rows"][0] == [
+        1,
+        "A02-B2-1.75-1000-SPL",
+        1,
+        "Cobalt Blue Metallic",
+        "new: BAMBU-LAB-PLA-METAL-COBALT-BLUE-METALLIC",
+        1,
+        "16.60",
+    ]
+    assert table["rows"][5][3] == "Avocado Green"
+    assert table["rows"][5][6] == "0.00"
+    assert "Lines that cost 0: 6." in context[0]["text"]
+
+
+def test_the_result_carries_each_lines_variant_and_quantity() -> None:
+    proposal = _fixture("proposal.json")
+    lines = [copy.deepcopy(line["line"]) for line in proposal["lines"]]
+    lines[2]["item_id"] = "i-3"
+    out = _in_monty("proposed_lines(lines, proposed)", lines=lines, proposed=proposal["lines"])
+    assert out[2] == {
+        "position": 3,
+        "sku": "A06-R0-1.75-1000-SPL",
+        "variant_id": "A06-R0",
+        "refill": False,
+        "quantity": 1,
+        "item_id": "i-3",
+    }
+    assert [(line["variant_id"], line["refill"], line["quantity"]) for line in out] == [
+        ("A02-B2", False, 1),
+        ("A00-W1", True, 2),
+        ("A06-R0", False, 1),
+        ("A06-Y1", True, 1),
+        ("A00-B1", True, 3),
+        ("G03-G01", False, 1),
+    ]
+    stored = [
+        {
+            "position": 1,
+            "sku": "A00-W1-1.75-1000-SPLFREE",
+            "variant_id": "A00-W1",
+            "quantity": 2,
+            "item_id": "i-9",
+        }
+    ]
+    assert _in_monty("invoice_lines(stored)", stored=stored) == [
+        {
+            "position": 1,
+            "sku": "A00-W1-1.75-1000-SPLFREE",
+            "variant_id": "A00-W1",
+            "refill": True,
+            "quantity": 2,
+            "item_id": "i-9",
+        }
+    ]
+
+
+def test_the_header_adds_the_tax_on_shipping_to_the_shipping() -> None:
+    """Ruling T4-1: shipping 7.49 and its tax 0.49 write shipping 7.98, summed exactly."""
+    header = {
+        "number": "BBLUS0000FIXTURE2",
+        "invoice_date": "2026-11-02",
+        "currency": "USD",
+        "subtotal": "50.00",
+        "shipping": "7.49",
+        "shipping_tax": "0.49",
+        "tax": "3.74",
+        "total": "61.23",
+    }
+    fields = _in_monty("header_fields(header, None)", header=header)
+    assert fields["shipping"] == "7.98"
+    assert "supplier_id" not in fields
+    assert _in_monty("header_fields(header, 's-2')['supplier_id']", header=header) == "s-2"
+    # Exact in whole units, whatever the float of the two would be.
+    assert _in_monty("add_money('0.1', '0.2')") == "0.3"
+    assert _in_monty("add_money('19.99', '0.0100')") == "20.0000"
+
+
+def test_a_missing_colour_is_asked_with_the_printed_name() -> None:
+    proposal = _fixture("proposal.json")
+    missing = _in_monty("missing_colours(lines)", lines=proposal["lines"])
+    assert missing == [{"code": "35501", "description": proposal["lines"][5]["description"]}]
+    _, schema, _ = _in_monty(
+        "colour_question('35501', description)", description=missing[0]["description"]
+    )
+    assert schema["properties"]["name"]["default"] == "Avocado Green"
+    assert schema["required"] == ["name", "hex"]
+
+
+def test_a_failure_names_its_status_and_code() -> None:
+    """A tool's failure as a script sees it (`Exception("<type>: <text>")`): the status the
+    agent's `ok` names, and the code the proposal tool names."""
+    assert (
+        _in_monty(
+            "failure_status(Exception('ToolFailedError: edit invoice x failed (HTTP 409): {}'))"
+        )
+        == 409
+    )
+    assert (
+        _in_monty(
+            "failure_code(Exception('ToolFailedError: read the proposal of invoice x failed"
+            " (HTTP 503, proposal_pending): {}'))"
+        )
+        == "proposal_pending"
+    )
+    assert _in_monty("failure_code(Exception('ToolFailedError: no status'))") is None
+    assert (
+        _in_monty(
+            "problem_code({'type': 'https://scadbuddy.dev/problems/inventory/invoice_exists'})"
+        )
+        == "invoice_exists"
+    )
+
+
+def test_data_unwraps_an_envelope_of_either_form() -> None:
+    parsed = json.dumps({"untrusted_data": {"tool": "t", "source": "s", "content": {"a": 1}}})
+    text = json.dumps(
+        {"untrusted_data": {"tool": "t", "source": "s", "content": json.dumps({"a": 1})}}
+    )
+    assert _in_monty(f"[data({parsed!r}), data({text!r}), data('[1]')]") == [
+        {"a": 1},
+        {"a": 1},
+        [1],
+    ]

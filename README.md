@@ -292,6 +292,9 @@ on shutdown.
   only. The flow chooses no spools, so on the native (LAN) path, where the run's spools
   are the request's, each print is refused and the flow asks a person to print the item
   from the order's page);
+  `SCADBUDDY_INVOICE_IMPORT_FLOW` (default `true`: at start the API registers the
+  built-in `invoice-import` flow (#8774) by the same rule, with no triggers to move;
+  `false` registers nothing; read from the environment only);
   `SCADBUDDY_STOREFRONT_WARM_PRICES` (default `true`: publish renders a listing's default
   variant and starts its storefront slice price, and Prepare colours starts each prepared
   variant's once its renders settle, one at a time under `storefront_slices_concurrent`,
