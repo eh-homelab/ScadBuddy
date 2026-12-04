@@ -118,7 +118,7 @@ describe('how a catalog colour is known (#8070)', () => {
     expect([saved.rgba, saved.rgba_basis, saved.synced_at]).toEqual(['#FFFFFFFF', 'official', expect.any(String)])
   })
 
-  it('keeps a basis the person picked when the hex goes back to the saved one (#9533)', async () => {
+  it('keeps a basis the person picked when the hex goes back to the saved one, and saves it (#9533)', async () => {
     const { user } = renderPage(<CatalogList kind="colours" />)
     await screen.findByRole('row', { name: /^Jade White/ })
     await user.click(screen.getByRole('button', { name: 'Edit Jade White' }))
@@ -132,5 +132,10 @@ describe('how a catalog colour is known (#8070)', () => {
     await user.clear(hex)
     await user.type(hex, '#FFFFFF')
     expect(basis).toHaveTextContent('Exact: measured from a printed sample')
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Edit Jade White' })).not.toBeInTheDocument())
+    const saved = (await listCatalog('colours')).find((one) => one.name === 'Jade White')!
+    expect([saved.rgba, saved.rgba_basis]).toEqual(['#FFFFFFFF', 'measured'])
   })
 })
