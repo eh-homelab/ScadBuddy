@@ -49,8 +49,10 @@ describe('the scan page without Web NFC (#7273)', () => {
     const { user } = open()
     expect(screen.getByRole('heading', { level: 1, name: 'Scan' })).toBeInTheDocument()
     // #9825: the set-up is out of the way of the scan, behind "Help".
-    await user.click(screen.getByText('Help'))
-    expect(screen.getByText('Help').closest('details')).toHaveAttribute('open')
+    const help = screen.getByRole('button', { name: 'Help' })
+    expect(help).toHaveAttribute('aria-expanded', 'false')
+    await user.click(help)
+    expect(help).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('Open this page in Chrome on Android')).toBeInTheDocument()
     expect(screen.queryByText(/in its own tab, not inside Bambuddy/)).toBeNull()
     const field = screen.getByRole('textbox', { name: "This page's address" })
@@ -73,12 +75,13 @@ describe('the scan page without Web NFC (#7273)', () => {
     expect(screen.getByText('Hold a tag or a label to the phone: a spool\'s tag, a place\'s tag, or a label with a code such as L-12 or S-142.')).toBeInTheDocument()
   })
 
-  it('says to open it in its own tab inside a frame', () => {
+  it('says to open it in its own tab inside a frame', async () => {
     const stub = installNdefStub()
     const top = window.top
     Object.defineProperty(window, 'top', { value: {}, configurable: true })
     try {
-      open()
+      const { user } = open()
+      await user.click(screen.getByRole('button', { name: 'Help' }))
       expect(screen.getByText('Open this page in Chrome on Android')).toBeInTheDocument()
       expect(screen.getByText(/in its own tab, not inside Bambuddy/)).toBeInTheDocument()
     } finally {
@@ -1252,15 +1255,18 @@ describe('one way on for every reader (#9825)', () => {
 
   describe('the primary way', () => {
     it('puts a callable phone first, the camera among the other ways, and the Web NFC set-up under Help', async () => {
-      open()
+      const { user } = open()
       const primary = screen.getByTestId('scan-primary')
       expect(await within(primary).findByRole('region', { name: 'Use my phone' })).toBeInTheDocument()
       const others = screen.getByRole('region', { name: 'Other ways to scan' })
       expect(within(others).getByRole('button', { name: 'Start camera' })).toBeInTheDocument()
-      const help = screen.getByText('Help').closest('details')!
-      expect(help).not.toHaveAttribute('open')
-      expect(within(help).getByText('Open this page in Chrome on Android')).toBeInTheDocument()
-      expect(within(help).getByRole('region', { name: 'Turn NFC on' })).toBeInTheDocument()
+      const help = screen.getByRole('button', { name: 'Help' })
+      expect(help).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByRole('region', { name: 'Turn NFC on' })).not.toBeInTheDocument()
+      await user.click(help)
+      const content = document.getElementById(help.getAttribute('aria-controls')!)!
+      expect(within(content).getByText('Open this page in Chrome on Android')).toBeInTheDocument()
+      expect(within(content).getByRole('region', { name: 'Turn NFC on' })).toBeInTheDocument()
     })
 
     it('puts the camera first with no callable phone and no Web NFC, and the phone among the other ways', async () => {

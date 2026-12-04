@@ -24,6 +24,7 @@ import { hitOfTagRead } from '../../lib/scanOutcome'
 import { takeMifare } from '../../lib/nativeMifare'
 import { chipFields, NfcSession, nfcRefusal, nfcSupport, type Reading, type TagInfo, type WireRecord } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
@@ -196,12 +197,12 @@ function primaryWay(support: ReturnType<typeof nfcSupport>, phones: Pick<Phones,
 /** "Help": where Web NFC works, and how to turn NFC on (#9825: out of the way of the scan). */
 function Help({ support }: { support: ReturnType<typeof nfcSupport> }) {
   return (
-    <details className="group pb-4">
-      <summary className="inline-flex cursor-pointer list-none items-center gap-1 font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-        <ChevronDownIcon aria-hidden="true" className="size-4 transition-transform group-open:rotate-180" />
+    <Collapsible className="group pb-4">
+      <CollapsibleTrigger className="inline-flex cursor-pointer items-center gap-1 font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+        <ChevronDownIcon aria-hidden="true" className="size-4 transition-transform group-data-[state=open]:rotate-180" />
         Help
-      </summary>
-      <div className="mt-3 flex flex-col gap-4">
+      </CollapsibleTrigger>
+      <CollapsibleContent className="mt-3 flex flex-col gap-4">
         {support !== 'ok' && <Unsupported embedded={support === 'embedded'} />}
         <section aria-label="Turn NFC on" className="flex flex-col gap-1">
           <h2 className="font-medium">Turn NFC on</h2>
@@ -211,8 +212,8 @@ function Help({ support }: { support: ReturnType<typeof nfcSupport> }) {
             <li>Open this page in Chrome and tap Scan. Chrome asks once to allow NFC for the site.</li>
           </ol>
         </section>
-      </div>
-    </details>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 
