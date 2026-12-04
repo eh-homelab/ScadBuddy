@@ -1,11 +1,13 @@
-import { screen, waitFor, within } from '@testing-library/react'
-import { useLocation } from 'react-router'
-import { describe, expect, it } from 'vitest'
+import { render as renderRoot, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
+import { describe, expect, it, vi } from 'vitest'
 import { upsertLocation } from '../../api/filament'
 import { MAX_LABELS } from '../../components/filament/labelSheet'
 import { L, LK } from '../../mocks/features/filament/seed'
 import { addToQueryBox } from '../../test/queryBox'
 import { renderPage } from '../../test/utils'
+import { LabelsPage } from './LabelsPage'
 import { LocationsTab } from './LocationsTab'
 
 // #9828: filter the Locations list, pick places and print their labels.
@@ -23,6 +25,35 @@ function render(route = '/filament/locations') {
     { route },
   )
 }
+
+/** The Locations tab and the labels page in one router, with the browser's Back as a button. */
+function renderWithLabels(route = '/filament/locations') {
+  const user = userEvent.setup()
+  function BrowserBack() {
+    const navigate = useNavigate()
+    return (
+      <button type="button" onClick={() => void navigate(-1)}>
+        Browser back
+      </button>
+    )
+  }
+  renderRoot(
+    <MemoryRouter initialEntries={[route]}>
+      <Routes>
+        <Route path="/filament/locations" element={<LocationsTab />} />
+        <Route path="/filament/labels" element={<LabelsPage />} />
+      </Routes>
+      <BrowserBack />
+      <Search />
+    </MemoryRouter>,
+  )
+  return { user }
+}
+
+const KEPT = 'scadbuddy.locations.selected'
+const kept = () => JSON.parse(sessionStorage.getItem(KEPT) ?? '[]') as string[]
+const addBins = () =>
+  Promise.all(Array.from({ length: MAX_LABELS }, (_, i) => upsertLocation({ name: `Bin ${String(i).padStart(3, '0')}`, kind_id: LK.SHELF, sort_order: 0 })))
 
 const tree = () => screen.findByRole('list', { name: 'Locations' })
 /** The places the filters show, in the order the list draws them (a parent kept only for its path is not one). */
@@ -148,12 +179,105 @@ describe('the Locations tab selection and labels (#9828)', () => {
   })
 
   it(`links the first ${MAX_LABELS} places past the label limit, and says how many fit`, async () => {
-    await Promise.all(Array.from({ length: MAX_LABELS }, (_, i) => upsertLocation({ name: `Bin ${String(i).padStart(3, '0')}`, kind_id: LK.SHELF, sort_order: 0 })))
+    await addBins()
     const { user } = render()
     await waitFor(async () => expect(await shown()).toHaveLength(MAX_LABELS + EVERY.length))
     await user.click(screen.getByRole('checkbox', { name: 'Select all shown' }))
     expect(bar()).toHaveTextContent(`${MAX_LABELS + EVERY.length} places selected`)
     expect(bar()).toHaveTextContent(`At most ${MAX_LABELS} labels print at a time`)
     expect(printIds()).toEqual((await shown()).slice(0, MAX_LABELS))
+    expect(bar()).toHaveTextContent(`The link takes these ${MAX_LABELS} out of the selection; the other ${EVERY.length} places stay selected.`)
+  })
+
+  it('keeps the places not printed selected after the labels page and Back', async () => {
+    await addBins()
+    const { user } = renderWithLabels()
+    await waitFor(async () => expect(await shown()).toHaveLength(MAX_LABELS + EVERY.length))
+    const order = await shown()
+    await user.click(screen.getByRole('checkbox', { name: 'Select all shown' }))
+    await user.click(within(bar()!).getByRole('link', { name: `Print the first ${MAX_LABELS} labels` }))
+    expect(await screen.findByRole('heading', { name: 'Printer labels' })).toBeInTheDocument()
+    expect(kept().sort()).toEqual(order.slice(MAX_LABELS).sort())
+
+    // The labels page's Back.
+    await user.click(screen.getByRole('link', { name: 'Locations' }))
+    await waitFor(async () => expect(await shown()).toHaveLength(MAX_LABELS + EVERY.length))
+    expect(bar()).toHaveTextContent(`${EVERY.length} places selected`)
+    expect(within(bar()!).getByRole('link', { name: 'Print labels' })).toBeInTheDocument()
+    const boxes = within(await tree()).getAllByRole('checkbox', { name: /^Select (?!all)/ })
+    expect(boxes.filter((one) => one.getAttribute('data-state') === 'checked')).toHaveLength(EVERY.length)
+    expect(printIds()).toEqual(order.slice(MAX_LABELS))
+
+    // Print the rest, then the browser's Back: nothing is left selected.
+    await user.click(within(bar()!).getByRole('link', { name: 'Print labels' }))
+    expect(await screen.findByRole('heading', { name: 'Printer labels' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Browser back' }))
+    await waitFor(async () => expect(await shown()).toHaveLength(MAX_LABELS + EVERY.length))
+    expect(bar()).toBeNull()
+    expect(sessionStorage.getItem(KEPT)).toBeNull()
+  })
+
+  it('shows the selection kept after the browser\'s Back from the labels page', async () => {
+    const { user } = renderWithLabels()
+    await user.click(await pick('Shelf A'))
+    await user.click(await pick('Dry box 1'))
+    await user.click(within(bar()!).getByRole('link', { name: 'Print labels' }))
+    expect(await screen.findByRole('heading', { name: 'Printer labels' })).toBeInTheDocument()
+    expect(sessionStorage.getItem(KEPT)).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Browser back' }))
+    expect(await pick('Shelf A')).not.toBeChecked()
+    expect(bar()).toBeNull()
+  })
+
+  it('empties the kept selection on "Clear selection"', async () => {
+    const { user } = render()
+    await user.click(await pick('Shelf A'))
+    expect(kept()).toEqual([L.SHELF_A])
+    await user.click(within(bar()!).getByRole('button', { name: 'Clear selection' }))
+    expect(bar()).toBeNull()
+    expect(sessionStorage.getItem(KEPT)).toBeNull()
+  })
+
+  it('still selects when the browser blocks storage', async () => {
+    const blocked = () => {
+      throw new DOMException('blocked', 'SecurityError')
+    }
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked)
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(blocked)
+    try {
+      const { user } = render()
+      await user.click(await pick('Shelf A'))
+      expect(bar()).toHaveTextContent('1 place selected')
+      expect(printIds()).toEqual([L.SHELF_A])
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('returns to the filtered list from the labels page\'s Back', async () => {
+    const { user } = renderWithLabels('/filament/locations?q=shelf')
+    await waitFor(async () => expect(await shown()).toEqual([L.SHELF_A]))
+    await user.click(await pick('Shelf A'))
+    await user.click(within(bar()!).getByRole('link', { name: 'Print labels' }))
+    expect(await screen.findByRole('heading', { name: 'Printer labels' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Locations' })).toHaveAttribute('href', '/filament/locations?q=shelf')
+    await user.click(screen.getByRole('link', { name: 'Locations' }))
+    await waitFor(async () => expect(await shown()).toEqual([L.SHELF_A]))
+    expect(screen.getByTestId('search')).toHaveTextContent('q=shelf')
+  })
+
+  it('links the labels page\'s Back to the whole list on a direct visit', async () => {
+    renderPage(<LabelsPage />, { route: `/filament/labels?locations=${L.SHELF_A}` })
+    expect(await screen.findByRole('link', { name: 'Locations' })).toHaveAttribute('href', '/filament/locations')
+  })
+})
+
+describe('the old archived link (#9828)', () => {
+  it('reads ?archived=true as status=all', async () => {
+    await upsertLocation({ archived: true }, L.DRY_BOX)
+    render('/filament/locations?archived=true')
+    await waitFor(async () => expect(await shown()).toEqual(EVERY))
+    expect(screen.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true')
   })
 })

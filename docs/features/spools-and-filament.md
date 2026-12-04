@@ -819,6 +819,16 @@ to the labels page with `?locations=<id>,<id>`, in the tree's order. The labels 
 most `MAX_LABELS` labels; past it, the bar links the first that many and says how many stay
 selected.
 
+The selection is kept for the browser tab in `sessionStorage`, as ids only
+(`frontend/src/components/filament/placeSelection.ts`). Following "Print labels" takes the
+linked places out of it, so the labels page's "Locations" link, or the browser's Back,
+shows only the rest still picked. "Clear selection" empties it. Where the browser blocks
+storage, the selection holds only while the tab shows the Locations list.
+
+The Locations tab's links to the labels page pass the list's query in the history state, and
+the labels page's "Locations" link returns to the list with the same filters. A direct visit to
+the labels page links to the whole list.
+
 A spool's home is the last dry box it sat in (#7167). When a spool that went into its tray
 from a place that is a live dry box now comes out of the tray, capture puts it in no place,
 makes that box its home and sets `home_asked_at`: ScadBuddy never assumes which spool goes into

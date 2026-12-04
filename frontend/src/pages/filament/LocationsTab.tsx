@@ -1,6 +1,6 @@
 import { PlusIcon, PrinterIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { Link, useLocation, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
 import {
   listCatalog,
@@ -17,6 +17,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { LocationTree } from '../../components/filament/LocationTree'
 import { PlaceLabelsBar } from '../../components/filament/PlaceLabelsBar'
+import { keepPlaceSelection, readPlaceSelection } from '../../components/filament/placeSelection'
 import { ScanQueryBox } from '../../components/filament/ScanQueryBox'
 import {
   filterPlaces,
@@ -99,6 +100,8 @@ const draftOf = (node: LocationNode | undefined, kindId: string): Draft => ({
 /** #6262 — the Locations tab: the tree of places spools are kept in, and the form that adds or changes one. */
 export function LocationsTab() {
   const [params, setParams] = useSearchParams()
+  /** The labels page's "Back to Locations" returns to this list with its filters (`LabelsPage` `locationsBack`). */
+  const back = { back: useLocation().search }
   const q = useMemo(() => readLocationsQuery(params), [params])
   const includeArchived = q.status !== 'active'
   const [data, setData] = useState<Loaded | null>(null)
@@ -110,8 +113,9 @@ export function LocationsTab() {
   const [sensors, setSensors] = useState<Sensor[]>([])
   const [sensorsError, setSensorsError] = useState(false)
   const { trays: unknown, reload: reloadUnknown } = useUnknownTrayList()
-  /** #9828: the places picked for labels; a filter change keeps them. */
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  /** #9828: the places picked for labels; a filter change keeps them, and so does a visit to the labels page (`placeSelection.ts`). */
+  const [selected, setSelected] = useState<ReadonlySet<string>>(readPlaceSelection)
+  useEffect(() => keepPlaceSelection(selected), [selected])
 
   /** Each load takes a number; only the newest one's answer is used. */
   const latest = useRef(0)
@@ -241,6 +245,14 @@ export function LocationsTab() {
       return next
     })
 
+  /** The linked places leave the selection before the labels page opens, so Back shows only the rest picked. */
+  function printing(ids: readonly string[]) {
+    const rest = new Set(selected)
+    for (const id of ids) rest.delete(id)
+    keepPlaceSelection(rest)
+    setSelected(rest)
+  }
+
   function open(node?: LocationNode) {
     setFormError(null)
     setNotice('')
@@ -337,7 +349,7 @@ export function LocationsTab() {
           ))}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-3">
-          <Link to="/filament/labels?printers=all" className="inline-flex items-center gap-1 text-[13px] underline">
+          <Link to="/filament/labels?printers=all" state={back} className="inline-flex items-center gap-1 text-[13px] underline">
             <PrinterIcon className="size-3.5" /> Print printer labels
           </Link>
           <Button type="button" size="sm" disabled={!data} onClick={() => open()}>
@@ -345,7 +357,7 @@ export function LocationsTab() {
           </Button>
         </div>
       </div>
-      {selected.size > 0 && <PlaceLabelsBar selected={selected} order={order} onClear={() => setSelected(new Set())} />}
+      {selected.size > 0 && <PlaceLabelsBar selected={selected} order={order} back={back} onPrint={printing} onClear={() => setSelected(new Set())} />}
       <p role="status" className="min-h-5 text-[13px] text-muted-foreground">
         {notice}
       </p>

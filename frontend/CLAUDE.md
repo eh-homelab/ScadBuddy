@@ -484,7 +484,10 @@ same way, `vite.config.ts`).
   and the Spools tab's Status group, over the loaded tree; a parent the filters hide stays greyed for its matches' path
   (`LocationTree` `PathOnly`). Each shown place has a checkbox, "Select all shown" picks only the shown ones, and a filter
   change keeps the selection; `PlaceLabelsBar` counts it and links "Print labels" to `filamentLinks.locationLabels` in the
-  tree's order, the first `MAX_LABELS` past the limit (`labelIds`). Tests `LocationsTab.labels.test.tsx`. The labels page also takes `?locations=<id>,<id>`
+  tree's order, the first `MAX_LABELS` past the limit (`labelIds`). The selection is kept in `sessionStorage`, ids only
+  (`placeSelection.ts`, read and written in try/catch), and following the link drops the linked ids from it, so Back shows
+  the rest still picked. The tab's links to the labels page pass its `location.search` as the history state `back`, which
+  `LabelsPage` `locationsBack` returns to. Tests `LocationsTab.labels.test.tsx`. The labels page also takes `?locations=<id>,<id>`
   (`CodeLabel`; a place that cannot be read is named and the rest are drawn; `?types=`, `?items=` and `?kinds=` draw spool type, item and kind labels the same way, #7169;
   `labelSheet.ts` `httpsOrigin`, `labelBase` and `locationPayload`: the QR of every code label is
   `<base>/x/<code>`, and a payload over 84 bytes is refused with an alert). The printer mode and the
