@@ -397,6 +397,37 @@ def test_with_none_or_several_customers_a_new_one_is_made(conn: Conn, others: in
     assert contact == {"kind": "email", "value": "ada@example.com", "primary": True}
 
 
+def test_a_first_sign_in_during_a_merge_links_the_kept_customer(
+    conn: Conn, pg_conninfo: str
+) -> None:
+    """#8701: two customers share the address, and the shop merges one into the other
+    while the address signs in for the first time. The sign-in waits for the merge and
+    links the kept customer, not a third one."""
+    kept = customer(conn, "Ada", EMAIL)
+    merged = customer(conn, "Ada again", EMAIL)
+    code = code_for(conn)
+
+    def use() -> SignedIn | None:
+        with psycopg.connect(pg_conninfo, row_factory=dict_row) as own, own.transaction():
+            return verify(own, code)
+
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(pg_conninfo) as merger:
+        with merger.transaction():
+            # What core's merge does to the customer it merges away, under its lock.
+            merger.execute("SELECT id FROM customers WHERE id = %s FOR UPDATE", (merged,))
+            merger.execute(
+                "UPDATE customers SET archived_at = now(), merged_into = %s WHERE id = %s",
+                (kept, merged),
+            )
+            merger.execute("DELETE FROM customer_contacts WHERE customer_id = %s", (merged,))
+            signing = pool.submit(use)
+            with pytest.raises(TimeoutError):
+                signing.result(timeout=0.5)
+        signed = signing.result(timeout=10)
+    assert signed is not None
+    assert signed.account.customer_id == kept
+
+
 def test_a_second_sign_in_keeps_the_account_and_rotates_the_session(conn: Conn) -> None:
     first = sign_in(conn)
     code = code_for(conn)

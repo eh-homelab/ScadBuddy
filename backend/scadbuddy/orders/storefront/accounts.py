@@ -391,10 +391,15 @@ def _customer(conn: Conn, address: str) -> str:
     Two addresses of one customer may each have an account linked to that customer.
     Neither account sees the customer's orders: an account sees only its visitors' orders
     and the orders attached to it (`orders_of_account`), because a contact the shop typed
-    is not proof of who owns an email (§5.2)."""
+    is not proof of who owns an email (§5.2).
+
+    The customers found are read ``FOR SHARE``: a merge (#8701) that archives one of them
+    either waits for this sign-in, and then moves the new account, or comes first, and
+    then the archived customer is not found."""
     found = conn.execute(
-        "SELECT DISTINCT c.id FROM customers c JOIN customer_contacts k ON k.customer_id = c.id"
-        " WHERE c.archived_at IS NULL AND k.kind = 'email' AND lower(trim(k.value)) = %s",
+        "SELECT c.id FROM customers c WHERE c.archived_at IS NULL AND EXISTS (SELECT 1"
+        " FROM customer_contacts k WHERE k.customer_id = c.id AND k.kind = 'email'"
+        " AND lower(trim(k.value)) = %s) FOR SHARE",
         (address,),
     ).fetchall()
     if len(found) == 1:

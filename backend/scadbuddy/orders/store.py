@@ -189,7 +189,9 @@ class FilamentExistsError(ValueError):
         self.existing_id = existing_id
 
 
-_CUSTOMER = "id, display_name, company, notes, tags, created_at, updated_at, archived_at"
+_CUSTOMER = (
+    "id, display_name, company, notes, tags, created_at, updated_at, archived_at, merged_into"
+)
 _FILAMENT = (
     "id, material, subtype, brand, colour_name, colour, cost_per_kg, density_g_cm3,"
     " density_profile, alpha, extra_colours, effect, colour_source, cost_source, archived_at,"
@@ -699,11 +701,11 @@ class OrderStore:
             return None if row is None else self._customer_of(c, row)
 
     def unarchive_customer(self, customer_id: str, *, conn: Conn | None = None) -> Customer | None:
-        """Back in the pickers: ``archived_at`` cleared (a customer never archived is
-        returned as is)."""
+        """Back in the pickers: ``archived_at`` and ``merged_into`` cleared (a customer
+        never archived is returned as is)."""
         with self._write(conn) as c:
             row = c.execute(
-                "UPDATE customers SET archived_at = NULL, updated_at = now()"
+                "UPDATE customers SET archived_at = NULL, merged_into = NULL, updated_at = now()"
                 f" WHERE id = %s RETURNING {_CUSTOMER}",
                 (customer_id,),
             ).fetchone()
