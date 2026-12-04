@@ -208,6 +208,30 @@ describe('readStartableFlows', () => {
     expect(list).toHaveBeenCalledTimes(1)
   })
 
+  // #9861 — a cold tab starts `connecting`: the first confirmation may have missed events.
+  it('drops the read on the first confirming resync when follow ran before the socket was live', async () => {
+    status = 'connecting'
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    await readStartableFlows()
+    setStatus('live')
+    signal('resync', { last: 'e0' } as never)
+    await readStartableFlows()
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('shares a read in flight across a move between two states that are not live', async () => {
+    status = 'connecting'
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    const first = readStartableFlows()
+    setStatus('unavailable')
+    const second = readStartableFlows()
+    expect(second).toBe(first)
+    await second
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
   it('shares one read in flight when the status listeners fire with no change of status', async () => {
     status = 'connecting'
     const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
