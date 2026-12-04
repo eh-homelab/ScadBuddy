@@ -287,7 +287,9 @@ the fallback. Both are hidden while a flow run or a session holds the import.
    line matches more than once or a part line that matches none (its line kind, item kind
    and name), the stock that a line adopts when it has costed or archived candidates, the pack worth and cost per kg of a line that costs 0,
    and a last confirm task. Uncosted candidates of the line's item are adopted with no
-   question, oldest first, and the confirm task lists them.
+   question, oldest first, and the confirm task lists them. Every question but the colour's
+   is asked with `people_only`, so an assistant that the setting `flow_answerers` admits
+   cannot answer it: the confirm task is the grant's only gate before `invoice_confirm`.
 4. **The writes.** The flow writes the header and the lines with `invoice_upsert`, then
    `invoice_confirm` after the confirm task's yes. The grant admits that one call. The
    header's shipping is the printed shipping plus the tax on shipping, and its tax is the

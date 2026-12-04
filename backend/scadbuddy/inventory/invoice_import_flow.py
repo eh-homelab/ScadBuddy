@@ -755,7 +755,7 @@ async def main():
                  + str(draft.get("name") or "")[:100] + ". Change the supplier to "
                  + named[:100] + "?")
         context = [{"text": "Answer no to leave this invoice to the assistant's import."}]
-        answer = await prompt(title, CONFIRM, context=context)
+        answer = await prompt(title, CONFIRM, context=context, people_only=True)
         if not answer.get("confirm"):
             return result("assistant", invoice_id, reason="supplier_mismatch")
         listed = data(await tool("supplier_list", {}))
@@ -825,18 +825,21 @@ async def main():
                     names[item_id] = item.get("name") or item_id
             shown = [names[i] for i in ask["items"]]
             title, schema, context, labels = item_question(ask, shown, line)
-            answer = await prompt(title, schema, context=context)
+            answer = await prompt(title, schema, context=context, people_only=True)
             rows = rows_at(candidates.get("candidates") or [], ask["position"])
             follow = apply_item(line, ask, labels, answer, rows)
             if follow is not None:
                 title, schema, context = costed_question(follow, line, kinds_of)
-                apply_costed(line, follow, await prompt(title, schema, context=context))
+                answer = await prompt(title, schema, context=context, people_only=True)
+                apply_costed(line, follow, answer)
         elif ask["kind"] == "part":
             title, schema, context, labels = part_question(ask, part_kind_list)
-            apply_part(line, part_kind_list, labels, await prompt(title, schema, context=context))
+            answer = await prompt(title, schema, context=context, people_only=True)
+            apply_part(line, part_kind_list, labels, answer)
         else:
             title, schema, context = costed_question(ask, line, kinds_of)
-            apply_costed(line, ask, await prompt(title, schema, context=context))
+            answer = await prompt(title, schema, context=context, people_only=True)
+            apply_costed(line, ask, answer)
 
     written = proposed_lines(lines, proposed)
     failed = await write_lines(invoice_id, lines)
@@ -853,7 +856,7 @@ async def main():
         key = spool_type_key(line)
         known = type_costs.get(key) if key is not None else None
         title, schema, context = zero_cost_question(entry, line, exponent, known)
-        answer = await prompt(title, schema, context=context)
+        answer = await prompt(title, schema, context=context, people_only=True)
         value = zero_cost_value(entry, line, answer, exponent, known)
         if key is not None and "type_cost_per_kg" in value:
             type_costs[key] = value["type_cost_per_kg"]
@@ -861,7 +864,12 @@ async def main():
 
     number = fields.get("number") or invoice_id
     schema, context = summary(number, lines, proposed, names, zero)
-    answer = await prompt("Confirm invoice " + str(number), schema, context=context)
+    # Every question whose answer moves money, adopts stock or changes the supplier is for a
+    # person only (`people_only`): the confirm task is the grant's human gate (Ruling R14), so
+    # no assistant that the setting `flow_answerers` admits may answer it. A colour's name and
+    # hex is not such a question.
+    title = "Confirm invoice " + str(number)
+    answer = await prompt(title, schema, context=context, people_only=True)
     if not answer.get("confirm"):
         return result("left_as_draft", invoice_id, lines=written)
 

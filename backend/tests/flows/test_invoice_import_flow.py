@@ -192,6 +192,8 @@ class _Host:
         self.replies = replies
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.prompts: list[tuple[str, dict[str, Any], list[dict[str, Any]] | None]] = []
+        #: Each prompt's `people_only`, in the order of `prompts`.
+        self.people_only: list[bool] = []
         self.slept: list[float] = []
         self.invoice: dict[str, Any] = {
             "id": INVOICE,
@@ -276,6 +278,7 @@ class _Host:
         **kwargs: Any,
     ) -> dict[str, Any]:
         self.prompts.append((title, schema, context))
+        self.people_only.append(kwargs.get("people_only", False))
         return self.answers.pop(0)
 
     async def sleep(self, seconds: float) -> None:
@@ -705,6 +708,53 @@ def test_a_part_line_with_no_part_kind_ends_for_the_assistant() -> None:
     # The header and the proposed lines only: no decided lines, no confirm.
     assert len(host.args("invoice_upsert")) == 2
     assert "invoice_confirm" not in host.names()
+
+
+def test_each_question_that_moves_money_or_adopts_stock_is_for_people_only() -> None:
+    """Final review I2: the confirm task is the grant's human gate (Ruling R14), so neither
+    it nor a question that sets money, adoption or the supplier may be answered by an
+    assistant that `flow_answerers` admits. Only a colour's name and hex may be."""
+    mismatch = _Host(
+        [{"confirm": True}, COLOUR, TAKE, GIFT, {"confirm": True}],
+        supplier_list=[{"id": SUPPLIER, "name": "Bambu Lab US"}],
+    )
+    mismatch.replies["supplier_list"].append({"suppliers": [{"id": "s-b", "name": "Bambu Lab"}]})
+    candidates = _fixture("candidates.json")
+    candidates["candidates"][2]["items"] = [
+        {"item_id": "i-a", "offer_id": None, "by": "colour"},
+        {"item_id": "i-b", "offer_id": None, "by": "name"},
+    ]
+    items = [{"item": {"id": "i-a", "name": "Red"}}, {"item": {"id": "i-b", "name": "Red Silk"}}]
+    picked = _Host(
+        [COLOUR, TAKE, {"item": "Red"}, GIFT, {"confirm": True}],
+        invoice_candidates=[candidates],
+        inventory_item_get=items,
+    )
+    coloured = _fixture("proposal-coloured.json")
+    coloured["lines"][2]["line"]["proposed_item"] = None
+    hardware = {"id": "k-h", "name": "Hardware", "tracking": "lot", "archived_at": None}
+    part = _Host(
+        [COLOUR, TAKE, {"line_kind": "expense", "name": "Nozzle"}, GIFT, {"confirm": True}],
+        invoice_proposal=[_fixture("proposal.json"), coloured],
+        inventory_kind_list=[{"kinds": [hardware]}],
+    )
+    asked: list[tuple[str, bool]] = []
+    for host in (mismatch, picked, part):
+        assert host.run()["outcome"] == "confirmed"
+        pairs = zip(host.prompts, host.people_only, strict=True)
+        asked += [(title, only) for (title, _, _), only in pairs]
+    kinds = {
+        "The PDF is from",
+        "Line 2: take stock you have?",
+        "Line 3: which item is it?",
+        "Line 3 matches no item",
+        "Line 6 cost 0",
+        "Confirm invoice",
+        "Which colour is",
+    }
+    assert {kind for kind in kinds if any(title.startswith(kind) for title, _ in asked)} == kinds
+    for title, only in asked:
+        assert only is (not title.startswith("Which colour is")), title
 
 
 def _confirmed_invoice(host: _Host) -> dict[str, Any]:
