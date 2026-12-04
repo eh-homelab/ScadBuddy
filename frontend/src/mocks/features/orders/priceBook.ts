@@ -187,9 +187,21 @@ function importGroups(): SpoolImportRow[] {
 /** Half up, once, at the line (§3.6). */
 const toMinor = (major: number, exponent: number) => Math.round(major * 10 ** exponent)
 
+/**
+ * Postgres's `upper()`, which the book's identity uses (`filaments_identity`,
+ * `OrderStore.existing_filament`): each character on its own, so a character whose upper
+ * case is longer than one character stays as it is (`ß`, where `toUpperCase()` gives `SS`).
+ */
+function pgUpper(text: string): string {
+  return Array.from(text, (c) => {
+    const upper = c.toUpperCase()
+    return Array.from(upper).length === 1 ? upper : c
+  }).join('')
+}
+
 /** The book's identity: names and `#RRGGBBAA` (#6316: the alpha too). */
 function identity(f: Pick<Filament, 'material' | 'subtype' | 'brand' | 'colour'> & { alpha?: number | null }) {
-  return [f.material, f.subtype ?? '', f.brand ?? '', recordRgba(f)].map((part) => part.toUpperCase()).join('|')
+  return [f.material, f.subtype ?? '', f.brand ?? '', recordRgba(f)].map(pgUpper).join('|')
 }
 
 /** A type's identity, as the book's. */

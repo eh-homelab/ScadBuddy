@@ -130,7 +130,10 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// ErrNoSpools is a Query that names no spool and no type.
+// ErrNoSpools is a Query that names no spool and no type. Python's price book import tells a
+// core without type queries by this error's older text (price_book_activity.py
+// OLD_CORE_REFUSAL), so its text is pinned by backend/tests/fixtures/cost-refusal-vectors.json
+// (refusal_vectors_test.go).
 var ErrNoSpools = errors.New("costing: a query names no spool or type")
 
 // ErrMethod is a method that is neither average nor newest.
