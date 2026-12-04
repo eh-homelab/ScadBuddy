@@ -96,8 +96,9 @@ function follow(): void {
  * Every flow's newest version with its inputs schema: `GET /workflows` lists the flows without
  * one, so each is read by id, `FLOW_READS_AT_ONCE` at a time. A flow whose read fails is left
  * out; a failed list is no flows. #9846: readers at the same time share one read. #9850: a
- * finished read serves later readers only while the realtime socket is live (a signal on the
- * `flows` topic drops it, `follow`), for at most `FLOWS_FRESH_MS`, and only when it read the
+ * finished read serves later readers only while the realtime socket is live (the socket leaving
+ * live, or a signal on the `flows` topic other than the first subscribe's confirmation, drops it,
+ * `follow`), for at most `FLOWS_FRESH_MS`, and only when it read the
  * list and every flow; otherwise the next reader reads again.
  */
 export function readStartableFlows(): Promise<StartableFlow[]> {
