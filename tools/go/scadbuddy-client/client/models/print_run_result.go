@@ -21,6 +21,8 @@ type PrintRunResult struct {
 	folder_id PrintRunResult_PrintRunResult_folder_idable
 	// The handed_over property
 	handed_over []HandedOverable
+	// The handed_waiting property
+	handed_waiting []int32
 	// The lan property
 	lan []LanStartedable
 	// The lan_awaiting_clear property
@@ -726,6 +728,22 @@ func (m *PrintRunResult) GetFieldDeserializers() map[string]func(i878a80d2330e89
 		}
 		return nil
 	}
+	res["handed_waiting"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfPrimitiveValues("int32")
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]int32, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = *(v.(*int32))
+				}
+			}
+			m.SetHandedWaiting(res)
+		}
+		return nil
+	}
 	res["lan"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetCollectionOfObjectValues(CreateLanStartedFromDiscriminatorValue)
 		if err != nil {
@@ -983,6 +1001,12 @@ func (m *PrintRunResult) GetHandedOver() []HandedOverable {
 	return m.handed_over
 }
 
+// GetHandedWaiting gets the handed_waiting property value. The handed_waiting property
+// returns a []int32 when successful
+func (m *PrintRunResult) GetHandedWaiting() []int32 {
+	return m.handed_waiting
+}
+
 // GetLan gets the lan property value. The lan property
 // returns a []LanStartedable when successful
 func (m *PrintRunResult) GetLan() []LanStartedable {
@@ -1137,6 +1161,12 @@ func (m *PrintRunResult) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a
 			}
 		}
 		err := writer.WriteCollectionOfObjectValues("handed_over", cast)
+		if err != nil {
+			return err
+		}
+	}
+	if m.GetHandedWaiting() != nil {
+		err := writer.WriteCollectionOfInt32Values("handed_waiting", m.GetHandedWaiting())
 		if err != nil {
 			return err
 		}
@@ -1325,6 +1355,11 @@ func (m *PrintRunResult) SetHandedOver(value []HandedOverable) {
 	m.handed_over = value
 }
 
+// SetHandedWaiting sets the handed_waiting property value. The handed_waiting property
+func (m *PrintRunResult) SetHandedWaiting(value []int32) {
+	m.handed_waiting = value
+}
+
 // SetLan sets the lan property value. The lan property
 func (m *PrintRunResult) SetLan(value []LanStartedable) {
 	m.lan = value
@@ -1433,6 +1468,7 @@ type PrintRunResultable interface {
 	GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetFolderId() PrintRunResult_PrintRunResult_folder_idable
 	GetHandedOver() []HandedOverable
+	GetHandedWaiting() []int32
 	GetLan() []LanStartedable
 	GetLanAwaitingClear() *bool
 	GetLanAwaitingSpools() []AwaitedSpoolable
@@ -1458,6 +1494,7 @@ type PrintRunResultable interface {
 	SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetFolderId(value PrintRunResult_PrintRunResult_folder_idable)
 	SetHandedOver(value []HandedOverable)
+	SetHandedWaiting(value []int32)
 	SetLan(value []LanStartedable)
 	SetLanAwaitingClear(value *bool)
 	SetLanAwaitingSpools(value []AwaitedSpoolable)
