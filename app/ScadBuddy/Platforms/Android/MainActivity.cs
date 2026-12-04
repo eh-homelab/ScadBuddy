@@ -38,6 +38,7 @@ public class MainActivity : MauiAppCompatActivity
 	{
 		base.OnResume();
 		InFront = true;
+		TaskNotifications.Tidy(this);
 		// The service keeps the questions coming with the app behind (#8574): it starts from the
 		// front only, so each resume starts it again if it stopped or Android refused its restart.
 		if (await DeviceLink.Instance.Paired()) TaskService.Start(this);

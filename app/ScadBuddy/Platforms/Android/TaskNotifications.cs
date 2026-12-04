@@ -10,7 +10,9 @@ namespace ScadBuddy;
 /// its id: title the task's title, text its first entity card's title, private on the lock
 /// screen (a public version says only "ScadBuddy: Question for you"). A tap opens the task's
 /// screen. Channel <c>listening</c> (min) holds the service's own notification. No answer
-/// actions in this phase, and no task content beyond the title and that card.
+/// actions in this phase, and no task content beyond the title and that card. A question is
+/// cancelled when its task leaves the inbox, and each list read cancels every posted question
+/// whose task it does not hold, an earlier process's included (#8788).
 /// </summary>
 static class TaskNotifications
 {
@@ -23,6 +25,7 @@ static class TaskNotifications
 	const int QuestionId = 1;
 
 	static bool following;
+	static bool tidying;
 	// The question waits for the app in front: Android asks only from an activity.
 	static bool askWaiting;
 	static bool asked;
@@ -58,10 +61,31 @@ static class TaskNotifications
 		if (following) return;
 		following = true;
 		var app = context.ApplicationContext!;
+		Tidy(app);
 		TaskInbox.Instance.Arrived += task => Post(app, task);
-		TaskInbox.Instance.Left += id => Cancel(app, id);
 		// The open tasks already known (the list was read before the service ran).
 		foreach (var task in TaskInbox.Instance.Open) Post(app, task);
+	}
+
+	/// <summary>
+	/// Cancels the questions whose tasks leave the inbox. Once per process, from the service and
+	/// from the activity, so a question still goes when Android refused the service's start.
+	/// </summary>
+	public static void Tidy(Context context)
+	{
+		if (tidying) return;
+		tidying = true;
+		var app = context.ApplicationContext!;
+		TaskInbox.Instance.Left += id => Cancel(app, id);
+		TaskInbox.Instance.Listed += open => CancelStale(app, open);
+	}
+
+	static void CancelStale(Context context, IReadOnlyCollection<string> open)
+	{
+		var manager = (NotificationManager)context.GetSystemService(Context.NotificationService)!;
+		var posted = (manager.GetActiveNotifications() ?? []).Select(n => (n.Tag, n.Id, n.Notification?.ChannelId));
+		foreach (var tag in TaskForm.QuestionsToCancel(posted, QuestionId, QuestionsChannel, open))
+			manager.Cancel(tag, QuestionId);
 	}
 
 	static void Post(Context context, DeviceTask task)
