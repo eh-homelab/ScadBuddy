@@ -251,6 +251,31 @@ describe("ActivityPage", () => {
     await waitFor(() => expect(location()).toBe("/activity"));
   });
 
+  it("shows the earlier query in the box after Back from a picked value (#9670)", async () => {
+    seedActivity([
+      activity("ok", "2026-10-09T12:00:00Z", { status: "succeeded" }),
+      activity("bad", "2026-10-09T11:00:00Z", { status: "failed" }),
+    ]);
+    const { user } = render();
+    await user.click(screen.getByRole("button", { name: "Open renders" }));
+    await waitFor(() => expect(box()).toHaveValue("kind:render"));
+    await waitFor(() =>
+      expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(2),
+    );
+    await user.type(box(), " status:");
+    await user.click(await screen.findByRole("option", { name: /Failed/ }));
+    await waitFor(() => expect(location()).toBe("/activity?kind=render&status=failed"));
+    await waitFor(() =>
+      expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(1),
+    );
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() => expect(location()).toBe("/activity?kind=render"));
+    expect(box()).toHaveValue("kind:render");
+    await waitFor(() =>
+      expect(screen.getAllByTestId(/^activity-row-/)).toHaveLength(2),
+    );
+  });
+
   it("sets the range from the picker, and Back restores it", async () => {
     const { user } = render();
     await screen.findAllByTestId(/^activity-row-/);
