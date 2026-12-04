@@ -54,7 +54,7 @@ const PROBLEMS = 'https://scadbuddy.dev/problems/inventory/'
 type Supplier = Omit<S['Supplier'], 'product_count'>
 type ShopRow = Omit<S['InventoryShoppingItem'], 'item_name' | 'kind_id' | 'type_id'>
 type LineLinkRow = S['LineLink']
-type Line = Omit<S['InventoryInvoiceLine'], 'billed_units' | 'free_units' | 'short_units' | 'unit_cost' | 'made' | 'links'> & {
+type Line = Omit<S['InventoryInvoiceLine'], 'variant_id' | 'billed_units' | 'free_units' | 'short_units' | 'unit_cost' | 'made' | 'links'> & {
   /** The spools a filament line made or adopted, each with its unit (R-K3-3). */
   spools: { unit_id: string; spool_id: string }[]
   links: LineLinkRow[]
@@ -259,6 +259,9 @@ const supplierView = (row: Supplier): S['Supplier'] => ({
   product_count: offerRows({ supplierId: row.id }).filter((offer) => !offer.archived_at).length,
 })
 
+/** A Bambu Lab filament SKU's variant (`A06-R0` in `A06-R0-1.75-1000-SPL`), as Go's `invoiceparse.VariantID` reads it. */
+const variantId = (sku: string | null): string | null => /^([A-Z][0-9]{2}-[A-Z0-9]{2,3})-[0-9]\.[0-9]{2}-[0-9]+-(SPL|SPLFREE)$/.exec(sku ?? '')?.[1] ?? null
+
 function lineView(line: Line): S['InventoryInvoiceLine'] {
   const { spools, ...rest } = line
   const billed = billedOf(line)
@@ -266,6 +269,7 @@ function lineView(line: Line): S['InventoryInvoiceLine'] {
   const made: S['Made'][] = [...lineStock(line.id).map((one) => ({ kind: one.kind, id: one.id, spool_id: null })), ...spools.map((one) => ({ kind: 'unit' as const, id: one.unit_id, spool_id: one.spool_id }))]
   return {
     ...rest,
+    variant_id: variantId(line.sku),
     billed_units: billed,
     free_units: plain(max0(subDecimals(received, billed))),
     short_units: plain(max0(subDecimals(billed, received))),

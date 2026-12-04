@@ -41,15 +41,20 @@ const (
 	// DefaultFleetQueue is the task queue of core's fleet worker: the clearing of expired
 	// tmux sends' texts (#9527).
 	DefaultFleetQueue = "fleet"
+	// DefaultCustomerFilesQueue is core/settings.py temporal_task_queue_customer_files: the
+	// intake worker's queue, which the invoice text read runs on (#8774).
+	DefaultCustomerFilesQueue = "customer-files"
 )
 
 // Config is where core's Temporal is: SCADBUDDY_TEMPORAL_ADDRESS (host:port, no TLS, as the
 // Python client uses none), SCADBUDDY_TEMPORAL_NAMESPACE,
 // SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY, SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS,
 // SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY (Python's own variable for the library queue),
-// SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES and SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET.
+// SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES, SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET and
+// SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES (Python's own variable for the intake queue).
 type Config struct {
 	Address, Namespace, InventoryQueue, FilamentPresetsQueue, LibraryQueue, DevicesQueue, FleetQueue string
+	CustomerFilesQueue                                                                               string
 }
 
 // FromEnv reads the Config. An empty address is an error naming its variable: the start
@@ -64,6 +69,7 @@ func FromEnv(env func(string) string) (Config, error) {
 		LibraryQueue:         env("SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY"),
 		DevicesQueue:         env("SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES"),
 		FleetQueue:           env("SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET"),
+		CustomerFilesQueue:   env("SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES"),
 	}
 	if c.Address == "" {
 		return Config{}, errors.New("SCADBUDDY_TEMPORAL_ADDRESS is required when SCADBUDDY_CORE_AREAS names inventory")
@@ -85,6 +91,9 @@ func FromEnv(env func(string) string) (Config, error) {
 	}
 	if c.FleetQueue == "" {
 		c.FleetQueue = DefaultFleetQueue
+	}
+	if c.CustomerFilesQueue == "" {
+		c.CustomerFilesQueue = DefaultCustomerFilesQueue
 	}
 	return c, nil
 }

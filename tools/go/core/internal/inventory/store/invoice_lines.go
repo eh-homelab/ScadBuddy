@@ -13,6 +13,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/invoiceparse"
 )
 
 // Invoice lines (#9006 K3, plan Task 5): the one line model of every kind (ruling 6). A
@@ -230,8 +231,8 @@ func checkAdopt(ctx context.Context, tx pgx.Tx, ids []string) error {
 
 // checkProposed checks a proposed item and gives it as it is stored. Its kind must exist
 // and not be archived. A kind whose special type is filament_spool takes its spool type
-// (code, rgba and label_weight_g; no properties, which a spool type create does not write)
-// and no name; any other kind takes a name, no spool type, and its kinds' required
+// (code, rgba and label_weight_g; its properties, when it has them, are an object, which
+// CreateSpoolType writes on the type's item) and no name; any other kind takes a name, no spool type, and its kinds' required
 // property keys. The full spool type is checked when the confirm makes it.
 func checkProposed(ctx context.Context, tx pgx.Tx, p wire.ProposedItem) ([]byte, error) {
 	if p.KindID == "" {
@@ -262,8 +263,10 @@ func checkProposed(ctx context.Context, tx pgx.Tx, p wire.ProposedItem) ([]byte,
 		if strings.TrimSpace(code) == "" || rgba == "" || weight <= 0 {
 			return nil, badProposed("spool_type needs code, rgba and label_weight_g")
 		}
-		if st["properties"] != nil {
-			return nil, badProposed("a proposed spool type takes no properties; set them on the type")
+		if v := st["properties"]; v != nil {
+			if _, isObject := v.(map[string]any); !isObject {
+				return nil, badProposed("spool_type.properties is an object")
+			}
 		}
 	} else {
 		if p.SpoolType != nil {
@@ -447,6 +450,11 @@ func scanLine(row pgx.Row) (wire.InvoiceLine, error) {
 		&l.ItemID, &l.OfferID, &pack, &l.ReceivedUnits, &proposed, &l.AdoptIDs, &l.ReceivedAt)
 	if err != nil {
 		return l, err
+	}
+	if l.SKU != nil {
+		if variant, _, ok := invoiceparse.VariantID(*l.SKU); ok {
+			l.VariantID = &variant
+		}
 	}
 	if proposed != nil {
 		l.ProposedItem = &wire.ProposedItem{}

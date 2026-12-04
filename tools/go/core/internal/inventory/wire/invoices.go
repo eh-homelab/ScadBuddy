@@ -110,6 +110,7 @@ type InvoiceLine struct {
 	Position      int           `json:"position"`
 	Description   string        `json:"description"`
 	SKU           *string       `json:"sku"`
+	VariantID     *string       `json:"variant_id"` // invoiceparse.VariantID of the SKU: a Bambu Lab filament's variant
 	Quantity      int           `json:"quantity"`
 	UnitPrice     string        `json:"unit_price"`
 	LineSubtotal  string        `json:"line_subtotal"`

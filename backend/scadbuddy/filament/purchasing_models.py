@@ -199,7 +199,8 @@ class InvoiceLineIn(_In):
     @model_validator(mode="after")
     def _within_bounds(self) -> InvoiceLineIn:
         if self.proposed_type is not None and self.proposed_type.properties is not None:
-            # Confirm makes the type through `create_on`, which writes no properties (#7703).
+            # The filament contract takes none; the inventory contract's `spool_type` takes
+            # them, and Go's confirm writes them on the type's item (#8774).
             raise ValueError("a proposed type takes no properties; set them on the type")
         if len(self.update_spool_ids) > self.quantity:
             raise ValueError("update_spool_ids names more spools than the line's quantity")

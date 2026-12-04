@@ -275,7 +275,7 @@ func TestVariantID(t *testing.T) {
   "outcome": "read",
   "reason": null, "detail": null,
   "parser": "bambulab", "supplier_name": "Bambu Lab",
-  "header": {"number": "…", "invoice_date": "…", "currency": "USD", "subtotal": "…", "shipping": "…", "tax": "…", "total": "…"},
+  "header": {"number": "…", "invoice_date": "…", "currency": "USD", "subtotal": "…", "shipping": "…", "shipping_tax": "…", "tax": "…", "total": "…"},
   "lines": [{
     "position": 1, "sku": "A00-K0-1.75-1000-SPL", "description": "…",
     "quantity": 1, "list_price": "20.00", "discount": "5.00", "line_subtotal": "15.00", "line_tax": "1.00",
@@ -604,6 +604,8 @@ These override the rulings above where they differ.
 - T3-3: A line with no discount has Discount `0.00`, with the currency's places, not `0`. Cost if wrong: none.
 - T3-4: The parser keys on the amounts' columns and patterns, not on a tax jurisdiction's name; Tax = Grand total − Total exclude tax, checked against the printed tax. Cost if wrong: none.
 - T3-5: A line is a gift when a `Gift` label comes before it, or when its subtotal is 0 and its list price is above 0. Cost if wrong: none.
+- T4-1: The proposal's `header` carries `shipping_tax` (Task 3's `Header.ShippingTax`) beside `shipping` and `tax`; Task 7 writes the invoice's `shipping` as shipping + shipping_tax, so the tax on shipping is spread with the shipping. Cost if wrong: one field to drop, and Task 7's header write to change.
+- T4-2: Task 4 begins by merging `origin/main` into the branch (no rebase); the merge resolves `.github/scripts/select-go.sh` with both sides' vectors and keeps this branch's `bambu_fila_id` tests in `spool_types_test.go`, which main deleted with `linkPriceBook`. Cost if wrong: none.
 
 ## Rulings from the pre-flight scan (2026-12-02)
 

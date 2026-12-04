@@ -64,7 +64,8 @@
       "tax_basis": "receipt-wide 7.0%",
       "unit_cost": "85.5600",
       "unit_price": "79.9600",
-      "updated_at": "2026-11-26T12:00:00Z"
+      "updated_at": "2026-11-26T12:00:00Z",
+      "variant_id": null
     },
     {
       "adopt_ids": [],
@@ -101,7 +102,8 @@
       "tax_basis": "receipt-wide 7.0%",
       "unit_cost": "4305.0000",
       "unit_price": "4000.0000",
-      "updated_at": "2026-11-26T12:00:00Z"
+      "updated_at": "2026-11-26T12:00:00Z",
+      "variant_id": null
     }
   ],
   "minor_exponent": 2,
