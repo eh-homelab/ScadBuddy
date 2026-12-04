@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/invoiceparse"
 )
@@ -34,11 +37,24 @@ type spoolTypeBody struct {
 var nonAlnum = regexp.MustCompile(`[^A-Z0-9]+`)
 
 // typeCode is BAMBU-LAB- and the words, upper case, "+" as "-PLUS", each other run of
-// characters that are not letters or digits one "-": BAMBU-LAB-PLA-SILK-PLUS-CANDY-RED.
+// characters that are not letters or digits one "-": BAMBU-LAB-PLA-SILK-PLUS-CANDY-RED. A
+// letter's accents are dropped first, so "Grün" is GRUN.
 func typeCode(words ...string) string {
-	s := strings.ToUpper(strings.Join(words, " "))
+	s := strings.ToUpper(accentsDropped(strings.Join(words, " ")))
 	s = strings.ReplaceAll(s, "+", "-PLUS ")
 	return "BAMBU-LAB-" + strings.Trim(nonAlnum.ReplaceAllString(s, "-"), "-")
+}
+
+// accentsDropped is s decomposed (NFD) with its non-spacing marks left out: "ü" is "u". A
+// letter with no decomposition ("Ø", "ß") stays as it is.
+func accentsDropped(s string) string {
+	var b strings.Builder
+	for _, r := range norm.NFD.String(s) {
+		if !unicode.Is(unicode.Mn, r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // productWords is the product name of a line's description: the text before its first

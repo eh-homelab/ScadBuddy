@@ -53,3 +53,18 @@ func TestTheProposedTypeCarriesItsColourCode(t *testing.T) {
 		}
 	})
 }
+
+// TestATypeCodeFoldsAccentsToASCII: a person's typed colour keeps its letters, accents
+// folded first, so "Grün" is GRUN, not GR-N (the final review's Task 4 follow-up).
+func TestATypeCodeFoldsAccentsToASCII(t *testing.T) {
+	for words, want := range map[[2]string]string{
+		{"PLA", "Grün"}:               "BAMBU-LAB-PLA-GRUN",
+		{"PLA Silk+", "Crème Brûlée"}: "BAMBU-LAB-PLA-SILK-PLUS-CREME-BRULEE",
+		{"PETG", "Ñandú Ø"}:           "BAMBU-LAB-PETG-NANDU",
+		{"PLA", "Candy Red"}:          "BAMBU-LAB-PLA-CANDY-RED",
+	} {
+		if got := typeCode(words[0], words[1]); got != want {
+			t.Errorf("typeCode(%q, %q) = %q, want %q", words[0], words[1], got, want)
+		}
+	}
+}
