@@ -31,7 +31,7 @@
 
 1. **A flow returns a key it is not bound to.** Expect a refusal that names the key and the flow, not a silent override of an unbound setting. Test: Task 3 `test_map_with_unbound_key_is_refused`.
 2. **A key is both edited by hand in `process_overrides` and bound.** Expect a 422 that names the key, not a silent winner. Test: Task 3 `test_key_both_edited_and_bound_is_refused`.
-3. **A flow waits on a prompt for a long time.** Expect the print run to keep waiting (no activity timeout), and a cancel of the print to cancel the flow run. Test: Task 6 `test_cancel_while_flow_waits_cancels_flow_run`.
+3. **A flow waits on a prompt for a long time.** Expect the print run to keep waiting with a small history, and a cancel of the print to cancel the flow run. Tests: Task 6 `test_long_wait_keeps_history_small` and `test_cancel_while_flow_waits_cancels_flow_run`.
 4. **The same print request is retried (idempotency).** Expect the same flow runs, not new ones. Test: Task 6 `test_retry_reuses_flow_runs`.
 5. **The flow's final value is not JSON-native, or is over the result cap.** Expect a clear "flow returned no value" refusal, not a crash or a truncated parse. Test: Task 2 `test_value_of_truncated_output_is_none` and Task 3 `test_no_value_is_refused`.
 
@@ -209,9 +209,11 @@ Answer shapes (`parse_answer`):
 | The flow's final value | Meaning |
 |---|---|
 | a scalar or a list | the value of the binding's one key |
-| `{"value": v, "reason": s}` | the same, with a reason |
+| a dict that has one of the binding's keys | a map; a `reason` entry is the reason |
 | `{"values": {k: v}, "reason": s}` | a map |
-| any other dict | a map; a `reason` entry is the reason |
+| `{"value": v, "reason": s}` | the binding's one key, with a reason |
+
+The rows are tried in this order. So a binding of a slicer key named `value`, `values` or `reason` reads a dict that has that key as a map, never as a wrapper. Every value is normalised to `ProcessValue` (`str | list[str]`, `bambuddy/models.py`), so `65` becomes `"65"`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -226,6 +228,9 @@ def test_single_value_with_reason():
 def test_map_for_several_keys():
     b = SettingBinding(keys=["a", "b"], flow_id="f")
     assert parse_answer(b, {"a": 1, "b": 2, "reason": "r"}) == ({"a": "1", "b": "2"}, "r")
+
+def test_bound_key_named_value_is_a_map():
+    assert parse_answer(SettingBinding(keys=["value"], flow_id="f"), {"value": 3, "reason": "r"}) == ({"value": "3"}, "r")
 
 def test_single_value_for_several_keys_is_refused():
     with pytest.raises(BoundFlowError, match="returned one value for 2 keys"):
@@ -343,7 +348,7 @@ Route test: `test_list_flows_for_slice` — of two flows, only the one with a `s
 
 ### Task 5: Read the plate, only with a grant
 
-Read-tier tools run without a grant today (`flow_tools.py` `_run_tool`). The spec asks for a grant to read the plate's 3MF, so the plate read is a host function of its own, gated.
+Read-tier tools run without a grant today (`flow_tools.py` `_run_tool`). The spec asks for a grant to read the plate's 3MF, so the plate read is a host function of its own, gated. A bound run (a run whose inputs hold `slice`) also needs that grant for any `tool(...)` call whose arguments name the slice's source (its `output_id` or `library_file_id`), so `tool("get_output_plates", …)`, `tool("analyze_geometry", …)` or `tool("download_3mf", …)` cannot read the plate around the gate. This checks the arguments, not a list of tool names.
 
 **Files:**
 - Modify: `backend/scadbuddy/flows/grants.py` (`HostFn` gets `"plate"`; `_BOUNDS` allows no bound but `max_calls` for it)
@@ -353,6 +358,7 @@ Read-tier tools run without a grant today (`flow_tools.py` `_run_tool`). The spe
 
 **Interfaces:**
 - Consumes: `SliceContext.source` (Task 4), passed in the run's inputs.
+- Produces: `source_named(args: dict[str, Any], source: dict[str, Any]) -> bool` in `flow_tools.py`: True when any value under `output_id` or `library_file_id` in `args` (at any depth) equals the source's id. `_run_tool` calls it in a bound run before a read call, and fails that call with `NoApprovalError` when there is no `plate` rule.
 - Produces: host function `async def plate() -> PlateRead`, where `PlateRead` has `objects` (from `get_output_plates` / `GET /print/library/{id}/plates`, the source's plate only), `geometry` (`GeometryAnalysis` with per-part bed contact, Task 1) and `slots` (part → slot). It reads `inputs().slice.source`. It fails with `NoApprovalError` when the run's grant has no rule with `fn: "plate"`; it never parks for a person.
 
 - [ ] **Step 1: Write the failing tests**
@@ -362,6 +368,16 @@ async def test_plate_without_grant_fails(flow_env):
     run = await flow_env.run(SCRIPT_CALLING_PLATE, inputs={"slice": CONTEXT}, grant=None)
     assert run.status == "failed"
     assert "plate" in run.result and "grant" in run.result
+
+async def test_tool_read_of_the_source_needs_the_plate_grant(flow_env):
+    run = await flow_env.run('tool("get_output_plates", {"output_id": "out-1"})',
+                             inputs={"slice": CONTEXT}, grant=None)   # CONTEXT.source.id == "out-1"
+    assert run.status == "failed" and "plate" in run.result
+
+async def test_tool_read_of_another_output_is_not_gated(flow_env):
+    run = await flow_env.run('tool("get_output_plates", {"output_id": "out-2"})',
+                             inputs={"slice": CONTEXT}, grant=None)
+    assert run.status == "succeeded"
 
 async def test_plate_with_grant_reads_bed_contact(flow_env):
     grant = grant_spec(rules=[{"fn": "plate"}])
@@ -401,7 +417,7 @@ class BoundRead(BaseModel):
     value: Any; has_value: bool; error: str | None; flow_name: str; version: int
 
 @activity.defn(name="bound_flow_start")  async def bound_flow_start(start: BoundStart) -> str      # run id
-@activity.defn(name="bound_flow_read")   async def bound_flow_read(run_id: str) -> BoundRead
+@activity.defn(name="bound_flow_wait")   async def bound_flow_wait(run_id: str) -> BoundRead  # returns only when the run has ended
 @activity.defn(name="bound_flow_cancel") async def bound_flow_cancel(run_id: str) -> None
 
 class BoundResolution(BaseModel):
@@ -420,13 +436,15 @@ Workflow loop (behind `workflow.patched(BOUND_PATCH)`, only when `input.request.
 resolved = context.resolved (copy)
 for index, binding in enumerate(bindings):
     run_id = await execute_activity(bound_flow_start, BoundStart(..., context with resolved))
-    delay = 2 s
-    while (read := await execute_activity(bound_flow_read, run_id)).status in ("running", "waiting"):
-        await workflow.sleep(delay); delay = min(delay * 2, 30 s)
+    read = await execute_activity(bound_flow_wait, run_id,
+                                  start_to_close_timeout=1 h, heartbeat_timeout=30 s,
+                                  retry_policy=RetryPolicy(maximum_attempts=0))   # no limit
     if read.status == "failed": refuse with read.error
     values, reason = parse_answer(binding, read.value if read.has_value else NO_VALUE)  # BoundFlowError → refuse
     merge values into resolved; append sources
 ```
+
+`bound_flow_wait` reads the run every 5 s, heartbeats every 10 s, and returns when the status is `succeeded` or `failed`. A flow that waits days on a prompt costs the print run's history a fixed number of events per binding: an attempt that times out at 1 h is retried, and Temporal records only the last attempt. So no polling loop and no timer grows the history toward its event limit, and no `continue_as_new` is needed.
 
 A refusal is `PrintRunError` with problem type `bound-flow-failed` and detail `Flow <name> v<version> failed: <error>`. On cancel of the print while a flow run is open, call `bound_flow_cancel` in a `finally` shielded from the cancel.
 
@@ -445,7 +463,7 @@ async def test_one_flow_for_two_keys_runs_once(env):
 async def test_later_flow_sees_earlier_value(env):
     await env.print(bound_settings=[{"keys": ["a"], "flow_id": FLOW_A_IS_1},
                                    {"keys": ["b"], "flow_id": FLOW_B_IS_A_PLUS_1}])
-    assert env.sliced_process_overrides()["b"] == "2"
+    assert env.sliced_process_overrides()["b"] == "2"  # FLOW_B_IS_A_PLUS_1 parses "1" from slice.resolved
 
 async def test_failed_flow_stops_the_slice(env):
     with pytest.raises(PrintRefused) as err:
@@ -461,6 +479,12 @@ async def test_prompt_waits_then_resolves(env):
 
 async def test_cancel_while_flow_waits_cancels_flow_run(env): ...
 async def test_retry_reuses_flow_runs(env): ...      # same request key twice → one flow start
+async def test_long_wait_keeps_history_small(env):
+    task = env.start_print(bound_settings=[{"keys": ["a"], "flow_id": FLOW_PROMPTS}])
+    await env.skip(days=3)          # the wait activity times out and retries many times
+    await env.answer_task({"a": 7})
+    await task
+    assert env.history_length() < 200
 async def test_no_bindings_adds_no_commands(env):    # replay of a recorded history without the patch
     await env.replay("print_run_history.json")
 ```
@@ -479,7 +503,7 @@ async def test_no_bindings_adds_no_commands(env):    # replay of a recorded hist
 
 **Files:**
 - Modify: `backend/scadbuddy/bambuddy/print_run.py` (`PrintRunResult.bound_settings: list[BoundSource] | None`, `RecordedChoices.bound_settings: list[SettingBinding] | None`)
-- Modify: `backend/scadbuddy/api/print_history.py` (`PrintRecord` lists the sources; `PrintAgainSeed.bound_settings`: Print again sends the bindings, not the values)
+- Modify: `backend/scadbuddy/api/print_history.py` (`PrintRecord.bound_settings` lists the sources; `PrintAgainSeed.bound_settings: list[SettingBinding] | None` carries the bindings, not the values)
 - Modify: `backend/scadbuddy/library/settings_store.py` (`ModelPrintChoices.bound_settings`, with its remember toggle as the other choices)
 - Test: `backend/tests/api/test_print_history.py` (or the file that tests `PrintRecord`), `backend/tests/test_settings_store*.py`
 
@@ -578,7 +602,7 @@ it('shows the flow error when the print is refused', ...) // PrintPicker: detail
 
 - **Return value.** The flow's final value is parsed from the harness output into a new `workflow_runs.result_value` (Task 2), because a run has no structured result today.
 - **`inputs()`.** It exists only with an inputs schema, so a bindable flow declares an object input named `slice` (Task 4).
-- **Grant.** Read tools run without a grant today, so the plate read is a new host function `plate()` with grant `fn: "plate"` (Task 5). `tool("get_output_plates", …)` still works without a grant; the plan does not change that.
+- **Grant.** Read tools run without a grant today, so the plate read is a new host function `plate()` with grant `fn: "plate"` (Task 5). In a bound run, a `tool(...)` call whose arguments name the slice's source needs the same grant. Other runs and other sources are not changed.
 - **Preview slice and check.** The plan runs bound flows only in the print run, not in the dialog's background preview slice or `/check`. The preview shows the binding with "set at slice time".
 - **Filament keys.** A bound filament key gets one value for every printed slot, native slicer only.
 - **Python vs. Go.** #9134's spec puts its resolver in `tools/go/core`. The print path, the flow runner and the plan are Python, so this plan stays in Python.
