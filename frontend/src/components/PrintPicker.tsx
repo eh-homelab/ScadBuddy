@@ -1649,7 +1649,9 @@ export function PrintPicker({
    * Who a tray question's answer is recorded for: the registry row natively, else Bambuddy's
    * printer. None until the path is known (#9102): before the registry read lands, a row
    * that prints natively would get Bambuddy's question, which counts only the spools
-   * Bambuddy places. A printer whose registry row prints natively never gets Bambuddy's.
+   * Bambuddy places. A printer whose registry row prints natively never gets Bambuddy's,
+   * also while another row the LAN does not reach is asked (#9667): that row has no
+   * question of its own, and Bambuddy's would be about a printer the person did not pick.
    */
   const bambuddyRowNative = nativeRows.some((row) => row.bambuddy_printer_id === printerId)
   const trayTarget = !pathKnown
