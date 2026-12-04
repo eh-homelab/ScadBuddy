@@ -274,13 +274,16 @@ for (const { name, viewport } of [
     test('archives a flow from the Flows tab, and Show archived lists it to unarchive (#2485)', async ({ page }) => {
       await page.goto('/workflows/flows')
       const swap = page.locator('[data-flow="swap"]')
+      await expect(swap).toHaveCount(1)
+      // Counted from the page, not the mock: the mock's flow list grows with each built-in flow.
+      const listed = await page.locator('[data-flow]').count()
       await swap.getByRole('button', { name: 'Archive' }).click()
       const dialog = page.getByRole('alertdialog', { name: 'Archive swap?' })
       await expect(dialog).toContainText('Runs in progress keep running')
       await expect(dialog.getByRole('button', { name: 'Archive' })).toBeInViewport()
       await dialog.getByRole('button', { name: 'Archive' }).click()
       await expect(swap).toHaveCount(0)
-      await expect(page.locator('[data-flow]')).toHaveCount(4)
+      await expect(page.locator('[data-flow]')).toHaveCount(listed - 1)
 
       await page.getByRole('switch', { name: 'Show archived' }).click()
       await expect(swap).toContainText('Archived by you, in the browser')
