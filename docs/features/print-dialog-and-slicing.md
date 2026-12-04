@@ -68,6 +68,22 @@ and opens as a ZIP, and then calls the mode's handler. `mqtt_server.py`
 under the uploaded file's name (`file`) for 5 s after the upload. A late or missing ack
 adds the warning `virtual-options-not-taken`.
 
+A copy that a `queue` virtual printer took is followed after the hand-over (#9500,
+behind `VIRTUAL_FOLLOW_PATCH`), with no read of Bambuddy. The run still succeeds at the
+hand-over. Its `PrintLanSequence` (`LanSequenceWorkflow._follow_handed`) then waits for
+the target's own LAN report to name the copy (`lan_handed_start`), and records it as a
+LAN start in `PrintRunResult.lan`. From there it is followed as a `lan_print` start is:
+its progress, its `print_started` estimate on the SB spools in its trays (booked at the
+report that named it), the end that the report books, and the settle. The name is the
+`subtask_name` that Bambuddy starts a queued file with
+(`printers/virtual_dispatch.py` `queued_subtask_name`, read in v1.3.2's
+`print_scheduler.py` `_start_print` and `bambu_mqtt.py` `start_print`): the uploaded
+name less `.3mf`. An `archive` or `review` virtual printer starts no print, so nothing is
+followed. A queue virtual printer queues each plate that the file's `slice_info.config`
+lists. A native slice lists its own plate only (read in Bambu Studio's source, cited in
+`virtual_dispatch.py`), but a sliced library file can list more, so the hand-over sends
+the file with its plate's entry alone (`only_plate`).
+
 ## Code
 
 - UI: `frontend/src/components/PrintPicker.tsx:370` (design notes `:141-163`), steps in
@@ -121,6 +137,10 @@ adds the warning `virtual-options-not-taken`.
   item's print sends the fixes in Checks only when the person changed them in the dialog
   and they are not the quote's; otherwise it prints with the quote's
   ([#9545](https://github.com/eh-homelab/ScadBuddy/issues/9545)).
-- A print handed to a Bambuddy virtual printer is not followed after the hand-over, and
-  its spool use is not booked
-  ([#9500](https://github.com/eh-homelab/ScadBuddy/issues/9500)).
+- A copy handed to a queue virtual printer is followed only once the target starts it
+  ([#9500](https://github.com/eh-homelab/ScadBuddy/issues/9500)). Until then the run
+  shows the hand-over, not a place in Bambuddy's queue. Its spool use is booked on the
+  spools that the run mapped at the hand-over. When Bambuddy maps other trays at its
+  start (its virtual printer's "Force color match", or options it did not take), the
+  booking does not see that. A copy that does not start within `LAN_WAIT_BOUND`
+  (deleted from Bambuddy's queue, say) is not followed.

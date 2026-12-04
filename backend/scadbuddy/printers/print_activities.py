@@ -76,7 +76,7 @@ from scadbuddy.core.heartbeat import heartbeating
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.client import CrudUnavailableError
 from scadbuddy.filament.models import HeldTrays
-from scadbuddy.filament.print_uses import PrintUses, slot_uses
+from scadbuddy.filament.print_uses import PrintUses, SlotUse, slot_uses
 from scadbuddy.filament.unknown_tray_rows import (
     UNKNOWN_SPOOL_LOADED,
     UnknownSpoolReads,
@@ -113,6 +113,8 @@ from scadbuddy.printers.store import KekMissingError, NoAccessCodeError, Printer
 from scadbuddy.printers.virtual_dispatch import (
     DISPATCH_MODES,
     NO_ADDRESS_REFUSAL,
+    only_plate,
+    queued_subtask_name,
     vp_address,
 )
 from scadbuddy.rack.rank import rack_serials
@@ -135,6 +137,7 @@ from scadbuddy.workflows.print_models import (
     LAN_COMMAND_ACTIVITY,
     LAN_HAND_OVER_ACTIVITY,
     LAN_HAND_OVER_WAIT,
+    LAN_HANDED_START_ACTIVITY,
     LAN_NO_ANSWER,
     LAN_PRINT_ACTIVITY,
     LAN_PROBE_TIMEOUT,
@@ -148,6 +151,7 @@ from scadbuddy.workflows.print_models import (
     LAN_WAIT_POLL,
     LanCheck,
     LanCheckInput,
+    LanHandedStartInput,
     LanHandOverInput,
     LanPrintInput,
     LanSpools,
@@ -536,12 +540,24 @@ class LanActivities:
             )
         printer = report_status(target, report, now=datetime.now(UTC))
         await heartbeating(self._refuse_unknown(target))
-        with tempfile.SpooledTemporaryFile(max_size=SPOOL_IN_MEMORY) as spool:
-            md5, size = await self._hand_over_download(input.sliced, spool)
+        with (
+            tempfile.SpooledTemporaryFile(max_size=SPOOL_IN_MEMORY) as downloaded,
+            tempfile.SpooledTemporaryFile(max_size=SPOOL_IN_MEMORY) as narrowed,
+        ):
+            md5, size = await self._hand_over_download(input.sliced, downloaded)
+            # A queue virtual printer queues each plate the file lists: the plate's own
+            # alone goes (`virtual_dispatch.only_plate`, #9500).
+            one = await heartbeating(
+                asyncio.to_thread(only_plate, downloaded, input.plate_id, narrowed)
+            )
+            spool = downloaded if one is None else narrowed
+            if one is not None:
+                md5, size = one
             spool.seek(0)
             count = project_filament_count(spool)
             spool.seek(0)
             rack = read_rack_plan(spool, input.plate_id)
+            uses = plate_uses(spool, input.plate_id)  # type: ignore[arg-type]
             uploaded = LanUploaded(
                 remote_name=input.remote_name,
                 md5=md5,
@@ -620,6 +636,11 @@ class LanActivities:
             plate_id=input.plate_id,
             options_taken=taken,
             warnings=warnings,
+            # Only a queue virtual printer starts a print; an archive or review one keeps
+            # the file for a person, so nothing is followed (`virtual_dispatch`).
+            subtask_name=(queued_subtask_name(input.remote_name) if vp.mode == "queue" else None),
+            grams_by_slot=uses.grams_by_slot,
+            length_by_slot=uses.length_by_slot,
         )
 
     async def _hand_over_download(self, sliced: SlicedSource, spool: IO[bytes]) -> tuple[str, int]:
@@ -855,11 +876,17 @@ class LanActivities:
             started_at,
             input.uploaded.length_by_slot,
         )
+        if run_id is not None:
+            await self._book(run_id, input.subtask_name, uses)
+
+    async def _book(self, run_id: str, subtask_name: str, uses: list[SlotUse]) -> None:
+        """``uses`` recorded under the run and the start's ``subtask_name``. Advisory,
+        never raising."""
         store = self.d.uses
-        if run_id is None or not uses or store is None:
+        if not uses or store is None:
             return
         try:
-            await store.record_uses(run_id, input.subtask_name, uses)
+            await store.record_uses(run_id, subtask_name, uses)
         except Exception as error:
             logger.warning(
                 "could not save what a LAN print uses of its SB spools",
@@ -948,6 +975,45 @@ class LanActivities:
                     )
                 return ended
             activity.heartbeat(seen)
+            await asyncio.sleep(self.d.wait_poll)
+
+    @activity.defn(name=LAN_HANDED_START_ACTIVITY)
+    async def lan_handed_start(self, input: LanHandedStartInput) -> LanStarted:
+        """Until the target's report names a copy a queue virtual printer took (#9500),
+        then that copy as a LAN start: Bambuddy started it, under the ``subtask_name``
+        `virtual_dispatch.queued_subtask_name` gives, and from here it is followed as a
+        start of ``lan_print`` is (`printers/progress.py`). Its use of the SB spools in
+        its trays is booked as ``lan_print`` books it (``_save_uses``), at the report that
+        named it. Any state counts, ``FINISH`` too: only Bambuddy's start of the file
+        makes the target name it, and a print that ended between two reads still
+        printed. Heartbeats every read; the workflow bounds the whole wait."""
+        reports = self.d.reports
+        if reports is None:
+            raise _failed(
+                "This worker cannot read the printers' reports, so it cannot tell when the"
+                " printer starts a print Bambuddy queued.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        waiting = {wait.subtask_name: wait for wait in input.waiting}
+        while True:
+            report = await asyncio.to_thread(reports.get, input.printer)
+            named = waiting.get(str(report[0].get("subtask_name"))) if report is not None else None
+            if report is not None and named is not None:
+                seen_at = report[1]
+                await self._book(
+                    input.run_id,
+                    named.subtask_name,
+                    slot_uses(named.spools, named.grams_by_slot, seen_at, named.length_by_slot),
+                )
+                return LanStarted(
+                    subtask_name=named.subtask_name,
+                    started_at=seen_at,
+                    plate_id=named.plate_id,
+                    grams_by_slot=dict(named.grams_by_slot),
+                    run_id=input.run_id,
+                    sliced_library_file_id=named.sliced_library_file_id,
+                )
+            activity.heartbeat()
             await asyncio.sleep(self.d.wait_poll)
 
     async def _nozzle_mapping(
@@ -1147,5 +1213,6 @@ class LanActivities:
             self.lan_spools,
             self.lan_print,
             self.lan_wait,
+            self.lan_handed_start,
             self.lan_command,
         ]

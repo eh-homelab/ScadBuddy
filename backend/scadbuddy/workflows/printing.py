@@ -71,6 +71,7 @@ with workflow.unsafe.imports_passed_through():
         LAN_CHECK_ACTIVITY,
         LAN_HAND_OVER_ACTIVITY,
         LAN_HAND_OVER_WAIT,
+        LAN_HANDED_START_ACTIVITY,
         LAN_PRINT_ACTIVITY,
         LAN_PROBE_TIMEOUT,
         LAN_REFUSED,
@@ -96,9 +97,11 @@ with workflow.unsafe.imports_passed_through():
         EnqueueInput,
         FailInput,
         FinishInput,
+        HandedWait,
         InsertInput,
         LanCheck,
         LanCheckInput,
+        LanHandedStartInput,
         LanHandOverInput,
         LanPrintInput,
         LanSequenceInput,
@@ -409,6 +412,11 @@ SPOOL_WAIT_PATCH = "print-lan-spool-wait"
 #: ``lan_hand_over`` for each plate copy in place of ``lan_upload`` and ``lan_print``.
 #: Only a run planned with ``virtual`` asks, and no recorded run was.
 VIRTUAL_PATCH = "print-virtual-printer"
+#: ``workflow.patched`` id of the follow of a run handed to a queue virtual printer
+#: (#9500): once the run succeeds at the hand-over, its ``PrintLanSequence`` waits for
+#: the target to start each copy (``lan_handed_start``). A run handed over before it
+#: replays with no follow.
+VIRTUAL_FOLLOW_PATCH = "print-virtual-printer-follow"
 #: One ``lan_hand_over``: the download and upload (`LAN_UPLOAD_TIMEOUT`), the answer to
 #: its ``project_file`` and a margin for its MQTT connect.
 LAN_HAND_OVER_TIMEOUT = LAN_UPLOAD_TIMEOUT + timedelta(seconds=LAN_HAND_OVER_WAIT + 45)
@@ -1181,8 +1189,16 @@ class PrintRunWorkflow(_PlateStarts):
         Bambuddy queues, archives or keeps each file as it arrives
         (`printers/virtual_dispatch.py`). A hand-over is never tried again, since a file
         the virtual printer took is in Bambuddy already. The run succeeds once every copy
-        is handed over, and nothing follows it: the virtual printer reports nothing more,
-        and Bambuddy prints a queued file under its own name."""
+        is handed over: the virtual printer reports nothing more, and a queued file may
+        wait hours for its turn.
+
+        A copy a queue virtual printer took is followed from there (#9500,
+        `VIRTUAL_FOLLOW_PATCH`) by the run's ``PrintLanSequence``, left to run past this
+        run: it waits for the target's own LAN report to name the copy, under the
+        ``subtask_name`` Bambuddy starts it with (`virtual_dispatch.queued_subtask_name`),
+        then records it as a LAN start, whose progress, spool use and settle are a
+        ``lan_print`` start's. Nothing reads Bambuddy's queue. A copy an archive or review
+        virtual printer took is not followed: neither starts a print."""
         assert planned.virtual is not None  # `_print` takes this branch only then
         plates: list[_SlicedPlate] = []
         for plate in planned.plates:
@@ -1210,6 +1226,9 @@ class PrintRunWorkflow(_PlateStarts):
                     copy=copy,
                     last=index == last and copy == planned.copies,
                 )
+                # The file the start's card draws (#8618). Workflow code only: it
+                # schedules nothing, so a recorded history replays unchanged.
+                handed = handed.model_copy(update={"sliced_library_file_id": sliced})
                 outcome = QueueOutcome(
                     slice_job_id=job_id,
                     sliced_library_file_id=sliced,
@@ -1249,7 +1268,38 @@ class PrintRunWorkflow(_PlateStarts):
                 retry_policy=RECORD_RETRY,
             )
         )
-        return finished
+        spools = {plate.plate_id: plate.spools for plate in planned.plates}
+        waiting = [
+            HandedWait(
+                subtask_name=took.subtask_name,
+                plate_id=took.plate_id,
+                spools=spools.get(took.plate_id, {}),
+                grams_by_slot=took.grams_by_slot,
+                length_by_slot=took.length_by_slot,
+                sliced_library_file_id=took.sliced_library_file_id,
+            )
+            for outcome in outcomes
+            if (took := outcome.handed_over) is not None
+            and took.subtask_name is not None
+            and took.plate_id is not None
+        ]
+        # A cancel the run absorbed is followed too: it stops only the copies ScadBuddy
+        # had still to hand over, and Bambuddy prints the ones it holds anyway.
+        if not waiting or not workflow.patched(VIRTUAL_FOLLOW_PATCH):
+            return finished
+        self.row = finished
+        return await self._start_sequence(
+            accepted,
+            finished,
+            LanSequenceInput(
+                input=input,
+                accepted=accepted,
+                planned=planned,
+                starts=[],
+                result=finished.result or result,
+                handed=waiting,
+            ),
+        )
 
     async def _hand_over(
         self,
@@ -1773,9 +1823,65 @@ class LanSequenceWorkflow(_PlateStarts):
                     result.model_copy(update={"lan_awaiting_spools": []}),
                 )
 
+    async def _follow_handed(self, sequence: LanSequenceInput) -> PrintRun:
+        """A run handed to a queue virtual printer (#9500): each copy recorded as a LAN
+        start once the target's report names it (``lan_handed_start``, which books its
+        spool use), and the follow poked, as a start this sequence makes is. Before the
+        next copy, ``lan_wait`` waits out the one before and records how it ended, since
+        the report names the next one by then. Bambuddy's queue picks the order, so the
+        wait takes whichever copy starts first. The run has succeeded, so nothing here
+        fails it: a wait that fails or runs past `LAN_WAIT_BOUND` (a copy deleted from
+        Bambuddy's queue, say), or a cancel, ends the follow, and the copies it never saw
+        start stay as handed over."""
+        input, accepted, planned = sequence.input, sequence.accepted, sequence.planned
+        result = sequence.result
+        waiting = list(sequence.handed)
+        self.row = accepted.run
+        try:
+            while waiting:
+                self.step = "wait"
+                started: LanStarted = await workflow.execute_activity(
+                    LAN_HANDED_START_ACTIVITY,
+                    LanHandedStartInput(
+                        printer=planned.printer, run_id=accepted.run.id, waiting=waiting
+                    ),
+                    result_type=LanStarted,
+                    schedule_to_close_timeout=LAN_WAIT_BOUND,
+                    heartbeat_timeout=HEARTBEAT,
+                    retry_policy=LAN_WAIT_RETRY,
+                )
+                waiting = [wait for wait in waiting if wait.subtask_name != started.subtask_name]
+                result = result.model_copy(update={"lan": [*result.lan, started]})
+                self.row = await self._lan_update(input, accepted, result)
+                await self._follow_run(input)
+                self._stop_if_cancelled()
+                if not waiting:
+                    break
+                ended: LanStarted = await workflow.execute_activity(
+                    LAN_WAIT_ACTIVITY,
+                    LanWaitInput(printer=planned.printer, started=started),
+                    result_type=LanStarted,
+                    schedule_to_close_timeout=LAN_WAIT_BOUND,
+                    heartbeat_timeout=HEARTBEAT,
+                    retry_policy=LAN_WAIT_RETRY,
+                )
+                result = result.model_copy(update={"lan": [*result.lan[:-1], ended]})
+                self.row = await self._lan_update(input, accepted, result)
+                self._stop_if_cancelled()
+        except (ActivityError, ApplicationError, asyncio.CancelledError) as error:
+            workflow.logger.warning(
+                "the follow of a run handed to a virtual printer ended",
+                extra={"step": self.step, "error": type(error).__name__},
+            )
+        return self.row
+
     @workflow.run
     async def run(self, sequence: LanSequenceInput) -> PrintRun:
         input, accepted, planned = sequence.input, sequence.accepted, sequence.planned
+        if sequence.handed:
+            # Only a run handed to a queue virtual printer sends one (#9500), behind
+            # `VIRTUAL_FOLLOW_PATCH` in `PrintRun`; no recorded sequence has it.
+            return await self._follow_handed(sequence)
         if workflow.patched(RUN_HOLD_PATCH):
             self.hold_for = accepted.run.id
         queued = sequence.queued

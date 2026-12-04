@@ -215,6 +215,12 @@ sequenceDiagram
      `nozzle_mapping`, then waits up to 30 s for the printer to start
      (`scadbuddy/printers/print_activities.py:259`, `:302`, `:537-583`;
      `scadbuddy/printers/lan.py:174`).
+   - **Bambuddy virtual printer (#9494):** `lan_hand_over` uploads each plate copy to
+     the virtual printer and sends its `project_file`. The run succeeds there. For a
+     `queue` virtual printer the run then starts `PrintLanSequence` with the copies
+     (`LanSequenceInput.handed`, #9500): `lan_handed_start` waits for the target's
+     report to name each copy, books its spool use, and the sequence records it as a
+     LAN start (`scadbuddy/workflows/printing.py` `LanSequenceWorkflow._follow_handed`).
 6. `FollowPrint` (`scadbuddy/workflows/follow.py:70`) follows progress; `PrinterWatch`
    (`scadbuddy/workflows/printer_watch.py:79`) holds each printer's MQTT connection and
    writes `printer_reports`. More copies or plates on the LAN go to `PrintLanSequence`

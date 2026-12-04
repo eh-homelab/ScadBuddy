@@ -104,6 +104,19 @@ class HandedOver(BaseModel):
     #: Bambuddy's defaults.
     options_taken: bool = False
     warnings: list[FilamentWarning] = Field(default_factory=list)
+    #: The ``subtask_name`` the target reports once Bambuddy starts the file
+    #: (`virtual_dispatch.queued_subtask_name`, #9500): the run follows the target's own
+    #: LAN report by it. ``None`` for an ``archive`` or ``review`` virtual printer, which
+    #: starts no print, and on a hand-over from before it.
+    subtask_name: str | None = None
+    #: The plate's sliced grams and metres per filament slot (`slice_info.plate_uses`),
+    #: which the start books against the SB spools in the trays (#9500). Empty for a file
+    #: that does not say.
+    grams_by_slot: dict[int, float] = Field(default_factory=dict)
+    length_by_slot: dict[int, float] = Field(default_factory=dict)
+    #: The sliced file it handed over, which the start's card draws (#8618). The run sets
+    #: it (`workflows/printing.py` `_hand_over`); ``None`` on a hand-over from before it.
+    sliced_library_file_id: int | None = None
 
 
 class LanStopped(BaseModel):
