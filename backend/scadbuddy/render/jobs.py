@@ -24,7 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from scadbuddy.core.config import Config
+from scadbuddy.core.config import DEFAULT_READ_MAX_OBJECTS, Config
 from scadbuddy.core.fontconfig import env_for
 from scadbuddy.core.metrics import Metrics, RenderStage
 from scadbuddy.core.paths import (
@@ -58,6 +58,7 @@ from scadbuddy.meshmodel.scene import SCENE_NAME
 from scadbuddy.render.bambu3mf import PlateParts, single_plate, write_plates_3mf
 from scadbuddy.render.colours import colour_alpha, colour_hex, stored_alpha
 from scadbuddy.render.glb import BoundingBox, bounding_box, write_glb
+from scadbuddy.render.job_models import PLATE_WRITER
 from scadbuddy.render.job_models import Job as Job
 from scadbuddy.render.job_models import JobResult as JobResult
 from scadbuddy.render.job_models import JobState as JobState
@@ -675,15 +676,22 @@ def template_objects(plates: Sequence[PlateParts], *, declared: int) -> list[Pla
     (``declared`` is its `echo(objects = N)`, 1 when absent) has each plate split into
     the objects `split.group_shells` finds, so a by-object print has objects to
     sequence. Declared objects are written as declared. A plate that is one object
-    stays the very ``PlateParts`` it was."""
+    stays the very ``PlateParts`` it was.
+
+    The file's objects stay within the default read budget,
+    `core.config.DEFAULT_READ_MAX_OBJECTS`, counted over every plate as the readers
+    count them (`render/objects3mf.py`, `bambuddy/clearance.py`): a plate whose split
+    would pass it, counting one object for each plate after it, stays one object."""
     if declared > 1:
         return list(plates)
+    spare = DEFAULT_READ_MAX_OBJECTS - len(plates)
     written: list[PlateParts] = []
     for plate in plates:
         groups = group_shells(plate.parts, gap_mm=GAP_MM)
-        if len(groups) <= 1:
+        if len(groups) <= 1 or len(groups) - 1 > spare:
             written.append(plate)
             continue
+        spare -= len(groups) - 1
         # One part per colour on an undeclared plate, so a colour names its extruder.
         extruder = {
             part.colour: number for part, number in zip(plate.parts, plate.extruders, strict=True)
@@ -1498,6 +1506,7 @@ async def finish_piece_stage(
         plates=result_plates(layout),
         diagnostics=list(output.diagnostics),
         diagnostics_dropped=output.diagnostics_dropped,
+        plate_writer=PLATE_WRITER,
         notes=list(output.notes),
         libraries=list(prepared.libraries),
     )

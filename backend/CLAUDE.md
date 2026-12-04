@@ -282,8 +282,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   by-object plate fails "too close to others" (#6246). A template plate with no
   `echo(objects = N)` is written as the objects `render/jobs.py` `template_objects` finds
   (`render/split.py` `group_shells`: connected shells joined within `GAP_MM`, #6245); a plate
-  with a painted or negative part, or past `group_shells`' caps, stays one object with colour
-  parts, and a template's placed copy in an Arrange layout is one object (#956). The print check
+  with a painted or negative part, or past `group_shells`' caps or the default read budget's
+  object count (`core/config.py` `DEFAULT_READ_MAX_OBJECTS`, over the whole file, #9663),
+  stays one object with colour parts, and a template's placed copy in an Arrange layout is one object (#956). The print check
   says so: a by-object print of a plate that is one object of several filaments gets a
   `by-object-one-object` warning with the plate id, never a refusal (`bambuddy/clearance.py`
   `one_object_warnings`, #6781).
@@ -705,6 +706,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `command()` (`frontend/src/api/client.ts`) and the agent's (`agent/src/tools/command.ts`)
   send the
   key, re-send it after an answer that never arrived, and follow a 202.
+  A change to how a result's 3MF is written that makes a cached one wrong raises
+  `render/job_models.py` `PLATE_WRITER` (#9663): `piece_key` takes it (behind
+  `workflows/ctx.py` `PLATE_WRITER_PATCH`), and `reuse_done` skips a job an older one wrote.
   `render_key` coalesces identical *jobs*; `piece_key` dedupes identical *openscad
   renders* across jobs. Never swap them. A third key, `geometry_key`
   (`render/geometry_cache.py`, the `piece_geometry` table), is a mesh model's only: its

@@ -13,7 +13,7 @@ has the last word (``docs/superpowers/specs/2026-10-13-declared-objects-design.m
 
 A plate that is one object of several colours (a template plate whose shells are one
 group, that holds a painted or negative part, or whose shells pass `split.group_shells`'
-caps, #6245) gets a warning of its own (#6781): by object
+caps or the read budget's object count, #6245) gets a warning of its own (#6781): by object
 has no effect there, and the slicer changes filament on every layer.
 
 An object's footprint here is its bounding box on the bed, which holds Bambu's convex
@@ -453,7 +453,7 @@ def one_object_warnings(objects: Sequence[PlacedObject], plate: int) -> list[Fil
     """#6781: a by-object print of a plate that is one object of several colours. A
     template plate is written so, one part per colour, when its shells are one group,
     it holds a painted or negative part, or its shells pass `split.group_shells`' caps
-    (`render/jobs.py` `template_objects`, #6245); a
+    or the read budget's object count (`render/jobs.py` `template_objects`, #6245); a
     single part painted in several filaments counts the same (#6797). By
     object then has no effect: the slicer prints the plate layer by layer and changes
     filament on every layer. A warning, never a refusal."""
