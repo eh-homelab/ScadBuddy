@@ -385,8 +385,10 @@ function DetailsForm({ place, onSaved, onCancel }: { place: LocationDetail; onSa
       note: draft.note.trim() || null,
       station: draft.station,
     }
+    // A stored blank counts as none, as the draft's does.
+    const stored = (value: unknown) => (typeof value === 'string' ? value.trim() || null : (value ?? null))
     // Only what changed: a field sent as it was would still count as an edit of it.
-    const patch: LocationPatch = Object.fromEntries(fields.filter((field) => values[field] !== (place[field] ?? null)).map((field) => [field, values[field]]))
+    const patch: LocationPatch = Object.fromEntries(fields.filter((field) => values[field] !== stored(place[field])).map((field) => [field, values[field]]))
     setError(null)
     if (Object.keys(patch).length === 0) return onCancel()
     setBusy(true)
