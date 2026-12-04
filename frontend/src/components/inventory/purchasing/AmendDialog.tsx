@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import { newRequestId } from '../../../api/client'
 import type { Spool } from '../../../api/filament'
-import { amendInvoice, type CostChange, type InvoiceDetail, type InvoiceAmended, zeroCostRefusal } from '../../../api/purchasing'
+import { amendInvoice, getNewLineCandidates, type CostChange, type InvoiceDetail, type InvoiceAmended, type LineCandidates, zeroCostRefusal } from '../../../api/purchasing'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -83,6 +83,26 @@ export function AmendDialog({
   const attempt = useRef<{ body: string; key: string } | null>(null)
   // The lots already re-costed: a retry after a failure goes on from the lot that failed.
   const recosted = useRef(new Set<string>())
+  // The new rows' candidates (#9277): the stock each could adopt, by the position the amend gives it.
+  const firstNewPosition = (invoice.lines.at(-1)?.position ?? 0) + 1
+  const [candidates, setCandidates] = useState<ReadonlyMap<number, LineCandidates>>(new Map())
+  const candidatesAsked = useRef(0)
+
+  /** Asks for the rows' candidates; only the newest answer lands, and a failed read leaves them as they were. */
+  function readCandidates(next: LineDraft[]) {
+    const asked = ++candidatesAsked.current
+    const lines = next.map((row) => ({
+      description: row.description.trim(),
+      sku: row.sku.trim() || null,
+      colour_code: row.colourCode.trim() || null,
+      item_id: row.itemId || null,
+      proposed_item: row.itemId ? null : row.proposedItem,
+    }))
+    getNewLineCandidates(invoice.id, lines).then(
+      (found) => asked === candidatesAsked.current && setCandidates(new Map(found.map((one) => [one.position, one]))),
+      () => undefined,
+    )
+  }
 
   // The lines the amend sends, by position: the confirmed ones, then the new rows.
   const sentLines: ZeroSource[] = [
@@ -147,7 +167,7 @@ export function AmendDialog({
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-6xl">
         <DialogHeader>
           <DialogTitle>{result ? 'Invoice amended' : 'Amend this invoice'}</DialogTitle>
-          <DialogDescription>{result ? 'What changed:' : 'Add the lines the confirm missed and enter the receipt’s amounts again.'}</DialogDescription>
+          <DialogDescription>{result ? 'What changed:' : `Add the lines the confirm missed and enter the receipt’s amounts again. New lines are received on ${invoice.invoice_date}, the invoice’s date.`}</DialogDescription>
         </DialogHeader>
         {result ? (
           <div className="flex flex-col gap-3 text-[13px]">
@@ -211,7 +231,8 @@ export function AmendDialog({
               offers={offers}
               items={items}
               kinds={kinds}
-              candidates={new Map()}
+              candidates={candidates}
+              firstNewPosition={firstNewPosition}
               spools={spools}
               money={money}
               onChange={(next) => {
@@ -219,7 +240,10 @@ export function AmendDialog({
                 unask()
                 setRows(next)
               }}
-              onCommit={() => setErrors(lineErrors(latestRows.current))}
+              onCommit={() => {
+                setErrors(lineErrors(latestRows.current))
+                readCandidates(latestRows.current)
+              }}
             />
             <RadioGroup value={respread ? 'respread' : 'keep'} onValueChange={(value) => {
                 unask()

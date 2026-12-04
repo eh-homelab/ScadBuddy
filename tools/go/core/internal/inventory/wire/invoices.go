@@ -255,6 +255,21 @@ type Adoptable struct {
 	InvoiceLineID *string `json:"invoice_line_id"`
 }
 
+// CandidateLine is a line not saved yet (an amend's new line), as far as its candidates read
+// it: what it says and the item it names or proposes.
+type CandidateLine struct {
+	Description  string        `json:"description"`
+	SKU          *string       `json:"sku"`
+	ColourCode   *string       `json:"colour_code"`
+	ItemID       *string       `json:"item_id"`
+	ProposedItem *ProposedItem `json:"proposed_item"`
+}
+
+// CandidateLines is the body of the candidates of lines not saved yet.
+type CandidateLines struct {
+	Lines []CandidateLine `json:"lines"`
+}
+
 // LineCandidates is what one line, by position, could be and could adopt.
 type LineCandidates struct {
 	Position int         `json:"position"`
