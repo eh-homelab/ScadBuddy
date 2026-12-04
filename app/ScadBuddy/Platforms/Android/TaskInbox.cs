@@ -53,8 +53,15 @@ public sealed class TaskInbox
 	/// <summary>A task newly open, with its context cards: once per id in this process.</summary>
 	public event Action<DeviceTask>? Arrived;
 
-	/// <summary>A task left the list (answered, cancelled, expired, or no longer this phone's).</summary>
+	/// <summary>
+	/// A task left the list (answered, cancelled, expired, or no longer this phone's). It is
+	/// raised for a task.changed or a read that says so even when the list did not hold the
+	/// task: an earlier process may have posted its notification (#8788).
+	/// </summary>
 	public event Action<string>? Left;
+
+	/// <summary>The whole list was read (or emptied): the ids of its open tasks.</summary>
+	public event Action<IReadOnlyCollection<string>>? Listed;
 
 	/// <summary>
 	/// Reads the list again. It answers false when the list could not be read (offline, a server
@@ -411,14 +418,14 @@ public sealed class TaskInbox
 		Changed?.Invoke();
 		foreach (var id in gone) Left?.Invoke(id);
 		foreach (var task in arrived) Arrived?.Invoke(task);
+		Listed?.Invoke(tasks.Select(t => t.Id).ToList());
 	}
 
 	void Remove(string id)
 	{
 		bool removed;
 		lock (gate) removed = open.RemoveAll(o => o.Id == id) > 0;
-		if (!removed) return;
-		Changed?.Invoke();
+		if (removed) Changed?.Invoke();
 		Left?.Invoke(id);
 	}
 }

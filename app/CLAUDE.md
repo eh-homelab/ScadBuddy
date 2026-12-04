@@ -51,6 +51,11 @@ Then open a flow task the phone's owner may answer (a confirm, an enum, a scan b
 code, a photo, an entity), answer each from the phone, and read the run: each answer is there
 with `answered_by` "… via device …".
 
+The cancel of a question that left the inbox (#8788) is Android-only. With the app behind, answer
+one posted task on the web and "Stop and forget" the run of another: `dumpsys notification`
+lists neither within a few seconds. Then swipe the app away with a question posted, answer it
+on the web, and open the app: the first list read cancels the question.
+
 The scan pick step's wiring has no unit test (`ScanControl.HoldsRead`, `TaskPage.AutoSend`;
 only `TaskForm.HoldsRead` is tested), so check it by hand on a task with two scan fields, one
 that takes spools and one that does not:
@@ -195,7 +200,9 @@ That stays until a release key signs every build (the #8376 follow-up).
     `{ resource.service.name = "scadbuddy-app" && name = "task_service.stop" }`.
   - `Platforms/Android/TaskNotifications.cs`: channel `questions` ("Questions for you", high),
     one notification per task tagged with its id, private on the lock screen with the public
-    text "ScadBuddy: Question for you", cancelled when the task leaves the list; channel
+    text "ScadBuddy: Question for you", cancelled when the task leaves the list, and when a list
+    read does not hold its task (`TaskForm.QuestionsToCancel`, so an earlier process's question
+    goes too; #8788). The activity wires the cancels as well as `TaskService`; channel
     `listening` (min) for the service's own. Android 13+ asks `POST_NOTIFICATIONS` when the
     first task arrives, from the activity. A tap carries the extra `task_id` to `MainActivity`
     (`DeepLink.RaiseTask`).
