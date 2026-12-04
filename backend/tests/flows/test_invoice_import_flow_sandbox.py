@@ -384,20 +384,30 @@ def test_the_result_carries_each_lines_variant_and_quantity() -> None:
     ]
 
 
-def test_the_header_adds_the_tax_on_shipping_to_the_shipping() -> None:
-    """Ruling T4-1: shipping 7.49 and its tax 0.49 write shipping 7.98, summed exactly."""
+def test_the_header_moves_the_tax_on_shipping_into_the_shipping() -> None:
+    """Ruling T4-1: shipping 7.49 and its tax 0.49 write shipping 7.98 and the printed tax
+    less 0.49, summed exactly, so the tax on shipping is counted once. The amounts are the
+    synthetic `bambulab-parts` fixture's (`tools/go/core/internal/invoiceparse/testdata`),
+    whose lines' taxes add up to 21.98."""
     header = {
         "number": "BBLUS0000FIXTURE2",
-        "invoice_date": "2026-11-02",
+        "invoice_date": "2026-10-05",
         "currency": "USD",
-        "subtotal": "50.00",
+        "subtotal": "338.00",
         "shipping": "7.49",
         "shipping_tax": "0.49",
-        "tax": "3.74",
-        "total": "61.23",
+        "tax": "22.47",
+        "total": "367.96",
     }
     fields = _in_monty("header_fields(header, None)", header=header)
     assert fields["shipping"] == "7.98"
+    assert fields["tax"] == "21.98"
+    # The confirmed invoice reconciles: subtotal + shipping + tax is the total, and the tax is
+    # the lines' taxes, so `store/amend.go` `InvoicesReview` does not list it.
+    total = _in_monty("add_money(add_money(f['subtotal'], f['shipping']), f['tax'])", f=fields)
+    assert total == fields["total"]
+    assert _in_monty("sub_money('22.47', '0.49')") == "21.98"
+    assert _in_monty("sub_money('0.1', '0.2')") == "-0.1"
     assert "supplier_id" not in fields
     assert _in_monty("header_fields(header, 's-2')['supplier_id']", header=header) == "s-2"
     # Exact in whole units, whatever the float of the two would be.

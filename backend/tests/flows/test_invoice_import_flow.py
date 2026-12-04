@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -526,20 +527,25 @@ def test_yes_confirms_once_with_the_zero_cost_values() -> None:
 
 
 def test_the_header_write_adds_the_tax_on_shipping() -> None:
-    """Ruling T4-1: the proposal's shipping 7.49 and shipping_tax 0.49 write 7.98."""
+    """Ruling T4-1: the proposal's shipping 7.49 and shipping_tax 0.49 write 7.98, and its
+    tax 6.80 (the lines' 6.31 plus the 0.49) writes 6.31, so the tax on shipping is counted
+    once and the header adds up to its total."""
     proposal, coloured = _fixture("proposal.json"), _fixture("proposal-coloured.json")
     for read in (proposal, coloured):
-        read["header"].update({"shipping": "7.49", "shipping_tax": "0.49"})
+        read["header"].update(
+            {"shipping": "7.49", "shipping_tax": "0.49", "tax": "6.80", "total": "111.47"}
+        )
     host = _Host(
         invoice_proposal=[proposal, coloured], answers=[COLOUR, TAKE, GIFT, {"confirm": False}]
     )
     host.run()
     header = host.args("invoice_upsert")[0]["fields"]
     assert header["shipping"] == "7.98"
-    assert (
-        header["tax"] == proposal["header"]["tax"]
-        and header["total"] == proposal["header"]["total"]
-    )
+    assert header["tax"] == "6.31" and header["total"] == "111.47"
+    line_tax = sum(Decimal(read["line"]["line_tax"]) for read in coloured["lines"])
+    assert Decimal(header["tax"]) == line_tax
+    parts = sum(Decimal(header[key]) for key in ("subtotal", "shipping", "tax"))
+    assert parts == Decimal(header["total"])
 
 
 def test_a_refused_confirm_leaves_a_draft_with_the_reason() -> None:

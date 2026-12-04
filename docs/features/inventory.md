@@ -289,7 +289,10 @@ the fallback. Both are hidden while a flow run or a session holds the import.
    and a last confirm task. Uncosted candidates of the line's item are adopted with no
    question, oldest first, and the confirm task lists them.
 4. **The writes.** The flow writes the header and the lines with `invoice_upsert`, then
-   `invoice_confirm` after the confirm task's yes. The grant admits that one call.
+   `invoice_confirm` after the confirm task's yes. The grant admits that one call. The
+   header's shipping is the printed shipping plus the tax on shipping, and its tax is the
+   printed tax less the tax on shipping, so the tax on shipping is spread with the shipping
+   and counted once, and the header's tax is the sum of the lines' taxes (Ruling T4-1).
 5. **The end.** The run's `result_value.outcome` is `confirmed`, `left_as_draft`,
    `assistant` (with a `reason`; a scan (`no_text`) and a file no parser reads (`no_parser`) go there; a photo goes to the assistant from the page),
    `import_running` (with the holder's `run_id` for a run or `session_id` for a session; both are null when the holder is a session the caller may not see) or `duplicate`. Its lines

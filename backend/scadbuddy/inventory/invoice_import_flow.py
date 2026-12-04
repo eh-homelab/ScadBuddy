@@ -151,16 +151,24 @@ def add_money(a, b):
     return money_text(money_units(a, places) + money_units(b, places), places)
 
 
+def sub_money(a, b):
+    """`a` - `b`, exactly, with the places of the longer one."""
+    places = max(places_of(a), places_of(b))
+    return money_text(money_units(a, places) - money_units(b, places), places)
+
+
 def header_fields(header, supplier_id):
     """The invoice's header as the proposal reads it. Its shipping is the printed shipping
     plus the tax on it (Ruling T4-1), which no line prints, so the tax paid on shipping is
-    spread over the lines with the shipping."""
+    spread over the lines with the shipping. Its tax is the printed tax less that tax on
+    shipping, so it is the lines' taxes and the tax on shipping is counted once."""
+    shipping_tax = header.get("shipping_tax") or "0"
     fields = {
         "invoice_date": header["invoice_date"],
         "currency": header["currency"],
         "subtotal": header["subtotal"],
-        "shipping": add_money(header["shipping"], header.get("shipping_tax") or "0"),
-        "tax": header["tax"],
+        "shipping": add_money(header["shipping"], shipping_tax),
+        "tax": sub_money(header["tax"], shipping_tax),
         "total": header["total"],
     }
     if header.get("number"):
