@@ -14,7 +14,7 @@ import ssl
 import uuid
 import zipfile
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 
@@ -23,7 +23,8 @@ from temporalio import activity
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError
-from temporalio.worker import Worker
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
+from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 
 from scadbuddy.bambuddy.dispatch import QueueOutcome
 from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
@@ -35,13 +36,19 @@ from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
 from scadbuddy.bambuddy.runs import PrintRun
 from scadbuddy.bambuddy.trays import tray_spool_id
 from scadbuddy.core.problems import ApiError
+from scadbuddy.crud.client import CrudUnavailableError
 from scadbuddy.filament.models import FilamentInventorySpool, TrayHolder, TrayView
 from scadbuddy.library.outputs import PlateSend
 from scadbuddy.library.settings_store import SettingsStore
 from scadbuddy.print_library.ids import NATIVE_ID_BASE
 from scadbuddy.printers.lan import LanPrinter
 from scadbuddy.printers.models import BambuddyView, LanLink, PrinterCreate
-from scadbuddy.printers.print_activities import ConnectVirtual, LanActivities, LanDeps
+from scadbuddy.printers.print_activities import (
+    HAND_OVER_READ_TRIES,
+    ConnectVirtual,
+    LanActivities,
+    LanDeps,
+)
 from scadbuddy.printers.spool_wait import TrayReads
 from scadbuddy.printers.store import PrinterStore
 from scadbuddy.rack.usage import PickedHotend
@@ -437,6 +444,8 @@ async def _run(
     run_id: str = "run-1",
     virtual: str | None = None,
     connect_virtual: ConnectVirtual | None = None,
+    settings_store: object | None = None,
+    unsandboxed: bool = False,
 ) -> tuple[NativeFake, PrintRun]:
     queue = f"print-{uuid.uuid4().hex[:8]}"
     fake = NativeFake(printer, queue)
@@ -459,7 +468,7 @@ async def _run(
         printers=PrinterStore(pg_pool, KEK),
         # Read only by a hand-over (#9494), whose Bambuddy client the test replaces: a
         # native file and a blob need no Bambuddy client.
-        settings_store=cast(SettingsStore, Unread()),
+        settings_store=cast(SettingsStore, settings_store or Unread()),
         library=library,  # type: ignore[arg-type]
         blobs=blobs,
         start_wait=10.0,
@@ -487,6 +496,10 @@ async def _run(
             task_queue=queue,
             workflows=[PrintRunWorkflow, FollowPrint, LanSequenceWorkflow],
             activities=[*fake.all(), *lan.all()],
+            # A test that patches the workflow's own constants runs it unsandboxed.
+            workflow_runner=(
+                UnsandboxedWorkflowRunner() if unsandboxed else SandboxedWorkflowRunner()
+            ),
         ),
         Worker(client, task_queue=follow_queue(queue), activities=[fake.follow_print]),
     ):
@@ -530,13 +543,18 @@ async def test_native_run_uploads_and_starts(
     assert (fake_lan.sdcard / "cache" / f"{stem}.3mf.gcode.3mf").is_file()
 
 
+#: The Bambuddy printer id of the virtual printer's target (`virtual_row` links it).
+VP_TARGET = 9
+
+
 class VirtualBambuddy:
     """Bambuddy as `lan_hand_over` reads it (#9494): its virtual printer 1, prod's
     "Bambuddy" in queue mode, running and reached at the fake printer's address."""
 
-    def __init__(self, host: str, *, running: bool = True) -> None:
+    def __init__(self, host: str, *, running: bool = True, target: int = VP_TARGET) -> None:
         self.host = host
         self.running = running
+        self.target = target
 
     async def __aenter__(self) -> VirtualBambuddy:
         return self
@@ -552,6 +570,7 @@ class VirtualBambuddy:
                 "enabled": True,
                 "mode": "queue",
                 "remote_interface_ip": self.host,
+                "target_printer_id": self.target,
                 "status": {"running": self.running},
             }
         )
@@ -561,7 +580,9 @@ class VirtualBambuddy:
 
 
 def virtual_row(pg_pool: PgPool, target: str, host: str) -> str:
-    """Prod's virtual printer's registry row, forwarding to ``target``."""
+    """Prod's virtual printer's registry row, forwarding to ``target``, which is linked
+    to Bambuddy's printer `VP_TARGET`, as a sync records it."""
+    PrinterStore(pg_pool, KEK).link_bambuddy(target, VP_TARGET, by=MERGED_BY)
     row, _, _ = PrinterStore(pg_pool, KEK).upsert_virtual(
         1,
         serial=None,
@@ -719,6 +740,112 @@ async def test_a_hand_overs_reads_are_tried_again_before_its_upload(
     assert bambuddy.fails == 0 and blobs.read == [BLOB, BLOB]
     [upload] = fake_lan.received()["ftps"]
     assert upload["size"] == len(SLICED)
+
+
+class UnavailableSettings:
+    """The settings as the print worker reads them over CRUD, with the API away."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def load(self) -> None:
+        self.reads += 1
+        raise CrudUnavailableError("the API did not answer", "unreached")
+
+
+async def test_a_hand_over_whose_settings_cannot_be_read_sent_nothing(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9638: the settings read before Bambuddy's is tried again, and once its tries run
+    out the run is refused as having sent nothing, never "may have been sent"."""
+    monkeypatch.setattr("scadbuddy.printers.print_activities.HAND_OVER_READ_BACKOFF_S", 0.0)
+    settings = UnavailableSettings()
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+        settings_store=settings,
+    )
+    assert run.status == "failed" and not run.may_have_queued
+    assert run.error is not None and "did not say how to reach" in run.error.detail
+    assert settings.reads == HAND_OVER_READ_TRIES
+    assert fake_lan.received()["ftps"] == []
+
+
+async def test_a_virtual_printer_retargeted_in_bambuddy_is_sent_nothing(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9638: a virtual printer Bambuddy forwards to another printer than the registry
+    says would take another access code, so the run asks for a sync and sends nothing."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host, target=VP_TARGET + 1),
+    )
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+    )
+    assert run.status == "failed" and not run.may_have_queued
+    assert run.error is not None and "Sync the printers from Bambuddy" in run.error.detail
+    assert fake_lan.received()["ftps"] == []
+
+
+async def test_a_slow_project_file_answer_still_heartbeats(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9638: the ``project_file`` after the upload heartbeats while it waits, so a
+    slow answer past the heartbeat timeout never fails a run whose file Bambuddy holds."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host),
+    )
+    monkeypatch.setattr("scadbuddy.workflows.printing.HEARTBEAT", timedelta(seconds=3))
+    monkeypatch.setattr("scadbuddy.core.heartbeat.HEARTBEAT_EVERY", 0.5)
+
+    class SlowAnswer(LanPrinter):
+        async def request(self, *args: Any, **kwargs: Any) -> dict[str, Any] | None:
+            await asyncio.sleep(6)
+            return await super().request(*args, **kwargs)
+
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=lambda host, _serial, code, _pem: SlowAnswer(
+            host, fake_lan.serial, code, fake_lan.cert_sha256
+        ),
+        unsandboxed=True,
+    )
+    assert run.status == "succeeded", run.error
+    [handed] = run.result.handed_over if run.result is not None else []
+    assert handed.options_taken
 
 
 async def test_a_tls_error_after_the_file_was_taken_is_not_nothing_sent(

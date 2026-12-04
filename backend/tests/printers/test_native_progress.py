@@ -19,6 +19,7 @@ from scadbuddy.bambuddy.runs import PrintRun, RecentRuns, given_run, newest_fail
 from scadbuddy.core.events import PrintEvent, PrintRunEvent
 from scadbuddy.printers.lan_models import (
     AwaitedSpool,
+    HandedOver,
     LanQueued,
     LanStarted,
     LanStopped,
@@ -330,6 +331,36 @@ def test_a_lan_run_reports_no_bambuddy_link() -> None:
     result = finish_run(None, planned, [outcome])
     assert (result.path, result.lan, result.bambuddy_url) == ("native", [OURS], None)
     assert result.queue_item_ids == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "page"),
+    [("queue", "/queue"), ("archive", "/archives"), ("review", "/archives")],
+)
+def test_a_hand_over_links_to_its_virtual_printers_page(mode: str, page: str) -> None:
+    """#9638: a file handed to a virtual printer is in Bambuddy's queue only in
+    ``queue`` mode; an ``archive`` or ``review`` one's is on the archives page."""
+    planned = PlannedRun(
+        library_file_id=41,
+        printer_id=1,
+        nozzle_size="0.4",
+        copies=1,
+        options=PrintOptions(),
+        plates=[],
+        path="native",
+    )
+    handed = HandedOver(
+        printer="vp",
+        name="Bambuddy",
+        mode=mode,
+        remote_name="scadbuddy-run-p1.3mf",
+        handed_at=datetime.now(UTC),
+    )
+    outcome = QueueOutcome(sliced_library_file_id=77, printer_id=1, handed_over=handed)
+    config = BambuddyConfig(base_url="http://bambuddy.test", api_key="k")
+    result = finish_run(config, planned, [outcome])
+    assert result.path == "native" and result.handed_over == [handed]
+    assert result.bambuddy_url == f"http://bambuddy.test{page}"
 
 
 def test_a_lan_run_queued_on_a_busy_printer_reports_no_start_yet() -> None:
