@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
+import * as THREE from 'three'
 import type { ReactNode } from 'react'
 import { Route, Routes, useNavigate, useParams } from 'react-router'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -8,6 +9,8 @@ import type { Job } from '../api/types'
 import { resetBambuddyLinks, setBambuddyLinks } from '../lib/bambuddyLinks'
 import type * as embed from '../lib/embed'
 import { DownloadBlockedError, downloadBlob, isEmbedded, openExternal } from '../lib/embed'
+import { recolourParts } from '../lib/partOpacity'
+import { previewOpacity } from '../lib/rgba'
 import { outputs, prints, versionIds } from '../mocks/fixtures'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
@@ -362,7 +365,10 @@ describe('PrintDetailPage (#311)', () => {
     // #1860 — the section says why it is empty.
     expect(screen.getByRole('region', { name: 'Provenance' })).toHaveTextContent('not a ScadBuddy template')
     expect(screen.queryByRole('link', { name: 'Customize from this' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'ScadBuddy render' })).not.toBeInTheDocument()
+    // No preview mesh in its files: no render section of any kind.
+    for (const name of ['As printed', 'Design render', 'Library file']) {
+      expect(screen.queryByRole('region', { name })).not.toBeInTheDocument()
+    }
     const files = await section('Files')
     expect(within(files).getByText('Sliced file')).toBeInTheDocument()
     expect(within(files).queryByText('Parameters')).not.toBeInTheDocument()
@@ -542,7 +548,43 @@ describe('PrintDetailPage (#311)', () => {
     expect(printed).toHaveTextContent('in the colours the sliced file printed it in')
     expect(within(rows[0]!).getByRole('img', { name: 'Design #1B6CA8' })).toBeInTheDocument()
     expect(within(rows[0]!).getByRole('img', { name: 'Printed #00629B' })).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'ScadBuddy render' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Design render' })).not.toBeInTheDocument()
+  })
+
+  it('draws a slot printed in a translucent filament see-through (#9636)', async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    const slots = done.slicing!.filament_slots
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({ ...done, slicing: { ...done.slicing!, filament_slots: [slots[0]!, { ...slots[1]!, color: '#ff942580' }] } }),
+      ),
+    )
+    render(35)
+    const printed = await section('As printed')
+    const scene = await within(printed).findByTestId('plate-scene')
+    const colors = new Map<string, string>(JSON.parse(scene.getAttribute('data-colors')!))
+    expect(colors.get('#E8532F')).toBe('#FF942580')
+    // What the real PlateScene does with that map: the part takes the slot's alpha.
+    const material = new THREE.MeshStandardMaterial()
+    material.userData.designColor = '#E8532F'
+    material.userData.designOpacity = 1
+    const part = new THREE.Mesh(new THREE.BoxGeometry(), material)
+    recolourParts(part, colors)
+    expect(material.opacity).toBeCloseTo(previewOpacity('#FF942580'))
+    expect(material.opacity).toBeLessThan(1)
+    expect(material.transparent).toBe(true)
+    const rows = within(within(printed).getByRole('list', { name: 'Design colour to printed colour' })).getAllByRole('listitem')
+    expect(within(rows[1]!).getByRole('img', { name: 'Printed #FF9425' })).toBeInTheDocument()
+  })
+
+  it('says the output could not be read, not that the printed colours are unknown (#9636)', async () => {
+    server.use(http.get('/api/v1/outputs/:id', () => HttpResponse.json({ detail: 'boom' }, { status: 500 })))
+    render(35)
+    const design = await section('Design render')
+    expect(await within(design).findByTestId('preview')).toHaveAttribute('data-url', `/api/v1/outputs/${REAGAN}/preview.glb`)
+    expect(design).toHaveTextContent('ScadBuddy could not read the output, so it cannot show the colours it printed in.')
+    expect(design).not.toHaveTextContent('are not known')
+    expect(screen.queryByTestId('plate-scene')).not.toBeInTheDocument()
   })
 
   it('shows a slot the sliced file does not list in its design colour, and says so (#8639)', async () => {

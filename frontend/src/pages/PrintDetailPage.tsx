@@ -321,8 +321,18 @@ function GallerySection({ print }: { print: PrintDetail }) {
   )
 }
 
-/** #8639 — one slot of an output's print: its design colour, and the colour the sliced file printed it in. */
+/**
+ * #8639 — one slot of an output's print: its design colour, and the colour the sliced file
+ * printed it in (`#RRGGBB`, or `#RRGGBBAA` when the slot's colour spells an alpha, #9636).
+ */
 type SlotColour = { slot: number; design: string; printed: string | null }
+
+/** A hex colour in full and upper case, its alpha kept: `#RGB` and `#RRGGBB` give `#RRGGBB`, `#RGBA` and `#RRGGBBAA` give `#RRGGBBAA`. */
+function fullHex(colour: string): string {
+  const clean = colour.replace(/^#/, '')
+  const full = clean.length <= 4 ? [...clean].map((c) => c + c).join('') : clean
+  return `#${full.toUpperCase()}`
+}
 
 /**
  * #8639 — each of the output's design colours (`colors`, in extruder order: slot 1 first)
@@ -335,7 +345,7 @@ function slotColours(design: readonly string[] | null | undefined, slicing: Prin
   const bySlot = new Map(slots.map((slot) => [slot.slot_id, slot.color?.trim() ?? '']))
   return design.map((colour, index) => {
     const printed = bySlot.get(index + 1) ?? ''
-    return { slot: index + 1, design: normalizeHex(colour), printed: HEX_COLOUR.test(printed) ? normalizeHex(printed) : null }
+    return { slot: index + 1, design: normalizeHex(colour), printed: HEX_COLOUR.test(printed) ? fullHex(printed) : null }
   })
 }
 
@@ -343,13 +353,13 @@ function slotColours(design: readonly string[] | null | undefined, slicing: Prin
  * ScadBuddy's view of what was printed, beside the photos for comparison: the output's
  * render in the colours the sliced file printed it in (#8639), or the library file's
  * plate, read from its 3MF as a print of it reads it (#1753). An output's render with no
- * printed colours known is labelled as the design's.
+ * printed colours known, or whose output could not be read (#9636), is labelled as the design's.
  */
 function RenderSection({ print }: { print: PrintDetail }) {
   const unit = useDisplayUnit()
   const glb = print.files.find((file) => file.kind === 'preview_glb')
   const output = useAsync(
-    async () => (glb && print.output_id ? await api.getOutput(print.output_id).catch(() => null) : null),
+    async () => (glb && print.output_id ? await api.getOutput(print.output_id) : null),
     [print.output_id, glb?.url],
   )
   const job = useMemo<Job | undefined>(() => {
@@ -393,7 +403,9 @@ function RenderSection({ print }: { print: PrintDetail }) {
             </Suspense>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            In the design's colours: the colours it printed in are not known.
+            {output.error
+              ? "In the design's colours: ScadBuddy could not read the output, so it cannot show the colours it printed in."
+              : "In the design's colours: the colours it printed in are not known."}
           </p>
         </Section>
       )
@@ -415,7 +427,7 @@ function RenderSection({ print }: { print: PrintDetail }) {
               <Swatch colour={slot.design} label={`Design ${slot.design}`} />
               <ArrowRightIcon aria-hidden="true" className="size-3 text-muted-foreground" />
               {slot.printed ? (
-                <Swatch colour={slot.printed} label={`Printed ${slot.printed}`} />
+                <Swatch colour={slot.printed} label={`Printed ${normalizeHex(slot.printed)}`} />
               ) : (
                 <span className="text-muted-foreground">not in the sliced file</span>
               )}
