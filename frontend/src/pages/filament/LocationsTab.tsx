@@ -143,7 +143,7 @@ export function LocationsTab() {
   const filtered = useMemo(() => filterPlaces(data?.nodes ?? [], q), [data, q])
   const order = useMemo(() => treeOrder(data?.nodes ?? []), [data])
 
-  /** The edited place as the newest load holds it, so a save diffs against what is stored; the opened one once it left the list. */
+  /** The edited place as the newest load holds it, which the editor checks for someone else's changes (#9843); the opened one once it left the list. */
   const editedPlace = editing?.node ? ((data && find(data.nodes, editing.node.id)) ?? editing.node) : null
   /** #9843: a parent the loaded tree leaves out (an archived one under Active) is read by id, and named "(archived place)" when that read fails. */
   const parentId = editedPlace?.parent_id ?? null

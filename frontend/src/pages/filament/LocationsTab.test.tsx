@@ -144,20 +144,44 @@ describe('the Locations tab', () => {
     expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)?.capacity).toBe(12)
   })
 
-  it('diffs against the reloaded place, not the one the editor opened on (#9843)', async () => {
+  it("sends only the person's changes, so another user's change to an untouched field stays (#9843)", async () => {
     const { user } = renderPage(<LocationsTab />)
     await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
-    const capacity = await screen.findByLabelText('Capacity (spools)')
-    // Someone else changes the capacity, and the tab reloads while the editor is open.
-    await upsertLocation({ capacity: 20 }, L.SHELF_A)
+    const name = await screen.findByLabelText('Name')
+    // Someone else changes the note and the capacity, and the tab reloads while the editor is open.
+    await upsertLocation({ note: 'Left side', capacity: 20 }, L.SHELF_A)
     await user.click(screen.getByRole('button', { name: 'All' }))
-    await waitFor(async () => expect(within(await place(L.SHELF_A)).getAllByText('Shelf A').length).toBeGreaterThan(0))
-    // The person sets it back to 12: the editor opened on 12, but the place holds 20 now.
-    await user.clear(capacity)
-    await user.type(capacity, '12')
+    await waitFor(async () => expect(await place(L.SHELF_A)).toHaveTextContent('/ 20'))
+    let sent: unknown
+    server.events.on('request:start', async ({ request }) => {
+      if (request.method === 'PATCH') sent = await request.clone().json()
+    })
+    await user.clear(name)
+    await user.type(name, 'Shelf B')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('status')).toHaveTextContent('Saved')
-    expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)?.capacity).toBe(12)
+    server.events.removeAllListeners()
+    expect(sent).toEqual({ name: 'Shelf B' })
+    expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)).toMatchObject({ name: 'Shelf B', note: 'Left side', capacity: 20 })
+  })
+
+  it('names a field another user also changed, and saves over it only on "Save anyway" (#9843)', async () => {
+    const shelf = async () => (await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const note = await screen.findByLabelText('Note')
+    await upsertLocation({ note: 'Left side', capacity: 20 }, L.SHELF_A)
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    await waitFor(async () => expect(await place(L.SHELF_A)).toHaveTextContent('/ 20'))
+    await user.type(note, 'Right side')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const form = screen.getByRole('form', { name: 'Place' })
+    const changed = await within(form).findByRole('list', { name: 'Changed by someone else' })
+    expect(within(changed).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Note: Left side'])
+    expect((await shelf())?.note).toBe('Left side')
+    await user.click(within(form).getByRole('button', { name: 'Save anyway' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved')
+    expect((await shelf())?.note).toBe('Right side')
   })
 
   it('archives a place, which leaves the tree', async () => {

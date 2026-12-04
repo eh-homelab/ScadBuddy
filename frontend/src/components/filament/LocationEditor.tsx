@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
 import type { Location, LocationCreate, LocationNode, LocationPatch } from '../../api/filament'
 import { PlaceSelect } from '../../pages/inventory/PlaceSelect'
-import { capacityProblem, createOf, draftOf, editsOf, parentChoices, patchOf, type Draft, type Field } from './locationRules'
+import { capacityProblem, conflictsOf, createOf, draftOf, editsOf, parentChoices, patchOf, type Draft, type Field } from './locationRules'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -15,7 +15,11 @@ import { Textarea } from '@/components/ui/textarea'
 export type LocationChange = { id: string; patch: LocationPatch } | { id: null; create: LocationCreate }
 
 export interface LocationEditorProps {
-  /** The place being changed; `null` for a new one. */
+  /**
+   * The place being changed, as last loaded; `null` for a new one. The editor keeps the place it
+   * opened on: a save sends only the fields the person changed since then, and names a field the
+   * reloaded place also changed (#9843).
+   */
   place: Location | null
   /** The location kinds; `undefined` while they load. */
   kinds: readonly { id: string; name: string; dry_storage: boolean }[] | undefined
@@ -40,14 +44,18 @@ export interface LocationEditorProps {
 /**
  * #9830 — the editor of a place's own fields that the Locations tab (adding and changing a place)
  * and a place's page ("Edit details") share. What it shows and sends follows
- * `locationRules.ts`: `editsOf` (the fields per role), `parentChoices` ("Inside") and `patchOf`
- * (the changed fields only).
+ * `locationRules.ts`: `editsOf` (the fields per role), `parentChoices` ("Inside"), `patchOf`
+ * (the changed fields only) and `conflictsOf` (the fields someone else changed meanwhile).
  */
 export function LocationEditor({ place, kinds, nodes, parentPath, kindName, label, submitText, onSave, onCancel, problems }: LocationEditorProps) {
   const id = useId()
   const fields = editsOf(place)
   const shows = (field: Field) => fields.includes(field)
+  /** The place as the editor opened on it: what the person's changes are counted from. */
+  const [opened] = useState(place)
   const [draft, setDraft] = useState<Draft>(() => draftOf(place, kinds?.[0]?.id ?? ''))
+  /** Save was pressed while someone else's change would be written over: the form names those fields. */
+  const [asked, setAsked] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** The capacity field's `validity.badInput`: its text is not a number the browser can read. */
@@ -57,17 +65,29 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
   const current = place?.parent_id ? { id: place.parent_id, name: parentPath ?? 'Loading…' } : undefined
   const choices = parentChoices(nodes ?? [], place?.id ?? null, current)
   const dryKind = (kinds ?? []).some((kind) => kind.id === draft.kind_id && kind.dry_storage)
+  const conflicts = opened && place ? conflictsOf(opened, place, draft, fields) : []
 
-  async function submit(event: FormEvent) {
-    event.preventDefault()
+  /** `place`'s value of `field` as the form names it. */
+  function shown(field: Field): string {
+    const value = place?.[field]
+    if (value == null || value === '') return 'none'
+    if (typeof value === 'boolean') return value ? 'on' : 'off'
+    if (field === 'kind_id') return kinds?.find((kind) => kind.id === value)?.name ?? String(value)
+    if (field === 'parent_id') return choices.find((one) => one.id === value)?.name ?? 'another place'
+    return String(value)
+  }
+
+  async function submit(event?: FormEvent, anyway = false) {
+    event?.preventDefault()
     if (shows('kind_id') && !draft.kind_id) return setError('Choose a kind.')
     const capacity = shows('capacity') ? capacityProblem(draft.capacity, capacityUnreadable) : null
     if (capacity) return setError(capacity)
     let change: LocationChange
-    if (place) {
-      const patch = patchOf(place, draft, fields)
+    if (opened) {
+      const patch = patchOf(opened, draft, fields)
       if (Object.keys(patch).length === 0) return onCancel()
-      change = { id: place.id, patch }
+      if (conflicts.length > 0 && !anyway) return setAsked(true)
+      change = { id: opened.id, patch }
     } else {
       change = { id: null, create: createOf(draft) }
     }
@@ -173,6 +193,23 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
           <Textarea id={`${id}-note`} rows={2} value={draft.note} onChange={(e) => set({ note: e.target.value })} className="min-h-0 max-w-xl text-[13px] md:text-[13px]" />
         </div>
       )}
+      {asked && conflicts.length > 0 && (
+        <div className="flex flex-col gap-1 rounded-md border border-warn p-2">
+          <p>Someone else changed this place while you edited it. Saving writes your values over theirs:</p>
+          <ul aria-label="Changed by someone else" className="list-disc pl-5">
+            {conflicts.map((field) => (
+              <li key={field}>
+                {FIELD_NAMES[field]}: {shown(field)}
+              </li>
+            ))}
+          </ul>
+          <div>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void submit(undefined, true)}>
+              Save anyway
+            </Button>
+          </div>
+        </div>
+      )}
       {problems}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" disabled={busy}>
@@ -189,4 +226,15 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
       )}
     </form>
   )
+}
+
+/** Each field's name in the form. */
+const FIELD_NAMES: Record<Field, string> = {
+  name: 'Name',
+  kind_id: 'Kind',
+  parent_id: 'Inside',
+  identifier: 'Label',
+  capacity: 'Capacity',
+  note: 'Note',
+  station: 'Station for flow tasks',
 }

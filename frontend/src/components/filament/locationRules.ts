@@ -104,8 +104,21 @@ function valuesOf(draft: Draft): Record<Field, string | number | boolean | null>
  */
 export function patchOf(place: Location, draft: Draft, fields: readonly Field[]): LocationPatch {
   const values = valuesOf(draft)
-  const stored = (field: Field) => (field === 'identifier' || field === 'note' ? place[field] || null : place[field])
-  return Object.fromEntries(fields.filter((field) => values[field] !== stored(field)).map((field) => [field, values[field]]))
+  return Object.fromEntries(fields.filter((field) => values[field] !== storedOf(place, field)).map((field) => [field, values[field]]))
+}
+
+/** `place`'s value of `field` as a draft would give it: a blank label or note is none. */
+const storedOf = (place: Location, field: Field) => (field === 'identifier' || field === 'note' ? place[field] || null : place[field])
+
+/**
+ * #9843 — the fields of `patchOf(opened, draft, fields)` that `current` (the place as reloaded) also
+ * changed since `opened`, to a value other than the draft's: a save would write over that change.
+ */
+export function conflictsOf(opened: Location, current: Location, draft: Draft, fields: readonly Field[]): Field[] {
+  const values = valuesOf(draft)
+  return Object.keys(patchOf(opened, draft, fields))
+    .map((key) => key as Field)
+    .filter((field) => storedOf(current, field) !== storedOf(opened, field) && storedOf(current, field) !== values[field])
 }
 
 /** A new place's body: its name, its kind, and each other field the draft gives. */
