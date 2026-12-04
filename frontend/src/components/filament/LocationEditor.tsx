@@ -38,7 +38,7 @@ export interface LocationEditorProps {
 }
 
 /**
- * #9830 — the one editor of a place's own fields, which the Locations tab (adding and changing a
+ * #9830 — the editor of a place's own fields that the Locations tab (adding and changing a
  * place) and a place's page ("Edit details") share. What it shows and sends follows
  * `locationRules.ts`: `editsOf` (the fields per role), `parentChoices` ("Inside") and `patchOf`
  * (the changed fields only).

@@ -2,7 +2,7 @@ import type { Location, LocationCreate, LocationNode, LocationPatch } from '../.
 import type { Place as PlaceChoice } from '../../pages/inventory/places'
 
 /**
- * #9830 — the rules of the one place editor (`LocationEditor.tsx`), which the Locations tab and a
+ * #9830 — the rules of the place editor (`LocationEditor.tsx`), which the Locations tab and a
  * place's page share.
  *
  * What a place is to the printer: a person's own `place`, a printer's own place (`printer_root`),
