@@ -217,7 +217,7 @@ def bambuddy_local_refusal(slot: str, preset_id: str) -> str:
     if slot == "filament":
         return (
             f"{what}: ScadBuddy reads only its own filament presets. Import Bambuddy's"
-            " presets (Settings, Printing, Filament: Import presets from Bambuddy now),"
+            " presets (Settings, Bambuddy, Imports: Import presets from Bambuddy now),"
             " then choose the imported one"
         )
     return f"{what}: ScadBuddy reads no Bambuddy local preset. Choose one of Bambu Studio's"

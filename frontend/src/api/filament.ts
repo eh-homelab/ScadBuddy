@@ -257,6 +257,32 @@ export type DecodedSpool = Schemas['DecodedSpool']
  */
 export const postTagRead = (body: TagReadIn) => request<TagReadResult>(`${BASE}/tags/reads`, json('POST', body))
 
+/** The body of core's OpenPrintTag consumed-weight plan (#8067): the tag's memory as the app read it. */
+export interface ConsumedWeightIn {
+  uid: string
+  spool_id: string
+  memory_hex: string
+  block_size: number
+}
+
+/**
+ * Core's plan (`tools/go/core/internal/tagreads` `consumed.go`, typed by hand because Python's
+ * spec has no such route): the aux blocks that change, each with the bytes it holds and the
+ * bytes it gets. No writes means the tag already holds the weight.
+ */
+export interface ConsumedWeightPlan {
+  tag_id: string
+  consumed_weight_g: number
+  previous_consumed_weight_g: number | null
+  block_size: number
+  aux_first_block: number
+  aux_last_block: number
+  writes: { block: number; old_hex: string; new_hex: string }[]
+}
+
+export const planConsumedWeight = (body: ConsumedWeightIn) =>
+  request<ConsumedWeightPlan>(`${BASE}/tags/openprinttag/consumed-weight`, json('POST', body))
+
 export type TagBackup = Schemas['TagBackup']
 export type TagBackupIn = Schemas['TagBackupIn']
 export type TagRecords = Schemas['TagRecords']
@@ -389,9 +415,20 @@ export const unbindTag = (tagId: string, reason: 'unbound' | 'cleared' = 'unboun
 /** The spool's effective presets: its own rows (`overridden`) and its type's for the keys it has none for. */
 export const getSpoolPresets = (id: string) => request<EffectivePreset[]>(`${BASE}/spools/${seg(id)}/presets`)
 
-/** Replaces the spool's own presets; the answer is its effective set. */
-export const setSpoolPresets = (id: string, rows: PresetInput[]) =>
-  request<EffectivePreset[]>(`${BASE}/spools/${seg(id)}/presets`, json('PUT', rows))
+/** `getSpoolPresets` with the `ETag` that names the spool's own rows, for `setSpoolPresets`' `ifMatch` (#9225). */
+export async function readSpoolPresets(id: string): Promise<{ rows: EffectivePreset[]; version: string | null }> {
+  const response = await requestRaw(`${BASE}/spools/${seg(id)}/presets`, { headers: { Accept: 'application/json' } })
+  return { rows: (await response.json()) as EffectivePreset[], version: response.headers.get('ETag') }
+}
+
+/**
+ * Replaces the spool's own presets; the answer is its effective set. With `ifMatch` (a
+ * `readSpoolPresets` version), a change since that read is a 412 `presets_changed` (#9225).
+ */
+export const setSpoolPresets = (id: string, rows: PresetInput[], ifMatch?: string | null) => {
+  const init = json('PUT', rows)
+  return request<EffectivePreset[]>(`${BASE}/spools/${seg(id)}/presets`, ifMatch ? { ...init, headers: { 'If-Match': ifMatch } } : init)
+}
 
 /** Replaces the spool's own K values; the answer is its effective set. */
 export const setSpoolKValues = (id: string, rows: KValueInput[]) =>

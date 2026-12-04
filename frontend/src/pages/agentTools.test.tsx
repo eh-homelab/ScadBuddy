@@ -190,7 +190,7 @@ describe('source editor tools', () => {
 
 describe('settings tools', () => {
   async function seeded(ui = <Shell />) {
-    renderPage(ui, { route: '/settings/general' })
+    renderPage(ui, { route: '/settings/bambuddy/connection' })
     await waitFor(() =>
       expect(screen.getByLabelText('Bambuddy URL')).toHaveValue('https://bambuddy.internal.nullreference.io'),
     )
@@ -236,9 +236,9 @@ describe('settings tools', () => {
         <Where />
       </>,
     )
-    expect(screen.getByTestId('where')).toHaveTextContent('/settings/general')
+    expect(screen.getByTestId('where')).toHaveTextContent('/settings/bambuddy/connection')
     expect(await bridge.call('set_field', { field: 'display_unit', value: 'in' })).toMatchObject({ ok: true })
-    expect(screen.getByTestId('where')).toHaveTextContent('/settings/library')
+    expect(screen.getByTestId('where')).toHaveTextContent('/settings/library/')
     expect(screen.getByLabelText('Show dimensions in')).toBeVisible()
   })
 
@@ -309,7 +309,7 @@ describe('settings tools', () => {
 
     expect(await bridge.call('test_connection', {})).toMatchObject({ ok: true, result: { ok: true } })
 
-    await bridge.call('set_field', { field: 'public_url', value: 'https://elsewhere.example' })
+    await bridge.call('set_field', { field: 'bambuddy_url', value: 'https://elsewhere.example' })
     const dirty = await bridge.call('test_connection', {})
     expect(!dirty.ok && dirty.error.code).toBe('refused')
     expect(put).not.toHaveBeenCalled()

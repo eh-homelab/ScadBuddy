@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// cases is testdata/cases.json: the answers Python's invoice_money.py gave before its copy
-// was removed (#9301). The file is Go's own fixture; nothing writes it.
+// cases is testdata/cases.json, Go's own fixture of expected answers (#9301); nothing
+// writes it.
 type cases struct {
 	Tolerance string `json:"tolerance"`
 	Spread    []struct {

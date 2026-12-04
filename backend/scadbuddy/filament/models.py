@@ -1876,9 +1876,10 @@ class Tag(BaseModel):
     created_at: datetime
     last_seen_at: datetime | None = None
     last_seen_source: str | None = None
-    #: What the ScadBuddy app last read of the tag (#8366): the NTAG chip from GET_VERSION
-    #: (`NTAG213`, `NTAG215`, `NTAG216`), the largest NDEF message it takes (Android's
-    #: `Ndef.getMaxSize()`), whether it takes a write, and when. None when no read told them
+    #: What the ScadBuddy app last read of the tag (#8366): the NTAG or Ultralight EV1 chip
+    #: from GET_VERSION (`NTAG213`, `NTAG215`, `NTAG216`, `MF0UL11`, `MF0UL21`), the largest
+    #: NDEF message it takes (Android's `Ndef.getMaxSize()`), whether it takes a write, and
+    #: when. None when no read told them
     #: (a Web NFC read, an older app): an NFC `read` job on the app (agent `nfc_probe`) tells.
     chip: str | None = None
     max_ndef_bytes: int | None = None
@@ -2630,9 +2631,15 @@ class TagReadResult(BaseModel):
     #: decoded fields: `tools/go/core/internal/bambutag` `Tag`, with `decoder_version`,
     #: `complete` and `missing_blocks`; a field whose block was not read is absent.
     bambu: dict[str, Any] | None = None
+    #: Set by core's area `filament-tag-reads` (#8067), never by Python. An NDEF read's
+    #: OpenPrintTag record (`application/vnd.openprinttag`), decoded:
+    #: `tools/go/core/internal/openprinttag` `Tag`, with `format`, `decoder_version`,
+    #: `regions`, `main`, `aux`, `uuids`, `unknown_keys` and `invalid_fields`.
+    openprinttag: dict[str, Any] | None = None
     #: The read's row in the scan history (`filament_tag_reads`).
     tag_read_id: UUID | None = None
-    #: A MIFARE read's raw dump: the content index key of its `tag_dump` blob.
+    #: A MIFARE read's raw dump, or an OpenPrintTag read's record payload (#8067): the content
+    #: index key of its `tag_dump` blob.
     dump_key: str | None = None
     #: Set by core's area `filament-tag-reads` (#8633, #8472), never by Python: for a read
     #: that no spool holds, the spools the tag may belong to, ranked, the spool of the tag's

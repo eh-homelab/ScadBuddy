@@ -1,16 +1,56 @@
 package main
 
 import (
+	"context"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
 )
 
 // A person's continue (#8693 part 2; spec 2026-11-26-fleet-session-registry-and-rotator-design
 // §6.8): the fleet chat server's POST /api/continue asks core, as caller fleet, to tell every
 // live session, one machine's, or one session the fixed text from `rotator`. The body names
-// only the target; core allows one continue a minute per target.
+// only the target, and seen_since and the text when given. The route starts the target's workflow (#9633) and answers at once; these
+// tests start it through fakeContinues, which runs the activity's Tell in the request and holds
+// a target for a minute as the workflow does. The workflow itself is tested in internal/fleet.
 
 const continueTargetPath = fleetBase + "/continue"
+
+// fakeContinues is the route's starter: Tell at once, with a fresh run id, and a target that
+// told a session held for a minute.
+type fakeContinues struct {
+	mu      sync.Mutex
+	c       *fleet.Continues
+	held    map[string]time.Time
+	started []string
+}
+
+func (f *fakeContinues) Start(ctx context.Context, in fleet.ContinueInput) (string, error) {
+	target := in.Target
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if until, ok := f.held[target]; ok && time.Now().Before(until) {
+		return "", &fleet.ContinueRunning{RetryAt: until}
+	}
+	f.started = append(f.started, target)
+	n, err := f.c.Tell(ctx, in, uuid())
+	if n > 0 {
+		f.held[target] = time.Now().Add(time.Minute)
+	}
+	return fleet.ContinueWorkflowID(target), err
+}
+
+// newContinueLogins is newLogins with the fake starter.
+func newContinueLogins(t *testing.T) (*logins, *fakeContinues) {
+	t.Helper()
+	f := &fakeContinues{held: map[string]time.Time{}}
+	l := newLogins(t, withFleetContinues(f))
+	f.c = &fleet.Continues{Pool: l.pool}
+	return l, f
+}
 
 // fleetCaller is a credential of caller fleet, as the fleet chat server holds.
 func (l *logins) fleetCaller() string {
@@ -28,19 +68,8 @@ func (l *logins) continueTarget(body string, status int) answer {
 	return got
 }
 
-// toldIDs are the session ids an answer's told names.
-func toldIDs(t *testing.T, got answer) map[string]bool {
-	t.Helper()
-	out := map[string]bool{}
-	for _, e := range got.body["told"].([]any) {
-		m := e.(map[string]any)
-		if _, ok := m["seq"].(float64); !ok {
-			t.Errorf("told entry with no seq: %s", got.raw)
-		}
-		out[m["session_id"].(string)] = true
-	}
-	return out
-}
+// sessionsOf is the count an answer says the continue tells.
+func sessionsOf(got answer) int { return int(got.body["sessions"].(float64)) }
 
 // ended makes a live session's row on the test machine ended: its fleet agent stays, its row
 // is not live.
@@ -51,9 +80,9 @@ func (l *logins) ended(session string) {
 
 // The target "all" tells every live session with a fleet agent, on every machine, the fixed
 // text from `rotator`; an ended session and one with no fleet agent are not told. The answer
-// names no secret and the call is audited.
+// names the workflow and the count, and no secret, and the continue is audited.
 func TestAPersonsContinueOfAllTellsEachLiveSession(t *testing.T) {
-	l := newLogins(t)
+	l, f := newContinueLogins(t)
 	laptop, laptopToken := l.laptop()
 	here, there, gone, noAgent := uuid(), uuid(), uuid(), uuid()
 	l.liveOn(here)
@@ -64,17 +93,17 @@ func TestAPersonsContinueOfAllTellsEachLiveSession(t *testing.T) {
 	l.sql(`DELETE FROM fleet_agents WHERE session_id = $1`, noAgent)
 
 	got := l.continueTarget(object("all", true), 200)
-	expect(t, toldIDs(t, got), map[string]bool{here: true, there: true})
+	expect(t, sessionsOf(got), 2)
+	expect(t, got.body["workflow_id"], "fleet-continue-all")
+	expect(t, f.started, []string{"all"})
 	for _, s := range []string{here, there} {
 		msgs, _ := l.inboxOf(s)
 		expect(t, len(msgs), 1)
 		expect(t, msgs[0]["from"], "rotator")
 		expect(t, msgs[0]["text"], "The Claude login may have changed. Continue the task you were doing.")
 	}
-	for _, s := range []string{gone} {
-		msgs, _ := l.inboxOf(s)
-		expect(t, len(msgs), 0)
-	}
+	msgs, _ := l.inboxOf(gone)
+	expect(t, len(msgs), 0)
 	for _, secret := range []string{"sk-ant", "token", "secret", "login", "@"} {
 		if strings.Contains(got.raw, secret) {
 			t.Errorf("the answer holds %q: %s", secret, got.raw)
@@ -86,7 +115,7 @@ func TestAPersonsContinueOfAllTellsEachLiveSession(t *testing.T) {
 // The target machine_id tells only that machine's live sessions; session_id tells only that
 // session, and only while it is live.
 func TestAPersonsContinueOfAMachineOrASession(t *testing.T) {
-	l := newLogins(t)
+	l, f := newContinueLogins(t)
 	laptop, laptopToken := l.laptop()
 	mine, other, theirs, gone := uuid(), uuid(), uuid(), uuid()
 	l.liveOn(mine)
@@ -95,69 +124,112 @@ func TestAPersonsContinueOfAMachineOrASession(t *testing.T) {
 	l.ended(gone)
 	expect(t, l.do("PUT", rotatorBase+hostPath(laptop, theirs), sessionBody(), bearer(laptopToken)).status, 200)
 
-	got := l.continueTarget(object("machine_id", laptop), 200)
-	expect(t, toldIDs(t, got), map[string]bool{theirs: true})
-
-	got = l.continueTarget(object("session_id", mine), 200)
-	expect(t, toldIDs(t, got), map[string]bool{mine: true})
-	got = l.continueTarget(object("session_id", gone), 200)
-	expect(t, toldIDs(t, got), map[string]bool{})
+	expect(t, sessionsOf(l.continueTarget(object("machine_id", laptop), 200)), 1)
+	got := l.continueTarget(object("session_id", mine), 200)
+	expect(t, sessionsOf(got), 1)
+	expect(t, got.body["workflow_id"], "fleet-continue-session:"+mine)
+	expect(t, sessionsOf(l.continueTarget(object("session_id", gone), 200)), 0)
 	for s, n := range map[string]int{mine: 1, other: 0, theirs: 1, gone: 0} {
 		msgs, _ := l.inboxOf(s)
 		expect(t, len(msgs), n)
 	}
+	expect(t, f.started, []string{"machine:" + laptop, "session:" + mine, "session:" + gone})
 
 	expect(t, l.continueTarget(object("session_id", uuid()), 404).body["reason"], "unknown-session")
 	expect(t, l.continueTarget(object("machine_id", strings.Repeat("2", 64)), 404).body["reason"], "unknown-machine")
+	expect(t, len(f.started), 3)
 }
 
-// A second continue of a target within a minute is a 429 that tells no one; another target is
-// not held by it, and a minute later the first may be continued again.
-func TestAPersonsContinueIsOnceAMinutePerTarget(t *testing.T) {
-	l := newLogins(t)
+// A target whose workflow runs is a 429 that tells no one, with retry_at and Retry-After from
+// the run; another target is not held by it.
+func TestAPersonsContinueWhileItsWorkflowRunsIsTooSoon(t *testing.T) {
+	l, _ := newContinueLogins(t)
 	s := uuid()
 	l.liveOn(s)
 	l.continueTarget(object("session_id", s), 200)
 
 	again := l.continueTarget(object("session_id", s), 429)
 	expect(t, again.body["reason"], "continue-too-soon")
-	if again.body["retry_at"] == nil || again.header.Get("Retry-After") == "" {
-		t.Errorf("a 429 with no retry time: %v %s", again.header, again.raw)
+	at, err := time.Parse(time.RFC3339Nano, again.body["retry_at"].(string))
+	if err != nil || time.Until(at) <= 0 || time.Until(at) > time.Minute {
+		t.Errorf("retry_at %v: %v", again.body["retry_at"], err)
+	}
+	if ra := again.header.Get("Retry-After"); ra == "" || ra == "0" {
+		t.Errorf("Retry-After %q", ra)
 	}
 	msgs, _ := l.inboxOf(s)
 	expect(t, len(msgs), 1)
 
-	// Each target is its own: the machine and "all" are not held by the session's continue.
-	expect(t, toldIDs(t, l.continueTarget(object("machine_id", machineID), 200)), map[string]bool{s: true})
-	expect(t, toldIDs(t, l.continueTarget(object("all", true), 200)), map[string]bool{s: true})
+	expect(t, sessionsOf(l.continueTarget(object("machine_id", machineID), 200)), 1)
+	expect(t, sessionsOf(l.continueTarget(object("all", true), 200)), 1)
 	l.continueTarget(object("all", true), 429)
-	l.continueTarget(object("machine_id", machineID), 429)
-
-	// A minute on, the session may be told again.
-	l.sql(`UPDATE fleet_continue_limits SET told_at = now() - interval '61 seconds'`)
-	expect(t, toldIDs(t, l.continueTarget(object("session_id", s), 200)), map[string]bool{s: true})
-	expect(t, l.audits("fleet.continue-person"), 4)
+	expect(t, l.audits("fleet.continue-person"), 3)
 }
 
-// A continue that told no session does not hold its target: the next one within the minute
-// is not refused.
-func TestAPersonsContinueThatToldNoOneDoesNotHoldTheTarget(t *testing.T) {
-	l := newLogins(t)
-	expect(t, toldIDs(t, l.continueTarget(object("all", true), 200)), map[string]bool{})
+// Tell is idempotent per run: a second try of the same run tells no one again and answers the
+// count the first told; a new run tells again.
+func TestAContinueRunTellsOnce(t *testing.T) {
+	l, f := newContinueLogins(t)
 	s := uuid()
 	l.liveOn(s)
-	expect(t, toldIDs(t, l.continueTarget(object("all", true), 200)), map[string]bool{s: true})
-	l.continueTarget(object("all", true), 429)
+	run := uuid()
+	for range 2 {
+		n, err := f.c.Tell(context.Background(), fleet.ContinueInput{Target: "all"}, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expect(t, n, 1)
+	}
+	msgs, _ := l.inboxOf(s)
+	expect(t, len(msgs), 1)
+	if _, err := f.c.Tell(context.Background(), fleet.ContinueInput{Target: "all"}, uuid()); err != nil {
+		t.Fatal(err)
+	}
+	// The inbox read moved the cursor past the first message.
+	msgs, _ = l.inboxOf(s)
+	expect(t, len(msgs), 1)
+	expect(t, l.count(`SELECT count(*) FROM fleet_messages WHERE to_session = $1`, s), 2)
+	expect(t, l.audits("fleet.continue-person"), 2)
 }
 
-// The body names exactly one target and nothing else: text, a session list or two targets are
-// 422, and only caller fleet (or the service) reaches the route, never a machine's token.
+// One continue of many sessions writes its messages in one statement and announces them in a
+// few events, not one per message (#9633: 792 sessions took 34.9 s).
+func TestAContinueOfManySessionsAnnouncesInChunks(t *testing.T) {
+	l, f := newContinueLogins(t)
+	var sessions []string
+	for range 100 {
+		s := uuid()
+		l.liveOn(s)
+		sessions = append(sessions, s)
+	}
+	before := l.count(`SELECT count(*) FROM events WHERE kind = 'fleet.message'`)
+	n, err := f.c.Tell(context.Background(), fleet.ContinueInput{Target: "all"}, uuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, n, 100)
+	if events := l.count(`SELECT count(*) FROM events WHERE kind = 'fleet.message'`) - before; events < 2 || events > 4 {
+		t.Errorf("%d fleet.message events for 100 sessions; want one per chunk of 64 topics", events)
+	}
+	expect(t, l.count(`SELECT count(DISTINCT r) FROM events, jsonb_array_elements_text(payload->'recipients') r
+		WHERE kind = 'fleet.message'`), 100)
+	for _, s := range sessions[:3] {
+		msgs, _ := l.inboxOf(s)
+		expect(t, len(msgs), 1)
+	}
+}
+
+// The body names exactly one target and, at most, seen_since and a text: a sender, a session
+// list, two targets, no target, a seen_since that is not a date and time, or a text that is
+// empty, only space or too long are 422, and only caller fleet (or the service) reaches the route, never a machine's token.
 func TestAPersonsContinueTakesOnlyATarget(t *testing.T) {
-	l := newLogins(t)
+	l, f := newContinueLogins(t)
 	s := uuid()
 	l.liveOn(s)
 	for _, bad := range []string{
-		object("all", true, "text", "free text"),
+		object("all", true, "text", ""),
+		object("all", true, "text", " \n "),
+		object("all", true, "text", strings.Repeat("x", fleet.ContinueTextMax+1)),
 		object("session_id", s, "sender", "github"),
 		object("machine_id", machineID, "sessions", []any{s}),
 		object("all", true, "session_id", s),
@@ -165,12 +237,60 @@ func TestAPersonsContinueTakesOnlyATarget(t *testing.T) {
 		object(),
 		object("session_id", "not-a-uuid"),
 		object("machine_id", "short"),
+		object("all", true, "seen_since", "yesterday"),
+		object("seen_since", "2026-12-01T10:00:00Z"),
 	} {
 		l.continueTarget(bad, 422)
 	}
 	if got := l.do("POST", continueTargetPath, object("all", true), bearer(l.token)); got.status == 200 {
 		t.Fatalf("a machine's fleet token continued every session: %s", got.raw)
 	}
+	msgs, _ := l.inboxOf(s)
+	expect(t, len(msgs), 0)
+	expect(t, len(f.started), 0)
+}
+
+// seen_since keeps only the sessions whose host was last seen at or after it, in the count
+// and in who is told, for every kind of target.
+func TestAPersonsContinueSeenSinceSkipsOlderSessions(t *testing.T) {
+	l, f := newContinueLogins(t)
+	recent, old := uuid(), uuid()
+	l.liveOn(recent)
+	l.liveOn(old)
+	l.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '2 days' WHERE session_id = $1`, old)
+	since := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+
+	expect(t, sessionsOf(l.continueTarget(object("all", true, "seen_since", since), 200)), 1)
+	expect(t, sessionsOf(l.continueTarget(object("machine_id", machineID, "seen_since", since), 200)), 1)
+	expect(t, sessionsOf(l.continueTarget(object("session_id", old, "seen_since", since), 200)), 0)
+	msgs, _ := l.inboxOf(recent)
+	expect(t, len(msgs), 2)
+	msgs, _ = l.inboxOf(old)
+	expect(t, len(msgs), 0)
+	expect(t, f.started, []string{"all", "machine:" + machineID, "session:" + old})
+}
+
+// A text in the body is told in place of the default, from `rotator`; the audit row says the
+// person wrote it but does not hold it.
+func TestAPersonsContinueTellsTheirOwnText(t *testing.T) {
+	l, _ := newContinueLogins(t)
+	s := uuid()
+	l.liveOn(s)
+	expect(t, sessionsOf(l.continueTarget(object("session_id", s, "text", "Pull main, then go on."), 200)), 1)
+	msgs, _ := l.inboxOf(s)
+	expect(t, len(msgs), 1)
+	expect(t, msgs[0]["from"], "rotator")
+	expect(t, msgs[0]["text"], "Pull main, then go on.")
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.continue-person'
+		AND detail LIKE '%own text%' AND detail NOT LIKE '%Pull main%'`), 1)
+}
+
+// With no Temporal the route answers 503 and tells no one.
+func TestAPersonsContinueWithNoTemporalIs503(t *testing.T) {
+	l := newLogins(t)
+	s := uuid()
+	l.liveOn(s)
+	expect(t, l.continueTarget(object("all", true), 503).body["reason"], "continue-unavailable")
 	msgs, _ := l.inboxOf(s)
 	expect(t, len(msgs), 0)
 }

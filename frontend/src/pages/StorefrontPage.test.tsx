@@ -7,6 +7,7 @@ import type { StorefrontListing } from '../api/types'
 import { resetMockState } from '../mocks/handlers'
 import { FILAMENT_PETG } from '../mocks/features/orders/state'
 import { server } from '../mocks/server'
+import { addToQueryBox } from '../test/queryBox'
 import { renderPage } from '../test/utils'
 import { StorefrontListingPage } from './StorefrontListingPage'
 import { StorefrontPage } from './StorefrontPage'
@@ -68,12 +69,12 @@ describe('StorefrontPage (#5282, #6157)', () => {
     await seed('Owl tag', { slug: 'gridfinity-bin' })
     const { user } = renderStorefront()
     await screen.findByRole('link', { name: 'Owl cup' })
-    await user.type(screen.getByRole('searchbox', { name: 'Search title or model' }), 'owl')
+    await user.type(screen.getByRole('combobox', { name: 'Search listings' }), 'owl')
     await waitFor(() => expect(titles()).toEqual(['Owl cup', 'Owl tag']))
     expect(screen.getByTestId('where')).toHaveTextContent('/storefront?q=owl')
     // The model is a filter too; "gridfinity" matches the slug.
-    await user.clear(screen.getByRole('searchbox', { name: 'Search title or model' }))
-    await user.type(screen.getByRole('searchbox', { name: 'Search title or model' }), 'gridfinity')
+    await user.clear(screen.getByRole('combobox', { name: 'Search listings' }))
+    await user.type(screen.getByRole('combobox', { name: 'Search listings' }), 'gridfinity')
     await waitFor(() => expect(titles()).toEqual(['Owl tag']))
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
     await waitFor(() => expect(titles()).toHaveLength(3))
@@ -194,12 +195,38 @@ describe('StorefrontPage (#5282, #6157)', () => {
     await expect(api.storefrontListings(new URLSearchParams({ limit: '200', offset: '1000000' }))).resolves.toMatchObject({ items: [] })
   })
 
+  it('filters by status, model and material keys in the box, and shows an address as box text', async () => {
+    await seed('Owl cup')
+    await seed('Owl tag', { slug: 'gridfinity-bin' })
+    const { user } = renderStorefront('/storefront?model=gridfinity-bin&q=owl')
+    const box = await screen.findByRole('combobox', { name: 'Search listings' })
+    expect(box).toHaveValue('model:gridfinity-bin owl')
+    await waitFor(() => expect(titles()).toEqual(['Owl tag']))
+    await user.clear(box)
+    await user.type(box, 'status:')
+    expect(await screen.findByRole('option', { name: 'Draft' })).toBeInTheDocument()
+    await user.keyboard('{ArrowDown}{Enter}')
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/storefront?status=draft'))
+    expect(box).toHaveValue('status:draft ')
+  })
+
+  it('filters nothing on a model or material value that is still being typed, and matches a material in any case (#9487)', async () => {
+    await seed('Owl cup')
+    const { user } = renderStorefront('/storefront')
+    await waitFor(() => expect(titles()).toContain('Owl cup'))
+    await addToQueryBox(user, 'Search listings', 'model:grid material:pl')
+    expect(screen.getByTestId('where')).toHaveTextContent(/^\/storefront$/)
+    expect(titles()).toContain('Owl cup')
+    await addToQueryBox(user, 'Search listings', 'a')
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/storefront?material=PLA'))
+  })
+
   it('puts the cursor in the search on "/"', async () => {
     await seed('Owl cup')
     const { user } = renderStorefront()
     await screen.findByRole('link', { name: 'Owl cup' })
     await user.keyboard('/')
-    expect(screen.getByRole('searchbox', { name: 'Search title or model' })).toHaveFocus()
+    expect(screen.getByRole('combobox', { name: 'Search listings' })).toHaveFocus()
   })
 
   it('switches design requests on', async () => {

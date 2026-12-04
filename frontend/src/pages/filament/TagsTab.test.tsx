@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { claimNfcJob, listPendingNfcJobs, postNfcJobResult } from '../../api/filament'
 import { server } from '../../mocks/server'
 import { spoolId, TAG } from '../../mocks/features/filament/seed'
+import { addToQueryBox } from '../../test/queryBox'
 import { renderPage } from '../../test/utils'
-import { choose } from '../../test/select'
 import { TagsTab } from './TagsTab'
 
 const table = () => screen.findByRole('table', { name: 'Tags' })
@@ -33,7 +33,7 @@ describe('the Tags tab', () => {
         .getAllByRole('row')
         .flatMap((row) => (row.dataset.tag ? [row.dataset.tag] : []))
     await waitFor(async () => expect(await shown()).toEqual([TAG.MOVED]))
-    const box = screen.getByRole('searchbox', { name: 'Search tags' })
+    const box = screen.getByRole('combobox', { name: 'Search tags' })
     expect(box).toHaveValue('04:A1:B2')
     for (const [query, expected] of [
       ['7f3e1c0a', [TAG.BLACK]],
@@ -104,9 +104,11 @@ describe('the Tags tab', () => {
     const { user } = renderPage(<TagsTab />)
     await table()
     expect(within(await rowOf(TAG.LOOSE)).getByText('Not on a spool')).toBeInTheDocument()
-    await choose(user, screen.getByRole('combobox', { name: 'Show' }), 'On a spool')
+    await addToQueryBox(user, 'Search tags', 'show:')
+    await user.click(await screen.findByRole('option', { name: /^On a spool/ }))
     expect(within(await table()).queryByText('Not on a spool')).toBeNull()
-    await choose(user, screen.getByRole('combobox', { name: 'Kind' }), 'Bambu Lab (RFID)')
+    await addToQueryBox(user, 'Search tags', 'kind:')
+    await user.click(await screen.findByRole('option', { name: /^Bambu Lab \(RFID\)/ }))
     const rows = within(await table()).getAllByRole('row').filter((row) => row.dataset.tag)
     expect(rows.map((row) => row.dataset.tag)).toEqual([TAG.BLACK])
   })

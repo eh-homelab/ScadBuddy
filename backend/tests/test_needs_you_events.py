@@ -221,6 +221,33 @@ def test_a_tray_place_made_for_an_unknown_tray_publishes(pg_pool: PgPool) -> Non
     assert _published(pg_pool, before) == []
 
 
+def test_an_ams_unit_place_or_an_archived_tray_place_publishes_nothing(pg_pool: PgPool) -> None:
+    """#9418: an AMS unit place and an archived tray place publish nothing. The unit place
+    has no tray, so the function's join (`u.tray_id = NEW.tray_id`) keeps it out as well as
+    the trigger's WHEN; only the archived half pins a WHEN condition (`archived_at IS NULL`)."""
+    pid = _printer(pg_pool)
+    places = LocationStore(pg_pool)
+    with pg_pool.connection() as conn:
+        note_on(conn, pid, _seen(1), T0)
+    # The unit place of the unknown tray's AMS has no tray.
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        LocationStore.ensure_ams_unit_on(conn, pid, 0)
+    assert _published(pg_pool, before) == []
+    # An archived place of the unknown tray, copied from a known tray's place.
+    known = places.ensure_ams(pid, 0, 2, label="AMS-A slot 2")
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO filament_locations"
+            " (name, kind_id, parent_id, printer_id, ams_id, tray_id, archived_at)"
+            " SELECT name || ' old', kind_id, parent_id, printer_id, ams_id, 1, now()"
+            " FROM filament_locations WHERE id = %s",
+            (known.id,),
+        )
+    assert _published(pg_pool, before) == []
+
+
 def test_a_candidates_place_rename_publishes_while_an_unknown_tray_waits(
     pg_pool: PgPool,
 ) -> None:

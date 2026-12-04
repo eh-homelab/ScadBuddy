@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 
 import pytest
 import trimesh
@@ -22,7 +23,8 @@ from scadbuddy.orders.estimate import (
 )
 from scadbuddy.orders.models import Filament, PricingPolicy
 from scadbuddy.orders.pricing import Plate, PlateFilament, PricingError, price
-from scadbuddy.render.bambu3mf import PlateParts, write_plates_3mf
+from scadbuddy.render.bambu3mf import PlateParts, single_plate, write_plates_3mf
+from scadbuddy.render.jobs import template_objects
 from scadbuddy.render.split import ColourPart
 from scadbuddy.storefront.routes import ESTIMATE_FIELDS
 
@@ -160,6 +162,42 @@ def test_part_volumes_reads_every_plate(tmp_path: Path) -> None:
     )
     parts = part_volumes(model, 2, [])
     assert [(p.plate, round(p.volume_mm3 or 0)) for p in parts] == [(1, 8000), (2, 9000)]
+
+
+def test_part_volumes_lists_a_split_plates_colour_once(tmp_path: Path) -> None:
+    """#9663: a template plate written as its objects (#6245) has one part per colour
+    per object; the estimate lists each colour once, with its objects' volume."""
+    candles = []
+    for i in range(3):
+        candle = trimesh.creation.box(extents=(10, 10, 20))
+        candle.apply_translation((i * 20 + 5, 5, 10))
+        candles.append(candle)
+    flames = []
+    for i in range(3):
+        flame = trimesh.creation.box(extents=(4, 4, 4))
+        flame.apply_translation((i * 20 + 5, 5, 22))
+        flames.append(flame)
+    plate = single_plate(
+        [
+            ColourPart(
+                0, "Color 1", "#FFFFFF", cast(trimesh.Trimesh, trimesh.util.concatenate(candles))
+            ),
+            ColourPart(
+                1, "Color 2", "#FFA500", cast(trimesh.Trimesh, trimesh.util.concatenate(flames))
+            ),
+        ]
+    )
+    written = template_objects([plate], declared=1)
+    assert len(set(written[0].objects)) == 3
+    model = tmp_path / "model.3mf"
+    write_plates_3mf(written, ["#FFFFFF", "#FFA500"], model, thumbnails=None)
+
+    parts = part_volumes(model, 1, [])
+
+    assert [(p.plate, p.part, p.name, round(p.volume_mm3 or 0)) for p in parts] == [
+        (1, 1, "Color 1", 6000),
+        (1, 2, "Color 2", 192),
+    ]
 
 
 def test_the_edge_sends_on_every_public_estimate_field() -> None:

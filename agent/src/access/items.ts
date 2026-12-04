@@ -223,7 +223,7 @@ export function offCallItem(tool: string, input: unknown, plugins: readonly Call
 export function offItemReason(off: OffCallItem): string {
   const owner = off.source === OWN_PLUGIN_SOURCE ? "ScadBuddy's own plugin" : `plugin package ${off.source.slice('package:'.length)}`
   const what = off.item === SOURCE_ITEM ? owner : `${itemKindOf(off.item)} "${off.item.slice(off.item.indexOf(':') + 1)}" of ${owner}`
-  return `${what} is switched off in Settings → Tools & plugins; the user can turn it back on there`
+  return `${what} is switched off in Settings › Tools & plugins; the user can turn it back on there`
 }
 
 /**
@@ -233,5 +233,5 @@ export function offItemReason(off: OffCallItem): string {
  * says the same (the `refusals` vector pins the text).
  */
 export function toolOffReason(harnessName: string): string {
-  return `${harnessName} is disabled in Settings → Tools & plugins; the user can turn it back on there`
+  return `${harnessName} is disabled in Settings › Tools & plugins; the user can turn it back on there`
 }

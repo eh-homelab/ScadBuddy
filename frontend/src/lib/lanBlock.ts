@@ -4,8 +4,8 @@ import { timeAgo } from './format'
 export type LanBlockReason = LanBlock['reasons'][number]
 
 /** The Settings sections that fix each reason: the backends, or the printer's own row. */
-const BACKENDS = '/settings/library#projects'
-const PRINTERS = '/settings/printing#printers'
+const BACKENDS = '/settings/library/projects#projects'
+const PRINTERS = '/settings/printers/printers#printers'
 
 /**
  * What one of the server's reasons (`print_run.lan_block`) says, and where it is fixed.

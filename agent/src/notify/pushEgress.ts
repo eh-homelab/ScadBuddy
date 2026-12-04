@@ -88,7 +88,7 @@ export async function checkPushEndpoint(
   if (target.protocol !== 'https:') throw new EgressError('endpoint must use https')
   if (target.username || target.password) throw new EgressError('endpoint must not carry credentials')
   if (!hostOnAllowlist(target.hostname, hosts)) {
-    throw new EgressError(`endpoint host ${target.hostname} is not a known push service (Settings → Assistant → Notifications)`)
+    throw new EgressError(`endpoint host ${target.hostname} is not a known push service (Settings › Assistant › Memory & notifications)`)
   }
   const addresses = await assertHostAllowed(target.href, resolve, 'endpoint', 'a push service')
   const refused = addresses.find((a) => !isPublicAddress(a))

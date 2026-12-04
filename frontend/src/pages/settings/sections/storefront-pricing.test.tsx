@@ -14,7 +14,7 @@ const H2C = '00000000-0000-4000-8000-000000000001'
 /** `mocks/features/printers.ts`: the printer known by serial only. */
 const GARAGE = '00000000-0000-4000-8000-0000000000aa'
 
-describe('Settings → Storefront pricing (#6153, #6574)', () => {
+describe('Settings › Shop › Pricing (#6153, #6574)', () => {
   beforeEach(() => resetMockState())
 
   it('saves one filament type per material', async () => {
@@ -102,7 +102,7 @@ describe('Settings → Storefront pricing (#6153, #6574)', () => {
   })
 })
 
-describe('Settings → Storefront pricing: Storefront materials (#6258)', () => {
+describe('Settings › Shop › Pricing: Storefront materials (#6258)', () => {
   beforeEach(() => resetMockState())
 
   const rows = (section: HTMLElement) => within(section).getAllByTestId('material-row').map((row) => row.getAttribute('data-material'))

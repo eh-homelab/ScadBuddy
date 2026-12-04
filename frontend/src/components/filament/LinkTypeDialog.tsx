@@ -32,7 +32,8 @@ function detail(candidate: TypeCandidate, names: ReadonlyMap<string, string>, sp
  * has: link one of those types (the exact match chosen first, else the first) or make a new
  * type anyway. Linking sets only the type's cost per kg (R-7159-4). A type whose names or
  * colour the price book does not match to the row (`linksBookRow`) cannot link it: the
- * dialog says so first, and its button sets that type's cost instead.
+ * dialog says so first, and its button sets that type's cost instead: the price book import
+ * adds and prices that type's own row at its next update (#9301).
  */
 export function LinkTypeDialog({
   row,
@@ -100,7 +101,7 @@ export function LinkTypeDialog({
         {picked && !links && (
           <p className="text-[13px] text-muted-foreground">
             The price book links a type by its material, subtype and brand names and its colour. {picked.type.code} does not match this row's, so this row still has
-            no type. Setting its cost gives {row.cost_per_kg} per kg to its own price book row, which the price book adds if it has none.
+            no type. Setting its cost sets the type&apos;s cost; the price book adds or prices the type&apos;s own row at its next update.
           </p>
         )}
         <DialogFooter>

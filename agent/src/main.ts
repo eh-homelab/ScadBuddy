@@ -361,11 +361,11 @@ const toolServices: ToolServices = {
   pollIntervalMs: 1000,
   renderWaitMs: 10 * 60_000,
   publicBaseUrl: config.publicUrl,
-  // The inline limit for a tool's image (#7745), read at each call (Settings → Assistant → Images).
+  // The inline limit for a tool's image (#7745), read at each call (Settings › Assistant › Sessions & limits).
   toolImageInlineMaxBytes: async () => toolImageInlineMax(await settings.get<unknown>(SETTING_TOOL_IMAGE_INLINE_MAX)),
   // The render limits in Settings, read live (tools/renderLimits.ts).
   renderLimiter: new RenderLimiter(settingsRenderLimits(settings)),
-  // Settings → Tools & plugins' changed tiers and disabled tools (#1953, #2171), read at each call.
+  // Settings › Tools & plugins' changed tiers and disabled tools (#1953, #2171), read at each call.
   toolOverrides: builtInTools.registryOverrides(),
   // An approved one-off fetch off the asset allowlist's grant (#959).
   fetchGrant: (host, url) => fetchGrants.mint(host, url),
@@ -484,7 +484,7 @@ const packageInstaller = new PackageInstaller({
   recordMirror: (name, mirror) => pluginPackages.recordMirror(name, mirror),
   mirrorJobs: () => mirrorJobs.current,
 })
-// Settings → Tools & plugins (#4757): an older stored review's items read from the cached copy
+// Settings › Tools & plugins (#4757): an older stored review's items read from the cached copy
 // (read only), once per content hash; and what a turn would make of the enabled packages.
 const verifiedPackageReview = reviewsByHash((pin) => verifiedReview(packageInstaller, pin))
 const packagesLoadCheck = packageLoadCheck(pluginPackages, packageInstaller)
@@ -582,7 +582,7 @@ const sessions = new SessionManager({
   // Listed as the agent-tools activities that run their calls list them (Step 9.3), on this
   // replica's own queue for a pinned server; problems are the turn's own to say (pluginCheck).
   turnTools: (context, only) => (turnToolList ? turnToolList(context, only) : Promise.reject(new Error('no Temporal, so no turn tool runs as an activity'))),
-  // Settings → Tools & plugins' overrides of the built-in tools (#1953), per turn.
+  // Settings › Tools & plugins' overrides of the built-in tools (#1953), per turn.
   builtInTools: () => builtInTools.policy(),
   // ScadBuddy's own plugin (#896, harness/ownPlugin.ts): its skills and
   // subagents, with the Skill and Agent tools they need.
@@ -1259,7 +1259,7 @@ const app = !role.http
       // Claude credential and every plugin secret, as a turn's upload tools search for them.
       // Read fresh, not through the 30 s cache: a pick is rare, and a secret stored a moment ago counts.
       workspaceSecrets: agentSecrets.fresh,
-      // Settings → Orders' messaging binding check and test send (#5660, routes/messagingBinding.ts).
+      // Settings › Shop › Orders' messaging binding check and test send (#5660, routes/messagingBinding.ts).
       orderMessaging: toolServices.messaging,
       orderSends: { backend: toolServices.backend, messaging: toolServices.messaging },
       // The invoice page's Import button (#6267, routes/invoiceImport.ts).

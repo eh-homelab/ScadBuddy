@@ -5,6 +5,7 @@ import dataclasses
 import numpy as np
 import pytest
 
+from scadbuddy.bambuddy.send import _tower_on
 from scadbuddy.render.plate import (
     BRIM_OVERRUN,
     DEFAULT_PLATE,
@@ -12,6 +13,7 @@ from scadbuddy.render.plate import (
     PRIME_TOWER_AUTO_BRIM,
     PRIME_TOWER_BRIM,
     TOWER_CLEARANCE,
+    TOWER_PADDING,
     Placement,
     PlateFitError,
     PlateGeometry,
@@ -19,6 +21,7 @@ from scadbuddy.render.plate import (
     TowerSettings,
     bed_types_for,
     fit_problem,
+    in_keep_out,
     min_tower_depth,
     place_on_plate,
     plate_for,
@@ -623,3 +626,110 @@ class TestTowerReach:
         written = (round(spot[0], 3), round(spot[1], 3))
         for nudge in (-0.0005, 0.0, 0.0005):
             assert tower_reaches((written[0] + nudge, written[1] + nudge), plate, height)
+
+
+class TestRodBand:
+    """With "No sparse layers" the slicer also refuses an object taller than the gantry
+    rod's clearance (``extruder_clearance_height_to_rod``, 47.4 mm on the H2C) that
+    shares the tower's Y band, however far apart the two are on X
+    (``compacted_wipe_tower_clearance`` in Bambu Studio's ``Print.cpp``). Library file
+    1000001853 on prod, 2026-12-02: its two objects box x 223.28..314.14,
+    y 11.62..263.72, 50.41 mm tall, four filaments. Preview slice job 578 put the tower
+    at (31.032, 113.729) with "No sparse layers", 140 mm from the objects on X, and the
+    slicer refused it ("relative position of the model and the prime tower"); job 576,
+    the same spot without the option, sliced."""
+
+    ELF = Rect(223.2790386, 11.6193797, 314.1352074, 263.7206977)
+    HEIGHT = 50.4055634
+    NO_SPARSE = TowerSettings(filaments=4, no_sparse_layers=True)
+
+    def test_a_tower_in_the_band_of_tall_objects_is_refused(self) -> None:
+        h2c = plate_for("H2C")
+        tower = tower_footprint(h2c, self.HEIGHT, self.NO_SPARSE)
+        assert _tower_on((31.032, 113.729), tower, self.ELF)
+        # Below the rod's clearance the band does not matter.
+        short = tower_footprint(h2c, 40.0, self.NO_SPARSE)
+        assert not _tower_on((31.032, 113.729), short, self.ELF)
+        # Without "No sparse layers" neither does the band.
+        sparse = tower_footprint(h2c, self.HEIGHT, TowerSettings(filaments=4))
+        assert not _tower_on((31.032, 113.729), sparse, self.ELF)
+
+    def test_no_spot_is_offered_when_the_objects_fill_every_band(self) -> None:
+        assert tower_beside(self.ELF, plate_for("H2C"), self.HEIGHT, self.NO_SPARSE) is None
+
+    def test_a_spot_beside_keeps_out_of_the_band(self) -> None:
+        h2c = plate_for("H2C")
+        objects = Rect(30.0, 11.6, 120.0, 150.0)
+        spot = tower_beside(objects, h2c, self.HEIGHT, self.NO_SPARSE)
+        assert spot is not None
+        tower = tower_footprint(h2c, self.HEIGHT, self.NO_SPARSE)
+        assert not _tower_on(spot, tower, objects)
+        assert spot[1] - tower.brim >= objects.max_y + tower.rod_gap
+
+    def test_an_object_taller_than_the_lid_leaves_no_spot(self) -> None:
+        h2c = plate_for("H2C")
+        objects = Rect(30.0, 10.0, 60.0, 40.0)
+        under_the_lid = tower_beside(objects, h2c, 200.0, self.NO_SPARSE)
+        assert under_the_lid is not None
+        assert tower_beside(objects, h2c, 205.0, self.NO_SPARSE) is None
+
+
+class TestSideScrape:
+    """#8327: with Bambu Studio 02.09's side scrape on, the slicer grows the tower's hull
+    by the scrape's reach before it tests it against the objects, the keep-out of "No
+    sparse layers" and the rod band (``prime_tower_side_scrape_margin`` in
+    ``WipeTower.cpp`` at v02.09.02.62). A spot ``tower_beside`` gives keeps that ring."""
+
+    SCRAPE = 2.2
+
+    def test_the_tower_is_judged_with_the_scrape_round_it(self) -> None:
+        h2c = plate_for("H2C")
+        objects = Rect(100.0, 100.0, 140.0, 140.0)
+        plain = tower_footprint(h2c, 20.0)
+        scraped = tower_footprint(h2c, 20.0, TowerSettings(side_scrape=self.SCRAPE))
+        corner = (140.0 + 1.0 + plain.brim, 110.0)
+        assert not _tower_on(corner, plain, objects)
+        assert _tower_on(corner, scraped, objects)
+
+    def test_the_keep_out_and_the_band_start_at_the_scrape(self) -> None:
+        h2c = plate_for("H2C")
+        no_sparse = TowerSettings(no_sparse_layers=True, side_scrape=self.SCRAPE)
+        tower = tower_footprint(h2c, 20.0, no_sparse)
+        assert tower.clearance == pytest.approx(tower.keep_out + self.SCRAPE)
+        tall = TestRodBand.HEIGHT
+        objects = Rect(30.0, 11.6, 120.0, 150.0)
+        settings = TowerSettings(filaments=4, no_sparse_layers=True, side_scrape=self.SCRAPE)
+        spot = tower_beside(objects, h2c, tall, settings)
+        assert spot is not None
+        banded = tower_footprint(h2c, tall, settings)
+        assert not _tower_on(spot, banded, objects)
+        assert spot[1] - banded.brim >= objects.max_y + banded.rod_gap + self.SCRAPE
+
+    def test_a_spot_beside_keeps_the_scrape_clear(self) -> None:
+        h2c = plate_for("H2C")
+        settings = TowerSettings(side_scrape=10.0)
+        # Only the left edge has room: 48 mm beside these objects, 50 mm beside the next.
+        tight = Rect(75.0, 20.0, 290.0, 300.0)
+        assert tower_beside(tight, h2c, 20.0) is not None
+        assert tower_beside(tight, h2c, 20.0, settings) is None
+        objects = Rect(80.0, 20.0, 290.0, 300.0)
+        spot = tower_beside(objects, h2c, 20.0, settings)
+        assert spot is not None
+        assert not _tower_on(spot, tower_footprint(h2c, 20.0, settings), objects)
+
+
+def test_the_keep_out_is_rounded_beside_a_corner() -> None:
+    """``compacted_wipe_tower_zone`` and ``compacted_wipe_tower_clearance`` (Bambu Studio
+    v02.08.02.61) grow both outlines round, so a tower off an object's corner keeps the
+    straight-line distance, not the gap on each axis."""
+    tower = tower_footprint(plate_for("H2C"), 20.0, TowerSettings(no_sparse_layers=True))
+    objects = Rect(100.0, 100.0, 140.0, 140.0)
+    # The tower's padded box ends 80 mm short of the objects on both axes: about 113 mm
+    # apart, more than the keep-out, though each axis alone is less.
+    gap = 80.0 + TOWER_PADDING
+    side = tower.size[0]
+    corner = Rect(100.0 - gap - side, 100.0 - gap - side, 100.0 - gap, 100.0 - gap)
+    assert gap < tower.keep_out
+    assert not in_keep_out(corner, objects, tower.keep_out)
+    beside = Rect(100.0 - gap - side, 110.0, 100.0 - gap, 110.0 + side)
+    assert in_keep_out(beside, objects, tower.keep_out)

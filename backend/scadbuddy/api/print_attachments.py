@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Path, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -21,6 +21,7 @@ from scadbuddy.api import media as media_api
 from scadbuddy.api.deps import (
     CatalogueDep,
     PrintLinksDep,
+    SettingsStoreDep,
 )
 from scadbuddy.api.models import require_model_exists
 from scadbuddy.api.operations import (
@@ -34,9 +35,11 @@ from scadbuddy.api.operations import (
 from scadbuddy.api.print_history import PrintAttachment, attachment_view
 from scadbuddy.api.prints import ArchiveIdPath, require_linked_archive
 from scadbuddy.attachments.component import PrintAttachmentsDep
-from scadbuddy.bambuddy.attachments import Attachment
+from scadbuddy.bambuddy.attachments import UNSET, Attachment
+from scadbuddy.bambuddy.client import client_for
+from scadbuddy.bambuddy.component import ArchiveCacheDep
 from scadbuddy.core.problems import ApiError
-from scadbuddy.library.attachment_operations import already_promoted
+from scadbuddy.library.attachment_operations import already_promoted, run_of
 from scadbuddy.library.catalogue import ModelRecord
 from scadbuddy.library.media import (
     MAX_CAPTION_CHARS,
@@ -53,6 +56,8 @@ AttachmentIdPath = Annotated[int, Path(ge=1)]
 ACCEPTED = "a PNG, JPEG or WebP photo, or an MP4 or WebM video"
 #: What a sent file name keeps: its stem's word characters, at most this long.
 MAX_STEM = 80
+#: The ``run_id`` part's cap, in bytes: a bigint's digits.
+MAX_RUN_ID_BYTES = 20
 
 
 class PrintAttachmentUpload(BaseModel):
@@ -60,11 +65,19 @@ class PrintAttachmentUpload(BaseModel):
 
     file: bytes = Field(description=f"The photo or video: {ACCEPTED}")
     caption: str | None = Field(default=None, max_length=MAX_CAPTION_CHARS)
+    run_id: int | None = Field(
+        default=None,
+        description="The print's run it shows (one of `outcome.runs`); left out, the newest",
+    )
 
 
-class AttachmentCaption(BaseModel):
+class PrintAttachmentPatch(BaseModel):
+    """What a PATCH changes: each field sent. A body with neither takes the caption off."""
+
     #: Empty or None takes the caption off.
     caption: str | None = Field(default=None, max_length=MAX_CAPTION_CHARS)
+    #: One of the print's runs (`outcome.runs`), or None for no run (#9558).
+    run_id: int | None = None
 
 
 class AttachmentPromote(BaseModel):
@@ -123,15 +136,18 @@ async def add_attachment(
     idempotency_key: IdempotencyKey = None,
 ) -> PrintAttachment | JSONResponse:
     await _require_print(links, archive_id)
-    received = await media_api.receive_upload(request, catalogue.paths.cache)
+    received = await media_api.receive_upload(
+        request, catalogue.paths.cache, fields={"run_id": MAX_RUN_ID_BYTES}
+    )
     claims = ClaimStore(catalogue.paths.claims)
     held: list[Held] = []
     try:
         upload, caption, poster = media_api._upload_parts(received)
         if poster is not None:
             raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "an attachment takes no poster")
+        run_id = _run_field(received.fields.get("run_id", bytearray()))
         named = received.hashes["file"].hexdigest()
-        body = {
+        body: dict[str, Any] = {
             "archive_id": archive_id,
             "file": named,
             "kind": "photo" if upload.kind == "image" else "video",
@@ -140,6 +156,8 @@ async def add_attachment(
             "size": received.sizes["file"],
             "caption": caption,
         }
+        if run_id is not None:
+            body["run_id"] = run_id
         kind = ops.kinds["print_attachment_add"]
         subject = f"archive:{archive_id}"
         if (
@@ -167,19 +185,40 @@ async def add_attachment(
 @router.patch(
     "/{attachment_id}",
     response_model=PrintAttachment,
-    summary="Caption an attachment",
-    description="Sets the attachment's caption, which ScadBuddy keeps; empty takes it off.",
+    responses={422: {"description": "`run_id` is not one of the print's runs"}},
+    summary="Caption an attachment, or move it to another run",
+    description=(
+        "Sets the attachment's caption, which ScadBuddy keeps (empty takes it off), and the "
+        "run of the print it belongs to (`run_id`, one of `outcome.runs`; null for none). "
+        "Only the fields sent change."
+    ),
 )
 async def caption_attachment(
     archive_id: ArchiveIdPath,
     attachment_id: AttachmentIdPath,
-    body: AttachmentCaption,
+    body: PrintAttachmentPatch,
     links: PrintLinksDep,
     attachments: PrintAttachmentsDep,
+    store: SettingsStoreDep,
+    cache: ArchiveCacheDep,
 ) -> PrintAttachment:
     await _require_print(links, archive_id)
-    changed = await attachments.set_caption(
-        archive_id, attachment_id, (body.caption or "").strip() or None
+    sent = body.model_fields_set
+    if await attachments.get(archive_id, attachment_id) is None:
+        raise _no_attachment(archive_id, attachment_id)
+    if "run_id" in sent and body.run_id is not None:
+        async with client_for(store.load()) as client:
+            await run_of(cache, client, archive_id, body.run_id)
+    # An empty body clears the caption.
+    changed = await attachments.edit(
+        archive_id,
+        attachment_id,
+        caption=(
+            (body.caption or "").strip() or None
+            if "caption" in sent or "run_id" not in sent
+            else UNSET
+        ),
+        run_id=body.run_id if "run_id" in sent else UNSET,
     )
     if changed is None:
         raise _no_attachment(archive_id, attachment_id)
@@ -272,6 +311,18 @@ async def promote_attachment(
         before_start=refuse,
     )
     return operation_answer(result, ModelRecord)
+
+
+def _run_field(raw: bytearray) -> int | None:
+    """The upload's ``run_id`` part: a run's id, or None when it is left out or blank."""
+    try:
+        text = raw.decode("ascii").strip()
+        return int(text) if text else None
+    except ValueError:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "`run_id` is the number of one of the print's runs",
+        ) from None
 
 
 def _no_attachment(archive_id: int, attachment_id: int) -> ApiError:

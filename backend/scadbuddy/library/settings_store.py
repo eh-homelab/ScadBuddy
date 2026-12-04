@@ -177,6 +177,10 @@ RENDER_FIELDS = (
     # The worker runs the per-colour solids: a live setting it applies per job.
     "solid_concurrency",
 )
+#: #9626: the store's caps and a worker's cache cap, which a render worker applies on
+#: each change it reads. Only the value saved in Settings goes to it (`RenderStoreSettings`),
+#: never the API's environment: a worker with none saved keeps its own.
+STORE_CAP_FIELDS = ("store_max_total_bytes", "store_max_count", "worker_cache_max_bytes")
 #: The fields kept in tables of their own rather than as ``settings`` rows.
 OWN_TABLES = frozenset({"model_print_choices", "printer_bed_types", "printer_plates"})
 #: Settings rows #312 retired with the slicer pipeline. A load already ignores them, as
@@ -553,6 +557,13 @@ class StoredSettings(BambuddyIds):
     #: commit (`tools/go/core/internal/fleet/files.go` `UploadSetting`, 409 `uploads-off`
     #: while off), and fleetd reads it at start.
     fleet_session_files_upload: bool = False
+    #: #9617: the retention of the fleet's uploads. Core's sweep deletes whole ended sessions,
+    #: oldest first, whose last upload is older than ``fleet_uploads_max_age_days``, then more
+    #: until they take at most ``fleet_uploads_max_total_bytes``. ``None``: 30 days and 20 GiB;
+    #: ``0`` turns a limit off. Stored only: core reads the rows at each sweep
+    #: (`tools/go/core/internal/fleet/retention.go` `ReadLimits`).
+    fleet_uploads_max_age_days: int | None = None
+    fleet_uploads_max_total_bytes: int | None = None
     #: #9063: whether fleetd captures a config dir's Claude login that is not in the pool,
     #: bound to its machine. Off by default. Stored only: core reads the row on every capture
     #: (`tools/go/core/internal/secrets/fleet_logins.go` `capture`, 409 `capture-off` while
@@ -986,6 +997,10 @@ class SettingsPatch(BaseModel):
     service_credential_retention_days: int | None = Field(default=None, ge=0, le=3650)
     #: #8612: whether fleetd uploads session files; ``null`` puts back the default (off).
     fleet_session_files_upload: bool | None = None
+    #: #9617: the fleet uploads' retention, 0 turning a limit off; ``null`` puts back the
+    #: defaults (30 days, 20 GiB).
+    fleet_uploads_max_age_days: int | None = Field(default=None, ge=0, le=3650)
+    fleet_uploads_max_total_bytes: int | None = Field(default=None, ge=0, le=1 << 50)
     #: #9063: whether fleetd captures machines' logins; ``null`` puts back the default (off).
     fleet_capture_logins: bool | None = None
     #: #8450: whether every person may forget any fleet machine; ``null`` puts back the default.
@@ -1146,6 +1161,7 @@ class SettingsPatch(BaseModel):
     filament_tag_format: Literal["openspool", "opentag3d"] | None = None
     log_level: str | None = None
     temporal_ui_url: str | None = None
+    trace_url_template: str | None = None
 
     #: Where blobs live (spec 2026-09-27 §6.2) and the store's caps: read at start, so a
     #: change applies at the next one; a reset puts one back on the deployment's value.
@@ -2207,6 +2223,11 @@ class RenderStoreSettings(BaseModel):
     #: The per-job colour slots in effect: the Settings page's, else the environment's;
     #: 0 derives them from the worker's CPUs (`Config.solid_slots`).
     solid_concurrency: int = 0
+    #: #9626: `STORE_CAP_FIELDS` as saved in Settings; None where none is saved (or a
+    #: saved one is refused), and the process keeps its own environment's.
+    store_max_total_bytes: int | None = None
+    store_max_count: int | None = None
+    worker_cache_max_bytes: int | None = None
 
 
 def load_render_store_settings(
@@ -2220,13 +2241,15 @@ def load_render_store_settings(
     with pool.connection() as conn:
         rows = conn.execute(
             "SELECT name, value FROM render_settings WHERE name = ANY(%s)",
-            (list(RENDER_FIELDS),),
+            ([*RENDER_FIELDS, *STORE_CAP_FIELDS],),
         ).fetchall()
+    saved = _opened(kek, {row["name"]: row["value"] for row in rows})
+    caps = {name: _saved_cap(name, saved.pop(name, None)) for name in STORE_CAP_FIELDS}
     values: dict[str, Any] = {
         name: getattr(defaults, name) for name in ENV_SEEDED if name in RENDER_FIELDS
     }
     # A JSON null is a field cleared in Settings: it beats the environment's seed.
-    values.update(_opened(kek, {row["name"]: row["value"] for row in rows}))
+    values.update(saved)
     stored = StoredSettings.model_validate(values)
     return RenderStoreSettings(
         store_backend=stored.store_backend,
@@ -2235,7 +2258,20 @@ def load_render_store_settings(
         library_folder_id=stored.library_folder_id,
         s3=stored.s3_settings(),
         solid_concurrency=_solid_concurrency(values, defaults),
+        store_max_total_bytes=caps["store_max_total_bytes"],
+        store_max_count=caps["store_max_count"],
+        worker_cache_max_bytes=caps["worker_cache_max_bytes"],
     )
+
+
+def _saved_cap(name: str, value: Any) -> int | None:
+    """A saved cap, checked as the API checks it; None for none saved or a refused one."""
+    if value is None:
+        return None
+    try:
+        return int(check_value(name, value))
+    except ValueError:
+        return None
 
 
 def _solid_concurrency(values: Mapping[str, Any], defaults: Settings) -> int:
@@ -2248,14 +2284,27 @@ def _solid_concurrency(values: Mapping[str, Any], defaults: Settings) -> int:
     return int(value)
 
 
-def front_door_settings(store: SettingsStore) -> FrontDoorSettings:
+def front_door_settings(store: SettingsStore, *, fresh: bool = False) -> FrontDoorSettings:
     """The settings `auth/front_door.py` `FrontDoor` reads (#9444), from the cache while
-    the store follows its listener."""
-    people: list[str] | None = store.get(FRONT_DOOR_PEOPLE)
+    the store follows its listener. ``fresh`` reads the rows in one query, past the cache:
+    another replica's change can reach this process's event bus before the NOTIFY that
+    drops the cache (#9477)."""
+    names = (
+        FRONT_DOOR_IDENTITY,
+        FRONT_DOOR_ISSUER,
+        FRONT_DOOR_AUDIENCE,
+        FRONT_DOOR_JWKS_URL,
+        FRONT_DOOR_PEOPLE,
+    )
+    if fresh:
+        read = store.read([setting.name for setting in names])
+        enabled, issuer, audience, jwks_url, people = (read[s.name] for s in names)
+    else:
+        enabled, issuer, audience, jwks_url, people = (store.get(s) for s in names)
     return FrontDoorSettings(
-        enabled=store.get(FRONT_DOOR_IDENTITY),
-        issuer=store.get(FRONT_DOOR_ISSUER),
-        audience=store.get(FRONT_DOOR_AUDIENCE),
-        jwks_url=store.get(FRONT_DOOR_JWKS_URL),
+        enabled=bool(enabled),
+        issuer=issuer,
+        audience=audience,
+        jwks_url=jwks_url,
         people=tuple(people or ()),
     )

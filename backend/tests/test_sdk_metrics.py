@@ -233,6 +233,8 @@ def test_an_exporter_list_that_names_otlp_exports(monkeypatch: pytest.MonkeyPatc
     [
         ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "not a url"),
         ("OTEL_METRIC_EXPORT_INTERVAL", "soon"),
+        ("OTEL_METRIC_EXPORT_INTERVAL", "-5"),
+        ("OTEL_METRIC_EXPORT_INTERVAL", "0"),
     ],
 )
 def test_an_unusable_variable_leaves_the_worker_without_sdk_metrics(
@@ -276,3 +278,14 @@ async def test_a_worker_exports_only_from_a_client_it_connected(
     assert await worker_module._own_client(settings, None, service) is own
     assert runtimes == [built]
     assert named == [service]
+
+
+@pytest.mark.parametrize("value", ["-5", "0"])
+def test_an_interval_below_one_millisecond_is_refused(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9475: a zero or negative period would reach the core, which may not raise a ValueError."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
+    monkeypatch.setenv("OTEL_METRIC_EXPORT_INTERVAL", value)
+    with pytest.raises(ValueError, match=f"OTEL_METRIC_EXPORT_INTERVAL={value!r}"):
+        metrics_config()

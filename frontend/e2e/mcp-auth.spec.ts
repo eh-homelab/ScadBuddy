@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-// Settings → MCP access → Auth mode (#251), against the msw stand-in for the agent
+// Settings › Access & security › MCP access › Auth mode (#251), against the msw stand-in for the agent
 // service's /api/v1/ai/mcp/auth (src/mocks/features/mcpTokens.ts).
 
 test.describe('Auth mode (MCP access)', () => {
@@ -12,7 +12,7 @@ test.describe('Auth mode (MCP access)', () => {
   test('turning authentication off takes a confirmation, then warns in both sections', async ({
     page,
   }) => {
-    await page.goto('/settings/mcp')
+    await page.goto('/settings/access/mcp')
     const auth = page.getByRole('region', { name: 'MCP authentication' })
     const tokens = page.getByRole('region', { name: 'MCP access tokens' })
     await expect(auth.getByRole('radio', { name: /Require an access token/ })).toBeChecked()
@@ -43,7 +43,7 @@ test.describe('Auth mode (MCP access)', () => {
     await expect(page.getByTestId('mcp-auth-banner')).toContainText('with read and write access')
     await page.keyboard.press('Control+Backquote')
     await expect(panel.getByTestId('mcp-auth-banner')).toContainText('MCP authentication is off')
-    await expect(panel.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings/mcp#mcp-auth-mode')
+    await expect(panel.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings/access/mcp#mcp-auth-mode')
     await page.keyboard.press('Escape')
     await expect(panel).toBeHidden()
 

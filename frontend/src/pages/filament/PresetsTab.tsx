@@ -1,10 +1,14 @@
 import { XIcon } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
 import { listTypes } from '../../api/filament'
 import { listPresets, mirrorPreset, type PresetMirror, type PresetRow, type PresetSource } from '../../api/filamentPresets'
-import { FilamentSearchBox } from '../../components/filament/FilamentSearchBox'
+import { ScanQueryBox } from '../../components/filament/ScanQueryBox'
+import { fixed, withCurrent } from '../../components/search/fields'
+import type { QueryField } from '../../components/search/QueryBox'
+import { useQueryText } from '../../components/search/useQueryText'
+import { readQueryText, writeQueryText } from '../../lib/queryTokens'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -29,6 +33,9 @@ const MIRROR_HINT: Record<PresetMirror, string> = {
 }
 
 const message = (cause: unknown) => (cause instanceof ApiError ? cause.detail : 'The presets could not be loaded. Try again.')
+
+/** The query box's keys (#9487): the preset's source and its type, by the type's code. */
+const PRESET_KEYS = new Set(['source', 'type'])
 
 /** The first 8 characters of an id: the name of a type whose code is not loaded. */
 const shortId = (id: string) => id.slice(0, 8)
@@ -97,6 +104,32 @@ export function PresetsTab() {
     setParams(next, { replace: true })
   }
 
+  // The type is named by its code in the box, by its id while the codes are not loaded.
+  const typeText = typeId ? (typeCodes.get(typeId) ?? typeId) : ''
+  const box = useQueryText(params.toString(), writeQueryText([['source', source ?? ''], ['type', typeText]], search, PRESET_KEYS))
+  // Memoized: the box re-reads an open list when its fields change identity.
+  const fields = useMemo<QueryField[]>(
+    () => [
+      { key: 'source', label: 'Source', values: fixed(SOURCES.map((one) => ({ value: one.id, label: one.label }))) },
+      { key: 'type', label: 'Type', values: fixed(withCurrent([...typeCodes.values()].map((code) => ({ value: code, label: code })), typeText)) },
+    ],
+    [typeCodes, typeText],
+  )
+  /** The box's text as the URL's `q`, `source` and `type_id`; a value it does not know (a half-typed one) filters nothing. */
+  const onText = (text: string) => {
+    const { values, free } = readQueryText(text, PRESET_KEYS)
+    const typedSource = values.get('source')?.at(-1) ?? ''
+    const typedType = values.get('type')?.at(-1) ?? ''
+    const next = new URLSearchParams(params)
+    const put = (key: string, value: string) => (value ? next.set(key, value) : next.delete(key))
+    put('q', free.trim())
+    put('source', SOURCES.some((one) => one.id === typedSource) ? typedSource : '')
+    const typed = typedType === typeText ? typeId : ([...typeCodes].find(([, code]) => code === typedType)?.[0] ?? (typeCodes.has(typedType) ? typedType : ''))
+    put('type_id', typed ?? '')
+    box.typed(text, next.toString())
+    setParams(next, { replace: true })
+  }
+
   const sendAgain = async (row: PresetRow) => {
     setSending(row.id)
     setNotice(null)
@@ -131,27 +164,26 @@ export function PresetsTab() {
       </div>
     )
   }
-  if (!rows) return <p className="text-[13px] text-muted-foreground">Loading presets…</p>
+  // The box stays in its place while a new type's list loads, so a pick in it keeps the caret.
+  const searchRow = (
+    <div className="flex flex-wrap items-center gap-3">
+      <ScanQueryBox label="Search presets" placeholder="Search: name, printer, material, or key:value" value={box.text} fields={fields} onChange={onText} className="w-full sm:w-96" />
+    </div>
+  )
+  if (!rows)
+    return (
+      <section aria-label="Presets" className="flex flex-col gap-2">
+        {searchRow}
+        <p className="text-[13px] text-muted-foreground">Loading presets…</p>
+      </section>
+    )
   if (!served) return <p className="text-[13px] text-muted-foreground">Presets are not on yet on this server.</p>
 
   const needle = search.trim().toLowerCase()
   const shown = rows.filter((row) => (!source || row.source === source) && (!needle || searchDoc(row).includes(needle)))
   return (
     <section aria-label="Presets" className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-3">
-        <FilamentSearchBox label="Search presets" placeholder="Search: name, printer, material  /" value={search} onChange={(text) => setParam('q', text || null)} className="w-full sm:w-80" />
-        <div role="group" aria-label="Source" className="flex flex-wrap items-center gap-1">
-          <Button type="button" variant={source ? 'outline' : 'secondary'} size="sm" aria-pressed={!source} onClick={() => setParam('source', null)}>
-            All
-          </Button>
-          {SOURCES.map((one) => (
-            <Button key={one.id} type="button" variant={source === one.id ? 'secondary' : 'outline'} size="sm" aria-pressed={source === one.id} onClick={() => setParam('source', one.id)}>
-              {one.label}
-            </Button>
-          ))}
-        </div>
-        {typeChip}
-      </div>
+      {searchRow}
       {notice && (
         <p role={notice.warn ? 'alert' : 'status'} className={cn('text-[13px]', notice.warn ? 'text-warn' : 'text-muted-foreground')}>
           {notice.text}

@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import { listCatalog, listTypes } from '../../api/filament'
 import { T } from '../../mocks/features/filament/seed'
@@ -160,11 +160,40 @@ describe('FilamentsEditor (#4250)', () => {
     await user.click(await screen.findByRole('button', { name: 'Import from spools' }))
     const status = await screen.findByRole('status', { name: 'Spool import' })
     expect(status).toHaveTextContent('Bambu Lab PLA Basic Hot Pink: added at 15.91 per kg')
-    expect(status).toHaveTextContent('Mistletoe Green: skipped, none of its spools, their type or the default cost gives a price')
+    expect(status).toHaveTextContent('Mistletoe Green: skipped, neither its spools, its types nor the default cost gives a price')
     expect(status).toHaveTextContent('Costs by the newest spool')
-    expect(status).not.toHaveTextContent('Inland')
+    // #9301: a priced type whose spools are all archived gets its row from the type pass.
+    expect(status).toHaveTextContent('Inland PLA Black: added at 14 per kg')
     await within(screen.getByRole('table', { name: 'Filaments' })).findByText(/Hot Pink/)
     expect((await api.priceBook()).filaments.find((f) => f.colour_name === 'Hot Pink')?.colour).toBe('#F5547C')
+  })
+
+  it('lists type-only import rows without a duplicate key', async () => {
+    const typeRow = (id: string, name: string) => ({
+      action: 'created' as const,
+      material: 'PLA',
+      colour_name: name,
+      colour: '#112233',
+      alpha: 255,
+      extra_colours: [],
+      spool_ids: [],
+      type_ids: [id],
+      cost_per_kg: '20',
+    })
+    server.use(
+      http.post('/api/v1/orders/price-book/import-spools', () =>
+        HttpResponse.json({ method: 'newest', rows: [typeRow('t1', 'Alpha'), typeRow('t2', 'Beta')] }),
+      ),
+    )
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { user } = renderPage(<FilamentsEditor />)
+    await screen.findByRole('table', { name: 'Filaments' })
+    await user.click(await screen.findByRole('button', { name: 'Import from spools' }))
+    const status = await screen.findByRole('status', { name: 'Spool import' })
+    expect(status).toHaveTextContent('Alpha')
+    expect(status).toHaveTextContent('Beta')
+    expect(errors.mock.calls.filter((call) => String(call[0]).includes('same key'))).toEqual([])
+    errors.mockRestore()
   })
 
   // #6136 — each density says where it came from; a filament added by hand takes its

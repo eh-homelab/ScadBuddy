@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, LiteralString, cast
@@ -15,10 +17,15 @@ import respx
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
+from temporalio.client import WorkflowHandle
+from temporalio.exceptions import ApplicationError
+from temporalio.service import RPCError, RPCStatusCode
 
 from scadbuddy import main
 from scadbuddy.api import library_print, print_batches
-from scadbuddy.api.operations import STILL_ACCEPTING_PROBLEM
+from scadbuddy.api.accepted_fixes import Fixes
+from scadbuddy.api.operations import STILL_ACCEPTING_PROBLEM, TEMPORAL_UNAVAILABLE_PROBLEM
+from scadbuddy.api.print_batch_activities import print_batch_activities
 from scadbuddy.api.print_batches import batch_request_id
 from scadbuddy.api.printing import STILL_CHECKING_DETAIL, _answered
 from scadbuddy.bambuddy.print_run import (
@@ -28,7 +35,16 @@ from scadbuddy.bambuddy.print_run import (
     _named_printer,
 )
 from scadbuddy.bambuddy.runs import PrintRunError, PrintRunStore
+from scadbuddy.batches import queue
 from scadbuddy.batches.component import PRINT_BATCHES
+from scadbuddy.batches.queue import (
+    FILE_ACTIVITY,
+    FINISH_ACTIVITY,
+    INVALID_INPUT,
+    PLAN_ACTIVITY,
+    queue_state,
+    start_queue,
+)
 from scadbuddy.batches.store import (
     BatchChoice,
     BatchItem,
@@ -88,6 +104,33 @@ def choose(client: TestClient, batch_id: str, position: int, **choice: object) -
     response = client.put(f"{BATCHES}/{batch_id}/items/{position}", json=choice)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+#: How long a test waits for Queue all's workflow to end.
+QUEUE_WAIT_S = 60.0
+
+
+def settled(client: TestClient, batch_id: str) -> Any:
+    """The batch once its Queue all's workflow has ended (#9479), read as the dialog reads
+    it until ``queueing`` is false."""
+    deadline = time.monotonic() + QUEUE_WAIT_S
+    while True:
+        read = client.get(f"{BATCHES}/{batch_id}")
+        assert read.status_code == 200, read.text
+        if not read.json()["queueing"]:
+            return read.json()
+        if time.monotonic() > deadline:
+            pytest.fail(f"Queue all of batch {batch_id} still runs after {QUEUE_WAIT_S} s")
+        time.sleep(0.1)
+
+
+def queue_all(client: TestClient, batch_id: str, *, status: int = 202) -> Any:
+    """Queue all, then the batch once its workflow has ended. ``status`` is the POST's: 202
+    when it starts the workflow, 200 when every kept file had started already."""
+    response = client.post(f"{BATCHES}/{batch_id}/queue")
+    assert response.status_code == status, response.text
+    assert response.json()["queueing"] is (status == 202)
+    return settled(client, batch_id)
 
 
 def test_a_batch_keeps_its_step_and_choices_for_a_reload(client: TestClient) -> None:
@@ -163,10 +206,8 @@ def test_queue_all_runs_each_chosen_file_and_reports_each(client: TestClient) ->
     choose(client, batch["id"], 4, request=SLICED_RUN, removed=True)
     choose(client, batch["id"], 5, request=SLICED_RUN)
 
-    response = client.post(f"{BATCHES}/{batch['id']}/queue")
+    done = queue_all(client, batch["id"])
 
-    assert response.status_code == 200, response.text
-    done = response.json()
     # A file refused and one unchosen: open still, so they can be fixed and sent again.
     assert done["status"] == "open"
     outcomes = [item["outcome"] for item in done["items"]]
@@ -195,13 +236,9 @@ def test_queue_all_runs_each_chosen_file_and_reports_each(client: TestClient) ->
 
 
 @respx.mock
-def test_queue_all_answers_in_time_and_is_followed_from_where_it_stopped(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#2951: one request starts files only while it can still answer in time, then says
-    where to go on from; the follow-up starts the rest and never re-sends a file it
-    refused earlier in the same Queue all. With no time left, each request starts one."""
-    monkeypatch.setattr(print_batches, "QUEUE_BUDGET_S", 0.0)
+def test_a_refused_file_never_stops_the_files_after_it(client: TestClient) -> None:
+    """#9479: Queue all's workflow sends each kept file in order; a file refused in the
+    middle is recorded, and the files after it still start. It is sent once."""
     configure(client)
     sliced_file(104)
     sliced_file(105)
@@ -211,101 +248,202 @@ def test_queue_all_answers_in_time_and_is_followed_from_where_it_stopped(
     batch = new_batch(client, 104, 109, 105)
     for position in range(3):
         choose(client, batch["id"], position, request=SLICED_RUN)
-    queue = f"{BATCHES}/{batch['id']}/queue"
 
-    first = client.post(queue)
-    assert first.status_code == 202, first.text
-    assert first.json()["next_position"] == 1
-    assert [i["outcome"] and i["outcome"]["status"] for i in first.json()["batch"]["items"]] == [
-        "started",
-        None,
-        None,
-    ]
-    second = client.post(queue, params={"from_position": 1})
-    assert second.status_code == 202, second.text
-    assert second.json()["next_position"] == 2
-    refused_reads = gone.call_count
-    last = client.post(queue, params={"from_position": 2})
+    done = queue_all(client, batch["id"])
 
-    assert last.status_code == 200, last.text
-    done = last.json()
     assert [i["outcome"]["status"] for i in done["items"]] == ["started", "refused", "started"]
     assert done["status"] == "open"  # the refused file can be edited and sent again
-    assert gone.call_count == refused_reads  # not sent twice in the one Queue all
+    refused_reads = gone.call_count
     for n in (0, 2):
         assert follow_run(client, done["items"][n]["outcome"]["run_id"])["status"] == "succeeded"
     assert queued.call_count == 2
-    assert client.post(queue, params={"from_position": -1}).status_code == 422
+    assert gone.call_count == refused_reads
 
 
-@pytest.mark.parametrize(
-    ("took", "budget", "next_position"),
-    [
-        # Each start takes 8 s, reckoned at 10: after two (16 s) a third would end at 26.
-        pytest.param(8.0, 25.0, 2, id="two-fit"),
-        # A start that took 20 s (a download first) is what the next is reckoned at:
-        # 20 + 20 > 35, though 20 + ACCEPT_BUDGET would fit.
-        pytest.param(20.0, 35.0, 1, id="a-slow-start-is-measured"),
-    ],
-)
 @respx.mock
-def test_queue_all_reckons_each_start_at_the_slowest_so_far(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-    took: float,
-    budget: float,
-    next_position: int,
-) -> None:
-    """#2718 review: a file is started only while ``ACCEPT_BUDGET``, or the slowest start
-    so far when one took longer, still fits in ``QUEUE_BUDGET_S``."""
-    clock = [0.0]
-    monkeypatch.setattr(print_batches, "time", type("Clock", (), {"monotonic": lambda: clock[0]}))
-    monkeypatch.setattr(print_batches, "ACCEPT_BUDGET", 10.0)
-    monkeypatch.setattr(print_batches, "QUEUE_BUDGET_S", budget)
-    real = library_print.start_library_run
-
-    async def timed(*args: Any, **kwargs: Any) -> Any:
-        clock[0] += took
-        return await real(*args, **kwargs)
-
-    monkeypatch.setattr(print_batches, "start_library_run", timed)
+def test_queue_all_remembers_each_started_files_choices_and_plate(client: TestClient) -> None:
+    """#9520: a started file's step choices (`remember`) are remembered for the file, and its
+    printer keeps the plate of the last file started on it, as a print remembers them. A
+    refused file, and a file chosen with nothing to remember, remember nothing."""
     configure(client)
-    for file_id in (104, 105, 106):
-        sliced_file(file_id)
+    sliced_file(104)
+    sliced_file(105)
+    respx.get(f"{API}/library/files/109").mock(return_value=httpx.Response(404))
     run_routes()
     queue_route()
-    batch = new_batch(client, 104, 105, 106)
-    for position in range(3):
-        choose(client, batch["id"], position, request=SLICED_RUN)
+    batch = new_batch(client, 104, 109, 105)
+    remember = {"tier": "fine", "process_name": "0.12mm Fine @BBL X1C"}
 
-    first = client.post(f"{BATCHES}/{batch['id']}/queue")
+    def plate(bed_type: str) -> dict[str, Any]:
+        choices = cast(dict[str, Any], SLICED_RUN["choices"])
+        return {**SLICED_RUN, "choices": {**choices, "bed_type": bed_type}}
 
-    assert first.status_code == 202, first.text
-    assert first.json()["next_position"] == next_position
+    choose(client, batch["id"], 0, request=plate("Cool Plate"), remember=remember)
+    choose(client, batch["id"], 1, request=plate("Cool Plate"), remember=remember)
+    choose(client, batch["id"], 2, request=plate("Engineering Plate"))
+    store = _state(client).settings_store
+    assert store.library_choices(104).tier is None  # nothing until the file starts
+
+    done = queue_all(client, batch["id"])
+
+    assert [i["outcome"]["status"] for i in done["items"]] == ["started", "refused", "started"]
+    assert store.library_choices(104).tier == "fine"
+    assert store.library_choices(104).process_name == "0.12mm Fine @BBL X1C"
+    assert store.library_choices(109).tier is None
+    assert store.library_choices(105).tier is None
+    assert store.load().bed_type_of(bambuddy_printer_id=1) == "Engineering Plate"
+
+
+def _gated_starts(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, list[int]]:
+    """Each file's start waits for the returned gate, and records its file id first."""
+    gate = threading.Event()
+    started: list[int] = []
+    real = library_print.start_library_run
+
+    async def gated(file_id: int, request: PrintRunRequest, **rest: Any) -> Any:
+        started.append(file_id)
+        await asyncio.to_thread(gate.wait, QUEUE_WAIT_S)
+        return await real(file_id, request, **rest)
+
+    monkeypatch.setattr(print_batches, "start_library_run", gated)
+    return gate, started
 
 
 @respx.mock
-def test_an_unchosen_file_costs_no_time_against_queue_all(
+def test_queue_all_answers_once_its_workflow_starts_and_the_files_go_on_after(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#2718 review: a file with no choices starts nothing, so with no time left the one
-    request still records it and starts the chosen file after it."""
-    monkeypatch.setattr(print_batches, "QUEUE_BUDGET_S", 0.0)
+    """#9479: Queue all no longer sends the files inside the request. It answers 202 once
+    the workflow has started, and the batch says it is queueing while the files go out."""
+    gate, started = _gated_starts(monkeypatch)
+    configure(client)
+    sliced_file(104)
+    sliced_file(105)
+    run_routes()
+    queued = queue_route()
+    batch = new_batch(client, 104, 105)
+    for position in range(2):
+        choose(client, batch["id"], position, request=SLICED_RUN)
+
+    response = client.post(f"{BATCHES}/{batch['id']}/queue")
+
+    assert response.status_code == 202, response.text
+    assert response.json()["queueing"] is True
+    assert response.json()["status"] == "open"
+    assert client.get(f"{BATCHES}/{batch['id']}").json()["queueing"] is True
+    gate.set()
+    done = settled(client, batch["id"])
+    assert [i["outcome"]["status"] for i in done["items"]] == ["started", "started"]
+    assert done["status"] == "queued"
+    assert started == [104, 105]
+    for item in done["items"]:
+        follow_run(client, item["outcome"]["run_id"])
+    assert queued.call_count == 2
+
+
+@respx.mock
+def test_queue_all_sent_again_while_it_runs_joins_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9479: a second Queue all (a reload, a second press) while the workflow runs joins
+    that run: each file is started once."""
+    gate, started = _gated_starts(monkeypatch)
+    configure(client)
+    sliced_file(104)
+    sliced_file(105)
+    run_routes()
+    queued = queue_route()
+    batch = new_batch(client, 104, 105)
+    for position in range(2):
+        choose(client, batch["id"], position, request=SLICED_RUN)
+    assert client.post(f"{BATCHES}/{batch['id']}/queue").status_code == 202
+
+    again = client.post(f"{BATCHES}/{batch['id']}/queue")
+
+    assert again.status_code == 202, again.text
+    gate.set()
+    done = settled(client, batch["id"])
+    assert started == [104, 105]
+    assert done["status"] == "queued"
+    for item in done["items"]:
+        follow_run(client, item["outcome"]["run_id"])
+    assert queued.call_count == 2
+
+
+@respx.mock
+def test_a_steps_accepted_fixes_are_applied_as_a_single_prints(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9479: a step's saved request carries its ``accepted_fixes``; Queue all checks and
+    applies them for that file, as ``POST /print/library/{id}/run`` does, rather than
+    refusing them (422)."""
+    amended: list[tuple[int, list[str]]] = []
+
+    def for_library(self: Fixes, file_id: int) -> Any:
+        async def amend(request: PrintRunRequest) -> PrintRunRequest:
+            amended.append((file_id, list(request.accepted_fixes)))
+            return request
+
+        return amend
+
+    monkeypatch.setattr(Fixes, "for_library", for_library)
     configure(client)
     sliced_file(104)
     run_routes()
     queue_route()
-    batch = new_batch(client, 105, 106, 104)
-    choose(client, batch["id"], 2, request=SLICED_RUN)
+    batch = new_batch(client, 104)
+    fix = "a" * 32
+    choose(client, batch["id"], 0, request={**SLICED_RUN, "accepted_fixes": [fix]})
 
-    done = client.post(f"{BATCHES}/{batch['id']}/queue")
+    done = queue_all(client, batch["id"])
 
-    assert done.status_code == 200, done.text
-    assert [i["outcome"]["status"] for i in done.json()["items"]] == [
-        "unchosen",
-        "unchosen",
-        "started",
-    ]
+    assert done["items"][0]["outcome"]["status"] == "started", done["items"][0]
+    assert amended == [(104, [fix])]
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
+
+
+def test_queue_all_with_temporal_out_of_reach_is_a_503(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9479: a workflow that could not be started is said, to press again; nothing was
+    marked pending."""
+
+    async def down(*_: Any, **__: Any) -> None:
+        raise RPCError("unavailable", RPCStatusCode.UNAVAILABLE, b"")
+
+    monkeypatch.setattr(print_batches, "start_queue", down)
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+
+    response = client.post(f"{BATCHES}/{batch['id']}/queue")
+
+    assert response.status_code == 503, response.text
+    assert response.json()["type"] == TEMPORAL_UNAVAILABLE_PROBLEM
+    assert client.get(f"{BATCHES}/{batch['id']}").json()["items"][0]["outcome"] is None
+
+
+@pytest.mark.parametrize(
+    ("name", "raw"),
+    [
+        (PLAN_ACTIVITY, {}),
+        (PLAN_ACTIVITY, "b1"),
+        (FILE_ACTIVITY, {"batch_id": "b1"}),
+        (FILE_ACTIVITY, {"batch_id": "b1", "position": -1}),
+        (FILE_ACTIVITY, {"batch_id": "b1", "position": True}),
+        (FINISH_ACTIVITY, {"batch_id": ""}),
+    ],
+)
+async def test_a_step_refuses_an_input_no_retry_mends(name: str, raw: object) -> None:
+    """Go's workflow sends JSON objects; one that names no batch or position is a
+    non-retryable ``invalid_input``, before any state is read."""
+
+    def no_state() -> Any:
+        raise AssertionError("state read for a bad input")
+
+    [step] = [a for a in print_batch_activities(no_state) if a.__name__ == name]
+    with pytest.raises(ApplicationError) as raised:
+        await step(raw)
+    assert (raised.value.type, raised.value.non_retryable) == (INVALID_INPUT, True)
 
 
 @respx.mock
@@ -318,10 +456,11 @@ def test_queue_all_sent_again_queues_nothing_twice(client: TestClient) -> None:
     queued = queue_route()
     batch = new_batch(client, 104)
     choose(client, batch["id"], 0, request=SLICED_RUN)
-    first = client.post(f"{BATCHES}/{batch['id']}/queue").json()
+    first = queue_all(client, batch["id"])
     follow_run(client, first["items"][0]["outcome"]["run_id"])
 
-    again = client.post(f"{BATCHES}/{batch['id']}/queue").json()
+    # Every kept file has started: answered at once, with no workflow.
+    again = queue_all(client, batch["id"], status=200)
 
     assert again["items"][0]["outcome"] == first["items"][0]["outcome"]
     assert queued.call_count == 1
@@ -354,14 +493,14 @@ def test_still_checking_is_pending_and_queue_all_follows_the_same_run(
 
     monkeypatch.setattr(print_batches, "start_library_run", still_checking_once)
 
-    first = client.post(f"{BATCHES}/{batch['id']}/queue").json()
+    first = queue_all(client, batch["id"])
 
     assert first["status"] == "open"
     assert first["items"][0]["outcome"]["status"] == "pending"
     # Pending may be running: its choices cannot change into a second print.
     assert client.put(f"{BATCHES}/{batch['id']}/items/0", json={}).status_code == 409
 
-    again = client.post(f"{BATCHES}/{batch['id']}/queue").json()
+    again = queue_all(client, batch["id"])
 
     assert again["items"][0]["outcome"]["status"] == "started"
     assert again["status"] == "queued"
@@ -499,13 +638,12 @@ def test_a_file_that_fails_to_start_twice_is_refused_so_it_can_be_left(
     configure(client)
     batch = new_batch(client, 104)
     choose(client, batch["id"], 0, request=SLICED_RUN)
-    queue = f"{BATCHES}/{batch['id']}/queue"
 
-    first = client.post(queue).json()["items"][0]["outcome"]
+    first = queue_all(client, batch["id"])["items"][0]["outcome"]
     assert first["status"] == "pending"
     assert client.put(f"{BATCHES}/{batch['id']}/items/0", json={"skipped": True}).status_code == 409
 
-    again = client.post(queue).json()["items"][0]["outcome"]
+    again = queue_all(client, batch["id"])["items"][0]["outcome"]
 
     assert again["status"] == "refused"
     assert client.put(f"{BATCHES}/{batch['id']}/items/0", json={"skipped": True}).status_code == 200
@@ -526,7 +664,7 @@ def test_a_start_that_answers_a_follow_is_a_refusal_not_an_outage(
     batch = new_batch(client, 104)
     choose(client, batch["id"], 0, request=SLICED_RUN)
 
-    outcome = client.post(f"{BATCHES}/{batch['id']}/queue").json()["items"][0]["outcome"]
+    outcome = queue_all(client, batch["id"])["items"][0]["outcome"]
 
     assert outcome["status"] == "refused"
     assert outcome["detail"] == print_batches.NOT_A_RUN
@@ -577,8 +715,7 @@ def test_a_queued_batchs_step_no_longer_moves(client: TestClient) -> None:
     queue_route()
     batch = new_batch(client, 104)
     choose(client, batch["id"], 0, request=SLICED_RUN)
-    queued = client.post(f"{BATCHES}/{batch['id']}/queue").json()
-    assert queued["status"] == "queued"
+    assert queue_all(client, batch["id"])["status"] == "queued"
 
     moved = client.put(f"{BATCHES}/{batch['id']}/step", json={"step": 0})
 
@@ -640,6 +777,92 @@ async def test_a_batch_following_a_pending_file_cannot_be_deleted(client: TestCl
     await store.record_outcome(batch["id"], 0, BatchOutcome(status="refused", detail="no"))
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 404
+
+
+@respx.mock
+def test_a_batch_whose_queue_all_runs_cannot_be_deleted(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9573: between two files no file is pending, but the workflow still has files to
+    send. A delete then would leave them unsent with no error: it is refused until the
+    workflow ends."""
+    gate, _started = _gated_starts(monkeypatch)
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    assert client.post(f"{BATCHES}/{batch['id']}/queue").status_code == 202
+
+    refused = client.delete(f"{BATCHES}/{batch['id']}")
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["type"] == print_batches.QUEUE_RUNNING_PROBLEM
+    gate.set()
+    done = settled(client, batch["id"])
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+
+
+def test_a_batch_whose_queue_all_temporal_cannot_describe_is_kept(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9573: when Temporal does not answer, the batch's Queue all may still run, so the
+    delete is refused and the read says it is queueing, so the dialog keeps following.
+    The real ``queue_state`` reads a describe that hangs past its bound (#9737)."""
+    batch = new_batch(client, 104)
+    monkeypatch.setattr(queue, "READ_TIMEOUT_S", 0.3)
+    real = WorkflowHandle.describe
+
+    async def hangs(*_: Any, **__: Any) -> Any:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(WorkflowHandle, "describe", hangs)
+
+    refused = client.delete(f"{BATCHES}/{batch['id']}")
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["type"] == print_batches.QUEUE_UNKNOWN_PROBLEM
+    assert client.get(f"{BATCHES}/{batch['id']}").json()["queueing"] is True
+    monkeypatch.setattr(WorkflowHandle, "describe", real)
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+
+
+def test_a_queue_all_sent_during_a_deletes_check_starts_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9737: a Queue all that lands after the delete has read Temporal, and before it
+    deletes, waits for the delete, then finds no batch: no workflow starts on a batch
+    that is gone."""
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    starts: list[str] = []
+    real_start = start_queue
+
+    async def counted(_client: Any, batch_id: str, **rest: Any) -> None:
+        starts.append(batch_id)
+        await real_start(_client, batch_id, **rest)
+
+    monkeypatch.setattr(print_batches, "start_queue", counted)
+    answers: list[httpx.Response] = []
+    sender = threading.Thread(
+        target=lambda: answers.append(client.post(f"{BATCHES}/{batch['id']}/queue"))
+    )
+
+    async def then_queue_all(*args: Any) -> bool | None:
+        state = await queue_state(*args)
+        sender.start()
+        # Long enough for the Queue all to start, were it not held back.
+        await asyncio.to_thread(sender.join, 2.0)
+        return state
+
+    monkeypatch.setattr(print_batches, "queue_state", then_queue_all)
+
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+    sender.join(QUEUE_WAIT_S)
+    assert [answer.status_code for answer in answers] == [404], [a.text for a in answers]
+    assert starts == []
 
 
 async def test_the_pending_batches_are_read_together(
@@ -771,7 +994,7 @@ def test_a_run_that_failed_after_the_202_can_be_edited_and_sent_again_as_a_new_r
         return await real(file_id, request, **rest)
 
     monkeypatch.setattr(print_batches, "start_library_run", recorded)
-    first = client.post(f"{BATCHES}/{batch['id']}/queue").json()
+    first = queue_all(client, batch["id"])
     run_id = first["items"][0]["outcome"]["run_id"]
     follow_run(client, run_id)
     _fail_run(client, run_id, may_have_queued=False)
@@ -784,7 +1007,7 @@ def test_a_run_that_failed_after_the_202_can_be_edited_and_sent_again_as_a_new_r
     # Editable, as a refusal is.
     choose(client, batch["id"], 0, request=SLICED_RUN)
 
-    again = client.post(f"{BATCHES}/{batch['id']}/queue").json()
+    again = queue_all(client, batch["id"])
 
     retried = again["items"][0]["outcome"]
     assert retried["status"] == "started" and retried["run_id"] != run_id
@@ -805,7 +1028,7 @@ def test_a_run_that_may_have_queued_before_failing_stays_started(client: TestCli
     queue_route()
     batch = new_batch(client, 104)
     choose(client, batch["id"], 0, request=SLICED_RUN)
-    run_id = client.post(f"{BATCHES}/{batch['id']}/queue").json()["items"][0]["outcome"]["run_id"]
+    run_id = queue_all(client, batch["id"])["items"][0]["outcome"]["run_id"]
     follow_run(client, run_id)
     _fail_run(client, run_id, may_have_queued=True)
 
@@ -962,7 +1185,7 @@ def test_a_run_that_fails_after_the_batch_is_queued_reopens_it_to_edit_and_send_
     queued = queue_route()
     batch = new_batch(client, 104)
     choose(client, batch["id"], 0, request=SLICED_RUN)
-    first = client.post(f"{BATCHES}/{batch['id']}/queue").json()
+    first = queue_all(client, batch["id"])
     assert first["status"] == "queued"
     run_id = first["items"][0]["outcome"]["run_id"]
     follow_run(client, run_id)
@@ -973,7 +1196,7 @@ def test_a_run_that_fails_after_the_batch_is_queued_reopens_it_to_edit_and_send_
     assert read["status"] == "open"
     assert read["items"][0]["outcome"]["status"] == "failed"
     choose(client, batch["id"], 0, request=SLICED_RUN)
-    again = client.post(f"{BATCHES}/{batch['id']}/queue").json()
+    again = queue_all(client, batch["id"])
     assert again["items"][0]["outcome"]["status"] == "started"
     assert again["items"][0]["outcome"]["run_id"] != run_id
     assert again["status"] == "queued"

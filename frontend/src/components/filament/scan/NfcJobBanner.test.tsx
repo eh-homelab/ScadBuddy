@@ -143,7 +143,7 @@ describe('NfcJobBanner (#7273)', () => {
     await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/claim`)).toEqual({ records_sha256: expect.any(String) }))
     expect((log.bodyOf(`POST ${JOBS}/${job.id}/claim`) as { records_sha256: string }).records_sha256).toBe(await recordsSha256(job.records!))
     expect(await screen.findByText('Hold a tag to the phone')).toBeInTheDocument()
-    stub.tap({ serialNumber: UID, records: [OLD] })
+    stub.tap({ serialNumber: UID, records: [] })
     await waitFor(() => expect(stub.writes).toHaveLength(1))
     expect(log.bodyOf('POST /api/v1/filament/tags/backups')).toMatchObject({ uid: UID, reason: 'agent_write', job_id: job.id })
     expect(stub.writes[0]!.map((one) => one.recordType)).toEqual(['text', 'mime'])
@@ -153,6 +153,60 @@ describe('NfcJobBanner (#7273)', () => {
     expect(result.records.map((one) => one.data_hex)).toEqual(RECORDS.map((one) => one.data_hex))
     expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
     expect(onAnnounce).toHaveBeenLastCalledWith('Agent job done: Written and checked.')
+  })
+
+  it('says it could not check a blank tag for other data, beside the outcome (#9566)', async () => {
+    seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user } = render()
+    await user.click(await armButton())
+    expect(await screen.findByText('Hold a tag to the phone')).toBeInTheDocument()
+    stub.tap({ serialNumber: UID, records: [] })
+    await waitFor(() => expect(stub.writes).toHaveLength(1))
+    expect(screen.getByRole('region', { name: 'Not checked for other data' })).toBeInTheDocument()
+    stub.tap(tapOf(UID, RECORDS))
+    expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Not checked for other data' })).toBeInTheDocument()
+  })
+
+  /** #9566: runs the oldest job to a blank tag whose raw memory was not read; the note stays beside its outcome. */
+  const writeUnchecked = async (user: ReturnType<typeof render>['user']) => {
+    await user.click(await armButton())
+    expect(await screen.findByText('Hold a tag to the phone')).toBeInTheDocument()
+    stub.tap({ serialNumber: UID, records: [] })
+    await waitFor(() => expect(stub.writes).toHaveLength(1))
+    stub.tap(tapOf(UID, RECORDS))
+    expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Not checked for other data' })).toBeInTheDocument()
+  }
+
+  it('takes the "not checked" note away when the next job is armed (#9566)', async () => {
+    seedNfcJob({ kind: 'write', records: RECORDS })
+    const next = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user } = render()
+    await writeUnchecked(user)
+    await user.click(await armButton())
+    await waitFor(() => expect(log.lines()).toContain(`POST ${JOBS}/${next.id}/claim`))
+    expect(await screen.findByText('Hold a tag to the phone')).toBeInTheDocument()
+    // The app read this tag's raw memory and found it blank: the next job has nothing to note.
+    const other = '04:11:22:33:44:55:66'
+    stub.tap({ serialNumber: other, records: [], tag: { raw_memory: 'blank' } })
+    await waitFor(() => expect(stub.writes).toHaveLength(2))
+    stub.tap(tapOf(other, RECORDS))
+    await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${next.id}/result`)).toMatchObject({ uid: other }))
+    expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Not checked for other data' })).toBeNull()
+  })
+
+  it('takes the "not checked" note away when the next job is declined (#9566)', async () => {
+    seedNfcJob({ kind: 'write', records: RECORDS })
+    const next = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user } = render()
+    await writeUnchecked(user)
+    await armButton()
+    await user.click(screen.getByRole('button', { name: 'Decline' }))
+    await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${next.id}/result`)).toEqual({ error: 'declined by the person' }))
+    expect(await screen.findByText('Declined. The agent was told.')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Not checked for other data' })).toBeNull()
   })
 
   it('declines a job', async () => {
@@ -290,7 +344,7 @@ describe('NfcJobBanner (#7273)', () => {
     await user.click(await armButton())
     await screen.findByText('Hold a tag to the phone')
     stub.failNextWrite(new DOMException('The tag moved away', 'NetworkError'))
-    stub.tap({ serialNumber: UID, records: [OLD] })
+    stub.tap({ serialNumber: UID, records: [] })
     await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/result`)).toEqual({ error: expect.stringContaining('The tag moved away') }))
     expect(await screen.findByText(/The tag was not written: The tag moved away/)).toBeInTheDocument()
   })
@@ -345,7 +399,7 @@ describe('NfcJobBanner (#7273)', () => {
     const { user } = render()
     await user.click(await armButton())
     await screen.findByText('Hold a tag to the phone')
-    stub.tap({ serialNumber: UID, records: [OLD] })
+    stub.tap({ serialNumber: UID, records: [] })
     await waitFor(() => expect(stub.writes).toHaveLength(1))
     stub.tap(tapOf(UID, RECORDS.slice(0, 1)))
     // A read-back that differs goes to ScadBuddy as it is, so the job fails with what the tag holds.
@@ -362,7 +416,7 @@ describe('NfcJobBanner (#7273)', () => {
     await user.click(await armButton())
     await waitFor(() => expect(log.lines()).toContain(`POST ${JOBS}/${second.id}/claim`))
     await screen.findByText('Hold a tag to the phone')
-    stub.tap({ serialNumber: UID, records: [OLD] })
+    stub.tap({ serialNumber: UID, records: [] })
     await waitFor(() => expect(stub.writes).toHaveLength(2))
     stub.tap(tapOf('04:99:99:99:99:99:99', RECORDS))
     await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${second.id}/result`)).toEqual({ error: 'a different tag answered' }))
@@ -441,7 +495,7 @@ describe('NfcJobBanner (#7273)', () => {
     await user.click(await armButton())
     await screen.findByText('Hold a tag to the phone')
     stub.failNextWrite(new DOMException('😀'.repeat(600), 'NetworkError'))
-    stub.tap({ serialNumber: UID, records: [OLD] })
+    stub.tap({ serialNumber: UID, records: [] })
     await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/result`)).toBeDefined())
     const { error } = log.bodyOf(`POST ${JOBS}/${job.id}/result`) as { error: string }
     expect([...error]).toHaveLength(500)
@@ -558,7 +612,7 @@ describe('NfcJobBanner (#7273)', () => {
     const { user, onAnnounce } = render()
     await user.click(await armButton())
     expect(await screen.findByText('Hold a tag to the phone')).toBeInTheDocument()
-    stub.tap({ serialNumber: UID, records: [OLD] })
+    stub.tap({ serialNumber: UID, records: [] })
     await waitFor(() => expect(stub.writes).toHaveLength(1))
     // The job's time ends while the tag is read back; the page reads the job's new `expires_at`.
     job.expires_at = new Date(Date.now() - 1000).toISOString()
@@ -586,7 +640,7 @@ describe('NfcJobBanner (#7273)', () => {
         return HttpResponse.json(body, { status: kept.status })
       }, { once: true }),
     )
-    stub.tap({ serialNumber: UID, records: [OLD] })
+    stub.tap({ serialNumber: UID, records: [] })
     expect(await screen.findByText('Backing up the tag…')).toBeInTheDocument()
     ended = new Date(Date.now() - 1000).toISOString()
     await act(() => new Promise((resolve) => setTimeout(resolve, 2500)))
@@ -602,12 +656,123 @@ describe('NfcJobBanner (#7273)', () => {
     const { user, onAnnounce } = render()
     await user.click(await armButton())
     expect(await screen.findByText('Hold a tag to the phone')).toBeInTheDocument()
-    stub.tap({ serialNumber: UID, records: [OLD] })
+    stub.tap({ serialNumber: UID, records: [] })
     await waitFor(() => expect(stub.writes).toHaveLength(1))
     Object.assign(job, { state: 'failed', result: { error: 'no read-back', code: 'no_read_back' } })
     const text = 'No read-back came in time. The tag may hold the new records; its backup can restore it.'
     await waitFor(() => expect(onAnnounce).toHaveBeenLastCalledWith(text), { timeout: 3500 })
     expect(onAnnounce).not.toHaveBeenCalledWith('Expired. Nothing was bound.')
+  }, 10_000)
+
+  it('asks before it writes over a tag that holds data, and writes once the person says so (#8068)', async () => {
+    const job = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user, onAnnounce } = render()
+    await user.click(await armButton())
+    await screen.findByText('Hold a tag to the phone')
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    const question = await screen.findByRole('region', { name: 'Write over the tag?' })
+    expect(within(question).getByText('This tag holds data in another format.')).toBeInTheDocument()
+    expect(within(question).getByText(/Keep the tag on the phone/)).toBeInTheDocument()
+    expect(stub.writes).toHaveLength(0)
+    await user.click(within(question).getByRole('button', { name: 'Write over it' }))
+    // The write waits for the tag asked about to answer again.
+    expect(await screen.findByText('Keep the tag on the phone: ScadBuddy checks that it is the same tag.')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Write over the tag?' })).toBeNull()
+    expect(stub.writes).toHaveLength(0)
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    await waitFor(() => expect(stub.writes).toHaveLength(1))
+    stub.tap(tapOf(UID, RECORDS))
+    await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/result`)).toMatchObject({ uid: UID, backup_id: expect.any(String) }))
+    expect(onAnnounce).toHaveBeenLastCalledWith('Agent job done: Written and checked.')
+  })
+
+  it('ends the job with why when the person keeps the tag (#8068)', async () => {
+    const job = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user } = render()
+    await user.click(await armButton())
+    await screen.findByText('Hold a tag to the phone')
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    const question = await screen.findByRole('region', { name: 'Write over the tag?' })
+    await user.click(within(question).getByRole('button', { name: 'Keep the tag' }))
+    const kept = 'This tag holds data in another format. The tag keeps it. Nothing was written.'
+    await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/result`)).toEqual({ error: kept }))
+    expect(await screen.findByText(kept)).toBeInTheDocument()
+    expect(stub.writes).toHaveLength(0)
+  })
+
+  it('sets the question apart from the agent’s records while it is open (#8068)', async () => {
+    seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user } = render()
+    await user.click(await armButton())
+    await screen.findByText('Hold a tag to the phone')
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    const question = await screen.findByRole('region', { name: 'Write over the tag?' })
+    expect(within(question).getByRole('heading', { name: 'Write over the tag?' })).toBeInTheDocument()
+    // The agent's text cannot sit next to the question and tell the person what to press.
+    expect(screen.queryByRole('list', { name: 'Records to write' })).toBeNull()
+    expect(screen.queryByText('Shelf B3, bin 2')).toBeNull()
+    expect(screen.getByText('The agent’s records are hidden while ScadBuddy asks.')).toBeInTheDocument()
+  })
+
+  it('counts down while the question is open and ends the job at 0:00 with nothing written (#8068)', async () => {
+    const job = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user, onAnnounce } = render()
+    await user.click(await armButton())
+    await screen.findByText('Hold a tag to the phone')
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    await screen.findByRole('region', { name: 'Write over the tag?' })
+    job.expires_at = new Date(Date.now() - 1000).toISOString()
+    const text = 'Expired before the write. Nothing was written.'
+    await waitFor(() => expect(onAnnounce).toHaveBeenLastCalledWith(text), { timeout: 3500 })
+    expect(screen.queryByText('Finishing the write')).toBeNull()
+    // The server keeps a job whose backup exists open: the page ends it, so the agent does not wait.
+    await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/result`)).toEqual({ error: 'the job expired before the write; nothing was written' }))
+    expect(stub.writes).toHaveLength(0)
+  }, 10_000)
+
+  it('ends the job as unwritten, never armed, when it expires as the confirming tap lands (#9585)', async () => {
+    const job = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user, onAnnounce } = render()
+    await user.click(await armButton())
+    await screen.findByText('Hold a tag to the phone')
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    const question = await screen.findByRole('region', { name: 'Write over the tag?' })
+    await user.click(within(question).getByRole('button', { name: 'Write over it' }))
+    await screen.findByText('Keep the tag on the phone: ScadBuddy checks that it is the same tag.')
+    // The confirming tap lands as the page stops the run at 0:00: its reading comes just before the stop.
+    const abort = AbortController.prototype.abort
+    let landed = false
+    const stopAt = vi.spyOn(AbortController.prototype, 'abort').mockImplementation(function (this: AbortController, reason?: unknown) {
+      if (reason === 'expired' && !landed) {
+        landed = true
+        stub.tap({ serialNumber: UID, records: [OLD] })
+      }
+      abort.call(this, reason)
+    })
+    try {
+      job.expires_at = new Date(Date.now() - 1000).toISOString()
+      await waitFor(() => expect(onAnnounce).toHaveBeenLastCalledWith('Expired before the write. Nothing was written.'), { timeout: 3500 })
+    } finally {
+      stopAt.mockRestore()
+    }
+    expect(landed).toBe(true)
+    await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/result`)).toEqual({ error: 'the job expired before the write; nothing was written' }))
+    expect(stub.writes).toHaveLength(0)
+    const after = (await (await fetch(new URL(`${JOBS}/${job.id}`, window.location.origin))).json()) as { state: string }
+    expect(after.state).not.toBe('armed')
+  }, 10_000)
+
+  it('says nothing was written when the server ends the job no_read_back while the question is open (#8068)', async () => {
+    const job = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user, onAnnounce } = render()
+    await user.click(await armButton())
+    await screen.findByText('Hold a tag to the phone')
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    await screen.findByRole('region', { name: 'Write over the tag?' })
+    Object.assign(job, { state: 'failed', result: { error: 'no read-back', code: 'no_read_back' } })
+    const text = 'The job ran out of time before the write. Nothing was written.'
+    await waitFor(() => expect(onAnnounce).toHaveBeenLastCalledWith(text), { timeout: 3500 })
+    expect(stub.writes).toHaveLength(0)
   }, 10_000)
 
   it('says Expired at 0:00', async () => {

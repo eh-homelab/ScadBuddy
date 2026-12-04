@@ -27,6 +27,8 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/temporalx"
 )
 
 const (
@@ -308,45 +310,15 @@ func retentionSchedule(queue string) (client.ScheduleSpec, *client.ScheduleWorkf
 // an existing one to this build's spec and action. An operator's pause stays.
 func EnsureRetentionSchedule(ctx context.Context, c client.Client, queue string) error {
 	spec, action, policy := retentionSchedule(queue)
-	_, err := c.ScheduleClient().Create(ctx, client.ScheduleOptions{
-		ID:                 RetentionScheduleID(queue),
-		Spec:               spec,
-		Action:             action,
-		Overlap:            policy.Overlap,
-		CatchupWindow:      policy.CatchupWindow,
-		TriggerImmediately: true,
-	})
-	if !errors.Is(err, temporal.ErrScheduleAlreadyRunning) {
-		return err
-	}
-	handle := c.ScheduleClient().GetHandle(ctx, RetentionScheduleID(queue))
-	return handle.Update(ctx, client.ScheduleUpdateOptions{
-		DoUpdate: func(in client.ScheduleUpdateInput) (*client.ScheduleUpdate, error) {
-			s := in.Description.Schedule
-			s.Spec, s.Action, s.Policy = &spec, action, &policy
-			return &client.ScheduleUpdate{Schedule: &s}, nil
-		},
-	})
+	return temporalx.EnsureSchedule(ctx, c, RetentionScheduleID(queue), spec, action, policy)
 }
 
 // KeepRetentionSchedule calls EnsureRetentionSchedule until it succeeds or ctx ends, each try
 // bounded by wait and wait apart. A Temporal out of reach at the start does not stop core.
 func KeepRetentionSchedule(ctx context.Context, c client.Client, queue string, wait time.Duration) {
-	for {
-		try, cancel := context.WithTimeout(ctx, wait)
-		err := EnsureRetentionSchedule(try, c, queue)
-		cancel()
-		if err == nil {
-			slog.InfoContext(ctx, "the device retention schedule is in place", "schedule", RetentionScheduleID(queue))
-			return
-		}
-		slog.WarnContext(ctx, "the device retention schedule could not be made; trying again", "error", err)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-	}
+	temporalx.KeepSchedule(ctx, "device retention", RetentionScheduleID(queue), wait, func(ctx context.Context) error {
+		return EnsureRetentionSchedule(ctx, c, queue)
+	})
 }
 
 // Registry is what RegisterRetention needs of a Temporal worker.

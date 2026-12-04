@@ -18,6 +18,8 @@ export interface InputField {
   type: InputType
   /** An array's item type. */
   itemType?: InputScalar
+  /** #8523 — an array's `items.enum`: the options a person ticks. */
+  itemEnum?: (string | number)[]
   /** Its `title`, else its name. */
   label: string
   description?: string
@@ -124,6 +126,9 @@ export function inputFields(schema: unknown): InputField[] {
         name,
         type: type as InputType,
         ...(type === 'array' ? { itemType: itemType ?? 'string' } : {}),
+        ...(type === 'array' && isObject(items) && Array.isArray(items['enum'])
+          ? { itemEnum: items['enum'] as (string | number)[] }
+          : {}),
         label: typeof prop['title'] === 'string' && prop['title'] ? prop['title'] : name,
         ...(typeof prop['description'] === 'string' ? { description: prop['description'] } : {}),
         required: required.has(name),
@@ -192,6 +197,17 @@ export function defaultText(field: InputField): string {
     if (!Number.isNaN(at.getTime())) return at.toLocaleString()
   }
   return Array.isArray(value) ? value.join(', ') : String(value)
+}
+
+/**
+ * #8523 — the options of an array drawn as checkboxes, as text; none for an array typed one
+ * item per line. The form holds the ticked options one per line, so an array with an option
+ * that holds a line break is typed one per line.
+ */
+export function itemChoices(field: InputField): string[] | undefined {
+  if (field.type !== 'array' || !field.itemEnum) return undefined
+  const options = field.itemEnum.map(String)
+  return options.some((option) => option.includes('\n')) ? undefined : options
 }
 
 /** An array's items as typed, one per line, with the line of each: a blank line is no item. */

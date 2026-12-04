@@ -17,7 +17,7 @@ import { ready, type RouteModule } from './module.js'
 //   PUT    /api/v1/ai/push/subscription   {"endpoint", "keys": {"p256dh", "auth"}}: this browser's subscription
 //   DELETE /api/v1/ai/push/subscription?endpoint=…: forget it (the user turned notifications off)
 //   GET    /api/v1/ai/settings/push-services  {"hosts": [...], "default": [...]}: the push-service allowlist
-//   PUT    /api/v1/ai/settings/push-services  {"hosts": [...]}: Settings → Assistant → Notifications
+//   PUT    /api/v1/ai/settings/push-services  {"hosts": [...]}: Settings › Assistant › Memory & notifications
 //
 // The page subscribes only once the user has granted notifications from a click
 // (frontend `agent/webPush.ts`). The subscription is the signed-in person's, so a push

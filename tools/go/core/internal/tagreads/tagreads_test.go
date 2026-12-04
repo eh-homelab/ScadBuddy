@@ -181,8 +181,14 @@ func newHarnessOn(t *testing.T, pool *pgxpool.Pool) *harness {
 
 func (h *harness) post(body any) (int, map[string]any) {
 	h.t.Helper()
+	return h.postAt(Path, body)
+}
+
+// postAt is POST path's status and its JSON object. A json.RawMessage body is sent as it is.
+func (h *harness) postAt(path string, body any) (int, map[string]any) {
+	h.t.Helper()
 	raw, _ := json.Marshal(body)
-	res, err := http.Post(h.url, "application/json", bytes.NewReader(raw))
+	res, err := http.Post(strings.TrimSuffix(h.url, Path)+path, "application/json", bytes.NewReader(raw))
 	if err != nil {
 		h.t.Fatal(err)
 	}

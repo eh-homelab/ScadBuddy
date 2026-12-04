@@ -26,13 +26,13 @@ from datetime import datetime, timedelta
 from typing import IO, Literal
 
 from fastapi import status
-from psycopg import Connection
+from psycopg import Connection, sql
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
 
 from scadbuddy.bambuddy.client import BambuddyClient
-from scadbuddy.bambuddy.models import ArchiveDetail, FolderCreate
+from scadbuddy.bambuddy.models import ArchiveDetail, ArchiveRun, FolderCreate
 from scadbuddy.bambuddy.projects import project_folder
 from scadbuddy.core.problems import ApiError
 
@@ -50,6 +50,13 @@ MAX_ATTACHMENTS = 100
 #: The first key of ``pg_advisory_xact_lock(int, int)`` that serialises one print's
 #: attachment inserts ("SBPA"), so concurrent uploads cannot pass the cap together.
 ATTACHMENT_LOCK_CLASS = 0x5342_5041
+
+
+class Unset:
+    """A field `AttachmentStore.edit` leaves as it is."""
+
+
+UNSET = Unset()
 
 
 class TooManyAttachmentsError(Exception):
@@ -85,6 +92,46 @@ class Attachment(BaseModel):
     #: The templates whose gallery has a copy (promote).
     promoted_to: list[str] = []
     created_at: datetime | None = None
+    #: The archive's run the attachment belongs to (#9558): Bambuddy's run id, or None
+    #: when it is not assigned to a run.
+    run_id: int | None = None
+    #: False only on a row made before ``run_id``, until `backfill_runs` gives it one.
+    run_settled: bool = True
+
+
+#: How long after a run ends a photo taken then still counts as that run's (#9558).
+RUN_PHOTO_WINDOW = timedelta(hours=24)
+
+
+def newest_run(runs: list[ArchiveRun]) -> ArchiveRun | None:
+    """The run started last; a run with no start counts as the oldest, and ties go to
+    the higher id."""
+    return max(
+        runs,
+        key=lambda run: (run.started_at is not None, run.started_at or datetime.min, run.id),
+        default=None,
+    )
+
+
+def backfill_runs(attachments: list[Attachment], runs: list[ArchiveRun]) -> dict[int, int]:
+    """#9558: the run each attachment made before runs belongs to, by id, where exactly one run's
+    window ``[started_at, completed_at + RUN_PHOTO_WINDOW)`` holds its ``created_at``. An
+    attachment no window or more than one window holds is left out."""
+    found: dict[int, int] = {}
+    for attachment in attachments:
+        made = attachment.created_at
+        if attachment.run_settled or made is None:
+            continue
+        matches = [
+            run.id
+            for run in runs
+            if run.started_at is not None
+            and run.completed_at is not None
+            and run.started_at <= made < run.completed_at + RUN_PHOTO_WINDOW
+        ]
+        if len(matches) == 1:
+            found[attachment.id] = matches[0]
+    return found
 
 
 class AttachmentStore:
@@ -110,10 +157,23 @@ class AttachmentStore:
             return {}
         return await asyncio.to_thread(self._counts, archive_ids)
 
-    async def set_caption(
-        self, archive_id: int, attachment_id: int, caption: str | None
+    async def edit(
+        self,
+        archive_id: int,
+        attachment_id: int,
+        *,
+        caption: str | Unset | None = UNSET,
+        run_id: int | Unset | None = UNSET,
     ) -> Attachment | None:
-        return await asyncio.to_thread(self._set_caption, archive_id, attachment_id, caption)
+        """Write the fields given, in one ``UPDATE``: a PATCH that sends both changes
+        both or neither (#9642). A run given settles the row."""
+        return await asyncio.to_thread(self._edit, archive_id, attachment_id, caption, run_id)
+
+    async def assign_runs(self, archive_id: int, runs: dict[int, int]) -> None:
+        """Give each attachment of ``runs`` (by id) its run, only while it is not settled:
+        a run a person chose meanwhile stays."""
+        if runs:
+            await asyncio.to_thread(self._assign_runs, archive_id, runs)
 
     async def claim_promote(
         self, archive_id: int, attachment_id: int, slug: str, token: str, lease: timedelta
@@ -166,8 +226,8 @@ class AttachmentStore:
                 raise TooManyAttachmentsError
             row = conn.execute(
                 "INSERT INTO print_attachments (archive_id, kind, archive_photo,"
-                " library_file_id, filename, size_bytes, caption)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING *",
+                " library_file_id, filename, size_bytes, caption, run_id)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
                 (
                     attachment.archive_id,
                     attachment.kind,
@@ -176,6 +236,7 @@ class AttachmentStore:
                     attachment.filename,
                     attachment.size_bytes,
                     attachment.caption,
+                    attachment.run_id,
                 ),
             ).fetchone()
         assert row is not None
@@ -206,16 +267,38 @@ class AttachmentStore:
             ).fetchall()
         return {int(row["archive_id"]): int(row["n"]) for row in rows}
 
-    def _set_caption(
-        self, archive_id: int, attachment_id: int, caption: str | None
+    def _edit(
+        self,
+        archive_id: int,
+        attachment_id: int,
+        caption: str | Unset | None,
+        run_id: int | Unset | None,
     ) -> Attachment | None:
+        sets: list[sql.Composable] = []
+        values: list[object] = []
+        if not isinstance(caption, Unset):
+            sets.append(sql.SQL("caption = %s"))
+            values.append(caption)
+        if not isinstance(run_id, Unset):
+            sets.append(sql.SQL("run_id = %s, run_settled = true"))
+            values.append(run_id)
+        if not sets:
+            return self._get(archive_id, attachment_id)
+        query = sql.SQL(
+            "UPDATE print_attachments SET {} WHERE archive_id = %s AND id = %s RETURNING *"
+        ).format(sql.SQL(", ").join(sets))
         with self._pool.connection() as conn:
-            row = conn.execute(
-                "UPDATE print_attachments SET caption = %s"
-                " WHERE archive_id = %s AND id = %s RETURNING *",
-                (caption, archive_id, attachment_id),
-            ).fetchone()
+            row = conn.execute(query, (*values, archive_id, attachment_id)).fetchone()
         return Attachment.model_validate(dict(row)) if row is not None else None
+
+    def _assign_runs(self, archive_id: int, runs: dict[int, int]) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                "UPDATE print_attachments AS a SET run_id = given.run_id, run_settled = true"
+                " FROM unnest(%s::bigint[], %s::bigint[]) AS given(id, run_id)"
+                " WHERE a.archive_id = %s AND a.id = given.id AND NOT a.run_settled",
+                (list(runs), list(runs.values()), archive_id),
+            )
 
     def _claim_promote(
         self, archive_id: int, attachment_id: int, slug: str, token: str, lease: timedelta

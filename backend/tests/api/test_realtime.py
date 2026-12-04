@@ -49,6 +49,8 @@ from scadbuddy.core.pg_events import LoggedEvent, Replay
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.slugs import MAX_MODEL_ID_LENGTH
 from scadbuddy.main import create_app
+from tests.api.test_front_door_settings import ON, _fake_fetch, _sign_in
+from tests.auth.front_door_vectors import LIVE
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
 from tests.support.operations import press
 
@@ -422,7 +424,7 @@ def test_allowed_origins_env_is_split_on_commas() -> None:
             ["preview-slice:native:12"],
         ),
         (FlowChanged(name="swap"), ["flows"]),
-        # #7460: Settings → Tools & plugins.
+        # #7460: Settings > Tools & plugins.
         (PluginPackagesChanged(name="greeter"), ["plugin-packages"]),
     ],
 )
@@ -623,6 +625,36 @@ def test_a_front_door_socket_expires_at_its_jwts_exp() -> None:
     assert expires_in is not None and 25 < expires_in <= 30
     websocket.scope = {}
     assert realtime._front_door_check(websocket, state) == (None, None)  # type: ignore[arg-type]
+
+
+@pytest.mark.requires_postgres
+def test_a_front_door_socket_rechecks_against_the_rows_not_the_cache(
+    client: TestClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9477: another replica's change can reach this one as ``settings.changed`` before the
+    NOTIFY that drops its settings cache. The recheck reads the rows, so the socket of a
+    person no longer listed still closes with 4401."""
+    _fake_fetch(client)
+    _sign_in(client, app)
+    assert client.put("/api/v1/settings", json=ON).status_code == 200
+    cookies = dict(client.cookies)
+    client.cookies.clear()
+    store = getattr(app.state, STATE_ATTR).settings_store
+    # As while the process's listener listens: the test app runs none.
+    store.cache._listening(True)
+    with client.websocket_connect(WS, headers={FRONT_DOOR_HEADER: LIVE}) as ws:
+        subscribe(ws, "fonts")
+        assert store.cache.fresh()[0] is not None
+        # The cache keeps what the handshake read: the drop has not come yet.
+        monkeypatch.setattr(store.cache, "drop", lambda: None)
+        client.cookies.update(cookies)
+        listed = {"front_door_people": ["other@example.com"]}
+        assert client.put("/api/v1/settings", json=listed).status_code == 200
+        client.cookies.clear()
+        getattr(app.state, STATE_ATTR).events.publish(FontInstalled(family="DejaVu Sans"))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+        assert closed.value.code == realtime.SIGNED_OUT
 
 
 def test_rate_limit_refills() -> None:

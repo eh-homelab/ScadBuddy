@@ -16,11 +16,70 @@ kind per activity, `inventory.<Name>` (`backend/scadbuddy/inventory/activity.py`
 `inventory.ReceiveLot`, `inventory.Take`), linked to the item, lot, unit or kind page. The browser follows new rows over the realtime
 socket.
 
+### Search and time range
+
+The page's toolbar holds a query box and a time range picker. Both live in the URL, so
+back, forward and links keep them.
+
+- The box takes `key:value` tokens and free text. The keys are `kind`, `status`, `by`
+  (who started it), `tool` and `subject`. With one kind selected, that kind's filterable
+  facets are keys too (for example `slug` for a render). `kind` and `status` may repeat;
+  each other key takes one value. Any other text is a free-text search (`q`). A value
+  with a space is quoted: `subject:"project-name:big lid"`. A `status` the API does not
+  know, or a `kind` the facets do not list, filters nothing while it is typed
+  (`status:fai`); the box keeps the text.
+- Ctrl+Space lists the keys, and typing after `key:` lists that key's values from the
+  facets. Arrow keys move, Enter or Tab accepts, Escape closes. "/" moves the cursor to
+  the box. Typing replaces the current history entry; an accepted value adds one.
+- The picker sets `from` and `to`: a relative time (`now-24h`, `now/d`) or a date. It
+  offers quick ranges, recently used ranges, and buttons to move the range earlier or
+  later and to zoom out. "Later" is off while the range ends at now or later, and a move
+  later that reaches now ends at `now` (`timeRange.ts` `shiftRange`), so the window never
+  asks for the future and keeps following live updates. The default is the last 7 days
+  (`from=now-7d`, `to=now`), which
+  the URL leaves out. A relative range is resolved again at each read, so live updates
+  move the window. A range that does not resolve (a bad time, or `from` not before `to`)
+  reads as the default. An old link's `since=24h`, `7d` or `30d` reads as `from=now-24h`,
+  `now-7d` or `now-30d`. A link from another page that lists a history (a model's prints
+  from LAN-only printers, `prints.ts` `lanPrintsActivityPath`) sets `from=now-5y`.
+- "Clear" removes every filter and resets the range.
+
+Code: `frontend/src/components/search/QueryBox.tsx` and `TimeRangePicker.tsx` (shared with
+the other lists, below), `frontend/src/components/activity/queryFields.ts`;
+`frontend/src/lib/queryTokens.ts`, `timeRange.ts`, `activityQuery.ts`.
+
+### The same box on the other lists (#9487)
+
+Orders, Customers, Print history, Storefront and the Filament tabs use the same query box,
+each with its own keys. A key's values come from what the list already reads (its statuses,
+its customers, the printers its prints name, the loaded spools' names). The keys map onto
+the URL parameters each list had before, so an old link opens the same filters and shows
+them as box text. Free text searches what the list's search searched before. A value the
+key does not offer filters nothing while it is typed, except the value already in force.
+Only the lists that filter by date have the time range: Orders (when an order was made)
+and Print history (the days a print ran). There it starts at "Any time", and either side
+may be open.
+
+| List | Keys |
+| --- | --- |
+| Orders | `status` (repeats), `customer`, `is` (`owing`, `unsubmitted`, `own_model`, `purchase_pending`, `import_stuck`), `margin:loss_thin`, `source` |
+| Customers | `show:archived` |
+| Print history | `template`, `file`, `status`, `printer` (no `template` or `file` on a template's own Prints tab) |
+| Storefront | `status`, `model`, `material` |
+| Filament → Spools | `is` and `not` (`needs_type`, `low`, `used`, `new`, `loaded`, `incomplete`), `material`, `brand`, `insert`, `location`, `place` |
+| Filament → Types | `show:archived`, `is:incomplete` |
+| Filament → Tags | `kind`, `show:bound`, `show:unbound` |
+| Filament → Presets | `source`, `type` |
+
+Code: `frontend/src/components/search/` (`ListSearch.tsx`, `useQueryText.ts`, `fields.ts`),
+`frontend/src/lib/queryTokens.ts` `readQueryText` and `writeQueryText`, and each list's page;
+the Filament tabs' box with its Scan button is `components/filament/ScanQueryBox.tsx`.
+
 ## Code
 
 - Route: `backend/scadbuddy/api/activity.py:46`; core `backend/scadbuddy/activity/`.
 - UI: `frontend/src/pages/ActivityPage.tsx`, `frontend/src/components/activity/ActivityBell.tsx:61`,
-  `ActivityDrawer.tsx:125`.
+  `ActivityDrawer.tsx` `ActivityDrawer`.
 - Attribution header: `backend/scadbuddy/core/authorship.py` (the `AgentAuthorship`
   middleware), `agent/src/tools/authorship.ts`.
 - Agent tools: `agent/src/tools/activity.ts`.

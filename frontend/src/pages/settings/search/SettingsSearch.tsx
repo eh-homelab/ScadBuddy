@@ -1,16 +1,17 @@
 import { XIcon } from 'lucide-react'
-import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useContext, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
+import { useAiAvailability } from '../../../agent/chat/availability'
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { useSettingsCache } from '../cache'
 import { CollapseContext, useReveal } from '../collapseState'
-import type { SettingsSection } from '../registry'
+import { pageOf, type SettingsSection } from '../registry'
 import { scrollPaneTo } from '../sectionNav'
 import { buildIndex, controlId, searchSettings, type SearchEntry } from './index'
 
 /** Results drawn at most; a longer list is narrowed by typing more. */
 const SHOWN_MAX = 30
-/** How long a result's control is waited for: its area may mount after the address changes. */
+/** How long a result's control is waited for: its page may mount after the address changes. */
 const WAIT_MS = 5000
 const POLL_MS = 50
 /** How long `data-search-hit` stays on the control. */
@@ -18,7 +19,7 @@ const HIT_MS = 2000
 
 const FOCUSABLE = 'input, select, textarea, button, [tabindex]'
 
-/** The control with `id`, once it is in the page and not inside a hidden area or a folded section. */
+/** The control, once it is not inside a hidden page or a folded section. */
 function visibleControl(element: HTMLElement | null): HTMLElement | null {
   return element && !element.closest('[hidden]') ? element : null
 }
@@ -46,10 +47,14 @@ function highlightWhenThere(id: string, sectionId: string, reveal: (id: string) 
       return
     }
     const pane = element.closest<HTMLElement>('.sb-settings')
-    const nav = pane?.querySelector<HTMLElement>('nav[aria-label="Settings sections"]') ?? null
-    if (pane) scrollPaneTo(pane, nav, element)
-    const focusable = element.matches(FOCUSABLE) ? element : element.querySelector<HTMLElement>(FOCUSABLE)
-    focusable?.focus({ preventScroll: true })
+    if (pane) scrollPaneTo(pane, null, element)
+    let focusable = element.matches(FOCUSABLE) ? element : element.querySelector<HTMLElement>(FOCUSABLE)
+    if (!focusable) {
+      // A heading that names a group of controls, or a read-only value: it takes the focus itself.
+      element.tabIndex = -1
+      focusable = element
+    }
+    focusable.focus({ preventScroll: true })
     element.setAttribute('data-search-hit', '')
     marked = element
     clear = window.setTimeout(() => marked?.removeAttribute('data-search-hit'), HIT_MS)
@@ -62,10 +67,23 @@ function highlightWhenThere(id: string, sectionId: string, reveal: (id: string) 
   }
 }
 
+/** Stops the one highlight under way, from any search field. */
+let stopHighlight: (() => void) | null = null
+
 /**
- * The search field above the Settings area list. While it holds text, its results take the
- * place of `children` (the area list). Opening a result goes to its address, then shows the
- * setting's own control.
+ * Stops the highlight under way, then starts one for `next` when it is given. Only the next
+ * result opened stops a highlight, never its field unmounting: on a phone the field is in a
+ * sheet that unmounts as it closes, before the result's page may have mounted the control.
+ */
+export function highlightNext(next?: { id: string; sectionId: string; reveal: (id: string) => void }): void {
+  stopHighlight?.()
+  stopHighlight = next ? highlightWhenThere(next.id, next.sectionId, next.reveal) : null
+}
+
+/**
+ * The search field above the Settings tree. While it holds text, its results take the place
+ * of `children` (the tree). Opening a result goes to its address, then shows the setting's
+ * own control.
  */
 export function SettingsSearch({
   sections,
@@ -73,14 +91,25 @@ export function SettingsSearch({
   children,
 }: {
   sections: readonly SettingsSection[]
-  onOpen?: () => void
+  /** Called as a result opens; `focusing` is true when a control of the page will take the focus. */
+  onOpen?: (focusing: boolean) => void
   children?: ReactNode
 }) {
   const navigate = useNavigate()
   const reveal = useReveal()
   const docs = useSettingsCache().settings?.docs
   const empty = useContext(CollapseContext)?.empty
-  const index = useMemo(() => buildIndex(sections, docs ?? {}, (id) => empty?.has(id) ?? false), [sections, docs, empty])
+  // A section on a page the agent serves is listed only once the assistant answers configured:
+  // before that it may hide itself, and an unmounted one is not in `empty` yet.
+  const agentReady = useAiAvailability().state === 'configured'
+  const index = useMemo(() => {
+    const agentServed = new Set(sections.filter((s) => pageOf(s)?.servedByAgent).map((s) => s.id))
+    return buildIndex(
+      sections,
+      docs ?? {},
+      (id) => (empty?.has(id) ?? false) || (!agentReady && agentServed.has(id)),
+    )
+  }, [sections, docs, empty, agentReady])
 
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
@@ -89,33 +118,31 @@ export function SettingsSearch({
   const current = Math.max(0, Math.min(active, results.length - 1))
   const searching = query.trim() !== ''
 
-  const stop = useRef<(() => void) | null>(null)
-  useEffect(() => () => stop.current?.(), [])
-
   const change = (text: string) => {
     setQuery(text)
     setActive(0)
   }
 
   const open = (entry: SearchEntry) => {
-    stop.current?.()
-    stop.current = null
     setQuery('')
     setActive(0)
-    onOpen?.()
+    const section = sections.find((s) => s.id === entry.sectionId)
+    const target =
+      entry.kind === 'setting' && section && entry.key
+        ? { id: controlId(section, entry.key), sectionId: section.id, reveal }
+        : undefined
+    onOpen?.(target !== undefined)
     const hashBefore = window.location.hash
     void navigate(entry.href)
-    const section = sections.find((s) => s.id === entry.sectionId)
-    if (entry.kind === 'setting' && section && entry.key) stop.current = highlightWhenThere(controlId(section, entry.key), section.id, reveal)
+    highlightNext(target)
     // A folded section keeps its address, so no hash change unfolds or scrolls to it: do both here.
     if (entry.kind !== 'setting' && entry.sectionId) {
       reveal(entry.sectionId)
       const at = entry.href.indexOf('#')
-      const target = document.getElementById(entry.sectionId)
-      if (at >= 0 && entry.href.slice(at) === hashBefore && target) {
-        const pane = target.closest<HTMLElement>('.sb-settings')
-        const nav = pane?.querySelector<HTMLElement>('nav[aria-label="Settings sections"]') ?? null
-        if (pane) scrollPaneTo(pane, nav, target)
+      const element = document.getElementById(entry.sectionId)
+      if (at >= 0 && entry.href.slice(at) === hashBefore && element) {
+        const pane = element.closest<HTMLElement>('.sb-settings')
+        if (pane) scrollPaneTo(pane, null, element)
       }
     }
   }

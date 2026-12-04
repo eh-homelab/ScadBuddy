@@ -77,7 +77,6 @@ from scadbuddy.crud.print import (
     RemotePrintUses,
     RemoteRackUsage,
     RemoteReports,
-    RemoteReprints,
     RemoteSensorNotifications,
     RemoteSettingsStore,
     RemoteUnknownTrays,
@@ -133,7 +132,7 @@ from scadbuddy.slicing.start import native_slice_starter
 from scadbuddy.store.api_uploads import PROCESS_ID_MAX, ApiUploads
 from scadbuddy.store.bambuddy import StoreSettingsSource
 from scadbuddy.store.cache import CachedBlobStore
-from scadbuddy.store.factory import StoreBundle, build_store, store_health
+from scadbuddy.store.factory import StoreBundle, apply_saved_caps, build_store, store_health
 from scadbuddy.store.geometry import GeometryIndex
 from scadbuddy.workflows.activities import RenderActivities, WorkerDeps
 from scadbuddy.workflows.client import (
@@ -318,6 +317,13 @@ def build_worker_deps(
         remote_assets=store.remote_assets,
         stored_solid_concurrency=stored_solid_concurrency(store.source),
     )
+    # #9626: the caps saved in Settings, now and on each change the worker reads.
+    apply_saved_caps(store, config, current)
+
+    async def caps_changed(changed: RenderStoreSettings) -> None:
+        apply_saved_caps(store, config, changed)
+
+    store.source.on_change(caps_changed)
     return deps, store
 
 
@@ -1411,9 +1417,6 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
         outputs=outputs,
         uploads=uploads,
         links=links,
-        # A reprint's queue item is recorded through the API, not this worker's SQL
-        # (#3741, #5295).
-        reprints=RemoteReprints(crud),
         archive_cache=ArchiveCache(),
         library=partial(_given, library),
         # A native slice's start runs whole on the API, under its lock (#5298 Task 31).

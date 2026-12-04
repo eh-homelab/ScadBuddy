@@ -480,7 +480,8 @@ def test_the_seeded_schemas(props: EntityPropertyStore) -> None:
 
 
 def test_the_seeded_material_keys(props: EntityPropertyStore) -> None:
-    """#8070: the usual datasheet values, each a number."""
+    """#8070: the usual datasheet values, each a number. #8071: the use flags, each a
+    boolean, which the material filters read."""
     schema = props.schema("material")
     check_schema(schema, allow_required=True)
     assert {key: sub["type"] for key, sub in schema["properties"].items()} == {
@@ -490,7 +491,14 @@ def test_the_seeded_material_keys(props: EntityPropertyStore) -> None:
         "flexural_modulus": "number",
         "heat_deflection_temp": "number",
         "impact_strength": "number",
+        "fibre_reinforced": "boolean",
+        "flame_retardant": "boolean",
+        "esd_safe": "boolean",
+        "soluble": "boolean",
+        "food_contact": "boolean",
+        "uv_resistant": "boolean",
     }
+    assert all(sub.get("title") for sub in schema["properties"].values())
 
 
 def _material(pool: PgPool) -> EntityRef:
@@ -502,6 +510,23 @@ def _material(pool: PgPool) -> EntityRef:
 
 def _details(props: EntityPropertyStore, ref: EntityRef) -> dict[str, tuple[Any, ...]]:
     return {p.key: (p.value, p.unit, p.method, p.basis) for p in props.list(ref)}
+
+
+def test_of_kind_detailed_leaves_out_a_value_with_no_detail(
+    pg_pool: PgPool, props: EntityPropertyStore
+) -> None:
+    """#8071: one read gives the values and, for each value that has one, its detail."""
+    pla = _material(pg_pool)
+    iso = PropertyDetail(unit="MPa", method="ISO 527", basis="datasheet")
+    patch = PropertyPatch(
+        set={"tensile_strength": 48, "food_contact": True}, detail={"tensile_strength": iso}
+    )
+    props.apply(pla, patch, BY)
+
+    values, details = props.of_kind_detailed("material")
+    assert values[pla.ref] == {"food_contact": True, "tensile_strength": 48}
+    assert details[pla.ref] == {"tensile_strength": iso}
+    assert values == props.of_kind("material")
 
 
 def test_a_detail_stays_with_its_value_and_a_new_value_clears_it(
@@ -528,6 +553,21 @@ def test_a_detail_stays_with_its_value_and_a_new_value_clears_it(
     with pg_pool.connection() as conn:
         conn.execute("UPDATE entity_properties SET value = '52' WHERE key = 'tensile_strength'")
     assert _details(props, pla)["tensile_strength"] == (52, None, None, None)
+
+
+def test_a_new_value_sent_with_the_same_detail_keeps_that_detail(
+    pg_pool: PgPool, props: EntityPropertyStore
+) -> None:
+    """#9533: the value change clears the detail, and the patch's own detail puts it back."""
+    pla = _material(pg_pool)
+    iso = PropertyDetail(unit="MPa", method="ISO 527", basis="datasheet")
+    props.apply(
+        pla, PropertyPatch(set={"tensile_strength": 48}, detail={"tensile_strength": iso}), BY
+    )
+    props.apply(
+        pla, PropertyPatch(set={"tensile_strength": 50}, detail={"tensile_strength": iso}), BY
+    )
+    assert _details(props, pla)["tensile_strength"] == (50, "MPa", "ISO 527", "datasheet")
 
 
 def test_a_detail_needs_a_value(pg_pool: PgPool, props: EntityPropertyStore) -> None:

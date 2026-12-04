@@ -54,7 +54,8 @@ of a Part is one. It declares nothing extra.
 `PlateParts` carries each part's object (`objects`, 1-based, default all 1). The
 writer emits one assembly per object on each plate, each its own `<item>` in the build
 and its own `<object>` in `model_settings.config`, with the plate's offset. A template
-with no declaration writes exactly what it does today. A packed plate (Arrange,
+with no declaration has each plate split into objects by its shells (#6245, spec
+`2026-11-14-web-bambu-studio-design.md` §6.2). A packed plate (Arrange,
 `ctx.pack`) gives each placed copy its own object.
 
 A plate of several objects is named as a plate: its `plater_name` is the model's name,

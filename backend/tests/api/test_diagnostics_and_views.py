@@ -309,6 +309,42 @@ def test_a_camera_out_of_range_is_a_422(
     assert client.get(f"/api/v1/jobs/{job_id}/colours.png", params=params).status_code == 422
 
 
+def test_a_finished_job_view_is_kept_and_revalidated(
+    client: TestClient, model: str, paths: DataPaths
+) -> None:
+    """#9510: a done job's view never changes, so the browser keeps it, and a request
+    that names its `ETag` gets a 304 without a draw."""
+    job_id = _render(client, model)
+    _real_preview(client, job_id)
+    url = f"/api/v1/jobs/{job_id}/views/front.png"
+
+    first = client.get(url, params={"size": 128})
+    turned = client.get(url, params={"size": 128, "azimuth": 90})
+    again = client.get(url, params={"size": 128}, headers={"If-None-Match": first.headers["etag"]})
+
+    assert first.status_code == 200, first.text
+    assert first.headers["cache-control"] == "private, max-age=86400, immutable"
+    assert turned.headers["etag"] != first.headers["etag"]
+    assert again.status_code == 304
+    assert again.content == b""
+    assert again.headers["etag"] == first.headers["etag"]
+
+
+def test_a_job_view_past_the_triangle_budget_is_a_422(
+    client: TestClient, model: str, paths: DataPaths
+) -> None:
+    """#9510: under the read budget, as the plate GLB route is: a box is 12 triangles."""
+    job_id = _render(client, model)
+    _real_preview(client, job_id)
+    url = f"/api/v1/jobs/{job_id}/views/iso.png"
+
+    refused = client.get(url, params={"max_triangles": 11})
+
+    assert refused.status_code == 422, refused.text
+    assert "max_triangles" in refused.text
+    assert client.get(url, params={"max_triangles": 12}).status_code == 200
+
+
 def test_a_failed_job_has_no_views(client: TestClient, model: str) -> None:
     job_id = _render(client, model, FAIL_WIDTH)
 

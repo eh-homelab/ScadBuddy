@@ -396,6 +396,8 @@ test.describe('the assistant beside a dialog (#798)', () => {
   // content remounting when it turns non-modal beside the panel).
   test('opens from its button while the activity drawer is open', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 })
+    // The mocks' rows are from 2026-10-09: inside the default last 7 days at this time.
+    await page.clock.setFixedTime(new Date('2026-10-10T00:00:00Z'))
     await page.goto('/activity')
     await page.getByTestId(/activity-row-/).first().getByRole('button').first().click()
     const drawer = page.locator('[data-slot="sheet-content"]')
@@ -432,6 +434,8 @@ test.describe('the assistant beside a dialog (#798)', () => {
 
   test('the activity drawer opened beside it leaves the chat usable', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 })
+    // The mocks' rows are from 2026-10-09: inside the default last 7 days at this time.
+    await page.clock.setFixedTime(new Date('2026-10-10T00:00:00Z'))
     await page.goto('/activity')
     await page.getByRole('button', { name: 'Assistant' }).click()
     const panel = page.getByRole('complementary', { name: 'Assistant' })

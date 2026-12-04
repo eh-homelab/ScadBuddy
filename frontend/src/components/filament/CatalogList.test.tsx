@@ -96,4 +96,46 @@ describe('how a catalog colour is known (#8070)', () => {
     const saved = (await listCatalog('colours')).find((one) => one.name === 'Jade White')!
     expect([saved.rgba, saved.rgba_basis, saved.vendor_rgba]).toEqual(['#F4F4F0FF', 'corrected', '#FFFFFFFF'])
   })
+
+  it('keeps the saved basis when the hex goes back to the saved one, and saves no basis change (#9533)', async () => {
+    const { user } = renderPage(<CatalogList kind="colours" />)
+    await screen.findByRole('row', { name: /^Jade White/ })
+    await user.click(screen.getByRole('button', { name: 'Edit Jade White' }))
+    const form = screen.getByRole('form', { name: 'Edit Jade White' })
+    const basis = within(form).getByRole('combobox', { name: 'How the colour is known' })
+    const hex = within(form).getByRole('textbox', { name: 'Colour (hex)' })
+    await user.clear(hex)
+    await user.type(hex, '#F4F4F0')
+    expect(basis).toHaveTextContent('Approximate')
+    await user.clear(hex)
+    await user.type(hex, '#FFFFFF')
+    expect(basis).toHaveTextContent("Exact: the maker's own hex")
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Edit Jade White' })).not.toBeInTheDocument())
+    const saved = (await listCatalog('colours')).find((one) => one.name === 'Jade White')!
+    // No basis was sent: the row stays the sync's, with its basis.
+    expect([saved.rgba, saved.rgba_basis, saved.synced_at]).toEqual(['#FFFFFFFF', 'official', expect.any(String)])
+  })
+
+  it('keeps a basis the person picked when the hex goes back to the saved one, and saves it (#9533)', async () => {
+    const { user } = renderPage(<CatalogList kind="colours" />)
+    await screen.findByRole('row', { name: /^Jade White/ })
+    await user.click(screen.getByRole('button', { name: 'Edit Jade White' }))
+    const form = screen.getByRole('form', { name: 'Edit Jade White' })
+    const basis = within(form).getByRole('combobox', { name: 'How the colour is known' })
+    const hex = within(form).getByRole('textbox', { name: 'Colour (hex)' })
+    await user.clear(hex)
+    await user.type(hex, '#F4F4F0')
+    await user.click(basis)
+    await user.click(await screen.findByRole('option', { name: 'Exact: measured from a printed sample' }))
+    await user.clear(hex)
+    await user.type(hex, '#FFFFFF')
+    expect(basis).toHaveTextContent('Exact: measured from a printed sample')
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Edit Jade White' })).not.toBeInTheDocument())
+    const saved = (await listCatalog('colours')).find((one) => one.name === 'Jade White')!
+    expect([saved.rgba, saved.rgba_basis]).toEqual(['#FFFFFFFF', 'measured'])
+  })
 })

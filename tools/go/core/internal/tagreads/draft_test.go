@@ -1,11 +1,15 @@
 package tagreads
 
 import (
+	"bytes"
+	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bambutag"
 )
@@ -86,4 +90,65 @@ func TestTheDraftStandsWithoutAColourCode(t *testing.T) {
 			t.Errorf("%s: %d lookups, draft %+v", name, len(py.got), d)
 		}
 	}
+}
+
+// stalled is an upstream that answers only when the request's context ends, as the reverse
+// proxy to Python does: a 502 then.
+type stalled struct{}
+
+func (stalled) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	select {
+	case <-r.Context().Done():
+		w.WriteHeader(http.StatusBadGateway)
+	case <-time.After(time.Minute):
+		_, _ = io.WriteString(w, `{"code":"14500"}`)
+	}
+}
+
+// #9532: a stalled lookup holds the tag read no longer than its own budget; the draft stands
+// without the code.
+func TestAStalledColourCodeLookupGivesUpAtItsBudget(t *testing.T) {
+	was := colourCodeBudget
+	colourCodeBudget = 50 * time.Millisecond
+	t.Cleanup(func() { colourCodeBudget = was })
+	logs := captureLogs(t)
+	d := &draft{}
+	start := time.Now()
+	(&Reads{Upstream: stalled{}}).withColourCode(tagReadRequest(), d, bambutag.Tag{MaterialID: ptr("GFA00"), Color: ptr("#000000FF")})
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the lookup took %s", took)
+	}
+	if d.Properties != nil || d.ColourName != nil {
+		t.Errorf("draft %+v", d)
+	}
+	if !strings.Contains(logs.String(), "level=WARN msg=\"the Bambu colour code lookup did not answer in time") {
+		t.Errorf("no timeout warning; logs %q", logs)
+	}
+}
+
+// #9706: a tag read whose own request ends (the client went away) is not a lookup that ran
+// past its budget, so it logs no timeout warning.
+func TestACancelledTagReadLogsNoColourCodeTimeout(t *testing.T) {
+	logs := captureLogs(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d := &draft{}
+	(&Reads{Upstream: stalled{}}).withColourCode(tagReadRequest().WithContext(ctx), d, bambutag.Tag{MaterialID: ptr("GFA00"), Color: ptr("#000000FF")})
+	if d.Properties != nil || d.ColourName != nil {
+		t.Errorf("draft %+v", d)
+	}
+	if strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("warned on a cancelled tag read; logs %q", logs)
+	}
+}
+
+// captureLogs sends the default logger, at every level, to the buffer it gives back until
+// the test ends.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(was) })
+	return &buf
 }

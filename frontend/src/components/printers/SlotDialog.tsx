@@ -26,6 +26,7 @@ import type { SlotTarget } from './PrinterCard'
 import { rememberSpoolPreset, type PresetKey } from './presetMemory'
 import { SlotActions } from './SlotActions'
 import { dryingReason, lockReason } from './slotLock'
+import type { WrittenView } from './usePrinterAms'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -50,7 +51,7 @@ import { cn } from '@/lib/utils'
  * A named spool's suggested preset comes first. Another row sends its preset id and name with
  * the spool, and "Remember for this spool" (on each time) stores that row as the spool's own
  * preset for the printer's model and nozzle once the configure has answered (`presetMemory.ts`).
- * After an answer, the slot's saved preset follows what was sent, and `onWrote` gets the card's newest view with the slot's sent values.
+ * After an answer, the slot's saved preset follows what was sent, and `onWrote` builds the card's newest view with the slot's sent values: the newest view `usePrinterAms` holds, which a read can have replaced while the configure ran.
  *
  * A slot with an RFID tag (`rfid`) shows the tag's values and offers no way to set it. A slot
  * whose preset is not its linked spool's (`preset_mismatch`) says so and offers "Use the spool's
@@ -99,7 +100,7 @@ const WAITING: Message = { text: 'Sent to the printer. Waiting for it to answer.
 /** Why the answer lists no presets; `null` when it can. */
 function listReason(choices: SlotPresetChoices): string | null {
   if (!choices.available) return 'ScadBuddy has no slicer profiles, so it cannot list presets.'
-  if (!choices.printer_model) return 'This printer has no model in Settings → Printers, so ScadBuddy cannot list its presets.'
+  if (!choices.printer_model) return 'This printer has no model in Settings › Printers, so ScadBuddy cannot list its presets.'
   if (!choices.nozzle_diameter) return 'The printer reports no nozzle for this slot, so ScadBuddy cannot list its presets.'
   return null
 }
@@ -199,7 +200,7 @@ export function SlotDialog({
 }: {
   target: SlotTarget | null
   onClose: () => void
-  onWrote: (view: AmsView) => void
+  onWrote: (written: WrittenView) => void
 }) {
   return (
     <Dialog open={target !== null} onOpenChange={(next) => !next && onClose()}>
@@ -215,11 +216,11 @@ export function SlotDialog({
   )
 }
 
-function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onClose: () => void; onWrote: (view: AmsView) => void }) {
+function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onClose: () => void; onWrote: (written: WrittenView) => void }) {
   const ids = useId()
   // The card's newest view: the page passes it on each read and each write.
   const { printerId, printerName, unit, view, slot } = target
-  /** The view a write's answer builds on: a read can land while the configure runs. */
+  /** The view a write's answer builds on when the card holds none. */
   const latestView = useLatest(view)
   const commands = usePrinterCommand(printerId)
   const [way, setWay] = useState<Way>('spool')
@@ -313,13 +314,16 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
         warn = true
         text += ` The slot’s saved preset was not changed: ${problem(cause, 'it could not be saved.')}`
       }
-      onWrote(viewWith(latestView.current, unit.ams_id, slot.tray_id, sent, saved))
+      onWrote((latest) => viewWith(latest ?? latestView.current, unit.ams_id, slot.tray_id, sent, saved))
       if (extra.remember) {
         const { spool: named, key, row } = extra.remember
         try {
           await rememberSpoolPreset(named.id, key, row)
           setRemembered((n) => n + 1)
-          if (row.preset_id) onWrote(viewWith(latestView.current, unit.ams_id, slot.tray_id, sent, saved, row.preset_id))
+          if (row.preset_id) {
+            const remembered = row.preset_id
+            onWrote((latest) => viewWith(latest ?? latestView.current, unit.ams_id, slot.tray_id, sent, saved, remembered))
+          }
           text += ` ${spoolCode(named)} now suggests ${row.name} on this printer and nozzle.`
         } catch (cause) {
           warn = true

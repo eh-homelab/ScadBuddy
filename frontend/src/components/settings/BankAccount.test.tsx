@@ -8,7 +8,7 @@ import type { PlaidGlobal, PlaidLinkError } from '../../lib/plaidLink'
 import { enter, renderSettingsSection } from '../../pages/settings/testing'
 import { BankAccount } from './BankAccount'
 
-const route = '/settings/system'
+const route = '/settings/shop/payments'
 
 /** Plaid Link as `Plaid.create` gives it, answering with `accounts` or closing. */
 function stubLink(answer: { accounts: { id: string }[] } | 'exit' | { error: PlaidLinkError }) {
@@ -25,7 +25,7 @@ function stubLink(answer: { accounts: { id: string }[] } | 'exit' | { error: Pla
   return create
 }
 
-describe('Settings → Payments → Bank account (#4961)', () => {
+describe('Settings › Shop › Payments (#4961)', () => {
   beforeEach(() => resetMockState())
   afterEach(() => {
     delete window.Plaid

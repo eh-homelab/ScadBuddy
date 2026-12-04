@@ -85,6 +85,40 @@ class LanStarted(BaseModel):
     sliced_library_file_id: int | None = None
 
 
+class HandedOver(BaseModel):
+    """A plate handed to a Bambuddy virtual printer (#9494): the virtual printer took the
+    file (its FTPS ``226``), so Bambuddy has it in its queue, archive or review list
+    (`printers/virtual_dispatch.py`). Nothing has printed yet, and the virtual printer
+    reports nothing more of it."""
+
+    #: The virtual printer's registry row, its name and its mode as Bambuddy has it.
+    printer: str
+    name: str
+    mode: str | None = None
+    #: The file's name on the virtual printer, which names Bambuddy's archive of it.
+    remote_name: str
+    handed_at: datetime
+    plate_id: int | None = None
+    #: Whether the virtual printer answered the ``project_file`` that carries the print's
+    #: options (``ams_mapping``, the calibrations). Without it a queue item takes
+    #: Bambuddy's defaults.
+    options_taken: bool = False
+    warnings: list[FilamentWarning] = Field(default_factory=list)
+    #: The ``subtask_name`` the target reports once Bambuddy starts the file
+    #: (`virtual_dispatch.queued_subtask_name`, #9500): the run follows the target's own
+    #: LAN report by it. ``None`` for an ``archive`` or ``review`` virtual printer, which
+    #: starts no print, and on a hand-over from before it.
+    subtask_name: str | None = None
+    #: The plate's sliced grams and metres per filament slot (`slice_info.plate_uses`),
+    #: which the start books against the SB spools in the trays (#9500). Empty for a file
+    #: that does not say.
+    grams_by_slot: dict[int, float] = Field(default_factory=dict)
+    length_by_slot: dict[int, float] = Field(default_factory=dict)
+    #: The sliced file it handed over, which the start's card draws (#8618). The run sets
+    #: it (`workflows/printing.py` `_hand_over`); ``None`` on a hand-over from before it.
+    sliced_library_file_id: int | None = None
+
+
 class LanStopped(BaseModel):
     """Why a run started none of the plates it still had to start over the LAN (#4541):
     a start or a wait that ``failed``, or a cancel."""

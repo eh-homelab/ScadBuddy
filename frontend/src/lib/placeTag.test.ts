@@ -6,6 +6,7 @@ import { L } from '../mocks/features/filament/seed'
 import { server } from '../mocks/server'
 import { installNdefStub, type NdefStub } from '../test/ndefStub'
 import { placeRecords, writePlaceTag } from './placeTag'
+import type { TagHolds } from './tagGuard'
 import type { WriteStep } from './tagWrite'
 import { NfcSession } from './webNfc'
 
@@ -48,7 +49,25 @@ describe('writePlaceTag (#7168 R6)', () => {
     stub.restore()
   })
 
-  const write = () => writePlaceTag(session, place, BASE, { onStep: (step) => steps.push(step), onRecords: () => {}, onClaimed: () => {}, signal: new AbortController().signal })
+  /** The write guard's questions, each answered `answer`. */
+  let asked: TagHolds[]
+  let answer: boolean
+  beforeEach(() => {
+    asked = []
+    answer = false
+  })
+  const write = () =>
+    writePlaceTag(session, place, BASE, {
+      onStep: (step) => steps.push(step),
+      onRecords: () => {},
+      onClaimed: () => {},
+      confirmOverwrite: async (holds) => {
+        asked.push(holds)
+        return answer
+      },
+      onUnchecked: () => {},
+      signal: new AbortController().signal,
+    })
   const backups = () => {
     const bodies: { reason: string }[] = []
     server.events.on('request:start', ({ request }) => {
@@ -95,6 +114,44 @@ describe('writePlaceTag (#7168 R6)', () => {
     expect(done).toEqual({ status: 'failed', message: `${place.code} is archived. Restore it first. Nothing was written.`, backupId: null })
     expect(stub.writes).toHaveLength(0)
     expect(sent).toEqual([])
+  })
+
+  it("writes the place's own tag again without a question (#8068)", async () => {
+    const outcome = write()
+    // The place's label URL on another host: the same place, so nothing is asked.
+    stub.tap(urlTap(FREE, `https://old.example/x/${place.code}`))
+    await waitFor(() => expect(steps).toContain('reading_back'))
+    stub.tap(urlTap(FREE, `${BASE}/x/${place.code}`))
+    expect((await outcome).status).toBe('checked')
+    expect(asked).toEqual([])
+  })
+
+  it("asks before it writes over another place's tag (#8068)", async () => {
+    const other = await getLocation(L.DRY_BOX)
+    const outcome = write()
+    stub.tap(urlTap(FREE, `${BASE}/x/${other.code}`))
+    const done = await outcome
+    expect(asked).toEqual([{ kind: 'other_format', names: `Place ${other.code}` }])
+    expect(done.status === 'failed' && done.message).toBe(`This tag holds other data: it opens Place ${other.code}. The tag keeps it. Nothing was written.`)
+    expect(stub.writes).toHaveLength(0)
+  })
+
+  it("reads a tag that holds data once: the guard uses the precheck's answer (#8068)", async () => {
+    const other = await getLocation(L.DRY_BOX)
+    const reads: unknown[] = []
+    const count = ({ request }: { request: Request }) => {
+      if (new URL(request.url).pathname.endsWith('/tags/reads') && request.method === 'POST') reads.push(request.url)
+    }
+    server.events.on('request:start', count)
+    try {
+      const outcome = write()
+      stub.tap(urlTap(FREE, `${BASE}/x/${other.code}`))
+      await outcome
+      expect(asked).toEqual([{ kind: 'other_format', names: `Place ${other.code}` }])
+      expect(reads).toHaveLength(1)
+    } finally {
+      server.events.removeListener('request:start', count)
+    }
   })
 
   it('fails when the read-back names another place', async () => {

@@ -15,10 +15,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useAsync } from '../../../lib/useAsync'
 import { useSettingsCache } from '../cache'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'payments'
-export const area: AreaId = 'system'
+export const group: GroupId = 'shop'
+export const page = 'payments'
 export const title = 'Payments'
 export const order = 18
 export const keys = ['payment_webhook_retention_days', 'storefront_payment_instructions'] as const

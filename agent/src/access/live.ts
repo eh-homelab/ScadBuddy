@@ -44,7 +44,7 @@ export type LiveTurn = {
 
 /** Why a Monitor `command` call is refused while Bash is off. */
 export const MONITOR_SHELL_OFF =
-  "Monitor's command runs a shell where Bash runs, and Bash is off in Settings → Tools & plugins. Watch a WebSocket (`ws`) instead."
+  "Monitor's command runs a shell where Bash runs, and Bash is off in Settings › Tools & plugins. Watch a WebSocket (`ws`) instead."
 
 /** Why a Monitor `command` call is refused when Bash is on now but was off when the turn started (its server has no command queue). */
 export const MONITOR_SHELL_NEXT_TURN =

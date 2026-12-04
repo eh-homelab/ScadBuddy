@@ -8,6 +8,7 @@ import { Component as Connection } from './connection'
 import { Component as Fonts } from './fonts'
 import { Component as Preview } from './preview'
 import { Component as Rendering } from './rendering'
+import { Component as ServerAddress } from './server-address'
 
 const route = '/settings/library'
 
@@ -59,6 +60,7 @@ describe('Settings sources (#322)', () => {
     renderSettingsSection(
       <>
         <Connection />
+        <ServerAddress />
         <Rendering />
         <Fonts />
         <Preview />
@@ -79,8 +81,8 @@ describe('Settings sources (#322)', () => {
   })
 
   it('resets a saved value back to the deployment value', async () => {
-    const { user } = renderSettingsSection(<Connection />, { route })
-    await seeded()
+    const { user } = renderSettingsSection(<ServerAddress />, { route })
+    await waitFor(() => expect(screen.getByLabelText('ScadBuddy’s own URL')).toHaveValue('https://scadbuddy.internal.nullreference.io'))
     // Each keystroke re-renders the section, and a role query over all of it runs jsdom's
     // getComputedStyle on every element (#1485). So the value is pasted, and the buttons
     // are looked for in their section and badge. Reset is the point here.
@@ -88,7 +90,7 @@ describe('Settings sources (#322)', () => {
     await user.clear(field)
     await user.click(field)
     await user.paste('https://mine.test')
-    await user.click(within(field.closest('section')!).getByRole('button', { name: 'Save Connection' }))
+    await user.click(within(field.closest('section')!).getByRole('button', { name: 'Save Server address' }))
     await waitFor(() => expect(screen.getByTestId('source-public_url')).toHaveTextContent('Set here'))
 
     const put = vi.spyOn(api, 'putSettings')

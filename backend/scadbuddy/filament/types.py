@@ -3,8 +3,10 @@ code. This module holds the store over `filament_spool_types` and its two child 
 and the rule that gives a spool its values: its own override, else its type's, else its
 subtype's, else its material's (`effective`).
 
-A type with a ``cost_per_kg`` keeps a row of the price book (`filaments`, §5.1) in step,
-in the transaction that writes the type; ``filament_id`` is that row.
+A type's ``filament_id`` names the price book row (`filaments`, §5.1) of its identity,
+priced or not: a save that makes the type, or changes its cost or identity, looks the row
+up and writes only the type. The price book import (`orders/spool_import.py`) adds and
+prices a priced type's row and links every unarchived type; this module writes no book row.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal, cast, get_args
+from typing import Any, Literal
 from uuid import UUID
 
 from psycopg import Connection, errors
@@ -33,7 +35,6 @@ from scadbuddy.filament.bb_sync_models import forget_sync
 from scadbuddy.filament.catalog import (
     CatalogExistsError,
     CatalogRefError,
-    catalog_key,
     check_temps,
     lookup_key,
     resolve_or_add,
@@ -42,7 +43,7 @@ from scadbuddy.filament.catalog import (
     TypeTempError as TypeTempError,
 )
 from scadbuddy.filament.colour import normalise_rgba
-from scadbuddy.orders.models import Actor, FilamentEffect, FilamentInput, FilamentPatch
+from scadbuddy.orders.models import Actor
 from scadbuddy.orders.store import OrderStore
 
 Conn = Connection[DictRow]
@@ -63,7 +64,7 @@ _ADDED_SORT = 1000
 #: The fields of a type create that name a catalog row instead of giving its id.
 _NAMES = frozenset({"brand_name", "material_name", "subtype_name"})
 
-#: The fields whose change rewrites a type's price book row.
+#: The fields whose change makes a save look up the type's price book row again.
 _PRICED = frozenset({"cost_per_kg", "material_id", "subtype_id", "brand_id", "rgba"})
 SPOOL_TYPE = "spool_type"
 _TYPE_COLUMNS = ", ".join(f for f in m.SpoolType.model_fields if f not in m.COMPLETENESS)
@@ -312,7 +313,7 @@ class SpoolTypeStore:
             [data[name] for name in names],
         ).fetchone()
         assert row is not None
-        row = self._link_price_book(conn, row, changed=True)
+        row = self._link_book(conn, row, changed=True)
         return m.SpoolType.model_validate(row)
 
     def update(
@@ -358,7 +359,7 @@ class SpoolTypeStore:
                 assert row is not None
                 if archived:
                     forget_sync(conn, "filament", type_id)
-                row = self._link_price_book(conn, row, changed=bool(set(columns) & _PRICED))
+                row = self._link_book(conn, row, changed=bool(set(columns) & _PRICED))
                 changes = {
                     n: [current[n], row[n]]
                     for n in columns
@@ -791,60 +792,32 @@ class SpoolTypeStore:
             (type_id,),
         ).fetchone()
 
-    def _link_price_book(self, conn: Conn, row: dict[str, Any], *, changed: bool) -> dict[str, Any]:
-        """Write the type's price book row in the same transaction, and ``filament_id``.
+    def _link_book(self, conn: Conn, row: dict[str, Any], *, changed: bool) -> dict[str, Any]:
+        """Set ``filament_id`` to the price book row of the type's identity, else ``None``,
+        in the same transaction. It writes only the type.
 
-        Its identity is the type's material, subtype and brand names, the ``#RRGGBB`` of
-        its ``rgba`` and its alpha byte: #6209 landed in #6211 before this work, so the
-        book keeps ``colour`` ``#RRGGBB`` beside ``alpha``, ``extra_colours`` and
-        ``effect``, and an opaque and a translucent type of one hue get two rows. The row
-        is found by that identity, else inserted with the type's alpha, colour stops and
-        effect: a book row's identity and look are never rewritten, since another type,
-        or a person, may hold it. A row found keeps its label and takes the type's cost,
-        unless a person set its cost (``cost_source`` ``manual``, #9301); a row it inserts
-        has its cost from the ``import``.
-        Nothing is written when ``changed`` is false (a patch that touched neither cost
-        nor identity, an archive), when the type has no ``cost_per_kg`` (it keeps its
-        ``filament_id``), and the book row of an archived type stays live, for the quotes
-        that price with it."""
-        if not changed or row["cost_per_kg"] is None:
+        The identity is the type's material, subtype and brand names, the ``#RRGGBB`` of its
+        ``rgba`` and its alpha byte (`OrderStore.existing_filament`), so an opaque and a
+        translucent type of one hue name two rows. Nothing is looked up when ``changed`` is
+        false (a patch that touched neither cost nor identity, an archive): the type keeps
+        its ``filament_id``."""
+        if not changed:
             return row
         names = conn.execute(
             "SELECT (SELECT name FROM filament_materials WHERE id = %s) AS material,"
             " (SELECT name FROM filament_subtypes WHERE id = %s) AS subtype,"
-            " (SELECT name FROM filament_brands WHERE id = %s) AS brand,"
-            " (SELECT name FROM filament_effects WHERE id = %s) AS effect",
-            (row["material_id"], row["subtype_id"], row["brand_id"], row["effect_id"]),
+            " (SELECT name FROM filament_brands WHERE id = %s) AS brand",
+            (row["material_id"], row["subtype_id"], row["brand_id"]),
         ).fetchone()
         assert names is not None
-        colour, alpha = row["rgba"][:7], int(row["rgba"][7:9], 16)
-        cost = f"{row['cost_per_kg']:.4f}"
         target = self._orders.existing_filament(
-            conn, names["material"], names["subtype"], names["brand"], colour, alpha
+            conn,
+            names["material"],
+            names["subtype"],
+            names["brand"],
+            row["rgba"][:7],
+            int(row["rgba"][7:9], 16),
         )
-        if target is None:
-            target = self._orders.insert_filament(
-                FilamentInput(
-                    material=names["material"],
-                    subtype=names["subtype"],
-                    brand=names["brand"],
-                    colour_name=row["colour_name"],
-                    colour=colour,
-                    cost_per_kg=cost,
-                    alpha=alpha,
-                    extra_colours=(row["extra_colours"] or [])[:8],
-                    effect=_book_effect(conn, row["effect_id"]),
-                ),
-                conn=conn,
-                cost_source="import",
-            ).id
-        else:
-            book = self._orders.filament(target, conn=conn)
-            assert book is not None
-            if book.cost_source == "import" and Decimal(book.cost_per_kg) != row["cost_per_kg"]:
-                self._orders.update_filament(
-                    target, FilamentPatch(cost_per_kg=cost, cost_source="import"), conn=conn
-                )
         if target == row["filament_id"]:
             return row
         linked = conn.execute(
@@ -1006,24 +979,6 @@ def _by_key(
     if not keyed:
         return None
     return False if found is None else found
-
-
-def _book_effect(conn: Conn, effect_id: UUID | None) -> FilamentEffect | None:
-    """The price book's ``effect`` for an effect: the book value whose key is the key of
-    its name, else of one of its aliases (#6706: ``Dual Color`` and an alias
-    ``dual-color`` are ``dual-color``); ``None`` when none is."""
-    if effect_id is None:
-        return None
-    by_key = {catalog_key(value): value for value in get_args(FilamentEffect)}
-    rows = conn.execute(
-        "SELECT key FROM filament_effect_names WHERE effect_id = %s"
-        " ORDER BY NOT canonical, upper(name), name",
-        (effect_id,),
-    ).fetchall()
-    for row in rows:
-        if row["key"] in by_key:
-            return cast("FilamentEffect", by_key[row["key"]])
-    return None
 
 
 #: The K value tables and the column of what each value belongs to.

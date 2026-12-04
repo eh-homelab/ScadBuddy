@@ -19,12 +19,16 @@ type PrintRunResult struct {
 	filament_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	// The folder_id property
 	folder_id PrintRunResult_PrintRunResult_folder_idable
+	// The handed_over property
+	handed_over []HandedOverable
 	// The lan property
 	lan []LanStartedable
 	// The lan_awaiting_clear property
 	lan_awaiting_clear *bool
 	// The lan_awaiting_spools property
 	lan_awaiting_spools []AwaitedSpoolable
+	// The lan_clear_said property
+	lan_clear_said *bool
 	// The lan_queued property
 	lan_queued LanQueuedable
 	// The lan_stopped property
@@ -47,6 +51,8 @@ type PrintRunResult struct {
 	queue_item_ids []int32
 	// The rack_picks property
 	rack_picks []RackSentPickable
+	// The request property
+	request RecordedChoicesable
 	// The route property
 	route *string
 	// The slice_job_id property
@@ -627,6 +633,8 @@ func NewPrintRunResult() *PrintRunResult {
 	m.SetAdditionalData(make(map[string]any))
 	lan_awaiting_clearValue := false
 	m.SetLanAwaitingClear(&lan_awaiting_clearValue)
+	lan_clear_saidValue := false
+	m.SetLanClearSaid(&lan_clear_saidValue)
 	pathValue := BAMBUDDY_PRINTRUNRESULT_PATH
 	m.SetPath(&pathValue)
 	routeValue := "slice_queue"
@@ -702,6 +710,22 @@ func (m *PrintRunResult) GetFieldDeserializers() map[string]func(i878a80d2330e89
 		}
 		return nil
 	}
+	res["handed_over"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfObjectValues(CreateHandedOverFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]HandedOverable, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = v.(HandedOverable)
+				}
+			}
+			m.SetHandedOver(res)
+		}
+		return nil
+	}
 	res["lan"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetCollectionOfObjectValues(CreateLanStartedFromDiscriminatorValue)
 		if err != nil {
@@ -741,6 +765,16 @@ func (m *PrintRunResult) GetFieldDeserializers() map[string]func(i878a80d2330e89
 				}
 			}
 			m.SetLanAwaitingSpools(res)
+		}
+		return nil
+	}
+	res["lan_clear_said"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetLanClearSaid(val)
 		}
 		return nil
 	}
@@ -872,6 +906,16 @@ func (m *PrintRunResult) GetFieldDeserializers() map[string]func(i878a80d2330e89
 		}
 		return nil
 	}
+	res["request"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateRecordedChoicesFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetRequest(val.(RecordedChoicesable))
+		}
+		return nil
+	}
 	res["route"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetStringValue()
 		if err != nil {
@@ -933,6 +977,12 @@ func (m *PrintRunResult) GetFolderId() PrintRunResult_PrintRunResult_folder_idab
 	return m.folder_id
 }
 
+// GetHandedOver gets the handed_over property value. The handed_over property
+// returns a []HandedOverable when successful
+func (m *PrintRunResult) GetHandedOver() []HandedOverable {
+	return m.handed_over
+}
+
 // GetLan gets the lan property value. The lan property
 // returns a []LanStartedable when successful
 func (m *PrintRunResult) GetLan() []LanStartedable {
@@ -949,6 +999,12 @@ func (m *PrintRunResult) GetLanAwaitingClear() *bool {
 // returns a []AwaitedSpoolable when successful
 func (m *PrintRunResult) GetLanAwaitingSpools() []AwaitedSpoolable {
 	return m.lan_awaiting_spools
+}
+
+// GetLanClearSaid gets the lan_clear_said property value. The lan_clear_said property
+// returns a *bool when successful
+func (m *PrintRunResult) GetLanClearSaid() *bool {
+	return m.lan_clear_said
 }
 
 // GetLanQueued gets the lan_queued property value. The lan_queued property
@@ -1017,6 +1073,12 @@ func (m *PrintRunResult) GetRackPicks() []RackSentPickable {
 	return m.rack_picks
 }
 
+// GetRequest gets the request property value. The request property
+// returns a RecordedChoicesable when successful
+func (m *PrintRunResult) GetRequest() RecordedChoicesable {
+	return m.request
+}
+
 // GetRoute gets the route property value. The route property
 // returns a *string when successful
 func (m *PrintRunResult) GetRoute() *string {
@@ -1067,6 +1129,18 @@ func (m *PrintRunResult) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a
 			return err
 		}
 	}
+	if m.GetHandedOver() != nil {
+		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetHandedOver()))
+		for i, v := range m.GetHandedOver() {
+			if v != nil {
+				cast[i] = v.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable)
+			}
+		}
+		err := writer.WriteCollectionOfObjectValues("handed_over", cast)
+		if err != nil {
+			return err
+		}
+	}
 	if m.GetLan() != nil {
 		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetLan()))
 		for i, v := range m.GetLan() {
@@ -1093,6 +1167,12 @@ func (m *PrintRunResult) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a
 			}
 		}
 		err := writer.WriteCollectionOfObjectValues("lan_awaiting_spools", cast)
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteBoolValue("lan_clear_said", m.GetLanClearSaid())
 		if err != nil {
 			return err
 		}
@@ -1171,6 +1251,12 @@ func (m *PrintRunResult) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a
 		}
 	}
 	{
+		err := writer.WriteObjectValue("request", m.GetRequest())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteStringValue("route", m.GetRoute())
 		if err != nil {
 			return err
@@ -1234,6 +1320,11 @@ func (m *PrintRunResult) SetFolderId(value PrintRunResult_PrintRunResult_folder_
 	m.folder_id = value
 }
 
+// SetHandedOver sets the handed_over property value. The handed_over property
+func (m *PrintRunResult) SetHandedOver(value []HandedOverable) {
+	m.handed_over = value
+}
+
 // SetLan sets the lan property value. The lan property
 func (m *PrintRunResult) SetLan(value []LanStartedable) {
 	m.lan = value
@@ -1247,6 +1338,11 @@ func (m *PrintRunResult) SetLanAwaitingClear(value *bool) {
 // SetLanAwaitingSpools sets the lan_awaiting_spools property value. The lan_awaiting_spools property
 func (m *PrintRunResult) SetLanAwaitingSpools(value []AwaitedSpoolable) {
 	m.lan_awaiting_spools = value
+}
+
+// SetLanClearSaid sets the lan_clear_said property value. The lan_clear_said property
+func (m *PrintRunResult) SetLanClearSaid(value *bool) {
+	m.lan_clear_said = value
 }
 
 // SetLanQueued sets the lan_queued property value. The lan_queued property
@@ -1304,6 +1400,11 @@ func (m *PrintRunResult) SetRackPicks(value []RackSentPickable) {
 	m.rack_picks = value
 }
 
+// SetRequest sets the request property value. The request property
+func (m *PrintRunResult) SetRequest(value RecordedChoicesable) {
+	m.request = value
+}
+
 // SetRoute sets the route property value. The route property
 func (m *PrintRunResult) SetRoute(value *string) {
 	m.route = value
@@ -1331,9 +1432,11 @@ type PrintRunResultable interface {
 	GetCopies() *int32
 	GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetFolderId() PrintRunResult_PrintRunResult_folder_idable
+	GetHandedOver() []HandedOverable
 	GetLan() []LanStartedable
 	GetLanAwaitingClear() *bool
 	GetLanAwaitingSpools() []AwaitedSpoolable
+	GetLanClearSaid() *bool
 	GetLanQueued() LanQueuedable
 	GetLanStopped() LanStoppedable
 	GetLanWaiting() []int32
@@ -1345,6 +1448,7 @@ type PrintRunResultable interface {
 	GetProjectId() PrintRunResult_PrintRunResult_project_idable
 	GetQueueItemIds() []int32
 	GetRackPicks() []RackSentPickable
+	GetRequest() RecordedChoicesable
 	GetRoute() *string
 	GetSlicedLibraryFileId() PrintRunResult_PrintRunResult_sliced_library_file_idable
 	GetSliceJobId() PrintRunResult_PrintRunResult_slice_job_idable
@@ -1353,9 +1457,11 @@ type PrintRunResultable interface {
 	SetCopies(value *int32)
 	SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetFolderId(value PrintRunResult_PrintRunResult_folder_idable)
+	SetHandedOver(value []HandedOverable)
 	SetLan(value []LanStartedable)
 	SetLanAwaitingClear(value *bool)
 	SetLanAwaitingSpools(value []AwaitedSpoolable)
+	SetLanClearSaid(value *bool)
 	SetLanQueued(value LanQueuedable)
 	SetLanStopped(value LanStoppedable)
 	SetLanWaiting(value []int32)
@@ -1367,6 +1473,7 @@ type PrintRunResultable interface {
 	SetProjectId(value PrintRunResult_PrintRunResult_project_idable)
 	SetQueueItemIds(value []int32)
 	SetRackPicks(value []RackSentPickable)
+	SetRequest(value RecordedChoicesable)
 	SetRoute(value *string)
 	SetSlicedLibraryFileId(value PrintRunResult_PrintRunResult_sliced_library_file_idable)
 	SetSliceJobId(value PrintRunResult_PrintRunResult_slice_job_idable)

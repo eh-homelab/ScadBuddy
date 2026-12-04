@@ -19,6 +19,7 @@ const INVOICE = {
   tax: '0.00',
   shipping: '0.00',
   total: '20.00',
+  invoice_date: '2026-09-05',
   lines: [],
 } as unknown as InvoiceDetail
 
@@ -167,5 +168,39 @@ describe('AmendDialog (#9006 K3)', () => {
     expect(await screen.findByRole('heading', { name: 'Invoice amended' })).toBeInTheDocument()
     expect(bodies[0]).not.toHaveProperty('zero_cost')
     expect(bodies[1]!.zero_cost).toEqual([{ position: 1, offer_value_minor: 250 }])
+  })
+
+  it('offers the stock on hand to a new line and sends what it adopts (#9277)', async () => {
+    let asked: unknown = null
+    let body: Record<string, unknown> | null = null
+    server.use(
+      http.post('*/api/v1/inventory/invoices/:id/candidates', async ({ request }) => {
+        asked = await request.json()
+        const adopt = [{ unit_id: null, lot_id: 'lot-0000aa', item_id: HOOK.id, spool_id: null, costed: false, archived: false, invoice_line_id: null }]
+        return HttpResponse.json({ candidates: [{ position: 1, items: [], adopt }] })
+      }),
+      http.post('*/api/v1/inventory/invoices/:id/amend', async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(AMENDED)
+      }),
+    )
+    const user = open()
+    expect(screen.getByRole('dialog')).toHaveTextContent('New lines are received on 2026-09-05')
+    await user.click(screen.getByRole('button', { name: 'Add line' }))
+    await user.type(screen.getByLabelText('Description, line 1'), 'Hooks')
+    await user.type(screen.getByLabelText('Unit price, line 1'), '4')
+    await user.click(screen.getByRole('combobox', { name: 'Item, line 1' }))
+    await user.type(screen.getByPlaceholderText('Search items'), 'hook')
+    await user.click(await screen.findByRole('option', { name: /Silver keychain hook/ }))
+    const picker = await screen.findByRole('button', { name: 'Adopts existing stock, line 1' })
+    await vi.waitFor(() => expect(picker).toBeEnabled())
+    expect(asked).toMatchObject({ lines: [{ description: 'Hooks', item_id: HOOK.id }] })
+    await user.click(picker)
+    await user.click(screen.getByRole('checkbox', { name: 'Lot …0000aa' }))
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Amend invoice' }))
+
+    expect(await screen.findByRole('heading', { name: 'Invoice amended' })).toBeInTheDocument()
+    expect((body!.lines as Record<string, unknown>[])[0]).toMatchObject({ item_id: HOOK.id, adopt_ids: ['lot-0000aa'] })
   })
 })

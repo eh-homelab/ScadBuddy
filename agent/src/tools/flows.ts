@@ -80,7 +80,11 @@ const inputsSchema = z
     "The flow's typed inputs (#2483), a JSON Schema committed beside the script as inputs.json: " +
       '{"type": "object", "properties": {...}, "required": [...]}, each property a string, integer, number, ' +
       'boolean or array of one of them, with an optional `description`, `default` and its type\'s constraints ' +
-      '(a string or integer may be an `enum`). The script reads them with `inputs()`, typed by it.',
+      '(a string or integer may be an `enum`). A string may also be a code a person scans: `x-sb-widget` scan ' +
+      "(`expects` {kinds, codes} limits it, as in {kinds: ['spool']}) or entity (with `kind` spool, location or " +
+      'library_file); a scanned spool, place, type, item or kind then offers the flow with that input filled. ' +
+      'An entity input is offered only to a scanned spool or place of its `kind`; a library_file one is never offered from a scan. ' +
+      'The script reads them with `inputs()`, typed by it.',
   )
 export const runInputs = z
   .record(z.string(), z.unknown())
@@ -122,7 +126,7 @@ export const flowTools: Tool[] = [
       '`prompt(title, schema, context=None, place=None, ui=None, timeout_s=None, people_only=False, assignee=None)` (a question with typed fields: ' +
       "`schema` declares them as `inputs_schema` does, and a string may have a `format` of email, date or date-time; " +
       'returns the answer as a dict by field: a field left out is its default, and with no default a boolean is False ' +
-      'and any other None; raises ValueError for a schema, title, context, place, ui or timeout_s it does not take, where ' +
+      'and any other None, so `required` must not name a boolean (a literal schema is checked at registration as the call checks it); raises ValueError for a schema, title, context, place, ui or timeout_s it does not take, where ' +
       "title, context and ui are limited in size and the refusal names the limit, and for an answer that does not fit its field's type), " +
       "a property may add `x-sb-widget` to draw a control: `scan` (a code; `expects` {kinds, codes} limits it, as in {kinds: ['spool']} or {codes: ['S-3']}), " +
       "`photo` or `file` (an attachment id), `entity` (with `kind` of library_file, location or spool), `weight` (grams) or `confirm` (a boolean); a scan, entity or photo field sends the answer by itself after a read that matches, once every required field is filled, and `x-sb-autosubmit` false waits for Send; " +

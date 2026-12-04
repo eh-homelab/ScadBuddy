@@ -80,6 +80,7 @@ from scadbuddy.filament.bb_sync_plan import (
     k_form,
     pendings,
     plan,
+    read_prices,
     row_seen,
 )
 from scadbuddy.filament.component import Filament
@@ -239,15 +240,18 @@ def apply_results(
     is set by the first result that links anything (Decision 12; the pull sets it too,
     `bambuddy_pull.record_instance`), and results for another instance are all ignored.
     A result whose link another SB row holds by now is ignored (review I1). ``prices``
-    reads the products' newest prices from Go for a spool's compare values; without them
+    reads the products' newest prices from Go for a spool's compare values, before the
+    transaction and the lock (`read_prices`); without them
     a supplier list's answer goes into the seen copy only when the write sent it."""
     report = ResultsReport()
     # The round's own probes too: a worker from before R-6688-11 sends no `unconfirmed`.
     probed = {(w.kind, w.sb_id) for w in plan_writes if w.op == "probe" and w.kind != "spool"}
+    spool_ids = [w.sb_id for w in plan_writes if w.kind == "spool"]
     reads = _Reads(
         unconfirmed=frozenset(probed | set(unconfirmed)),
-        spool_ids=[w.sb_id for w in plan_writes if w.kind == "spool"],
-        prices=prices,
+        spool_ids=spool_ids,
+        # Asked before the transaction and the sync lock (#9542).
+        prices=read_prices(store, prices, spool_ids) if spool_ids else prices,
     )
     writes = {write.key: write for write in plan_writes}
     outcomes: list[Outcome] = []

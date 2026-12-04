@@ -164,7 +164,7 @@ func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
 			var m moved
 			err := tx.QueryRow(ctx, `INSERT INTO tasks (id, run_id, source, source_id, title, schema,
 				context, assignee, expires_at, input_hash)
-				VALUES ($1, NULL, 'pending_input', $2, $3, $4::jsonb, $5::jsonb, $6, $7::timestamptz, $8)
+				VALUES ($1, NULL, 'pending_input', $2, $3, $4::json, $5::jsonb, $6, $7::timestamptz, $8)
 				ON CONFLICT DO NOTHING RETURNING id, state, place`,
 				TaskID(o.requestID), o.requestID, o.title, o.schema, o.context, o.assignee, o.expires,
 				o.hash).Scan(&m.id, &m.state, &m.place)

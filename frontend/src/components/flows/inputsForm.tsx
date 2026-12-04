@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { AnswerProblem } from '../../api/types'
-import { defaultText, expectedText, initialValues, itemLines, noErrors, toInputs, type InputField, type InputValues } from '../../lib/flowInputs'
+import { defaultText, expectedText, initialValues, itemChoices, itemLines, noErrors, toInputs, type InputField, type InputValues } from '../../lib/flowInputs'
 import { autoSends } from '../../lib/scanAutoSend'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
+import { Choices } from './widgets/Choices'
 import { LibraryField } from './widgets/LibraryField'
 import { ScanField, type ScanOffer } from './widgets/ScanField'
 import { Segmented } from './widgets/Segmented'
@@ -174,9 +175,10 @@ function Field({
   const required = field.required && (answer || field.default === undefined)
   // What a blank field left out of an answer becomes.
   const becomes = answer && !required && typeof value === 'string' && value.trim() === '' ? defaultText(field) : ''
+  const choices = itemChoices(field)
   const lines = [
     field.description,
-    field.type === 'array' && 'One per line.',
+    field.type === 'array' && !choices && 'One per line.',
     becomes && `Left empty, this is ${becomes}.`,
   ].filter(Boolean)
   const described = [lines.length > 0 ? help : '', error ? `${id}-error` : '']
@@ -197,9 +199,15 @@ function Field({
       )}
     </span>
   )
+  // A line each, so a description with no full stop does not run into the next (#8523).
   const hint = lines.length > 0 && (
     <p id={help} className="text-[12px] break-words text-muted-foreground">
-      {lines.join(' ')}
+      {lines.map((line, i) => (
+        <span key={i} className="block">
+          {i > 0 && ' '}
+          {line}
+        </span>
+      ))}
     </p>
   )
   const problem = error && (
@@ -332,6 +340,17 @@ function Field({
         </SelectContent>
       </Select>
     )
+  } else if (choices) {
+    control = (
+      <Choices
+        labelledBy={`${id}-label`}
+        options={choices}
+        value={String(value)}
+        invalid={Boolean(error)}
+        describedBy={described || undefined}
+        onChange={onChange}
+      />
+    )
   } else if (field.type === 'array') {
     control = (
       <Textarea {...common} rows={3} className="font-mono" value={String(value)} onChange={(event) => onChange(event.target.value)} />
@@ -374,9 +393,11 @@ function Field({
       />
     )
   }
+  // A group of buttons or checkboxes is named by the label; no one control is its target.
+  const grouped = choices || (field.enum && field.type === 'string' && field.enum.length <= SEGMENTED_MAX)
   return (
     <div className="flex flex-col gap-1.5">
-      <Label id={`${id}-label`} htmlFor={field.enum && field.type === 'string' && field.enum.length <= SEGMENTED_MAX ? undefined : id}>
+      <Label id={`${id}-label`} htmlFor={grouped ? undefined : id}>
         {label}
       </Label>
       {control}

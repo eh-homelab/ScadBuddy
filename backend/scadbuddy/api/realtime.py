@@ -214,7 +214,7 @@ COLLECTION_TOPICS = frozenset(
         "orders",
         # Tasks (#7364): the list of every task a flow asks.
         "tasks",
-        # Plugin packages and hosted plugins (#7460): Settings → Tools & plugins.
+        # Plugin packages and hosted plugins (#7460): Settings > Tools & plugins.
         "plugin-packages",
         # The "Needs you" lists (#9258, `core/events.py` `NeedsYouChanged`).
         *(f"needs-you:{source}" for source in get_args(NeedsYouSource)),
@@ -705,7 +705,9 @@ def _front_door_check(
 
     async def still_signed_in() -> bool:
         try:
-            person = await asyncio.to_thread(door.resolve, header, source)
+            # The rows, not the settings cache: another replica's change can reach the bus
+            # before the NOTIFY that drops this process's cache (#9477).
+            person = await asyncio.to_thread(door.resolve, header, source, fresh=True)
         except psycopg.Error:
             # A failed read is no proof: the socket stays, and the next change reads again.
             return True

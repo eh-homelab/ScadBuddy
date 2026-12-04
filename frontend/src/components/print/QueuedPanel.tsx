@@ -15,6 +15,18 @@ type Props = {
   plates?: readonly OutputPlate[]
 }
 
+/** #9494 — where Bambuddy keeps a file its virtual printer took, by the virtual printer's mode. */
+function handedNote(mode: string | null | undefined): string {
+  if (mode === 'archive') return 'Bambuddy archived it. Nothing prints until it is printed from there.'
+  if (mode === 'review') return 'It waits in Bambuddy for someone to review it.'
+  return "It is in Bambuddy's print queue."
+}
+
+/** #9638 — the Bambuddy page `bambuddy_url` opens for a hand-over: the archives hold an archive or review one's file. */
+function handedLink(mode: string | null | undefined): string {
+  return mode === 'archive' || mode === 'review' ? "Open Bambuddy's archives" : "Open Bambuddy's queue"
+}
+
 /** What a started print shows in place of the steps: what was queued, and its progress (#89). */
 export function QueuedPanel({ result, printerName, progress, polling, plates = [] }: Props) {
   // #3818 — the path the run reports it took: over the LAN there is no queue to name (§6.3).
@@ -43,6 +55,9 @@ export function QueuedPanel({ result, printerName, progress, polling, plates = [
    */
   const place = progress?.lan_run ? (progress.lan_run.queue_place ?? null) : (queued?.place ?? null)
   const printer = printerName ?? 'the printer you chose'
+  /** #9494 — the copies handed to a Bambuddy virtual printer: Bambuddy has them now. */
+  const handed = result.handed_over ?? []
+  const firstHanded = handed[0]
   return (
     <div className="space-y-2 text-[13px] text-foreground">
       <div data-testid="queued-items">
@@ -77,6 +92,27 @@ export function QueuedPanel({ result, printerName, progress, polling, plates = [
           </p>
           {progress?.lan_run && <LanRunControls control={progress.lan_run} printerName={printerName} className="mt-1.5" />}
           </>
+        ) : firstHanded ? (
+          <p data-testid="handed-over">
+            Sliced and sent to {firstHanded.name} — <span className="sb-num">{handed.length}</span>{' '}
+            {handed.length === 1 ? 'copy' : 'copies'}.
+            <span className="block text-[12px] text-muted-foreground">
+              {handedNote(firstHanded.mode)}
+              {result.bambuddy_url && (
+                <>
+                  {' '}
+                  <a
+                    href={result.bambuddy_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    {handedLink(firstHanded.mode)}
+                  </a>
+                </>
+              )}
+            </span>
+          </p>
         ) : native ? (
           <>
           <p>

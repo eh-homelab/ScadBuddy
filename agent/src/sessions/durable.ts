@@ -21,6 +21,7 @@ import { cancelOrphanedEntries } from '../gate/sweep.js'
 import type { SweepRoutes } from '../gate/crudPending.js'
 import type { EventLog } from './eventLog.js'
 import type { UserAttachment } from './images.js'
+import type { TagScanRef } from './tagScans.js'
 import { SessionError, type SessionRecord, type Turn, type TurnOutcome } from './manager.js'
 import { event, type Owner, type QueuedEntry, type SentImage, type ServerEvent, type SessionStatus } from './protocol.js'
 import type { SendClaim, SendClaimed, TurnRows } from './turnRows.js'
@@ -127,7 +128,7 @@ export type DurableTurn = {
   turnId: string
   /** The user's words: what `user.turn` shows. */
   prompt: string
-  /** What the model gets: the words and the page context. */
+  /** What the model gets: the words, then `context`. */
   text: string
   author: Owner
   images: readonly UserAttachment[]
@@ -139,8 +140,13 @@ export type DurableTurn = {
   flow?: FlowTurn | undefined
   /** SendOptions.withoutBackground (#5870). */
   withoutBackground?: boolean | undefined
-  /** The page context `text` adds after `prompt` (SendOptions.context): kept apart so an edit of a queued message keeps it. */
+  /**
+   * What `text` adds after `prompt`: the tag scans' note, then the page context (manager.ts `send`,
+   * tagScans.ts `withScanNote`). Kept apart so an edit of a queued message keeps it.
+   */
   context?: string | undefined
+  /** The tag scans the person attached (#7905, SendOptions.tagScans), which `user.turn` lists. */
+  tagScans?: readonly TagScanRef[] | undefined
   /** SendOptions.queue: while a turn runs, queue the message instead of refusing it `busy` (#6386). */
   queue?: boolean | undefined
 }
@@ -357,6 +363,7 @@ export class DurableTurns {
           text: turn.prompt,
           author: turn.author,
           ...(sent.length ? { images: sent } : {}),
+          ...(turn.tagScans?.length ? { tagScans: [...turn.tagScans] } : {}),
         }),
         event({ type: 'session.status', sessionId: id, status: 'running' }),
       ])
@@ -403,6 +410,7 @@ export class DurableTurns {
       ...(traceparent ? { traceparent } : {}),
       ...(turn.context ? { context: turn.context } : {}),
       ...(sent.length ? { sent } : {}),
+      ...(turn.tagScans?.length ? { tag_scans: [...turn.tagScans] } : {}),
       tiers: turn.tiers ? [...turn.tiers] : null,
       bare: turn.flow !== undefined || turn.withoutBackground === true,
       queued_at: new Date().toISOString(),

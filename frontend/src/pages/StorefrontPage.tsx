@@ -4,7 +4,10 @@ import { ArrowDownIcon, ArrowUpIcon, ImageIcon, MoreHorizontalIcon } from 'lucid
 import { api, ApiError } from '../api/client'
 import type { StorefrontListingRow } from '../api/types'
 import { DataTable, type Column } from '../components/records/DataTable'
-import { FilterBar } from '../components/records/FilterBar'
+import { fixed, withCurrent } from '../components/search/fields'
+import { ListSearch } from '../components/search/ListSearch'
+import type { QueryField } from '../components/search/QueryBox'
+import { useQueryText } from '../components/search/useQueryText'
 import {
   DEFAULT_LISTINGS_QUERY,
   isFiltered,
@@ -16,6 +19,7 @@ import {
   type ListingsQuery,
   type ListingsSort,
 } from '../components/storefront/listingsQuery'
+import { readQueryText, writeQueryText } from '../lib/queryTokens'
 import { useAsync } from '../lib/useAsync'
 import {
   AlertDialog,
@@ -36,8 +40,24 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 
-/** The Select's value for "no filter": Radix refuses an empty value. */
-const ANY = '__any'
+/** The query box's keys, each one of the list's URL filters. */
+const KEYS = new Set(['status', 'model', 'material'])
+const STATUSES = [
+  { value: 'published', label: 'Published' },
+  { value: 'draft', label: 'Draft' },
+]
+
+/** The box's text for the list's filters. */
+function listingsText(query: ListingsQuery): string {
+  return writeQueryText(
+    [
+      ['status', query.status],
+      ['model', query.model],
+      ['material', query.material],
+    ],
+    query.q,
+  )
+}
 
 type BulkAction = 'publish' | 'unpublish' | 'delete'
 
@@ -100,6 +120,20 @@ export function StorefrontPage() {
   const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const modelName = useMemo(() => new Map((models.data ?? []).map((model) => [model.slug, model.name])), [models.data])
   const materials = useMemo(() => [...new Set((book.data?.filaments ?? []).map((f) => f.material.toUpperCase()))].sort(), [book.data])
+  const box = useQueryText(toListingsParams(query).toString(), listingsText(query))
+  // Memoized: the box re-reads an open list when its fields change identity.
+  const fields = useMemo<QueryField[]>(
+    () => [
+      { key: 'status', label: 'Status', values: fixed(STATUSES) },
+      {
+        key: 'model',
+        label: 'Model',
+        values: fixed(withCurrent((models.data ?? []).map((model) => ({ value: model.slug, label: model.name })), query.model)),
+      },
+      { key: 'material', label: 'Material', values: fixed(withCurrent(materials.map((m) => ({ value: m, label: m })), query.material)) },
+    ],
+    [models.data, materials, query.model, query.material],
+  )
 
   // A selection is of the rows shown: a new page, search or filter clears it.
   useEffect(() => setSelected(new Set()), [apiParams])
@@ -112,21 +146,6 @@ export function StorefrontPage() {
     setParams(toListingsParams({ ...query, page: lastPage }), { replace: true })
   }, [loaded, query, lastPage, setParams])
 
-  // "/" puts the cursor in the search, as on other lists; never while typing elsewhere.
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
-      const target = event.target as HTMLElement | null
-      if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return
-      const search = document.querySelector<HTMLInputElement>('[data-testid="storefront-page"] input[type="search"]')
-      if (!search) return
-      event.preventDefault()
-      search.focus()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
-
   // The old links: `?listing=<id>` and `?sell=…` open the editor.
   const legacyListing = params.get('listing')
   const sell = params.get('sell')
@@ -136,6 +155,28 @@ export function StorefrontPage() {
   /** The list at `next`; `typing` replaces the history entry, so each key is not a step back. */
   function onChange(next: ListingsQuery, { typing = false }: { typing?: boolean } = {}) {
     setParams(toListingsParams(next), { replace: typing })
+  }
+
+  /**
+   * The box's text as the list's filters: one value a key (the last typed), back to page 1. A
+   * value the key does not offer filters nothing: it is being typed.
+   */
+  function onText(text: string, { typing }: { typing: boolean }) {
+    const { values, free } = readQueryText(text, KEYS)
+    const last = (key: string) => values.get(key)?.at(-1) ?? ''
+    const status = last('status')
+    const model = last('model')
+    const material = last('material')
+    const next: ListingsQuery = {
+      ...query,
+      q: free,
+      status: status === 'published' || status === 'draft' ? status : '',
+      model: model === query.model || models.data?.some((m) => m.slug === model) ? model : '',
+      material: material === query.material ? material : (materials.find((m) => m === material.toUpperCase()) ?? ''),
+      page: 1,
+    }
+    box.typed(text, toListingsParams(next).toString())
+    onChange(next, { typing })
   }
 
   function sortBy(sort: ListingsSort) {
@@ -325,6 +366,10 @@ export function StorefrontPage() {
   ]
 
   const filtered = isFiltered(query)
+  const clear = () => {
+    box.reset()
+    onChange({ ...DEFAULT_LISTINGS_QUERY, sort: query.sort, dir: query.dir })
+  }
   const first = total === 0 ? 0 : (query.page - 1) * PAGE_SIZE + 1
   const last = Math.min(query.page * PAGE_SIZE, total)
 
@@ -347,46 +392,15 @@ export function StorefrontPage() {
             </Button>
           </div>
         </div>
-        <FilterBar
+        <ListSearch
           label="Listing filters"
-          search={{ value: query.q, onChange: (q) => onChange({ ...query, q, page: 1 }, { typing: true }), placeholder: 'Search title or model' }}
-          selects={[
-            {
-              key: 'status',
-              label: 'Status',
-              value: query.status || ANY,
-              options: [
-                { value: ANY, label: 'Any status' },
-                { value: 'published', label: 'Published' },
-                { value: 'draft', label: 'Draft' },
-              ],
-              onChange: (status) => onChange({ ...query, status: status === ANY ? '' : (status as ListingsQuery['status']), page: 1 }),
-            },
-            {
-              key: 'model',
-              label: 'Model',
-              value: query.model || ANY,
-              options: [
-                { value: ANY, label: 'Any model' },
-                ...(query.model && !modelName.has(query.model) ? [{ value: query.model, label: query.model }] : []),
-                ...(models.data ?? []).map((model) => ({ value: model.slug, label: model.name })),
-              ],
-              onChange: (model) => onChange({ ...query, model: model === ANY ? '' : model, page: 1 }),
-            },
-            {
-              key: 'material',
-              label: 'Material',
-              value: query.material || ANY,
-              options: [
-                { value: ANY, label: 'Any material' },
-                ...(query.material && !materials.includes(query.material) ? [query.material] : []).map((m) => ({ value: m, label: m })),
-                ...materials.map((m) => ({ value: m, label: m })),
-              ],
-              onChange: (material) => onChange({ ...query, material: material === ANY ? '' : material, page: 1 }),
-            },
-          ]}
+          boxLabel="Search listings"
+          placeholder="Search title or model, or key:value"
+          value={box.text}
+          fields={fields}
+          onChange={onText}
           filtered={filtered}
-          onClear={() => onChange({ ...DEFAULT_LISTINGS_QUERY, sort: query.sort, dir: query.dir })}
+          onClear={clear}
         />
         {error && (
           <p role="alert" className="text-[13px] text-warn">
@@ -462,7 +476,7 @@ export function StorefrontPage() {
                 filtered ? (
                   <>
                     No listing matches.{' '}
-                    <Button variant="link" className="h-auto p-0" onClick={() => onChange({ ...DEFAULT_LISTINGS_QUERY, sort: query.sort, dir: query.dir })}>
+                    <Button variant="link" className="h-auto p-0" onClick={clear}>
                       Clear filters
                     </Button>
                   </>

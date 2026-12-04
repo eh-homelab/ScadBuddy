@@ -1,11 +1,12 @@
-// Every documented setting (`settingDocs`) is found in the Settings search in one of these
-// ways: a section claims it (`SettingsSection.keys`, `HAND_LAID`, `RUNTIME_FIELDS`), or it is
-// in exactly one of the lists below, each with its reason. `coverage.test.ts` checks this.
+// Every documented setting (`settingDocs`) is claimed once: by a section (`SettingsSection.keys`,
+// `HAND_LAID`, `RUNTIME_FIELDS`), or by exactly one of the lists below, each with its reason.
+// Search lists the sections' keys and `EDITED_ELSEWHERE`; it does not list `DEPLOYMENT_ONLY` or
+// `NO_CONTROL`. `coverage.test.ts` checks this.
 
 /**
  * Keys only the deployment sets (`core/settings.py` `BOOTSTRAP_FIELDS`). About's
  * "Set by the deployment only" table renders the settings view's `bootstrap` list, which
- * `api/settings.py` `_bootstrap` builds from `BOOTSTRAP_FIELDS`, so search sends the person there.
+ * `api/settings.py` `_bootstrap` builds from `BOOTSTRAP_FIELDS`. Search does not list them.
  */
 const BOOTSTRAP = [
   'agent_internal_url',
@@ -54,6 +55,7 @@ const BOOTSTRAP = [
   'temporal_task_queue_agent_tools',
   'temporal_task_queue_bambuddy',
   'temporal_task_queue_customer_files',
+  'temporal_task_queue_filament_presets',
   'temporal_task_queue_inventory',
   'temporal_task_queue_library',
   'temporal_task_queue_profile_fetch',
@@ -101,15 +103,6 @@ export const EDITED_ELSEWHERE: Readonly<Record<string, { href: string; where: st
 
 /** Keys with no control of their own in Settings; each entry's reason says how it is set. */
 export const NO_CONTROL: Readonly<Record<string, string>> = {
-  event_log_retention_kinds: 'No control; set through the settings API.',
-  store_max_total_bytes: 'No control; set through the settings API.',
-  store_max_count: 'No control; set through the settings API.',
-  worker_cache_max_bytes: 'No control; set through the settings API.',
-  storefront_renders_per_minute: 'No control; set through the settings API.',
-  storefront_renders_per_day: 'No control; set through the settings API.',
-  storefront_render_concurrency: 'No control; set through the settings API.',
-  storefront_draft_ttl_days: 'No control; set through the settings API.',
-  storefront_prepare_cap: 'No control; set through the settings API.',
   payment_webhook_readers: 'No control; set through the settings API.',
   printer_id: 'Read only: the Bambuddy id of the default printer, which Printing sets. A save of it sets that printer.',
   spool_picker: 'Set by the spool picker when its style or way changes; Remembered choices lists and forgets it.',

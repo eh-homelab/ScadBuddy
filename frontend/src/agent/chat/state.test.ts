@@ -691,6 +691,14 @@ describe('the queue (#6386)', () => {
     expect(edit.sessions.s1?.queueRefusals).toEqual({ q2: 1 })
   })
 
+  it('keeps the tag scans of a queued message, and of its user item once it starts (#7905)', () => {
+    const tagScans = [{ kind: 'tag_read' as const, id: '00000000-0000-4000-8000-000000000001' }]
+    const queued = run([server({ type: 'session.queue', sessionId: 's1', version: 1, queue: [{ ...entry('q1'), tagScans }] })], started)
+    expect(queued.sessions.s1?.queued?.[0]?.tagScans).toEqual(tagScans)
+    const begun = run([server({ type: 'user.turn', sessionId: 's1', turnId: 'q1', text: 'q1', author: you, tagScans })], queued)
+    expect(begun.sessions.s1?.items.at(-1)).toEqual({ kind: 'user', id: 'q1', text: 'q1', author: you, tagScans })
+  })
+
   it('clears the queue for a replay, which rebuilds it from the log', () => {
     const queued = run([queue(1, ['q1'])], started)
     const replaying = run([{ type: 'select', sessionId: 's1' }], queued)

@@ -34,20 +34,23 @@ const taskListMax = 200
 type DeviceTask struct {
 	ID string `json:"id"`
 	// RunID is nil for a task of an entry the assistant parked on a person (#9275).
-	RunID       *string        `json:"run_id"`
-	Source      string         `json:"source"`
-	Title       string         `json:"title"`
-	Schema      map[string]any `json:"schema"`
-	Context     []any          `json:"context"`
-	Place       *string        `json:"place"`
-	UI          *string        `json:"ui"`
-	Assignee    *string        `json:"assignee"`
-	ExpiresAt   *crud.Time     `json:"expires_at"`
-	State       string         `json:"state"`
-	CreatedAt   crud.Time      `json:"created_at"`
-	UpdatedAt   crud.Time      `json:"updated_at"`
-	Native      bool           `json:"native"`
-	FallbackURL string         `json:"fallback_url"`
+	RunID  *string `json:"run_id"`
+	Source string  `json:"source"`
+	Title  string  `json:"title"`
+	// Schema is the schema as core reads it. The phone gets SchemaText, the column's own
+	// text, since the form draws its fields in the schema's order (#8522), which a map loses.
+	Schema      map[string]any  `json:"-"`
+	SchemaText  json.RawMessage `json:"schema"`
+	Context     []any           `json:"context"`
+	Place       *string         `json:"place"`
+	UI          *string         `json:"ui"`
+	Assignee    *string         `json:"assignee"`
+	ExpiresAt   *crud.Time      `json:"expires_at"`
+	State       string          `json:"state"`
+	CreatedAt   crud.Time       `json:"created_at"`
+	UpdatedAt   crud.Time       `json:"updated_at"`
+	Native      bool            `json:"native"`
+	FallbackURL string          `json:"fallback_url"`
 }
 
 // DeviceTaskView is GET /devices/task: the task and one view per context block, in order.
@@ -226,6 +229,7 @@ func scanTask(row pgx.Row) (DeviceTask, error) {
 	if err := json.Unmarshal(schema, &t.Schema); err != nil {
 		return t, err
 	}
+	t.SchemaText = schema
 	if err := json.Unmarshal(context_, &t.Context); err != nil {
 		return t, err
 	}

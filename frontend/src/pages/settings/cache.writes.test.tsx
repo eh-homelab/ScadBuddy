@@ -8,15 +8,16 @@ import { SECTION_REGISTRY, type SettingsSection } from './registry'
 import { enter, region, renderSettingsShell } from './testing'
 
 /**
- * #4776, #4803…#4839 — the order of saves, resets and reads, through two real sections
- * (Connection and Rendering) in the shell, which offers "Load the latest". Rendering is
- * moved into General here, so both are in the one area shown.
+ * #4776, #4803…#4839 — the order of saves, resets and reads, through real sections
+ * (Connection, Server address and Rendering) in the shell, which offers "Load the latest".
+ * Server address and Rendering are moved onto Bambuddy › Connection here, so all are on the
+ * one page shown.
  */
 const SECTIONS: readonly SettingsSection[] = SECTION_REGISTRY.filter(
-  (section) => section.id === 'connection' || section.id === 'rendering',
-).map((section) => ({ ...section, area: 'general' }))
+  (section) => section.id === 'connection' || section.id === 'server-address' || section.id === 'rendering',
+).map((section) => ({ ...section, group: 'bambuddy' as const, page: 'connection' }))
 
-const renderSaves = () => renderSettingsShell(SECTIONS, { route: '/settings/general' })
+const renderSaves = () => renderSettingsShell(SECTIONS, { route: '/settings/bambuddy/connection' })
 
 /** The form seeds itself from the server, so wait for the URL to arrive. */
 async function seeded() {
@@ -85,7 +86,7 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
     const field = screen.getByLabelText('ScadBuddy’s own URL')
     await user.clear(field)
     await enter(user, field, 'https://mine.test')
-    await user.click(within(region('Connection')).getByRole('button', { name: 'Save Connection' }))
+    await user.click(within(region('Server address')).getByRole('button', { name: 'Save Server address' }))
     await waitFor(() => expect(screen.getByTestId('source-public_url')).toHaveTextContent('Set here'))
 
     // Rendering's answer is held until the reset's has landed. It holds the stored URL, so
@@ -114,7 +115,7 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
     expect(screen.getByTestId('source-render_timeout')).toHaveTextContent('Set here')
     expect(screen.getByTestId('source-public_url')).toHaveTextContent('From SCADBUDDY_PUBLIC_URL')
     expect(field).toHaveValue('https://scadbuddy.internal.nullreference.io')
-    expect(within(region('Connection')).queryByText('Unsaved')).toBeNull()
+    expect(within(region('Server address')).queryByText('Unsaved')).toBeNull()
     put.mockRestore()
   })
 
@@ -160,12 +161,12 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
     const field = screen.getByLabelText('ScadBuddy’s own URL')
     await user.clear(field)
     await enter(user, field, 'https://mine.test')
-    await user.click(within(region('Connection')).getByRole('button', { name: 'Save Connection' }))
+    await user.click(within(region('Server address')).getByRole('button', { name: 'Save Server address' }))
     await waitFor(() => expect(screen.getByTestId('source-public_url')).toHaveTextContent('Set here'))
 
-    // Connection's save reaches the server only after Rendering's has been applied and
+    // Server address's save reaches the server only after Rendering's has been applied and
     // answered; the reset sent between them is refused. Rendering's answer, the newest,
-    // lacks Connection's URL, so Connection's late answer must still patch it in.
+    // lacks Server address's URL, so Server address's late answer must still patch it in.
     const save = api.putSettings.bind(api)
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => (release = resolve))
@@ -176,7 +177,7 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
     })
     await user.clear(field)
     await enter(user, field, 'https://older.test')
-    await user.click(within(region('Connection')).getByRole('button', { name: 'Save Connection' }))
+    await user.click(within(region('Server address')).getByRole('button', { name: 'Save Server address' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
 
     await user.click(
@@ -192,7 +193,7 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
     await waitFor(() => expect(screen.getByTestId('source-render_timeout')).toHaveTextContent('Set here'))
 
     await act(async () => release())
-    await waitFor(() => expect(within(region('Connection')).queryByText('Unsaved')).toBeNull())
+    await waitFor(() => expect(within(region('Server address')).queryByText('Unsaved')).toBeNull())
     expect(field).toHaveValue('https://older.test')
     expect(screen.getByTestId('source-public_url')).toHaveTextContent('Set here')
     expect(timeout).toHaveValue(45)
@@ -202,11 +203,12 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
   it('keeps a newer write’s answer for a field when a write between them is refused (#4816)', async () => {
     const { user } = renderSaves()
     await seeded()
-    const field = screen.getByLabelText('ScadBuddy’s own URL')
+    const field = screen.getByLabelText('Bambuddy URL')
     await user.clear(field)
     await enter(user, field, 'https://mine.test')
     await user.click(within(region('Connection')).getByRole('button', { name: 'Save Connection' }))
-    await waitFor(() => expect(screen.getByTestId('source-public_url')).toHaveTextContent('Set here'))
+    await waitFor(() => expect(within(region('Connection')).queryByText('Unsaved')).toBeNull())
+    expect(screen.getByTestId('source-bambuddy_url')).toHaveTextContent('Set here')
 
     // The server applies each Connection save as it comes (older, then newest) and holds
     // its answer; the reset sent between them is refused once newest is in flight. The
@@ -227,8 +229,8 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
         throw new ApiError(409, 'The reset was refused.')
       }
       const saved = await save(body)
-      if (body.public_url === 'https://older.test') await older.held
-      if (body.public_url === 'https://newest.test') await newest.held
+      if (body.bambuddy_url === 'https://older.test') await older.held
+      if (body.bambuddy_url === 'https://newest.test') await newest.held
       return saved
     })
     await user.clear(field)
@@ -237,7 +239,7 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
 
     await user.click(
-      within(screen.getByTestId('source-public_url')).getByRole('button', { name: 'Reset to deployment value: ScadBuddy’s own URL' }),
+      within(screen.getByTestId('source-bambuddy_url')).getByRole('button', { name: 'Reset to deployment value: Bambuddy URL' }),
     )
     await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
 
@@ -278,12 +280,12 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
     const field = screen.getByLabelText('ScadBuddy’s own URL')
     await user.clear(field)
     await enter(user, field, 'https://mine.test')
-    await user.click(within(region('Connection')).getByRole('button', { name: 'Save Connection' }))
+    await user.click(within(region('Server address')).getByRole('button', { name: 'Save Server address' }))
     await waitFor(() => expect(screen.getByTestId('source-public_url')).toHaveTextContent('Set here'))
 
-    // The server applies Connection's save, then the reset; Connection's answer is held,
+    // The server applies Server address's save, then the reset; Server address's answer is held,
     // and the reset's is lost to a proxy 502. The reset may well have been applied, so
-    // Connection's late answer must not put its URL back over what the server holds.
+    // Server address's late answer must not put its URL back over what the server holds.
     const save = api.putSettings.bind(api)
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => (release = resolve))
@@ -295,7 +297,7 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
     })
     await user.clear(field)
     await enter(user, field, 'https://older.test')
-    await user.click(within(region('Connection')).getByRole('button', { name: 'Save Connection' }))
+    await user.click(within(region('Server address')).getByRole('button', { name: 'Save Server address' }))
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
 
     await user.click(
@@ -305,7 +307,7 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
     await waitFor(() => expect(screen.getByTestId('source-public_url')).toHaveTextContent('From SCADBUDDY_PUBLIC_URL'))
 
     await act(async () => release())
-    await waitFor(() => expect(within(region('Connection')).queryByText('Unsaved')).toBeNull())
+    await waitFor(() => expect(within(region('Server address')).queryByText('Unsaved')).toBeNull())
     expect(field).toHaveValue('https://scadbuddy.internal.nullreference.io')
     expect(screen.getByTestId('source-public_url')).toHaveTextContent('From SCADBUDDY_PUBLIC_URL')
     put.mockRestore()
@@ -334,12 +336,7 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
   it('says once that it could not confirm two lost writes whose rereads merge (#4821 review)', async () => {
     const { user } = renderSaves()
     await seeded()
-    const field = screen.getByLabelText('ScadBuddy’s own URL')
-    await user.clear(field)
-    await enter(user, field, 'https://mine.test')
-    await user.click(within(region('Connection')).getByRole('button', { name: 'Save Connection' }))
-    await waitFor(() => expect(screen.getByTestId('source-public_url')).toHaveTextContent('Set here'))
-    // Two resets, both applied and both answers lost in the same tick: their rereads
+    // Two resets in one section, both applied and both answers lost in the same tick: their rereads
     // merge into one read, which fails and calls each reset's `failed`.
     const save = api.putSettings.bind(api)
     let release: () => void = () => undefined
@@ -356,7 +353,7 @@ describe('Settings saves, resets and reads in order (#4776)', () => {
       within(screen.getByTestId('source-bambuddy_url')).getByRole('button', { name: 'Reset to deployment value: Bambuddy URL' }),
     )
     await user.click(
-      within(screen.getByTestId('source-public_url')).getByRole('button', { name: 'Reset to deployment value: ScadBuddy’s own URL' }),
+      within(screen.getByTestId('source-bambuddy_api_key')).getByRole('button', { name: 'Reset to deployment value: API key' }),
     )
     await waitFor(() => expect(applied).toBe(2))
     await act(async () => release())

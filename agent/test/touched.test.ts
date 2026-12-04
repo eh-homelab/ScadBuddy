@@ -237,7 +237,9 @@ describe('extractors', () => {
     expect(touches('print_output', { output_id: 'o1' }, { id: 'r1', status: 'running', result: null }, 'outward')).toEqual([
       { type: 'print_run', id: 'r1', action: 'created', before: 'o1' },
     ])
-    expect(touches('print_again', { archive_id: 7 }, { queue_item_id: 12, printer_id: 1 }, 'outward')).toEqual([
+    // #9480: Print again is a print run; `before` is the archive printed again.
+    expect(touches('print_again', { archive_id: 7 }, { id: 'r2', status: 'done', result: { queue_item_ids: [12] } }, 'outward')).toEqual([
+      { type: 'print_run', id: 'r2', action: 'created', before: '7' },
       { type: 'print', id: '12', action: 'created', before: '7' },
     ])
   })

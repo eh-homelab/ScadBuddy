@@ -1,9 +1,9 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it } from 'vitest'
 import type { Settings } from '../../api/types'
-import { BytesInput, FieldRow, SourceBadge } from './controls'
+import { BytesInput, FieldRow, KindSecondsInput, SourceBadge } from './controls'
 import { bestUnit, hasKey, inUnit } from './fields'
 import { choose } from '../../test/select'
 
@@ -47,6 +47,53 @@ describe('BytesInput', () => {
     render(<Harness initial="123456789" />)
     expect(screen.getByRole('spinbutton')).toHaveValue(123456789)
     expect(screen.getByLabelText('Unit for limit')).toHaveTextContent(/^B$/)
+  })
+})
+
+function KindsHarness({ initial }: { initial: string }) {
+  const [value, setValue] = useState(initial)
+  return (
+    <>
+      <KindSecondsInput id="kinds" value={value} onChange={setValue} />
+      <output data-testid="kinds">{value}</output>
+    </>
+  )
+}
+
+describe('KindSecondsInput (#9626)', () => {
+  it('shows a row per kind, never the object as text', () => {
+    render(<KindsHarness initial={'job=3600\njob.progress=0'} />)
+    expect(screen.getAllByTestId('kind-row')).toHaveLength(2)
+    expect(screen.getByLabelText('Kind prefix 1')).toHaveValue('job')
+    expect(screen.getByLabelText('Seconds to keep job')).toHaveValue(3600)
+    expect(screen.getByTestId('kind-row-hint-1')).toHaveTextContent('forever')
+    expect(document.body).not.toHaveTextContent('[object Object]')
+  })
+
+  it('adds, edits and removes rows', async () => {
+    const user = userEvent.setup()
+    render(<KindsHarness initial="job=60" />)
+    await user.click(screen.getByRole('button', { name: 'Add a kind' }))
+    await user.type(screen.getByLabelText('Kind prefix 2'), 'agent')
+    await user.type(screen.getByLabelText('Seconds to keep agent'), '120')
+    expect(screen.getByTestId('kinds')).toHaveTextContent(/^job=60 agent=120$/)
+    await user.click(screen.getByRole('button', { name: 'Remove job' }))
+    expect(screen.getByTestId('kinds')).toHaveTextContent(/^agent=120$/)
+  })
+
+  it('keeps focus and typing on the same row when an earlier row is removed (#9668)', async () => {
+    const user = userEvent.setup()
+    render(<KindsHarness initial={'job=60\nagent=120'} />)
+    const agent = screen.getByLabelText('Kind prefix 2')
+    await user.click(agent)
+    await user.keyboard('.run')
+    // Removed by a pointer that does not take the focus, as a remove button can be.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove job' }))
+    expect(screen.getAllByTestId('kind-row')).toHaveLength(1)
+    expect(screen.getByLabelText('Kind prefix 1')).toBe(agent)
+    expect(agent).toHaveFocus()
+    await user.keyboard('s')
+    expect(screen.getByTestId('kinds')).toHaveTextContent(/^agent\.runs=120$/)
   })
 })
 

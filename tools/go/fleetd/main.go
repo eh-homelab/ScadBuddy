@@ -84,6 +84,8 @@ type config struct {
 	// NoTmux types nothing into tmux: no /remote-control after a rotation, and every spawn and
 	// send a person asks for fails (#9413).
 	NoTmux bool
+	// Pprof is the loopback address that serves net/http/pprof; empty serves nothing.
+	Pprof string
 }
 
 func defaultConfigDir() string {
@@ -123,7 +125,7 @@ func defaultAPI() string {
 
 const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for this machine.
 
-  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate] [--no-tmux]
+  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate] [--no-tmux] [--pprof 127.0.0.1:6061]
   fleetd scan [--config-dir <dir>]...
   fleetd version
 
@@ -151,7 +153,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 	set.Var(dirs, "config-dir", "a Claude Code config dir to watch; repeat for more (default $CLAUDE_CONFIG_DIR, else ~/.claude)")
 	if cmd == "run" {
 		set.StringVar(&cfg.API, "api", defaultAPI(), "ScadBuddy's API root, like https://host/api/v1 (default $FLEETD_API, else "+DefaultAPI+")")
-		set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("FLEETD_TOKEN_FILE"), "a file holding a personal access token of scope fleet from ScadBuddy's Settings → Access tokens, read again for each request (default $FLEETD_TOKEN_FILE)")
+		set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("FLEETD_TOKEN_FILE"), "a file holding a personal access token of scope fleet from ScadBuddy's Settings › Access & security › Tokens, read again for each request (default $FLEETD_TOKEN_FILE)")
 		set.DurationVar(&cfg.Interval, "interval", defaultInterval, "how often to scan")
 		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every live row again, changed or not, except a row core refused with 422, which waits until it changes")
 		set.Int64Var(&cfg.BackfillRate, "backfill-rate", upload.DefaultRate, "bytes a second for uploading ended sessions' files; 0 is no cap (live sessions are never capped)")
@@ -165,6 +167,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release, and the uploads the stats of the files already uploaded (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
 		set.BoolVar(&cfg.NoRotate, "no-rotate", false, "never lease a login or write .credentials.json or .claude.json; events are still sent")
 		set.BoolVar(&cfg.NoTmux, "no-tmux", false, "type nothing into tmux: no /remote-control after a rotation, and refuse every spawn and send a person asks for")
+		set.StringVar(&cfg.Pprof, "pprof", os.Getenv("FLEETD_PPROF"), "serve Go's pprof profiles at this loopback address, like 127.0.0.1:6061; off when empty (default $FLEETD_PPROF)")
 	}
 	return set
 }
@@ -225,6 +228,11 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		}
 		if cfg.TokenFile == "" {
 			return cfg, errors.New("no token file: pass --token-file or set $FLEETD_TOKEN_FILE")
+		}
+		if cfg.Pprof != "" {
+			if err := checkPprofAddr(cfg.Pprof); err != nil {
+				return cfg, err
+			}
 		}
 	}
 	return cfg, nil
@@ -349,6 +357,16 @@ func run(cfg config, stderr io.Writer) int {
 	}
 	tel, stopTelemetry := startTelemetry(cfg.Telemetry, stderr)
 	defer stopTelemetry(5 * time.Second)
+	if cfg.Pprof != "" {
+		bound, stopPprof, err := startPprof(cfg.Pprof)
+		if err != nil {
+			slog.Error("fleetd: " + err.Error())
+			return 1
+		}
+		// run returns before main re-execs a new release, so the new binary can bind the port.
+		defer stopPprof()
+		slog.Info("fleetd: pprof listening", "addr", bound)
+	}
 	u, _ := url.Parse(cfg.API)
 	client, err := registry.New(cfg.API, cfg.TokenFile, registry.WrapTransport(tel.transport(u.Hostname())))
 	if err != nil {

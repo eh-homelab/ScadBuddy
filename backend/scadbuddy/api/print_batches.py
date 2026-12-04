@@ -2,38 +2,37 @@
 
 The batch, each file's choices and the step in view live in Postgres
 (:mod:`scadbuddy.batches.store`), so a reload mid-batch resumes where it was left.
-Queue all starts each chosen file's ordinary library run (``POST
-/print/library/{file_id}/run``) in turn, so every refusal and every queue rule is the
-single-file print's, and reports what happened to each.
+Queue all runs as scadbuddy-core's workflow ``PrintBatch`` (#9479,
+:mod:`scadbuddy.batches.queue`), which starts each chosen file's ordinary library run
+(``start_library_run``, as ``POST /print/library/{file_id}/run`` does) in turn through
+this module's steps, so every refusal and every queue rule is the single-file print's,
+and records what happened to each.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
-import time
+from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, status
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Path, Response, status
 from pydantic import BaseModel, Field
+from temporalio.service import RPCError
 
-from scadbuddy.activity.component import ACTIVITY, ActivityComponent
-from scadbuddy.api.components import component_dep
-from scadbuddy.api.deps import (
-    DownloadsDep,
-    PathsDep,
-    PrintRunsDep,
-    ReadBudgetDep,
-    SettingsStoreDep,
-)
-from scadbuddy.api.library_print import start_library_run
-from scadbuddy.api.operations import MAY_HAVE_STARTED
-from scadbuddy.api.printing import ACCEPT_BUDGET
+from scadbuddy.activity.component import ActivityComponent
+from scadbuddy.api.accepted_fixes import Amend, Fixes
+from scadbuddy.api.deps import PrintCommands, PrintRunsDep, StateDep
+from scadbuddy.api.library_print import choices_file, start_library_run
+from scadbuddy.api.operations import MAY_HAVE_STARTED, temporal_unavailable
+from scadbuddy.api.printing import printer_keys
 from scadbuddy.bambuddy.print_run import DISAGREEING_PRINTER_PROBLEM
 from scadbuddy.bambuddy.runs import PrintRun, PrintRunStore
+from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.batches.component import PrintBatchesDep
+from scadbuddy.batches.queue import queue_state, queueing, start_queue
 from scadbuddy.batches.store import (
     BatchChoice,
     BatchItem,
@@ -42,11 +41,14 @@ from scadbuddy.batches.store import (
     PrintBatch,
     PrintBatchStore,
 )
+from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
-from scadbuddy.print_library.component import PrintLibraryDep
+from scadbuddy.library.settings_store import SettingsStore
+from scadbuddy.print_library.component import PrintLibrary
 from scadbuddy.print_library.reads import LibraryReads
-
-ActivityDep = Annotated[ActivityComponent, component_dep(ACTIVITY)]
+from scadbuddy.printers.component import Printers
+from scadbuddy.render.read_budget import ReadBudget
+from scadbuddy.store.download_cache import DownloadCache
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/print/batches", tags=["print"])
@@ -186,7 +188,9 @@ async def get_batch(
     batch_id: BatchIdPath, batches: PrintBatchesDep, runs: PrintRunsDep
 ) -> PrintBatch:
     # A read keeps the batch from the prune, as a change does (#2718 review).
-    return await _read_runs(batches, runs.store, await _batch(batches, batch_id, touch=True))
+    batch = await _read_runs(batches, runs.store, await _batch(batches, batch_id, touch=True))
+    state = await queue_state(runs.client, batch_id)
+    return batch.model_copy(update={"queueing": queueing(state)})
 
 
 @router.put("/{batch_id}/step", response_model=PrintBatch, summary="The step a batch print shows")
@@ -233,110 +237,192 @@ async def put_batch_item(
     return updated
 
 
-#: How long one Queue all request goes on starting files (#2951). Each file's start can
-#: take up to ``ACCEPT_BUDGET``, and a batch holds up to ``MAX_BATCH_FILES``, so one
-#: request for them all could outlast a proxy's timeout while the server went on queueing.
-#: A file is started only while its start still fits, and every request starts one. A
-#: start is reckoned at ``ACCEPT_BUDGET``, or at the slowest start so far when one took
-#: longer: reading a file's filament slots can download it before that deadline begins
-#: (#2718 review).
-QUEUE_BUDGET_S = 30.0
-
-
-class BatchQueueProgress(BaseModel):
-    """Queue all stopped before the last file, to answer in time (#2951): send the same
-    request again with ``from_position`` to go on from where it stopped."""
-
-    batch: PrintBatch
-    next_position: int
-
-
 @router.post(
     "/{batch_id}/queue",
     response_model=PrintBatch,
+    status_code=status.HTTP_202_ACCEPTED,
     responses={
-        status.HTTP_202_ACCEPTED: {
-            "model": BatchQueueProgress,
-            "description": "Not every file was sent yet: POST again with `from_position` "
-            "set to `next_position`.",
+        status.HTTP_200_OK: {
+            "model": PrintBatch,
+            "description": "Every file kept has a started run already: the batch, queued, "
+            "and no workflow started.",
         }
     },
     summary="Queue every chosen file of a batch print",
 )
 async def post_batch_queue(
     batch_id: BatchIdPath,
+    response: Response,
     batches: PrintBatchesDep,
     runs: PrintRunsDep,
-    activity: ActivityDep,
-    store: SettingsStoreDep,
-    paths: PathsDep,
-    budget: ReadBudgetDep,
-    downloads: DownloadsDep,
-    library: PrintLibraryDep,
-    from_position: Annotated[int, Query(ge=0)] = 0,
-) -> PrintBatch | JSONResponse:
-    """Starts each file's library run, in order, and records what happened to each: the
-    run it started (follow it at ``GET /print/runs/{id}``), the refusal, or that it has
-    no choices yet. Skipped and removed files are left out. One file's refusal never
-    stops the rest. Sent again, a file whose run started is left as it is, and one whose
-    choices are unchanged re-attaches to its run rather than queueing it twice.
+    state: StateDep,
+) -> PrintBatch:
+    """Starts Queue all as core's workflow ``PrintBatch`` (#9479), ``print-batch-<batch
+    id>``, and answers 202 with the batch once it has started, ``queueing`` true. Read
+    ``GET /print/batches/{id}`` until ``queueing`` is false. The workflow starts each
+    kept file's library run, in order, and records what happened to each: the run it
+    started (follow it at ``GET /print/runs/{id}``), the refusal, or that it has no
+    choices yet. Skipped and removed files are left out. One file's refusal never stops
+    the rest, and it goes on when this request, the tab or the API ends.
+
+    Sent again while the workflow runs, it joins that run, so nothing is queued twice.
+    Sent after the run ended, a file whose run started is left as it is, and one whose
+    choices are unchanged re-attaches to its run (``batch_request_id``).
 
     The batch stays open, so it can be sent again and its refused files edited, until
     every file kept has a started run; a run that fails after that opens it again. A
-    queued batch is not refused here, so a retried Queue all (a reload mid-request)
-    answers with the batch as it stands rather than a 409: every started file is left
-    as it is, so it queues nothing twice. A batch with every file skipped or removed has
-    nothing to queue (422).
-
-    One request starts files for only so long (``QUEUE_BUDGET_S``, at least one file),
-    then answers 202 with the batch and the ``next_position`` to send from: the same
-    request with ``from_position`` goes on from there, so a file refused earlier in the
-    same Queue all is not sent twice in it. Nothing goes on in the background: a request
-    that is not followed leaves the rest unsent, for the next Queue all (#2951)."""
+    batch whose kept files have all started answers 200, queued, with no workflow. A
+    batch with every file skipped or removed has nothing to queue (422)."""
     batch = await _read_runs(batches, runs.store, await _batch(batches, batch_id))
     if all(item.skipped or item.removed for item in batch.items):
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "Every file is skipped or removed, so there is nothing to queue.",
         )
-    native = await library.serving_native()
-    began, sent, slowest = time.monotonic(), 0, ACCEPT_BUDGET
-    for item in batch.items:
-        if item.position < from_position or item.skipped or item.removed:
-            continue
-        if item.outcome is not None and item.outcome.status == "started":
-            continue
-        if item.request is None:
-            # Nothing to start, so it costs no time against the budget (#2718 review).
-            await batches.record_outcome(batch_id, item.position, UNCHOSEN, if_unchanged=item)
-            continue
-        if sent and time.monotonic() - began + slowest > QUEUE_BUDGET_S:
-            # Its start might not fit: answer now, and the next request starts it.
-            progress = BatchQueueProgress(
-                batch=await _batch(batches, batch_id), next_position=item.position
-            )
-            return JSONResponse(
-                progress.model_dump(mode="json"), status_code=status.HTTP_202_ACCEPTED
-            )
-        sent += 1
-        attempt = _attempt(item)
-        # Pending while it is sent, so a PUT of its choices cannot land under the send:
-        # the choices sent are the ones recorded (#2718 review).
-        sending = BatchOutcome(status="pending", attempt=attempt)
-        if not await batches.record_outcome(batch_id, item.position, sending, if_unchanged=item):
-            continue  # its choices changed since the read: the next Queue all sends them
-        starting = time.monotonic()
-        outcome = await _queue_one(
-            batch_id, item, attempt, runs, activity, store, paths, budget, downloads, native
+    if _settled(batch):
+        # Queued only if no failed run has reopened it since that read (#2718 review).
+        await batches.mark_queued(batch_id)
+        response.status_code = status.HTTP_200_OK
+        return await _batch(batches, batch_id)
+    settings = state.settings
+
+    async def start() -> None:
+        await start_queue(
+            runs.client,
+            batch_id,
+            queue=settings.temporal_task_queue_filament_presets,
+            library_queue=settings.temporal_task_queue_library,
         )
-        slowest = max(slowest, time.monotonic() - starting)
-        await batches.record_outcome(batch_id, item.position, outcome)
-    done = await _batch(batches, batch_id)
-    if not _settled(done):
-        return done
-    # Queued only if no failed run has reopened it since that read (#2718 review).
-    await batches.mark_queued(batch_id)
-    return await _batch(batches, batch_id)
+
+    try:
+        # Started while the batch is held, so a delete either sees the run or has
+        # deleted the batch first and nothing starts (#9737).
+        kept = await batches.while_kept(batch_id, start)
+    except (RPCError, RuntimeError, TimeoutError, ConnectionError):
+        raise temporal_unavailable(
+            "a batch print's Queue all",
+            "ScadBuddy's background service did not answer, so Queue all did not start."
+            " Queue all again.",
+            may_have_started=None,
+        ) from None
+    if not kept:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "There is no such batch print.")
+    started = await _batch(batches, batch_id)
+    return started.model_copy(update={"queueing": True})
+
+
+@dataclass(frozen=True)
+class QueueDeps:
+    """What Queue all's steps read (#9479): the API's own stores and services, as the
+    single print's route takes them, built by ``api/print_batch_activities.py``."""
+
+    batches: PrintBatchStore
+    runs: PrintCommands
+    activity: ActivityComponent
+    store: SettingsStore
+    paths: DataPaths
+    budget: ReadBudget
+    downloads: DownloadCache | None
+    library: PrintLibrary
+    fixes: Fixes
+    #: #9520: where a started file's remembered choices and its printer's plate are kept.
+    uploads: BambuddyUploadStore
+    printers: Printers
+
+
+async def plan_queue(deps: QueueDeps, batch_id: str) -> list[int]:
+    """The positions Queue all sends, in order: every kept file with no started run. A
+    run that failed after its 202 is read first (``_read_runs``), so its file is sent
+    again as a new run. Empty for a batch that is gone."""
+    batch = await deps.batches.get(batch_id)
+    if batch is None:
+        return []
+    batch = await _read_runs(deps.batches, deps.runs.store, batch)
+    return [
+        item.position
+        for item in batch.items
+        if not (item.skipped or item.removed)
+        and not (item.outcome is not None and item.outcome.status == "started")
+    ]
+
+
+async def queue_file(deps: QueueDeps, batch_id: str, position: int) -> str | None:
+    """One file's step: its library run started and recorded, its refusal, or that it has
+    no choices yet. The file's outcome status, or None when there was nothing to do (the
+    batch or the file is gone, left out, or changed since it was read).
+
+    Tried again after a failure, it sends the same ``request_id``: a file marked pending
+    keeps its attempt, so the try re-attaches to a run the first one started."""
+    batch = await deps.batches.get(batch_id)
+    item = None if batch is None else next((i for i in batch.items if i.position == position), None)
+    if item is None or item.skipped or item.removed:
+        return None
+    if item.outcome is not None and item.outcome.status == "started":
+        return item.outcome.status
+    if item.request is None:
+        await deps.batches.record_outcome(batch_id, position, UNCHOSEN, if_unchanged=item)
+        return UNCHOSEN.status
+    attempt = _attempt(item)
+    # Pending while it is sent, so a PUT of its choices cannot land under the send: the
+    # choices sent are the ones recorded (#2718 review).
+    sending = BatchOutcome(status="pending", attempt=attempt)
+    if not await deps.batches.record_outcome(batch_id, position, sending, if_unchanged=item):
+        return None  # its choices changed since the read: the next Queue all sends them
+    outcome = await _queue_one(
+        batch_id,
+        item,
+        attempt,
+        deps.runs,
+        deps.activity,
+        deps.store,
+        deps.paths,
+        deps.budget,
+        deps.downloads,
+        await deps.library.serving_native(),
+        # The step's accepted analyzer fixes, checked and applied as a single print's.
+        amend=deps.fixes.for_library(item.library_file_id),
+    )
+    if outcome.status == "started":
+        # Before the record: a try after a failed record re-attaches to the run and
+        # remembers again, which writes the same values.
+        await _remember(deps, item)
+    await deps.batches.record_outcome(batch_id, position, outcome)
+    return outcome.status
+
+
+async def _remember(deps: QueueDeps, item: BatchItem) -> None:
+    """#9520 — what a print remembers once it has started, for a file Queue all started:
+    the choices its step saved (``BatchItem.remember``, the dialog's ``PUT
+    /print/library/{file_id}/choices`` body) and its printer's plate (``PUT
+    /print/printers/{id}/bed-type``). Files start in order, so a printer keeps the plate
+    of the last file started on it. Best effort, as the dialog's saves are: a failure is
+    logged, and the file's run stands."""
+    try:
+        if item.remember is not None:
+            chosen = await choices_file(item.library_file_id, deps.uploads, deps.store)
+            await asyncio.to_thread(deps.store.set_library_choices, chosen, item.remember)
+        request = item.request
+        if request is None or not request.choices.bed_type:
+            return
+        named = request.printer or (None if request.printer_id is None else str(request.printer_id))
+        if named is None:
+            return
+        keys = await asyncio.to_thread(printer_keys, deps.printers.store, named, forget=False)
+        if keys.printer is not None:
+            await asyncio.to_thread(
+                deps.store.set_printer_bed_type, keys.printer, request.choices.bed_type
+            )
+    except Exception:
+        logger.exception("batch file %s: remembering its choices failed", item.position)
+
+
+async def finish_queue(deps: QueueDeps, batch_id: str) -> bool:
+    """Queued once every kept file has a started run; open otherwise, so a refused file can
+    be edited and sent again."""
+    batch = await deps.batches.get(batch_id)
+    if batch is None or not _settled(batch):
+        return False
+    return await deps.batches.mark_queued(batch_id)
 
 
 UNCHOSEN = BatchOutcome(status="unchosen", detail="No choices were made for this file.")
@@ -353,13 +439,15 @@ async def _queue_one(
     batch_id: str,
     item: BatchItem,
     attempt: int,
-    runs: PrintRunsDep,
-    activity: ActivityDep,
-    store: SettingsStoreDep,
-    paths: PathsDep,
-    budget: ReadBudgetDep,
-    downloads: DownloadsDep,
+    runs: PrintCommands,
+    activity: ActivityComponent,
+    store: SettingsStore,
+    paths: DataPaths,
+    budget: ReadBudget,
+    downloads: DownloadCache | None,
     native: LibraryReads | None = None,
+    *,
+    amend: Amend | None = None,
 ) -> BatchOutcome:
     if item.request is None:
         return UNCHOSEN
@@ -376,6 +464,7 @@ async def _queue_one(
             budget=budget,
             downloads=downloads,
             native=native,
+            amend=amend,
         )
     except ApiError as error:
         # Not a refusal: ScadBuddy still checking (503) or Temporal down, when the run
@@ -450,12 +539,39 @@ def batch_request_id(batch_id: str, item: BatchItem, attempt: int = 0) -> str:
     return f"batch:{batch_id}:{item.position}:{digest}{retry}"
 
 
+QUEUE_RUNNING_PROBLEM = "https://scadbuddy.dev/problems/batch-queue-running"
+QUEUE_UNKNOWN_PROBLEM = "https://scadbuddy.dev/problems/batch-queue-unknown"
+
+
 @router.delete("/{batch_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Drop a batch print")
-async def delete_batch(batch_id: BatchIdPath, batches: PrintBatchesDep) -> None:
+async def delete_batch(batch_id: BatchIdPath, batches: PrintBatchesDep, runs: PrintRunsDep) -> None:
     """Forgets the batch. Nothing it queued is touched: that is Bambuddy's queue. One
     with a file still being checked is kept, 409: it is what follows that file's run, so
-    a new batch does not send it again (#3798)."""
-    deleted = await batches.delete(batch_id)
+    a new batch does not send it again (#3798). One whose Queue all runs is kept too,
+    409, and so is one whose Queue all Temporal cannot describe: the workflow would find
+    the batch gone and send none of its remaining files (#9573). The check holds the
+    batch's row, so a Queue all sent meanwhile starts only after the delete, and then
+    finds no batch (#9737)."""
+
+    async def unless_queueing() -> None:
+        state = await queue_state(runs.client, batch_id)
+        if state is True:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "Queue all is still sending this batch print's files, so the batch is"
+                " kept. Delete it once Queue all has ended.",
+                type_=QUEUE_RUNNING_PROBLEM,
+            )
+        if state is None:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "ScadBuddy's background service did not answer, so it cannot tell whether"
+                " Queue all is still sending this batch print's files. The batch is kept;"
+                " try again later.",
+                type_=QUEUE_UNKNOWN_PROBLEM,
+            )
+
+    deleted = await batches.delete(batch_id, unless=unless_queueing)
     if deleted == "missing":
         raise ApiError(status.HTTP_404_NOT_FOUND, "There is no such batch print.")
     if deleted == "pending":

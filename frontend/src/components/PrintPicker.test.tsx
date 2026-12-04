@@ -3,7 +3,7 @@ import { HttpResponse, delay, http } from 'msw'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, printRunPoll, rackAlgorithmSave } from '../api/client'
-import type { AnalysisRequest, Output, PrinterRow, PrintRunResult } from '../api/types'
+import type { AnalysisRequest, Output, PrinterRow, PrintRunRequest, PrintRunResult } from '../api/types'
 import { analysisReport, openEdgesDiagnostic } from '../mocks/analyzers'
 import { choicesView, queuedResult } from '../mocks/choices'
 import * as fixtures from '../mocks/fixtures'
@@ -2847,6 +2847,17 @@ describe('PrintPicker · Print sequence (#1862)', () => {
     expect(bodies[0]).toMatchObject({ print_sequence: 'by layer' })
   })
 
+  // #9463 review: plate fit reads "No sparse layers" with the sequence, as the send does.
+  it('sends the chosen sequence with the plate fit analysis', async () => {
+    const analyses = watch('POST', '/run', '/api/v1/analyzers/')
+    const { user } = renderPicker()
+    await loaded()
+    await showAdvanced()
+
+    await pick(user, screen.getByLabelText('Print sequence'), 'by object')
+    await waitFor(() => expect(analyses.bodies.at(-1)).toMatchObject({ request: { print_sequence: 'by object' } }))
+  })
+
   it('checks and reslices for the chosen sequence, as the run will slice it (#2367)', async () => {
     const checks = watch('POST', '/check')
     const previews = watch('POST', '/preview-slice')
@@ -5556,8 +5567,8 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     )
     const links = within(said).getAllByRole('link', { name: 'Settings' })
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
-      '/settings/library#projects',
-      '/settings/printing#printers',
+      '/settings/library/projects#projects',
+      '/settings/printers/printers#printers',
     ])
   })
 
@@ -5632,6 +5643,75 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     await loaded()
     const question = await screen.findByTestId('tray-question-0-1')
     expect(within(question).getByText(new RegExp(`spool #${SHELF_NUMBER}`))).toBeInTheDocument()
+  })
+
+  it('asks no Bambuddy tray question while the registry read is out (#9102)', async () => {
+    setHotPath(true)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get('/api/v1/printers', async () => {
+        await held
+        return HttpResponse.json([HOT_PRINTER])
+      }),
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          printer_id: HOT_PRINTER.bambuddy_printer_id,
+          filaments: hotFilaments(),
+          model_choices: { printer_id: null, filament_plan: [] },
+          lan_printers: [HOT_PRINTER.id],
+        }),
+      ),
+    )
+    renderPicker()
+    await loaded()
+    // The choices are in, the registry is not: the path is not known, so no question.
+    await expect(
+      waitFor(() => expect(screen.getByTestId('tray-question-0-1')).toBeInTheDocument(), { timeout: 500 }),
+    ).rejects.toThrow()
+    release()
+    // Once the registry lands the row prints natively: its own question, on the shelf.
+    const question = await screen.findByTestId('tray-question-0-1')
+    expect(within(question).getByText(new RegExp(`spool #${SHELF_NUMBER}`))).toBeInTheDocument()
+  })
+
+  it('asks no Bambuddy tray question for a native row while another, non-native row is asked (#9667)', async () => {
+    setHotPath(true)
+    const garage: PrinterRow = {
+      ...HOT_PRINTER,
+      id: '00000000-0000-4000-8000-0000000000c3',
+      serial: '31B8BP000000C3',
+      name: 'Garage',
+      bambuddy_printer_id: null,
+      bambuddy_active: false,
+    }
+    server.use(
+      http.get('/api/v1/printers', () => HttpResponse.json([HOT_PRINTER, garage])),
+      http.get('/api/v1/print/outputs/:id/choices', ({ request }) => {
+        const lan = new URL(request.url).searchParams.get('printer') === garage.id
+        // Garage's read still names the H2C's Bambuddy id, and the LAN no longer reaches Garage.
+        return HttpResponse.json({
+          ...choicesView,
+          printer_id: HOT_PRINTER.bambuddy_printer_id,
+          filaments: hotFilaments(),
+          model_choices: { printer_id: null, filament_plan: [] },
+          lan_printers: lan ? [HOT_PRINTER.id] : [HOT_PRINTER.id, garage.id],
+        })
+      }),
+    )
+    const choices = watch('GET', '/choices')
+    const { user } = renderPicker()
+    await loaded()
+    await screen.findByTestId('tray-question-0-1')
+    await choose(user, await screen.findByRole('combobox', { name: 'Printer' }), /^Garage/)
+    await waitFor(() => expect(choices.urls.some((url) => url.includes(`printer=${garage.id}`))).toBe(true))
+    await waitFor(() => expect(choices.answered).toBe(choices.urls.length))
+    // The asked row is not native, so it has no question of its own. The Bambuddy printer
+    // in view prints natively through the H2C's row, so Bambuddy's question is never asked.
+    await expect(
+      waitFor(() => expect(screen.getByTestId('tray-question-0-1')).toBeInTheDocument(), { timeout: 500 }),
+    ).rejects.toThrow()
   })
 
   it('offers a shelf row one tray claimed to no other tray, until the re-read lands', async () => {
@@ -5818,6 +5898,77 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
   })
 })
 
+// #9494 — with Bambuddy set up, its virtual printers are printers like any other: listed by
+// their own names in the printer choice, in Simple and in Advanced, and chosen by their
+// registry row alone, with no Bambuddy id beside it.
+describe("PrintPicker · Bambuddy's virtual printers", () => {
+  const VIRTUAL: PrinterRow = {
+    ...HOT_PRINTER,
+    id: '00000000-0000-4000-8000-0000000000f1',
+    serial: 'bambuddy-vp-1',
+    kind: 'bambuddy_virtual',
+    name: 'Bambuddy',
+    bambuddy_printer_id: null,
+    bambuddy_vp_id: 1,
+    forwards_to: HOT_PRINTER.id,
+    vp_mode: 'queue',
+    lan_host: null,
+    has_access_code: false,
+  }
+  function withVirtual(reason: string | null = null) {
+    server.use(
+      http.get('/api/v1/printers', () => HttpResponse.json([HOT_PRINTER, VIRTUAL])),
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          printer_id: HOT_PRINTER.bambuddy_printer_id,
+          filaments: hotFilaments(),
+          model_choices: { printer_id: null, filament_plan: [] },
+          lan_printers: [HOT_PRINTER.id],
+          virtual_printers: [
+            { printer: VIRTUAL.id, name: 'Bambuddy', mode: 'queue', target: HOT_PRINTER.id, model: 'H2C', reason },
+          ],
+        }),
+      ),
+    )
+  }
+
+  it('lists it by its own name and sends its row alone once chosen, in Simple', async () => {
+    setHotPath(true)
+    withVirtual()
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    await loaded()
+    const printer = await screen.findByRole('combobox', { name: 'Printer' })
+    const names = await optionNames(user, printer)
+    expect(names).toContain('Bambuddy (H2C) queue')
+    expect(names.some((name) => /Bambuddy queue for/.test(name))).toBe(false)
+    await choose(user, printer, /^Bambuddy \(H2C\)/)
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ printer: VIRTUAL.id }))
+    expect(checks.bodies.at(-1)?.printer_id ?? null).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Printer' })).toHaveTextContent('Bambuddy')
+  })
+
+  it('offers it in Advanced too', async () => {
+    setHotPath(true)
+    withVirtual()
+    const { user } = renderPicker()
+    await loaded()
+    await showAdvanced()
+    const printer = await screen.findByRole('combobox', { name: 'Printer' })
+    expect(await optionNames(user, printer)).toContain('Bambuddy (H2C) queue')
+  })
+
+  it('lists one that cannot take a print as not choosable, with the reason', async () => {
+    setHotPath(true)
+    withVirtual('it is a proxy for its target')
+    const { user } = renderPicker()
+    await loaded()
+    const printer = await screen.findByRole('combobox', { name: 'Printer' })
+    expect(await optionDisabled(user, printer, /^Bambuddy \(H2C\) queue: it is a proxy/)).toBe(true)
+  })
+})
+
 describe('PrintPicker · the registry printer it names', () => {
   it("keeps the project and Bambuddy's projects for a row set to the LAN that the server routes through Bambuddy", async () => {
     // Linked both ways and set to the LAN, but no run goes over it before plan 3a Task 9:
@@ -5878,5 +6029,103 @@ describe('PrintPicker · the registry printer it names', () => {
     await loaded()
     await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(0))
     for (const body of checks.bodies) expect(body).not.toHaveProperty('printer')
+  })
+})
+
+/** #9480 — Print again: the dialog on a past print's file, seeded with what it chose. */
+describe('PrintPicker · Print again', () => {
+  function renderAgain(seed: Partial<PrintRunRequest>) {
+    return renderPage(
+      <PrintPicker open source={{ kind: 'output', output }} again={{ seed }} onClose={vi.fn()} onRan={vi.fn()} />,
+    )
+  }
+
+  it("opens on the print's choices and prints them", async () => {
+    const { bodies } = watch('POST', '/run')
+    const { user } = renderAgain({
+      printer_id: 1,
+      plate_id: 1,
+      copies: 1,
+      filament_plan: { slots: [{ slot_id: 1, spool_id: 21 }], force_colour_match: false, ids: 'sb' },
+      print_sequence: 'by object',
+      process_overrides: { wall_loops: '3' },
+    })
+    const dialog = await screen.findByRole('dialog', { name: 'Print again' })
+    expect(dialog).toHaveTextContent('It opens on what this print chose')
+    await loaded()
+
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+
+    expect(bodies[0]).toMatchObject({
+      printer_id: 1,
+      plate_id: 1,
+      filament_plan: { force_colour_match: false },
+      print_sequence: 'by object',
+      process_overrides: { wall_loops: '3' },
+    })
+  })
+
+  it('prints on the bed plate the print recorded (#9562)', async () => {
+    const { bodies } = watch('POST', '/run')
+    const { user } = renderAgain({
+      printer_id: 1,
+      plate_id: 1,
+      copies: 1,
+      choices: {
+        nozzles: [{ size: '0.4', flow: 'standard' }],
+        tier: 'standard',
+        process_name: null,
+        bed_type: 'Engineering Plate',
+        filament_overrides: {},
+        sides: {},
+      },
+    })
+    await loaded()
+
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+
+    expect(bodies[0]).toMatchObject({ choices: { bed_type: 'Engineering Plate' } })
+  })
+
+  it('prints each slot on the side the print chose by hand, and says so in Simple (#9740)', async () => {
+    const { bodies } = watch('POST', '/run')
+    const { user } = renderAgain({
+      printer_id: 1,
+      plate_id: 1,
+      copies: 1,
+      choices: {
+        nozzles: [{ size: '0.4', flow: 'standard' }],
+        tier: 'standard',
+        process_name: null,
+        bed_type: 'Textured PEI Plate',
+        filament_overrides: {},
+        sides: { '1': 'R' },
+      },
+    })
+    await loaded()
+
+    expect(await screen.findByTestId('simple-hand-sides')).toHaveTextContent(
+      'This print keeps the nozzle sides chosen before: slot 1 right. Switch on Advanced to change them.',
+    )
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+
+    expect(bodies[0]).toMatchObject({ choices: { sides: { '1': 'R' } } })
+  })
+
+  it('keeps the choices the print did not record', async () => {
+    const { bodies } = watch('POST', '/run')
+    const registry = watch('GET', '/printers', '/api/v1/printers')
+    const { user } = renderAgain({ printer_id: 1, plate_id: 1, copies: 1 })
+    await loaded()
+    await waitFor(() => expect(registry.answered).toBeGreaterThan(0))
+
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+
+    // No profiles recorded: the suggested Silk profile stays on, as a plain Print has it.
+    expect(bodies[0]).toMatchObject({ plate_id: 1, filament_profiles: ['silk-pla'] })
   })
 })

@@ -413,6 +413,26 @@ def test_a_copy_into_the_inbox_is_not_recorded_so_no_send_deletes_it(
 
 
 @respx.mock
+def test_a_copy_of_a_library_prints_copy_is_the_persons_own(
+    client: TestClient, app: FastAPI
+) -> None:
+    """#9698: a copy outside the inbox stays recorded under an output, but not under a
+    library print's subject, so it does not share the printed file's choices."""
+    configure(client)
+    state = state_of(app)
+    printed = LibraryCopy(id=89, folder_id=11, target_key="k")
+    asyncio.run(state.uploads.record(OUTPUT, printed))
+    asyncio.run(state.uploads.record("library:77", printed))
+    _copy_routes()
+
+    body = post(client, "copy", {"file_ids": [89], "folder_id": 11}).json()
+
+    assert [row["id"] for row in body["copied"]] == [140]
+    assert asyncio.run(state.uploads.recorded_as(140)) == [(OUTPUT, "k")]
+    assert asyncio.run(state.uploads.library_copied_from(140)) is None
+
+
+@respx.mock
 def test_a_file_moved_into_the_inbox_stops_being_recorded(client: TestClient, app: FastAPI) -> None:
     """A project's copy moved into the inbox would otherwise read as an inbox copy, which
     the next send deletes."""

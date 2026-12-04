@@ -13,7 +13,8 @@ import { fakeRealtime } from '../lib/realtime.fake'
 import { server } from '../mocks/server'
 import { PRINTS_VIEW_KEY, resetStoredPrintsView } from '../lib/printsQuery'
 import { intersect } from '../test/intersection'
-import { optionNames, selectOption } from '../test/select'
+import type { UserEvent } from '@testing-library/user-event'
+import { addToQueryBox } from '../test/queryBox'
 import { renderPage } from '../test/utils'
 import { setHotPath } from '../mocks/features/hotPath'
 import { LAN_PRINTER, addLanRecord } from '../mocks/features/printWatch'
@@ -41,9 +42,17 @@ function PrintRoute() {
   return <div data-testid="print-route">{useParams()['archiveId']}</div>
 }
 
-/** A filter's select, or the template picker, by its label. */
-function combobox(name: string): HTMLElement {
-  return screen.getByRole('combobox', { name })
+/** The query box (#9487). */
+function searchBox(): HTMLElement {
+  return screen.getByRole('combobox', { name: 'Search prints' })
+}
+
+/** The values the box offers after `key:`, from an emptied box. */
+async function offered(user: UserEvent, key: string): Promise<string[]> {
+  await user.clear(searchBox())
+  await addToQueryBox(user, 'Search prints', `${key}:`)
+  await screen.findAllByRole('option')
+  return screen.getAllByRole('option').map((option) => option.textContent ?? '')
 }
 
 function render(route = '/prints') {
@@ -138,9 +147,10 @@ describe('PrintsPage (#310): the global print history', () => {
         } satisfies PrintPage),
       ),
     )
-    render('/prints?printer=3')
+    const { user } = render('/prints?printer=3')
     expect(await item(35)).toHaveTextContent('Printer 3')
-    expect(combobox('Printer')).toHaveTextContent('Printer 3')
+    expect(searchBox()).toHaveValue('printer:3')
+    expect(await offered(user, 'printer')).toEqual(['Printer 33'])
   })
 
   it('names a printing print’s printer once, even unnamed (#2363)', async () => {
@@ -185,7 +195,8 @@ describe('PrintsPage (#310): the global print history', () => {
   it('filters by status, and writes the filter into the URL', async () => {
     const { user } = render()
     await waitFor(async () => expect(await shown()).toHaveLength(4))
-    await selectOption(user, combobox('Status'), 'Failed')
+    await addToQueryBox(user, 'Search prints', 'status:')
+    await user.click(await screen.findByRole('option', { name: /^Failed/ }))
     await waitFor(async () => expect(await shown()).toEqual(['36']))
     expect(location()).toBe('/prints?status=failed')
   })
@@ -193,32 +204,35 @@ describe('PrintsPage (#310): the global print history', () => {
   it('arrives filtered from the URL, and filters by template and printer', async () => {
     const { user } = render('/prints?printer=2')
     await waitFor(async () => expect(await shown()).toEqual(['37']))
-    await waitFor(() => expect(combobox('Printer')).toHaveTextContent('3DP-H2C-042'))
+    expect(searchBox()).toHaveValue('printer:2')
 
-    await selectOption(user, combobox('Printer'), 'Any printer')
+    await user.clear(searchBox())
     await waitFor(async () => expect(await shown()).toHaveLength(4))
-    // #3653 — the templates are searchable.
-    await user.click(combobox('Template'))
-    await user.type(await screen.findByPlaceholderText('Search templates…'), 'keychan')
-    await user.click(await screen.findByRole('option', { name: 'Name Keychain' }))
+    // #3653 — the templates are searchable, by name or slug.
+    await addToQueryBox(user, 'Search prints', 'template:keych')
+    await user.click(await screen.findByRole('option', { name: /^Name Keychain/ }))
     expect(location()).toBe('/prints?slug=name-keychain')
-    expect(combobox('Template')).toHaveTextContent('Name Keychain')
+    expect(searchBox()).toHaveValue('template:name-keychain ')
   })
 
   it('offers a status it does not know, even one named "any", as its own choice (#3674 review)', async () => {
     const { user } = render('/prints?status=any')
-    await waitFor(() => expect(combobox('Status')).toHaveTextContent(/^any$/))
-    expect(await optionNames(user, combobox('Status'))).toEqual(expect.arrayContaining(['Any status', 'any']))
-    await selectOption(user, combobox('Status'), 'Any status')
+    expect(await screen.findByRole('combobox', { name: 'Search prints' })).toHaveValue('status:any')
+    await addToQueryBox(user, 'Search prints', ' status:')
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(expect.arrayContaining(['any', 'Failed', 'Succeededcompleted']))
+    await user.clear(searchBox())
     expect(location()).toBe('/prints')
   })
 
   it('filters by date range', async () => {
     const { user } = render()
     await waitFor(async () => expect(await shown()).toHaveLength(4))
+    await user.click(screen.getByRole('button', { name: 'Any time' }))
     await user.type(screen.getByLabelText('From'), '2026-09-27')
+    await user.click(screen.getByRole('button', { name: 'Apply time range' }))
     await waitFor(async () => expect(await shown()).toEqual(['37', '35']))
     expect(location()).toBe('/prints?from=2026-09-27')
+    expect(screen.getByRole('button', { name: /^Since Sep 27/ })).toBeInTheDocument()
   })
 
   it("names a library print by its file, and filters to that file's prints (#1755)", async () => {
@@ -247,10 +261,11 @@ describe('PrintsPage (#310): the global print history', () => {
     expect(location()).toBe('/prints?file=89')
     await waitFor(async () => expect(await shown()).toEqual(['90']))
     expect(asked.at(-1)).toBe('89')
-    const chip = screen.getByRole('group', { name: 'Library file' })
-    expect(chip).toHaveTextContent('bracket.3mf')
-
-    await user.click(within(chip).getByRole('button', { name: "Show every file's prints" }))
+    expect(searchBox()).toHaveValue('file:89')
+    // The file key offers the file in force, by its name.
+    await addToQueryBox(user, 'Search prints', ' file:')
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['bracket.3mf89'])
+    await user.clear(searchBox())
     expect(location()).toBe('/prints')
     await waitFor(async () => expect(await shown()).toEqual(['90', '35']))
   })
@@ -258,38 +273,37 @@ describe('PrintsPage (#310): the global print history', () => {
   it('searches by text after a pause, and clears every filter', async () => {
     const { user } = render('/prints?status=printing')
     await waitFor(async () => expect(await shown()).toEqual(['37']))
-    await selectOption(user, combobox('Status'), 'Any status')
-    await user.type(screen.getByRole('searchbox', { name: 'Search prints' }), 'nova')
+    await user.clear(searchBox())
+    await addToQueryBox(user, 'Search prints', 'nova')
     await waitFor(async () => expect(await shown()).toEqual(['37']))
     expect(location()).toBe('/prints?q=nova')
 
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
     await waitFor(async () => expect(await shown()).toHaveLength(4))
     expect(location()).toBe('/prints')
-    expect(screen.getByRole('searchbox', { name: 'Search prints' })).toHaveValue('')
+    expect(searchBox()).toHaveValue('')
   })
 
-  it('drops a pending search when the URL changes from outside, as back/forward does', async () => {
+  it('shows the URL when it changes from outside, as back/forward does', async () => {
     const { user } = render()
     await waitFor(async () => expect(await shown()).toHaveLength(4))
-    await user.type(screen.getByRole('searchbox', { name: 'Search prints' }), 'nov')
+    await addToQueryBox(user, 'Search prints', 'nov')
+    expect(location()).toBe('/prints?q=nov')
     await user.click(screen.getByRole('button', { name: 'Navigate elsewhere' }))
     await waitFor(async () => expect(await shown()).toEqual(['36']))
-    // Past the debounce: the abandoned search must not come back onto the new URL.
-    await new Promise((resolve) => setTimeout(resolve, 400))
     expect(location()).toBe('/prints?status=failed')
-    expect(screen.getByRole('searchbox', { name: 'Search prints' })).toHaveValue('')
+    expect(searchBox()).toHaveValue('status:failed')
   })
 
   it('keeps offering every printer seen after the list is filtered to one', async () => {
     const { user } = render()
     await waitFor(async () => expect(await shown()).toHaveLength(4))
     // The printers are gathered from the items after they render.
-    await waitFor(async () => expect(await optionNames(user, combobox('Printer'))).toContain('3DP-H2C-042'))
-    await selectOption(user, combobox('Printer'), '3DP-H2C-042')
+    await waitFor(async () => expect(await offered(user, 'printer')).toContain('3DP-H2C-0422'))
+    await user.click(screen.getByRole('option', { name: /^3DP-H2C-042/ }))
     await waitFor(async () => expect(await shown()).toEqual(['37']))
     expect(location()).toBe('/prints?printer=2')
-    expect(await optionNames(user, combobox('Printer'))).toEqual(['Any printer', '3DP-31B-598', '3DP-H2C-042'])
+    expect(await offered(user, 'printer')).toEqual(['3DP-31B-5981', '3DP-H2C-0422'])
   })
 
   it('says when nothing matches, and offers to clear the filters', async () => {
@@ -872,7 +886,7 @@ describe('TemplatePrintsPage (#310): a template’s Prints tab', () => {
     const note = await screen.findByTestId('lan-prints-note')
     expect(within(note).getByRole('link', { name: 'See them in Activity' })).toHaveAttribute(
       'href',
-      '/activity?kind=print_auto_import&subject=model%3Aname-keychain',
+      '/activity?kind=print_auto_import&subject=model%3Aname-keychain&from=now-5y',
     )
   })
 

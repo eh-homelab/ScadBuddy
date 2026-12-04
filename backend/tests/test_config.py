@@ -401,6 +401,18 @@ def test_a_temporal_ui_url_that_is_not_http_is_refused_by_name(
         Settings()
 
 
+def test_a_trace_url_template_is_empty_by_default_and_needs_http_and_a_trace_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert Settings().trace_url_template is None
+    monkeypatch.setenv("SCADBUDDY_TRACE_URL_TEMPLATE", "https://g.lan/t/{trace_id}")
+    assert Settings().trace_url_template == "https://g.lan/t/{trace_id}"
+    for value in ("javascript:{trace_id}", "https://g.lan/t"):
+        monkeypatch.setenv("SCADBUDDY_TRACE_URL_TEMPLATE", value)
+        with pytest.raises(ValueError, match="SCADBUDDY_TRACE_URL_TEMPLATE"):
+            Settings()
+
+
 def test_a_job_ttl_of_0_keeps_renders_forever_but_never_sweeps_at_once(tmp_path: Path) -> None:
     """#6236: 0 turns the render prune off. A sweep's grace never drops to 0, which would
     race a write that has not recorded its reference yet."""

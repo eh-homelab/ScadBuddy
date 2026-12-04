@@ -93,6 +93,7 @@ const WARNING_TONE: Record<FilamentWarning['kind'], string> = {
   'rack-unsafe-material': 'text-warn',
   'rack-left-to-bambuddy': 'text-subtle',
   'rack-manual-partial': 'text-subtle',
+  'virtual-options-not-taken': 'text-warn',
   // #6876 — a rack group ranked by its type alone: Glow went unchecked on a named slot.
   'rack-glow-unchecked': 'text-warn',
   // #956 — a by-object plate the toolhead or the gantry would hit; never a refusal.

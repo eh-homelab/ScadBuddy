@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError } from '../../../api/client'
+import { ApiError, requestWithStatus } from '../../../api/client'
 import { claimNfcJob, createTagBackup, getSpool, listTags, postNfcJobResult, postTagRead, spoolTagRecords, spoolTagWritten } from '../../../api/filament'
 import { storeScanImage } from '../../../api/scan'
+import { getTagRead, recordSlotRead, type TagReadView } from '../../../api/tagReads'
 import { resetMockState } from '../../handlers'
-import { L, spoolId } from './seed'
-import { seedNfcJob } from './tags'
+import { H2C } from '../printerAmsSlots'
+import { setLanLinked } from '../printers'
+import { L, spoolId, TAG } from './seed'
+import { SEED_READ, seedNfcJob, setMockSlotTray } from './tags'
 
 // #7273 — the tag mocks answer as the real routes do (`backend/scadbuddy/api/filament.py`, `filament/tags.py`).
 
@@ -205,6 +208,8 @@ describe("the tag mocks' photo and place (#8271)", () => {
     ['an image with no key', { image: { media_type: 'image/jpeg' } }, 'image', "image is {key, media_type}: a scan_image blob's key and an image/jpeg, image/png or image/webp type"],
     ['an image of another type', { image: { key: KEY, media_type: 'image/gif' } }, 'image', "image is {key, media_type}: a scan_image blob's key and an image/jpeg, image/png or image/webp type"],
     ['a location with no time', { location: { lat: 1, lon: 2 } }, 'location', 'location is {lat, lon, accuracy_m, at}'],
+    ['a location that is no object', { location: 'here' }, 'location', 'location is {lat, lon, accuracy_m, at}'],
+    ['an image that is no object', { image: 'scan_image-x' }, 'image', "image is {key, media_type}: a scan_image blob's key and an image/jpeg, image/png or image/webp type"],
     ['a latitude past 90', { location: { lat: 91, lon: 2, at: now() } }, 'location', 'lat is from -90 to 90'],
     ['a longitude past 180', { location: { lat: 1, lon: -181, at: now() } }, 'location', 'lon is from -180 to 180'],
     ['a negative accuracy', { location: { lat: 1, lon: 2, accuracy_m: -1, at: now() } }, 'location', 'accuracy_m is from 0 to 100000'],
@@ -216,5 +221,65 @@ describe("the tag mocks' photo and place (#8271)", () => {
   it('refuses a photo it never stored as image_not_found, before the MIFARE blocks', async () => {
     const body = read({ uid: '04A1B2C3D4E5F6', mifare_blocks: [{ index: 1, data_hex: '4131372d503100004746413137000000' }], image: { key: KEY, media_type: 'image/jpeg' } })
     expect(await refusal(postTagRead(body))).toMatchObject({ status: 422, code: 'image_not_found' })
+  })
+})
+
+// #7905 — core's read history and AMS slot reads (`tools/go/core/internal/tagreads/history.go`, `slot.go`).
+describe("the tag mocks' reads and slot reads (#7905)", () => {
+  beforeEach(() => {
+    resetMockState()
+    setLanLinked(H2C)
+  })
+
+  const slot = (ams_id: number, tray_id: number, printer_id = H2C) => recordSlotRead({ printer_id, ams_id, tray_id })
+
+  it("records the AMS slot's tag as a read of source ams, and answers 201 with the one-read answer", async () => {
+    const answered = await requestWithStatus<TagReadView>('/filament/tags/reads/slot', { method: 'POST', body: JSON.stringify({ printer_id: H2C, ams_id: 0, tray_id: 0 }) })
+    expect(answered.status).toBe(201)
+    const read = answered.body
+    expect(read).toMatchObject({
+      source: 'ams',
+      printer_id: H2C,
+      ams_id: 0,
+      tray_id: 0,
+      tag_id: TAG.BLACK,
+      tag_kind: 'bambu_mifare',
+      bambu: true,
+      records: null,
+      spool: { id: spoolId(4), number: 4 },
+      uid: 'A1B2C3D4',
+      tray_uuid: '7F3E1C0A9B8D4E2F8A6B5C4D3E2F1A0B',
+      decoded: { format: 'ams_report', decoder_version: 1, bambu: true, tray_type: 'PLA', tray_color: '000000FF', tag_uid: 'A1B2C3D4', tray_uuid: '7F3E1C0A9B8D4E2F8A6B5C4D3E2F1A0B' },
+    })
+    expect(await getTagRead(read.id)).toEqual(read)
+  })
+
+  it('finds a slot that reports only a UID by that UID, and calls it no Bambu tag', async () => {
+    setMockSlotTray(H2C, 0, 0, '', '04A1B2C3D4E5F6')
+    const read = await slot(0, 0)
+    expect(read).toMatchObject({ tag_id: TAG.MOVED, uid: '04A1B2C3D4E5F6', tray_uuid: null, bambu: false, spool: { number: 3 }, decoded: { bambu: false, tag_uid: '04A1B2C3D4E5F6' } })
+    expect(read.decoded).not.toHaveProperty('tray_uuid')
+  })
+
+  it('answers a seed read, and each read POST /tags/reads made by its tag_read_id', async () => {
+    expect(await getTagRead(SEED_READ.BLACK)).toMatchObject({ tag_id: TAG.BLACK, bambu: true, records: null, spool: { number: 4 } })
+    const made = await postTagRead({ uid: '04:a1:b2:c3:d4:e5:f6', tag_type: null, records: [] })
+    expect(made.tag_read_id).toEqual(expect.any(String))
+    expect(await getTagRead(made.tag_read_id!)).toMatchObject({ source: 'phone', uid: '04A1B2C3D4E5F6', bambu: false, records: [], spool: { number: 3 } })
+    expect(await codeOf(getTagRead(NOBODY))).toEqual({ status: 404, code: 'tag_read_not_found' })
+  })
+
+  it('refuses in the order core checks: the body, the report, the slot, its tag, the tag row', async () => {
+    // A bad body comes first, even for a printer with no report.
+    expect(await codeOf(slot(254, 0, NOBODY))).toEqual({ status: 422, code: 'slot_invalid' })
+    expect(await codeOf(recordSlotRead({ printer_id: H2C, ams_id: 0, tray_id: 0, extra: 1 } as never))).toEqual({ status: 422, code: 'slot_invalid' })
+    // A printer that has sent no report, before its slot is looked for.
+    expect(await codeOf(slot(5, 0, NOBODY))).toEqual({ status: 409, code: 'no_report' })
+    expect(await codeOf(slot(5, 0))).toEqual({ status: 404, code: 'slot_not_found' })
+    // A filled slot with no tag, and an empty one.
+    expect(await codeOf(slot(0, 2))).toEqual({ status: 409, code: 'no_tag' })
+    expect(await codeOf(slot(0, 3))).toEqual({ status: 409, code: 'no_tag' })
+    setMockSlotTray(H2C, 0, 0, 'F'.repeat(32))
+    expect(await codeOf(slot(0, 0))).toEqual({ status: 404, code: 'tag_not_found' })
   })
 })

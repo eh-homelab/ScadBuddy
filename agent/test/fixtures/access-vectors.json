@@ -3979,7 +3979,7 @@
       "expect": {
         "source": "package:pa",
         "item": "skill:jot",
-        "reason": "skill \"jot\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"jot\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -4099,7 +4099,7 @@
       "expect": {
         "source": "package:pb",
         "item": "skill:jot",
-        "reason": "skill \"jot\" of plugin package pb is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"jot\" of plugin package pb is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -4162,7 +4162,7 @@
       "expect": {
         "source": "package:pb",
         "item": "subagent:reviewer",
-        "reason": "subagent \"reviewer\" of plugin package pb is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"reviewer\" of plugin package pb is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -4224,7 +4224,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:review:deep",
-        "reason": "subagent \"review:deep\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"review:deep\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -4286,7 +4286,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:review:deep",
-        "reason": "subagent \"review:deep\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"review:deep\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -4348,7 +4348,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:reviewer",
-        "reason": "subagent \"reviewer\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"reviewer\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -4410,7 +4410,7 @@
       "expect": {
         "source": "package:pa",
         "item": "skill:dust",
-        "reason": "skill \"dust\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"dust\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -4530,7 +4530,7 @@
       "expect": {
         "source": "builtin:own-plugin",
         "item": "skill:print",
-        "reason": "skill \"print\" of ScadBuddy's own plugin is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"print\" of ScadBuddy's own plugin is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -4945,7 +4945,7 @@
       "expect": {
         "source": "package:pa",
         "item": "skill:jot",
-        "reason": "skill \"jot\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"jot\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5007,7 +5007,7 @@
       "expect": {
         "source": "package:pa",
         "item": "skill:jot",
-        "reason": "skill \"jot\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"jot\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5069,7 +5069,7 @@
       "expect": {
         "source": "package:pa",
         "item": "skill:wave",
-        "reason": "skill \"wave\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"wave\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5247,7 +5247,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:reviewer",
-        "reason": "subagent \"reviewer\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"reviewer\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5309,7 +5309,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:review:deep",
-        "reason": "subagent \"review:deep\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"review:deep\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5371,7 +5371,7 @@
       "expect": {
         "source": "package:pb",
         "item": "subagent:reviewer",
-        "reason": "subagent \"reviewer\" of plugin package pb is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"reviewer\" of plugin package pb is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5607,7 +5607,7 @@
       "expect": {
         "source": "package:pa",
         "item": "*",
-        "reason": "plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5669,7 +5669,7 @@
       "expect": {
         "source": "builtin:own-plugin",
         "item": "*",
-        "reason": "ScadBuddy's own plugin is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "ScadBuddy's own plugin is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5771,7 +5771,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:long",
-        "reason": "subagent \"long\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"long\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5815,7 +5815,7 @@
       "expect": {
         "source": "package:pa",
         "item": "skill:jot",
-        "reason": "skill \"jot\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"jot\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5859,7 +5859,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:review:deep",
-        "reason": "subagent \"review:deep\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"review:deep\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5903,7 +5903,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:re-viewer",
-        "reason": "subagent \"re-viewer\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"re-viewer\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -5947,7 +5947,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:re-viewer",
-        "reason": "subagent \"re-viewer\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"re-viewer\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6009,7 +6009,7 @@
       "expect": {
         "source": "package:pa",
         "item": "skill:jot",
-        "reason": "skill \"jot\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"jot\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6112,7 +6112,7 @@
       "expect": {
         "source": "package:pa",
         "item": "skill:print",
-        "reason": "skill \"print\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"print\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6214,7 +6214,7 @@
       "expect": {
         "source": "package:pa",
         "item": "skill:jot",
-        "reason": "skill \"jot\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "skill \"jot\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6392,7 +6392,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:reviewer",
-        "reason": "subagent \"reviewer\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"reviewer\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6454,7 +6454,7 @@
       "expect": {
         "source": "package:pb",
         "item": "subagent:reviewer",
-        "reason": "subagent \"reviewer\" of plugin package pb is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"reviewer\" of plugin package pb is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6516,7 +6516,7 @@
       "expect": {
         "source": "builtin:own-plugin",
         "item": "subagent:print-analyst",
-        "reason": "subagent \"print-analyst\" of ScadBuddy's own plugin is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"print-analyst\" of ScadBuddy's own plugin is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6578,7 +6578,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:review:deep",
-        "reason": "subagent \"review:deep\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"review:deep\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6608,7 +6608,7 @@
       "expect": {
         "source": "package:pz",
         "item": "subagent:ʕσ",
-        "reason": "subagent \"ʕσ\" of plugin package pz is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"ʕσ\" of plugin package pz is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6728,7 +6728,7 @@
       "expect": {
         "source": "package:pb",
         "item": "subagent:reviewer",
-        "reason": "subagent \"reviewer\" of plugin package pb is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"reviewer\" of plugin package pb is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6762,7 +6762,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:deep",
-        "reason": "subagent \"deep\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"deep\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6796,7 +6796,7 @@
       "expect": {
         "source": "package:pa",
         "item": "subagent:deep",
-        "reason": "subagent \"deep\" of plugin package pa is switched off in Settings → Tools & plugins; the user can turn it back on there"
+        "reason": "subagent \"deep\" of plugin package pa is switched off in Settings › Tools & plugins; the user can turn it back on there"
       }
     },
     {
@@ -6969,7 +6969,7 @@
   "refusals": {
     "tool_off": {
       "name": "mcp__plugin_pa_srv__search",
-      "reason": "mcp__plugin_pa_srv__search is disabled in Settings → Tools & plugins; the user can turn it back on there"
+      "reason": "mcp__plugin_pa_srv__search is disabled in Settings › Tools & plugins; the user can turn it back on there"
     }
   }
 }

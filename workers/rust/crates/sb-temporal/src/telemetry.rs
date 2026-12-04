@@ -211,6 +211,12 @@ fn resource(env: &impl Fn(&str) -> Option<String>, host: Option<String>) -> Reso
     let named = Resource::builder()
         .with_service_name(service_name(env))
         .build();
+    with_host(named, host)
+}
+
+/// `named` with `service.instance.id` set to `host`, unless `named` (the env detector's
+/// `OTEL_RESOURCE_ATTRIBUTES`) already sets one.
+fn with_host(named: Resource, host: Option<String>) -> Resource {
     let instance = opentelemetry::Key::from_static_str("service.instance.id");
     match host {
         Some(host) if named.get(&instance).is_none() => Resource::builder_empty()
@@ -670,6 +676,54 @@ mod tests {
         );
         let no_host = resource(&env(&[]), None);
         assert!(no_host.get(&key("service.instance.id")).is_none());
+    }
+
+    #[test]
+    fn a_set_instance_id_wins_over_the_host_name() {
+        let key = opentelemetry::Key::from_static_str;
+        let named = Resource::builder_empty()
+            .with_attribute(KeyValue::new("service.instance.id", "x"))
+            .build();
+        let r = with_host(named, Some("scadbuddy-slicer-abc".to_owned()));
+        assert_eq!(
+            r.get(&key("service.instance.id"))
+                .map(|v| v.to_string())
+                .as_deref(),
+            Some("x")
+        );
+    }
+
+    /// `resource` reads `OTEL_RESOURCE_ATTRIBUTES` through the SDK's env detector, which
+    /// reads the process environment. The test runs itself again as a child process with
+    /// the variable set, so no other test in this binary sees it.
+    #[test]
+    fn an_instance_id_in_otel_resource_attributes_wins_over_the_host_name() {
+        const NAME: &str = "an_instance_id_in_otel_resource_attributes_wins_over_the_host_name";
+        let name = format!("{}::{NAME}", module_path!().split_once("::").unwrap().1);
+        const SET: &str = "service.instance.id=x";
+        if std::env::var("OTEL_RESOURCE_ATTRIBUTES").as_deref() != Ok(SET) {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name.as_str(), "--exact", "--test-threads=1"])
+                .env("OTEL_RESOURCE_ATTRIBUTES", SET)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success(),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        let key = opentelemetry::Key::from_static_str;
+        let r = resource(&env(&[]), Some("scadbuddy-slicer-abc".to_owned()));
+        assert_eq!(
+            r.get(&key("service.instance.id"))
+                .map(|v| v.to_string())
+                .as_deref(),
+            Some("x")
+        );
     }
 
     #[test]

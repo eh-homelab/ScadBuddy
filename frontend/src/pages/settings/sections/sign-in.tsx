@@ -1,9 +1,10 @@
 import { LoginSettings } from '../../../components/auth/LoginSettings'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'sign-in'
-export const area: AreaId = 'system'
+export const group: GroupId = 'access'
+export const page = 'sign-in'
 export const title = 'Sign-in'
 export const order = 15
 

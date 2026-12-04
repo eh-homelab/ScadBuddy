@@ -282,7 +282,8 @@ async def prompt(
     `timeout_s` (at least 10 seconds) sets one. `schema` declares the answer's fields as a
     flow's inputs.json does, and a string may also have a `format` of `email`, `date` or
     `date-time`. Returns the answer as a dict by field name. A field left out is its
-    default; with no default, a boolean is False and any other field is None. `context` is
+    default; with no default, a boolean is False and any other field is None, so `required`
+    must not name a boolean. `context` is
     a list of JSON objects kept with the question, `place` the code of the station that
     shows it (a location's code, such as `L-7`; `l7` is stored as `L-7`), and `ui` the name
     of its screen. `title`, `context` and `ui` are limited in size,
@@ -1453,7 +1454,7 @@ async def _live_tier(name: str, own: str | None) -> tuple[str, bool]:
     if tier not in RISK_TIERS:
         raise ToolFailedError(f"the agent gave no tier for {name}")
     if tiered.get("disabled") is True:
-        raise ValueError(f"{name} is disabled in Settings → Tools & plugins")
+        raise ValueError(f"{name} is disabled in Settings > Tools & plugins")
     if workflow.patched(FLOW_ACCESS_PATCH):
         return str(tier), tier == "read" and tiered.get("declared") == "read"
     if own in RISK_TIERS and RISK_TIERS.index(own) > RISK_TIERS.index(tier):

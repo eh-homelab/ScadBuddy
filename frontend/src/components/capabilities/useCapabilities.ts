@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { aiCapabilities, type SourceView } from '../../api/capabilities'
 import type { ApiError } from '../../api/client'
+import { readAgain, recordRead, type Confirmation, type ReadRecord } from '../../lib/realtime'
 
 /**
  * While a source is `checking` (#4757), the tree is read again after each of these waits in turn:
@@ -46,6 +47,8 @@ const shared = {
   epoch: 0,
   /** Bumped by each write's answer (`replace`): a load read before it is not applied. */
   writes: 0,
+  /** What the last `load` saw of the event bus, for a topic's confirmation (#8647). */
+  read: undefined as ReadRecord | undefined,
 }
 
 const asError = (caught: unknown) => (caught instanceof Error ? caught : new Error(String(caught)))
@@ -101,8 +104,10 @@ function load(join: boolean): Promise<void> {
   const writes = shared.writes
   set({ loading: true, polls: 0, pollError: null })
   const latest = () => seq === shared.loads && epoch === shared.epoch
-  const done = aiCapabilities
-    .list()
+  // A read whose answer is not put in place vouches for nothing.
+  const { record, result } = recordRead(() => aiCapabilities.list(), () => latest() && writes === shared.writes)
+  shared.read = record
+  const done = result
     .then(
       (all) => {
         if (!latest()) return
@@ -131,6 +136,7 @@ function mount(): () => void {
     clearTimeout(shared.timer)
     shared.timer = undefined
     shared.loading = null
+    shared.read = undefined
     shared.epoch += 1
     shared.version += 1
     shared.tree = INITIAL
@@ -167,6 +173,8 @@ export function useCapabilities(filter: (source: SourceView) => boolean): {
   stalled: boolean
   replace(source: SourceView): void
   reload(): Promise<void>
+  /** Whether a confirmation of `topic` means the tree must be read again (`readAgain` over the last load). */
+  staleFor(topic: string, confirmation: Confirmation): Promise<boolean>
 } {
   const tree = useSyncExternalStore(subscribe, snapshot)
   useEffect(mount, [])
@@ -175,7 +183,8 @@ export function useCapabilities(filter: (source: SourceView) => boolean): {
     set({ all: replaced(shared.tree.all, source) })
   }, [])
   const reload = useCallback(() => load(false), [])
+  const staleFor = useCallback((topic: string, confirmation: Confirmation) => readAgain(shared.read, topic, confirmation), [])
   const sources = useMemo(() => tree.all.filter(filter), [tree.all, filter])
   const stalled = anyChecking(tree.all) && tree.polls >= POLL_DELAYS.length
-  return { sources, loading: tree.loading, error: tree.error, stalled, replace, reload }
+  return { sources, loading: tree.loading, error: tree.error, stalled, replace, reload, staleFor }
 }

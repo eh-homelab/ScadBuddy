@@ -288,11 +288,13 @@ func TestAnAmendedZeroCostLineNeedsItsValues(t *testing.T) {
 }
 
 // With its values an added $0 line's price point is the offer value, its type takes the cost
-// per kg, and its stock keeps cost 0.
+// per kg and names the price book row of its identity, and its stock keeps cost 0. No price
+// book row is written.
 func TestAnAmendedZeroCostLineTakesItsValues(t *testing.T) {
 	f := newFixture(t)
 	invoice, _ := microCenter(f)
 	gift := spoolType(f, "PLA-GLD", "Gold", 500)
+	book := bookRow(f, "PLA PLA-GLD", "#FF0000")
 	ream := item(f, "general_consumable", "A4 ream")
 	lines := linesOf(amend(f, invoice, giftAmend(gift, ream, zeroCost(2, 1250, "25.5"), zeroCost(3, 499, ""))))
 	if len(lines) != 3 {
@@ -303,8 +305,11 @@ func TestAnAmendedZeroCostLineTakesItsValues(t *testing.T) {
 			t.Fatalf("line %d: %v", i+2, pt)
 		}
 	}
-	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "25.5000" {
-		t.Fatalf("type %s, book %s", cost, book)
+	if cost, linked := typeCost(f, gift); cost != "25.5000" || linked != book {
+		t.Fatalf("type %s, book %s", cost, linked)
+	}
+	if n := count(f, "filaments"); n != 1 {
+		t.Fatalf("%d price book rows", n)
 	}
 	if got := costPerKgs(f, invoice); len(got) != 3 || got[2] != "0.0000" {
 		t.Fatalf("%v", got)
@@ -335,5 +340,63 @@ func TestARespreadThatZeroesALineNeedsItsValues(t *testing.T) {
 	}
 	if cost, _ := typeCost(f, gift); cost != "25.0000" {
 		t.Fatalf("type %s", cost)
+	}
+}
+
+// receivedOn is the day (UTC) each unit and lot of the line was received, units first.
+func receivedOn(f *fixture, lineID string) []any {
+	f.t.Helper()
+	out := []any{}
+	for _, r := range jsonRows(f, `SELECT jsonb_build_object('day', (received_at AT TIME ZONE 'UTC')::date::text) FROM (
+		SELECT received_at, 1 AS o, id FROM stock_units WHERE invoice_line_id = $1::uuid
+		UNION ALL SELECT received_at, 2, id FROM stock_lots WHERE invoice_line_id = $1::uuid) s ORDER BY o, id`, lineID) {
+		out = append(out, r["day"])
+	}
+	return out
+}
+
+// #9277: a line an amend adds is received on the invoice's date, as the line then says,
+// unless it gives its own date; its units and its lot are received on that day.
+func TestAnAmendReceivesOnTheInvoicesDate(t *testing.T) {
+	f := newFixture(t)
+	invoice, h2c := microCenter(f)
+	ream := item(f, "general_consumable", "A4 ream")
+	got := amend(f, invoice, map[string]any{"subtotal": "4179.92", "tax": "11.20", "shipping": "0", "total": "4191.12",
+		"lines": []any{h2cLine(h2c), map[string]any{"description": "Copy paper", "quantity": 5, "unit_price": "4",
+			"item_id": ream, "received_at": "2026-11-20"}}})
+	lines := linesOf(got)
+	same(t, field(lines, "received_at"), nil, "2026-11-01", "2026-11-20")
+	same(t, receivedOn(f, id(lines[1])), "2026-11-01")
+	same(t, receivedOn(f, id(lines[2])), "2026-11-20")
+}
+
+// #9277: an amend's new line adopts stock that is on hand (the candidates of its lines): the
+// units take the line and its cost, and no new unit is received.
+func TestAnAmendedLineAdoptsItsCandidates(t *testing.T) {
+	f := newFixture(t)
+	invoice, _ := microCenter(f)
+	hotend := item(f, "tool", "H2C hotend")
+	units := listOf(f.call("inventory.ReceiveUnits", 201, p("item_id", hotend), map[string]any{"count": 2}), "units")
+	line := map[string]any{"description": "H2C hotend", "quantity": 2, "unit_price": "50", "item_id": hotend}
+	cs := listOf(f.post("/invoices/"+invoice+"/candidates", map[string]any{"lines": []any{line}}, 200), "candidates")
+	if len(cs) != 1 || cs[0]["position"] != float64(2) {
+		t.Fatalf("%v", cs)
+	}
+	adopt := []any{}
+	for _, a := range adoptOf(cs[0]) {
+		adopt = append(adopt, a["unit_id"])
+	}
+	same(t, adopt, id(units[0]), id(units[1]))
+	line["adopt_ids"] = adopt
+	got := amend(f, invoice, map[string]any{"subtotal": "259.92", "tax": "11.20", "shipping": "0", "total": "271.12",
+		"lines": []any{line}})
+	added := linesOf(got)[1]
+	for _, u := range units {
+		if row := unitOf(f, id(u)); row["invoice_line_id"] != id(added) || row["cost_minor"] != "5000" {
+			t.Fatalf("%v", row)
+		}
+	}
+	if n := len(jsonRows(f, `SELECT jsonb_build_object('id', id) FROM stock_units WHERE item_id = $1::uuid`, hotend)); n != 2 {
+		t.Fatalf("%d units of the hotend", n)
 	}
 }

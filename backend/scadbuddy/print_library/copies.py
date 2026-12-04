@@ -16,8 +16,11 @@ in place (`NativeLibraryStore` has no update of ``sha256``), so the row is the c
 Bambuddy's ``file_hash`` comparison is there. Nothing here deletes: the copy carries
 its run's subject (``print_subject``), and its lifetime is the housekeeping sweep's
 (`sweep.sweep_print_copies`, #4337): a superseded copy, and one nothing records once its
-output or model is gone, go to the trash there. A copy a person moved is theirs
-(`release_moved`).
+output or model is gone, go to the trash there. A recorded copy whose bytes are not the
+layout this build gives is never reused (#9565) but stays recorded: the copy this build
+lays out beside it is used later, so the sweep trashes the other as a superseded copy,
+with the guards a superseded copy gets for a slice that still reads it (#9738). A copy a
+person moved is theirs (`release_moved`).
 """
 
 from __future__ import annotations
@@ -118,8 +121,8 @@ async def left_unrecorded(
 
 async def _still_there(
     native: LibraryReads, uploads: BambuddyUploadStore, key: str, copy: LibraryCopy
-) -> bool:
-    """Whether the recorded native ``copy`` is live where it was recorded. A 404 (trashed,
+) -> LibraryFile | None:
+    """The recorded native ``copy``'s row when it is live where it was recorded. A 404 (trashed,
     purged) is forgotten; a copy a person moved is recorded where it is now, and is not
     this folder's any more. Any other failure raises: the native library is ScadBuddy's
     own, and an upload past an unreadable row would only hide the error."""
@@ -129,14 +132,14 @@ async def _still_there(
         if error.status != status.HTTP_404_NOT_FOUND:
             raise
         await uploads.forget(key, copy.id)
-        return False
+        return None
     if found.folder_id != copy.folder_id:
         # Moved by a person: theirs now, as Bambuddy's inbox copy is once moved
         # (`forget_files`, #2670), so never reused, superseded or trashed (#4312 re-review
         # I-a).
         await uploads.forget_files([copy.id])
-        return False
-    return True
+        return None
+    return found
 
 
 async def _touch(uploads: BambuddyUploadStore, key: str, copy_id: int) -> None:
@@ -159,27 +162,34 @@ async def ensure_native_copy(
     source_id: int | None = None,
     attempt_since: datetime | None = None,
 ) -> int:
-    """The native library file a native run slices and prints: a recorded copy of
-    ``printable`` laid out for ``target`` in ``folder_id`` (``None``, the top level),
-    else a new one uploaded and recorded. Held under the copy's lock (in this process,
-    then across replicas), as `send.ensure_uploaded` is, so two runs of one subject upload
-    one copy. ``source_id`` is the native library file the 3MF came from, never taken
-    for an earlier attempt's copy. ``attempt_since`` is when the run's first attempt was
-    scheduled (`left_unrecorded`'s ``since``); without it no earlier upload is taken."""
+    """The native library file a native run slices and prints: a recorded copy in
+    ``folder_id`` (``None``, the top level) whose bytes are ``printable`` laid out for
+    ``target`` now, else a new one uploaded and recorded. Held under the copy's lock (in
+    this process, then across replicas), as `send.ensure_uploaded` is, so two runs of one
+    subject upload one copy. ``source_id`` is the native library file the 3MF came from,
+    never taken for an earlier attempt's copy. ``attempt_since`` is when the run's first
+    attempt was scheduled (`left_unrecorded`'s ``since``); without it no earlier upload is
+    taken."""
     target_key = versioned(_hinted(target.key, len(printable.colours)), printable.version)
     lock = (f"{NATIVE_LOCK}{printable.key}", folder_id)
     async with _copy_lock(lock), uploads.copy_lock(f"{lock[0]}:{folder_id}") as lease:
-        for copy in await uploads.for_output(printable.key, native=True):
-            if copy.folder_id != folder_id or copy.target_key != target_key:
-                continue
-            if await _still_there(native, uploads, printable.key, copy):
-                await _touch(uploads, printable.key, copy.id)
-                return copy.id
         with span("upload.fetch", attributes={"scadbuddy.subject": printable.key}):
             fetched = await printable.fetch()
         with span("upload.layout", attributes={"scadbuddy.subject": printable.key}):
             payload = await asyncio.to_thread(_laid_out_for, fetched, target)
         digest = hashlib.sha256(payload).hexdigest()
+        for copy in await uploads.for_output(printable.key, native=True):
+            if copy.folder_id != folder_id or copy.target_key != target_key:
+                continue
+            found = await _still_there(native, uploads, printable.key, copy)
+            # The target key stays the same when the layout code or the read budget
+            # changes what a layout gives, so a copy is reused only for the same bytes.
+            # Another build's layout is never reused here. Its record stays, so an older
+            # build's slice still reading it keeps it: the sweep trashes it as superseded
+            # (#9738).
+            if found is not None and found.file_hash == digest:
+                await _touch(uploads, printable.key, copy.id)
+                return copy.id
         earlier = await left_unrecorded(
             native,
             uploads,

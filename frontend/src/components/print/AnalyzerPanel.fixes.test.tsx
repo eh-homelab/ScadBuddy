@@ -134,26 +134,6 @@ describe('AnalyzerPanel · fixes', () => {
     expect(reported.at(-1)).toBeNull()
   })
 
-  // #9476 — a batch step's Queue all applies no fixes on the server (#9479).
-  it('offers no fix where the print applies none, and says an accepted one does not go with it', async () => {
-    setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
-    const { user, rerender } = renderPage(
-      <AnalyzerPanel target={{ output_id: output.id }} request={request()} />,
-    )
-    const row = await screen.findByTestId('diagnostic-SB9901')
-    await user.click(within(row).getByRole('button', { name: 'Preview fix: Record a timelapse' }))
-    const preview = await within(row).findByTestId('fix-preview-timelapse-on')
-    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Apply' })).toBeEnabled())
-    await user.click(within(preview).getByRole('button', { name: 'Apply' }))
-    await screen.findByTestId('accepted-changes')
-
-    rerender(<AnalyzerPanel target={{ output_id: output.id }} request={request()} fixesApply={false} />)
-    expect(screen.queryByRole('button', { name: /Preview fix/ })).toBeNull()
-    expect(screen.getByTestId('accepted-changes')).toHaveTextContent(
-      '1 accepted change does not go with this print: it applies no analyzer fixes.',
-    )
-  })
-
   it("applies a library file's fix (#1753) against that file", async () => {
     setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
     const applies = watchApplies()

@@ -33,7 +33,7 @@ export const makerworldTools: Tool[] = [
     label: 'Look up a MakerWorld link',
     description:
       "A MakerWorld model link's design (`model_id`, MakerWorld's `design` record) and its print profiles (`instances`; each one's `profileId` is " +
-      "import_makerworld_model's `profile_id`; `profile_id` is the one the link's #profileId- names, if any). Downloads nothing. " +
+      "import_makerworld_model's `profile_id`; `profile_id` is the `profileId` of the instance whose `id` the link's #profileId- names, if any). Downloads nothing. " +
       '`already_imported_library_ids` are the library files an earlier import of this model left, in the library `library` names (on native, ' +
       "ScadBuddy's own files of the same bytes): the ids order_item_add and print_output take. `already_imported_bambuddy_ids` are Bambuddy's copies.",
     input: z.object({

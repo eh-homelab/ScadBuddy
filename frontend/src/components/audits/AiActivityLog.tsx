@@ -24,7 +24,7 @@ import { Tip } from '../assistant/Tip'
 import { Spinner } from '../ui/spinner'
 
 /**
- * Settings → Audits → AI activity (#258): the agent service's audit log of AI actions
+ * The Audit log page (`/activity/audit`) → AI activity (#258): the agent service's audit log of AI actions
  * (`GET /api/v1/ai/audit`), newest first, filterable by kind and outcome, with the
  * retention setting. Hidden when AI is off, like the rest of the assistant.
  */
@@ -112,6 +112,25 @@ function when(iso: string): string {
 }
 
 /**
+ * Any other row's summary: a JSON object as `key: value` pairs, an empty one as nothing
+ * (a bare `{}` said nothing, #9626), and text that is not JSON as it is.
+ */
+function summaryText(summary: string | null): string | null {
+  if (!summary) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(summary)
+  } catch {
+    return summary
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return summary
+  const parts = Object.entries(parsed).map(
+    ([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`,
+  )
+  return parts.length ? parts.join(', ') : null
+}
+
+/**
  * A memory row's summary (#818) in words: the agent stores `{bank, document_id?,
  * results?, tool?}` as JSON, never the query or a memory.
  */
@@ -194,7 +213,7 @@ function AuditRow({ entry }: { entry: AuditEntry }) {
       ? memoryText(entry)
       : entry.kind === 'http'
         ? httpText(entry)
-        : (entry.detail ?? entry.input_summary)
+        : (entry.detail ?? summaryText(entry.input_summary))
   return (
     <li className="border-b border-border px-4 py-2 text-[13px] last:border-b-0" data-testid="audit-entry">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">

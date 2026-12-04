@@ -5,7 +5,7 @@
  * no page of its own links to the list that shows it: a catalog entry to its catalog, an
  * invoice line and a supplier product
  * to their row on the page that holds them (an anchor `useHashTarget` scrolls to). A shopping
- * item is a row of the one shopping list, and a printer's page is Settings → Printing's list.
+ * item is a row of the one shopping list, and a printer's page is Settings › Printers' list.
  * `test-fixtures/filament/ui-paths.json` pins these; the agent's copy
  * (`agent/src/tools/filamentLinks.ts`) is tested against the same vectors.
  */
@@ -63,6 +63,8 @@ export const filamentLinks = {
   printerLabels: (printerId: string) => `${BASE}/labels?printers=${encodeURIComponent(printerId)}`,
   /** #6955 — the labels page for one place. */
   locationLabel: (id: string) => `${BASE}/labels?locations=${encodeURIComponent(id)}`,
+  /** #9828 — the labels page for the places picked on the Locations tab. */
+  locationLabels: (ids: readonly string[]) => `${BASE}/labels?locations=${ids.map(encodeURIComponent).join(',')}`,
   /** #7169 — the labels page for one spool type. */
   typeLabel: (id: string) => `${BASE}/labels?types=${encodeURIComponent(id)}`,
   /** #7169 — the labels page for one inventory item. */
@@ -73,6 +75,6 @@ export const filamentLinks = {
   catalog: (kind: CatalogKind) => (kind === 'materials' ? catalog : query(catalog, { kind })),
   shoppingList: inventoryPaths.shoppingList,
   labels: (ids: readonly string[]) => `${BASE}/labels?ids=${ids.map(encodeURIComponent).join(',')}`,
-  /** Settings → Printing's list of printers, where a printer is added and linked. */
-  printers: '/settings/printing#printers',
+  /** Settings › Printers' list of printers, where a printer is added and linked. */
+  printers: '/settings/printers/printers#printers',
 } as const

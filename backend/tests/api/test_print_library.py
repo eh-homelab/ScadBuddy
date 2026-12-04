@@ -37,6 +37,7 @@ from scadbuddy.bambuddy.models import NozzleInfo, Printer, PrinterStatus
 from scadbuddy.bambuddy.print_run import PreparedPlates, PrintRunRequest
 from scadbuddy.bambuddy.print_source import LibrarySource, ReadOutOfMemoryError
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore, LibraryCopy, ProjectTarget
+from scadbuddy.library.settings_store import ModelPrintChoices
 from scadbuddy.render.bambu3mf import (
     MAX_SETTINGS_BYTES,
     laid_out_plates,
@@ -1480,6 +1481,57 @@ def test_the_choices_are_remembered_per_library_file(client: TestClient) -> None
 
 
 @respx.mock
+def test_a_per_print_copy_shares_the_choices_of_the_file_it_copies(client: TestClient) -> None:
+    """#9094: a library print's copy is recorded under its subject, ``library:<file id>``.
+    The dialog opened on the copy reads and writes the choices of the file it copies,
+    up the chain of copies to the nearest one with choices remembered."""
+    configure(client)
+    library_file(89)
+    library_file(141)
+    library_file(142)
+    run_routes()
+    uploads = _state(client).uploads
+    asyncio.run(uploads.record("library:89", LibraryCopy(id=141, folder_id=None, target_key="k")))
+    asyncio.run(uploads.record("library:141", LibraryCopy(id=142, folder_id=None, target_key="k")))
+    remembered = {"process_name": "0.16mm High Quality @BBL H2C", "tier": "fine"}
+
+    put = client.put("/api/v1/print/library/89/choices", json=remembered)
+    copy = client.get("/api/v1/print/library/141/choices").json()["model_choices"]
+    copy_of_copy = client.get("/api/v1/print/library/142/choices").json()["model_choices"]
+    written = client.put("/api/v1/print/library/142/choices", json={"tier": "draft"})
+    source = client.get("/api/v1/print/library/89/choices").json()["model_choices"]
+
+    assert put.status_code == 200, put.text
+    assert copy["process_name"] == "0.16mm High Quality @BBL H2C"
+    assert copy_of_copy["process_name"] == "0.16mm High Quality @BBL H2C"
+    assert written.status_code == 200, written.text
+    assert source["tier"] == "draft"
+    assert _state(client).settings_store.library_choices(142).tier is None
+
+
+@respx.mock
+def test_forgetting_a_per_print_copys_choices_forgets_its_sources(client: TestClient) -> None:
+    """#9698: the copy shares its source's choices, so ``PUT {}`` on the copy forgets the
+    source's entry, which the source and the copy then both read as forgotten."""
+    configure(client)
+    library_file(89)
+    library_file(141)
+    run_routes()
+    uploads = _state(client).uploads
+    asyncio.run(uploads.record("library:89", LibraryCopy(id=141, folder_id=None, target_key="k")))
+    store = _state(client).settings_store
+    put = client.put("/api/v1/print/library/89/choices", json={"tier": "fine"})
+
+    forgot = client.put("/api/v1/print/library/141/choices", json={})
+
+    assert put.status_code == 200, put.text
+    assert forgot.status_code == 200, forgot.text
+    assert store.library_choices(89) == ModelPrintChoices()
+    assert store.library_choices(141) == ModelPrintChoices()
+    assert client.get("/api/v1/print/library/141/choices").json()["model_choices"]["tier"] is None
+
+
+@respx.mock
 def test_a_remembered_printer_that_is_gone_falls_through(client: TestClient) -> None:
     configure(client)
     library_file(89)
@@ -1937,11 +1989,12 @@ def test_a_library_file_s_print_is_in_the_history_once_bambuddy_archives_it(
     library_file(89)
     run_routes()
     slice_routes()
-    queued_again = queue_route(item_id=51)
+    queue_route(item_id=51)
+    # SB spool ids (`recorded_sb_spools`): Print again seeds a plan of those alone.
     response = run_library(
         client,
         89,
-        json={**body(), "filament_plan": {"slots": [{"slot_id": 1, "spool_id": 9}]}},
+        json={**body(), "filament_plan": {"slots": [{"slot_id": 1, "spool_id": 9}], "ids": "sb"}},
     )
     assert response.status_code == 200, response.text
     # The scheduler dispatched the item: Bambuddy made archive 90 and named it on the item.
@@ -2014,11 +2067,22 @@ def test_a_library_file_s_print_is_in_the_history_once_bambuddy_archives_it(
     respx.get(f"{API}/queue/51").mock(return_value=httpx.Response(404, json={"detail": "gone"}))
     assert [item["archive_id"] for item in client.get("/api/v1/prints").json()["items"]] == [90]
 
-    # And it prints again, on the printer and plate it printed on.
-    reprint = client.post("/api/v1/prints/90/reprint", headers=press())
-    assert reprint.status_code == 201, reprint.text
-    sent = json.loads(queued_again.calls.last.request.content)
-    assert sent["archive_id"] == 90 and sent["printer_id"] == 1
+    # #9480: Print again opens the print dialog on the run's own sliced file, seeded
+    # with this print's printer and plate, one copy and the run's spools.
+    again = detail.json()["print_again"]
+    assert (again["library_file_id"], again["library_file_name"], again["sliced"]) == (
+        77,
+        "sliced.gcode.3mf",
+        True,
+    )
+    assert again["output_id"] is None
+    seed = again["seed"]
+    assert (seed["printer_id"], seed["plate_id"], seed["copies"]) == (
+        detail.json()["printer_id"],
+        1,
+        1,
+    )
+    assert [slot["slot_id"] for slot in seed["filament_plan"]["slots"]] == [1]
 
 
 # --- #1751: a library print's progress, as an output's -------------------------------------

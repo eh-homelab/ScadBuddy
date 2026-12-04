@@ -40,13 +40,13 @@ export function McpAuthBanner({ link = false, className = '' }: { link?: boolean
         {link ? (
           <>
             Turn it back on in{' '}
-            <Link to="/settings/mcp#mcp-auth-mode" className="underline">
+            <Link to="/settings/access/mcp#mcp-auth-mode" className="underline">
               Settings
             </Link>
             .
           </>
         ) : (
-          <>Turn it back on under Settings &rarr; MCP access.</>
+          <>Turn it back on under Settings &rsaquo; Access &amp; security &rsaquo; MCP access.</>
         )}
       </CardContent>
     </Card>

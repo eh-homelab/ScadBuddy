@@ -53,7 +53,8 @@ const ID_FIELDS: readonly FieldName[] = ['library_folder_id', 'last_project_id']
 
 /** The fields each section saves. The runtime ones come from `RUNTIME_FIELDS`. */
 export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
-  connection: ['bambuddy_url', 'bambuddy_web_urls', 'bambuddy_api_key', 'bambuddy_render_api_key', 'public_url'],
+  connection: ['bambuddy_url', 'bambuddy_web_urls', 'bambuddy_api_key', 'bambuddy_render_api_key'],
+  'server-address': ['public_url'],
   printing: ['default_printer', 'print_run_retention_seconds', 'operation_retention_seconds'],
   // #4699 — the print watcher's settings; only a person saves them (403 `person_only`).
   // #6041 — and the LAN-only printers it leaves alone, by registry id.
@@ -93,6 +94,9 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'service_credential_retention_days',
     // #8612 — whether fleetd uploads session files (stored only, off by default).
     'fleet_session_files_upload',
+    // #9617 — how long and how many bytes of those uploads are kept (stored only).
+    'fleet_uploads_max_age_days',
+    'fleet_uploads_max_total_bytes',
     // #9063 — whether fleetd captures a machine's Claude login (stored only, off by default).
     'fleet_capture_logins',
     // #8450 — whether every person may forget any fleet machine (stored only, off by default).
@@ -115,21 +119,15 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
   uploads: ['asset_fetch_domains'],
-  // #6262, #6264 — what moves between ScadBuddy and Bambuddy: spools and weights in, tags out.
-  // #6625 — and the nozzles a 3DFP preset fetch exports.
-  // #6868 — and whether an empty spool adds its type to the shopping list (stored only).
+  // #6265 — which way each kind of filament data moves between ScadBuddy and Bambuddy.
   // #6905 — and how long the sync's pass history is kept (stored only), beside that history.
+  // #7176 — and whether ScadBuddy's filament presets are copied to Bambuddy (stored only).
   // #7156 — and whether ScadBuddy holds Bambuddy's auto-add of unknown RFID spools off (stored only).
+  'bambuddy-sync': ['filament_sync', 'filament_preset_mirror', 'filament_sync_pass_ttl_days', 'filament_auto_add_unknown_rfid'],
+  // #6625 — the nozzles a 3DFP preset fetch exports.
+  // #6868 — and whether an empty spool adds its type to the shopping list (stored only).
   // #7170 — and the CUPS server the Labels page prints to (stored only, a person's session saves it).
-  filament: [
-    'filament_sync',
-    'profile_fetch_nozzles',
-    'filament_preset_mirror',
-    'filament_shopping_auto_add_empty',
-    'filament_sync_pass_ttl_days',
-    'filament_auto_add_unknown_rfid',
-    'filament_label_server_url',
-  ],
+  filament: ['profile_fetch_nozzles', 'filament_shopping_auto_add_empty', 'filament_label_server_url'],
 }
 
 /** #7156 — the drying defaults' bounds (`core/settings.py`): empty offers none. */
@@ -160,12 +158,20 @@ export function syncValue(sync: Partial<FilamentSync> | null | undefined): strin
 
 export const SPECS: Record<string, FieldSpec> = Object.fromEntries(RUNTIME_FIELDS.map((spec) => [spec.name, spec]))
 
+/** #9591 — env-seeded fields a component saves on its own, outside the section forms. */
+const OWN_EDITOR: readonly string[] = [
+  // Shop → Pricing, `components/settings/StorefrontMaterials.tsx` (#6258).
+  'storefront_materials',
+  // The Storefront page's design-requests switch, `pages/StorefrontPage.tsx`.
+  'storefront_requests_enabled',
+]
+
 /**
  * An env-seeded field this page has no control for yet is still shown and editable, in
  * Diagnostics, so no setting the server takes is out of reach (#322).
  */
 export function extraSpecs(settings: Settings | undefined): FieldSpec[] {
-  const known = new Set<string>([...Object.values(HAND_LAID).flat(), ...Object.keys(SPECS)])
+  const known = new Set<string>([...Object.values(HAND_LAID).flat(), ...Object.keys(SPECS), ...OWN_EDITOR])
   return Object.keys(settings?.sources ?? {})
     .filter((name) => !known.has(name))
     .map((name) => {
@@ -178,7 +184,9 @@ export function extraSpecs(settings: Settings | undefined): FieldSpec[] {
             ? ('bool' as const)
             : typeof current === 'number'
               ? ('count' as const)
-              : ('text' as const),
+              : typeof current === 'object' && current !== null
+                ? ('json' as const)
+                : ('text' as const),
       }
     })
 }
@@ -208,6 +216,9 @@ export const ACTIVITY_TTL = { min: 86400, max: RETENTION_MAX_DAYS * 86400, defau
 export const ACTIVITY_REPAIR = { min: 600, max: 7 * 86400, default: 86400 }
 /** #8539 — `service_credential_retention_days`: 0 keeps every one; empty is the defaults. */
 export const CREDENTIAL_RETENTION = { min: 0, max: 3650 }
+/** #9617 — the fleet uploads' retention (`settings_store.py`): 0 turns a limit off; empty is the default. */
+export const FLEET_UPLOAD_AGE = { min: 0, max: 3650, default: 30 }
+export const FLEET_UPLOAD_BYTES = { min: 0, max: 2 ** 50, default: 20 * 2 ** 30 }
 /** `activity_follow` empty is the default (`["browser"]`); this word follows nobody (`[]`). */
 export const FOLLOW_NOBODY = 'none'
 /**
@@ -296,6 +307,7 @@ export function baseline(settings: Settings, name: FieldName): string {
     const domains = settings.asset_fetch_domains ?? []
     return domains.length === 0 ? FETCH_NOWHERE : domains.join('\n')
   }
+  if (name === 'event_log_retention_kinds') return kindsValue(settings.event_log_retention_kinds ?? {})
   if (RETENTIONS.includes(name)) {
     const seconds = settings[name as 'print_run_retention_seconds' | 'operation_retention_seconds']
     return seconds == null ? '' : String(seconds / DAY_SECONDS)
@@ -308,6 +320,8 @@ export type Problem = { problem: string }
 /** The form value for `name`, as `PUT /settings` takes it, or a problem to show. */
 export function toPatchValue(name: FieldName, raw: string, settings: Settings): unknown {
   if (ID_FIELDS.includes(name)) return raw === '' ? null : Number(raw)
+  // #9591 — a row per kind prefix and its seconds; none keeps no kind apart.
+  if (name === 'event_log_retention_kinds') return retentionKinds(raw)
   if (
     name === 'display_unit' ||
     name === 'destination_sort' ||
@@ -396,6 +410,20 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     }
     return days
   }
+  if (name === 'fleet_uploads_max_age_days' || name === 'fleet_uploads_max_total_bytes') {
+    if (raw.trim() === '') return null
+    const n = Number(raw)
+    const age = name === 'fleet_uploads_max_age_days'
+    const { max } = age ? FLEET_UPLOAD_AGE : FLEET_UPLOAD_BYTES
+    if (!Number.isSafeInteger(n) || n < 0 || n > max) {
+      return {
+        problem: age
+          ? `Enter 1 to ${max} days, 0 to keep them at any age, or leave it empty for ${FLEET_UPLOAD_AGE.default}.`
+          : `Enter a number of bytes up to ${max}, 0 for no limit, or leave it empty for ${FLEET_UPLOAD_BYTES.default}.`,
+      } satisfies Problem
+    }
+    return n
+  }
   if (name === 'service_credential_retention_days') {
     if (raw.trim() === '') return null
     const days = Number(raw)
@@ -418,6 +446,14 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
   }
   const kind = SPECS[name]?.kind ?? extraSpecs(settings).find((spec) => spec.name === name)?.kind
   if (kind === 'bool') return raw === 'true'
+  if (kind === 'json') {
+    if (raw.trim() === '') return null
+    try {
+      return JSON.parse(raw) as unknown
+    } catch {
+      return { problem: 'Enter valid JSON.' } satisfies Problem
+    }
+  }
   if (kind === 'seconds' || kind === 'count' || kind === 'bytes') {
     if (raw.trim() === '') return { problem: 'Enter a value, or reset it to the deployment value.' } satisfies Problem
     const number = Number(raw)
@@ -430,6 +466,60 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
   }
   // Text: empty clears it, which beats the deployment's value until it is reset.
   return raw === '' ? null : raw
+}
+
+/** The backend's `core/settings.py` `KIND_PREFIX`: dotted lowercase segments. */
+const KIND_PREFIX = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/
+
+/** One row of `event_log_retention_kinds`'s editor: a kind prefix and its seconds, as typed. */
+export type KindRow = { prefix: string; seconds: string }
+
+/** #9626 — the form's value of `event_log_retention_kinds`: a `prefix=seconds` line per row, sorted. */
+export function kindsValue(kinds: Record<string, number>): string {
+  return Object.keys(kinds)
+    .sort()
+    .map((prefix) => `${prefix}=${kinds[prefix]}`)
+    .join('\n')
+}
+
+/**
+ * `kindsValue`'s lines as rows; a line with no `=` is a prefix with no seconds yet. Split at
+ * the last `=`: seconds never hold one, so a prefix typed with one stays whole and the check
+ * says it is not a kind (#9668).
+ */
+export function kindRows(raw: string): KindRow[] {
+  return raw
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => {
+      const at = line.lastIndexOf('=')
+      return at < 0 ? { prefix: line, seconds: '' } : { prefix: line.slice(0, at), seconds: line.slice(at + 1) }
+    })
+}
+
+/** The rows as the form holds them; a row with neither part is left out. */
+export function rowsValue(rows: readonly KindRow[]): string {
+  return rows
+    .filter((row) => row.prefix.trim() !== '' || row.seconds.trim() !== '')
+    .map((row) => `${row.prefix.trim()}=${row.seconds.trim()}`)
+    .join('\n')
+}
+
+/** `event_log_retention_kinds` from the form's rows: each prefix once, each 0 or more seconds. */
+function retentionKinds(raw: string): Record<string, number> | Problem {
+  const kinds: Record<string, number> = {}
+  for (const { prefix, seconds } of kindRows(raw)) {
+    if (!KIND_PREFIX.test(prefix)) {
+      return { problem: `"${prefix}" is not a kind: use lowercase words joined by dots, such as job.progress.` }
+    }
+    if (prefix in kinds) return { problem: `${prefix} is listed twice.` }
+    const number = Number(seconds)
+    if (seconds === '' || !Number.isFinite(number) || number < 0) {
+      return { problem: `Enter 0 or more seconds for ${prefix}.` }
+    }
+    kinds[prefix] = number
+  }
+  return kinds
 }
 
 export function isProblem(value: unknown): value is Problem {

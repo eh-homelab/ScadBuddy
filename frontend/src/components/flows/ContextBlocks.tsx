@@ -1,8 +1,13 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { Markdown } from '../../agent/chat/Markdown'
+import { ApiError } from '../../api/client'
+import { resolveCode } from '../../api/filament'
 import type { TaskQuestion } from '../../api/types'
 import { expectedText } from '../../lib/flowInputs'
+import { codeLabel, codeTarget } from '../../lib/resolvedCode'
+import { isScadBuddyCode } from '../../lib/scanSearch'
+import { useAsync } from '../../lib/useAsync'
 import { entityApi, entityParts } from '../entities/api'
 import { Checkbox } from '@/components/ui/checkbox'
 import { INSET } from './pendingParts'
@@ -60,6 +65,44 @@ function Checklist({ items }: { items: string[] }) {
   )
 }
 
+/** The kinds whose ref may be a code (`S-36`, `L-29`); the entities routes take their ids only. */
+const CODED: ReadonlySet<string> = new Set(['spool', 'location'])
+
+/** #8530 — an attachment's image; a spool's or place's code is resolved to its id first (`GET /codes/{code}`). */
+function EntityImage({ entity, attachmentId }: { entity: string; attachmentId: string }) {
+  const { kind, ref } = entityParts(entity)
+  const coded = CODED.has(kind) && isScadBuddyCode(ref)
+  const found = useAsync(() => (coded ? resolveCode(ref) : Promise.resolve(null)), [coded, ref])
+  const id = coded ? (found.data?.kind === kind ? found.data.id : null) : ref
+  if (id === null) {
+    if (found.loading) return null
+    const other = found.data
+    if (other) {
+      // The code names a row of another kind: say so, and link that row.
+      return (
+        <span className="flex flex-col gap-1 text-[13px] break-words">
+          <span>{`${other.code} is not a ${kind}.`}</span>
+          <Link to={codeTarget(other)} className="underline">
+            {`Open ${codeLabel(other)}`}
+          </Link>
+        </span>
+      )
+    }
+    const unknown = found.error instanceof ApiError && found.error.status === 404
+    const text = unknown
+      ? `No ${kind} has the code ${ref}.`
+      : `ScadBuddy could not look up ${ref}: ${found.error?.message ?? 'no answer'}. Try again.`
+    return <span className="text-[13px] break-words">{text}</span>
+  }
+  return (
+    <img
+      src={entityApi.attachmentUrl(`${kind}:${id}`, attachmentId)}
+      alt="Attached to this question"
+      className="max-h-64 max-w-full rounded-md object-contain"
+    />
+  )
+}
+
 /** The block a one-key item draws, or null when its key or its shape is not a block's. */
 function block(item: Record<string, unknown>) {
   const keys = Object.keys(item)
@@ -80,13 +123,7 @@ function block(item: Record<string, unknown>) {
     )
   }
   if (key === 'image' && isObject(value) && typeof value['entity'] === 'string' && typeof value['attachment_id'] === 'string') {
-    return (
-      <img
-        src={entityApi.attachmentUrl(value['entity'], value['attachment_id'])}
-        alt="Attached to this question"
-        className="max-h-64 max-w-full rounded-md object-contain"
-      />
-    )
+    return <EntityImage entity={value['entity']} attachmentId={value['attachment_id']} />
   }
   if (key === 'table' && isObject(value)) {
     const { columns, rows } = value

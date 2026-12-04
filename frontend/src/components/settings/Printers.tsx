@@ -16,7 +16,7 @@ import { printerCardPath } from '../printers/printerCardPath'
 import { StillWorking } from '../../pages/inventory/StillWorking'
 
 /**
- * Settings → Printers (#3823, plan 2026-10-16, Task 10): the printer registry, one row per
+ * Settings › Printers (#3823, plan 2026-10-16, Task 10): the printer registry, one row per
  * physical printer, keyed by its serial (`backend/scadbuddy/api/printers.py`). A row links
  * a Bambuddy printer (picked from `/printers/discover`; one whose serial Bambuddy
  * withholds can only be linked from a row created by serial) and a LAN connection (host
@@ -27,8 +27,9 @@ import { StillWorking } from '../../pages/inventory/StillWorking'
  *
  * #4439, #4747: "Import from Bambuddy" runs the Bambuddy sync (`POST /printers/sync-bambuddy`)
  * and shows what it did. A linked row shows Bambuddy's own values beside ScadBuddy's, a
- * difference marked; a Bambuddy virtual printer's row says what it forwards to, and is not a
- * printer to print on, so it has no path and no links of its own to make here.
+ * difference marked; a Bambuddy virtual printer's row says what it forwards to; a print on
+ * it is planned on that printer and handed to Bambuddy (#9494), so it has no path and no links
+ * of its own to make here.
  */
 
 const PATHS: { value: PrintPath; label: string }[] = [
@@ -329,7 +330,7 @@ function VirtualLine({ row, targetName }: { row: PrinterRow; targetName: string 
           <span>{view.running ? 'running' : 'stopped'}</span>
           {view.bind_ip ? <span>bind IP {view.bind_ip}</span> : null}
           {view.remote_interface_ip ? <span>interface {view.remote_interface_ip}</span> : null}
-          <span>Not a printer to print on: print on the printer it forwards to.</span>
+          <span>A print on it is planned on the printer it forwards to and handed to Bambuddy.</span>
         </p>
       )}
     </div>

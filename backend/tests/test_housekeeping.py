@@ -545,6 +545,46 @@ async def test_a_boot_that_changes_the_sweeps_runs_them_within_the_window(
     assert (unchanged, changed) == (1, 2)
 
 
+async def test_a_saved_change_runs_the_sweeps_only_where_it_made_the_schedule(
+    client: Client,
+) -> None:
+    """#9668: every replica applies a saved interval. A live set-up of a Schedule that
+    exists only updates it, however its action changed or however long ago it ran; the
+    replica whose create made it runs it, once."""
+    schedule_id = f"housekeeping-test-{uuid.uuid4().hex[:8]}"
+    queue = f"library-{uuid.uuid4().hex[:8]}"
+    handle = client.get_schedule_handle(schedule_id)
+    try:
+        for _ in range(2):  # two replicas hear the save that turned the sweeps on
+            await ensure_schedule(
+                client, queue, NO_TICK, schedule_id=schedule_id, sweeps=PRUNE_SWEEPS, live=True
+            )
+        made = await _actions(client, schedule_id, 2)
+        started = (await handle.describe()).info.recent_actions[-1].action
+        assert isinstance(started, ScheduleActionExecutionStartWorkflow)
+        await client.get_workflow_handle(
+            started.workflow_id, run_id=started.first_execution_run_id
+        ).terminate("ended by the test")
+        # A boot would run these (another action, outside the window); a save does not.
+        for _ in range(2):
+            await ensure_schedule(
+                client,
+                queue,
+                NO_TICK / 2,
+                schedule_id=schedule_id,
+                sweeps=PRUNE_SWEEPS[:1],
+                boot_window=0.0,
+                live=True,
+            )
+        updated = await _actions(client, schedule_id, 2)
+        described = await handle.describe()
+    finally:
+        await handle.delete()
+        await terminate_open_workflows(client, queue)
+    assert (made, updated) == (1, 1)
+    assert described.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK / 2)
+
+
 async def test_a_run_is_bounded_by_its_sweeps_timeouts(client: Client) -> None:
     """Review #1095 1b: a run that can never finish (a workflow task that fails on
     replay) ends, so the Schedule's overlap SKIP does not hold back every later tick."""

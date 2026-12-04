@@ -57,8 +57,9 @@ zero, so a machine with no command sends no extra request.
 
 A command waits at most 5 minutes (`commandMaxAge`). An older `pending` one reads as
 `expired` and is never claimed; a `claimed` one with no result after that reads as `lost`.
-Core clears the text of every expired command at each command write and list, each fleetd
-rescan read and each Fleet page read (#9525). A machine
+Core clears the text of every expired command at each spawn or send, each list, each fleetd
+rescan read and each Fleet page read (#9525), and every 5 minutes on a Temporal Schedule (#9527,
+§7). A machine
 holds at most 20 waiting commands (409 `too-many-commands`).
 
 ## 4. Remote Control after a rotation
@@ -123,7 +124,7 @@ session, which may run tools. The boundary is:
 - The text travels only core → fleetd, over the machine's own authenticated
   `…/fleet-rotator/` routes (its `fleet` token or proof), never through fleet chat. Only the
   machine that owns the command claims it.
-- The text is stored until the claim; once the command has expired, core clears it at the next command write, list, fleetd rescan read (any machine's) or Fleet page read. `ai_audit` (`fleet.tmux-send`)
+- The text is stored until the claim; once the command has expired, core clears it at the next spawn or send, list, fleetd rescan read (any machine's) or Fleet page read. The same clearing is one activity, `fleet.clear_expired_texts`, which the Temporal Schedule `scadbuddy-fleet-text-expiry-<queue>` runs every 5 minutes on core's fleet worker (#9527, `tools/go/core/internal/fleet/text_expiry.go`). So an expired text stays at most 5 minutes past its expiry, plus one run's time, even with no fleetd poll and no reader. `ai_audit` (`fleet.tmux-send`)
   keeps its length and SHA-256, never the text.
 - fleetd types only into a pane whose process is the named session's live process (or its
   parent), found from `/proc` at the time of the send.
@@ -139,7 +140,8 @@ session, which may run tools. The boundary is:
 | `tmux` or `claude` not found | `failed` `no-tmux` or `no-claude` |
 | A tmux session of that name exists | `failed` `name-taken` |
 | fleetd restarts after a claim | the command reads as `lost`; it is never run again |
-| No fleetd poll in 5 minutes | the command reads as `expired`; its text is cleared at core's next command write, list, rescan read by any fleetd, or Fleet page read |
+| No fleetd poll in 5 minutes | the command reads as `expired`; its text is cleared at core's next spawn or send, list, rescan read by any fleetd, or Fleet page read, and at the latest by the text expiry Schedule's next run, at most 5 minutes later |
+| Temporal out of reach, or no `SCADBUDDY_TEMPORAL_ADDRESS` | the Schedule does not run; an expired text is cleared only by those requests. Core logs the missing address at start, or, when Temporal is out of reach, each failed try to make the Schedule |
 | Remote Control was still connected after the rotation | `/remote-control` opens its disconnect choice in that session; a person answers it with Send |
 | Setting turned off while a command waits | core refuses the claim (409 `tmux-off`), the command fails |
 | `fleet_tmux_any_person` turned off, or the machine's owner changed, while another person's command waits | core refuses the claim (403 `tmux-not-allowed`), the command fails |

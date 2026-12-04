@@ -37,7 +37,7 @@ export type TurnRunnerTestOptions = {
   /** The Hindsight plugin's tool tiers and disabled tools. */
   pluginToolTiers?: Record<string, RiskTier>
   pluginDisabledTools?: string[]
-  /** Settings → Tools & plugins' raised tiers for ScadBuddy's own tools (#1953), by bare name. */
+  /** Settings › Tools & plugins' raised tiers for ScadBuddy's own tools (#1953), by bare name. */
   raisedTiers?: Record<string, RiskTier>
   /** The http_request switch (#827), `builtin:http`'s `*` row in ai_access (#2171); on when undefined. */
   httpRequest?: boolean
@@ -55,7 +55,7 @@ export type TurnRunnerTestOptions = {
   packages?: Omit<PackagesForRun, 'release'>
   /** Wraps the access store's reader (a read that fails, #4757). */
   reader?: (base: AccessReader) => AccessReader
-  /** Settings → Tools & plugins' stored loadings (#838), by bare name; none when undefined. */
+  /** Settings › Tools & plugins' stored loadings (#838), by bare name; none when undefined. */
   toolLoadings?: Record<string, ToolLoading>
   /** The sessions' sandbox pods (#5864); none when undefined. */
   sandbox?: TurnRunnerDeps['sandbox']

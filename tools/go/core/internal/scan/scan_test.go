@@ -455,6 +455,10 @@ func TestAScanStoresThePhotoDecodesItAndResolvesEachCode(t *testing.T) {
 	if status != 200 || !bytes.Equal(image, body) || headers.Get("Content-Type") != "image/png" || headers.Get("X-Content-Type-Options") != "nosniff" {
 		t.Errorf("image %d %s", status, headers)
 	}
+	// Who may see a scan depends on the caller, so no cache keeps the photo (#9714).
+	if got := headers.Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("image Cache-Control %q", got)
+	}
 	// It lists, newest first, and reads alone.
 	status, list := h.json("GET", "/api/v1/scan/scans?limit=10", nil)
 	if status != 200 || len(list["scans"].([]any)) != 1 {
@@ -964,8 +968,11 @@ func TestAPropertyValueResolvesToItsOneThing(t *testing.T) {
 	// A part of a value, a number value, a short text and a typed code's shape name nothing.
 	h.property("spool", spoolID, "empty_weight", 25000)
 	h.property("spool", spoolID, "note", "abc")
-	h.property("spool", spoolID, "alias", "S-999")
-	for _, text := range []string{"0156062", "697533704123", "25000", "abc", "S-999", "s999", "https://sb.example/x/S-999", "scadbuddy:01560625Z"} {
+	// ParseCode refuses a number 0 and one past 10 digits, so only typedShape keeps these
+	// shapes from the property values.
+	h.property("spool", spoolID, "alias", "S-00")
+	h.property("spool", spoolID, "aliases", []string{"S12345678901"})
+	for _, text := range []string{"0156062", "697533704123", "25000", "abc", "S-00", "s00", "S12345678901", "https://sb.example/x/S-00", "scadbuddy:01560625Z"} {
 		if r := h.resolve(text); r != nil {
 			t.Errorf("%q: %+v", text, r)
 		}

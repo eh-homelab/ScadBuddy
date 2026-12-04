@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -23,6 +24,7 @@ func invoiceRoutes(r *reads) []crud.Route {
 		{Method: "GET", Path: "/invoices/review", Handle: wrap(r.invoiceReview)},
 		{Method: "GET", Path: "/invoices/{invoice_id}", Handle: wrap(r.invoice)},
 		{Method: "GET", Path: "/invoices/{invoice_id}/candidates", Handle: wrap(r.candidates)},
+		{Method: "POST", Path: "/invoices/{invoice_id}/candidates", Handle: wrap(r.newLineCandidates), MaxBody: newLinesBodyMax},
 		{Method: "GET", Path: "/invoices/{invoice_id}/file", Handle: wrap(r.invoiceFile)},
 		{Method: "GET", Path: "/invoice-lines/{line_id}/links", Handle: wrap(r.lineLinks)},
 		{Method: "GET", Path: "/invoice-lines/{line_id}/invoice", Handle: wrap(r.lineInvoice)},
@@ -57,6 +59,36 @@ func (s *reads) lineInvoice(r *http.Request, p crud.Params) (any, error) {
 		return err
 	})
 	return out, err
+}
+
+// NewLinesMax bounds the lines of one newLineCandidates read. Python's forward
+// (purchasing_models.py NewLineCandidatesIn) has the same bound.
+const NewLinesMax = 200
+
+// newLinesBodyMax bounds the body of a newLineCandidates read.
+const newLinesBodyMax = 1 << 20
+
+// newLineCandidates is the candidates of lines not saved yet (an amend's new lines, #9277),
+// a read with a body: {lines}, of 0 to NewLinesMax lines.
+func (s *reads) newLineCandidates(r *http.Request, p crud.Params) (any, error) {
+	id, err := pathUUID(p, "invoice_id")
+	if err != nil {
+		return nil, err
+	}
+	var body wire.CandidateLines
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"body"}, Msg: "Input should be a valid JSON object"})
+	}
+	if len(body.Lines) > NewLinesMax {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"body", "lines"},
+			Msg: fmt.Sprintf("List should have at most %d items after validation, not %d", NewLinesMax, len(body.Lines))})
+	}
+	var out []wire.LineCandidates
+	err = s.within(r, func(tx pgx.Tx) error {
+		out, err = store.NewLineCandidates(r.Context(), tx, id, body.Lines)
+		return err
+	})
+	return candidateList{out}, err
 }
 
 // LineInvoicesMax bounds the ids of one lineInvoices read. Python's forward

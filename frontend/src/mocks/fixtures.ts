@@ -11,6 +11,7 @@ import type {
   CustomizerSchema,
   FontFamily,
   CatalogueLibrary,
+  Job,
   ManifestObject,
   MediaView,
   ModelSummary,
@@ -20,6 +21,7 @@ import type {
   ParamPreset,
   Plate,
   PrintDetail,
+  PrintRun,
   TimelapseFrames,
   PrintProgress,
   PrintSummary,
@@ -1046,6 +1048,66 @@ export const outputs: Output[] = outputsSeed.map((entry) => ({
 }))
 
 /**
+ * The finished render that output `a…a` (Reagan) was saved from: `GET /jobs/:id` answers
+ * it from the start, and the Activity mocks list its row (`features/activity.ts`).
+ */
+export const renderedJob: Job = {
+  id: 'b'.repeat(32),
+  slug: 'name-keychain',
+  status: 'done',
+  model_version: versionIds.raised,
+  created_at: '2026-10-09T09:58:00Z',
+  started_at: '2026-10-09T09:58:01Z',
+  finished_at: '2026-10-09T09:58:12Z',
+  params: outputsSeed[0]!.params ?? {},
+  inputs: { params: outputsSeed[0]!.params ?? {} },
+  log_tail: [],
+  bbox_mm: bbox(95.7, 34.6, 6.8),
+  colors: ['#1B6CA8', '#E8532F'],
+  outputs: [{ index: 0, name: 'Reagan', bom: [], files: [] }],
+  preview_url: `/api/v1/jobs/${'b'.repeat(32)}/preview.glb`,
+  workflow_id: `render-${'b'.repeat(32)}`,
+}
+
+/**
+ * A finished print of output `a…a` (Reagan) by the slice-and-queue route: its 3MF copied
+ * to library file 140 and sliced to 142 (`features/library.ts`), with the slice settings
+ * the dialog sent. The activity mocks list it as a `print_run` row.
+ */
+export const printedRun: PrintRun = {
+  id: 'run-activity-1',
+  subject: `output:${'a'.repeat(32)}`,
+  output_id: 'a'.repeat(32),
+  status: 'succeeded',
+  printer: '00000000-0000-4000-8000-0000000000b1',
+  created_at: '2026-10-02T09:00:00Z',
+  finished_at: '2026-10-02T09:01:10Z',
+  error: null,
+  may_have_queued: false,
+  repeated: false,
+  result: {
+    route: 'slice_queue',
+    path: 'bambuddy',
+    library_file_id: 140,
+    printer_id: 1,
+    slice_job_id: 31,
+    sliced_library_file_id: 142,
+    queue_item_ids: [4471],
+    copies: 1,
+    warnings: [],
+    project_id: null,
+    folder_id: 14,
+    bambuddy_url: 'https://bambuddy.internal.nullreference.io/queue',
+    rack_picks: [],
+    lan_awaiting_clear: false,
+    lan_clear_said: false,
+    process_overrides: { layer_height: '0.16', sparse_infill_density: '20%', enable_support: '0' },
+    filament_settings: { '1': { nozzle_temperature: ['220'] } },
+    part_settings: { '1': { wall_loops: 3 } },
+  },
+}
+
+/**
  * #322 — the runtime settings' built-in defaults, as `core/config.py` has them, and what
  * this mock deployment sets through `SCADBUDDY_*`. A reset goes back to the deployment's
  * value, else the default.
@@ -1172,6 +1234,7 @@ export const settingsDefaults = {
   event_log_retention_rows: 0,
   log_level: 'INFO',
   temporal_ui_url: null,
+  trace_url_template: null,
 } as const satisfies Partial<Settings>
 
 export const settingsDeployment: Record<string, unknown> = {
@@ -1202,24 +1265,24 @@ export const settingsApplies: NonNullable<Settings['applies']> = {
   // #4249 — copied by each order at create; neither live nor a restart.
   orders_currency: 'next order',
   render_concurrency: 'restart',
-  check_concurrency: 'restart',
-  lsp_sessions: 'restart',
-  realtime_sockets: 'restart',
-  preview_renders: 'restart',
-  asset_sweep_interval: 'restart',
-  spool_overlay_refresh_seconds: 'restart',
+  check_concurrency: 'live',
+  lsp_sessions: 'live',
+  realtime_sockets: 'live',
+  preview_renders: 'live',
+  asset_sweep_interval: 'live',
+  spool_overlay_refresh_seconds: 'live',
   store_backend: 'restart',
-  bambuddy_render_api_key: 'restart',
-  store_max_total_bytes: 'restart',
-  store_max_count: 'restart',
-  worker_cache_max_bytes: 'restart',
-  store_s3_endpoint: 'restart',
-  store_s3_region: 'restart',
+  bambuddy_render_api_key: 'live',
+  store_max_total_bytes: 'live',
+  store_max_count: 'live',
+  worker_cache_max_bytes: 'live',
+  store_s3_endpoint: 'live',
+  store_s3_region: 'live',
   store_s3_bucket: 'restart',
   store_s3_prefix: 'restart',
-  store_s3_access_key_id: 'restart',
-  store_s3_secret_access_key: 'restart',
-  store_s3_path_style: 'restart',
+  store_s3_access_key_id: 'live',
+  store_s3_secret_access_key: 'live',
+  store_s3_path_style: 'live',
   library_backend: 'restart',
 }
 
@@ -1291,6 +1354,9 @@ export const settings: Settings = {
   service_credential_retention_days: null,
   // #8612 — fleetd's session-file uploads; stored only, off by default.
   fleet_session_files_upload: false,
+  // #9617 — the fleet uploads' retention; stored only, empty for core's defaults.
+  fleet_uploads_max_age_days: null,
+  fleet_uploads_max_total_bytes: null,
   // #9063 — fleetd's login capture; stored only, off by default.
   fleet_capture_logins: false,
   // #8450 — who may forget a fleet machine; stored only, off by default.
@@ -1937,6 +2003,32 @@ function printOf(
     part_settings: null,
     // #4698: a print a person imported onto a model; none here.
     imported: null,
+    // #9480: Print again opens the dialog on the output, on this print's printer and plate.
+    print_again: {
+      output_id: output.id,
+      slug: output.slug,
+      library_file_id: null,
+      library_file_name: null,
+      sliced: false,
+      seed: {
+        printer_id: summary.printer_id,
+        printer: null,
+        plate_id: 1,
+        copies: 1,
+        project_id: null,
+        folder_id: null,
+        filament_plan: null,
+        choices: null,
+        options: null,
+        print_sequence: null,
+        filament_profiles: null,
+        supports: null,
+        prime_tower: null,
+        part_settings: null,
+        process_overrides: null,
+        filament_settings: null,
+      },
+    },
     // The summary's own fields went in above; these are the detail's, a disjoint set.
     ...detail,
     // #2998: the run's process settings; none here.

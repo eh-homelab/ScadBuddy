@@ -173,21 +173,76 @@ func Candidates(ctx context.Context, q Querier, invoiceID string) ([]wire.LineCa
 		}
 		return nil, err
 	}
-	type line struct {
-		position                  int
-		description               string
-		sku, colour, itemID, kind *string
-		proposed                  []byte
-	}
-	lines, err := collect(ctx, q, func(r pgx.Row) (line, error) {
-		var l line
-		err := r.Scan(&l.position, &l.description, &l.sku, &l.colour, &l.itemID, &l.kind, &l.proposed)
-		return l, err
+	lines, err := collect(ctx, q, func(r pgx.Row) (candidateLine, error) {
+		var l candidateLine
+		var proposed []byte
+		if err := r.Scan(&l.position, &l.description, &l.sku, &l.colour, &l.itemID, &l.kind, &proposed); err != nil {
+			return l, err
+		}
+		if proposed != nil {
+			l.proposed = &wire.ProposedItem{}
+			if err := json.Unmarshal(proposed, l.proposed); err != nil {
+				return l, err
+			}
+		}
+		return l, nil
 	}, `SELECT l.position, l.description, l.sku, l.colour_code, l.item_id::text, i.kind_id, l.proposed_item
 		FROM invoice_lines l LEFT JOIN items i ON i.id = l.item_id WHERE l.invoice_id = $1::uuid ORDER BY l.position`, invoiceID)
 	if err != nil {
 		return nil, err
 	}
+	return candidatesOf(ctx, q, supplierID, lines)
+}
+
+// candidateLine is a line as its candidates read it: kind is its item's kind.
+type candidateLine struct {
+	position                  int
+	description               string
+	sku, colour, itemID, kind *string
+	proposed                  *wire.ProposedItem
+}
+
+// NewLineCandidates is the candidates of lines not saved yet (an amend's new lines, #9277),
+// by the positions an amend gives them: after the invoice's last line, in order.
+// invoice_not_found; bad_input for an item_id that is not a UUID.
+func NewLineCandidates(ctx context.Context, q Querier, invoiceID string, in []wire.CandidateLine) ([]wire.LineCandidates, error) {
+	if !uuidText.MatchString(invoiceID) {
+		return nil, invoiceNotFound(invoiceID)
+	}
+	var supplierID string
+	var last int
+	err := q.QueryRow(ctx, `SELECT i.supplier_id::text, coalesce((SELECT max(position) FROM invoice_lines
+		WHERE invoice_id = i.id), 0) FROM invoices i WHERE i.id = $1::uuid`, invoiceID).Scan(&supplierID, &last)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, invoiceNotFound(invoiceID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]candidateLine, 0, len(in))
+	for i, l := range in {
+		c := candidateLine{position: last + 1 + i, description: l.Description, sku: l.SKU, colour: l.ColourCode,
+			itemID: l.ItemID, proposed: l.ProposedItem}
+		if l.ItemID != nil {
+			if !uuidText.MatchString(*l.ItemID) {
+				return nil, badInput("line %d: item_id is not a UUID", i+1)
+			}
+			var kind string
+			err := q.QueryRow(ctx, `SELECT kind_id FROM items WHERE id = $1::uuid`, *l.ItemID).Scan(&kind)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+			if err == nil {
+				c.kind, c.proposed = &kind, nil
+			}
+		}
+		lines = append(lines, c)
+	}
+	return candidatesOf(ctx, q, supplierID, lines)
+}
+
+// candidatesOf is each line's candidates at the supplier.
+func candidatesOf(ctx context.Context, q Querier, supplierID string, lines []candidateLine) ([]wire.LineCandidates, error) {
 	set, err := loadKinds(ctx, q)
 	if err != nil {
 		return nil, err
@@ -230,10 +285,7 @@ func Candidates(ctx context.Context, q Querier, invoiceID string) ([]wire.LineCa
 		if l.kind != nil {
 			special = set.special(*l.kind)
 		} else if l.proposed != nil {
-			proposed = &wire.ProposedItem{}
-			if err := json.Unmarshal(l.proposed, proposed); err != nil {
-				return nil, err
-			}
+			proposed = l.proposed
 			special = set.special(proposed.KindID)
 		}
 		spools := map[string]bool{}

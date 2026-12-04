@@ -18,6 +18,8 @@ from scadbuddy.core.events import Event, SettingsChanged
 from scadbuddy.core.pg_events import EventLogRetention, PgNotifyEventBus
 from scadbuddy.core.settings import APPLIES, ENV_SEEDED, Settings
 from scadbuddy.render.previews import TIMEOUT_FACTOR
+from scadbuddy.store.cache import CachedBlobStore
+from scadbuddy.store.factory import StoreBundle
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +27,15 @@ LIVE = tuple(name for name in ENV_SEEDED if APPLIES[name] == "live")
 RESTART = tuple(name for name in ENV_SEEDED if APPLIES[name] == "restart")
 
 
+#: The fields that size the housekeeping, spool refresh and preview Schedules: a change
+#: sets them up again (`AppState.reschedule`, #9626).
+SCHEDULED = ("asset_sweep_interval", "spool_overlay_refresh_seconds", "preview_renders")
+
+
 def apply_runtime(state: AppState, values: Settings, *, booting: bool = False) -> None:
     """Run with ``values``: every env-seeded field when ``booting``, else the live ones."""
     names = ENV_SEEDED if booting else LIVE
+    before = state.settings
     running = state.settings.model_copy(update={name: getattr(values, name) for name in names})
     config = running.to_config()
     state.settings = running
@@ -46,14 +54,45 @@ def apply_runtime(state: AppState, values: Settings, *, booting: bool = False) -
             kinds=running.event_log_retention_kinds,
         )
     logging.getLogger().setLevel(running.log_level)
+    # #9626: a smaller limit takes no permit back; it gives none until fewer are held.
+    state.checks.resize(config.check_concurrency)
+    state.language_servers.resize(config.lsp_sessions)
+    state.realtime_sockets.resize(config.realtime_sockets)
+    store: StoreBundle | None = getattr(state, "store", None)
+    if store is not None:
+        if store.content is not None:
+            store.content.max_total_bytes = config.store_max_total_bytes
+            store.content.max_count = config.store_max_count
+        if isinstance(store.blobs, CachedBlobStore):
+            store.blobs.max_bytes = config.worker_cache_max_bytes
+        # Re-read the store settings now (an S3 key change, `store/factory.py` `_rekey`)
+        # rather than at the end of their TTL.
+        store.source.invalidate()
     if booting:
-        # Nothing has taken a permit or started a preview yet.
-        state.checks = asyncio.Semaphore(config.check_concurrency)
-        state.language_servers = asyncio.Semaphore(config.lsp_sessions)
-        state.realtime_sockets = asyncio.Semaphore(config.realtime_sockets)
         set_previews(state, running.preview_renders)
+    elif running.preview_renders != before.preview_renders:
+        _switch_previews(state, running.preview_renders)
+    rescheduled = any(getattr(running, name) != getattr(before, name) for name in SCHEDULED)
+    if not booting and rescheduled and state.reschedule is not None:
+        state.reschedule()
     if state.previews is not None:
         state.previews.timeout = config.render_timeout * TIMEOUT_FACTOR
+
+
+def _switch_previews(state: AppState, enabled: bool) -> None:
+    """Start or stop the default-render previews in a running process (#9626)."""
+    stopped = state.previews
+    set_previews(state, enabled)
+    if state.previews is not None and state.previews is not stopped:
+        state.previews.start()
+    if stopped is not None and state.previews is not stopped:
+        task = asyncio.get_running_loop().create_task(stopped.aclose())
+        _closing.add(task)
+        task.add_done_callback(_closing.discard)
+
+
+#: The stopped preview schedulers while they close, so none is collected mid-close.
+_closing: set[asyncio.Task[None]] = set()
 
 
 def restart_required(state: AppState, values: Settings) -> list[str]:

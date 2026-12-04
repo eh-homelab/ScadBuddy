@@ -8,9 +8,9 @@ export function offersUnfulfil(order: Pick<Order, 'status'>, item: Pick<OrderIte
 }
 
 /** #4953 — where the setting that turns Unfulfil off lives. */
-export const UNFULFIL_SETTING = '/settings/printing#orders'
+export const UNFULFIL_SETTING = '/settings/shop/orders#orders'
 /** #4953 — the block when `orders_allow_unfulfil` is off (`unfulfil_disabled`). */
-export const UNFULFIL_OFF = 'Turned off in Settings → Orders.'
+export const UNFULFIL_OFF = 'Turned off in Settings › Shop › Orders.'
 
 /**
  * Why Unfulfil cannot run now, as the backend would refuse it, or null when it can: an

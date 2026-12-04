@@ -5,7 +5,7 @@ import { dropHostedPackage, packageNameTaken, setHostedLookup } from '../aiPlugi
 
 /**
  * The backend's `/api/v1/hosted-plugins` (#6932, `backend/scadbuddy/api/hosted_plugins.py`) for
- * the editor in Settings → Tools & plugins (#6937). The rules the UI depends on are kept: the
+ * the editor in Settings › Tools & plugins (#6937). The rules the UI depends on are kept: the
  * name rules and the package-name clash (409 `package-name-taken`), the path rules
  * (`hosted_plugins/rules.py`: under skills/, agents/ or commands/, no hidden segment, the
  * generated plugin.json refused, executables only under skills/), the caps, a publish that

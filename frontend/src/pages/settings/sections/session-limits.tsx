@@ -1,9 +1,10 @@
 import { SessionLimitsSetting } from '../../../components/SessionLimitsSetting'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'session-limits'
-export const area: AreaId = 'assistant'
+export const group: GroupId = 'assistant'
+export const page = 'sessions'
 export const title = 'Session limits'
 export const order = 30
 export const entries = [

@@ -10,6 +10,7 @@ import type {
   SessionStatus,
   SessionSummary,
   Source,
+  TagScanRef,
   ToolImage,
   VersionLink,
 } from './protocol'
@@ -17,8 +18,8 @@ import { WORKER_RESTARTED, WORKER_RESTARTED_TEXT } from './toolGroups'
 
 /** One entry in a session's transcript and action feed, in arrival order. */
 export type FeedItem =
-  /** `images`: previews of the images sent with the turn (#1866). */
-  | { kind: 'user'; id: string; text: string; author: Owner; images?: SentImage[] }
+  /** `images`: previews of the images sent with the turn (#1866). `tagScans`: the tag scans attached to it (#7905). */
+  | { kind: 'user'; id: string; text: string; author: Owner; images?: SentImage[]; tagScans?: TagScanRef[] }
   | { kind: 'assistant'; id: string; text: string; done: boolean }
   | {
       kind: 'tool'
@@ -401,6 +402,7 @@ function applyServer(state: ChatState, event: ServerEvent): ChatState {
               text: event.text,
               author: event.author,
               ...(event.images?.length ? { images: event.images } : {}),
+              ...(event.tagScans?.length ? { tagScans: event.tagScans } : {}),
             }),
       )
 

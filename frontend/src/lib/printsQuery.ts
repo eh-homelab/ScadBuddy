@@ -1,3 +1,5 @@
+import { resolveTime } from './timeRange'
+
 /**
  * #310 — the print history's filters and view, kept in the URL
  * (`?slug=&status=&printer=&from=&to=&q=&file=&view=cards|list`, plan §2.7) so
@@ -13,7 +15,8 @@ export type PrintsQuery = {
   status: string
   /** A Bambuddy printer id, as text; '' is every printer. */
   printer: string
-  /** Inclusive days, `YYYY-MM-DD`; '' is open. */
+  /** The time range picker's times (#9487: `now-7d`, a day `YYYY-MM-DD` as older links
+   * have it, or a time); '' is open. The API takes the local days they fall on, inclusive. */
   from: string
   to: string
   q: string
@@ -33,13 +36,21 @@ export const DEFAULT_PRINTS_QUERY: PrintsQuery = {
   view: 'cards',
 }
 
-const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/
 /** At most 15 digits: every such id is a safe integer, so `Number()` keeps it exact.
- * A library file's id is read the same way. */
-const PRINTER = /^[1-9]\d{0,14}$/
+ * A printer's id and a library file's id are read this way. */
+export const PRINTS_ID = /^[1-9]\d{0,14}$/
 
-function day(value: string | null): string {
-  return value !== null && DAY.test(value) ? value : ''
+/** A side of the range that resolves, else open. */
+function time(value: string | null, edge: 'from' | 'to'): string {
+  return value !== null && resolveTime(value, new Date(), edge) ? value : ''
+}
+
+const pad = (n: number) => String(n).padStart(2, '0')
+
+/** The local day `value` resolves to, as the API's `YYYY-MM-DD`; '' when it does not resolve. */
+function localDay(value: string, edge: 'from' | 'to', now: Date): string {
+  const at = resolveTime(value, now, edge)
+  return at ? `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}` : ''
 }
 
 export function parsePrintsQuery(params: URLSearchParams): PrintsQuery {
@@ -49,11 +60,11 @@ export function parsePrintsQuery(params: URLSearchParams): PrintsQuery {
   return {
     slug: params.get('slug') ?? '',
     status: params.get('status') ?? '',
-    printer: PRINTER.test(printer) ? printer : '',
-    from: day(params.get('from')),
-    to: day(params.get('to')),
+    printer: PRINTS_ID.test(printer) ? printer : '',
+    from: time(params.get('from'), 'from'),
+    to: time(params.get('to'), 'to'),
     q: params.get('q') ?? '',
-    file: PRINTER.test(file) ? file : '',
+    file: PRINTS_ID.test(file) ? file : '',
     view: view === 'list' || view === 'cards' ? view : DEFAULT_PRINTS_QUERY.view,
   }
 }
@@ -92,14 +103,16 @@ export interface PrintFilters {
   library_file_id?: number
 }
 
-export function apiFilters(query: PrintsQuery, fixedSlug?: string): PrintFilters {
+export function apiFilters(query: PrintsQuery, fixedSlug?: string, now: Date = new Date()): PrintFilters {
   const filters: PrintFilters = {}
   const slug = fixedSlug ?? query.slug
   if (slug) filters.slug = slug
   if (query.status) filters.status = query.status
   if (query.printer) filters.printer_id = Number(query.printer)
-  if (query.from) filters.from = query.from
-  if (query.to) filters.to = query.to
+  const from = query.from && localDay(query.from, 'from', now)
+  const to = query.to && localDay(query.to, 'to', now)
+  if (from) filters.from = from
+  if (to) filters.to = to
   if (query.q.trim()) filters.q = query.q.trim()
   if (query.file && !slug) filters.library_file_id = Number(query.file)
   return filters

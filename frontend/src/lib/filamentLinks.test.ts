@@ -35,12 +35,13 @@ describe('filamentLinks (#6869)', () => {
     expect(filamentLinks.labels(['a', 'b'])).toBe('/filament/labels?ids=a,b')
     expect(filamentLinks.locationSpools('a b')).toBe('/filament/spools?place=a+b')
     expect(filamentLinks.printerLabels('p/1')).toBe('/filament/labels?printers=p%2F1')
+    expect(filamentLinks.locationLabels(['a', 'b/c'])).toBe('/filament/labels?locations=a,b%2Fc')
     expect(filamentLinks.spools).toBe('/filament/spools')
     expect(filamentLinks.newSpool).toBe('/filament/spools/new')
     expect(filamentLinks.scan).toBe('/scan')
     expect(filamentLinks.copySpool('a b')).toBe('/filament/spools/new?copy=a+b')
     expect(filamentLinks.newType).toBe('/filament/types/new')
-    expect(filamentLinks.printers).toBe('/settings/printing#printers')
+    expect(filamentLinks.printers).toBe('/settings/printers/printers#printers')
   })
 
   it('names each list', () => {

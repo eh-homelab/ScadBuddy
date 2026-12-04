@@ -460,7 +460,7 @@ def test_build_state_alone_registers_every_features_operation_kinds(
         )
     )
     kinds = state.components.get(OPERATIONS).kinds
-    assert {"send", "reprint", "attach_project", "register_sidebar"} <= set(kinds)
+    assert {"send", "timelapse_pull", "attach_project", "register_sidebar"} <= set(kinds)
     with pytest.raises(TypeError):
         kinds["late"] = kinds["send"]  # type: ignore[index]
 

@@ -193,7 +193,7 @@ async function sendPlan(ctx: SendContext, args: SendArgs): Promise<SendPlan> {
   const { binding, notice } = await composeFor(ctx, args.order_id, args.template, args.note)
   if (!binding) {
     throw new ToolError(
-      'no_messaging_plugin: the shop bound no messaging plugin (Settings → Orders), so nothing was sent; ' +
+      'no_messaging_plugin: the shop bound no messaging plugin (Settings › Shop › Orders), so nothing was sent; ' +
         `send this by hand to the customer: subject "${notice.subject}", text:\n${notice.text}`,
     )
   }
@@ -424,7 +424,7 @@ async function replayClaim(ctx: SendContext, args: PersonSend, claimed: OrderMes
   if (!binding) {
     throw new ToolError(
       `no_messaging_plugin: message ${claimed.id} was claimed and has no outcome, and the shop no longer binds a ` +
-        'messaging plugin (Settings → Orders), so nothing was sent again; check the inbox, then "Mark sent" on the order page',
+        'messaging plugin (Settings › Shop › Orders), so nothing was sent again; check the inbox, then "Mark sent" on the order page',
     )
   }
   const approved = {
@@ -1092,7 +1092,7 @@ export const orderTools: Tool[] = [
     label: "Choose an order's shipping option",
     description:
       "Choose the order's shipping option (#5281) while it is draft or quoted: `option_id` is one of the shop's " +
-      'shipping options, kept in Settings → Orders (read them with get_settings, `storefront_shipping_options`); null ' +
+      'shipping options, kept in Settings › Shop › Orders (read them with get_settings, `storefront_shipping_options`); null ' +
       "removes it. The option becomes the order's one `shipping` charge. An option that ships needs the order's " +
       'shipping address (`shipping_address_required`); a pickup does not. An order in another currency than ' +
       "the shop's takes no option (`shipping_currency_mismatch`): the amounts are in the shop's currency.",
@@ -1205,7 +1205,7 @@ export const orderTools: Tool[] = [
       "Compose a message to an order's customer from a template (`quoted`, `accepted`, `ready`, `shipped`), " +
       "addressed to the customer's primary contacts, with an optional `note` added. It sends nothing: the " +
       'answer is the text (`sent: false`) for a person to send. When the shop bound a messaging plugin ' +
-      '(Settings → Orders, #5660), `channel` names it, `to` holds only contacts of its kind, and `send_ready` ' +
+      '(Settings › Shop › Orders, #5660), `channel` names it, `to` holds only contacts of its kind, and `send_ready` ' +
       'says order_notify_customer_send can send it; with none, `channel` is null.',
     input: z.object({
       order_id: orderId,
@@ -1247,7 +1247,7 @@ export const orderTools: Tool[] = [
     label: 'Send a message to an order’s customer',
     description:
       "Send a template message (`quoted`, `accepted`, `ready`, `shipped`) to an order's customer through the " +
-      'messaging plugin the shop bound in Settings → Orders (#5660, spec 2026-11-08 §5): the text ' +
+      'messaging plugin the shop bound in Settings › Shop › Orders (#5660, spec 2026-11-08 §5): the text ' +
       "order_notify_customer composes, addressed to the customer's contacts of the plugin's kind. Outward: a " +
       'person approves the exact recipients and text, or a grant covers it; if the order, the customer or the ' +
       'binding changes before it runs, it is refused `message_changed` and nothing is sent. Each send is recorded ' +
@@ -1426,7 +1426,7 @@ export const orderTools: Tool[] = [
     description:
       "Record what the shop paid for one purchase link, in the order's minor units: one cost entry on the link's " +
       'item (`material` for parts, `other` for a paid model file) and a `purchase` charge of the same amount that ' +
-      "the customer pays, labelled \"Bought for your project: …\". The handling fee (Settings → Orders) and the " +
+      "the customer pays, labelled \"Bought for your project: …\". The handling fee (Settings › Shop › Orders) and the " +
       'auto tax are recomputed. A second call for a recorded link with the same amount and cost_kind returns it as ' +
       'it is and writes nothing; one that differs is 409 purchase_recorded (use order_purchase_update). Only ' +
       'while the order is `draft` or `quoted` (409 purchase_locked after); 409 purchase_not_pending for a link ' +
@@ -3042,7 +3042,10 @@ export const orderTools: Tool[] = [
       'or whose colour and alpha another record ' +
       'of its material, subtype and brand already has (`colour_taken`), is `skipped` with its `reason`. A matched ' +
       "record whose spools' colour another record of its names holds keeps its own colour, alpha, stops and " +
-      'effect, and comes back `updated` or `unchanged` with `reason` `colour_taken`. Needs no Bambuddy. Quotes ' +
+      'effect, and comes back `updated` or `unchanged` with `reason` `colour_taken`. ' +
+      "Then every unarchived spool type is linked to its identity's record (`filament_id`); a record that only " +
+      "priced types hold is made or priced at core's answer for those types, and reported with `type_ids` and no " +
+      '`spool_ids`. Needs no Bambuddy. Quotes ' +
       'never read spools.',
     input: z.object({}),
     risk: 'write',

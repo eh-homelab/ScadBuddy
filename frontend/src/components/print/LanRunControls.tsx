@@ -40,6 +40,9 @@ function awaitedWhere(spool: AwaitedSpool): string | null {
  * the printer holds each spool it chose (`awaiting_spools`): it names each and where it is
  * now, and starts on its own once they are loaded. Stop still stops it.
  *
+ * #9155 — once the plate is said clear the run records it (`clear_said`), so a refresh
+ * before the next print starts says it starts and offers no second clear.
+ *
  * #8842 — while the printer's trays cannot be read (`waiting_for_trays`), no spool is
  * known to be missing: it says the trays are read again, as the run's reason does.
  */
@@ -97,7 +100,9 @@ export function LanRunControls({
         </div>
       ) : (
       <p>
-        {control.waiting_for_trays
+        {control.clear_said
+          ? `The plate of ${printer} was said clear. ${waiting} still to start.`
+          : control.waiting_for_trays
           ? `Waiting to read the trays of ${printer}: ScadBuddy reads them again shortly. ${waiting} still to start.`
           : control.awaiting_clear
           ? `The printer has finished. Clear the plate of ${printer}, then start the next print. ${waiting} still to start.`
@@ -122,7 +127,7 @@ export function LanRunControls({
         </Button>
       </div>
       {done === 'stop' && <p>Stopping the prints still to start…</p>}
-      {done === 'clear' && <p>Starting the next print…</p>}
+      {(done === 'clear' || control.clear_said) && <p>Starting the next print…</p>}
       {error && !confirming && (
         <p role="alert" className="text-destructive">
           {error}

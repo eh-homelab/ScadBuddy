@@ -18,7 +18,7 @@ test('/filament opens the Spools tab, and the low stock tile filters it', async 
   await expect(table.getByRole('link', { name: '#4', exact: true })).toBeVisible()
 
   await page.getByRole('group', { name: 'Inventory' }).getByRole('button', { name: /Low stock/ }).click()
-  await expect(page.getByRole('list', { name: 'Filters' })).toContainText('Low stock')
+  await expect(page.getByRole('combobox', { name: 'Search spools' })).toHaveValue('is:low')
   await expect(table.getByRole('link', { name: '#4', exact: true })).toBeVisible()
   await expect(table.getByRole('link', { name: '#1', exact: true })).toHaveCount(0)
 })

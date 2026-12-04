@@ -28,7 +28,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Path, Response
 from fastapi import status as http
 
-from scadbuddy.api.filament import nudge_after_write
+from scadbuddy.api.filament import nudge_after_write, tray_on_span
 from scadbuddy.api.operations import IdempotencyKey
 from scadbuddy.bambuddy.catalogue import Catalogue
 from scadbuddy.bambuddy.models import AmsTray, PrinterStatus
@@ -345,6 +345,7 @@ async def _catalogue(slicing: SlicingDep) -> Catalogue | None:
 
 @router.get(
     f"{SLOT}/preset-choices",
+    dependencies=[Depends(tray_on_span)],
     response_model=sc.SlotPresetChoices,
     summary="The presets that fit an AMS slot",
     description=(
@@ -438,6 +439,7 @@ def _material_temps(
 
 @router.post(
     f"{SLOT}/configure",
+    dependencies=[Depends(tray_on_span)],
     response_model=sc.SlotConfigured,
     responses=ACCEPTED,
     summary="Configure an AMS slot by hand",
@@ -528,6 +530,7 @@ def _spool_presets(
 
 @router.post(
     f"{SLOT}/reset",
+    dependencies=[Depends(tray_on_span)],
     response_model=sc.SlotCommandSent,
     responses=ACCEPTED,
     summary="Reset an AMS slot",
@@ -571,6 +574,7 @@ async def reset_printer_slot(
 
 @router.post(
     f"{SLOT}/refresh",
+    dependencies=[Depends(tray_on_span)],
     response_model=sc.SlotCommandSent,
     responses=ACCEPTED,
     summary="Read an AMS slot's tag again",
@@ -616,6 +620,7 @@ async def _temps(printers: PrintersDep, row: PrinterRow) -> tuple[int, int]:
 
 @router.post(
     f"{SLOT}/load",
+    dependencies=[Depends(tray_on_span)],
     response_model=sc.SlotCommandSent,
     responses=ACCEPTED,
     summary="Load filament from an AMS slot",
@@ -670,6 +675,7 @@ async def load_printer_slot(
 
 @router.post(
     f"{SLOT}/unload",
+    dependencies=[Depends(tray_on_span)],
     response_model=sc.SlotCommandSent,
     responses=ACCEPTED,
     summary="Unload filament fed from an AMS slot",
@@ -707,6 +713,7 @@ async def unload_printer_slot(
 
 @router.put(
     f"{SLOT}/preset",
+    dependencies=[Depends(tray_on_span)],
     response_model=sc.SavedSlotPreset,
     summary="Save the slicer preset an AMS slot shows",
     description=(
@@ -730,6 +737,7 @@ async def set_printer_slot_preset(
 
 @router.delete(
     f"{SLOT}/preset",
+    dependencies=[Depends(tray_on_span)],
     status_code=http.HTTP_204_NO_CONTENT,
     summary="Clear the slicer preset an AMS slot shows",
     description=(

@@ -6,6 +6,7 @@ import { AttachmentsPanel } from '../../components/entities/AttachmentsPanel'
 import { LinksPanel } from '../../components/entities/LinksPanel'
 import { PropertiesPanel } from '../../components/entities/PropertiesPanel'
 import { useMoney } from '../../components/inventory/purchasing/useMoney'
+import { Money } from '../../components/inventory/purchasing/Money'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { inventoryPaths } from '../../lib/inventoryLinks'
 import { useAsync } from '../../lib/useAsync'
@@ -14,7 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { inventoryApi, type SettableStatus, type Unit } from './api'
-import { dayText, lifeText, minorText, SETTABLE_STATUSES, STATUS_LABELS } from './format'
+import { dayText, lifeText, minorShown, SETTABLE_STATUSES, STATUS_LABELS } from './format'
 import { PlaceSelect, PlacesError } from './PlaceSelect'
 import { placeName, usePlaces, type Place } from './places'
 import { StillWorking } from './StillWorking'
@@ -74,7 +75,9 @@ export function UnitPage() {
         </div>
         <div>
           <dt className="text-muted-foreground">Cost</dt>
-          <dd className="tabular-nums">{minorText(shown.cost_minor, money, shown.cost_unknown)}</dd>
+          <dd className="tabular-nums">
+            <Money {...minorShown(shown.cost_minor, money, shown.cost_unknown)} />
+          </dd>
         </div>
         <div>
           <dt className="text-muted-foreground">Received</dt>

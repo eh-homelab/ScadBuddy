@@ -29,7 +29,6 @@ def _kinds(queue: str) -> set[str]:
         outputs=none,
         uploads=none,
         links=none,
-        reprints=none,
         archive_cache=none,
         printers=none,
         reports=none,

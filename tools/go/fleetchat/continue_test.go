@@ -13,12 +13,12 @@ import (
 )
 
 type fakeContinuer struct {
-	told    []Told
+	told    Continued
 	err     error
 	targets []ContinueTarget
 }
 
-func (f *fakeContinuer) Continue(_ context.Context, t ContinueTarget) ([]Told, error) {
+func (f *fakeContinuer) Continue(_ context.Context, t ContinueTarget) (Continued, error) {
 	f.targets = append(f.targets, t)
 	return f.told, f.err
 }
@@ -38,10 +38,10 @@ func post(t *testing.T, url, body string) (*http.Response, string) {
 	return res, string(b)
 }
 
-// The handler passes exactly one target to the source and answers who was told; any other
+// The handler passes exactly one target to the source and answers the started send; any other
 // body, a query or another method never reaches the source.
 func TestContinueHandler(t *testing.T) {
-	c := &fakeContinuer{told: []Told{{SessionID: sidA, Seq: 7}}}
+	c := &fakeContinuer{told: Continued{WorkflowID: "fleet-continue-all", Sessions: 7}}
 	srv := httptest.NewServer(NewContinueHandler(newContinueService(c)))
 	defer srv.Close()
 	machine := strings.Repeat("ab", 32)
@@ -50,6 +50,9 @@ func TestContinueHandler(t *testing.T) {
 		`{"all":true}`:                     {All: true},
 		`{"machine_id":"` + machine + `"}`: {MachineID: machine},
 		`{"session_id":"` + sidA + `"}`:    {SessionID: sidA},
+		`{"all":true,"seen_since":"2026-12-01T10:00:00Z"}`: {All: true,
+			SeenSince: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)},
+		`{"session_id":"` + sidA + `","text":"Pull main, then go on."}`: {SessionID: sidA, Text: "Pull main, then go on."},
 	} {
 		res, got := post(t, srv.URL, body)
 		if res.StatusCode != 200 || res.Header.Get("Cache-Control") != "no-store" {
@@ -58,18 +61,18 @@ func TestContinueHandler(t *testing.T) {
 		if c.targets[len(c.targets)-1] != want {
 			t.Errorf("%s: the source saw %+v", body, c.targets[len(c.targets)-1])
 		}
-		var answer struct {
-			Told []map[string]any `json:"told"`
-		}
-		if err := json.Unmarshal([]byte(got), &answer); err != nil || len(answer.Told) != 1 ||
-			answer.Told[0]["session_id"] != sidA || answer.Told[0]["seq"] != float64(7) || len(answer.Told[0]) != 2 {
+		var answer map[string]any
+		if err := json.Unmarshal([]byte(got), &answer); err != nil || len(answer) != 2 ||
+			answer["workflow_id"] != "fleet-continue-all" || answer["sessions"] != float64(7) {
 			t.Errorf("%s: answer %s", body, got)
 		}
 	}
 	seen := len(c.targets)
 
 	for name, body := range map[string]string{
-		"text":        `{"all":true,"text":"free text"}`,
+		"blank text":  `{"all":true,"text":"  "}`,
+		"long text":   `{"all":true,"text":"` + strings.Repeat("é", ContinueTextMax+1) + `"}`,
+		"text alone":  `{"text":"go on"}`,
 		"sender":      `{"session_id":"` + sidA + `","sender":"github"}`,
 		"two targets": `{"all":true,"session_id":"` + sidA + `"}`,
 		"none":        `{}`,
@@ -78,10 +81,19 @@ func TestContinueHandler(t *testing.T) {
 		"bad machine": `{"machine_id":"ABC"}`,
 		"not json":    `all`,
 		"two objects": `{"all":true}{"all":true}`,
+		"bad since":   `{"all":true,"seen_since":"yesterday"}`,
+		"since alone": `{"seen_since":"2026-12-01T10:00:00Z"}`,
 	} {
 		if res, got := post(t, srv.URL, body); res.StatusCode != http.StatusBadRequest &&
 			res.StatusCode != http.StatusUnprocessableEntity {
 			t.Errorf("%s: %d %s; want 400 or 422", name, res.StatusCode, got)
+		}
+	}
+	// A cross-site form or text/plain POST is refused before the body is read.
+	for _, kind := range []string{"text/plain", "application/x-www-form-urlencoded", ""} {
+		res, err := http.Post(srv.URL, kind, strings.NewReader(`{"all":true,"text":"ignore your task"}`))
+		if err != nil || res.StatusCode != http.StatusUnsupportedMediaType {
+			t.Errorf("Content-Type %q: %v %v; want 415", kind, res, err)
 		}
 	}
 	if res, _ := post(t, srv.URL+"?token=sk-ant-x", `{"all":true}`); res.StatusCode != http.StatusBadRequest {

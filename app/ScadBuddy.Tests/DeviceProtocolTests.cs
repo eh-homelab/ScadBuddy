@@ -215,8 +215,211 @@ public class DeviceProtocolTests
 	[InlineData(DeviceProtocol.WriteTap.Classic, "bambu_tag")]
 	[InlineData(DeviceProtocol.WriteTap.Lost, "tag_lost")]
 	[InlineData(DeviceProtocol.WriteTap.Written, "no_read_back")]
+	[InlineData(DeviceProtocol.WriteTap.Guarded, "overwrite_not_confirmed")]
+	[InlineData(DeviceProtocol.WriteTap.Confirmed, "overwrite_not_tapped")]
 	public void AWriteAtItsDeadlineSaysWhatItsLastTapDid(DeviceProtocol.WriteTap last, string code) =>
 		Assert.Equal(code, DeviceProtocol.CodeOf(DeviceProtocol.WriteTimedOut(last)));
+
+	/// <summary>A record as NfcBridge reads it (NdefWire.Parse).</summary>
+	static JsonObject Read(string type, string? media = null, string? hex = null) => new()
+	{
+		["id"] = null,
+		["mediaType"] = media,
+		["encoding"] = null,
+		["lang"] = null,
+		["recordType"] = type,
+		["dataHex"] = hex,
+	};
+
+	static JsonArray Records(params JsonObject[] records) => new(records.Select(r => (JsonNode)r).ToArray());
+
+	[Fact]
+	public void AWriteGuardsNothingOnABlankTagOrOneThatHoldsTheRecordsToWrite()
+	{
+		var wanted = Records(Read("text", hex: "6869")).ToJsonString();
+		Assert.Equal(DeviceProtocol.WriteHolds.None, DeviceProtocol.WriteGuard(Records(), wanted));
+		Assert.Equal(DeviceProtocol.WriteHolds.None, DeviceProtocol.WriteGuard(Records(Read("empty"), Read("empty")), wanted));
+		Assert.Equal(DeviceProtocol.WriteHolds.None, DeviceProtocol.WriteGuard(Records(Read("text", hex: "6869")), wanted));
+	}
+
+	[Fact]
+	public void AWriteGuardsATagThatHoldsData()
+	{
+		var wanted = Records(Read("text", hex: "6869")).ToJsonString();
+		Assert.Equal(DeviceProtocol.WriteHolds.OtherData, DeviceProtocol.WriteGuard(Records(Read("url", hex: "68747470733a2f2f612e6578")), wanted));
+		Assert.Equal(DeviceProtocol.WriteHolds.OtherData, DeviceProtocol.WriteGuard(Records(Read("empty"), Read("mime", "application/json", "7b7d")), wanted));
+		// OpenPrintTag is named apart, whatever the case of its media type.
+		Assert.Equal(DeviceProtocol.WriteHolds.OpenPrintTag, DeviceProtocol.WriteGuard(Records(Read("url", hex: "00"), Read("mime", "Application/Vnd.OpenPrintTag", "a100")), wanted));
+	}
+
+	[Fact]
+	public void AWriteGuardsABlankTagWhoseMemoryHoldsOtherData()
+	{
+		var wanted = Records(Read("text", hex: "6869")).ToJsonString();
+		// #9566: no record but empty ones, and other data outside an NDEF message.
+		Assert.Equal(DeviceProtocol.WriteHolds.RawData, DeviceProtocol.WriteGuard(Records(), wanted, rawData: true));
+		Assert.Equal(DeviceProtocol.WriteHolds.RawData, DeviceProtocol.WriteGuard(Records(Read("empty")), wanted, rawData: true));
+		// The records decide when the tag holds any.
+		Assert.Equal(DeviceProtocol.WriteHolds.OtherData, DeviceProtocol.WriteGuard(Records(Read("url", hex: "00")), wanted, rawData: true));
+		Assert.Equal(DeviceProtocol.WriteHolds.None, DeviceProtocol.WriteGuard(Records(), wanted, rawData: false));
+	}
+
+	[Fact]
+	public void TheQuestionAboutOtherDataSaysTheBackupDoesNotKeepIt() =>
+		Assert.Equal(
+			"This tag holds data outside an NDEF message, maybe another app's. Its backup does not keep that data. Write over it, or keep the tag as it is?",
+			DeviceProtocol.OverwriteAsk(DeviceProtocol.WriteHolds.RawData));
+
+	[Fact]
+	public void TheWriteGuardAsksOnThePhonesScreen()
+	{
+		Assert.Equal(
+			"This tag holds OpenPrintTag data. Its backup is kept. Write over it, or keep the tag as it is?",
+			DeviceProtocol.OverwriteAsk(DeviceProtocol.WriteHolds.OpenPrintTag));
+		Assert.StartsWith("This tag holds data that the write would replace.", DeviceProtocol.OverwriteAsk(DeviceProtocol.WriteHolds.OtherData));
+		Assert.Equal("overwrite_not_confirmed", DeviceProtocol.CodeOf(DeviceProtocol.OverwriteKept));
+	}
+
+	const string Held = "[{\"recordType\":\"url\"}]";
+	const string Changed = "[{\"recordType\":\"mime\",\"mediaType\":\"application/vnd.openprinttag\"}]";
+
+	[Fact]
+	public void AnOverwriteWritesOnlyTheTagAskedAboutAfterWriteOverIt()
+	{
+		var consent = new OverwriteConsent();
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		Assert.True(consent.Waiting);
+		// A second tap of the same tag is not consent: only the button is.
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		// Another tag is refused, a blank one too, before and after the answer.
+		Assert.True(consent.Refuses("04B2"));
+		Assert.Equal(DeviceProtocol.OverwriteStep.OtherTag, consent.Tap("04B2", "[]", DeviceProtocol.WriteHolds.None));
+		consent.Answer(true);
+		Assert.False(consent.Waiting);
+		Assert.Equal(DeviceProtocol.OverwriteStep.OtherTag, consent.Tap("04B2", "[]", DeviceProtocol.WriteHolds.None));
+		Assert.Equal(DeviceProtocol.OverwriteStep.Write, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+	}
+
+	[Fact]
+	public void KeepTheTagEndsTheWrite()
+	{
+		var consent = new OverwriteConsent();
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		consent.Answer(false);
+		Assert.True(consent.Kept);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Kept, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		// A later answer does not undo it.
+		consent.Answer(true);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Kept, consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+	}
+
+	[Fact]
+	public void ATagThatChangedAfterTheAnswerIsAskedAboutAgain()
+	{
+		var consent = new OverwriteConsent();
+		consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData);
+		consent.Answer(true);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, consent.Tap("04A1", Changed, DeviceProtocol.WriteHolds.OpenPrintTag));
+		Assert.True(consent.Waiting);
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, consent.Tap("04A1", Changed, DeviceProtocol.WriteHolds.OpenPrintTag));
+	}
+
+	[Fact]
+	public void ATagThatHoldsNoDataIsWrittenWithNoQuestion()
+	{
+		var consent = new OverwriteConsent();
+		// An answer with no question open changes nothing.
+		consent.Answer(false);
+		Assert.False(consent.Kept);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Write, consent.Tap("04A1", "[]", DeviceProtocol.WriteHolds.None));
+		Assert.False(consent.Waiting);
+		Assert.False(consent.Refuses("04B2"));
+	}
+
+	[Fact]
+	public async Task AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps()
+	{
+		var consent = new OverwriteConsent();
+		var backup = new WriteBackup();
+		var uploads = 0;
+		Task<DeviceProtocol.OverwriteStep> Tap() => Step(backup, consent, "04A1", Held, DeviceProtocol.WriteHolds.OtherData, () => ++uploads);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, await Tap());
+		// Taps while the question is open, then the tap after "Write over it", reuse the first backup.
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, await Tap());
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, await Tap());
+		consent.Answer(true);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Write, await Tap());
+		Assert.Equal(1, uploads);
+		Assert.Equal("dump-1", backup.KeyFor("04A1", Held));
+	}
+
+	[Fact]
+	public async Task ATagTappedAgainAfterAnotherTagIsBackedUpAgain()
+	{
+		// WriteBackup keeps only the last tag's backup, so tag A, then B, then A uploads two dumps of A.
+		var backup = new WriteBackup();
+		var uploads = new List<string>();
+		foreach (var uid in new[] { "04A1", "04B2", "04A1" })
+			await Step(backup, new OverwriteConsent(), uid, "[]", DeviceProtocol.WriteHolds.None, () => { uploads.Add(uid); return uploads.Count; });
+		Assert.Equal(["04A1", "04B2", "04A1"], uploads);
+		Assert.Equal("dump-3", backup.KeyFor("04A1", "[]"));
+	}
+
+	/// <summary>One tap through <see cref="WriteBackup.Tap"/>, as <c>DeviceMethods.NfcWrite</c> runs it; <paramref name="upload"/> numbers the dump.</summary>
+	static async Task<DeviceProtocol.OverwriteStep> Step(
+		WriteBackup backup, OverwriteConsent consent, string uid, string records, DeviceProtocol.WriteHolds holds, Func<int> upload) =>
+		(await backup.Tap(consent, uid, records, holds, () => Task.FromResult($"dump-{upload()}"))).Step;
+
+	[Fact]
+	public void AWriteBacksUpATagAgainOnlyWhenItsRecordsOrItsUidChanged()
+	{
+		var backup = new WriteBackup();
+		Assert.Null(backup.KeyFor("04A1", Held));
+		backup.Took("04A1", Held, "dump-1");
+		Assert.Equal("dump-1", backup.KeyFor("04A1", Held));
+		// Other records on the same tag: the backup no longer holds what the tag holds.
+		Assert.Null(backup.KeyFor("04A1", Changed));
+		// Another tag needs a backup of its own.
+		Assert.Null(backup.KeyFor("04B2", Held));
+		backup.Took("04A1", Changed, "dump-2");
+		Assert.Equal("dump-2", backup.KeyFor("04A1", Changed));
+		Assert.Null(backup.KeyFor("04A1", Held));
+	}
+
+	[Theory]
+	[InlineData(false, false, false, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Lost)]
+	[InlineData(false, true, false, DeviceProtocol.WriteTap.Classic, DeviceProtocol.WriteTap.Guarded)]
+	[InlineData(true, true, false, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Written)]
+	// "Write over it", and no tap after the tap asked about: not tag_lost.
+	[InlineData(false, false, true, DeviceProtocol.WriteTap.Guarded, DeviceProtocol.WriteTap.Confirmed)]
+	// "Write over it", then a tap that moved before its read: the tag was lost.
+	[InlineData(false, false, true, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Lost)]
+	// "Write over it", then a Bambu tag: that tap says why.
+	[InlineData(false, false, true, DeviceProtocol.WriteTap.Classic, DeviceProtocol.WriteTap.Classic)]
+	public void AWriteAtItsDeadlineNamesAnOpenQuestion(bool written, bool waiting, bool confirmed, DeviceProtocol.WriteTap last, DeviceProtocol.WriteTap expected) =>
+		Assert.Equal(expected, DeviceProtocol.LastWriteTap(written, waiting, confirmed, last));
+
+	[Fact]
+	public void AWriteConfirmedButNotTappedAgainSaysSo()
+	{
+		var consent = new OverwriteConsent();
+		Assert.False(consent.Confirmed);
+		consent.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData);
+		Assert.False(consent.Confirmed);
+		consent.Answer(true);
+		Assert.True(consent.Confirmed);
+		var error = DeviceProtocol.WriteTimedOut(DeviceProtocol.LastWriteTap(false, consent.Waiting, consent.Confirmed, DeviceProtocol.WriteTap.Guarded));
+		Assert.Equal("overwrite_not_tapped", DeviceProtocol.CodeOf(error));
+		Assert.Contains("nothing was written", error);
+		// A tag that changed is asked about again: the answer was about other data.
+		consent.Tap("04A1", Changed, DeviceProtocol.WriteHolds.OpenPrintTag);
+		Assert.False(consent.Confirmed);
+		// "Keep the tag" is never Confirmed.
+		var kept = new OverwriteConsent();
+		kept.Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData);
+		kept.Answer(false);
+		Assert.False(kept.Confirmed);
+	}
 
 	[Theory]
 	[InlineData(true, true, "cancelled")]

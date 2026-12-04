@@ -32,7 +32,15 @@ from scadbuddy.bambuddy.print_run import (
 )
 from scadbuddy.bambuddy.resolver import PrintChoices
 from scadbuddy.bambuddy.trays import tray_spool_id
-from scadbuddy.filament.models import FilamentInventorySpool, TrayHolder, TrayPlace, TrayView
+from scadbuddy.filament.models import (
+    FilamentInventorySpool,
+    HeldSpool,
+    OtherSpool,
+    Spool,
+    TrayHolder,
+    TrayPlace,
+    TrayView,
+)
 from scadbuddy.library.settings_store import StoredSettings
 from tests.rack.helpers import mounted, slot
 from tests.support.sb_rows import sb_spool
@@ -288,3 +296,121 @@ async def test_the_native_check_passes_the_trays_sb_spools_to_the_preview(
     assert view is not None
     assert view.unchecked == []
     assert view.unsafe_material is True
+
+
+def _shelf_and_others(*others: OtherSpool, shelf: list[Spool] | None = None) -> TrayView:
+    """This printer's HT-A empty of SB spools, and the SB spools no tray of it holds."""
+    return TrayView(
+        trays=[TrayHolder(ams_id=128, tray_id=0, spool=None, found_by=None)],
+        shelf=shelf or [],
+        others=list(others),
+    )
+
+
+async def test_the_native_check_finds_a_shelf_spool_the_plan_names_by_number() -> None:
+    """#9443: the plan names shelf spools by SB number (the dialog's "Load S-166 …"). The
+    native check reads no inventory, so the preview found them nowhere and said "spool #166
+    is not in the inventory". Neither is Glow: the check passes silently."""
+    silk, basic = sb_spool(166, subtype="Silk"), sb_spool(42, subtype="Basic")
+
+    view = await _preview(
+        _request(SlotChoice(slot_id=2, spool_id=166), SlotChoice(slot_id=3, spool_id=42)),
+        inventory=[],
+        held=_shelf_and_others(shelf=[silk, basic]),
+    )
+
+    assert view.glow_unchecked is False
+    assert view.unchecked == []
+    assert view.unsafe_material is False
+
+
+async def test_the_native_check_finds_a_spool_another_printer_holds() -> None:
+    """#9443: a spool in another printer's tray is on no shelf; the dialog offers it among
+    the other spools (#8683), and the preview tests it from there."""
+    other = OtherSpool(
+        spool=HeldSpool.of(sb_spool(51, material="PLA", subtype="Glow")),
+        loaded=TrayPlace(
+            printer_id=str(uuid4()),
+            bambuddy_printer_id=None,
+            printer_name="X1C",
+            ams_id=0,
+            tray_id=1,
+        ),
+    )
+
+    view = await _preview(
+        _request(SlotChoice(slot_id=2, spool_id=51)), inventory=[], held=_shelf_and_others(other)
+    )
+
+    assert view.glow_unchecked is False
+    assert view.unsafe_material is True
+
+
+async def test_an_untyped_shelf_spool_is_named_as_having_no_type() -> None:
+    """A shelf spool found with no material names no type (R-6876-6), never "not in the
+    inventory"."""
+    view = await _preview(
+        _request(SlotChoice(slot_id=2, spool_id=12)),
+        inventory=[],
+        held=_shelf_and_others(shelf=[sb_spool(12, material=None)]),
+    )
+
+    assert view.unchecked == [RackUncheckedSlot(slot_id=2, reason="no_type", spool_number=12)]
+
+
+async def test_the_native_check_passes_the_shelf_to_the_preview(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9443 through `_native_check`: the plan names two shelf spools by SB number, as the
+    owner's dialog did, and the preview finds both in the read of the trays."""
+    status = _status()
+    previews: list[RackPickView | None] = []
+    real_preview = print_run.rack_preview
+    silk, basic = sb_spool(166, subtype="Silk"), sb_spool(42, subtype="Basic")
+
+    async def prepared(*_: object, **__: object) -> SimpleNamespace:
+        return SimpleNamespace(
+            printer_status=status, printer_id=1, printer="p", printer_name="p", warnings=[]
+        )
+
+    async def preview(*args: Any, **kwargs: Any) -> Any:
+        found = await real_preview(*args, **kwargs)
+        previews.append(found[0])
+        raise _StopError
+
+    class Trays:
+        def trays(self, printer_id: UUID, seen: object) -> TrayView:
+            return _shelf_and_others(shelf=[silk, basic])
+
+        def rows(self) -> list[FilamentInventorySpool]:
+            return [
+                FilamentInventorySpool(spool=silk, loaded=None),
+                FilamentInventorySpool(spool=basic, loaded=None),
+            ]
+
+    class Source:
+        native = None
+        is_sliced = False
+
+        async def states_nozzles(self, _client: object) -> bool:
+            return False
+
+    monkeypatch.setattr(print_run, "prepare_run", prepared)
+    monkeypatch.setattr(print_run, "rack_preview", preview)
+    route = SimpleNamespace(row=SimpleNamespace(id=str(uuid4())), status=status)
+
+    with pytest.raises(_StopError):
+        await print_run._native_check(
+            cast(Any, Source()),
+            StoredSettings(),
+            _request(SlotChoice(slot_id=2, spool_id=166), SlotChoice(slot_id=3, spool_id=42)),
+            cast(Any, route),
+            rack=None,
+            profiles=cast(Any, object()),
+            sb_trays=cast(Any, Trays()),
+        )
+
+    [view] = previews
+    assert view is not None
+    assert view.unchecked == []
+    assert view.glow_unchecked is False

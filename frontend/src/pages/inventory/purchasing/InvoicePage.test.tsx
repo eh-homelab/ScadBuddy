@@ -80,6 +80,22 @@ describe('the invoice page', () => {
     expect(screen.queryByText('Line 2 names no item')).not.toBeInTheDocument()
   })
 
+  it('reads the adopt candidates again after a lines save (#9271)', async () => {
+    const draft = await withUntypedLine()
+    const seen = requests()
+    const { user } = render(draft.id)
+    await heading()
+    const candidates = `GET /api/v1/inventory/invoices/${draft.id}/candidates`
+    const put = `PUT /api/v1/inventory/invoices/${draft.id}/lines`
+    await waitFor(() => expect(seen.filter((one) => one === candidates)).toHaveLength(1))
+    await user.click(await screen.findByRole('combobox', { name: 'Item, line 2' }))
+    await user.type(screen.getByPlaceholderText('Search items'), 'black')
+    await user.click((await screen.findAllByRole('option', { name: /Black/ }))[0]!)
+    await waitFor(() => expect(seen).toContain(put))
+    await waitFor(() => expect(seen.filter((one) => one === candidates)).toHaveLength(2))
+    expect(seen.lastIndexOf(candidates)).toBeGreaterThan(seen.indexOf(put))
+  })
+
   it('saves a line after an edit, once, and shows the server cost and tax basis', async () => {
     const draft = await createInvoice({
       supplier_id: SUPPLIER.BAMBU,

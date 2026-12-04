@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { USER_ONLY } from '../../agent/dom'
 import type { Settings, SettingSource } from '../../api/types'
-import { ChevronRightIcon } from 'lucide-react'
+import { ChevronRightIcon, PlusIcon, XIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardFooter } from '@/components/ui/card'
@@ -9,6 +9,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { ChoiceSelect, Tip } from '../../components/settings/form'
 import { Spinner } from '../../components/ui/spinner'
@@ -25,6 +26,7 @@ import {
   type ByteUnit,
   type FieldSpec,
 } from './fields'
+import { kindRows, rowsValue, type KindRow } from './values'
 
 const BADGE: Record<SettingSource, string> = {
   stored: 'border-primary/40 bg-primary/10 text-foreground',
@@ -32,6 +34,9 @@ const BADGE: Record<SettingSource, string> = {
   default: 'border-border text-muted-foreground',
   cleared: 'border-warn/40 bg-warn/10 text-warn',
 }
+
+/** The class of an inline link in a description or note. */
+export const LINK = 'underline underline-offset-2 hover:text-foreground'
 
 /** The label of the field a badge sits in (#2456): what its Reset button is named after. */
 const FieldLabel = createContext<string | null>(null)
@@ -243,6 +248,105 @@ export function BytesInput({
   )
 }
 
+/** A kind row with the key it was made with. */
+type KeyedRow = KindRow & { key: number }
+
+/** The last key a kind row was given; keys are never reused. */
+let lastKindRowKey = 0
+
+/** `rows`, each with a key of its own. */
+function withKeys(rows: readonly KindRow[]): KeyedRow[] {
+  return rows.map((row) => ({ ...row, key: ++lastKindRowKey }))
+}
+
+/**
+ * #9626 — a row per kind prefix and how long its events are kept, in place of a JSON
+ * object typed by hand. The rows are this input's own; the form holds `rowsValue` of them,
+ * so a half-typed row stays on screen and the form's check names what is wrong with it.
+ */
+export function KindSecondsInput({
+  id,
+  value,
+  onChange,
+}: {
+  id: string
+  value: string
+  onChange: (next: string) => void
+}) {
+  // Each row's key is given when the row is made, so a removed row above one being edited
+  // does not move the focus or the field's state onto the next row (#9668).
+  const [rows, setRows] = useState<KeyedRow[]>(() => withKeys(kindRows(value)))
+  const own = useRef(value)
+
+  // Follow the value when it changes from outside (a discard, a reload).
+  useEffect(() => {
+    if (own.current === value) return
+    own.current = value
+    setRows(withKeys(kindRows(value)))
+  }, [value])
+
+  function update(next: KeyedRow[]) {
+    setRows(next)
+    own.current = rowsValue(next)
+    onChange(own.current)
+  }
+
+  return (
+    <div id={id} role="group" className="space-y-2">
+      {rows.length === 0 && (
+        <p className="text-xs text-muted-foreground">Every kind follows the two settings above.</p>
+      )}
+      {rows.map((row, index) => {
+        const seconds = Number(row.seconds)
+        const human = row.seconds !== '' && humanSeconds(seconds)
+        return (
+          <div key={row.key} className="flex flex-wrap items-center gap-2" data-testid="kind-row">
+            <Input
+              aria-label={`Kind prefix ${index + 1}`}
+              value={row.prefix}
+              placeholder="job.progress"
+              autoCapitalize="none"
+              spellCheck={false}
+              onChange={(event) => update(rows.map((r, i) => (i === index ? { ...r, prefix: event.target.value } : r)))}
+              className="sb-num min-w-0 flex-1 basis-40"
+            />
+            <div className="flex items-center gap-2">
+              <Input
+                aria-label={`Seconds to keep ${row.prefix || `kind ${index + 1}`}`}
+                type="number"
+                min={0}
+                step="any"
+                inputMode="decimal"
+                value={row.seconds}
+                onChange={(event) =>
+                  update(rows.map((r, i) => (i === index ? { ...r, seconds: event.target.value } : r)))
+                }
+                className="sb-num w-28"
+              />
+              <span className="w-20 shrink-0 text-xs text-muted-foreground" data-testid={`kind-row-hint-${index}`}>
+                s{human ? ` · ${human}` : seconds === 0 && row.seconds !== '' ? ' · forever' : ''}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Remove ${row.prefix || `kind ${index + 1}`}`}
+                onClick={() => update(rows.filter((_, i) => i !== index))}
+              >
+                <XIcon aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        )
+      })}
+      <Button type="button" variant="outline" size="sm" onClick={() => setRows([...rows, ...withKeys([{ prefix: '', seconds: '' }])])}>
+        <PlusIcon aria-hidden="true" />
+        Add a kind
+      </Button>
+    </div>
+  )
+}
+
 /** One runtime setting's control, chosen by its kind. */
 export function RuntimeInput({
   spec,
@@ -321,6 +425,19 @@ export function RuntimeInput({
           </span>
         </div>
       )
+    case 'kind-seconds':
+      return <KindSecondsInput id={id} value={value} onChange={onChange} />
+    case 'json':
+      return (
+        <Textarea
+          id={id}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          spellCheck={false}
+          rows={Math.min(12, Math.max(3, value.split('\n').length))}
+          className="font-mono text-xs"
+        />
+      )
     case 'count':
       return (
         <Input
@@ -372,9 +489,8 @@ export function Section({
       <section id={id} data-collapsible="" aria-labelledby={headingId} className="mt-4 scroll-mt-14 first:mt-0">
         <Card className="gap-0 py-0">
         <div className={cn('flex min-h-11 items-center gap-2 px-4 py-1.5', open && 'border-b')}>
-          {/* #2346 — focusable from script only: a section link moves focus here. */}
-          {/* h3: under the area's own heading (SettingsShell). */}
-          <h3 id={headingId} tabIndex={-1} className="font-heading text-sm font-medium outline-none">
+          {/* h3: under the page's own h2 (SettingsShell). */}
+          <h3 id={headingId} className="font-heading text-sm font-medium">
             <CollapsibleTrigger aria-controls={`${id}-body`} className="flex min-h-6 items-center gap-1.5 text-left">
               <ChevronRightIcon
                 aria-hidden="true"

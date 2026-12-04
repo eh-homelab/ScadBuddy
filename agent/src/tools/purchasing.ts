@@ -360,13 +360,36 @@ const generic: Tool[] = [
       'stock: the lots and units of those items that no invoice line received, and for a filament item the spools of its ' +
       'material and colour, uncosted first. A costed spool with no invoice line may be adopted after the person agrees, ' +
       'and the line cost replaces its own. Use it before a line makes new stock, so stock the user already has is costed, ' +
-      'not added twice. When a line has more candidates than you can place, ask the person. Reads only.',
-    input: z.object({ invoice_id: invoiceId }),
+      'not added twice. When a line has more candidates than you can place, ask the person. With `new_lines` (the lines ' +
+      'an invoice_amend will add, in order) it reads their candidates instead, at the positions the amend gives them: ' +
+      "after the invoice's last line. Reads only.",
+    input: z.object({
+      invoice_id: invoiceId,
+      new_lines: z
+        .array(
+          z.object({
+            description: z.string().max(500).optional(),
+            sku: z.string().nullable().optional(),
+            colour_code: z.string().nullable().optional(),
+            item_id: z.string().uuid().nullable().optional(),
+            proposed_item: z.record(z.string(), z.unknown()).nullable().optional(),
+          }),
+        )
+        .max(200)
+        .optional(),
+    }),
     risk: 'read',
     source: SOURCE,
-    routes: ['GET /api/v1/inventory/invoices/{invoice_id}/candidates'],
-    handler: async ({ invoice_id }, { backend }) =>
-      json(await ok(backend.GET('/api/v1/inventory/invoices/{invoice_id}/candidates', { params: { path: { invoice_id } } }), `read the candidates of invoice ${invoice_id}`)),
+    routes: ['GET /api/v1/inventory/invoices/{invoice_id}/candidates', 'POST /api/v1/inventory/invoices/{invoice_id}/candidates'],
+    handler: async ({ invoice_id, new_lines }, { backend }) =>
+      json(
+        await ok(
+          new_lines === undefined
+            ? backend.GET('/api/v1/inventory/invoices/{invoice_id}/candidates', { params: { path: { invoice_id } } })
+            : backend.POST('/api/v1/inventory/invoices/{invoice_id}/candidates', { params: { path: { invoice_id } }, body: { lines: new_lines } as never }),
+          `read the candidates of invoice ${invoice_id}`,
+        ),
+      ),
   }),
 
   defineTool({

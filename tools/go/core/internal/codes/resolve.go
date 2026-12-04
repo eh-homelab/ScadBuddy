@@ -137,12 +137,12 @@ var typedShape = regexp.MustCompile(`(?i)^\s*(https?://[^/?#\s]+/x/)?[a-z]-?[0-9
 // id prefers: a spool type's own item has the type's id (#9006), and counts once, as the type.
 var valueOrder = []string{"S", "T", "L", "I", "K"}
 
-// normal is the SQL of a text in the form that two equal texts share: 8 to 14 digits as a
-// GTIN-14 (padded with leading zeros), any other text in lower case (#8372, frontend
-// filamentSearch.ts).
-func normal(sql string) string {
-	return fmt.Sprintf("(CASE WHEN %[1]s ~ '^[0-9]{8,14}$' THEN lpad(%[1]s, 14, '0') ELSE lower(%[1]s) END)", sql)
-}
+// valueMatch is the values whose texts hold $1's own, compared in the form two equal texts
+// share (#8372: 8 to 14 digits as a GTIN-14, any other text in lower case). The expression is
+// the one the index entity_properties_value_texts holds (migration
+// 20261203T2049Z_property_value_texts.sql, #9517); codes/resolve.py _VALUE_MATCH is the same
+// text.
+const valueMatch = `property_value_texts(p.value) @> property_value_texts(to_jsonb($1::text))`
 
 // valueSQL finds the things whose property value equals $1, at most two: the live ones
 // first, then in valueOrder. A string value, or one string item of a list, must equal it; a
@@ -164,14 +164,9 @@ var valueSQL = func() string {
 			FROM hit h JOIN %s t ON h.kind = '%s' AND t.id::text = h.ref`,
 			rank, l.kind, prefix, name, l.table, l.kind))
 	}
-	same := normal("$1::text")
 	return `WITH hit AS (
 		SELECT DISTINCT e.kind, e.ref FROM entity_properties p JOIN entities e ON e.id = p.entity_id
-		WHERE e.kind IN (` + strings.Join(kinds, ", ") + `) AND (
-			(jsonb_typeof(p.value) = 'string' AND ` + normal("(p.value #>> '{}')") + ` = ` + same + `)
-			OR (jsonb_typeof(p.value) = 'array' AND EXISTS (
-				SELECT 1 FROM jsonb_array_elements(p.value) AS item(v)
-				WHERE jsonb_typeof(item.v) = 'string' AND ` + normal("(item.v #>> '{}')") + ` = ` + same + `)))
+		WHERE e.kind IN (` + strings.Join(kinds, ", ") + `) AND ` + valueMatch + `
 	), found AS (
 		SELECT DISTINCT ON (id) * FROM (` + strings.Join(each, "\n\t\tUNION ALL ") + `) AS one ORDER BY id, rank
 	)

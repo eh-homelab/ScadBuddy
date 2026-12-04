@@ -689,6 +689,10 @@ class Settings(BaseSettings):
     # inventory's writes as activities (#6949 K1, design §6.1a); the API starts each write
     # of a person or the agent on it (`inventory/core_client.py`).
     temporal_task_queue_inventory: str = "inventory"
+    # SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS: the queue of scadbuddy-core's
+    # library-run worker, core's own variable of the same name. The API starts a batch
+    # print's Queue all there, as core's workflow `PrintBatch` (#9479).
+    temporal_task_queue_filament_presets: str = "filament-presets"
     # The nozzle diameters one profile fetch exports for each printer model (#6625), each
     # one of the resolver's sizes. A JSON list: SCADBUDDY_PROFILE_FETCH_NOZZLES='["0.4"]'.
     profile_fetch_nozzles: list[NozzleSize] = Field(
@@ -744,9 +748,12 @@ class Settings(BaseSettings):
     # SCADBUDDY_SLICER_PROFILES_DIR: Bambu Studio's BBL vendor profiles and the image's
     # BAMBU_STUDIO_VERSION, which the native slicer's preset files are built from (#3822).
     slicer_profiles_dir: Path = Path("/opt/slicer-profiles")
-    # SCADBUDDY_TEMPORAL_UI_URL: the Temporal web UI, which Settings → Administration
+    # SCADBUDDY_TEMPORAL_UI_URL: the Temporal web UI, which Settings > System > Administration
     # links to (#668). Empty (the default) shows no link.
     temporal_ui_url: str | None = None
+    # SCADBUDDY_TRACE_URL_TEMPLATE: a link to one trace, with {trace_id} where the trace
+    # id goes. Empty (the default) shows no link.
+    trace_url_template: str | None = None
 
     @field_validator("api_internal_url")
     @classmethod
@@ -841,6 +848,25 @@ class Settings(BaseSettings):
             raise ValueError(f"SCADBUDDY_TEMPORAL_UI_URL must be an http(s) URL, not {value!r}")
         return value
 
+    @field_validator("trace_url_template")
+    @classmethod
+    def _trace_url_template_is_http_with_a_trace_id(cls, value: str | None) -> str | None:
+        # It becomes a link on the Activity page, so only an http(s) URL is one.
+        if value is None or not value.strip():
+            return None
+        parts = urlsplit(value)
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.netloc
+            or any(char.isspace() for char in value)
+        ):
+            raise ValueError(f"SCADBUDDY_TRACE_URL_TEMPLATE must be an http(s) URL, not {value!r}")
+        if "{trace_id}" not in value:
+            raise ValueError(
+                "SCADBUDDY_TRACE_URL_TEMPLATE must contain {trace_id}, where the trace id goes"
+            )
+        return value
+
     @field_validator(
         "temporal_address",
         "temporal_namespace",
@@ -853,6 +879,7 @@ class Settings(BaseSettings):
         "temporal_task_queue_customer_files",
         "temporal_task_queue_profile_fetch",
         "temporal_task_queue_inventory",
+        "temporal_task_queue_filament_presets",
     )
     @classmethod
     def _temporal_without_whitespace(cls, value: str, info: ValidationInfo) -> str:
@@ -1199,6 +1226,10 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
             "Paired with the Temporal address: the API starts the inventory's writes on it,"
             " and scadbuddy-core's worker must name the same queue."
         ),
+        "temporal_task_queue_filament_presets": (
+            "Paired with the Temporal address: the API starts a batch print's Queue all on"
+            " it, and scadbuddy-core's library-run worker must name the same queue."
+        ),
         "core_crud_url": (
             "Where the API reaches scadbuddy-core's CRUD port in its own pod, which the"
             " deployment lays out."
@@ -1319,6 +1350,7 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "public_url": "live",
         # Read from the store by every GET /settings.
         "temporal_ui_url": "live",
+        "trace_url_template": "live",
         "default_plate": "live",
         # The upload gate asks for the value in effect on every request.
         "media_upload_max_bytes": "live",
@@ -1337,18 +1369,18 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "render_queue_max": "live",
         "render_queue_depth_slo": "live",
         "render_latency_slo": "live",
-        # Sizes the worker tasks and the thumbnail pool, which are built at start.
+        # Restart: the Temporal SDK fixes a worker's activity slots when the worker is
+        # built, and the thumbnail pool is sized with it.
         "render_concurrency": "restart",
-        # Semaphores: resizing one with permits out would over- or under-admit.
-        "check_concurrency": "restart",
-        "lsp_sessions": "restart",
-        "realtime_sockets": "restart",
-        # Decides at start whether the preview scheduler runs at all.
-        "preview_renders": "restart",
-        # Decides at start whether the periodic sweep runs at all.
-        "asset_sweep_interval": "restart",
-        # The spool refresh's Schedule is set up at start, as the sweeps' is.
-        "spool_overlay_refresh_seconds": "restart",
+        # `api/deps.py` `Permits`, resized on every replica (#9626).
+        "check_concurrency": "live",
+        "lsp_sessions": "live",
+        "realtime_sockets": "live",
+        # The scheduler starts or stops, and its Schedule is set up again (#9626).
+        "preview_renders": "live",
+        # Each change sets the library queue's Schedules up again (`AppState.reschedule`).
+        "asset_sweep_interval": "live",
+        "spool_overlay_refresh_seconds": "live",
         # Read from the store by each spool read, and by each pull of the Schedule.
         "filament_sync": "live",
         "filament_low_stock_pct": "live",
@@ -1383,8 +1415,9 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "git_remote_username": "live",
         "git_remote_token": "live",
         "log_level": "live",
-        # Read at start, by the API and by every render worker (spec 2026-09-27 §6.2, §9):
-        # the store each process opens, its caps, and the key workers fetch with.
+        # Restart: each process opens one store and one print library at start (spec
+        # 2026-09-27 §6.2, §9). Switching under running work would split its reads and
+        # writes between two of them; `/store/migrate` copies, then flips and restarts.
         "store_backend": "restart",
         "library_backend": "restart",
         # Copied by each order at create (orders spec §3.2); never an existing order's.
@@ -1433,17 +1466,24 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "lan_queue_when_busy": "live",
         # Read from the store by every slice's start.
         "slicer_backend": "live",
-        "bambuddy_render_api_key": "restart",
-        "store_s3_endpoint": "restart",
-        "store_s3_region": "restart",
+        # The store settings, re-read by every process on each change it reads
+        # (`StoreSettingsSource.on_change`, #9626): the API at once, a render worker
+        # within the source's TTL. A new S3 client opens for the next request.
+        "bambuddy_render_api_key": "live",
+        "store_s3_endpoint": "live",
+        "store_s3_region": "live",
+        "store_s3_access_key_id": "live",
+        "store_s3_secret_access_key": "live",
+        "store_s3_path_style": "live",
+        # Restart: the bucket and the prefix name where every indexed object is, so a
+        # change is a move of the store (`S3ContentBackend.rekey` refuses it).
         "store_s3_bucket": "restart",
         "store_s3_prefix": "restart",
-        "store_s3_access_key_id": "restart",
-        "store_s3_secret_access_key": "restart",
-        "store_s3_path_style": "restart",
-        "store_max_total_bytes": "restart",
-        "store_max_count": "restart",
-        "worker_cache_max_bytes": "restart",
+        # The API's store at once (`api/runtime.py`), a render worker's on its next read
+        # (`store/factory.py` `apply_saved_caps`); Go core reads them on every request.
+        "store_max_total_bytes": "live",
+        "store_max_count": "live",
+        "worker_cache_max_bytes": "live",
     }
 )
 

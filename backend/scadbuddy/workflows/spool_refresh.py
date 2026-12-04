@@ -221,9 +221,12 @@ class VersionedSpoolRefresh(SpoolRefresh):
         return await super().run()
 
 
-async def ensure_spool_schedule(client: Client, task_queue: str, interval: float) -> None:
+async def ensure_spool_schedule(
+    client: Client, task_queue: str, interval: float, *, live: bool = False
+) -> None:
     """The refresh's Schedule every ``interval`` seconds, then one run now; none at 0.
-    A Schedule an operator paused stays paused, and is not run."""
+    A Schedule an operator paused stays paused, and is not run. ``live``:
+    `ensure_workflow_schedule`'s."""
     schedule_id = spool_schedule_id_for(task_queue)
     action = ScheduleActionStartWorkflow(
         SPOOL_REFRESH_WORKFLOW,
@@ -231,4 +234,4 @@ async def ensure_spool_schedule(client: Client, task_queue: str, interval: float
         task_queue=task_queue,
         execution_timeout=RUN_TIMEOUT,
     )
-    await ensure_workflow_schedule(client, schedule_id, interval, action)
+    await ensure_workflow_schedule(client, schedule_id, interval, action, live=live)

@@ -36,6 +36,24 @@ export function refKey(ref: PresetRef): string {
 }
 
 /**
+ * #9520 — `choices` as the server dumps it: each field left out takes the default of
+ * `backend/scadbuddy/bambuddy/resolver.py` `PrintChoices` (`bed_type` is `DEFAULT_BED`) and
+ * of `bambuddy/models.py` `NozzleChoice`, and a field those models lack is dropped. A
+ * quote records its choices dumped so (`orders/quote.py` `print_setup`), and an item's
+ * print compares its own dumped so.
+ */
+export function dumpedChoices(choices: PrintChoices): Record<string, unknown> {
+  return {
+    nozzles: (choices.nozzles ?? []).map((nozzle) => ({ size: nozzle.size, flow: nozzle.flow ?? 'standard' })),
+    tier: choices.tier === undefined ? 'standard' : choices.tier,
+    process_name: choices.process_name ?? null,
+    bed_type: choices.bed_type ?? 'Textured PEI Plate',
+    filament_overrides: choices.filament_overrides ?? {},
+    sides: choices.sides ?? {},
+  }
+}
+
+/**
  * The run request's `choices` for a selection, or null until the bed type is known:
  * what `POST /print/outputs/{id}/run` sends and the analyzers judge (#284).
  */

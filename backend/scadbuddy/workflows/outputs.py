@@ -20,7 +20,13 @@ from temporalio.exceptions import ApplicationError
 from scadbuddy.core.paths import BUILTIN_PREFIX, SOURCE_NAME, result_name
 from scadbuddy.render.bambu3mf import PlateParts, write_plates_3mf
 from scadbuddy.render.glb import BoundingBox, bounding_box, write_glb
-from scadbuddy.render.job_models import FILE_NAME_PATTERN, JobResult, ManifestObject, PipelineOutput
+from scadbuddy.render.job_models import (
+    FILE_NAME_PATTERN,
+    PLATE_WRITER,
+    JobResult,
+    ManifestObject,
+    PipelineOutput,
+)
 from scadbuddy.render.jobs import (
     LAYOUT_NAME,
     MODEL_NAME,
@@ -451,4 +457,5 @@ async def _write_plates(req: OutputRequest, deps: WorkerDeps, key: str) -> JobRe
         warnings=warnings,
         plates=result_plates(layout),
         notes=[note for p in req.parts for note in p.notes],
+        plate_writer=PLATE_WRITER,
     )

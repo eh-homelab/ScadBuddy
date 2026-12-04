@@ -1,10 +1,11 @@
 import { useAiAvailability } from '../../../agent/chat/availability'
 import { HostedPluginsPanel } from '../../../components/settings/HostedPlugins'
 import { Section } from '../controls'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 
 export const id = 'hosted-plugins'
-export const area: AreaId = 'tools'
+export const group: GroupId = 'tools'
+export const page = 'hosted'
 export const title = 'Hosted plugins'
 export const order = 25
 export const entries = [

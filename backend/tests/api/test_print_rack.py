@@ -973,7 +973,7 @@ SETTLED = datetime(2026, 10, 2, 12, 0, tzinfo=UTC)
 def test_the_rack_usage_lists_each_hotend_with_its_serial_filament_and_spools(
     client: TestClient,
 ) -> None:
-    """#1298, #2170: Settings' Hotend usage table, by position, with each hotend's serial,
+    """#1298, #2170: the Printers page's Hotend usage table, by position, with each hotend's serial,
     wear, current filament and the spools that ran through it."""
     configure(client)
     invented_rack_route()

@@ -146,6 +146,29 @@ func (f *fixture) read(path string, status int) map[string]any {
 	return out
 }
 
+// post is a read route's answer to POST path (after /inventory) with the JSON body.
+func (f *fixture) post(path string, body any, status int) map[string]any {
+	f.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	router := &crud.Router{Resolver: anyone{}, Next: http.NotFoundHandler()}
+	router.Add("inventory", routes.Reads(f.pool, nil)...)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", crud.Prefix+"inventory"+path, bytes.NewReader(raw))
+	r.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, r)
+	if w.Code != status {
+		f.t.Fatalf("POST %s: %d %s, want %d", path, w.Code, w.Body, status)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
 func (f *fixture) keep(name string, body json.RawMessage) {
 	if _, ok := f.answers[name]; !ok {
 		f.answers[name] = body

@@ -32,7 +32,7 @@ function optionOf(row: Row, n: number, exponent: number): ShippingOption | strin
 }
 
 /**
- * #5281 (storefront spec §8) — Settings → Orders' shipping options
+ * #5281 (storefront spec §8) — Settings › Shop › Orders' shipping options
  * (`storefront_shipping_options`): an id, the label the customer sees, a fixed price in the
  * shop's currency, and whether it ships. One that ships needs the order's shipping address; a
  * pickup does not. Saved on its own.

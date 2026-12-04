@@ -254,7 +254,7 @@ async function decideLive(
     access = live ? await within(live.access(toolName, input), GUARD_DEADLINE_MS) : undefined
   } catch {
     const tier = tierOf(toolName, input) ?? 'outward'
-    return { decision: 'deny', tier, reason: `${toolName} is refused: its Settings → Tools & plugins entry cannot be read` }
+    return { decision: 'deny', tier, reason: `${toolName} is refused: its Settings › Tools & plugins entry cannot be read` }
   }
   if (access === 'off' || typeof access === 'object') {
     const tier = tierOf(toolName, input) ?? 'outward'

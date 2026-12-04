@@ -1,8 +1,9 @@
 import { Link } from 'react-router'
 import type { LineInvoices } from '../../../api/purchasing'
-import { formatCost } from '../../../lib/decimal'
+import { exactCost, formatCost } from '../../../lib/decimal'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
 import type { AsyncState } from '../../../lib/useAsync'
+import { Money } from './Money'
 
 /**
  * #9006 K3 — "Bought on" for a lot or a unit an invoice line received or adopted: the invoice's
@@ -22,7 +23,11 @@ export function BoughtOn({ lineId, invoices }: { lineId: string; invoices: Async
         {invoice.number ?? 'Invoice'}, line {line.position}
       </Link>{' '}
       on {invoice.invoice_date}
-      {line.unit_cost && <span className="text-muted-foreground">, {formatCost(line.unit_cost, invoice.currency, invoice.minor_exponent)} each</span>}
+      {line.unit_cost && (
+        <span className="text-muted-foreground">
+          , <Money text={formatCost(line.unit_cost, invoice.currency, invoice.minor_exponent)} exact={exactCost(line.unit_cost, invoice.currency, invoice.minor_exponent)} /> each
+        </span>
+      )}
     </span>
   )
 }

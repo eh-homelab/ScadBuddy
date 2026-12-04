@@ -405,6 +405,31 @@ class CandidateList(BaseModel):
     candidates: list[InventoryLineCandidates]
 
 
+#: Go's `routes/invoices.go` `NewLinesMax`.
+NEW_LINES_MAX = 200
+
+
+class NewCandidateLine(BaseModel):
+    """A line not saved yet (an amend's new line), as far as its candidates read it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
+    sku: pm.Sku | None = None
+    colour_code: Text | None = None
+    item_id: UUID | None = None
+    proposed_item: ProposedItem | None = None
+
+
+class NewLineCandidatesIn(BaseModel):
+    """The lines an amend adds, in order: their candidates take the positions the amend
+    gives them, after the invoice's last line."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lines: Annotated[list[NewCandidateLine], Field(max_length=NEW_LINES_MAX)]
+
+
 # -- the shopping list (plan Task 12) -----------------------------------------------------
 
 

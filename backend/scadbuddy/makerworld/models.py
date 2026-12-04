@@ -81,7 +81,8 @@ MAX_MATCHED = 20
 class MakerWorldResolved(BaseModel):
     model_id: int = Field(description="The MakerWorld design id, for the import")
     profile_id: int | None = Field(
-        description="The print profile the link's `#profileId-` names, if it names one"
+        description="The import's `profile_id`: the `profileId` of the instance whose"
+        " `id` the link's `#profileId-` names, if it names one"
     )
     design: dict[str, Any] = Field(
         description="MakerWorld's own record of the design, as Bambuddy passed it on"

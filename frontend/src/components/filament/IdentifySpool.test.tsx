@@ -157,6 +157,15 @@ describe('IdentifySpool (#7167)', () => {
     expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(7) })
   })
 
+  it('names an item that a property value resolves to, not a place (#9517)', async () => {
+    server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ kind: 'item', id: 'item-1', code: 'I-4', name: 'Hex key', archived: false })))
+    const { user, onIdentified } = show()
+    await user.click(screen.getByRole('radio', { name: SCAN }))
+    await user.type(screen.getByLabelText('Spool code'), 'BOX-4242{Enter}')
+    expect(await screen.findByText('I-4 is an item, not a spool.')).toBeInTheDocument()
+    expect(identified(onIdentified)).toHaveLength(0)
+  })
+
   it('opens the camera at once where BarcodeDetector exists, beside Attach a photo (#8758)', async () => {
     const camera = installCamera(`scadbuddy:spool:${spoolId(9)}`)
     try {

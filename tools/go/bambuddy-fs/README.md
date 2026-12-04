@@ -111,7 +111,7 @@ bambuddy-fs allow-other
 | Flag | Meaning |
 |---|---|
 | `--api` | ScadBuddy's API root, like `http://host/api/v1`. Default `$BAMBUDDY_FS_API`, else the deployed ScadBuddy. |
-| `--token-file` | A file holding a personal access token, minted in ScadBuddy's Settings → System → Access tokens (ScadBuddy #4975), sent as `Authorization: Bearer` on every call. A `read` token mounts read-only in effect; writes need `write`. Sent over https only. Default `$BAMBUDDY_FS_TOKEN_FILE`; none when unset, which a ScadBuddy that enforces sign-in refuses. |
+| `--token-file` | A file holding a personal access token, minted in ScadBuddy's Settings › Access & security › Tokens (ScadBuddy #4975), sent as `Authorization: Bearer` on every call. A `read` token mounts read-only in effect; writes need `write`. Sent over https only. Default `$BAMBUDDY_FS_TOKEN_FILE`; none when unset, which a ScadBuddy that enforces sign-in refuses. |
 | `--background` | Run detached and return once mounted (see "Build and run"). |
 | `--ro` | Every write fails with `EROFS`. |
 | `--write-back` | `close()` returns once the write is queued under `--state-dir`, and the retrier uploads it; `close()` no longer reports a failed upload (see "Write-back"). Off by default. |

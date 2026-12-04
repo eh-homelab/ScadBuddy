@@ -36,8 +36,9 @@ from functools import partial
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, Header, Query, Request, Response, status
 from fastapi.responses import JSONResponse
+from opentelemetry import trace
 from psycopg import errors as pg_errors
 from pydantic import AwareDatetime, BaseModel, JsonValue, TypeAdapter, ValidationError
 from temporalio.service import RPCError
@@ -193,6 +194,7 @@ from scadbuddy.filament.spools import (
     NoBelowLabelError,
     NoEmptyWeightError,
     OverrideKindError,
+    PresetsChangedError,
     ReadingBelowEmptyError,
     ResetBeforeLinkError,
     SpoolBambuddyLinkedError,
@@ -204,6 +206,7 @@ from scadbuddy.filament.spools import (
     SpoolUnitLockedError,
     TagKeysClashError,
     TagUnnamedError,
+    presets_version,
 )
 from scadbuddy.filament.tdfp import CREATE_WAIT, SEARCH_WAIT, Tdfp, tdfp
 from scadbuddy.filament.types import (
@@ -300,6 +303,29 @@ async def nudge_after_write(request: Request, state: StateDep) -> AsyncIterator[
     if getattr(request.state, SKIP_NUDGE, False):
         return
     state.filament_sync.nudge_soon()
+
+
+def tray_on_span(request: Request) -> None:
+    """A tray route's dependency (#9102): the request span names the printer, the AMS and
+    the tray of the path, so Tempo alone tells which tray a request read or wrote."""
+    params = request.path_params
+    current = trace.get_current_span()
+    current.set_attribute("scadbuddy.printer", str(params["printer_id"]))
+    ams_id = _int(params["ams_id"])
+    if ams_id is not None:
+        current.set_attribute("scadbuddy.ams_id", ams_id)
+    tray_id = _int(params["tray_id"])
+    if tray_id is not None:
+        current.set_attribute("scadbuddy.tray_id", tray_id)
+
+
+def _int(v: str) -> int | None:
+    """A path segment as an int, or None when it is not one; the route's own validation
+    then answers 422."""
+    try:
+        return int(v)
+    except ValueError:
+        return None
 
 
 router = APIRouter(prefix="/filament", tags=["filament"], dependencies=[Depends(nudge_after_write)])
@@ -706,10 +732,11 @@ async def list_types(filament: FilamentDep, include_archived: bool = False) -> l
         "row of that name or alias, else a new row of that name (a subtype of the type's "
         "material), added unchecked in the type's transaction (docs/superpowers/specs/"
         "2026-11-21-inventory-and-purchasing-design.md §6.3b): a refused type "
-        "adds no row (#8228). An effect is never added. With a "
-        "`cost_per_kg` it also writes the price book row of its material, subtype, brand, "
-        "colour and alpha (`filament_id`), which takes its stops and effect when it is new "
-        "(#6209). A type made has no preset, so nothing is filled yet: it is filled from its "
+        "adds no row (#8228). An effect is never added. `filament_id` names the price book "
+        "row of the type's identity (material, subtype and brand names, colour and alpha), "
+        "`null` when the book has none; the type writes no book row. The price book import "
+        "adds a priced type's row, with the type's stops and effect, and prices it "
+        "(#9301). A type made has no preset, so nothing is filled yet: it is filled from its "
         "slicer profile when its first presets arrive (`PUT /filament/types/{type_id}/presets`, "
         "or a 3DFP preset fetch's import, #6714). 409 when an "
         "unarchived type has the code, 422 for a bad field, a row it "
@@ -842,8 +869,10 @@ async def get_type(filament: FilamentDep, type_id: UUID) -> m.SpoolTypeDetail:
         "required properties are not all filled after the save (a patch that sends only "
         "`archived` is not checked); nothing is written (#7703). "
         "Only the fields sent change; `null` clears a nullable one. `archived: true` takes "
-        "the type off the lists and frees its code, `false` puts it back. A priced type "
-        "keeps its price book row in step. 404 for no such type, 409 when another "
+        "the type off the lists and frees its code, `false` puts it back. A change of cost, "
+        "material, subtype, brand or `rgba` sets `filament_id` to the price book row of the "
+        "type's identity (`null` for none) and writes no book row: the price book import "
+        "adds and prices it (#9301). 404 for no such type, 409 when another "
         "unarchived type has the code, 422 for a bad field."
     ),
 )
@@ -873,10 +902,10 @@ async def patch_type(
     response_model=m.SpoolType,
     summary="Set a spool type's cost",
     description=(
-        "Only `cost_per_kg` (`null` clears it), written as `PATCH` writes it, price book "
-        "row included. Not checked for required properties (#7703): a one-field action, so "
-        "a type its required keys leave incomplete can still take a price. 404 for no such "
-        "type, 422 for a bad cost."
+        "Only `cost_per_kg` (`null` clears it), written as `PATCH` writes it: the price "
+        "book import prices the type's book row (#9301). Not checked for required "
+        "properties (#7703): a one-field action, so a type its required keys leave "
+        "incomplete can still take a price. 404 for no such type, 422 for a bad cost."
     ),
 )
 async def put_type_cost(
@@ -1865,13 +1894,17 @@ async def unbind_tag(
     description=(
         "The presets the spool prints with: one slicer filament per printer model and "
         "nozzle diameter, the spool's own row for a key over its type's (`overridden` is "
-        "true for the spool's own). 404 for no such spool."
+        "true for the spool's own). The `ETag` names the spool's own rows, for a write's "
+        "`If-Match`. 404 for no such spool."
     ),
 )
-async def get_spool_presets(filament: FilamentDep, spool_id: UUID) -> list[m.EffectivePreset]:
+async def get_spool_presets(
+    filament: FilamentDep, spool_id: UUID, response: Response
+) -> list[m.EffectivePreset]:
     found = await asyncio.to_thread(filament.spools.presets, spool_id)
     if found is None:
         raise _no_spool(spool_id)
+    response.headers["ETag"] = presets_version(found)
     return found
 
 
@@ -1882,20 +1915,33 @@ async def get_spool_presets(filament: FilamentDep, spool_id: UUID) -> list[m.Eff
     description=(
         "The whole list of the spool's own presets; the answer is the effective set. An "
         "empty list resets the spool to its type's presets. Writes one `edited` event. "
-        "404 for no such spool, 422 for two rows with the same model and nozzle."
+        "With `If-Match` (the read's `ETag`), 412 `presets_changed` when the spool's own "
+        "rows changed since that read: read them again and write from that. The answer's "
+        "`ETag` names the rows written. 404 for no such spool, 422 for two rows with the "
+        "same model and nozzle."
     ),
 )
 async def put_spool_presets(
-    filament: FilamentDep, caller: CallerDep, spool_id: UUID, body: list[m.SpoolPresetCreate]
+    filament: FilamentDep,
+    caller: CallerDep,
+    spool_id: UUID,
+    body: list[m.SpoolPresetCreate],
+    response: Response,
+    if_match: Annotated[str | None, Header(alias="If-Match", max_length=128)] = None,
 ) -> list[m.EffectivePreset]:
     try:
         saved = await asyncio.to_thread(
-            filament.spools.set_presets, spool_id, body, actor=actor(caller)
+            filament.spools.set_presets, spool_id, body, actor=actor(caller), if_match=if_match
         )
+    except PresetsChangedError as exc:
+        raise ApiError(
+            status.HTTP_412_PRECONDITION_FAILED, str(exc), code="presets_changed"
+        ) from None
     except _SPOOL_REFUSED as exc:
         raise _refused(exc) from None
     if saved is None:
         raise _no_spool(spool_id)
+    response.headers["ETag"] = presets_version(saved)
     return saved
 
 
@@ -2292,9 +2338,10 @@ async def get_tag(filament: FilamentDep, tag_id: UUID) -> m.TagDetail:
         "read; 404 `read_not_found` for a read of a device the caller does not own, 422 "
         "`device_read_invalid` for a photo read or for inline fields beside it, and 503 "
         "`device_read_needs_core` when that area does not run. "
-        "The ScadBuddy app also sends what it read of the chip (#8366): `chip` (NTAG "
-        "GET_VERSION's `NTAG213`, `NTAG215` or `NTAG216`), `max_ndef_bytes` (Android's "
-        "`Ndef.getMaxSize()`) and `writable`; each one sent is kept on the tag with "
+        "The ScadBuddy app also sends what it read of the chip (#8366): `chip` ("
+        "GET_VERSION's `NTAG213`, `NTAG215`, `NTAG216`, `MF0UL11` or `MF0UL21`), "
+        "`max_ndef_bytes` (Android's `Ndef.getMaxSize()`) and `writable`; each one sent is "
+        "kept on the tag with "
         "`chip_read_at`, and every tag answer carries the last known values."
     ),
 )

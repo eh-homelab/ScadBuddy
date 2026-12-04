@@ -59,6 +59,7 @@ import { forkEventCut, transcriptCut } from './forkPoint.js'
 import type { TitleResolver } from './sdkEvents.js'
 import { TranscriptStore, type TranscriptRows } from './store.js'
 import type { UserAttachment } from './images.js'
+import { type TagScanRef, uniqueScans, withScanNote } from './tagScans.js'
 import { type ResourceRows, SessionResources, type TouchedRecord } from './touched.js'
 import { type ListFilter, ROW_TITLE_MAX, type SessionBrowser, type SessionRow, type SessionRows, type TurnRow } from './rows.js'
 import { CrudReadError } from '../api/crudRead.js'
@@ -572,6 +573,8 @@ export type StartOptions = {
   context?: string
   /** With `prompt`: see SendOptions.images. */
   images?: readonly UserAttachment[]
+  /** With `prompt`: see SendOptions.tagScans. */
+  tagScans?: readonly TagScanRef[]
   /** With `prompt`: see SendOptions.tiers. */
   tiers?: readonly Tier[]
   /** With `prompt`: see SendOptions.flow. */
@@ -599,6 +602,11 @@ export type SendOptions = {
    * their previews, stored with the session first (#2479).
    */
   images?: readonly UserAttachment[]
+  /**
+   * Tag scans the person attached (#7905, tagScans.ts): the model gets a note that names their
+   * read ids before the page context (`withScanNote`), and `user.turn` lists them.
+   */
+  tagScans?: readonly TagScanRef[]
   /**
    * The sender's tiers (spec §8.1), for the turn's in-process tools: an MCP
    * token's, as `/mcp` authenticated it for this send (tools/sessions.ts).
@@ -731,7 +739,7 @@ export type SessionManagerDeps = {
       ledger?: Pick<SeamLedger, 'tierOf'>
       /** The turn's calls as activities (plan 2026-10-13 Step 9.2): how each starts, and the entry it was approved on. */
       activities?: { start: ToolCallStarter; approvalOf: (toolUseId: string) => CallApproval | undefined }
-      /** Settings → Tools & plugins' stored loadings (#838, harness/toolSearch.ts): which tools are sent upfront. */
+      /** Settings › Tools & plugins' stored loadings (#838, harness/toolSearch.ts): which tools are sent upfront. */
       loadings?: ToolLoadings
     },
   ) => Record<string, McpSdkServerConfigWithInstance>
@@ -752,7 +760,7 @@ export type SessionManagerDeps = {
    */
   prepareApproval?: (session: SessionRecord, turn: TurnPrincipal) => ApprovalPreparer
   /**
-   * Settings → Tools & plugins' overrides of the built-in tools (#1953,
+   * Settings › Tools & plugins' overrides of the built-in tools (#1953,
    * plugins/builtInTools.ts `BuiltInTools.policy`): read once per turn, as the
    * remote plugins are.
    */
@@ -1265,6 +1273,7 @@ export class SessionManager {
     const turn = await this.send(id, principal, prompt, {
       ...(options.context ? { context: options.context } : {}),
       ...(options.images?.length ? { images: options.images } : {}),
+      ...(options.tagScans?.length ? { tagScans: options.tagScans } : {}),
       ...(options.tiers ? { tiers: options.tiers } : {}),
       ...(options.flow ? { flow: options.flow } : {}),
     })
@@ -1325,19 +1334,22 @@ export class SessionManager {
     // Never unarchived by a send (#1885): unarchiving is the owner's explicit PATCH.
     if (before.archivedAt !== null) throw archivedError(id)
     const turnId = randomUUID()
+    const tagScans = options.tagScans?.length ? uniqueScans(options.tagScans) : undefined
+    const context = withScanNote(options.context, tagScans)
     // Every turn runs as an AgentSession on a worker (plan Step 6.3); a DurableSession's row is
     // refused `closed` (durable.ts).
     const turn = await this.durableOrRefuse().send(before, {
       turnId,
       prompt,
-      text: options.context ? `${prompt}\n\n${options.context}` : prompt,
+      text: context ? `${prompt}\n\n${context}` : prompt,
       author: principal,
       images: options.images ?? [],
       systemAppend: systemAppend(),
       ...(options.tiers ? { tiers: options.tiers } : {}),
       ...(options.flow ? { flow: options.flow } : {}),
       ...(options.withoutBackground ? { withoutBackground: true } : {}),
-      ...(options.context ? { context: options.context } : {}),
+      ...(context ? { context } : {}),
+      ...(tagScans ? { tagScans } : {}),
       ...(options.queue ? { queue: true } : {}),
     })
     if (!turn) throw await this.whyNotClaimed(id, principal, before)

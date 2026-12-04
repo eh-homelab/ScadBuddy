@@ -47,6 +47,7 @@ from scadbuddy.bambuddy.print_run import (
     PreparedPlates,
     PrintRunResult,
     QueuedPlate,
+    RecordedChoices,
     ResolvedProject,
     RunPath,
     asked_path_problem,
@@ -414,6 +415,9 @@ class PrintActivities:
                     # Every plate and copy: the run starts each once the printer has
                     # finished the one before (#4541).
                     checked = checked.model_copy(update={"lan_start": True})
+                    if route.via is not None:
+                        # #9494: planned on the target, handed to the virtual printer.
+                        checked = checked.model_copy(update={"virtual": route.via.id})
         except ApiError as error:
             raise raised_as(error, REFUSED) from None
         return Checked(source=spec, prepared=checked)
@@ -765,6 +769,8 @@ class PrintActivities:
                 "process_overrides": input.input.request.overrides() or None,
                 # #9179: and the filament settings per slot it set.
                 "filament_settings": input.input.request.filament_keys() or None,
+                # #9480: and its other choices, which Print again opens the dialog on.
+                "request": RecordedChoices.of(input.input.request),
             }
         )
 

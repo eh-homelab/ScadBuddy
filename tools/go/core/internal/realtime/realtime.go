@@ -58,9 +58,16 @@ const (
 	QueueSize = 256
 	// SignedOut is realtime.py SIGNED_OUT: the close code of a revoked session's socket.
 	SignedOut = 4401
+	// FleetAccessChanged is the close code of an anonymous socket whose fleet session topics
+	// were dropped because the stored principal changed or the allowance went off
+	// (fleet.go anonymousReaderLive). The page reconnects on it and subscribes again.
+	FleetAccessChanged = 4403
 	// DefaultSockets is core/config.py DEFAULT_REALTIME_SOCKETS.
 	DefaultSockets = 256
 	via            = "ws"
+	// CapReadTimeout bounds a handshake's read of realtime_sockets (sockets): while the pool
+	// hands out no connection, the handshake goes on with the cap last read (#9668).
+	CapReadTimeout = time.Second
 )
 
 // Socket serves the realtime socket and gives every other request to Next.
@@ -81,15 +88,24 @@ type Socket struct {
 	// FleetSessions is the fleet-files area, nil when SCADBUDDY_CORE_AREAS does not name it:
 	// then every fleet session topic is refused (fleet.go).
 	FleetSessions FleetSessions
-	// slots are the sockets that may be open at once (SCADBUDDY_REALTIME_SOCKETS).
-	slots chan struct{}
+	// envSockets is the cap when the settings table has no realtime_sockets row:
+	// SCADBUDDY_REALTIME_SOCKETS, else DefaultSockets.
+	envSockets int
+	// capRead bounds each read of the cap; zero is CapReadTimeout.
+	capRead time.Duration
+	// mu guards limit and held: the cap last read, and the sockets open now. A smaller cap
+	// closes no open socket; it refuses new ones until fewer are open (api/deps.py Permits).
+	mu    sync.Mutex
+	limit int
+	held  int
 	// gated is open behind Gate.
 	gated http.Handler
 }
 
-// New is the socket over hub and pool, with its settings read from env and the settings
-// table, once: realtime_sockets takes a restart in Python too. gate is the process's gate:
-// its mode, and its count of what enforce would refuse.
+// New is the socket over hub and pool, with its settings read from env. The cap,
+// realtime_sockets, is read again from the settings table at each handshake (sockets), so a
+// saved change applies at once, as in Python. gate is the process's gate: its mode, and its
+// count of what enforce would refuse.
 func New(ctx context.Context, hub *bus.Hub, pool *pgxpool.Pool, next http.Handler, env func(string) string,
 	gate *auth.Gate) (*Socket, error) {
 	s := &Socket{Hub: hub, Pool: pool, Next: next, Gate: gate, PublicURL: env("SCADBUDDY_PUBLIC_URL")}
@@ -107,16 +123,61 @@ func New(ctx context.Context, hub *bus.Hub, pool *pgxpool.Pool, next http.Handle
 		}
 		sockets = n
 	}
-	if stored, ok, err := setting(ctx, pool, "realtime_sockets"); err != nil {
+	s.envSockets, s.limit = sockets, sockets
+	if _, err := s.sockets(ctx); err != nil {
 		return nil, err
-	} else if ok {
+	}
+	return s, nil
+}
+
+// sockets is the cap: the stored realtime_sockets, else envSockets. When the read fails it
+// is the cap last read, with the error.
+func (s *Socket) sockets(ctx context.Context) (int, error) {
+	limit := s.envSockets
+	stored, ok, err := setting(ctx, s.Pool, "realtime_sockets")
+	if err != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.limit, err
+	}
+	if ok {
 		var n int
 		if json.Unmarshal(stored, &n) == nil && n >= 0 {
-			sockets = n
+			limit = n
 		}
 	}
-	s.slots = make(chan struct{}, sockets)
-	return s, nil
+	s.mu.Lock()
+	s.limit = limit
+	s.mu.Unlock()
+	return limit, nil
+}
+
+// take holds one of the cap's sockets, false when the cap is reached. Its read of the cap
+// gets at most capRead, so a pool with no free connection does not hold up the handshake.
+func (s *Socket) take(ctx context.Context) bool {
+	timeout := s.capRead
+	if timeout <= 0 {
+		timeout = CapReadTimeout
+	}
+	read, cancel := context.WithTimeout(ctx, timeout)
+	limit, err := s.sockets(read)
+	cancel()
+	if err != nil {
+		slog.WarnContext(ctx, "realtime: could not read realtime_sockets; the last cap holds", "err", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.held >= limit {
+		return false
+	}
+	s.held++
+	return true
+}
+
+func (s *Socket) give() {
+	s.mu.Lock()
+	s.held--
+	s.mu.Unlock()
 }
 
 // setting is a stored setting's JSON value; ok is false when it has no row.
@@ -192,13 +253,11 @@ func (s *Socket) accepted(w http.ResponseWriter, r *http.Request, who caller) {
 		refuse(w)
 		return
 	}
-	select {
-	case s.slots <- struct{}{}:
-	default:
+	if !s.take(r.Context()) {
 		refuse(w) // realtime.py closes it with 1013 before it accepts it
 		return
 	}
-	defer func() { <-s.slots }()
+	defer s.give()
 	c, err := accept(w, r)
 	if err != nil {
 		return
@@ -233,8 +292,6 @@ func (c caller) person() string {
 	return c.viewer
 }
 
-// originAllowed is core/origins.py origin_allowed with the public URL and the allowed
-// origins: no Origin (not a browser page), a loopback one, or one of those.
 // anonymousReader is the person routes' `anonymous` entry (#9453) for an anonymous caller c:
 // the stored principal whose fleet sessions the socket reads, as the HTTP reads do
 // (auth.FleetReader), and true. A socket carries no X-ScadBuddy-Request, so only a handshake
@@ -259,6 +316,8 @@ func (s *Socket) ownOrigin(r *http.Request) bool {
 	return ok && s.namedOrigin(r, norm)
 }
 
+// originAllowed is core/origins.py origin_allowed with the public URL and the allowed
+// origins: no Origin (not a browser page), a loopback one, or one of those.
 func (s *Socket) originAllowed(r *http.Request) bool {
 	values, given := r.Header["Origin"]
 	if !given || len(values) == 0 {
@@ -405,6 +464,8 @@ func (s *Socket) serve(ctx context.Context, c *conn, who caller) {
 		c.close(SignedOut, "signed out")
 	case "end":
 		c.close(1000, "")
+	case "fleet access changed":
+		c.close(FleetAccessChanged, "fleet access changed")
 	case "rate":
 		c.close(1008, "too many frames")
 	case "panic":
@@ -495,8 +556,8 @@ func (x *session) pump(ctx context.Context) string {
 		if (resync || e != nil && e.Kind == "settings.changed") && !x.frontDoorLive(ctx) {
 			return "signed out"
 		}
-		if resync || e != nil && e.Kind == "settings.changed" {
-			x.anonymousReaderLive(ctx)
+		if (resync || e != nil && e.Kind == "settings.changed") && x.anonymousReaderLive(ctx) {
+			return "fleet access changed"
 		}
 		// Events were lost, a revocation among them maybe: the session is read again.
 		if revocable && resync && !x.live(ctx) {

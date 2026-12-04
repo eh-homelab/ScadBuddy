@@ -11,7 +11,14 @@ from pydantic import BaseModel
 from temporalio import workflow
 
 with workflow.unsafe.imports_passed_through():
-    from scadbuddy.render.job_models import BomEntry, Job, OutputRecord, PipelineOutput, StepInfo
+    from scadbuddy.render.job_models import (
+        PLATE_WRITER,
+        BomEntry,
+        Job,
+        OutputRecord,
+        PipelineOutput,
+        StepInfo,
+    )
     from scadbuddy.render.schema import ParamValue
     from scadbuddy.template import Blob, Part
     from scadbuddy.workflows.arrange import GOALS
@@ -34,6 +41,11 @@ with workflow.unsafe.imports_passed_through():
 
 if TYPE_CHECKING:
     from scadbuddy.workflows.pipelines import TemplatePipeline
+
+#: #9663: `ctx.render`'s piece key names the `PLATE_WRITER`, so a piece written before a
+#: template plate was split into its objects is rendered again. The in-process worker is
+#: unversioned: a run recorded without the marker keeps its old keys.
+PLATE_WRITER_PATCH = "plate-writer-9663"
 
 #: `ctx.output`'s text `files`, all of them together (#899). They travel inline in the
 #: workflow history, so they are held to the template-activity result's cap; anything
@@ -74,13 +86,15 @@ class Ctx:
         # so the piece is this job's own: its blob directory and workflow (#642).
         scope = f"job:{job.id}" if job.model_version is None else None
         version = job.model_version if job.model_version is not None else scope
+        # A run recorded before the writer was in the key replays with its old key.
+        writer = PLATE_WRITER if workflow.patched(PLATE_WRITER_PATCH) else 0
         req = PieceRequest(
             slug=job.slug,
             revision=job.model_version,
             scope=scope,
             file=file,
             params=dict(params),
-            piece_key=piece_key(job.slug, version, file, params),
+            piece_key=piece_key(job.slug, version, file, params, writer=writer),
         )
         outcome = await self._host.piece(req)
         if outcome.result is None:

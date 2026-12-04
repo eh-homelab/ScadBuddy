@@ -184,27 +184,53 @@ export function readRotations(options: { after?: string; limit?: number } = {}, 
 /** Who a continue tells: every live session, one machine's, or one session. */
 export type ContinueTarget = { all: true } | { machine_id: string } | { session_id: string }
 
-/** A session the continue told, and the seq of the message it was sent. */
-export interface ContinueTold {
-  session_id: string
-  seq: number
+/**
+ * A continue's options: with `seenSince`, only the sessions last seen at or after it are told;
+ * with `text`, the sessions get it in place of the fleet's default message.
+ */
+export interface ContinueOptions {
+  seenSince?: Date
+  text?: string
+  signal?: AbortSignal
+}
+
+/** A started continue: core's workflow that sends it, and how many live sessions it tells. */
+export interface ContinueStarted {
+  workflow_id: string
+  sessions: number
+}
+
+/** How long a continue may take to answer before the page gives up: core answers at once (#9633). */
+export const CONTINUE_TIMEOUT_MS = 20_000
+
+/** A continue the page stopped waiting for after {@link CONTINUE_TIMEOUT_MS}. */
+export class FleetContinueTimeoutError extends Error {
+  constructor() {
+    super('The fleet did not answer in time. The message may still go out.')
+    this.name = 'FleetContinueTimeoutError'
+  }
 }
 
 /**
- * `POST /api/continue`: the fleet tells the target's live sessions its fixed continue
- * message; the request carries the target only, never text. An empty `told` is an answer:
- * no session of the target was live. The refusals are {@link FleetContinueTooSoonError}
- * (once a minute per target), {@link FleetUnknownTargetError} (a 404 the fleet server
- * answers), and {@link FleetAbsentError} where the host does not route the path, as for the
- * reads; anything else is a {@link FleetReadError}.
+ * `POST /api/continue`: the fleet starts telling the target's live sessions its fixed continue
+ * message (or `text`), and answers at once with how many it tells; the request carries the
+ * target, `seen_since` and `text` only. `sessions` 0 is an answer: no session of the target was live. The refusals are
+ * {@link FleetContinueTooSoonError} (once a minute per target), {@link FleetUnknownTargetError}
+ * (a 404 the fleet server answers), and {@link FleetAbsentError} where the host does not route
+ * the path, as for the reads; no answer in {@link CONTINUE_TIMEOUT_MS} is a
+ * {@link FleetContinueTimeoutError}; anything else is a {@link FleetReadError}.
  */
-export async function continueFleet(target: ContinueTarget, signal?: AbortSignal): Promise<ContinueTold[]> {
+export async function continueFleet(target: ContinueTarget, { seenSince, text, signal }: ContinueOptions = {}): Promise<ContinueStarted> {
+  const timeout = AbortSignal.timeout(CONTINUE_TIMEOUT_MS)
   const response = await fetch('/fleet/api/continue', {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', [REQUEST_HEADER]: '1' },
-    body: JSON.stringify(target),
+    body: JSON.stringify({ ...target, ...(seenSince && { seen_since: seenSince.toISOString() }), ...(text !== undefined && { text }) }),
     redirect: 'manual',
-    signal,
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  }).catch((cause: unknown) => {
+    if (timeout.aborted && !signal?.aborted) throw new FleetContinueTimeoutError()
+    throw cause
   })
   // The fleet server's own refusals are JSON; a host without the route answers anything else.
   if (response.type === 'opaqueredirect' || ((response.ok || response.status === 404 || response.status === 405) && !isJson(response))) throw new FleetAbsentError()
@@ -217,8 +243,11 @@ export async function continueFleet(target: ContinueTarget, signal?: AbortSignal
   }
   if (response.status === 404) throw new FleetUnknownTargetError(field(body, 'detail') ?? 'no machine or session has that id')
   if (!response.ok) throw new FleetReadError(response.status, field(body, 'detail') ?? `HTTP ${response.status}`)
-  const told = typeof body === 'object' && body !== null && 'told' in body && Array.isArray(body.told) ? (body.told as ContinueTold[]) : []
-  return told
+  const record = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {}
+  return {
+    workflow_id: typeof record.workflow_id === 'string' ? record.workflow_id : '',
+    sessions: typeof record.sessions === 'number' && Number.isFinite(record.sessions) ? record.sessions : 0,
+  }
 }
 
 /** The most characters a session's summary holds, after it is trimmed (core's `SummaryMax`). */

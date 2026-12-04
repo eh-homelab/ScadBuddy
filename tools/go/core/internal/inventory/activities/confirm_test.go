@@ -227,6 +227,30 @@ func TestOneBadLineConfirmsNothing(t *testing.T) {
 	}
 }
 
+// #9277: a line with its own received_at receives its units, spools included, and its lot
+// on that day; a line with none is received when the confirm runs.
+func TestALineIsReceivedOnItsDate(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Acme")
+	tool := item(f, "tool", "Scraper")
+	white := spoolType(f, "PLA-WHT", "White", 1000)
+	paper := item(f, "general_consumable", "A4 ream")
+	invoice := untaxed(f, sid,
+		map[string]any{"description": "Scraper", "quantity": 2, "unit_price": "5", "item_id": tool, "received_at": "2026-10-15"},
+		map[string]any{"description": "PLA white", "quantity": 1, "unit_price": "20", "item_id": white, "received_at": "2026-10-16"},
+		map[string]any{"description": "Paper", "quantity": 1, "unit_price": "4", "item_id": paper, "received_at": "2026-10-17"},
+		map[string]any{"description": "Scraper", "quantity": 1, "unit_price": "5", "item_id": tool})
+	lines := linesOf(confirmInvoice(f, id(invoice)))
+	same(t, receivedOn(f, id(lines[0])), "2026-10-15", "2026-10-15")
+	same(t, receivedOn(f, id(lines[1])), "2026-10-16")
+	same(t, receivedOn(f, id(lines[2])), "2026-10-17")
+	var today string
+	if err := f.pool.QueryRow(context.Background(), `SELECT (now() AT TIME ZONE 'UTC')::date::text`).Scan(&today); err != nil {
+		t.Fatal(err)
+	}
+	same(t, receivedOn(f, id(lines[3])), today)
+}
+
 // 10 billed and 11 received: each unit costs allocated_cost / 11, and the line shows one
 // free unit; 10 billed and 9 received costs allocated_cost / 9; a filament line spreads the
 // same rule over its spools' grams.
@@ -1084,12 +1108,13 @@ func pricePoint(f *fixture, line map[string]any) map[string]any {
 	return rows[0]
 }
 
-// typeCost is the type's cost per kg and its price book row's, "<nil>" for none.
+// typeCost is the type's cost per kg and the price book row it names (filament_id), "<nil>"
+// for none.
 func typeCost(f *fixture, typeID string) (string, string) {
 	f.t.Helper()
 	var cost, book *string
-	if err := f.pool.QueryRow(context.Background(), `SELECT t.cost_per_kg::text, b.cost_per_kg::text FROM filament_spool_types t
-		LEFT JOIN filaments b ON b.id = t.filament_id WHERE t.id = $1::uuid`, typeID).Scan(&cost, &book); err != nil {
+	if err := f.pool.QueryRow(context.Background(), `SELECT cost_per_kg::text, filament_id FROM filament_spool_types
+		WHERE id = $1::uuid`, typeID).Scan(&cost, &book); err != nil {
 		f.t.Fatal(err)
 	}
 	text := func(s *string) string {
@@ -1099,6 +1124,18 @@ func typeCost(f *fixture, typeID string) (string, string) {
 		return *s
 	}
 	return text(cost), text(book)
+}
+
+// bookRow inserts a price book row of the identity (material, colour; no subtype or brand,
+// opaque) at cost 30 and answers its id.
+func bookRow(f *fixture, material, colour string) string {
+	f.t.Helper()
+	var id string
+	if err := f.pool.QueryRow(context.Background(), `INSERT INTO filaments (material, colour, cost_per_kg, cost_source)
+		VALUES ($1, $2, 30, 'import') RETURNING id`, material, colour).Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
 }
 
 // giftInvoice is a bought spool line, a free spool of another type, a free ream of paper
@@ -1140,11 +1177,13 @@ func TestAZeroCostLineNeedsItsValues(t *testing.T) {
 }
 
 // With its values a $0 line's price point is the offer value, its type takes the person's
-// cost per kg (with its price book row), and its stock keeps cost 0. The bought line
+// cost per kg and names the price book row of its identity, else none, and its stock keeps
+// cost 0. Go writes no price book row: the price book import prices it. The bought line
 // confirms as before.
 func TestAZeroCostLineConfirmsWithItsValues(t *testing.T) {
 	f := newFixture(t)
 	invoice, white, gift := giftInvoice(f)
+	book := bookRow(f, "pla pla-gld", "#ff0000")
 	done := linesOf(f.call("inventory.InvoiceConfirm", 200, p("invoice_id", id(invoice)),
 		zeroBody(zeroCost(2, 1250, "25.5"), zeroCost(3, 499, ""), zeroCost(4, 2000, "20"))))
 	want := []string{"20.0000", "12.5000", "4.9900", "20.0000"}
@@ -1156,11 +1195,15 @@ func TestAZeroCostLineConfirmsWithItsValues(t *testing.T) {
 			t.Fatalf("line %d: %v", i+1, l)
 		}
 	}
-	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "25.5000" {
-		t.Fatalf("type %s, book %s", cost, book)
+	if cost, linked := typeCost(f, gift); cost != "25.5000" || linked != book {
+		t.Fatalf("type %s, book %s", cost, linked)
 	}
-	if cost, book := typeCost(f, str(done[3]["item_id"])); cost != "20.0000" || book != "20.0000" {
-		t.Fatalf("new type %s, book %s", cost, book)
+	if cost, linked := typeCost(f, str(done[3]["item_id"])); cost != "20.0000" || linked != "<nil>" {
+		t.Fatalf("new type %s, book %s", cost, linked)
+	}
+	if rows := jsonRows(f, `SELECT jsonb_build_object('cost', cost_per_kg::text, 'touched', updated_at > created_at)
+		FROM filaments`); len(rows) != 1 || rows[0]["cost"] != "30.0000" || rows[0]["touched"] != false {
+		t.Fatalf("%v", rows)
 	}
 	if cost, _ := typeCost(f, white); cost != "<nil>" {
 		t.Fatalf("a bought line's type took a cost: %s", cost)

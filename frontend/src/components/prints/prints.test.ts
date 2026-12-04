@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { prints } from '../../mocks/fixtures'
 import type { ScadBuddyJob } from '../../api/types'
-import { coverSlides, scadbuddyJobPath } from './prints'
+import { coverSlides, lanPrintsActivityPath, scadbuddyJobPath } from './prints'
 
 describe('coverSlides (#2355)', () => {
   it('opens the cover whole, not the card’s small copy of it', () => {
@@ -44,5 +44,12 @@ describe('scadbuddyJobPath (#3743)', () => {
     expect(
       scadbuddyJobPath(job({ subject: 'library:1630', output_id: null, slug: null, library_file_id: 1630 })),
     ).toBe('/library?file=1630')
+  })
+})
+
+describe('lanPrintsActivityPath', () => {
+  it('lists every such print, not only the last seven days', () => {
+    const params = new URLSearchParams(lanPrintsActivityPath('name-keychain').split('?')[1])
+    expect(Object.fromEntries(params)).toEqual({ kind: 'print_auto_import', subject: 'model:name-keychain', from: 'now-5y' })
   })
 })

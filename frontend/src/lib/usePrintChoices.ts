@@ -396,6 +396,8 @@ export function usePrintChoices(
     advanced,
     changeNozzles,
     setSide,
+    /** #9740 — every side chosen by hand at once: Print again's recorded ones. */
+    setSides,
     changeQuality,
     setBedType,
     setOverride,

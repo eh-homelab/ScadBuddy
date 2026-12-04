@@ -325,7 +325,7 @@ describe("a package's MCP servers: their switch and their names (#4757)", () => 
     expect(known).toMatchObject({ name: 'plugin_notes_local', unlisted: true })
     await expect(known!.connect()).rejects.toThrow(/switched off/)
     expect(await known!.refusal!('mcp__plugin_notes_local__look')).toBe(
-      'mcp__plugin_notes_local__look is disabled in Settings → Tools & plugins; the user can turn it back on there',
+      'mcp__plugin_notes_local__look is disabled in Settings › Tools & plugins; the user can turn it back on there',
     )
     expect(problems).toEqual([])
     // On by default.
@@ -373,10 +373,10 @@ describe("a package's MCP servers: their switch and their names (#4757)", () => 
     })
     expect(await env(TURN_TOOL_TIER_ACTIVITY).run(activities[TURN_TOOL_TIER_ACTIVITY]!, { tool: 'plugin_notes_local__wipe', input: {} })).toMatchObject({
       tier: 'write',
-      refused: 'mcp__plugin_notes_local__wipe is disabled in Settings → Tools & plugins; the user can turn it back on there',
+      refused: 'mcp__plugin_notes_local__wipe is disabled in Settings › Tools & plugins; the user can turn it back on there',
     })
     await expect(env('turn:plugin_notes_local__wipe').run(turnToolActivity(deps), {})).rejects.toThrow(
-      'mcp__plugin_notes_local__wipe is disabled in Settings → Tools & plugins; the user can turn it back on there',
+      'mcp__plugin_notes_local__wipe is disabled in Settings › Tools & plugins; the user can turn it back on there',
     )
     expect(await env('turn:plugin_notes_local__look').run(turnToolActivity(deps), {})).toBe('look')
     expect(calls).toEqual(['look'])

@@ -33,7 +33,7 @@ def model(client: TestClient, model: str) -> str:
     return model
 
 
-ADVANCED = {"workflow_id", "run_id", "traceparent", "source", "source_id", "facets"}
+ADVANCED = {"workflow_id", "run_id", "traceparent", "source"}
 
 
 def ids(page: dict[str, object]) -> list[str]:
@@ -135,6 +135,40 @@ def test_facets_from_data(client: TestClient, seed_activity: SeedActivity) -> No
     assert body["statuses"] == ["queued", "running", "waiting", "succeeded", "failed", "cancelled"]
     later = client.get("/api/v1/activity/facets", params={"since": "2999-01-01T00:00:00Z"}).json()
     assert later["principals"] == []
+
+
+def test_facets_until_counts_only_rows_created_before_it(
+    client: TestClient, seed_activity: SeedActivity
+) -> None:
+    seed_activity(id="render:a", principal="token:t1")
+    before = client.get(
+        "/api/v1/activity/facets",
+        params={"since": "2000-01-01T00:00:00Z", "until": "2000-06-01T00:00:00Z"},
+    )
+    assert before.status_code == 200
+    assert before.json()["principals"] == []
+    after = client.get("/api/v1/activity/facets", params={"until": "2999-01-01T00:00:00Z"}).json()
+    assert {"value": "token:t1", "count": 1, "label": None} in after["principals"]
+
+
+def test_facets_until_is_exclusive(
+    client: TestClient, seed_activity: SeedActivity, activity_index: ActivityIndex
+) -> None:
+    """#9624: a row created just before ``until`` counts; one created at it does not."""
+    seed_activity(id="render:early", principal="token:early")
+    seed_activity(id="render:edge", principal="token:edge")
+    with activity_index.pool.connection() as conn:
+        conn.execute(
+            "UPDATE activity SET created_at = CASE id"
+            " WHEN 'render:early' THEN '2026-06-01T11:59:59.999999Z'::timestamptz"
+            " ELSE '2026-06-01T12:00:00Z'::timestamptz END"
+            " WHERE id IN ('render:early', 'render:edge')"
+        )
+    body = client.get(
+        "/api/v1/activity/facets",
+        params={"since": "2026-05-01T00:00:00Z", "until": "2026-06-01T12:00:00Z"},
+    ).json()
+    assert body["principals"] == [{"value": "token:early", "count": 1, "label": None}]
 
 
 def test_the_printer_facet_offers_the_registry_by_name(
@@ -349,7 +383,8 @@ def test_an_output_whose_meta_could_not_be_read_is_asked_again() -> None:
 
 
 def test_the_facets_say_how_much_of_a_name_a_chip_shows(client: TestClient) -> None:
-    """#4003: the chips clip a project's name as the titles do, by the server's count."""
+    """#4003: the query box's completion labels clip a project's name as the titles do, by
+    the server's count."""
     body = client.get("/api/v1/activity/facets").json()
     assert body["subject_name_chars"] == TITLE_NAME_CHARS
 
@@ -367,8 +402,9 @@ def test_detail_simple_and_advanced(client: TestClient, seed_activity: SeedActiv
         detail={"request": {"w": 1}, "stage": "split"},
     )
     simple = client.get("/api/v1/activity/render:a").json()
-    for hidden in ("workflow_id", "run_id", "traceparent", "source", "source_id", "facets"):
+    for hidden in ("workflow_id", "run_id", "traceparent", "source"):
         assert hidden not in simple["row"], hidden
+    assert simple["row"]["source_id"] == "a"
     assert simple["detail"] == {"stage": "split"}
     assert simple["links"] == [{"rel": "job", "label": "Render", "href": "/api/v1/jobs/a"}]
     advanced = client.get("/api/v1/activity/render:a", params={"advanced": "1"}).json()
@@ -425,11 +461,21 @@ def test_a_nul_byte_is_a_400_problem(client: TestClient, seed_activity: SeedActi
 def test_advanced_fields_only_with_advanced(
     client: TestClient, seed_activity: SeedActivity
 ) -> None:
-    seed_activity(id="render:a", workflow_id="render-x", detail={"request": {"w": 1}})
+    seed_activity(
+        id="render:a",
+        workflow_id="render-x",
+        source_id="a",
+        facets={"slug": "box"},
+        detail={"request": {"w": 1}},
+    )
     seed_activity(id="render:b", parent_id="render:a", workflow_id="render-y")
-    for item in client.get("/api/v1/activity").json()["items"]:
+    items = client.get("/api/v1/activity").json()["items"]
+    for item in items:
         assert not ADVANCED & item.keys(), item
         assert "request" not in item["detail"]
+    # The renderers read a row's record and facets in Simple mode too.
+    simple = next(r for r in items if r["id"] == "render:a")
+    assert (simple["source_id"], simple["facets"]) == ("a", {"slug": "box"})
     children = client.get("/api/v1/activity/render:a").json()["children"]
     assert [c["id"] for c in children] == ["render:b"]
     assert not ADVANCED & children[0].keys()

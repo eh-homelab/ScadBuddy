@@ -136,6 +136,26 @@ describe('usePrinterAms (#8948)', () => {
     expect(seen).not.toContain('stale')
   })
 
+  it('builds a write on the newest view that landed (#9507)', async () => {
+    setLanLinked(H2C)
+    const { result } = renderHook(() => usePrinterAms(H2C))
+    await waitFor(() => expect(result.current.read.state).toBe('ready'))
+    const base = await api.printerAms(H2C)
+    server.use(http.get(AMS_PATH(H2C), () => HttpResponse.json({ ...base, name: 'read during the write' })))
+    act(() => result.current.refresh())
+    await waitFor(() => expect(result.current.read.state === 'ready' && result.current.read.view.name).toBe('read during the write'))
+
+    let builtOn: string | undefined
+    act(() =>
+      result.current.wrote((latest) => {
+        builtOn = latest?.name
+        return { ...base, ...latest, name: 'configured' }
+      }),
+    )
+    expect(builtOn).toBe('read during the write')
+    expect(result.current.read.state === 'ready' && result.current.read.view.name).toBe('configured')
+  })
+
   it('lands an older read that answers first, then the newer one', async () => {
     setLanLinked(H2C)
     const base = await api.printerAms(H2C)

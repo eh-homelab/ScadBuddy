@@ -7,7 +7,7 @@ import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
 import { ServiceCredentials } from './ServiceCredentials'
 
-// #4975 phase 4 — Settings → System → Service credentials, against src/mocks/features/serviceCredentials.ts.
+// #4975 phase 4 — Settings › Access & security › Service credentials, against src/mocks/features/serviceCredentials.ts.
 
 describe('ServiceCredentials', () => {
   it('lists each service’s credentials, never a secret', async () => {

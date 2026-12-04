@@ -76,7 +76,7 @@ const CALLS: Record<string, Record<string, unknown>[]> = {
   price_sheet: [{ supplier_id: SUPPLIER }],
   invoice_list: [{}],
   invoice_get: [{ invoice_id: INVOICE }],
-  invoice_candidates: [{ invoice_id: INVOICE }],
+  invoice_candidates: [{ invoice_id: INVOICE }, { invoice_id: INVOICE, new_lines: [{ description: 'Hooks' }] }],
   invoice_upsert: [{ fields: { supplier_id: SUPPLIER } }, { invoice_id: INVOICE, fields: { note: 'n' }, lines: [] }],
   invoice_confirm: [{ invoice_id: INVOICE }],
   invoice_amend: [{ invoice_id: INVOICE, subtotal: '10' }],
@@ -264,6 +264,19 @@ describe('purchasing tools', () => {
       const answer = firstText(await tool(name).execute({ invoice_id: INVOICE }, ctx())) as { lines: { adopt: Record<string, unknown>[] }[] }
       expect(answer.lines[0]!.adopt[0], name).toMatchObject({ spool_id: SPOOL, spool_ui_path: `/filament/spools/${SPOOL}` })
     }
+  })
+
+  it('reads the candidates of an amend\'s new lines with a POST of the lines (#9277)', async () => {
+    let sent: unknown = null
+    server.use(
+      http.post(`${INV}/invoices/${INVOICE}/candidates`, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json({ candidates: [{ position: 3, items: [], adopt: [] }] })
+      }),
+    )
+    const answer = firstText(await tool('invoice_candidates').execute({ invoice_id: INVOICE, new_lines: [{ description: 'Hooks', item_id: ITEM }] }, ctx())) as { candidates: { position: number }[] }
+    expect(sent).toEqual({ lines: [{ description: 'Hooks', item_id: ITEM }] })
+    expect(answer.candidates[0]!.position).toBe(3)
   })
 
   it('never lets the model set the import link (#6267)', async () => {

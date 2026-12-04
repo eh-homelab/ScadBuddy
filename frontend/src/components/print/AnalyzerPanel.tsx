@@ -94,12 +94,10 @@ interface ItemProps {
   decisions: { available: boolean; reason: string | null }
   target: AnalysisTarget | undefined
   request: AnalysisRequest | null
-  /** #9476 — false where the print applies no fixes: none is offered. */
-  fixesApply: boolean
   onChanged: () => void
 }
 
-function DiagnosticItem({ diagnostic, scopes, decisions, target, request, fixesApply, onChanged }: ItemProps) {
+function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChanged }: ItemProps) {
   const [suppressing, setSuppressing] = useState(false)
   const [previewing, setPreviewing] = useState<string | null>(null)
   const applied = diagnostic.decision
@@ -107,7 +105,7 @@ function DiagnosticItem({ diagnostic, scopes, decisions, target, request, fixesA
     applied?.decision.kind === 'accept'
       ? diagnostic.fixes?.find((row) => row.id === applied.decision.fix_id)
       : undefined
-  const fixes = !fixesApply || diagnostic.status === 'accepted' ? [] : (diagnostic.fixes ?? [])
+  const fixes = diagnostic.status === 'accepted' ? [] : (diagnostic.fixes ?? [])
   const previewed = fixes.find((row) => row.id === previewing)
   /** A preview changes nothing, so it needs no decisions store; only Apply does. */
   const canPreview = target !== undefined && request !== null && fixes.length > 0
@@ -303,11 +301,11 @@ interface Props {
    */
   onAcceptedFixes?: (decisionIds: string[] | null) => void
   /**
-   * #9476 — false for a print whose server route applies no accepted fixes (a batch
-   * step's Queue all, #9479): no fix is offered, and the accepted ones are said not to
-   * go with it.
+   * #9545 — set when the print goes as its quote, with the quote's accepted fixes and not
+   * the ones listed here: the number of fixes the quote holds. The line under the findings
+   * says so instead of "goes with this print".
    */
-  fixesApply?: boolean
+  asQuoted?: number
 }
 
 /**
@@ -321,7 +319,7 @@ export function AnalyzerPanel({
   allPlates = false,
   children,
   onAcceptedFixes,
-  fixesApply = true,
+  asQuoted,
 }: Props) {
   const { report, error, checking, reload } = useAnalysis(target, request)
   const acceptedKey = report
@@ -385,7 +383,6 @@ export function AnalyzerPanel({
                 decisions={{ available: decidable, reason: report?.decisions_reason ?? null }}
                 target={target}
                 request={request}
-                fixesApply={fixesApply}
                 onChanged={reload}
               />
             ))}
@@ -393,13 +390,15 @@ export function AnalyzerPanel({
         </>
       )}
 
-      {accepted > 0 && (
+      {(accepted > 0 || (asQuoted ?? 0) > 0) && (
         // backend/scadbuddy/analyzers/apply.py: a print that names its accepted fixes is
         // checked against them again and sends them with it.
         <p data-testid="accepted-changes" className="mt-1.5 text-[12px] text-faint">
-          {fixesApply
+          {asQuoted === undefined
             ? `${accepted} accepted ${accepted === 1 ? 'change goes' : 'changes go'} with this print.`
-            : `${accepted} accepted ${accepted === 1 ? 'change does' : 'changes do'} not go with this print: it applies no analyzer fixes.`}
+            : asQuoted === 0
+              ? 'This print goes as quoted, without these accepted changes.'
+              : `This print goes as quoted, with its quote’s ${asQuoted} accepted ${asQuoted === 1 ? 'change' : 'changes'}, not these.`}
         </p>
       )}
 

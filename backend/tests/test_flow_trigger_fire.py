@@ -59,7 +59,7 @@ async def test_an_attempt_refused_its_start_settles_with_the_reason_and_starts_n
     is settled `skipped` with the store's reason, and no grant is seeded nor run started."""
     started: list[str] = []
 
-    async def no_problems(*args: Any) -> list[Any]:
+    async def no_problems(*args: Any, **kwargs: Any) -> list[Any]:
         return []
 
     async def not_running(*args: Any) -> None:
@@ -109,7 +109,7 @@ async def test_a_checker_that_did_not_answer_raises_so_the_fire_is_tried_again(
     """#6123: a checker whose worker died says nothing about the script, so the attempt
     raises (the activity's retry tries again) and never settles "no longer type-checks"."""
 
-    async def unavailable(*args: Any) -> list[Any]:
+    async def unavailable(*args: Any, **kwargs: Any) -> list[Any]:
         raise CheckerUnavailableError
 
     async def get_definition(definition_id: str) -> Any:
@@ -126,3 +126,48 @@ async def test_a_checker_that_did_not_answer_raises_so_the_fire_is_tried_again(
     )
     with pytest.raises(CheckerUnavailableError):
         await fires._decide(found.id, "fire-1", "run-1", None)
+
+
+async def test_a_stored_version_with_a_literal_prompt_schema_still_fires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A registered version is checked as stored, as `api/flows.py` starts one: a literal
+    `prompt` schema that a new registration would refuse is left to the call, so the fire
+    goes past the type check instead of settling "no longer type-checks"."""
+    checked: list[bool] = []
+
+    async def literal_prompt_refused(
+        script: str, inputs_schema: Any = None, *, stored: bool = False
+    ) -> list[Any]:
+        checked.append(stored)
+        if stored:
+            return []
+        return [SimpleNamespace(message="prompt's schema: required names 'dry', a boolean")]
+
+    async def not_running(*args: Any) -> None:
+        return None
+
+    async def get_definition(definition_id: str) -> Any:
+        return SimpleNamespace(script="", inputs_schema={}, deleted_at=None, archived_at=None)
+
+    async def tool_tiers() -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(fire_module, "check_script", literal_prompt_refused)
+    monkeypatch.setattr(fire_module, "resolve_inputs", lambda schema, inputs: {})
+    monkeypatch.setattr(fire_module, "execution_status", not_running)
+    flows = SimpleNamespace(
+        definitions=SimpleNamespace(get=get_definition),
+        client=object(),
+        agent_tools=SimpleNamespace(tool_tiers=tool_tiers),
+    )
+    found = trigger()
+    # The store refuses the start, so the attempt ends just past the check it is about.
+    fires = TriggerFires(
+        FakeStore(found, "expired"),  # type: ignore[arg-type]
+        lambda: flows,  # type: ignore[arg-type,return-value]
+        client=object(),  # type: ignore[arg-type]
+        task_queue="library",
+    )
+    assert await fires._decide(found.id, "fire-1", "run-1", None) == ("skipped", "expired")
+    assert checked == [True]

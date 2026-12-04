@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { AttachmentRefsSchema } from '../attachments/store.js'
 import { SessionBrowserInput } from './browserOptions.js'
 import { PROTOCOL_VERSION } from './protocol.js'
+import { TagScanRefsSchema } from './tagScans.js'
 
 // The panel → server half of the assistant panel's wire protocol, version 1,
 // as the agent's chat socket (routes/chat.ts) accepts it. The contract is the
@@ -58,6 +59,8 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
      * sends, are refused with STALE_TAB_IMAGES (#1959).
      */
     images: AttachmentRefsSchema.optional(),
+    /** Tag scans the person attached (#7905): tag read ids, which the model reads with filament_tag_reads (tagScans.ts). */
+    tagScans: TagScanRefsSchema.optional(),
     /** The new session's browser options (#7027); used only when the message starts a session (no `sessionId`). */
     browser: SessionBrowserInput.optional(),
   }),

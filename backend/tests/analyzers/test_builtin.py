@@ -24,9 +24,16 @@ from scadbuddy.analyzers.model import Analyzer, AnalyzerDiagnostic
 from scadbuddy.analyzers.runner import run_checks
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan, SlotNeed, SpoolOption
 from scadbuddy.bambuddy.models import SlotChoice
+from scadbuddy.bambuddy.prime_tower import slice_no_sparse
 from scadbuddy.bambuddy.prime_tower_choice import PrimeTowerChoice
-from scadbuddy.render.bambu3mf import PlateParts, layout_of, single_plate, write_plates_3mf
-from scadbuddy.render.plate import plate_for
+from scadbuddy.render.bambu3mf import (
+    PlateParts,
+    layout_of,
+    replate_3mf,
+    single_plate,
+    write_plates_3mf,
+)
+from scadbuddy.render.plate import PlateFitError, plate_for
 from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import (
     basic_slot,
@@ -41,6 +48,7 @@ from tests.analyzers.conftest import (
     tee,
     touching_cubes,
 )
+from tests.bambuddy.test_towers import _painted
 from tests.test_bambu3mf import _restated
 
 
@@ -341,15 +349,21 @@ def _four_filaments(path: Path) -> Path:
 TWO_COLOURS = output(size=(300, 265, 4), colours=["#FF0000", "#00FF00"])
 
 
-def test_an_author_file_sizes_the_tower_from_every_filament_it_lists(tmp_path: Path) -> None:
-    """#6770: the send sizes an author's tower from every `filament_colour` the file
-    lists (`send.file_tower`), so plate fit does too."""
+def test_an_author_file_sizes_the_tower_from_the_plates_own_filaments(tmp_path: Path) -> None:
+    """#6770, #8237: the send sizes an author's tower from the filaments the plate prints
+    with (`send.plate_filaments`), else from every `filament_colour` the file lists
+    (`send.file_tower`), so plate fit does too. A painted plate's filaments cannot be
+    read, so it is judged with every filament the file lists."""
     written = _four_filaments(tmp_path / "four.3mf")
     author = tmp_path / "author.3mf"
     author.write_bytes(_restated(written.read_bytes(), print_settings_id=["0.20mm Standard"]))
     assert layout_of(author.read_bytes()) == "author"
     assert _run(PLATE_FIT, output=TWO_COLOURS) == []
-    [found] = _run(PLATE_FIT, output=TWO_COLOURS, model_3mf=author)
+    assert _run(PLATE_FIT, output=TWO_COLOURS, model_3mf=author) == []
+    painted = tmp_path / "painted.3mf"
+    painted.write_bytes(_painted(author.read_bytes()))
+    assert layout_of(painted.read_bytes()) == "author"
+    [found] = _run(PLATE_FIT, output=TWO_COLOURS, model_3mf=painted)
     assert any(e.label == "placement" for e in found.evidence)
 
 
@@ -359,6 +373,104 @@ def test_a_scadbuddy_file_sizes_the_tower_from_its_colours(tmp_path: Path) -> No
     written = _four_filaments(tmp_path / "four.3mf")
     assert layout_of(written.read_bytes()) == "scadbuddy"
     assert _run(PLATE_FIT, output=TWO_COLOURS, model_3mf=written) == []
+
+
+def test_no_sparse_layers_is_read_from_the_print_not_the_file(tmp_path: Path) -> None:
+    """The slice's process preset replaces the file's "No sparse layers" (every BBL
+    preset states "0"; preview slice 576, prod, 2026-12-02), so a file that states "1"
+    with objects taller than the H2C's gantry rod clearance, and too deep to leave the
+    tower a spot out of their Y band, fits. A print that asks for the option does not,
+    whoever laid the file out."""
+    h2c = plate_for("H2C")
+    written = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [single_plate([part(cube_of(100, 300, 50.4)), part(cube_of(2, 2, 2), "#00FF00", 2)])],
+        ["#FF0000", "#00FF00"],
+        written,
+        thumbnails=None,
+        plate=h2c,
+    )
+    scadbuddy = tmp_path / "scadbuddy.3mf"
+    scadbuddy.write_bytes(_restated(written.read_bytes(), wipe_tower_no_sparse_layers=["1"]))
+    author = tmp_path / "author.3mf"
+    author.write_bytes(
+        _restated(
+            written.read_bytes(),
+            wipe_tower_no_sparse_layers=["1"],
+            print_settings_id=["0.20mm Standard"],
+        )
+    )
+    deep = output(size=(100, 300, 50.4), colours=["#FF0000", "#00FF00"])
+    asked = AnalysisRequest(prime_tower=PrimeTowerChoice(enabled=True, no_sparse_layers=True))
+    for path in (scadbuddy, author):
+        assert _run(PLATE_FIT, output=deep, model_3mf=path, plate=h2c) == []
+        [found] = _run(PLATE_FIT, output=deep, model_3mf=path, plate=h2c, request=asked)
+        assert "gantry rod" in str({e.label: e.value for e in found.evidence}["placement"])
+
+
+def test_no_sparse_layers_is_read_from_the_template_as_the_send_reads_it(tmp_path: Path) -> None:
+    """A template whose ``print_settings`` state "No sparse layers" (the bundled
+    name-keychain's) slices with it, so the send lays the copy out with the keep-out and
+    rod band and refuses a plate that leaves the tower no room. Plate fit reads the same
+    layers (`prime_tower.slice_no_sparse`): the template's, then the print's choice, then
+    its process overrides."""
+    h2c = plate_for("H2C")
+    written = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [single_plate([part(cube_of(100, 300, 50.4)), part(cube_of(2, 2, 2), "#00FF00", 2)])],
+        ["#FF0000", "#00FF00"],
+        written,
+        thumbnails=None,
+        plate=h2c,
+    )
+    deep = output(size=(100, 300, 50.4), colours=["#FF0000", "#00FF00"])
+    template = {"wipe_tower_no_sparse_layers": "1"}
+
+    def send(request: AnalysisRequest, settings: dict[str, str]) -> None:
+        replate_3mf(written.read_bytes(), h2c, no_sparse_layers=slice_no_sparse(request, settings))
+
+    [found] = _run(PLATE_FIT, output=deep, model_3mf=written, plate=h2c, print_settings=template)
+    assert "gantry rod" in str({e.label: e.value for e in found.evidence}["placement"])
+    with pytest.raises(PlateFitError, match="gantry rod"):
+        send(AnalysisRequest(), template)
+
+    # With no template setting, both pass.
+    assert _run(PLATE_FIT, output=deep, model_3mf=written, plate=h2c) == []
+    send(AnalysisRequest(), {})
+
+    # The run's own process override wins over the template's, for both.
+    off = AnalysisRequest(process_overrides={"wipe_tower_no_sparse_layers": "0"})
+    fits = _run(
+        PLATE_FIT, output=deep, model_3mf=written, plate=h2c, request=off, print_settings=template
+    )
+    assert fits == []
+    send(off, template)
+
+
+def test_plate_fit_sizes_the_tower_with_the_side_scrape_as_the_print_check_does() -> None:
+    """#9639: the print check grows the tower by its side scrape
+    (`tower_check.chosen_tower`; ``prime_tower_side_scrape_margin`` in
+    ``src/libslic3r/GCode/WipeTower.cpp`` at v02.09.02.62), so plate fit does too. A
+    300 x 268 mm two-colour model on the H2C leaves the tower room with the scrape off,
+    and not with a 10.2 mm scrape, whether the print's overrides or the template's
+    ``print_settings`` turn it on."""
+    h2c = plate_for("H2C")
+    wide = output(size=(300, 268, 4), colours=["#FF0000", "#00FF00"])
+    scrape = {
+        "prime_tower_side_scrape": "1",
+        "prime_tower_side_scrape_wall_gap": "0.2",
+        "prime_tower_side_scrape_length": "10",
+    }
+    assert _run(PLATE_FIT, output=wide, plate=h2c) == []
+    [found] = _run(
+        PLATE_FIT, output=wide, plate=h2c, request=AnalysisRequest(process_overrides={**scrape})
+    )
+    assert "prime tower" in str({e.label: e.value for e in found.evidence}["placement"])
+    [found] = _run(PLATE_FIT, output=wide, plate=h2c, print_settings=scrape)
+    assert "prime tower" in str({e.label: e.value for e in found.evidence}["placement"])
+    # The print's override turns the template's scrape off again.
+    off = AnalysisRequest(process_overrides={"prime_tower_side_scrape": "0"})
+    assert _run(PLATE_FIT, output=wide, plate=h2c, request=off, print_settings=scrape) == []
 
 
 # --- the runner ---------------------------------------------------------------------

@@ -2,8 +2,10 @@
 
 ## What it does
 
-Settings is grouped by area (general, printing, library, assistant, tools, MCP, audits,
-system): the Bambuddy connection, printers, spools, print defaults, the blob store,
+Settings is grouped into Printers, Printing, Bambuddy, Filament, Shop, Library, Assistant,
+Tools & plugins, Access & security and System, each with pages
+(`frontend/src/pages/settings/areas.ts` `GROUPS`, `PAGES`): the Bambuddy connection, the filament sync with Bambuddy and its
+one-time imports, printers, spools, print defaults, ScadBuddy's own address (System › Server address), the blob store,
 fonts and libraries, the git remote, the assistant's credentials and limits, tool access,
 payments and storefront mail. Sign-in is ScadBuddy's own OIDC login with a break-glass
 code; personal access tokens give scripts and `bambuddy-fs` API access; service
@@ -27,10 +29,10 @@ SQL, such as `filament_shopping_auto_add_empty` (`backend/scadbuddy/filament/sho
 `filament_auto_add_unknown_rfid` (`backend/scadbuddy/filament/rfid_mode.py`, #7156). Every other
 setting is read through the settings store.
 
-Settings has a search field above the area list. It finds each setting that has a
+Settings has a search field at the top of the tree column (on a phone, in the sheet). It finds each setting that has a
 control, in Settings or on another page, by its title, help text, key and place, and each
 section and listed control. A result opens its
-area and section, then scrolls to the setting's control, focuses it and rings it for two
+page and section, then scrolls to the setting's control, focuses it and rings it for two
 seconds. Keys with no control in Settings are listed in `coverage.ts` with their reason:
 set by the deployment (About lists them), edited on another page (the result opens that
 page), or no control. `coverage.test.ts` checks that every documented key is in search or
@@ -41,7 +43,7 @@ in one of those lists.
 - Search: `frontend/src/pages/settings/search/` (`index.ts` the index and the match,
   `coverage.ts` the keys with no control here, `SettingsSearch.tsx` the field and the
   highlight).
-- UI: `frontend/src/pages/SettingsPage.tsx`, areas `frontend/src/pages/settings/areas.ts:17-26`,
+- UI: `frontend/src/pages/SettingsPage.tsx`, groups and pages `frontend/src/pages/settings/areas.ts` `GROUPS` and `PAGES`,
   sections `frontend/src/pages/settings/sections/*.tsx`.
 - Routes: `backend/scadbuddy/api/settings.py:90`, `backend/scadbuddy/api/auth.py:50`,
   `access_tokens.py:25`, `service_credentials.py:27`, `service_token.py:38`,

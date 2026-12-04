@@ -389,6 +389,21 @@ public static class TaskForm
 	public static string? NotificationText(DeviceTask task) =>
 		Blocks(task).OfType<EntityBlock>().FirstOrDefault(b => b.Code is not null)?.Title;
 
+	/// <summary>
+	/// The tags of the posted question notifications to cancel (#8788): each one on
+	/// <paramref name="channel"/> with <paramref name="id"/> whose task is not in
+	/// <paramref name="open"/>, the list core just gave. That includes a question an earlier
+	/// process posted, which this process's inbox never knew.
+	/// </summary>
+	public static List<string> QuestionsToCancel(IEnumerable<(string? Tag, int Id, string? Channel)> posted, int id, string channel, IEnumerable<string> open)
+	{
+		var keep = open.ToHashSet();
+		return posted
+			.Where(n => n.Id == id && n.Channel == channel && n.Tag is not null && !keep.Contains(n.Tag))
+			.Select(n => n.Tag!)
+			.ToList();
+	}
+
 	/// <summary>The problems of a 422 <c>invalid-answer</c>, each with its field ("" for the whole answer).</summary>
 	public static List<(string Field, string Message)> ProblemsOf(string body)
 	{

@@ -108,7 +108,7 @@ export function CustomerMail({ orderId, version = 0 }: { orderId: string; versio
       <h2 className="text-sm font-medium">Customer mail</h2>
       {unset && (
         <p className="text-[13px] text-muted-foreground">
-          The shop's mail server is not set up, so no mail is sent. Set it in Settings, under Storefront mail.
+          The shop's mail server is not set up, so no mail is sent. Set it in Settings › Shop › Customer mail.
         </p>
       )}
       {server.data?.server_error && (

@@ -6,6 +6,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
 )
 
 // A person's tmux commands to a machine's fleetd, and the Remote Control result of a rotation
@@ -316,6 +321,49 @@ func TestAnExpiredSendsTextIsClearedByAnyPollOrRead(t *testing.T) {
 	expect(t, l.count(texts), 1)
 	l.do("GET", tmuxRead, "", personCookie(l.cookie))
 	expect(t, l.count(texts), 0)
+}
+
+// The Schedule's activity (#9527) clears an expired send's text with no poll or read, and keeps
+// the text of a send that has not expired.
+func TestTheTextExpiryActivityClearsOnlyAnExpiredText(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	old := l.sendText(l.cookie, s, "old").body["id"].(string)
+	young := l.sendText(l.cookie, s, "young").body["id"].(string)
+	// A send claimed before it expired: the claim cleared its text, so the activity leaves it be.
+	claimed := l.sendText(l.cookie, s, "claimed").body["id"].(string)
+	l.rotator("POST", "/machines/"+machineID+"/commands/"+claimed+"/claim", "", 200)
+	l.sql(`UPDATE fleet_machine_commands SET requested_at = now() - interval '6 minutes'
+		WHERE id = ANY($1::uuid[])`, []string{old, claimed})
+	row := func() string {
+		t.Helper()
+		var r string
+		if err := l.pool.QueryRow(t.Context(), `SELECT to_jsonb(c)::text FROM fleet_machine_commands c
+			WHERE id = $1::uuid`, claimed).Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	before := row()
+
+	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+	env.RegisterActivityWithOptions((&fleet.TextExpiry{Pool: l.pool}).Activity,
+		activity.RegisterOptions{Name: fleet.TextExpiryActivity})
+	got, err := env.ExecuteActivity(fleet.TextExpiryActivity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cleared int64
+	if err := got.Get(&cleared); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, cleared, int64(1))
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE id = $1::uuid AND text IS NULL
+		AND text_length = 3`, old), 1)
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE id = $1::uuid AND text = 'young'`, young), 1)
+	expect(t, row(), before)
 }
 
 func TestAMachineHoldsABoundedQueue(t *testing.T) {

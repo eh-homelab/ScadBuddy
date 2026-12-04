@@ -6,12 +6,13 @@ import { useAsync } from '../../../lib/useAsync'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { RETENTION_MAX_DAYS, fieldsOf } from '../values'
 
 export const id = 'printing'
-export const area: AreaId = 'printing'
+export const group: GroupId = 'printing'
+export const page = 'defaults'
 export const title = 'Printing defaults'
 export const order = 10
 export const fieldIds = {

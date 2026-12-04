@@ -14,8 +14,16 @@ import trimesh
 from opentelemetry import trace
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from scadbuddy.bambuddy.send import _tower_on, objects_within_reach, towers_within_reach
+from scadbuddy.bambuddy.send import (
+    Target,
+    _laid_out_for,
+    _tower_on,
+    objects_within_reach,
+    plate_filaments,
+    towers_within_reach,
+)
 from scadbuddy.bambuddy.tower_check import tower_check
+from scadbuddy.core.problems import ApiError
 from scadbuddy.render import objects3mf
 from scadbuddy.render.bambu3mf import (
     MAX_SETTINGS_BYTES,
@@ -275,6 +283,103 @@ def _painted(payload: bytes) -> bytes:
     return rezipped(payload, changed)
 
 
+def test_each_plate_counts_the_filaments_it_prints_unless_it_is_painted(
+    tmp_path: Path,
+) -> None:
+    """#8237: the slicer sizes a plate's tower by that plate's filaments. A plate whose
+    filaments cannot be read (painting) is left out, and is judged with every filament
+    of the file (``file_tower``)."""
+    colours = ["#D3CFB5", "#27272C", "#FF0000"]
+    body = trimesh.creation.box(extents=(30, 30, 20))
+    eye = trimesh.creation.box(extents=(4, 4, 4))
+    plates = [
+        PlateParts(
+            (ColourPart(1, "Body", colours[0], body), ColourPart(2, "Eye", colours[1], eye)), (1, 2)
+        ),
+        PlateParts((ColourPart(1, "Body", colours[2], body),), (3,)),
+    ]
+    out = tmp_path / "two.3mf"
+    write_plates_3mf(plates, colours, out, thumbnails=None, plate=H2C)
+    payload = out.read_bytes()
+
+    assert plate_filaments(payload) == {1: 2, 2: 1}
+    assert plate_filaments(_painted(payload)) == {}
+    assert plate_filaments(b"not a 3MF") == {}
+
+
+def _two_plates(tmp_path: Path) -> bytes:
+    """Plate 1 prints slots 1 and 2; plate 2 one object, slot 3 alone."""
+    colours = ["#D3CFB5", "#27272C", "#FF0000"]
+    body = trimesh.creation.box(extents=(30, 30, 20))
+    eye = trimesh.creation.box(extents=(4, 4, 4))
+    plates = [
+        PlateParts(
+            (ColourPart(1, "Body", colours[0], body), ColourPart(2, "Eye", colours[1], eye)), (1, 2)
+        ),
+        PlateParts((ColourPart(1, "Body", colours[2], body),), (3,)),
+    ]
+    out = tmp_path / "two.3mf"
+    write_plates_3mf(plates, colours, out, thumbnails=None, plate=H2C)
+    return out.read_bytes()
+
+
+def _plate_two_states(payload: bytes, *, on_object: str = "", on_part: str = "") -> bytes:
+    """Plate 2's object, and its part, with ``on_object`` and ``on_part`` metadata."""
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        config = archive.read(MODEL_SETTINGS_NAME).decode()
+    name = '<metadata key="name" value="model (plate 2)"/>'
+    part = '<part id="3" subtype="normal_part">'
+    assert name in config and part in config
+    config = config.replace(name, name + on_object).replace(part, part + on_part)
+    return rezipped(payload, {MODEL_SETTINGS_NAME: config.encode()})
+
+
+def _meta(key: str, value: str) -> str:
+    return f'<metadata key="{key}" value="{value}"/>'
+
+
+def test_a_plate_counts_the_filaments_its_parts_print_features_with(tmp_path: Path) -> None:
+    """#9680: Bambu Studio adds each part's wall, sparse infill and solid infill
+    filament to the filaments its plate's tower is sized for
+    (``ModelVolume::get_extruders``, v02.09.02.62): the part's value, else its
+    object's, else the project's when it names one of the file's filaments. A ``0`` at
+    the part or the object keeps the part's own filament."""
+    payload = _two_plates(tmp_path)
+
+    on_object = _plate_two_states(payload, on_object=_meta("wall_filament", "1"))
+    on_part = _plate_two_states(payload, on_part=_meta("sparse_infill_filament", "2"))
+    project = _stated(payload, solid_infill_filament=["1"])
+    kept = _plate_two_states(
+        project,
+        on_object=_meta("solid_infill_filament", "2"),
+        on_part=_meta("solid_infill_filament", "0"),
+    )
+
+    assert plate_filaments(on_object) == {1: 2, 2: 2}
+    assert plate_filaments(on_part) == {1: 2, 2: 2}
+    assert plate_filaments(project) == {1: 2, 2: 2}
+    assert plate_filaments(kept) == {1: 2, 2: 1}
+    assert plate_filaments(_stated(payload, wall_filament="4")) == {1: 2, 2: 1}
+
+
+def test_a_plates_tower_is_sized_for_its_objects_wall_filament(tmp_path: Path) -> None:
+    """#9680: a plate printing slot 3, whose object sets ``wall_filament`` to slot 1,
+    prints two filaments, so its tower is judged at the two-filament size. (290, 150)
+    holds the one-filament tower within the right nozzle's reach and not the larger
+    two-filament one."""
+    payload = _stated(
+        _two_plates(tmp_path), wipe_tower_x=["160", "290"], wipe_tower_y=["140", "150"]
+    )
+    walls = _plate_two_states(payload, on_object=_meta("wall_filament", "1"))
+    one = TowerSettings(filaments=1)
+    two = TowerSettings(filaments=2)
+    assert tower_reaches((290.0, 150.0), H2C, 20.0, one)
+    assert not tower_reaches((290.0, 150.0), H2C, 20.0, two)
+
+    assert _towers(towers_within_reach(payload, H2C))[1] == (290.0, 150.0)
+    assert _towers(towers_within_reach(walls, H2C))[1] != (290.0, 150.0)
+
+
 def _clear_of_its_objects(
     payload: bytes,
     corner: tuple[float, float],
@@ -359,17 +464,57 @@ def test_a_tower_inside_the_no_sparse_keep_out_is_moved_out_of_it(tmp_path: Path
     """#6735: with "No sparse layers" the slicer refuses a tower within about 100 mm of
     an object taller than 4 mm, "relative position of the model and the prime tower".
     (160, 20) clears the 20 mm plate's objects, so it stays without the option; with it,
-    the tower moves to where the keep-out holds."""
+    the tower moves to where the keep-out holds. The option is the print's: a file that
+    states it alone keeps its tower, since the slice's process preset replaces the
+    file's value."""
     payload = _one_plate_on_the_h2c(tmp_path, 20.0, ("160", "20"))
     assert towers_within_reach(payload, H2C) is payload
 
     no_sparse = _stated(payload, wipe_tower_no_sparse_layers="1")
-    moved = _towers(towers_within_reach(no_sparse, H2C))[0]
+    assert towers_within_reach(no_sparse, H2C) is no_sparse
+    moved = _towers(towers_within_reach(payload, H2C, no_sparse_layers=True))[0]
 
     asked = TowerSettings(no_sparse_layers=True)
     assert moved != (160.0, 20.0)
     assert tower_reaches(moved, H2C, 20.0, asked)
-    assert _clear_of_its_objects(no_sparse, moved, 20.0, asked)
+    assert _clear_of_its_objects(payload, moved, 20.0, asked)
+
+
+def test_a_tower_on_tall_objects_moves_clear_of_them_when_no_spot_keeps_the_keep_out(
+    tmp_path: Path,
+) -> None:
+    """A file with its tower on its tall objects (library file 1000001853, 2026-12-02).
+    The tower moves clear of the objects. When the print asks for "No sparse layers" and
+    no spot keeps its keep-out, the tower still moves clear of them: the slicer refuses
+    a tower on them whatever the option says, and the print check names the option."""
+    deep = trimesh.creation.box(extents=(180, 300, 50.4))
+    eye = trimesh.creation.box(extents=(4, 4, 4))
+    out = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [
+            PlateParts(
+                (ColourPart(1, "Body", "#D3CFB5", deep), ColourPart(2, "Eye", "#27272C", eye)),
+                (1, 2),
+            )
+        ],
+        ["#D3CFB5", "#27272C"],
+        out,
+        thumbnails=None,
+        plate=H2C,
+    )
+    payload = _stated(
+        out.read_bytes(),
+        wipe_tower_x=["160"],
+        wipe_tower_y=["140"],
+        wipe_tower_no_sparse_layers="1",
+    )
+
+    for asked in (False, True):
+        moved = _towers(towers_within_reach(payload, H2C, no_sparse_layers=asked))[0]
+
+        assert moved != (160.0, 140.0)
+        assert tower_reaches(moved, H2C, 50.4)
+        assert _clear_of_its_objects(payload, moved, 50.4)
 
 
 def test_a_tower_with_its_rib_wall_off_is_judged_at_the_files_width(tmp_path: Path) -> None:
@@ -528,6 +673,35 @@ def test_a_file_whose_objects_do_not_read_keeps_their_place(tmp_path: Path) -> N
     settings["padding"] = "x" * MAX_SETTINGS_BYTES
     padded = rezipped(payload, {PROJECT_SETTINGS_NAME: json.dumps(settings).encode()})
     assert objects_within_reach(padded, H2C) is padded
+
+
+def test_the_send_lays_out_with_the_prints_no_sparse_layers(tmp_path: Path) -> None:
+    """The send keeps the "No sparse layers" keep-out and rod band only when the print
+    asks for the option (``Target.no_sparse_layers``), never for the file's own "1",
+    which the slice's process preset replaces. The two are laid out apart, so their
+    copies have other keys."""
+    tall = trimesh.creation.box(extents=(100, 300, 50.4))
+    eye = trimesh.creation.box(extents=(4, 4, 4))
+    out = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [
+            PlateParts(
+                (ColourPart(1, "Body", "#D3CFB5", tall), ColourPart(2, "Eye", "#27272C", eye)),
+                (1, 2),
+            )
+        ],
+        ["#D3CFB5", "#27272C"],
+        out,
+        thumbnails=None,
+        plate=H2C,
+    )
+    payload = _stated(out.read_bytes(), wipe_tower_no_sparse_layers="1")
+
+    _laid_out_for(payload, Target(H2C))
+    with pytest.raises(ApiError, match="gantry rod") as refused:
+        _laid_out_for(payload, Target(H2C, no_sparse_layers=True))
+    assert refused.value.status == 409
+    assert Target(H2C).key != Target(H2C, no_sparse_layers=True).key
 
 
 def test_a_files_plate_boxes_are_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

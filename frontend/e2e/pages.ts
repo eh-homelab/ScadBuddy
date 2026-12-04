@@ -28,8 +28,13 @@ export const PAGES = [
   '/workflows/flows/def-swap',
   '/workflows/runs/run-done',
   '/settings',
-  '/settings/tools',
+  '/settings/tools/builtin',
   '/activity',
+  // The audit log (left Settings), and the old Settings addresses that redirect.
+  '/activity/audit',
+  '/settings/audits',
+  '/settings/access/audit-log',
+  '/settings/printers/hotend-usage',
   // Orders (#4249), with the mock's fixtures (src/mocks/features/orders/state.ts).
   '/orders',
   // The profit report (#5329): its tab is "Profit by model · ScadBuddy".
@@ -61,7 +66,8 @@ export const PAGES = [
   '/filament/invoices',
   `/filament/invoices/${INVOICE.CONFIRMED_A}`,
   '/filament/locations',
-  // A place's page and a scanned code (#6955): the code opens the place, slot 1 of AMS-A.
+  // A place's page and a scanned code (#6955): the code names the place, slot 1 of AMS-A, and
+  // offers the mocks' flow that takes a place (#9833).
   `/filament/locations/${L.AMS_A1}`,
   '/x/L-4',
   // Flow task stations (#8062): the list of stations, and the Workshop's open tasks.

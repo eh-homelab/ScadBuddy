@@ -398,8 +398,8 @@ export const nfcTools = [
       `Read any NFC tag through the user's phone. ${WAIT} ${HOW} Any tag, not only a ` +
       "spool's. The answer is `{state, result}`: `state` done, failed, expired (no tap in time) or cancelled; a done " +
       "`result` holds the tag's UID, its records and what ScadBuddy makes of them (the spool that holds " +
-      "it, or what to do next), and, when the /scan page is the ScadBuddy app, the tag's `chip` (NTAG213, NTAG215 or " +
-      'NTAG216), `max_ndef_bytes` (the largest NDEF message it takes) and `writable` (null when nothing read them; ' +
+      "it, or what to do next), and, when the /scan page is the ScadBuddy app, the tag's `chip` (NTAG213, NTAG215, " +
+      'NTAG216, MF0UL11 or MF0UL21),`max_ndef_bytes` (the largest NDEF message it takes) and `writable` (null when nothing read them; ' +
       'a call to the app reads none: nfc_probe does). A flow that wants a person to tap a spool asks with a prompt ' +
       'field `x-sb-widget: scan` instead, which the app answers by itself.',
     input: z.object({ timeout_s: TIMEOUT }),
@@ -423,7 +423,7 @@ export const nfcTools = [
       'It runs an NFC read job, as nfc_read does when no phone app is in front, and writes nothing to the tag. It waits ' +
       "up to timeout_s for the user to arm the job, then the armed run has 60 seconds for the tap. The user opens ScadBuddy's " +
       '/scan page (Scan in the nav) in the ScadBuddy app on Android; it shows the job, the user taps Arm and holds the tag. Only the ScadBuddy ' +
-      'app on Android reads the chip (NTAG GET_VERSION: NTAG213, NTAG215 or NTAG216), `max_ndef_bytes` (the largest ' +
+      'app on Android reads the chip (GET_VERSION: NTAG213, NTAG215, NTAG216, MF0UL11 or MF0UL21), `max_ndef_bytes` (the largest ' +
       'NDEF message the tag takes) and `writable`; ScadBuddy keeps them on the tag (`tag_id`). A Bambu tag (MIFARE ' +
       'Classic) has no NTAG chip, so it answers nulls.',
     input: z.object({ timeout_s: TIMEOUT }),
@@ -444,7 +444,13 @@ export const nfcTools = [
       'tag. On the page, once the tag is backed up the write has begun, and it is waited for until its read-back, or ' +
       'up to 10 minutes, after which it fails with result.code no_read_back (the tag may hold the new records; its ' +
       'backup can restore it); it is never cancelled then. Either way it is done only when the tag reads back as the ' +
-      'records sent; else it fails, with what the tag holds. A flow run, or a session a flow run started or sent the ' +
+      'records sent; else it fails, with what the tag holds. A tag that already holds data (OpenPrintTag data, another ' +
+      "spool's record, or another format's; or, as the app reads a tag's raw memory, data outside an NDEF message on a " +
+      'tag that reads as blank) is written only when the person confirms it at the tag: on the page they ' +
+      'press "Write over it" and keep the same tag on the phone, or tap it again when asked; on the app they press "Write over it" and tap the same ' +
+      'tag again. Else it fails and the tag keeps its data (on the app, `overwrite_not_confirmed`, or ' +
+      '`overwrite_not_tapped` when they pressed "Write over it" but did not tap the tag again). A flow run, or a ' +
+      'session a flow run started or sent the ' +
       "turn of, cannot call it: its approval is a person's, the approval or the Arm on the page.",
     input: z.object({ records: z.array(RECORD).min(1).max(16), timeout_s: TIMEOUT }),
     risk: 'outward',

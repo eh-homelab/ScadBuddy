@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import functools
 import threading
 from collections.abc import Callable
@@ -14,6 +15,7 @@ from typing import Any
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from temporal_agent_harness.harness.agent_client import AgentClient
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import Client
 
@@ -404,3 +406,27 @@ def test_a_run_page_reads_its_tasks_once_and_only_its_own(
     view = client.get(f"/api/v1/workflow-runs/{run_id}").json()
     by_prompt = {p["prompt"]: p["task"] for p in view["pending"]}
     assert by_prompt["A?"] is None and by_prompt["B?"] is not None
+
+
+def test_a_run_page_lists_a_question_before_its_callback_is_parked(
+    client: TestClient, pg_conninfo: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8525: the step's row write (and its event) comes before the callback is parked, so
+    a read on that event finds no callback. The row's question with an open task is listed."""
+    run_id, entry = parked(client, ASK)
+    original = AgentClient.get_status
+
+    async def not_parked_yet(self: AgentClient) -> Any:
+        return dataclasses.replace(await original(self), pending_callbacks=[])
+
+    monkeypatch.setattr(AgentClient, "get_status", not_parked_yet)
+    view = client.get(f"/api/v1/workflow-runs/{run_id}").json()
+    assert view["live"] is True
+    [early] = view["pending"]
+    assert early["call_id"] == entry["call_id"]
+    assert early["kind"] == "answer"
+    assert early["task"]["state"] == "open"
+    # A question whose task is no longer open is not listed from the row.
+    with psycopg.connect(pg_conninfo, autocommit=True) as conn:
+        conn.execute("UPDATE tasks SET state = 'cancelled' WHERE id = %s", (entry["call_id"],))
+    assert client.get(f"/api/v1/workflow-runs/{run_id}").json()["pending"] == []

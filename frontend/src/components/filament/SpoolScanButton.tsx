@@ -3,10 +3,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from '../../api/client'
 import type { NdefRecord, Spool, TagReadResult } from '../../api/filament'
 import { decodeScan, storeScanImage, type CodeScan } from '../../api/scan'
-import { parseRead } from '../../lib/scanRead'
+import { scannedCodeOf } from '../../lib/scanOutcome'
 import { devicesMissing, markDevicesMissing, markPhotosMissing, photosMissing } from '../../lib/devicesMissing'
 import { isEmbedded } from '../../lib/embed'
 import { nfcSupport, type Reading } from '../../lib/webNfc'
+import { NO_TAG_UID, phoneTagUid } from '../devices/phoneReads'
 import { ScanButton } from '../flows/widgets/ScanButton'
 import { detectorClass, jpegOf } from './identify/camera'
 import { PhoneRow } from './identify/PhoneRow'
@@ -22,8 +23,11 @@ const NOTHING_READS = 'This device reads no codes or tags, and this server pairs
 /** The photo route answered 404. `NOTHING_READS` says this too, so this line hides while that one shows. */
 const NO_PHOTOS = 'This server reads no photos. Type the code from the label.'
 
-/** The code a scan names: the first that names a thing, else the first ScadBuddy code, else the first code's text. */
-const codeOf = (scan: CodeScan) => scan.codes.find((one) => one.resolved)?.resolved?.code ?? scan.codes.find((one) => parseRead(one.text) !== null)?.text ?? scan.codes[0]?.text
+/** The code a scan names, by `lib/scanOutcome.ts` `scannedCodeOf`, which the Scan page reads its code scans by too. */
+const codeOf = (scan: CodeScan) => {
+  const code = scannedCodeOf(scan)
+  return code?.resolved?.code ?? code?.text
+}
 
 /**
  * #9030 — a search or code box (`children`) with the shared Scan button (`ScanButton`). A read
@@ -141,7 +145,10 @@ export function SpoolScanButton({
       // The phone read the whole tag (core loads it): there is no unseen side.
       onTag={(result, mine) => {
         close()
-        take(result.tag?.tag_uid ?? '', [], result, true, mine)
+        const uid = phoneTagUid(result)
+        // A tag no spool holds is offered a new spool by its UID: with none, the read is to be taken again.
+        if (!uid && result.next === 'bind_or_create') return phoneSaid(NO_TAG_UID, mine)
+        take(uid ?? '', [], result, true, mine)
       }}
       onCodes={(scan, mine) => {
         close()

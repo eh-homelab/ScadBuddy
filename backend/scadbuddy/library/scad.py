@@ -5,7 +5,7 @@ import json
 import logging
 import shutil
 import tempfile
-from contextlib import nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -102,7 +102,7 @@ async def inspect_source(
     source: str,
     *,
     config: Config,
-    limit: asyncio.Semaphore | None = None,
+    limit: AbstractAsyncContextManager[object] | None = None,
     context: Path | None = None,
 ) -> CheckedSource:
     """Parse-check the source and derive its customizer schema, without saving anything.
@@ -195,7 +195,7 @@ async def check_source(
     source: str,
     *,
     config: Config,
-    limit: asyncio.Semaphore | None = None,
+    limit: AbstractAsyncContextManager[object] | None = None,
     context: Path | None = None,
 ) -> SourceCheck:
     """The verdict alone, for callers with nothing to store."""

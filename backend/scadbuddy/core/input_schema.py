@@ -69,8 +69,22 @@ PATTERN_TIMEOUT_S: Final = 0.1
 #: How long all of one check's patterns may take together: the per-value deadline alone
 #: lets an array of many items, or many patterned inputs, hold the event loop for each.
 PATTERNS_BUDGET_S: Final = 0.5
-#: When the patterns of the check under way must be done by (monotonic), None outside one.
-patterns_deadline: ContextVar[float | None] = ContextVar("patterns_deadline", default=None)
+
+
+@dataclass(frozen=True)
+class UnstartedBudget:
+    """A check's pattern budget that starts at its first pattern: `_pattern` turns it into
+    a deadline ``seconds`` from then (`PATTERNS_BUDGET_S` when None), so the work before
+    the first pattern, such as a metaschema check, spends none of it (#9711)."""
+
+    seconds: float | None = None
+
+
+#: When the patterns of the check under way must be done by (monotonic), None outside one,
+#: or an `UnstartedBudget` until its first pattern runs.
+patterns_deadline: ContextVar[float | UnstartedBudget | None] = ContextVar(
+    "patterns_deadline", default=None
+)
 
 
 class PatternsTimedOutError(TimeoutError):
@@ -172,7 +186,8 @@ def schema_problems(
     ``objects``: a top-level input may be an object of scalar inputs (#5701).
     ``formats``: a string may have a ``format`` of `FORMATS` (a prompt's, #7364).
     ``widgets``: a property may have an ``x-sb-widget``, with its ``expects`` and ``kind``
-    (a prompt's task screen, `tasks/widgets.py`); a flow's inputs may not.
+    (a prompt's task screen, `tasks/widgets.py`); a flow's inputs take only some of them
+    (`flow_inputs_problems`).
     ``attach``: with ``widgets``, a photo or file field may also have `attach_to` and `role`
     (#9003); false is the rule from before, which a replayed `prompt` call keeps.
     ``defaults``: false skips the check of each ``default``, which runs its pattern within
@@ -194,6 +209,32 @@ def schema_problems(
         defaults=defaults,
         retry_timeouts=retry_timeouts,
     )
+
+
+#: #9833 — the widgets a flow's inputs may name: each takes a code, so a scanned item offers
+#: the flow and fills that input. A photo or a file needs a task to upload to.
+FLOW_INPUT_WIDGETS: Final = ("scan", "entity")
+
+
+def flow_inputs_problems(schema: Any, *, stored: bool = False) -> list[str]:
+    """`schema_problems` of a flow's inputs (#2483). A property may be a `scan` field with
+    its `expects`, or an `entity` field with its `kind` (#9833), and no other widget;
+    `x-sb-autosubmit` is an answer's, so a flow's inputs refuse it."""
+    problems = schema_problems(schema, stored=stored, widgets=True, attach=False)
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        return problems
+    for name, prop in properties.items():
+        if not isinstance(prop, dict):
+            continue
+        if "x-sb-autosubmit" in prop:
+            problems.append(f"{name}: 'x-sb-autosubmit' is not supported in a flow's inputs")
+        if "x-sb-widget" in prop and prop["x-sb-widget"] not in FLOW_INPUT_WIDGETS:
+            shown = json.dumps(prop["x-sb-widget"])
+            problems.append(
+                f"{name}: 'x-sb-widget' {shown} is not for a flow's inputs; use scan or entity"
+            )
+    return problems
 
 
 def _schema_problems(
@@ -499,7 +540,12 @@ def _pattern(
     if not validator.is_type(instance, "string"):
         return
     timeout = PATTERN_TIMEOUT_S
-    if (deadline := patterns_deadline.get()) is not None:
+    if isinstance(deadline := patterns_deadline.get(), UnstartedBudget):
+        # The check's owner resets the variable when its check ends.
+        budget = PATTERNS_BUDGET_S if deadline.seconds is None else deadline.seconds
+        deadline = time.monotonic() + budget
+        patterns_deadline.set(deadline)
+    if deadline is not None:
         timeout = min(timeout, deadline - time.monotonic())
     if timeout <= 0:
         yield jsonschema.ValidationError(

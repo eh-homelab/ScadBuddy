@@ -984,7 +984,8 @@ def order_kinds(core: Core, components: Components) -> list[OperationKind]:
         # count against its time (`print_item`'s `started`).
         started = time.monotonic()
         # Here, not at the top: the orders package imports nothing of `api/` as it loads
-        # (`orders/__init__.py`); this run is the one place it reaches the print route.
+        # (`orders/__init__.py`). Its modules import `api/` lazily, inside the function that
+        # needs it, as this run does for the print route.
         from scadbuddy.activity.component import ACTIVITY
         from scadbuddy.api.accepted_fixes import Fixes
         from scadbuddy.api.library_print import start_library_run

@@ -1,7 +1,7 @@
 import { ChevronDownIcon, ListIcon, ScanQrCodeIcon } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from '../../api/client'
-import { getSpool, listLocations, listSpools, resolveCode, type LocationNode, type Spool } from '../../api/filament'
+import { getSpool, listLocations, listSpools, resolveCode, type LocationNode, type Resolved, type Spool } from '../../api/filament'
 import { spoolCode } from '../../lib/homeReturns'
 import { codeFromScan } from '../../lib/unknownSpools'
 import { matchesSearch, parseSearch, spoolSearchDoc, type PropertyText } from '../../lib/filamentSearch'
@@ -74,6 +74,14 @@ export interface Pinned {
   onPick: (spool: PinnedSpool) => void
 }
 
+/** What each thing a code names that is no spool is called (`codes/resolve.py` `PREFIXES`). */
+const NOT_A_SPOOL: Record<Exclude<Resolved['kind'], 'spool'>, string> = {
+  location: 'a place',
+  spool_type: 'a spool type',
+  item: 'an item',
+  item_kind: 'an item kind',
+}
+
 /** An old spool label's QR text: `scadbuddy:spool:<id>` (`labelPayload`). */
 const SPOOL_TEXT = /^scadbuddy:spool:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 
@@ -103,7 +111,7 @@ async function spoolFromText(text: string, { search = false, allowArchived = fal
     const resolved = await resolveCode(code)
     // A spool type a code names (by its property value, #8470) is no spool: its spools are a search.
     if (resolved.kind === 'spool_type' && search && searchesSpools(text)) return { search: scanSearchQuery(text) }
-    if (resolved.kind !== 'spool') return `${resolved.code} is ${resolved.kind === 'spool_type' ? 'a spool type' : 'a place'}, not a spool.`
+    if (resolved.kind !== 'spool') return `${resolved.code} is ${NOT_A_SPOOL[resolved.kind]}, not a spool.`
     if (resolved.archived && !allowArchived) return `${resolved.code} is archived.`
     return usable(await getSpool(resolved.id), allowArchived)
   } catch (cause) {

@@ -74,9 +74,12 @@ import { type CallEnd, type DanglingCall, danglingCalls, resultsEntry, toolResul
 // classic call does; any other end is what the model reads, in the gate's words
 // (gate/refusal.ts). Each call parks on an entry of its own, and the holds are independent;
 // Claude Code (2.1.296, test/sessionPark.temporal.test.ts) asks for the calls of one
-// assistant message one after another, so they park in turn. A call refused after its
-// entry opened (the open's answer lost, Claude Code dropping the request) withdraws the
-// entry (Update `withdraw_input`), so nobody can approve a call that will never run; a read
+// assistant message one after another, so they park in turn. A call refused once its open was
+// sent (the open's answer lost, Claude Code dropping the request) withdraws it (Update
+// `withdraw_input`), which the workflow keeps for the turn, so nobody can approve a call that
+// will never run, even one whose entry opens after the withdraw. Each open names this
+// placement (`attempt`): once the workflow moves the turn, it cancels this placement's
+// entries and refuses its opens, so a cut-off placement needs to withdraw nothing. A read
 // of the row that fails is tried again on the next tick.
 //
 // Attention (#5003, §5.4). request_user_attention and a browser call's wait for its tab park the
@@ -815,7 +818,7 @@ export class TurnHost {
     ): Promise<{ requestId: string; row?: Response; early?: OpenInputAnswer['resolution'] }> => {
       let opened: OpenInputAnswer
       try {
-        opened = await open({ turn_id: turnId, call }, signal)
+        opened = await open({ turn_id: turnId, attempt, call }, signal)
       } catch (err) {
         // The workflow may have opened it and the answer was lost.
         if (!stop.aborted) withdraw(call.id, 'the call could not wait for its answer')

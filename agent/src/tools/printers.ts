@@ -37,7 +37,7 @@ const ROW_FIELDS =
   'Each row has `id` (the registry id the printer tools take), `name`, `model`, `bambuddy_printer_id` (the ' +
   'Bambuddy printer it is, or null), `lan_host` and `has_access_code` (its LAN link, the code itself never ' +
   'shown), `preferred_path` and `bambuddy_active` (for a virtual printer, whether Bambuddy still lists it); `kind` (`physical`, or `bambuddy_virtual` for one of ' +
-  "Bambuddy's virtual printers, never a printer to print on: `bambuddy_vp_id`, `vp_mode`, and `forwards_to`, " +
+  "Bambuddy's virtual printers, which print_output takes as `printer`: `bambuddy_vp_id`, `vp_mode`, and `forwards_to`, " +
   "the registry printer it forwards to: null with `bambuddy_view.target_printer_id` null is Bambuddy's 'any " +
   "printer of its model', but null with a `target_printer_id` means its target has no row here, never 'any'); " +
   "`bambuddy_view`, Bambuddy's own values at the last sync (name, model, IP, active, nozzle count; a virtual printer's " +
@@ -47,7 +47,7 @@ const ROW_FIELDS =
 /** Where a LAN link is made: by the user in Settings, or by the sync from Bambuddy's code (#4798). */
 const LAN_IN_SETTINGS =
   ' A user links a printer over the LAN in Settings > Printers, where they type its access code: ask the ' +
-  'user to do it there (open the page with browser_navigate to /settings#printers), and never ask for the ' +
+  'user to do it there (open the page with browser_navigate to /settings/printers/printers#printers), and never ask for the ' +
   'code in chat. The one tool that makes a LAN link is sync_printers_from_bambuddy (outward, approved), which ' +
   "fills an empty link from Bambuddy's address and access code when Bambuddy gives the code, and moves a " +
   "link that follows Bambuddy's address when that address changes."
@@ -104,8 +104,9 @@ function virtualPrinterTools(): Tool[] {
         "Bambuddy's virtual printers (`items`): each with its `mode`, `model`/`model_name`, `enabled`, `status.running`, " +
         '`target` (the registry printer it forwards to, null for any printer of its model), `printer_id` (its own ' +
         "registry row), `bind_ip`, `remote_interface_ip` and `access_code_set` (never the code); Bambuddy's " +
-        '`models`; and `auth_enabled`, Bambuddy\'s auth (on, no virtual printer can be changed from here). A ' +
-        'virtual printer is never a printer to print on: print on its target.' +
+        '`models`; and `auth_enabled`, Bambuddy\'s auth (on, no virtual printer can be changed from here). To ' +
+        "print on one, pass its `printer_id` as print_output's `printer`; get_print_choices' `virtual_printers` " +
+        'says whether it can take a print, and why not.' +
         PAGED,
       input: z.object({ ...pageInput }),
       risk: 'read',

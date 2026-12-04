@@ -23,7 +23,7 @@ import { placeName, usePlaces, type Place } from './places'
 import { dayText, dec, foreignCostText, majorToMinor, minorText, minorToMajor, packCost, pricedOffer, qtyText, SETTABLE_STATUSES, STATUS_LABELS, unitLabel, valueText } from './format'
 
 
-/** A unit cost may keep four places past the currency's own, as `formatUnitCost` shows it. */
+/** A typed unit cost may keep four places past the currency's own. */
 const UNIT_COST_PLACES = 4
 
 

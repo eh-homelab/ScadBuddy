@@ -237,7 +237,7 @@ async function waitForRun(ctx: ToolContext, run: PrintRun): Promise<PrintRun> {
 }
 
 /** #4660 — what a `follow` handle's names are, said where a tool returns one. */
-const FOLLOW_NAMES =
+export const FOLLOW_NAMES =
   "A `follow` handle's `subtask_names` are the names the printer started the plates under, as its screen " +
   'shows them, for telling the plates apart: they are not an input of get_print_progress, which takes only ' +
   'the `output_id` or `library_file_id`, and filter nothing.'
@@ -601,7 +601,7 @@ export const primeTowerChoice = z
       'else the process (on whenever a plate uses more than one filament).',
   )
 
-const PRINT_OUTPUT_INPUT = withSource({
+export const PRINT_OUTPUT_INPUT = withSource({
   printer_id: z.number().int().optional(),
   printer: registryPrinter
     .optional()
@@ -637,6 +637,15 @@ const PRINT_OUTPUT_INPUT = withSource({
     .catchall(presetRef)
     .optional()
     .describe('A filament preset per slot id, in place of the spool\'s own'),
+  // `catchall`, not `z.record`: see `params` in common.ts.
+  sides: z
+    .object({})
+    .catchall(z.enum(['L', 'R']))
+    .optional()
+    .describe(
+      'Advanced (#2166): the nozzle side, "L" or "R", a slot id prints on, in place of the side ScadBuddy ' +
+        'plans for it. A slot not named is planned.',
+    ),
   project_id: nullable(z.number().int()).describe('Omit for the default project; null for "No project"'),
   folder_id: z.number().int().optional().describe('A library folder of no project, in place of a project'),
   options: printOptions,
@@ -678,7 +687,7 @@ const PRINT_OUTPUT_INPUT = withSource({
         '`analyzer-fix-stale`); the rest go over its options and plate type. Omit to apply none.',
     ),
 })
-type PrintOutputArgs = z.infer<typeof PRINT_OUTPUT_INPUT>
+export type PrintOutputArgs = z.infer<typeof PRINT_OUTPUT_INPUT>
 
 /** #4646 — a print over the LAN is filed in a native library folder, never a Bambuddy project. */
 function refuseProject(name: string, args: PrintOutputArgs): void {
@@ -687,6 +696,22 @@ function refuseProject(name: string, args: PrintOutputArgs): void {
     `${name} prints over the LAN, so the print has no Bambuddy project: omit project_id. ` +
       "folder_id may name one of ScadBuddy's own library folders (list_print_projects with native: true).",
   )
+}
+
+/**
+ * #9562 — whether print_output's arguments print over the LAN, as its approval decides it:
+ * a registry row that links no Bambuddy printer, or a linked one the choices name in
+ * `lan_printers`, unless the call asks for Bambuddy's queue.
+ */
+export async function printsOverLan(ctx: ToolContext, args: PrintOutputArgs): Promise<boolean> {
+  if (args.printer === undefined) return false
+  const row = await ok(
+    ctx.backend.GET('/api/v1/printers/{printer_id}', { params: { path: { printer_id: args.printer } }, signal: ctx.signal }),
+    'read the printer',
+  )
+  if (row.bambuddy_printer_id == null) return true
+  if (args.path === 'bambuddy') return false
+  return linkedNative(ctx, sourceOf(args), args.printer, row.bambuddy_printer_id)
 }
 
 /**
@@ -765,6 +790,13 @@ function printSummary(args: PrintOutputArgs, printerName?: string, lan = false):
     `${args.accepted_fixes?.length ? `, applying ${args.accepted_fixes.length} accepted analyzer fix${args.accepted_fixes.length === 1 ? '' : 'es'} (${args.accepted_fixes.join(', ')})` : ''}` +
     `${defaulted ? ' (other choices as the print dialog opens)' : ''}`
   )
+}
+
+/** print_output, which print_again runs on a past print's file and choices (#9480). */
+export function printOutputTool(): Tool {
+  const tool = printTools.find((entry) => entry.name === 'print_output')
+  if (tool === undefined) throw new Error('print_output is not registered')
+  return tool
 }
 
 export const printTools: Tool[] = [
@@ -1060,7 +1092,7 @@ export const printTools: Tool[] = [
       'a cleared plate" on in Settings, such a run of several prints waits after each until someone says so ' +
       '(`lan_awaiting_clear`, and get_print_progress `lan_run.awaiting_clear`). A run queued on a busy printer ' +
       '(`lan_queued`, even of one print) waits so before its first print, whatever the setting says. Only call it once the user has ' +
-      'said the plate is clear: the next print starts on whatever is on the bed. 409 when the run is not waiting.',
+      'said the plate is clear: the next print starts on whatever is on the bed. 409 when the run is not waiting, or while the printer prints.',
     input: z.object({ run_id: runId }),
     risk: 'outward',
     routes: ['POST /api/v1/print/runs/{run_id}/plate-cleared'],
@@ -1809,6 +1841,11 @@ export const printTools: Tool[] = [
       "of ScadBuddy's own folders, list_print_projects with `native`) and no queue item; the calibrations and " +
       'timelapse in `options` still go to the printer. `path: "bambuddy"` queues such a print through Bambuddy ' +
       'instead, with a project. ' +
+      "A Bambuddy virtual printer (#9494; get_print_choices lists the ones it may name in `virtual_printers`, " +
+      'each with a `reason` when it cannot take a print) is a `printer` too, by its registry id: the print is ' +
+      'sliced for the printer it forwards to, from that printer\'s trays, and handed to Bambuddy over the LAN, ' +
+      "which queues, archives or holds it for review by the virtual printer's `mode`. The result's " +
+      '`handed_over` names each copy handed over, and there is no progress to follow. ' +
       'The run slices and queues in the background: this waits for it and answers with the run and its ' +
       '`result` (warnings, queue item ids; over the LAN, `path: "native"` and a `follow` handle instead), or ' +
       'hands back the still-running run to poll with get_print_run. Then follow the print with ' +
@@ -1959,6 +1996,7 @@ export const printTools: Tool[] = [
           process_name: processName ?? null,
           bed_type: bedType,
           filament_overrides: args.filament_overrides ?? {},
+          ...(args.sides === undefined ? {} : { sides: args.sides }),
         },
         // Omitted stays omitted (the remembered project); null is "No project" (#317). Over
         // the LAN there is no project to name (#4646, plan 2026-10-18 D6), so none is sent.

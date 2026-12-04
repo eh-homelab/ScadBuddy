@@ -238,7 +238,15 @@ export function createMockAgentTransport({
   const startQueued = (s: MockSession) => {
     const head = s.queue?.shift()
     if (!head) return
-    emit({ type: 'user.turn', sessionId: s.sessionId, turnId: head.id, text: head.text, author: head.author, ...(head.images ? { images: head.images } : {}) })
+    emit({
+      type: 'user.turn',
+      sessionId: s.sessionId,
+      turnId: head.id,
+      text: head.text,
+      author: head.author,
+      ...(head.images ? { images: head.images } : {}),
+      ...(head.tagScans ? { tagScans: head.tagScans } : {}),
+    })
     setStatus(s, 'running')
     emitQueue(s)
     play(s, followUp(s, head.text))
@@ -595,6 +603,7 @@ export function createMockAgentTransport({
             text: msg.text,
             author: BROWSER_USER,
             ...(msg.images?.length ? { images: uploadedPreviews(msg.images) } : {}),
+            ...(msg.tagScans?.length ? { tagScans: msg.tagScans } : {}),
             queuedAt: new Date().toISOString(),
           })
           emitQueue(s)
@@ -656,6 +665,8 @@ export function createMockAgentTransport({
           author: BROWSER_USER,
           // #1866, #1941 — the agent keeps only the uploads' previews in the transcript.
           ...(msg.images?.length ? { images: uploadedPreviews(msg.images) } : {}),
+          // #7905 — the tag scans, by read id.
+          ...(msg.tagScans?.length ? { tagScans: msg.tagScans } : {}),
         })
         setStatus(s, 'running')
         play(

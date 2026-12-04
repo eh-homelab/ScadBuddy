@@ -42,7 +42,7 @@ import { errorName } from '../telemetry/scrub.js'
 // before the answer, which names the image only (#2479), comes back; the tool reads the
 // bytes by that name and returns them as MCP image content.
 //
-// Not here: a browser plugin's tools (Playwright MCP, added in Settings → Tools &
+// Not here: a browser plugin's tools (Playwright MCP, added in Settings › Tools &
 // plugins), a separate browser that never sees the user's tab.
 
 /** Where a tab's answer comes from, for the untrusted-data envelope (#258). */
@@ -366,8 +366,13 @@ export const browserTools: Tool[] = [
     label: 'Go to a page in your tab',
     description:
       PREFIX +
-      'go to a route in the app, e.g. "/", "/settings/general", "/m/name-keychain", "/m/name-keychain/source". ' +
-      'Settings areas: "/settings/general", "/settings/printing", "/settings/library", "/settings/assistant", "/settings/tools" (tools & plugins), "/settings/mcp" (MCP access), "/settings/audits" (the AI activity log) and "/settings/system"; "#<section>" opens one section. The ' +
+      'go to a route in the app, e.g. "/", "/settings/printers/printers", "/m/name-keychain", "/m/name-keychain/source". ' +
+      'Settings is "/settings/<group>/<page>", and "#<section>" opens one section. Pages by group: ' +
+      'printers (printers), printing (defaults, print-watcher, remembered), bambuddy (connection, filament-sync, imports), filament (filament), ' +
+      'shop (orders, pricing, storefront, payments, customer-mail), library (projects, uploads, fonts, libraries, rendering, history), ' +
+      'assistant (status, sessions, memory, flow-answerers), tools (builtin, packages, hosted, remote), ' +
+      'access (sign-in, tokens, sessions, service-credentials, mcp) and system (server-address, diagnostics, administration, about). ' +
+      'A group path such as "/settings/shop" opens its first page. Hotend usage is on "/printers", the audit log at "/activity/audit". The ' +
       'catalogue ("/") takes its search, filters, sort and view from the query: ' +
       '"/?q=keychain&tag=a&tag=b&origin=builtin|mine&sort=name&view=list" (tags are ANDed). Returns the route ' +
       'that ended up on screen (an unknown path lands on "/").',

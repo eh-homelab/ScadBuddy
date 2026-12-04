@@ -8,12 +8,13 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { RuntimeRows, SavedSection } from '../formParts'
-import type { AreaId } from '../registry'
+import type { GroupId } from '../registry'
 import { useBackendSettings } from '../useBackendSettings'
 import { fieldsOf } from '../values'
 
 export const id = 'storefront-pricing'
-export const area: AreaId = 'printing'
+export const group: GroupId = 'shop'
+export const page = 'pricing'
 export const title = 'Storefront pricing'
 export const order = 45
 export const keys = ['storefront_materials', 'storefront_slice_profile'] as const

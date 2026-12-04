@@ -8,6 +8,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from scadbuddy.bambuddy.filaments import (
     FilamentOptions,
@@ -32,6 +33,7 @@ from scadbuddy.bambuddy.trays import (
     untyped_trays,
     with_trays,
 )
+from scadbuddy.core.tracing import span
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.inventory import FilamentInventory
 from scadbuddy.filament.models import (
@@ -101,6 +103,27 @@ def test_a_filled_tray_with_no_spool_is_found_with_its_likely_spools() -> None:
     assert black.candidates == [16, 18]
     assert black.spool_id == tray_spool_id(0, 2)
     assert (1, 0) in trays
+
+
+def test_each_bambuddy_tray_question_leaves_a_span_event(spans: InMemorySpanExporter) -> None:
+    """#9102: each question names its tray and why it is asked on the current span, so
+    Tempo alone tells which tray the dialog asked about."""
+    spans.clear()
+    with span("test.choices"):
+        asked = unknown_trays(fts_status(), 1, _every_other_tray_assigned())
+    (read,) = [s for s in spans.get_finished_spans() if s.name == "test.choices"]
+    events = [dict(e.attributes or {}) for e in read.events if e.name == "scadbuddy.tray_question"]
+    assert events == [
+        {
+            "scadbuddy.printer_id": 1,
+            "scadbuddy.ams_id": tray.ams_id,
+            "scadbuddy.tray_id": tray.tray_id,
+            "scadbuddy.tray_path": "bambuddy",
+            "scadbuddy.reason": "not_taken",
+        }
+        for tray in asked
+    ]
+    assert len(events) == 2
 
 
 def test_an_assigned_or_empty_tray_is_not_asked_about() -> None:

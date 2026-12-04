@@ -1,8 +1,8 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
-import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
+import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, failNextContinue, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { ranTmuxCommand, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
@@ -292,7 +292,7 @@ it('asks before it continues, and sends nothing on Cancel', async () => {
   await sessionList()
   await user.click(screen.getByRole('button', { name: 'Continue all live sessions' }))
   const dialog = await screen.findByRole('alertdialog', { name: 'Continue all live sessions?' })
-  expect(dialog).toHaveTextContent('The Claude login may have changed. Continue the task you were doing.')
+  expect(within(dialog).getByLabelText('Message')).toHaveValue('The Claude login may have changed. Continue the task you were doing.')
   await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
   expect(bodies).toEqual([])
@@ -314,11 +314,76 @@ it('continues every live session, one machine’s or one session, and says how m
   }
 
   // Three sessions have a live host: the stale one is not told.
-  expect(await send(screen.getByRole('button', { name: 'Continue all live sessions' }))).toBe('Told 3 sessions.')
-  expect(await send(screen.getByRole('button', { name: `Continue the sessions on ${BUILDER.hostname}` }))).toBe('Told 1 session.')
-  expect(await send(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))).toBe('Told 1 session.')
+  expect(await send(screen.getByRole('button', { name: 'Continue all live sessions' }))).toBe('Sent to 3 sessions.')
+  expect(await send(screen.getByRole('button', { name: `Continue the sessions on ${BUILDER.hostname}` }))).toBe('Sent to 1 session.')
+  expect(await send(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))).toBe('Sent to 1 session.')
 
-  expect(bodies).toEqual([{ all: true }, { machine_id: BUILDER.id }, { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980' }])
+  // Every session and a machine's are sent with the default "seen since", an hour back; one session with none.
+  const since = expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\.000Z$/)
+  expect(bodies).toEqual([{ all: true, seen_since: since }, { machine_id: BUILDER.id, seen_since: since }, { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980' }])
+  const hourBack = Date.parse((bodies[0] as { seen_since: string }).seen_since)
+  expect(Date.now() - hourBack).toBeGreaterThanOrEqual(60 * 60_000)
+  expect(Date.now() - hourBack).toBeLessThan(62 * 60_000)
+})
+
+it('tells only the sessions seen since the time picked, and offers quick choices', async () => {
+  const bodies = continueBodies()
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: 'Continue all live sessions' }))
+  const dialog = await screen.findByRole('alertdialog')
+  const field = within(dialog).getByLabelText('Seen since')
+
+  // A quick choice sets the field to that span back from now.
+  await user.click(within(dialog).getByRole('button', { name: 'Seen in the last 15 min' }))
+  const quarter = new Date((field as HTMLInputElement).value).getTime()
+  expect(Date.now() - quarter).toBeGreaterThanOrEqual(15 * 60_000)
+  expect(Date.now() - quarter).toBeLessThan(17 * 60_000)
+
+  // No time is no send.
+  fireEvent.change(field, { target: { value: '' } })
+  expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled()
+  expect(dialog).toHaveTextContent('Pick a date and time.')
+
+  // Four minutes back leaves out the live session last seen five minutes ago.
+  const back = new Date(Date.now() - 4 * 60_000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  fireEvent.change(field, { target: { value: `${back.getFullYear()}-${pad(back.getMonth() + 1)}-${pad(back.getDate())}T${pad(back.getHours())}:${pad(back.getMinutes())}` } })
+  await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+  expect((await within(dialog).findByRole('status', { name: 'Continue result' })).textContent).toBe('Sent to 2 sessions.')
+  expect(field).toBeDisabled()
+  expect(bodies).toHaveLength(1)
+})
+
+it('sends the person’s own message, and none when the default is kept', async () => {
+  const bodies = continueBodies()
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  await user.click(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))
+  const dialog = await screen.findByRole('alertdialog')
+  const field = within(dialog).getByLabelText('Message')
+
+  await user.clear(field)
+  expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled()
+  expect(dialog).toHaveTextContent('Write a message.')
+
+  await user.type(field, '  Pull main, then go on.  ')
+  await user.click(within(dialog).getByRole('button', { name: 'Use the default' }))
+  expect(field).toHaveValue('The Claude login may have changed. Continue the task you were doing.')
+  await user.clear(field)
+  await user.type(field, '  Pull main, then go on.  ')
+  await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+  await within(dialog).findByRole('status', { name: 'Continue result' })
+  expect(field).toBeDisabled()
+  expect(bodies).toEqual([{ session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980', text: 'Pull main, then go on.' }])
+})
+
+it('asks no "seen since" for one session', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  await user.click(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))
+  const dialog = await screen.findByRole('alertdialog')
+  expect(within(dialog).queryByLabelText('Seen since')).not.toBeInTheDocument()
 })
 
 it('offers no continue on a session that is not live', async () => {
@@ -350,7 +415,7 @@ it('says when a target continued less than a minute ago can be sent again', asyn
   const { user } = renderPage(<FleetPage />)
   const list = await sessionList()
   const button = within(list).getByRole('button', { name: 'Continue session c8b24e1d' })
-  for (const expected of ['Told 1 session.', /^This session was sent the message less than a minute ago\. You can send it again at \d/]) {
+  for (const expected of ['Sent to 1 session.', /^This session was sent the message less than a minute ago\. You can send it again at \d/]) {
     await user.click(button)
     const dialog = await screen.findByRole('alertdialog')
     await user.click(within(dialog).getByRole('button', { name: 'Send' }))
@@ -362,6 +427,21 @@ it('says when a target continued less than a minute ago can be sent again', asyn
     await user.click(within(dialog).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
   }
+})
+
+it('offers Try again after a failed send, and sends again on it', async () => {
+  failNextContinue()
+  const bodies = continueBodies()
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  await user.click(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))
+  const dialog = await screen.findByRole('alertdialog')
+  await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not send the message: the continue could not be sent')
+  await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+  expect(await within(dialog).findByRole('status', { name: 'Continue result' })).toHaveTextContent('Sent to 1 session.')
+  expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
+  expect(bodies).toHaveLength(2)
 })
 
 it('says when the fleet no longer knows the target', async () => {
@@ -603,6 +683,59 @@ it('asks a machine to check its logins again and says when fleetd ran it (#9297)
   expect(screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` })).toBeEnabled()
   // The other machine was never asked.
   expect(screen.getByRole('button', { name: `Check the logins on ${BUILDER.hostname}` })).toBeEnabled()
+})
+
+it('reads no rescans until the person asks a machine for one', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  let reads = 0
+  const seen = ({ request }: { request: Request }) => {
+    if (new URL(request.url).pathname === '/api/v1/fleet/rescans') reads++
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  await sessionList()
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(reads).toBe(0)
+
+  await user.click(screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` }))
+  await screen.findByText(/waiting for fleetd$/)
+  ranFleetRescan(LAPTOP.id)
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  expect(await screen.findByText(/^Logins checked /)).toBeInTheDocument()
+  const after = reads
+  expect(after).toBeGreaterThan(0)
+  // Once it ran, the polls stop reading it.
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  expect(reads).toBe(after)
+})
+
+it('keeps a pending rescan on screen when a read of the rescans fails, and reads again at the next poll (#9563)', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  let reads = 0
+  const seen = ({ request }: { request: Request }) => {
+    if (new URL(request.url).pathname === '/api/v1/fleet/rescans') reads++
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` }))
+  await screen.findByText(/waiting for fleetd$/)
+
+  server.use(http.get('/api/v1/fleet/rescans', () => HttpResponse.json({ detail: 'down' }, { status: 503 }), { once: true }))
+  const before = reads
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  await waitFor(() => expect(reads).toBe(before + 1))
+  expect(screen.getByText(/waiting for fleetd$/)).toBeInTheDocument()
+
+  ranFleetRescan(LAPTOP.id)
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  expect(await screen.findByText(/^Logins checked /)).toBeInTheDocument()
+  expect(reads).toBe(before + 2)
 })
 
 it('says why core refused a check of the logins (#9297)', async () => {

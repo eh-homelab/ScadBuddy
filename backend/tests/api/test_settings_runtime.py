@@ -175,14 +175,14 @@ def test_a_new_google_fonts_key_swaps_the_client_and_refetches(client: TestClien
 def test_a_restart_field_is_listed_until_the_process_runs_with_it(settings: Settings) -> None:
     with TestClient(create_app(settings)) as client:
         body = client.put(
-            "/api/v1/settings", json={"render_concurrency": 3, "check_concurrency": 2}
+            "/api/v1/settings", json={"render_concurrency": 3, "store_s3_prefix": "moved"}
         ).json()
         assert body["render_concurrency"] == 3
-        assert sorted(body["restart_required"]) == ["check_concurrency", "render_concurrency"]
+        assert sorted(body["restart_required"]) == ["render_concurrency", "store_s3_prefix"]
         # Still running with what it started with.
         assert _state(client).settings.render_concurrency == 2
         # Putting one back to the running value takes it off the list.
-        again = client.put("/api/v1/settings", json={"check_concurrency": 1}).json()
+        again = client.put("/api/v1/settings", json={"store_s3_prefix": "scadbuddy"}).json()
         assert again["restart_required"] == ["render_concurrency"]
 
     # The next start reads it before anything is sized.
@@ -193,30 +193,107 @@ def test_a_restart_field_is_listed_until_the_process_runs_with_it(settings: Sett
         assert client.get("/api/v1/settings").json()["restart_required"] == []
 
 
-def test_the_spool_refresh_interval_applies_at_the_next_start(client: TestClient) -> None:
-    """#3818 tier A, plan 2026-10-18 Task 6b: the spool providers' Schedule is set up at
-    start, as the sweeps' is, so its interval is a restart field; 0 turns it off. The
-    api fixture runs with 0 (no refresh beside a test's own Bambuddy reads, #4180 CI);
-    the deployment's default is five minutes."""
+def test_a_schedule_interval_sets_the_schedules_up_again(client: TestClient) -> None:
+    """#9626: the sweeps' interval, the spool refresh's and the preview switch each set
+    the library queue's Schedules up again (`AppState.reschedule`), with no restart; 0
+    turns the refresh off. The api fixture runs with 0 (no refresh beside a test's own
+    Bambuddy reads, #4180 CI); the deployment's default is five minutes."""
     assert Settings.model_fields["spool_overlay_refresh_seconds"].default == 300
+    state = _state(client)
+    calls: list[tuple[float, float]] = []
+    # The library worker sets its own once it connects; replace that one, not the reverse.
+    deadline = time.monotonic() + 30
+    while state.reschedule is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert state.reschedule is not None
+    state.reschedule = lambda: calls.append(
+        (state.settings.spool_overlay_refresh_seconds, state.config.asset_sweep_interval)
+    )
     body = client.get("/api/v1/settings").json()
     assert body["spool_overlay_refresh_seconds"] == 0
-    assert body["applies"]["spool_overlay_refresh_seconds"] == "restart"
+    assert body["applies"]["spool_overlay_refresh_seconds"] == "live"
     saved = client.put("/api/v1/settings", json={"spool_overlay_refresh_seconds": 600}).json()
     assert saved["spool_overlay_refresh_seconds"] == 600
-    assert saved["restart_required"] == ["spool_overlay_refresh_seconds"]
+    assert saved["restart_required"] == []
+    assert calls == [(600, state.config.asset_sweep_interval)]
+    client.put("/api/v1/settings", json={"asset_sweep_interval": 900})
+    assert calls[-1] == (600, 900)
+    # A save that changes none of them sets nothing up.
+    client.put("/api/v1/settings", json={"render_timeout": 30.0})
+    assert len(calls) == 2
     refused = client.put("/api/v1/settings", json={"spool_overlay_refresh_seconds": -1})
     assert refused.status_code == 422
     assert "SCADBUDDY_SPOOL_OVERLAY_REFRESH_SECONDS" in refused.json()["errors"][0]["msg"]
 
 
-def test_the_semaphores_are_sized_from_the_stored_values_at_start(settings: Settings) -> None:
+def test_the_preview_switch_starts_and_stops_the_scheduler(client: TestClient) -> None:
+    """#9626: ``preview_renders`` applies live: on starts a scheduler, off closes it."""
+    state = _state(client)
+    assert state.previews is None
+    body = client.put("/api/v1/settings", json={"preview_renders": True}).json()
+    assert body["restart_required"] == []
+    started = state.previews
+    assert started is not None
+    assert started._worker is not None
+    assert state.catalogue.serve_previews is True
+    assert state.outputs.draw_thumbnails is True
+
+    client.put("/api/v1/settings", json={"preview_renders": False})
+    assert state.previews is None
+    assert state.catalogue.on_change is None
+    assert state.outputs.on_change is None
+    assert state.catalogue.serve_previews is False
+    assert state.outputs.draw_thumbnails is False
+    deadline = time.monotonic() + 10
+    while started._worker is not None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert started._worker is None
+
+
+def test_the_permits_are_sized_from_the_stored_values_at_start(settings: Settings) -> None:
     with TestClient(create_app(settings)) as client:
         client.put("/api/v1/settings", json={"lsp_sessions": 1, "realtime_sockets": 9})
     with TestClient(create_app(settings)) as client:
         state = _state(client)
-        assert state.language_servers._value == 1
-        assert state.realtime_sockets._value == 9
+        assert state.language_servers.limit == 1
+        assert state.realtime_sockets.limit == 9
+
+
+def test_the_permits_resize_at_once(client: TestClient) -> None:
+    """#9626: the editor checks, language servers and realtime sockets take a new limit
+    without a restart."""
+    state = _state(client)
+    checks = state.checks
+    body = client.put(
+        "/api/v1/settings",
+        json={"check_concurrency": 3, "lsp_sessions": 2, "realtime_sockets": 5},
+    ).json()
+    assert body["restart_required"] == []
+    assert state.checks is checks
+    assert (state.checks.limit, state.language_servers.limit, state.realtime_sockets.limit) == (
+        3,
+        2,
+        5,
+    )
+
+
+def test_the_store_caps_apply_at_once(client: TestClient) -> None:
+    """#9626: prod's store filled at 50 GiB, and a raised cap needed a restart. Now the
+    caps and the cache size apply to the running store."""
+    state = _state(client)
+    body = client.put(
+        "/api/v1/settings",
+        json={
+            "store_max_total_bytes": 250 << 30,
+            "store_max_count": 7,
+            "worker_cache_max_bytes": 1 << 20,
+        },
+    ).json()
+    assert body["restart_required"] == []
+    assert state.config.store_max_total_bytes == 250 << 30
+    content = state.store.content
+    if content is not None:
+        assert (content.max_total_bytes, content.max_count) == (250 << 30, 7)
 
 
 def test_a_settings_change_on_another_replica_is_applied_here(settings: Settings) -> None:
