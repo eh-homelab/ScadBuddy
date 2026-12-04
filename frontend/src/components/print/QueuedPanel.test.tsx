@@ -297,7 +297,10 @@ describe('QueuedPanel · a print sent to a Bambuddy virtual printer (#9494)', ()
     const said = screen.getByTestId('handed-over')
     expect(said).toHaveTextContent('Sliced and sent to Bambuddy — 2 copies.')
     expect(said).toHaveTextContent("It is in Bambuddy's print queue.")
-    expect(screen.getByRole('link', { name: 'Open Bambuddy' })).toHaveAttribute('href', 'http://bambuddy.local/queue')
+    expect(screen.getByRole('link', { name: "Open Bambuddy's queue" })).toHaveAttribute(
+      'href',
+      'http://bambuddy.local/queue',
+    )
     expect(said).not.toHaveTextContent('over the LAN')
   })
 
@@ -305,5 +308,22 @@ describe('QueuedPanel · a print sent to a Bambuddy virtual printer (#9494)', ()
     renderPanel({ ...queuedResult, path: 'native', handed_over: [handed('archive', 'scadbuddy-run-1-p1.3mf')] })
     expect(screen.getByTestId('handed-over')).toHaveTextContent('Sliced and sent to Bambuddy — 1 copy.')
     expect(screen.getByTestId('handed-over')).toHaveTextContent('Bambuddy archived it.')
+  })
+
+  it.each([
+    ['archive', 'Bambuddy archived it.'],
+    ['review', 'It waits in Bambuddy for someone to review it.'],
+  ])('links the %s mode to Bambuddy\'s archives (#9638)', (mode, note) => {
+    renderPanel({
+      ...queuedResult,
+      path: 'native',
+      bambuddy_url: 'http://bambuddy.local/archives',
+      handed_over: [handed(mode, 'scadbuddy-run-1-p1.3mf')],
+    })
+    expect(screen.getByTestId('handed-over')).toHaveTextContent(note)
+    expect(screen.getByRole('link', { name: "Open Bambuddy's archives" })).toHaveAttribute(
+      'href',
+      'http://bambuddy.local/archives',
+    )
   })
 })

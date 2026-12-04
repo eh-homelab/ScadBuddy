@@ -22,6 +22,11 @@ function handedNote(mode: string | null | undefined): string {
   return "It is in Bambuddy's print queue."
 }
 
+/** #9638 — the Bambuddy page `bambuddy_url` opens for a hand-over: the archives hold an archive or review one's file. */
+function handedLink(mode: string | null | undefined): string {
+  return mode === 'archive' || mode === 'review' ? "Open Bambuddy's archives" : "Open Bambuddy's queue"
+}
+
 /** What a started print shows in place of the steps: what was queued, and its progress (#89). */
 export function QueuedPanel({ result, printerName, progress, polling, plates = [] }: Props) {
   // #3818 — the path the run reports it took: over the LAN there is no queue to name (§6.3).
@@ -102,7 +107,7 @@ export function QueuedPanel({ result, printerName, progress, polling, plates = [
                     rel="noreferrer"
                     className="underline underline-offset-2 hover:text-foreground"
                   >
-                    Open Bambuddy
+                    {handedLink(firstHanded.mode)}
                   </a>
                 </>
               )}

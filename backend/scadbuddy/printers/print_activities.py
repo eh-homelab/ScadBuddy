@@ -431,7 +431,8 @@ class LanActivities:
     ) -> tuple[PrinterRow, PrinterRow, VirtualPrinter, LanPrinter]:
         """The virtual printer's row, its target's, Bambuddy's view of it now, and its
         connection (#9494). Everything here refuses before anything is sent: a virtual
-        printer gone, turned off, stopped, moved to another target or to a mode
+        printer gone, turned off, stopped, moved to another target (in the registry, or in
+        Bambuddy since the last sync) or to a mode
         ScadBuddy does not print to (`virtual_dispatch.DISPATCH_MODES`), or with no
         address. The access code is the target's, which Bambuddy gives every virtual
         printer with a target (`printers/virtual_dispatch.py`)."""
@@ -461,14 +462,26 @@ class LanActivities:
                     vp = await client.virtual_printer(row.bambuddy_vp_id)
                     ca = await client.virtual_printer_ca()
                 break
-            except ApiError as error:
+            except (ApiError, CrudUnavailableError, httpx.HTTPError) as error:
+                # Nothing is sent yet, so every failure here refuses (`LAN_REFUSED`):
+                # the run then reads as having sent nothing.
                 if _transient(error) and attempt < HAND_OVER_READ_TRIES:
                     await _read_again(attempt)
                     continue
+                why = error.detail if isinstance(error, ApiError) else type(error).__name__
                 raise _refused(
-                    f"Bambuddy did not say how to reach {row.name}: {error.detail}",
+                    f"Bambuddy did not say how to reach {row.name}: {why}",
                     status_code=status.HTTP_502_BAD_GATEWAY,
                 ) from None
+        if vp.target_printer_id is None or vp.target_printer_id != target.bambuddy_printer_id:
+            # The access code is the target's as the registry has it: one Bambuddy
+            # retargeted since the last sync would refuse the FTPS login.
+            raise _refused(
+                f"{row.name} forwards to another printer in Bambuddy than ScadBuddy last"
+                " read. Sync the printers from Bambuddy in Settings > Printers, then print"
+                " again.",
+                status_code=status.HTTP_409_CONFLICT,
+            )
         reason: str | None = None
         if not vp.enabled:
             reason = "it is turned off in Bambuddy"
@@ -514,7 +527,7 @@ class LanActivities:
         report = (
             None
             if self.d.reports is None
-            else await asyncio.to_thread(self.d.reports.get, target.id)
+            else await heartbeating(asyncio.to_thread(self.d.reports.get, target.id))
         )
         if report is None:
             raise _refused(
@@ -522,7 +535,7 @@ class LanActivities:
                 status_code=status.HTTP_409_CONFLICT,
             )
         printer = report_status(target, report, now=datetime.now(UTC))
-        await self._refuse_unknown(target)
+        await heartbeating(self._refuse_unknown(target))
         with tempfile.SpooledTemporaryFile(max_size=SPOOL_IN_MEMORY) as spool:
             md5, size = await self._hand_over_download(input.sliced, spool)
             spool.seek(0)
@@ -551,8 +564,8 @@ class LanActivities:
                 spools=input.spools,
                 sides=input.sides,
             )
-            start = await self._tray_mapped(target, printer, start)
-            command, warnings, _ = await self._command(target, printer, start)
+            start = await heartbeating(self._tray_mapped(target, printer, start))
+            command, warnings, _ = await heartbeating(self._command(target, printer, start))
             command["print"]["file"] = input.remote_name
             spool.seek(0)
             try:
@@ -576,8 +589,10 @@ class LanActivities:
         seq = str(command["print"]["sequence_id"])
         reply: dict[str, Any] | None = None
         try:
-            reply = await lan.request(
-                command, name="project_file", seq=seq, wait=LAN_HAND_OVER_WAIT
+            # Heartbeating: its connect, wait and close can together reach `HEARTBEAT`,
+            # and a heartbeat timeout here would fail a run whose file Bambuddy holds.
+            reply = await heartbeating(
+                lan.request(command, name="project_file", seq=seq, wait=LAN_HAND_OVER_WAIT)
             )
         except (OSError, aiomqtt.MqttError, TimeoutError, ConnectionError) as error:
             logger.info(

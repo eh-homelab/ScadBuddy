@@ -313,6 +313,12 @@ RACK_USAGE_FALLBACK = "rack usage unreadable; ranked without it"
 RACK_FALLBACKS = frozenset({RACK_PICK_FALLBACK, RACK_PREVIEW_FALLBACK, RACK_USAGE_FALLBACK})
 
 QUEUE_PATH = "/queue"
+#: Bambuddy's archives page (``frontend/src/App.tsx`` route ``archives`` in
+#: maziggy/bambuddy v1.3.2, commit b7d894b5). It also lists the uploads a ``review``
+#: virtual printer keeps (``ArchivesPage.tsx`` renders ``PendingUploadsPanel``).
+ARCHIVES_PATH = "/archives"
+#: The Bambuddy page that holds what a virtual printer took, by its mode (#9638).
+HANDED_OVER_PATHS = {"queue": QUEUE_PATH, "archive": ARCHIVES_PATH, "review": ARCHIVES_PATH}
 
 #: The most spools whose presets one check or run reads at once (#4196).
 SPOOL_PRESET_READS = 4
@@ -684,7 +690,8 @@ class PrintRunResult(BaseModel):
     #: The project this print was filed under, and the folder its 3MF went into (#79).
     project_id: int | None = None
     folder_id: int | None = None
-    #: Bambuddy's queue; ``None`` when its settings were removed while the run queued.
+    #: Bambuddy's queue, or for a hand-over the page of its virtual printer's mode
+    #: (`HANDED_OVER_PATHS`); ``None`` when its settings were removed while the run queued.
     bambuddy_url: str | None = None
     #: The rack positions actually sent, one per filament group that printed from the
     #: rack (#836). A pick can go stale before the print starts; that shows in progress,
@@ -4789,6 +4796,8 @@ def _queued(
     if lan:
         # Over the LAN: nothing is on Bambuddy's queue to link to.
         config = None
+    # A virtual printer's file is on its mode's page (#9638); one run has one printer.
+    page = HANDED_OVER_PATHS.get(handed[0].mode or "", QUEUE_PATH) if handed else QUEUE_PATH
     return PrintRunResult(
         library_file_id=library_file_id,
         slice_job_id=first.slice_job_id,
@@ -4799,7 +4808,7 @@ def _queued(
         warnings=warnings or [],
         project_id=project_id,
         folder_id=folder_id,
-        bambuddy_url=config.web_url(QUEUE_PATH) if config is not None else None,
+        bambuddy_url=config.web_url(page) if config is not None else None,
         rack_picks=rack_picks,
         path="native" if lan or handed else "bambuddy",
         lan=lan,
