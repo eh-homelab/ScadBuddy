@@ -1907,13 +1907,22 @@ async def _named(
     options: FilamentOptions, route: RunRoute, presets: SpoolPresetSource
 ) -> FilamentOptions:
     """``options`` with each SB spool's preset named for the printer's mounted nozzle
-    (`name_held_presets`, #9094), so the dialog says which preset a slot slices with."""
+    (`name_held_presets`, #9094), so the dialog says which preset a slot slices with. The
+    names are a label only: a failed read is logged and ``options`` answered unnamed."""
     assert route.status is not None
     numbers = [option.sb_number for option in options.spools if option.sb_number is not None]
     nozzle = route.status.nozzles[0].nozzle_diameter if route.status.nozzles else None
     if not numbers or not nozzle:
         return options
-    return name_held_presets(options, await presets.presets(numbers), nozzle)
+    try:
+        held = await presets.presets(numbers)
+    except DATABASE_ERRORS as error:
+        logger.warning(
+            "could not read the spools' presets to name them",
+            extra={"printer_id": route.printer_id, "error": type(error).__name__},
+        )
+        return options
+    return name_held_presets(options, held, nozzle)
 
 
 async def native_filaments(

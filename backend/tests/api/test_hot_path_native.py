@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 import respx
 import trimesh
@@ -535,6 +536,31 @@ def test_the_dialogs_tray_names_the_held_spools_preset(
             held["slicer_filament_from"],
             held["slicer_filament_size"],
         ) == ("Generic PLA", "spool", "0.4")
+
+
+def test_a_failed_preset_read_leaves_the_dialogs_tray_unnamed(
+    native_app: TestClient, model: str, fake_lan: FakeLan, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9698: the preset's name is a label only, so a database error reading the spools'
+    presets still answers the choices and the filament step, with no name."""
+    row = lan_row(native_app, fake_lan)
+    spool = held_spool(native_app)
+    filament: Filament = _state(native_app).components.get(FILAMENT)
+
+    async def fails(numbers: object) -> object:
+        raise psycopg.OperationalError("the server closed the connection")
+
+    monkeypatch.setattr(filament.presets, "presets", fails)
+    output = make_output(native_app, model)
+
+    choices = native_app.get(f"/api/v1/print/outputs/{output}/choices", params={"printer": row})
+    filaments = native_app.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
+
+    assert choices.status_code == 200, choices.text
+    assert filaments.status_code == 200, filaments.text
+    for read in (choices.json()["filaments"], filaments.json()):
+        (held,) = [option for option in read["spools"] if option["sb_number"] == spool.number]
+        assert held["slicer_filament_name"] is None
 
 
 def test_the_preview_request_carries_no_spool_hint(

@@ -542,6 +542,11 @@ def library_file_move_kinds(state: Core, components: Components) -> list[Operati
         )
         if record:
             for output_id, target_key in await state.uploads.recorded_as(source.id):
+                if output_id.startswith("library:"):
+                    # A library print's per-print copy (#9094): a person's copy of it is
+                    # their own file, so it does not share the printed file's choices
+                    # (`api/library_print.py` `choices_file`, #9698).
+                    continue
                 await state.uploads.record(
                     output_id, LibraryCopy(id=copy.id, folder_id=folder_id, target_key=target_key)
                 )
