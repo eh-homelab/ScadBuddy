@@ -730,7 +730,7 @@ same way, `vite.config.ts`).
   `readStartableFlows` the read (`GET /workflows`, then each flow by id, as the list has no
   schema, `FLOW_READS_AT_ONCE` at a time; readers at the same time share one read, #9846; a
   finished read serves later readers for at most `FLOWS_FRESH_MS`, only while the realtime socket
-  is live, until a signal on the `flows` topic, and only when it read the list and every flow,
+  is live and has not left live since, until a signal on the `flows` topic (except the first subscribe's confirmation, #9854), and only when it read the list and every flow,
   #9850; `vitest.setup.ts` resets it per test); `components/flows/useStartableFlows.ts` holds it
   and reads again for each new code, and `FlowsForScan.tsx` draws "Start
   a flow" with a `StartRun` per flow (`fill`: the form opens with the code in that input as a

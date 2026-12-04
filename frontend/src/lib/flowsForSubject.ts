@@ -62,12 +62,36 @@ let followed: RealtimeClient | null = null
  * #9850 — every signal on the `flows` topic drops the shared read: an event is a flow
  * registered, restored, renamed, archived or deleted, and a `'resync'` may follow lost events.
  * The next reader reads again; the readers of the dropped read still get it.
+ *
+ * #9854 — the one exception is the first subscribe's confirming `'resync'` (it carries a
+ * `Confirmation`) while the socket has not left `live` since it was live: no event can have been
+ * missed. And the shared read drops whenever the status is not `live`, so a read from before an
+ * outage is not served in the round trip before the reconnect's `'resync'`.
  */
 function follow(): void {
   const realtime = getRealtime()
   if (followed === realtime) return
   followed = realtime
-  realtime.subscribe(FLOWS_TOPIC, () => {
+  let quiet = realtime.status === 'live'
+  let wasLive = realtime.status === 'live'
+  let last = realtime.status
+  realtime.onStatus(() => {
+    const now = realtime.status
+    if (now === last) return
+    last = now
+    if (now === 'live') {
+      wasLive = true
+      return
+    }
+    shared = null
+    if (wasLive) quiet = false
+  })
+  realtime.subscribe(FLOWS_TOPIC, (signal, confirmation) => {
+    if (signal === 'resync' && confirmation && quiet) {
+      quiet = false
+      return
+    }
+    quiet = false
     shared = null
   })
 }
@@ -76,8 +100,9 @@ function follow(): void {
  * Every flow's newest version with its inputs schema: `GET /workflows` lists the flows without
  * one, so each is read by id, `FLOW_READS_AT_ONCE` at a time. A flow whose read fails is left
  * out; a failed list is no flows. #9846: readers at the same time share one read. #9850: a
- * finished read serves later readers only while the realtime socket is live (a signal on the
- * `flows` topic drops it, `follow`), for at most `FLOWS_FRESH_MS`, and only when it read the
+ * finished read serves later readers only while the realtime socket is live (the socket leaving
+ * live, or a signal on the `flows` topic other than the first subscribe's confirmation, drops it,
+ * `follow`), for at most `FLOWS_FRESH_MS`, and only when it read the
  * list and every flow; otherwise the next reader reads again.
  */
 export function readStartableFlows(): Promise<StartableFlow[]> {
