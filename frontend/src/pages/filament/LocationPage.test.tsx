@@ -1,13 +1,14 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { Link } from 'react-router'
 import { describe, expect, it } from 'vitest'
-import { getLocation, listSpools, moveSpool } from '../../api/filament'
-import { H2C, L, spoolId } from '../../mocks/features/filament/seed'
+import { getLocation, listSpools, moveSpool, upsertLocation } from '../../api/filament'
+import { H2C, L, LK, spoolId } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { NeedsYouHarness } from '../../test/needsYou'
 import { Address } from '../../test/address'
+import { choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { LocationPage } from './LocationPage'
 
@@ -188,5 +189,134 @@ describe('the location page · unknown spool (#7143)', () => {
     )
     expect(await screen.findByRole('heading', { level: 1, name: 'H2C AMS-A slot 1' })).toBeInTheDocument()
     expect(screen.queryByText(/An unknown spool is loaded here/)).toBeNull()
+  })
+})
+
+describe('the location page · edit in place (#9827)', () => {
+  /** The bodies of the location PATCHes the page sends, in order. */
+  function patches() {
+    const sent: unknown[] = []
+    const reads: Promise<void>[] = []
+    const listen = ({ request }: { request: Request }) => {
+      if (request.method === 'PATCH' && /\/filament\/locations\/[^/]+$/.test(new URL(request.url).pathname)) {
+        reads.push(request.clone().json().then((body: unknown) => void sent.push(body)))
+      }
+    }
+    server.events.on('request:start', listen)
+    return {
+      sent: async () => {
+        await Promise.all(reads)
+        return sent
+      },
+      stop: () => server.events.removeListener('request:start', listen),
+    }
+  }
+
+  async function edit(id: string) {
+    const page = open(id)
+    await screen.findByRole('heading', { level: 1 })
+    await page.user.click(screen.getByRole('button', { name: 'Edit details' }))
+    return { ...page, form: await screen.findByRole('form', { name: 'Place details' }) }
+  }
+
+  it('edits its name in place', async () => {
+    const watch = patches()
+    try {
+      const { user, form } = await edit(L.SHELF_A)
+      const name = within(form).getByLabelText('Name')
+      await user.clear(name)
+      await user.type(name, 'Shelf B')
+      await user.click(within(form).getByRole('button', { name: 'Save details' }))
+      expect(await screen.findByRole('heading', { level: 1, name: 'Shelf B' })).toBeInTheDocument()
+      expect(screen.queryByRole('form', { name: 'Place details' })).toBeNull()
+      expect(await watch.sent()).toEqual([{ name: 'Shelf B' }])
+    } finally {
+      watch.stop()
+    }
+  })
+
+  it('puts a dry box on a shelf', async () => {
+    const watch = patches()
+    try {
+      const { user, form } = await edit(L.DRY_BOX)
+      await choose(user, within(form).getByRole('combobox', { name: 'Inside' }), 'Workshop / Shelf A')
+      await user.click(within(form).getByRole('button', { name: 'Save details' }))
+      await waitFor(() => expect(within(screen.getByRole('navigation', { name: 'Path' })).getByRole('link', { name: 'Shelf A' })).toHaveAttribute('href', `/filament/locations/${L.SHELF_A}`))
+      expect(await watch.sent()).toEqual([{ parent_id: L.SHELF_A }])
+      expect((await getLocation(L.DRY_BOX)).parent_id).toBe(L.SHELF_A)
+    } finally {
+      watch.stop()
+    }
+  })
+
+  it('offers no place under itself, no archived place and no printer place to go into', async () => {
+    await upsertLocation({ name: 'Bin 1', kind_id: LK.SHELF, parent_id: L.SHELF_A, sort_order: 0 })
+    const old = await upsertLocation({ name: 'Old shelf', kind_id: LK.SHELF, parent_id: L.WORKSHOP, sort_order: 0 })
+    await upsertLocation({ archived: true }, old.id)
+    const { user, form } = await edit(L.SHELF_A)
+    const offered = await optionsOf(user, within(form).getByRole('combobox', { name: 'Inside' }))
+    expect(offered).toEqual(expect.arrayContaining(['Nowhere (top level)', 'Workshop', 'Workshop / Dry box 1']))
+    expect(offered.filter((name) => /Shelf A|Bin 1|Old shelf|H2C|3DP-31B-598/.test(name))).toEqual([])
+  })
+
+  it('shows a taken name in place, with the API detail, and keeps the form', async () => {
+    const { user, form } = await edit(L.DRY_BOX)
+    const name = within(form).getByLabelText('Name')
+    await user.clear(name)
+    await user.type(name, 'Shelf A')
+    await user.click(within(form).getByRole('button', { name: 'Save details' }))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('a place with that name, that tray or that AMS unit already exists')
+    expect(screen.getByRole('heading', { level: 1, name: 'Dry box 1' })).toBeInTheDocument()
+  })
+
+  it('shows a full box in place: a place that holds two spools cannot be made a dry box', async () => {
+    const { user, form } = await edit(L.DRY_BOX)
+    await user.click(within(form).getByRole('switch', { name: 'Dry box' }))
+    await user.click(within(form).getByRole('button', { name: 'Save details' }))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('the place holds more than one spool, so it cannot be a dry box')
+  })
+
+  it('shows a loop the API refuses in place', async () => {
+    server.use(http.patch('*/api/v1/filament/locations/:id', () => HttpResponse.json({ detail: 'a place cannot be its own parent or sit under one of its own' }, { status: 409 })))
+    const { user, form } = await edit(L.DRY_BOX)
+    await choose(user, within(form).getByRole('combobox', { name: 'Inside' }), 'Workshop / Shelf A')
+    await user.click(within(form).getByRole('button', { name: 'Save details' }))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('a place cannot be its own parent or sit under one of its own')
+  })
+
+  it("moves a printer's own place, and keeps its name the printer's", async () => {
+    const watch = patches()
+    try {
+      const { user, form } = await edit(L.H2C)
+      expect(within(form).queryByLabelText('Name')).toBeNull()
+      expect(within(form).queryByRole('combobox', { name: 'Kind' })).toBeNull()
+      await choose(user, within(form).getByRole('combobox', { name: 'Inside' }), 'Workshop')
+      await user.click(within(form).getByRole('button', { name: 'Save details' }))
+      await waitFor(() => expect(screen.queryByRole('form', { name: 'Place details' })).toBeNull())
+      expect(await watch.sent()).toEqual([{ parent_id: L.WORKSHOP }])
+    } finally {
+      watch.stop()
+    }
+  })
+
+  it('archives a place and restores it', async () => {
+    const { user } = open(L.SHELF_A)
+    await screen.findByRole('heading', { level: 1, name: 'Shelf A' })
+    await user.click(screen.getByRole('button', { name: 'Archive' }))
+    expect(await screen.findByText('Archived')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Restore' }))
+    await waitFor(() => expect(screen.queryByText('Archived')).toBeNull())
+    expect((await getLocation(L.SHELF_A)).archived_at).toBeNull()
+  })
+
+  it('renames an AMS unit, and leaves a tray read only', async () => {
+    const { form } = await edit(L.AMS_A)
+    expect(within(form).getByLabelText('Name')).toHaveValue('H2C AMS-A')
+    expect(within(form).queryByRole('combobox', { name: 'Inside' })).toBeNull()
+    cleanup()
+    open(L.AMS_A1)
+    await screen.findByRole('heading', { level: 1 })
+    expect(screen.queryByRole('button', { name: 'Edit details' })).toBeNull()
+    expect(screen.getByText("A printer's tray: the printer names it, so it is not edited here.")).toBeInTheDocument()
   })
 })
