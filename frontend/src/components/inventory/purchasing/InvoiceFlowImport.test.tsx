@@ -267,6 +267,14 @@ describe('InvoiceFlowImport', () => {
     expect(onChanged).not.toHaveBeenCalled()
   })
 
+  it('reads the invoice again once when a run that had ended before the page opened confirmed it', async () => {
+    // The run ended between the page's read of the invoice and its read of the run: the draft on
+    // screen is older than the confirm.
+    runs('run-new', { 'run-old': runView('run-old', 'succeeded', ended('confirmed')) })
+    const { onChanged } = render({ ...draft, import_run_id: 'run-old' })
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+  })
+
   it('says how a run live at load ended once it ends, and reloads the invoice once', async () => {
     const views = { 'run-live': runView('run-live', 'running') }
     runs('run-new', views)

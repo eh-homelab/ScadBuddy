@@ -89,7 +89,10 @@ function useRunEnd(
     if (!view) return
     const ended = FLOW_TERMINAL.has(view.status)
     if (!ended) seenLive.current.add(view.id)
-    if (ended && !seenLive.current.has(view.id) && view.id !== started) return
+    // A run that ended before this mount saw it live changed nothing since the page read the
+    // invoice, unless it confirmed it: this is drawn only for a draft, so that read predates the
+    // confirm (the run ended between the invoice's read and the run's), and the page reads again.
+    if (ended && !seenLive.current.has(view.id) && view.id !== started && end?.outcome !== 'confirmed') return
     const mark = ended ? `${view.id}:end` : asking ? `${view.id}:asks` : null
     if (mark === null || told.current.has(mark)) return
     told.current.add(mark)

@@ -287,6 +287,8 @@ for (const { name, viewport } of [
 
       await page.getByRole('switch', { name: 'Show archived' }).click()
       await expect(swap).toContainText('Archived by you, in the browser')
+      // The list may run past a phone's screen: the row's own button shows once the row does.
+      await swap.scrollIntoViewIfNeeded()
       await expect(swap.getByRole('button', { name: 'Unarchive' })).toBeInViewport()
       await noSideScroll(page)
       await swap.getByRole('button', { name: 'Unarchive' }).click()
