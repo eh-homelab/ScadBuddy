@@ -245,6 +245,18 @@ describe('readStartableFlows', () => {
     expect(list).toHaveBeenCalledTimes(2)
   })
 
+  it('drops a read in flight when the socket moves straight from connecting to live', async () => {
+    status = 'connecting'
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    const first = readStartableFlows()
+    setStatus('live')
+    const second = readStartableFlows()
+    expect(second).not.toBe(first)
+    await Promise.all([first, second])
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
   it('shares one read in flight when the status listeners fire with no change of status', async () => {
     status = 'connecting'
     const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
