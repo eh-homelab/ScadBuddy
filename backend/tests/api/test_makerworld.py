@@ -173,6 +173,27 @@ def test_resolve_takes_a_design_instance_when_instances_lack_it(
 
 
 @respx.mock
+def test_resolve_keeps_a_link_number_that_names_no_instance(
+    bambuddy_client: TestClient,
+) -> None:
+    respx.post(f"{API}/makerworld/resolve").mock(
+        return_value=Response(
+            200,
+            json={
+                "model_id": 914674,
+                "profile_id": 999,
+                "design": {"instances": [{"id": 876010, "profileId": 186541616}]},
+                "instances": [{"id": 876011, "profileId": 186541617}],
+            },
+        )
+    )
+    url = "https://makerworld.com/en/models/914674#profileId-999"
+    answer = bambuddy_client.post("/api/v1/makerworld/resolve", json={"url": url})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["profile_id"] == 999
+
+
+@respx.mock
 def test_resolve_on_native_names_the_native_files_of_the_same_bytes(
     native_client: TestClient,
 ) -> None:
