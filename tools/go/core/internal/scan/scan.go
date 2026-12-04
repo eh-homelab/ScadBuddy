@@ -632,7 +632,9 @@ func (s *Scans) image(r *http.Request) (any, error) {
 		return nil, err
 	}
 	mediaType := sc.Image.MediaType
-	headers := map[string]string{"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400, immutable"}
+	// Who may see a scan depends on the caller (whose), so no cache keeps the photo
+	// for the next person who signs in on the same browser.
+	headers := map[string]string{"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"}
 	if !strings.HasPrefix(mediaType, "image/") {
 		mediaType = "application/octet-stream"
 		headers["Content-Disposition"] = "attachment"
