@@ -309,6 +309,39 @@ describe('the location page · edit in place (#9827)', () => {
     expect((await getLocation(L.SHELF_A)).archived_at).toBeNull()
   })
 
+  it.each([
+    ['archive', 'Archive', 'Shelf A', null, 'a place cannot be archived while it holds spools'],
+    ['restore', 'Restore', 'Shelf A', '2026-11-01T00:00:00Z', 'a place with that name already exists'],
+  ])('shows a refused %s with the API detail and keeps the place as it was', async (_name, button, heading, archivedAt, detail) => {
+    const found = await getLocation(L.SHELF_A)
+    server.use(
+      http.get('*/api/v1/filament/locations/:id', () => HttpResponse.json({ ...found, archived_at: archivedAt })),
+      http.patch('*/api/v1/filament/locations/:id', () => HttpResponse.json({ detail }, { status: 409 })),
+    )
+    const { user } = open(L.SHELF_A)
+    await screen.findByRole('heading', { level: 1, name: heading })
+    await user.click(screen.getByRole('button', { name: button }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(detail)
+    expect(screen.getByRole('heading', { level: 1, name: heading })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: button })).toBeInTheDocument()
+    if (archivedAt) expect(screen.getByText('Archived')).toBeInTheDocument()
+    else expect(screen.queryByText('Archived')).toBeNull()
+  })
+
+  it('sends no PATCH for an untouched form when the stored note is empty', async () => {
+    const found = await getLocation(L.SHELF_A)
+    server.use(http.get('*/api/v1/filament/locations/:id', () => HttpResponse.json({ ...found, note: '', identifier: '' })))
+    const watch = patches()
+    try {
+      const { user, form } = await edit(L.SHELF_A)
+      await user.click(within(form).getByRole('button', { name: 'Save details' }))
+      await waitFor(() => expect(screen.queryByRole('form', { name: 'Place details' })).toBeNull())
+      expect(await watch.sent()).toEqual([])
+    } finally {
+      watch.stop()
+    }
+  })
+
   it('renames an AMS unit, and leaves a tray read only', async () => {
     const { form } = await edit(L.AMS_A)
     expect(within(form).getByLabelText('Name')).toHaveValue('H2C AMS-A')
