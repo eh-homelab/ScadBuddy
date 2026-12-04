@@ -1,7 +1,6 @@
 // Package invoiceparse reads a supplier invoice's text layer into a header and lines
 // (#8774). Each parser knows one supplier's layout; Parse picks the one whose signature the
-// text carries. Amounts stay exact (math/big), and every check that fails is an *Unread,
-// never a guess.
+// text carries. Amounts stay exact (math/big). A check that fails returns an *Unread.
 package invoiceparse
 
 import (
@@ -30,7 +29,7 @@ type Line struct {
 	// ListPrice is per unit; Discount is for the whole line, "0.00" when none is printed.
 	ListPrice, Discount   string
 	LineSubtotal, LineTax string
-	ColourCode            *string // the five digits in "(13205)"
+	ColourCode            *string // a filament SKU's five digits in "(13205)"
 	Gift                  bool    // a "Gift" label, or LineSubtotal 0 and ListPrice above 0
 }
 

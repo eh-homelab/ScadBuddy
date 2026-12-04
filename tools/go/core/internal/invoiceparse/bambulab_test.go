@@ -232,3 +232,100 @@ func TestShippingTaxAboveTheShippingDoesNotAddUp(t *testing.T) {
 		t.Errorf("detail = %q; want it to name the shipping", u.Detail)
 	}
 }
+
+// replaceOnce replaces the one copy of old in text, and fails when text has another count.
+func replaceOnce(t *testing.T, text, old, new string) string {
+	t.Helper()
+	if n := strings.Count(text, old); n != 1 {
+		t.Fatalf("the text has %d copies of %q; want 1", n, old)
+	}
+	return strings.Replace(text, old, new, 1)
+}
+
+func TestAnUnknownSummaryRowIsUnsupported(t *testing.T) {
+	const netPayment = "                               Net payment"
+	cases := []struct {
+		name, file, old, new, names string
+	}{
+		{"a code in parentheses", "bambulab-filament.txt", netPayment,
+			"                               Discount (SAVE10)                        -$5.00\n\n" + netPayment, "Discount (SAVE10)"},
+		{"a positive code row", "bambulab-filament.txt", netPayment,
+			"                               Discount (SAVE10)                         $5.00\n\n" + netPayment, "Discount (SAVE10)"},
+		{"a label in capitals", "bambulab-order-discount.txt", "Order discount", "ORDER DISCOUNT", "ORDER DISCOUNT"},
+		{"a label in parentheses", "bambulab-order-discount.txt", "Order discount", "Discount (SAVE10)", "Discount (SAVE10)"},
+		{"a label with a colon", "bambulab-order-discount.txt", "Order discount", "Coupon: SAVE10", "Coupon: SAVE10"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			text := replaceOnce(t, readText(t, c.file), c.old, c.new)
+			_, err := Parse([]string{text})
+			u := unread(t, err, ReasonUnsupported)
+			if !strings.Contains(u.Detail, c.names) {
+				t.Errorf("detail = %q; want it to name %q", u.Detail, c.names)
+			}
+		})
+	}
+}
+
+// Each sum check, with its one total off by a cent.
+func TestEachTotalThatDoesNotAddUpIsNamed(t *testing.T) {
+	text := readText(t, "bambulab-filament.txt")
+	cases := []struct {
+		name, old, new, names string
+	}{
+		{"items subtotal", "Items Subtotal                           $97.18",
+			"Items Subtotal                           $97.17", "lines' subtotals"},
+		{"total exclude tax", "Total exclude tax                        $97.18",
+			"Total exclude tax                        $97.19", "items subtotal plus shipping"},
+		{"printed tax", "$6.31", "$6.32", "prints the tax 6.32"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Parse([]string{replaceOnce(t, text, c.old, c.new)})
+			u := unread(t, err, ReasonDoesNotAddUp)
+			if !strings.Contains(u.Detail, c.names) {
+				t.Errorf("detail = %q; want it to name %q", u.Detail, c.names)
+			}
+		})
+	}
+}
+
+func TestShippingTaxBelowZeroDoesNotAddUp(t *testing.T) {
+	// The lines' taxes rise by 1.00, so the tax left for shipping is -0.51.
+	text := replaceOnce(t, readText(t, "bambulab-parts.txt"), "$17.85", "$18.85")
+	_, err := Parse([]string{text})
+	u := unread(t, err, ReasonDoesNotAddUp)
+	if !strings.Contains(u.Detail, "-0.51") {
+		t.Errorf("detail = %q; want it to name the shipping tax -0.51", u.Detail)
+	}
+}
+
+func TestAPartLineHasNoColourCode(t *testing.T) {
+	text := replaceOnce(t, readText(t, "bambulab-parts.txt"),
+		"Variant: All Series ", "Variant: Kit (12345)")
+	p, err := Parse([]string{text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := p.Lines[2]
+	if part.SKU != "FAZ031" || !strings.Contains(part.Description, "(12345)") {
+		t.Fatalf("line 3 = %+v; want FAZ031 with (12345) in its description", part)
+	}
+	if part.ColourCode != nil {
+		t.Errorf("FAZ031 has the colour code %q; want none", *part.ColourCode)
+	}
+}
+
+func TestABlockWithTwoSKUsIsUnsupported(t *testing.T) {
+	// The FAZ031 block loses its amounts row, so its text runs into the next block's.
+	text := regexp.MustCompile(`(?m)^( +SKU: FAZ031) .*$`).
+		ReplaceAllString(readText(t, "bambulab-parts.txt"), "$1")
+	if !strings.Contains(text, "SKU: FAZ031\n") {
+		t.Fatal("the parts text has no FAZ031 row")
+	}
+	_, err := Parse([]string{text})
+	u := unread(t, err, ReasonUnsupported)
+	if !strings.Contains(u.Detail, "FAZ031") || !strings.Contains(u.Detail, "FAT003") {
+		t.Errorf("detail = %q; want it to name both SKUs", u.Detail)
+	}
+}

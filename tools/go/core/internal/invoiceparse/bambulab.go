@@ -32,11 +32,12 @@ var (
 	chunkRe = regexp.MustCompile(`\S+(?: \S+)*`)
 	tokenRe = regexp.MustCompile(`\S+`)
 	countRe = regexp.MustCompile(`^[0-9]+$`)
-	// summaryLabelRe is a summary row's label: a capitalised word, then words. A tax
-	// jurisdiction's cell ("STATE(6%)") or a line such as "Thank you for your purchase!"
-	// does not match it.
-	summaryLabelRe = regexp.MustCompile(`^[A-Z][a-z]+(?: [A-Za-z]+)*$`)
-	colourCodeRe   = regexp.MustCompile(`\(([0-9]{5})\)`)
+	// taxCellRe is a tax jurisdiction's cell in the summary: a name in capitals and its
+	// rate, such as "STATE(6%)".
+	taxCellRe = regexp.MustCompile(`^[A-Z][A-Z0-9 .,'&/-]*\([0-9.]+%\)$`)
+	// thanksRe is the closing text that shares the summary's last rows.
+	thanksRe     = regexp.MustCompile(`^Thank you\b`)
+	colourCodeRe = regexp.MustCompile(`\(([0-9]{5})\)`)
 )
 
 // storeCurrencies maps a store's host prefix (us in us.store.bambulab.com) to its currency.
@@ -45,7 +46,8 @@ var storeCurrencies = map[string]string{"us": "USD"}
 // currencyPlaces is each currency's decimal places.
 var currencyPlaces = map[string]int{"USD": 2}
 
-// The summary rows the parser reads. Any other row is unsupported (Ruling T3-2).
+// The summary rows the parser reads. readSummary refuses any other row that holds an
+// amount, unless it is a tax jurisdiction's (Ruling T3-2).
 const (
 	rowSubtotal     = "Items Subtotal"
 	rowShipping     = "Shipping"
@@ -80,7 +82,7 @@ func (bambuLab) Parse(pages []string) (Parsed, error) {
 
 	summaryAt := -1
 	for i, row := range rows {
-		if label, _, ok := summaryRow(row); ok && label == rowSubtotal {
+		if cells, _, last := summaryCells(row); last && knownRow(cells) == rowSubtotal {
 			summaryAt = i
 			break
 		}
@@ -133,51 +135,78 @@ func readBambuHeader(text string) (Header, int, error) {
 	return h, currencyPlaces[currency], nil
 }
 
-// summaryRow reads a row whose last cell is an amount and whose label is the rightmost
-// label cell before it.
-func summaryRow(row string) (label string, value *big.Rat, ok bool) {
-	cells := chunkRe.FindAllString(row, -1)
-	if len(cells) < 2 {
-		return "", nil, false
-	}
-	value, ok = amount(cells[len(cells)-1])
-	if !ok {
-		return "", nil, false
-	}
-	for i := len(cells) - 2; i >= 0; i-- {
-		if summaryLabelRe.MatchString(cells[i]) {
-			return cells[i], value, true
+// summaryCells is a row's text cells, each without a trailing amount, the row's amounts,
+// and whether its last token is an amount.
+func summaryCells(row string) (cells []string, amounts []*big.Rat, endsInAmount bool) {
+	tokens := strings.Fields(row)
+	for _, tok := range tokens {
+		if v, ok := amount(tok); ok {
+			amounts = append(amounts, v)
 		}
 	}
-	return "", nil, false
+	endsInAmount = len(tokens) > 0 && isAmount(tokens[len(tokens)-1])
+	for _, cell := range chunkRe.FindAllString(row, -1) {
+		if at := strings.LastIndex(cell, " "); at >= 0 && isAmount(cell[at+1:]) {
+			cell = cell[:at]
+		}
+		if !isAmount(cell) {
+			cells = append(cells, cell)
+		}
+	}
+	return cells, amounts, endsInAmount
 }
 
-// readSummary reads the rows from Items Subtotal on. An unknown row, a missing or repeated
-// row, a negative amount and a Net payment that is not the Grand total are unsupported.
+// knownRow is the first known summary row that a cell names, or "".
+func knownRow(cells []string) string {
+	for _, cell := range cells {
+		for _, name := range summaryRows {
+			if strings.EqualFold(cell, name) {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// readSummary reads the rows from Items Subtotal on. A row that holds an amount must name
+// one known row, or none, and its other cells must be tax jurisdictions or the closing
+// thanks. Any other row, a negative amount, a known row that does not end in its amount,
+// a missing or repeated row and a Net payment that is not the Grand total are unsupported
+// (Ruling T3-2).
 func readSummary(rows []string, places int) (map[string]*big.Rat, error) {
 	sums := map[string]*big.Rat{}
 	for _, row := range rows {
-		label, value, ok := summaryRow(row)
-		if !ok {
+		cells, amounts, endsInAmount := summaryCells(row)
+		if len(amounts) == 0 {
 			continue
 		}
+		text := strings.Join(strings.Fields(row), " ")
 		known := ""
-		for _, name := range summaryRows {
-			if strings.EqualFold(label, name) {
+		for _, cell := range cells {
+			name := knownRow([]string{cell})
+			switch {
+			case name != "" && known == "":
 				known = name
+			case name == "" && (taxCellRe.MatchString(cell) || thanksRe.MatchString(cell)):
+			default:
+				return nil, unsupported("the invoice has the summary row %q, which this parser does not read", text)
+			}
+		}
+		for _, v := range amounts {
+			if v.Sign() < 0 {
+				return nil, unsupported("the summary row %q has a negative amount", text)
 			}
 		}
 		if known == "" {
-			return nil, unsupported("the invoice has the summary row %q (%s), which this parser does not read",
-				strings.ToLower(label), value.FloatString(places))
+			continue
+		}
+		if !endsInAmount {
+			return nil, unsupported("the summary row %q does not end in its amount", text)
 		}
 		if _, seen := sums[known]; seen {
 			return nil, unsupported("the invoice has more than one %q row", known)
 		}
-		if value.Sign() < 0 {
-			return nil, unsupported("the %q row is negative", known)
-		}
-		sums[known] = value
+		sums[known] = amounts[len(amounts)-1]
 	}
 	for _, name := range summaryRows {
 		if _, ok := sums[name]; !ok {
@@ -328,6 +357,9 @@ func (it item) line(position, places int) (Line, error) {
 	}
 	var variant []string
 	for ; i < len(pieces); i++ {
+		if strings.HasPrefix(pieces[i], "SKU:") {
+			return Line{}, unsupported("item %d has two SKUs: %q", position, strings.Join(it.pieces, " "))
+		}
 		variant = append(variant, strings.TrimSpace(strings.TrimPrefix(pieces[i], "Variant:")))
 	}
 	desc := strings.Join(name, " ")
@@ -349,9 +381,11 @@ func (it item) line(position, places int) (Line, error) {
 		LineTax:      it.tax.FloatString(places),
 		Gift:         giftLabel || (it.subtotal.Sign() == 0 && it.price.Sign() > 0),
 	}
-	if m := colourCodeRe.FindStringSubmatch(strings.Join(variant, " ")); m != nil {
-		code := m[1]
-		line.ColourCode = &code
+	if _, _, filament := VariantID(sku); filament {
+		if m := colourCodeRe.FindStringSubmatch(strings.Join(variant, " ")); m != nil {
+			code := m[1]
+			line.ColourCode = &code
+		}
 	}
 	return line, nil
 }
@@ -374,11 +408,11 @@ func checkBambuSums(h *Header, items []item, sums map[string]*big.Rat, places in
 	}
 	subtotal, shipping := sums[rowSubtotal], sums[rowShipping]
 	if d := money.Difference(subtotal, subtotals, new(big.Rat)); d.Sign() != 0 {
-		return doesNotAddUp("the items subtotal %s is %s more than the lines' subtotals",
+		return doesNotAddUp("the items subtotal %s differs from the lines' subtotals by %s",
 			subtotal.FloatString(places), d.FloatString(places))
 	}
 	if d := money.Difference(sums[rowTotalExclTax], []*big.Rat{subtotal}, shipping); d.Sign() != 0 {
-		return doesNotAddUp("the total exclude tax %s is %s more than the items subtotal plus shipping",
+		return doesNotAddUp("the total exclude tax %s differs from the items subtotal plus shipping by %s",
 			sums[rowTotalExclTax].FloatString(places), d.FloatString(places))
 	}
 	tax := new(big.Rat).Sub(sums[rowGrandTotal], sums[rowTotalExclTax])
