@@ -80,7 +80,10 @@ const inputsSchema = z
     "The flow's typed inputs (#2483), a JSON Schema committed beside the script as inputs.json: " +
       '{"type": "object", "properties": {...}, "required": [...]}, each property a string, integer, number, ' +
       'boolean or array of one of them, with an optional `description`, `default` and its type\'s constraints ' +
-      '(a string or integer may be an `enum`). The script reads them with `inputs()`, typed by it.',
+      '(a string or integer may be an `enum`). A string may also be a code a person scans: `x-sb-widget` scan ' +
+      "(`expects` {kinds, codes} limits it, as in {kinds: ['spool']}) or entity (with `kind` spool, location or " +
+      'library_file); a scanned spool, place, type, item or kind then offers the flow with that input filled. ' +
+      'The script reads them with `inputs()`, typed by it.',
   )
 export const runInputs = z
   .record(z.string(), z.unknown())

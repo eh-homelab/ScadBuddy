@@ -66,7 +66,8 @@ export const PAGES = [
   '/filament/invoices',
   `/filament/invoices/${INVOICE.CONFIRMED_A}`,
   '/filament/locations',
-  // A place's page and a scanned code (#6955): the code opens the place, slot 1 of AMS-A.
+  // A place's page and a scanned code (#6955): the code names the place, slot 1 of AMS-A, and
+  // offers the mocks' flow that takes a place (#9833).
   `/filament/locations/${L.AMS_A1}`,
   '/x/L-4',
   // Flow task stations (#8062): the list of stations, and the Workshop's open tasks.

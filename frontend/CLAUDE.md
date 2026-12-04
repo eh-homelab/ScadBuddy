@@ -480,7 +480,7 @@ same way, `vite.config.ts`).
   this server." in place of the table, and the page shows it in place of the versions and the
   document (`PresetsTab.tsx`, `PresetPage.tsx`).
   Codes and labels (#6955): `/x/:code` (`pages/CodePage.tsx`) asks `GET /api/v1/codes/{code}` and opens
-  the spool, place or item kind (`codeTarget`, `inventoryPaths.kind`), and sends a 404 text with no code shape to `lib/scanSearch.ts` `scanSearchPath` (#8372); `filament/locations/:id` (`pages/filament/LocationPage.tsx`) is a place's page, with its files and links (entity `location:<id>`, #6950). Its "Edit details" (#9827) opens the place editor in place, the item and unit pages' edit-in-place shape. The Locations tab's add and edit form is the same editor (#9830): `components/filament/LocationEditor.tsx`, with its rules in `components/filament/locationRules.ts` (tests `locationRules.test.ts`). It sends `PATCH /filament/locations/{id}` with the changed fields only (`patchOf`; a stored blank label or note counts as none, any other is compared as stored, so a save strips its spaces, #9839), and an untouched form sends nothing. It shows the API's refusal detail in the form (a name taken, a loop, `box_has_many`). What it edits follows `roleOf` and `editsOf`: a new place and a person's place every field, a printer's own place its parent ("Inside") and note, an AMS unit its name and note, and a tray nothing. "Inside" is `pages/inventory/PlaceSelect.tsx` over `parentChoices`: no place under the place itself, no archived place and no printer's place. `LocationTree` reads its rows' roles with the same `roleOf`. A person's place also has Archive and Restore. The
+  the spool, place or item kind (`codeTarget`, `inventoryPaths.kind`), or, when a flow's inputs take the thing, shows `CodeCard` with those flows (#9833), and sends a 404 text with no code shape to `lib/scanSearch.ts` `scanSearchPath` (#8372); `filament/locations/:id` (`pages/filament/LocationPage.tsx`) is a place's page, with its files and links (entity `location:<id>`, #6950). Its "Edit details" (#9827) opens the place editor in place, the item and unit pages' edit-in-place shape. The Locations tab's add and edit form is the same editor (#9830): `components/filament/LocationEditor.tsx`, with its rules in `components/filament/locationRules.ts` (tests `locationRules.test.ts`). It sends `PATCH /filament/locations/{id}` with the changed fields only (`patchOf`; a stored blank label or note counts as none, any other is compared as stored, so a save strips its spaces, #9839), and an untouched form sends nothing. It shows the API's refusal detail in the form (a name taken, a loop, `box_has_many`). What it edits follows `roleOf` and `editsOf`: a new place and a person's place every field, a printer's own place its parent ("Inside") and note, an AMS unit its name and note, and a tray nothing. "Inside" is `pages/inventory/PlaceSelect.tsx` over `parentChoices`: no place under the place itself, no archived place and no printer's place. `LocationTree` reads its rows' roles with the same `roleOf`. A person's place also has Archive and Restore. The
   Locations tab's name opens that page, its count badge opens the spools filter, and "Print printer
   labels" opens the labels page with `?printers=`. The Locations tab's filters (#9828,
   `components/filament/locationsQuery.ts`, in the URL as `q`, `kind`, `inside`, `printer` and `status`; `archived=true` reads as `all`)
@@ -626,9 +626,10 @@ same way, `vite.config.ts`).
   New tag card. Every reader on the page (Web NFC, `ScanCode`'s camera or photo, `UseMyPhone`)
   hands its read to one router (#9825, `components/filament/scan/scanRouter.ts`
   `useScanRouterState`, over `lib/scanOutcome.ts` `hitOfTagRead`, `hitOfCodeScan` and
-  `scanRoute`): a task that waits for the spool or place opens `/x/<code>` (#8550), else the
-  thing's page opens with the switch on, else the read shows on the page; only the newest read of
-  any reader navigates. The switch "Open what I scan at once" (the page's, for every reader;
+  `scanRoute`): a task that waits for the spool or place opens `/x/<code>` (#8550), else
+  `/x/<code>` opens with the switch on (#9833: `CodePage` offers the thing's flows or opens the
+  thing), else the read shows on the page, where `CodeCard` offers the flows whose inputs take
+  the thing (`components/flows/FlowsForScan.tsx`); only the newest read of any reader navigates. The switch "Open what I scan at once" (the page's, for every reader;
   localStorage `scadbuddy.scan.openAtOnce`, `"1"` when on, read in try/catch) also starts the
   Web NFC scan by itself when the page opens, falling back to the Scan button with the reason
   when the browser refuses. `ScanPage.tsx` `primaryWay` puts one way first (the app's own
@@ -719,7 +720,18 @@ same way, `vite.config.ts`).
   the answer. A picked photo, like an upload, may send the answer by itself.
   `pages/StationPage.tsx` is `/station` and `/station/:place` (a location's id; it lists the
   tasks whose place is that location's code, `L-7`), and `pages/CodePage.tsx` offers
-  the task that waits for a scanned code before it opens the place or spool. The place's
+  the task that waits for a scanned code before it opens the place or spool. With no task, it
+  shows `CodeCard` with the flows whose inputs take the thing, and opens the thing when there is
+  none (#9833).
+  A scan's flows (#9833, `docs/features/flows.md` "A scan offers flows"): `lib/flowsForSubject.ts`
+  `flowsForSubject` is the rule (an input with `x-sb-widget` `scan` whose `expects` the thing
+  fits, `scanMisfit.ts` `misfit`, or `entity` of its kind; the first such input of each flow) and
+  `readStartableFlows` the read (`GET /workflows`, then each flow by id, as the list has no
+  schema); `components/flows/useStartableFlows.ts` holds it, and `FlowsForScan.tsx` draws "Start
+  a flow" with a `StartRun` per flow (`fill`: the form opens with the code in that input as a
+  `ScanOffer` with `send: false`; a flow whose only input it is starts at once). Mocks:
+  `src/mocks/features/flows.ts` `weigh-spool` (`WEIGH_INPUTS`, a spool and a weight) and
+  `count-shelf` (`SHELF_INPUTS`, a place only). The place's
   "Station for flow tasks" switch is in the place editor, `components/filament/LocationEditor.tsx`. e2e
   `e2e/flow-station.spec.ts`.
 - "Needs you" (#6399): `lib/needsYou.ts` is every request that waits on the person in one list

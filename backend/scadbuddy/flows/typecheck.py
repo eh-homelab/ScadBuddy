@@ -19,8 +19,8 @@ from temporal_agent_harness.harness import agent
 from scadbuddy.core.input_schema import (
     PatternsTimedOutError,
     UnstartedBudget,
+    flow_inputs_problems,
     patterns_deadline,
-    schema_problems,
 )
 from scadbuddy.flows.inputs import INPUTS_FILE
 from scadbuddy.tasks.schema import prompt_schema_problems
@@ -56,7 +56,7 @@ async def check_script(
 ) -> list[ScriptProblem]:
     """Every problem with `script` and, when the flow declares inputs, with its inputs
     schema (#2483), against which `inputs()` is typed; empty when it may run. ``stored``
-    for a registered version starting: see :func:`schema_problems`. Raises
+    for a registered version starting: see :func:`flow_inputs_problems`. Raises
     :class:`CheckerUnavailableError` when the checker never answered."""
     # Off the event loop: its patterns may take PATTERNS_BUDGET_S, and every other request
     # would wait that long behind them (#3417).
@@ -78,7 +78,8 @@ def _inputs_problems(
     pattern and does not run during the type check between the two passes."""
     token = patterns_deadline.set(UnstartedBudget())
     try:
-        if inputs_schema is not None and (found := schema_problems(inputs_schema, stored=stored)):
+        found = [] if inputs_schema is None else flow_inputs_problems(inputs_schema, stored=stored)
+        if found:
             found_problems = [ScriptProblem(message=m, file=INPUTS_FILE) for m in found]
             return found_problems, UnstartedBudget()
         if len(script.encode()) > MAX_SCRIPT_BYTES:

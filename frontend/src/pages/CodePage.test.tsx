@@ -1,8 +1,9 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { http } from 'msw'
 import { Route, Routes, useLocation, useNavigationType } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
+import { flowRequests, setFlowDefinitions } from '../mocks/features/flows'
 import { addTask, setTask } from '../mocks/features/tasks'
 import { L, spoolId } from '../mocks/features/filament/seed'
 import { installCamera } from '../test/cameraStub'
@@ -32,7 +33,12 @@ function render(route: string) {
   )
 }
 
+// The mocks' flows take spools and places (#9833); these cases are of a code no flow takes.
+const noFlows = () => setFlowDefinitions([])
+
 describe('the code page', () => {
+  beforeEach(noFlows)
+
   it('opens a location code at its page', async () => {
     render('/x/L-3')
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/filament/locations/${L.DRY_BOX}`))
@@ -168,8 +174,62 @@ describe('the code page', () => {
   })
 })
 
+// #9833 — a thing no task waits for offers the flows that take it, beside Open
+// (src/mocks/features/flows.ts: `count-shelf` takes a place, `weigh-spool` a spool).
+describe('the flows a code offers', () => {
+  it('offers the flows that take the place, with Open, and opens nothing by itself', async () => {
+    render('/x/L-3')
+    const card = await screen.findByRole('region', { name: 'Place L-3' })
+    // The page's own heading names its tab (e2e/page-titles.spec.ts).
+    expect(within(card).getByRole('heading', { level: 1, name: 'Place L-3' })).toBeInTheDocument()
+    const offer = within(card).getByRole('region', { name: 'Start a flow' })
+    expect(within(offer).getByRole('button', { name: 'Start count-shelf' })).toBeInTheDocument()
+    expect(within(offer).queryByRole('button', { name: 'Start weigh-spool' })).toBeNull()
+    expect(within(card).getByRole('link', { name: 'Open' })).toHaveAttribute('href', `/filament/locations/${L.DRY_BOX}`)
+    expect(screen.queryByTestId('where')).toBeNull()
+  })
+
+  it('starts a flow whose only input takes the place with the place in it', async () => {
+    const { user } = renderPage(
+      <Routes>
+        <Route path="/x/:code" element={<CodePage />} />
+        <Route path="/workflows/runs/:id" element={<p>Run page</p>} />
+      </Routes>,
+      { route: '/x/L-3' },
+    )
+    await user.click(await screen.findByRole('button', { name: 'Start count-shelf' }))
+    expect(await screen.findByText('Run page')).toBeInTheDocument()
+    expect(flowRequests().filter((r) => r.path.endsWith('/runs')).map((r) => r.body)).toEqual([{ inputs: { shelf: 'L-3' } }])
+  })
+
+  it('shows a waiting task first, and no flow', async () => {
+    addTask({ id: 'scan-1', title: 'Check the box', schema: { type: 'object', properties: { box: { type: 'string', 'x-sb-widget': 'scan', expects: { kinds: ['location'] } } } } })
+    render('/x/L-3')
+    expect(await screen.findByRole('heading', { name: 'Check the box' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Start a flow' })).toBeNull()
+  })
+
+  it('opens the thing once the flows are read and none takes it', async () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get('/api/v1/workflows', async () => {
+        await held
+        return undefined
+      }),
+    )
+    render('/x/T-1')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByTestId('where')).toBeNull()
+    release()
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toMatch(/^\/filament\/types\//))
+  })
+})
+
 // #9030 — the code box's scan button.
 describe('the scan button on the code box', () => {
+  beforeEach(noFlows)
+
   const OPENSPOOL_PLA = new TextEncoder().encode('{"protocol":"openspool","version":"1.0","type":"PLA","color_hex":"FFAABB","brand":"Generic","min_temp":"220","max_temp":"240"}')
   let camera: ReturnType<typeof installCamera> | null = null
   let nfc: NdefStub | null = null

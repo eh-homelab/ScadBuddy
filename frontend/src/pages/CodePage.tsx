@@ -8,17 +8,23 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TaskPanel } from '../components/flows/TaskPanel'
+import { useStartableFlows } from '../components/flows/useStartableFlows'
+import { CodeCard } from '../components/filament/scan/CodeCard'
 import { SpoolScanButton } from '../components/filament/SpoolScanButton'
 import { filamentLinks } from '../lib/filamentLinks'
 import { parseRead } from '../lib/scanRead'
 import { inputFields } from '../lib/flowInputs'
+import { flowsForSubject } from '../lib/flowsForSubject'
 import { flowRunPath } from '../lib/flows'
 import { misfit } from '../lib/scanMisfit'
 import { codeTarget } from '../lib/resolvedCode'
 import { isScadBuddyCode, scanSearchPath } from '../lib/scanSearch'
 import { useAsync } from '../lib/useAsync'
 
-/** #6955 — `/x/<code>`: the address a label's QR holds. It opens the place, spool, spool type, item or item kind the code names. #8062: an open task that waits for the code comes first. */
+/**
+ * #6955 — `/x/<code>`: the address a label's QR holds. It opens the place, spool, spool type, item or item kind the code names. #8062: an open task that waits for the code comes first.
+ * #9833: with no task, the flows whose inputs take the thing are offered beside Open (`CodeCard`, `FlowsForScan`); with none, the thing opens.
+ */
 export function CodePage() {
   const { code = '' } = useParams()
   const navigate = useNavigate()
@@ -37,12 +43,15 @@ export function CodePage() {
     [code],
   )
 
+  // Read beside the code, so the thing opens no later than the slower of the reads.
+  const flows = useStartableFlows()
+
   const [done, setDone] = useState<'sent' | 'elsewhere' | null>(null)
 
   const to = found.data ? codeTarget(found.data) : null
   const tasks = waiting.data ?? []
   // Both reads first: a task that waits for the code comes before the code's own page.
-  if (found.loading || waiting.loading) return <Skeleton role="status" aria-label="Looking up the code" className="m-4 h-8 w-48" />
+  if (found.loading || waiting.loading || flows.loading) return <Skeleton role="status" aria-label="Looking up the code" className="m-4 h-8 w-48" />
   if (tasks.length > 0) {
     const open = (word: string) => to && <Link to={to} className="text-sm underline">{`Open ${code}${word}`}</Link>
     const instead = open(' instead')
@@ -96,6 +105,14 @@ export function CodePage() {
           </>
         )}
         {instead}
+      </div>
+    )
+  }
+  const offers = found.data ? flowsForSubject(flows.data ?? [], found.data) : []
+  if (found.data && offers.length > 0) {
+    return (
+      <div className="mx-auto flex w-full max-w-md flex-col gap-4 p-4">
+        <CodeCard resolved={found.data} offers={offers} page />
       </div>
     )
   }

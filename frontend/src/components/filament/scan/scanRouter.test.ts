@@ -4,12 +4,12 @@ import { createElement, useEffect, useSyncExternalStore, type ReactNode } from '
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Resolved } from '../../../api/filament'
-import { filamentLinks } from '../../../lib/filamentLinks'
 import { server } from '../../../mocks/server'
 import { useScanRouterState } from './scanRouter'
 
 // #9836 — the Scan page's router alone (#9825): the newest read wins, whichever reader made it;
-// the page navigates once; and a check that answers after the page left navigates nothing.
+// the page navigates once; and a check that answers after the page left navigates nothing. With
+// "Open what I scan at once" on, a thing opens at `/x/<code>`, where its flows are offered (#9833).
 
 const place = (n: number): Resolved => ({ kind: 'location', id: `loc-${n}`, code: `L-${n}`, name: null, archived: false })
 const hit = (n: number) => ({ kind: 'thing' as const, resolved: place(n) })
@@ -85,7 +85,7 @@ describe('the scan router', () => {
     await settle()
     expect(visited).toEqual(['/scan'])
     await answer('L-5')
-    await waitFor(() => expect(visited).toEqual(['/scan', filamentLinks.location('loc-5')]))
+    await waitFor(() => expect(visited).toEqual(['/scan', '/x/L-5']))
   })
 
   it('navigates once: a read after the page navigated opens nothing', async () => {
@@ -93,11 +93,11 @@ describe('the scan router', () => {
     const { result } = renderHook(() => useScanRouterState(true), { wrapper })
     act(() => result.current.route(hit(4)))
     await answer('L-4')
-    await waitFor(() => expect(visited).toEqual(['/scan', filamentLinks.location('loc-4')]))
+    await waitFor(() => expect(visited).toEqual(['/scan', '/x/L-4']))
     act(() => result.current.route(hit(5)))
     await answer('L-5')
     await settle()
-    expect(visited).toEqual(['/scan', filamentLinks.location('loc-4')])
+    expect(visited).toEqual(['/scan', '/x/L-4'])
   })
 
   it('navigates nowhere when the check answers after the page left', async () => {

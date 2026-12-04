@@ -1,8 +1,7 @@
 import type { Resolved, Spool, TagReadResult } from '../api/filament'
 import type { CodeScan, ScannedCode } from '../api/scan'
-import { codeTarget } from './resolvedCode'
 import { parseRead } from './scanRead'
-import { waitedCode, waitingTaskPath } from './waitingTask'
+import { codePath, waitedCode, waitingTaskPath } from './waitingTask'
 
 /**
  * #9825 — what one scan names, from any reader: a tag read (`POST /filament/tags/reads`, by
@@ -50,12 +49,13 @@ export function hitOfCodeScan(scan: Pick<CodeScan, 'codes'>): ScanHit {
 
 /**
  * Where a scan opens by itself, or null to stay: `/x/<code>` when an open task waits for the
- * spool or place (#8550; `CodePage` shows that task first, as it does for a label's QR), else
- * the thing's own page when `openAtOnce` is on. A code that names nothing and a new tag stay.
+ * spool or place (#8550; `CodePage` shows that task first, as it does for a label's QR), and
+ * `/x/<code>` for any thing when `openAtOnce` is on (#9833: `CodePage` offers the flows that
+ * take the thing, else opens the thing's own page). A code that names nothing and a new tag stay.
  */
 export async function scanRoute(hit: ScanHit, openAtOnce: boolean): Promise<string | null> {
   if (hit.kind !== 'thing') return null
   const code = waitedCode(hit.resolved)
   const task = code ? await waitingTaskPath(code) : null
-  return task ?? (openAtOnce ? codeTarget(hit.resolved) : null)
+  return task ?? (openAtOnce ? codePath(hit.resolved.code) : null)
 }

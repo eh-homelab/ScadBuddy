@@ -945,9 +945,11 @@ scan) goes on the same way (#9825, `frontend/src/components/filament/scan/scanRo
 `GET /tasks?code=<code>`. When an open task waits for that code, the page opens `/x/<code>`,
 which shows the task first, as a label's QR does; this does not need the switch (#8550,
 `frontend/src/lib/waitingTask.ts`). Else the switch "Open what I scan at once" (remembered on
-the phone, localStorage `scadbuddy.scan.openAtOnce`) opens the thing's page; with the switch
+the phone, localStorage `scadbuddy.scan.openAtOnce`) opens `/x/<code>`, which offers the flows
+whose inputs take the thing, or opens the thing's page when no flow does (#9833,
+[flows](flows.md#a-scan-offers-flows)); with the switch
 off the read shows on the page (a failed read of the tasks counts as no task waiting): the thing's card with
-"Open", a new tag's card (its candidates, "Create a spool from this tag" and "Bind to a
+"Open" and those flows, a new tag's card (its candidates, "Create a spool from this tag" and "Bind to a
 spool"), or a code that names nothing, with a spool search or "make the spool by hand". Only the
 newest read, of any way, opens a page. With the switch on, the page also starts the Web NFC scan
 by itself when it opens.

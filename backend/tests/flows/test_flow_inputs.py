@@ -13,6 +13,7 @@ from scadbuddy.core.input_schema import (
     MAX_PATTERNED_LENGTH,
     PATTERN_TIMEOUT_S,
     PATTERNS_BUDGET_S,
+    flow_inputs_problems,
     schema_problems,
 )
 from scadbuddy.flows.inputs import InputsError, filled, inputs_model, resolve_inputs
@@ -520,3 +521,53 @@ def test_filled_gives_the_defaults_and_the_types_and_runs_no_pattern() -> None:
     assert filled(schema, sent)["tags"] == []
     with pytest.raises(InputsError):
         filled(schema, {"scale": 1})
+
+
+#: #9833 — a flow's inputs that take a scanned item: a spool by a scan field, a place by an
+#: entity field.
+SCANNED: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "spool": {"type": "string", "x-sb-widget": "scan", "expects": {"kinds": ["spool"]}},
+        "shelf": {"type": "string", "x-sb-widget": "entity", "kind": "location"},
+        "note": {"type": "string", "default": ""},
+    },
+    "required": ["spool"],
+    "additionalProperties": False,
+}
+
+
+def test_a_flows_inputs_may_take_a_scan_or_an_entity_field() -> None:
+    assert flow_inputs_problems(SCANNED) == []
+    assert resolve_inputs(SCANNED, {"spool": "S-3", "shelf": "L-2"}) == {
+        "spool": "S-3",
+        "shelf": "L-2",
+        "note": "",
+    }
+
+
+@pytest.mark.parametrize(
+    ("prop", "fragment"),
+    [
+        ({"type": "string", "x-sb-widget": "photo"}, "use scan or entity"),
+        ({"type": "string", "x-sb-widget": "file"}, "use scan or entity"),
+        ({"type": "number", "x-sb-widget": "weight"}, "use scan or entity"),
+        ({"type": "string", "x-sb-widget": "scan", "x-sb-autosubmit": False}, "x-sb-autosubmit"),
+        ({"type": "string", "x-sb-widget": "photo", "attach_to": "spool:1"}, "'attach_to'"),
+        ({"type": "string", "expects": {"kinds": ["spool"]}}, "'expects' needs"),
+        ({"type": "string", "x-sb-widget": "scan", "expects": {"kinds": ["order"]}}, "kinds"),
+        ({"type": "string", "x-sb-widget": "entity", "kind": "order"}, "'kind' must be"),
+    ],
+)
+def test_a_flows_inputs_take_no_other_widget(prop: dict[str, Any], fragment: str) -> None:
+    problems = flow_inputs_problems({"type": "object", "properties": {"x": prop}})
+    assert any(fragment in p for p in problems), problems
+
+
+def test_a_pipelines_inputs_still_take_no_widget() -> None:
+    assert any("'x-sb-widget'" in p for p in schema_problems(SCANNED))
+
+
+async def test_a_script_reads_a_scanned_input_typed() -> None:
+    script = _script("i = await inputs()", "return i['spool'].upper()")
+    assert await check_script(script, SCANNED) == []
