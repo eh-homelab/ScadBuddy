@@ -3,9 +3,14 @@ package main
 import (
 	"bytes"
 	"io"
+	"log"
+	"log/slog"
+	"net"
 	"net/http"
+	"runtime/pprof"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheckPprofAddr(t *testing.T) {
@@ -70,4 +75,67 @@ func TestStartPprof(t *testing.T) {
 		t.Fatalf("rebind %s: %v", bound, err)
 	}
 	stop2()
+}
+
+// startPprof on "localhost" checks the bound address, which is loopback here, and serves.
+func TestStartPprofOnLocalhost(t *testing.T) {
+	bound, stop, err := startPprof("localhost:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	host, _, err := net.SplitHostPort(bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		t.Fatalf("bound %s, which is not loopback", bound)
+	}
+	resp, err := http.Get("http://" + bound + "/debug/pprof/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("index: %d", resp.StatusCode)
+	}
+}
+
+// A stop that cuts off a running CPU profile logs the shutdown's error.
+func TestStartPprofStopLogsAShutdownError(t *testing.T) {
+	logs := &logRecorder{}
+	prev, out, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(logs))
+	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(out); log.SetFlags(flags) })
+
+	bound, stop, err := startPprof("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", bound)
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET /debug/pprof/profile?seconds=30 HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	// The profile runs once this process's CPU profiler is taken.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if err := pprof.StartCPUProfile(io.Discard); err != nil {
+			break
+		}
+		pprof.StopCPUProfile()
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatal("the profile request never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	if !logs.has("fleetd: pprof shutdown") {
+		t.Fatalf("no shutdown log: %q", logs.msgs)
+	}
 }

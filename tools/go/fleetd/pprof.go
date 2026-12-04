@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -68,8 +69,13 @@ func startPprof(addr string) (string, func(), error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		// A 30 s CPU profile still running is cut off: the re-exec needs the port.
-		if err := srv.Shutdown(ctx); errors.Is(err, context.DeadlineExceeded) {
-			srv.Close()
+		if err := srv.Shutdown(ctx); err != nil {
+			slog.Debug("fleetd: pprof shutdown", "addr", bound, "err", err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				if err := srv.Close(); err != nil {
+					slog.Debug("fleetd: pprof close", "addr", bound, "err", err)
+				}
+			}
 		}
 		<-done
 	}
