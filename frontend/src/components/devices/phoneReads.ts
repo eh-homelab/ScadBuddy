@@ -48,6 +48,28 @@ export function awayText(away: readonly Device[], behind: boolean): string {
   return `${away.map((one) => one.name).join(', ')} ${away.length === 1 ? 'is' : 'are'} ${behind ? 'online with the app behind' : 'offline'}`
 }
 
+/** The methods the Scan page's "Use my phone" offers (`UseMyPhone`), which it asks `usePhones` for. */
+export const PHONE_METHODS: readonly DeviceMethod[] = ['nfc.read', 'code.scan']
+
+/** The Scan page's phones (`usePhones(PHONE_METHODS)`), which also choose its primary way. */
+export type Phones = ReturnType<typeof usePhones>
+
+/**
+ * #9825 — the away phones, one per name: the one seen last (a phone never seen goes last), and
+ * how many older pairings share its name. A phone paired again keeps its old pairing until it
+ * is revoked, so one phone can be listed many times.
+ */
+export function awayByName(away: readonly Device[]): { device: Device; older: number }[] {
+  const seen = (one: Device) => (one.last_seen_at ? Date.parse(one.last_seen_at) : -Infinity)
+  const groups = new Map<string, { device: Device; older: number }>()
+  for (const one of [...away].sort((a, b) => seen(b) - seen(a))) {
+    const group = groups.get(one.name)
+    if (group) group.older += 1
+    else groups.set(one.name, { device: one, older: 0 })
+  }
+  return [...groups.values()]
+}
+
 /**
  * The person's phones for `methods`, read now and polled (fast while a pairing code shows).
  * `hidden` while the list is not read yet, and where core does not serve the devices routes

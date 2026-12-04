@@ -1,14 +1,20 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { OLD_PHONE, PHONE, setDevices, setStepMs } from '../../mocks/features/devices'
 import { server } from '../../mocks/server'
 import { resetRealtime } from '../../lib/realtime'
 import { renderPage } from '../../test/utils'
+import { PHONE_METHODS, usePhones } from './phoneReads'
 import { UseMyPhone } from './UseMyPhone'
 import { LIST_POLL_MS, PAIRING_POLL_MS } from './useDevices'
 
 afterEach(() => resetRealtime())
+
+/** The block with its phones, as the Scan page reads them. */
+function Phone({ secondary }: { secondary?: boolean }) {
+  return <UseMyPhone phones={usePhones(PHONE_METHODS)} secondary={secondary} />
+}
 
 const SPOOL_ID = '00000000-0000-4000-8000-0000000000s1'
 
@@ -21,10 +27,10 @@ it('reads a tag on the online phone and opens the spool the read names', async (
       return HttpResponse.json({ next: 'open_spool', spool: { id: SPOOL_ID, number: 142 }, tag: null, decoded: null, draft: null })
     }),
   )
-  const { user } = renderPage(<UseMyPhone />)
+  const { user } = renderPage(<Phone />)
   await user.click(await screen.findByRole('button', { name: 'Read a tag' }))
-  const link = await screen.findByRole('link', { name: 'Open spool #142' })
-  expect(link).toHaveAttribute('href', `/filament/spools/${SPOOL_ID}`)
+  const card = await screen.findByRole('region', { name: 'Spool S-142' })
+  expect(within(card).getByRole('link', { name: 'Open' })).toHaveAttribute('href', `/filament/spools/${SPOOL_ID}`)
   expect(sent).toEqual({ read_id: expect.stringMatching(/^read-/) })
 })
 
@@ -35,7 +41,7 @@ it('cancels the open call when the person leaves the page (#9097)', async () => 
     if (request.method === 'POST' && request.url.endsWith('/cancel')) cancels.push(request.url)
   })
   onTestFinished(() => server.events.removeAllListeners())
-  const { user, unmount } = renderPage(<UseMyPhone />)
+  const { user, unmount } = renderPage(<Phone />)
   await user.click(await screen.findByRole('button', { name: 'Read a tag' }))
   await screen.findByText('Hold the tag to the back of the phone.')
   unmount()
@@ -49,30 +55,49 @@ it('scans a code on the phone and links what it names', async () => {
       HttpResponse.json({ id: 's1', error: null, codes: [{ format: 'qr_code', text: 'L-4', resolved: { kind: 'location', id: 'loc-4', code: 'L-4' } }] }),
     ),
   )
-  const { user } = renderPage(<UseMyPhone />)
+  const { user } = renderPage(<Phone />)
   await user.click(await screen.findByRole('button', { name: 'Scan a code' }))
-  expect(await screen.findByRole('link', { name: 'Open Place L-4' })).toHaveAttribute('href', '/filament/locations/loc-4')
+  const card = await screen.findByRole('region', { name: 'Place L-4' })
+  expect(within(card).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/filament/locations/loc-4')
 })
 
 it('says the read could not be decoded when the decoder refuses it', async () => {
   setStepMs(10)
   server.use(http.post('*/api/v1/filament/tags/reads', () => HttpResponse.json({ title: 'Unprocessable', status: 422, detail: 'read_id is not known' }, { status: 422 })))
-  const { user } = renderPage(<UseMyPhone />)
+  const { user } = renderPage(<Phone />)
   await user.click(await screen.findByRole('button', { name: 'Read a tag' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('The phone read it, but ScadBuddy could not decode the read')
 })
 
 it('offers the pairing code when no phone is online', async () => {
   setDevices([OLD_PHONE])
-  renderPage(<UseMyPhone />)
+  renderPage(<Phone />)
   expect(await screen.findByRole('button', { name: 'Add a device' })).toBeInTheDocument()
   expect(screen.getByText(`${OLD_PHONE.name} is offline. Open the ScadBuddy app on the phone to use it here, or pair another phone.`)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Read a tag' })).not.toBeInTheDocument()
 })
 
+// #9825: a phone paired again keeps its old pairings, which the block names once.
+it('names offline phones that share a name once, the one seen last, and links the older pairings to Devices', async () => {
+  const pixel = (n: number, seen: string | null) => ({ ...OLD_PHONE, id: `00000000-0000-4000-8000-00000000e00${n}`, name: 'Pixel 9 Pro XL', last_seen_at: seen })
+  setDevices([pixel(1, '2026-11-20T08:00:00Z'), pixel(2, '2026-12-03T08:00:00Z'), pixel(3, null), pixel(4, '2026-11-29T08:00:00Z'), pixel(5, '2026-11-01T08:00:00Z')])
+  renderPage(<Phone />)
+  expect(await screen.findByText('Pixel 9 Pro XL is offline. Open the ScadBuddy app on the phone to use it here, or pair another phone.')).toBeInTheDocument()
+  expect(screen.getByText(/^And 4 older pairings\./)).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Remove old pairings in Devices' })).toHaveAttribute('href', '/devices')
+})
+
+it('keeps a callable phone apart from the offline pairings of its name', async () => {
+  setDevices([{ ...PHONE, name: 'Pixel 9 Pro XL' }, { ...OLD_PHONE, name: 'Pixel 9 Pro XL' }, { ...OLD_PHONE, id: '00000000-0000-4000-8000-00000000e009', name: 'Pixel 9 Pro XL' }])
+  renderPage(<Phone />)
+  expect(await screen.findByRole('button', { name: 'Read a tag' })).toBeInTheDocument()
+  expect(screen.getByText('On Pixel 9 Pro XL.')).toBeInTheDocument()
+  expect(screen.queryByText(/older pairing/)).toBeNull()
+})
+
 it('offers no call to a phone whose app is behind, as core sends it none (#8574)', async () => {
   setDevices([{ ...PHONE, in_front: false, callable: false }])
-  renderPage(<UseMyPhone />)
+  renderPage(<Phone />)
   expect(await screen.findByText(`${PHONE.name} is online with the app behind. Open the ScadBuddy app on the phone to use it here, or pair another phone.`)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Read a tag' })).not.toBeInTheDocument()
 })
@@ -82,7 +107,7 @@ it('offers no call to a phone whose app is behind, as core sends it none (#8574)
 // ago (so a call goes through), but its socket is down now (so it is not `in_front`).
 it('offers a call to a phone core says is callable, while its socket is down', async () => {
   setDevices([{ ...PHONE, online: false, in_front: false, callable: true }])
-  renderPage(<UseMyPhone />)
+  renderPage(<Phone />)
   expect(await screen.findByRole('button', { name: 'Read a tag' })).toBeInTheDocument()
 })
 
@@ -97,7 +122,7 @@ it('says so when the phone finishes without a stored read', async () => {
       }),
     ),
   )
-  const { user } = renderPage(<UseMyPhone />)
+  const { user } = renderPage(<Phone />)
   await user.click(await screen.findByRole('button', { name: 'Scan a code' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('The phone finished but stored no read, so there is nothing to open. Try again.')
 })
@@ -105,14 +130,14 @@ it('says so when the phone finishes without a stored read', async () => {
 it('says why the code decoder read nothing', async () => {
   setStepMs(10)
   server.use(http.post('*/api/v1/scan/codes', () => HttpResponse.json({ id: 's2', error: 'image_too_large', codes: [] })))
-  const { user } = renderPage(<UseMyPhone />)
+  const { user } = renderPage(<Phone />)
   await user.click(await screen.findByRole('button', { name: 'Scan a code' }))
   expect(await screen.findByText('The photo is too large to decode. Try again.')).toBeInTheDocument()
 })
 
 it('lets the person choose between two online phones', async () => {
   setDevices([PHONE, { ...OLD_PHONE, online: true, in_front: true, callable: true }])
-  renderPage(<UseMyPhone />)
+  renderPage(<Phone />)
   expect(await screen.findByRole('combobox', { name: 'Phone' })).toHaveTextContent(PHONE.name)
 })
 
@@ -131,7 +156,7 @@ it('goes back to the slow poll once a phone it is pairing comes online', async (
   }
   server.events.on('request:start', count)
   onTestFinished(() => server.events.removeListener('request:start', count))
-  const { user } = renderPage(<UseMyPhone />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  const { user } = renderPage(<Phone />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
   await user.click(await screen.findByRole('button', { name: 'Add a device' }))
   await screen.findByRole('img', { name: 'Pairing QR code' })
   setDevices([OLD_PHONE, PHONE])
@@ -169,7 +194,7 @@ it('stays on the slow poll when a code comes back after a phone came online', as
   }
   server.events.on('request:start', count)
   onTestFinished(() => server.events.removeListener('request:start', count))
-  const { user } = renderPage(<UseMyPhone />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  const { user } = renderPage(<Phone />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
   await user.click(await screen.findByRole('button', { name: 'Add a device' }))
   setDevices([OLD_PHONE, PHONE])
   await vi.advanceTimersByTimeAsync(LIST_POLL_MS)
@@ -190,7 +215,7 @@ it('shows nothing where core does not serve the devices routes', async () => {
       return HttpResponse.json({ title: 'Not Found', status: 404, detail: 'Not Found' }, { status: 404 })
     }),
   )
-  const { container } = renderPage(<UseMyPhone />)
+  const { container } = renderPage(<Phone />)
   await waitFor(() => expect(asked).toBe(true))
   expect(container).toBeEmptyDOMElement()
 })

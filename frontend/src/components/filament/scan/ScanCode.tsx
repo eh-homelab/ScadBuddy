@@ -1,14 +1,16 @@
 import { CameraIcon, CameraOffIcon, ExternalLinkIcon, ImageUpIcon, RotateCwIcon, SearchIcon, Trash2Icon } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link } from 'react-router'
 import { ApiError } from '../../../api/client'
 import { type CodeScan, type ScannedCode, decodeScanAgain, deleteScan, scanImageUrl } from '../../../api/scan'
+import { filamentLinks } from '../../../lib/filamentLinks'
 import { codeLabel } from '../../../lib/resolvedCode'
+import { hitOfCodeScan } from '../../../lib/scanOutcome'
 import { scanSearchPath, searchesSpools } from '../../../lib/scanSearch'
-import { waitedCode, waitingTaskPath } from '../../../lib/waitingTask'
 import { CodeCard } from './CodeCard'
 import { SaveCode } from './SaveCode'
 import { formatName, useScanCamera } from './scanCamera'
+import { useScanRouter } from './scanRouter'
 import { spoolOfResolved, useScanSpool } from './scanSpool'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -45,9 +47,10 @@ function httpsLink(text: string): string | null {
  * #8155 — "Scan code": the rear camera's live preview with a shutter, or a chosen photo when
  * the browser gives no camera. The server reads every QR code, Data Matrix, EAN, UPC and Code
  * 128 in the still and says what each names: a spool label opens its spool, a place label its
- * place, and any other text shows with its format. Each scan keeps its photo.
+ * place, and any other text shows with its format. Each scan keeps its photo. `secondary`
+ * draws it among the Scan page's other ways (#9825): no dashed box, and outline buttons.
  */
-export function ScanCode() {
+export function ScanCode({ secondary = false }: { secondary?: boolean }) {
   const camera = useScanCamera()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -60,15 +63,7 @@ export function ScanCode() {
   }
   const file = useRef<HTMLInputElement>(null)
   const fileId = useId()
-  const navigate = useNavigate()
-  // #8550: the newest photo's number, and 0 once the view is gone: an older photo's task check opens nothing.
-  const latest = useRef(0)
-  useEffect(() => {
-    latest.current = 1
-    return () => {
-      latest.current = 0
-    }
-  }, [])
+  const router = useScanRouter()
   // #8470: a spool that the opened scan names is the page's open spool, at each open of the scan (#9517).
   const openSpool = useScanSpool()?.open
   const named = spoolOfResolved(camera?.scans.find((one) => one.id === openId)?.codes.find((one) => one.resolved?.kind === 'spool')?.resolved)
@@ -93,12 +88,8 @@ export function ScanCode() {
     } finally {
       setBusy(false)
     }
-    if (!taken || latest.current === 0) return
-    // #8550: a task that waits for the spool or place the photo names comes first, unless a newer photo was taken or the view is gone.
-    const mine = (latest.current += 1)
-    const code = taken.scan.codes.map((one) => waitedCode(one.resolved)).find((one) => one !== null)
-    const task = code ? await waitingTaskPath(code) : null
-    if (task && latest.current === mine) void navigate(task)
+    // #9825: the page's router opens a task that waits for what the photo names (#8550), or the thing at once.
+    if (taken) router?.route(hitOfCodeScan(taken.scan))
   }
 
   const opened = scans.find((one) => one.id === openId) ?? null
@@ -140,15 +131,15 @@ export function ScanCode() {
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-2 rounded-2xl border border-dashed border-border p-4">
+        <div className={cn('flex flex-col gap-2', !secondary && 'rounded-2xl border border-dashed border-border p-4')}>
           {reason ? <p className="text-warn">{reason}</p> : <p className="text-muted-foreground">Point the camera at a label's QR code or a box's barcode.</p>}
           <div className="flex flex-wrap gap-2">
             {state !== 'unavailable' && (
-              <Button type="button" className="h-11" onClick={() => void start()}>
+              <Button type="button" variant={secondary ? 'outline' : 'default'} className={secondary ? undefined : 'h-11'} onClick={() => void start()}>
                 <CameraIcon /> Start camera
               </Button>
             )}
-            <Button type="button" variant="outline" className="h-11" disabled={busy} onClick={() => file.current?.click()}>
+            <Button type="button" variant="outline" className={secondary ? undefined : 'h-11'} disabled={busy} onClick={() => file.current?.click()}>
               <ImageUpIcon /> {busy ? 'Reading the photo…' : 'Choose a photo'}
             </Button>
           </div>
@@ -260,9 +251,10 @@ function ScanDetail({ scan, onChange, onGone }: { scan: CodeScan; onChange: (sca
 /**
  * A code that names a thing opens it; any other text shows with its format, and an https address
  * opens only on a tap. A text that searches the spools can also be added to the page's open spool
- * (#8470, `SaveCode`).
+ * (#8470, `SaveCode`). A ScadBuddy code that names nothing says so and offers a spool made by
+ * hand (#9825). A paired phone's code scan shows its codes here too (`UseMyPhone`).
  */
-function ScannedCodeView({ code }: { code: ScannedCode }) {
+export function ScannedCodeView({ code }: { code: ScannedCode }) {
   if (code.resolved) return <CodeCard resolved={code.resolved} />
   const link = httpsLink(code.text)
   // A text with the shape of a ScadBuddy code names no spool here; a search would find nothing (#8372).
@@ -282,6 +274,15 @@ function ScannedCodeView({ code }: { code: ScannedCode }) {
         </Link>
       )}
       {searchable && <SaveCode text={code.text} />}
+      {!searchable && (
+        <p>
+          Nothing in ScadBuddy has this code. Check the label, or{' '}
+          <Link to={filamentLinks.newSpool} className="text-primary underline-offset-2 hover:underline">
+            make the spool by hand
+          </Link>
+          .
+        </p>
+      )}
     </div>
   )
 }

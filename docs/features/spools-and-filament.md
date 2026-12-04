@@ -863,8 +863,8 @@ no fit; every cause waits for the history to load. Design: the same spec, §5.6.
 phone's own NFC reader, through Web NFC
 (spec `docs/superpowers/specs/2026-11-23-web-nfc-tags-design.md`; the Scan mode's plan
 `docs/superpowers/plans/2026-11-25-scan-mode.md`). It works only in Chrome on
-Android, in its own tab: Web NFC refuses a frame, so inside Bambuddy the page shows its address
-to open. A tap posts the tag's UID and records to `POST /filament/tags/reads`, which opens
+Android, in its own tab: Web NFC refuses a frame, so inside Bambuddy the page's "Help" shows its
+address to open. A tap posts the tag's UID and records to `POST /filament/tags/reads`, which opens
 what the tag names, in this order: the spool that holds the tag (`next` `open_spool`; the
 binding wins over anything the records say); else the thing a typed code in the records names,
 a `url` record whose path ends `/x/<code>` (a printed label) or a `text` record such as `L-12`
@@ -900,13 +900,27 @@ so use an NTAG215 or NTAG216, as the OpenSpool README asks. A phone reads a Bamb
 the same tag as `7E7482BB00000100`, so ScadBuddy stores every 4-byte UID in the AMS's form
 (`spools/models.py` `clean_tag_uid`, #8042; all 38 Bambu tags on prod end `00000100`, read
 2026-11-26), and a phone's scan of a Bambu spool opens it. A 4-byte tag that is not a Bambu
-tag (typed in, or another maker's) is stored and shown in that longer form too. The switch "Open what I scan at once" (remembered on the phone, localStorage
-`scadbuddy.scan.openAtOnce`) opens the thing's page on each such read, and the page then starts
-scanning by itself when it opens. A read that names a spool or a place (a tag or a photo of a
-label) first asks `GET /tasks?code=<code>`. When an open task waits for that code, the page
-opens `/x/<code>`, which shows the task first; this does not need the switch (#8550,
-`frontend/src/lib/waitingTask.ts`). When no task waits, or the read of the tasks fails, the page
-acts as it did before.
+tag (typed in, or another maker's) is stored and shown in that longer form too.
+
+Every way the page reads (Web NFC, the camera or a photo, and a paired phone's tag read or code
+scan) goes on the same way (#9825, `frontend/src/components/filament/scan/scanRouter.ts` over
+`frontend/src/lib/scanOutcome.ts`). A read that names a spool or a place first asks
+`GET /tasks?code=<code>`. When an open task waits for that code, the page opens `/x/<code>`,
+which shows the task first, as a label's QR does; this does not need the switch (#8550,
+`frontend/src/lib/waitingTask.ts`). Else the switch "Open what I scan at once" (remembered on
+the phone, localStorage `scadbuddy.scan.openAtOnce`) opens the thing's page; with the switch
+off the read shows on the page (a failed read of the tasks counts as no task waiting): the thing's card with
+"Open", a new tag's card (its candidates, "Create a spool from this tag" and "Bind to a
+spool"), or a code that names nothing, with a spool search or "make the spool by hand". Only the
+newest read, of any way, opens a page. With the switch on, the page also starts the Web NFC scan
+by itself when it opens.
+
+The page puts one way first (`ScanPage.tsx` `primaryWay`): in the ScadBuddy app its own reader;
+else a paired phone that core can call; else Web NFC in Chrome on Android; else the camera or a
+photo. The other ways are under "Other ways to scan", and the Web NFC set-up (open the page in
+Chrome on Android, turn NFC on) is under "Help". The phone block names offline phones that
+share a name once, the one seen last, and links the older pairings to the Devices page, where
+they are revoked.
 
 While the "Scan code" camera is on, each tap also takes a photo and the phone's place (#8271,
 `frontend/src/components/filament/scan/scanCamera.ts` `scanOfRead`). Both depend on the camera:

@@ -13,6 +13,7 @@ import { renderPage } from '../../../test/utils'
 import { ScanCameraProvider } from './ScanCameraProvider'
 import { ScanCode } from './ScanCode'
 import { useScanCamera } from './scanCamera'
+import { ScanRouterContext, useScanRouterState } from './scanRouter'
 import { type ScanSpool, ScanSpoolContext, useScanSpool } from './scanSpool'
 
 /** The Scan page's open spool (#8470), as `ScanPage` keeps it. */
@@ -27,12 +28,20 @@ function Here() {
   return <output aria-label="Current address">{location.pathname + location.search}</output>
 }
 
+/** The Scan page's router (#9825), as `ScanPage` provides it, with "Open what I scan at once" off. */
+function WithRouter({ children }: { children: ReactNode }) {
+  const router = useScanRouterState(false)
+  return <ScanRouterContext.Provider value={router}>{children}</ScanRouterContext.Provider>
+}
+
 const open = () =>
   renderPage(
-    <ScanCameraProvider>
-      <ScanCode />
-      <Here />
-    </ScanCameraProvider>,
+    <WithRouter>
+      <ScanCameraProvider>
+        <ScanCode />
+        <Here />
+      </ScanCameraProvider>
+    </WithRouter>,
   )
 
 /** Each scan request's path and JSON body. */
@@ -187,7 +196,12 @@ describe('ScanCode (#8155, a code scanned from a photo)', () => {
             <button type="button" onClick={() => setShown(false)}>
               Leave
             </button>
-            {shown && <ScanCode />}
+            {/* The page's router goes with the view, as it does when the Scan page goes. */}
+            {shown && (
+              <WithRouter>
+                <ScanCode />
+              </WithRouter>
+            )}
             <Here />
           </ScanCameraProvider>
         )
