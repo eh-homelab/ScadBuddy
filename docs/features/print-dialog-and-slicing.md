@@ -72,10 +72,12 @@ A copy that a `queue` virtual printer took is followed after the hand-over (#950
 behind `VIRTUAL_FOLLOW_PATCH`), with no read of Bambuddy. The run still succeeds at the
 hand-over. Its `PrintLanSequence` (`LanSequenceWorkflow._follow_handed`) then waits for
 the target's own LAN report to name the copy (`lan_handed_start`), and records it as a
-LAN start in `PrintRunResult.lan`. Only a report seen after the copy's hand-over counts
-(`HandedWait.handed_at`, #9834), so an older report of the same name (a reprint in
-Bambuddy, say) is not taken for this copy's start. From there it is followed as a
-`lan_print` start is:
+LAN start in `PrintRunResult.lan`. When the target's report already named the copy at
+its hand-over (an earlier print of a file of that name, `HandedWait.named_before`,
+#9834), that print is not this copy's start: the copy starts at a report that shows it
+running after one that showed the earlier print ended. The report's time cannot tell
+them apart, since the watch moves it while the printer stays connected. From there it is
+followed as a `lan_print` start is:
 its progress, its `print_started` estimate on the SB spools in its trays (booked at the
 report that named it), the end that the report books, and the settle. The name is the
 `subtask_name` that Bambuddy starts a queued file with

@@ -108,7 +108,7 @@ from scadbuddy.printers.nozzle_mapping import choose_nozzles, read_rack_plan
 from scadbuddy.printers.progress import lan_ended, shows
 from scadbuddy.printers.reports import PrinterReportStore, report_status
 from scadbuddy.printers.spool_wait import TrayReads, spools_now, unread_spools
-from scadbuddy.printers.status import print_error_text, status_from_report
+from scadbuddy.printers.status import RUNNING, print_error_text, status_from_report
 from scadbuddy.printers.store import KekMissingError, NoAccessCodeError, PrinterStore
 from scadbuddy.printers.virtual_dispatch import (
     DISPATCH_MODES,
@@ -540,6 +540,10 @@ class LanActivities:
                 status_code=status.HTTP_409_CONFLICT,
             )
         printer = report_status(target, report, now=datetime.now(UTC))
+        # Only a queue virtual printer starts a print; an archive or review one keeps the
+        # file for a person, so nothing is followed (`virtual_dispatch`).
+        subtask = queued_subtask_name(input.remote_name) if vp.mode == "queue" else None
+        named_before = subtask is not None and report[0].get("subtask_name") == subtask
         await heartbeating(self._refuse_unknown(target))
         with (
             tempfile.SpooledTemporaryFile(max_size=SPOOL_IN_MEMORY) as downloaded,
@@ -644,9 +648,8 @@ class LanActivities:
             plate_id=input.plate_id,
             options_taken=taken,
             warnings=warnings,
-            # Only a queue virtual printer starts a print; an archive or review one keeps
-            # the file for a person, so nothing is followed (`virtual_dispatch`).
-            subtask_name=(queued_subtask_name(input.remote_name) if vp.mode == "queue" else None),
+            subtask_name=subtask,
+            named_before=named_before,
             grams_by_slot=uses.grams_by_slot,
             length_by_slot=uses.length_by_slot,
         )
@@ -994,9 +997,16 @@ class LanActivities:
         its trays is booked as ``lan_print`` books it (``_save_uses``), at the report that
         named it. Any state counts, ``FINISH`` too: only Bambuddy's start of the file
         makes the target name it, and a print that ended between two reads still
-        printed. Only a report seen after the copy's hand-over counts
-        (``HandedWait.handed_at``, #9834). Heartbeats every read; the workflow bounds the
-        whole wait."""
+        printed.
+
+        A copy the target named before its hand-over (``HandedWait.named_before``, an
+        earlier print of a file of that name, #9834) starts at a report that names it
+        running after one that showed it not running or named another print: the earlier
+        print ends first, as Bambuddy starts a queued file only on an idle printer. The
+        report's time cannot tell them apart, since the watch moves it while the printer
+        stays connected. Each such copy whose earlier print was seen ended goes in every
+        heartbeat, so a retried attempt keeps it. Heartbeats every read; the workflow
+        bounds the whole wait."""
         reports = self.d.reports
         if reports is None:
             raise _failed(
@@ -1005,13 +1015,27 @@ class LanActivities:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         waiting = {wait.subtask_name: wait for wait in input.waiting}
+        details = activity.info().heartbeat_details
+        ended: set[str] = {str(name) for name in details[0]} if details else set()
         while True:
             report = await asyncio.to_thread(reports.get, input.printer)
-            named = waiting.get(str(report[0].get("subtask_name"))) if report is not None else None
-            # A report from before the hand-over (a reprint in Bambuddy of an earlier file
-            # of the same name, say) is not this copy's start (#9834).
-            if report is not None and named is not None and named.handed_at is not None:
-                named = named if report[1] > named.handed_at else None
+            name = None if report is None else report[0].get("subtask_name")
+            state = None if report is None else report[0].get("gcode_state")
+            named = waiting.get(str(name)) if name else None
+            if (
+                named is not None
+                and named.named_before
+                and not (named.subtask_name in ended and state in RUNNING)
+            ):
+                named = None
+            if name and state is not None:
+                # A report that shows a copy's earlier print not running (or another
+                # print) ends it; one that says too little ends nothing.
+                ended.update(
+                    wait.subtask_name
+                    for wait in input.waiting
+                    if wait.named_before and (name != wait.subtask_name or state not in RUNNING)
+                )
             if report is not None and named is not None:
                 seen_at = report[1]
                 await self._book(
@@ -1027,7 +1051,7 @@ class LanActivities:
                     run_id=input.run_id,
                     sliced_library_file_id=named.sliced_library_file_id,
                 )
-            activity.heartbeat()
+            activity.heartbeat(sorted(ended))
             await asyncio.sleep(self.d.wait_poll)
 
     async def _nozzle_mapping(

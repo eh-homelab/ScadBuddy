@@ -110,6 +110,7 @@ class Handed(Fake):
             plate_id=input.plate_id,
             options_taken=True,
             subtask_name=queued_subtask_name(input.remote_name) if queue else None,
+            named_before=queue,
             grams_by_slot={1: 2.5},
             length_by_slot={1: 0.8},
         )
@@ -165,11 +166,11 @@ async def client() -> AsyncIterator[Client]:
 
 
 async def _handed(
-    client: Client, fake: Handed, *, unsandboxed: bool = False
+    client: Client, fake: Handed, *, unsandboxed: bool = False, cancel: bool = False
 ) -> tuple[PrintRun, PrintRun | None]:
     """The run as it ended, and its sequence's last row; ``None`` when it has none.
     ``unsandboxed`` runs the workflows on this module's copy of `printing`, so a test can
-    patch its bounds."""
+    patch its bounds. ``cancel`` cancels the sequence once its first wait has begun."""
     queue = f"print-{uuid.uuid4().hex[:8]}"
     arg = run_input(output_id=fake.output_id)
     runner = {"workflow_runner": UnsandboxedWorkflowRunner()} if unsandboxed else {}
@@ -190,6 +191,11 @@ async def _handed(
             await handle.describe()
         except RPCError:
             return run, None
+        if cancel:
+            async with asyncio.timeout(30):
+                while not fake.waits:
+                    await asyncio.sleep(0.1)
+            await handle.cancel()
         followed: PrintRun = await asyncio.wait_for(handle.result(), timeout=30)
         if followed.result is not None and followed.result.lan:
             follow = client.get_workflow_handle(follow_id(fake.output_id))
@@ -219,8 +225,8 @@ async def test_a_copy_a_queue_virtual_printer_took_is_followed_once_its_target_s
     [wait, _] = first.waiting
     assert wait.spools == {1: SPOOL} and wait.grams_by_slot == {1: 2.5}
     assert wait.length_by_slot == {1: 0.8} and wait.sliced_library_file_id == SLICED
-    # #9834: only a report seen after the hand-over names the copy's start.
-    assert wait.handed_at == HANDED_AT
+    # #9834: a copy the target named before its hand-over says so to its start.
+    assert wait.named_before
     assert fake.waited_out == [stem]
     assert [[s.subtask_name for s in update.lan] for update in fake.updates] == [
         [stem],
@@ -274,4 +280,17 @@ async def test_a_wait_that_fails_ends_the_follow(client: Client) -> None:
     assert followed.result is not None
     assert followed.result.lan == [] and followed.result.handed_waiting == []
     assert len(fake.waits) == 1
+    assert [update.handed_waiting for update in fake.updates] == [[]]
+
+
+async def test_a_cancelled_follow_leaves_no_copy_to_come(client: Client) -> None:
+    """#9834: a cancel of the sequence while it waits for a copy's start ends the follow
+    as a failed wait does: the run stays succeeded and no copy is left to come."""
+    fake = Handed("queue", starts="never")
+    run, followed = await _handed(client, fake, cancel=True)
+    assert run.status == "succeeded" and run.result is not None
+    assert run.result.handed_waiting == [1, 1]
+    assert followed is not None and followed.status == "succeeded"
+    assert followed.result is not None
+    assert followed.result.lan == [] and followed.result.handed_waiting == []
     assert [update.handed_waiting for update in fake.updates] == [[]]
