@@ -2,7 +2,7 @@ import type { Location, LocationCreate, LocationNode, LocationPatch } from '../.
 import type { Place as PlaceChoice } from '../../pages/inventory/places'
 
 /**
- * #9830 — the rules of the one place editor (`LocationEditor.tsx`), which the Locations tab and a
+ * #9830 — the rules of the place editor (`LocationEditor.tsx`), which the Locations tab and a
  * place's page share.
  *
  * What a place is to the printer: a person's own `place`, a printer's own place (`printer_root`),
@@ -73,10 +73,14 @@ export const draftOf = (place: Location | null, kindId: string): Draft => ({
   station: place?.station ?? false,
 })
 
-/** Why the capacity text is refused, or `null`: it is empty or a whole number of 1 or more. */
-export function capacityProblem(text: string): string | null {
+/**
+ * Why the capacity text is refused, or `null`: it is empty or a whole number of 1 or more.
+ * `unreadable` is the field's `validity.badInput`: a number field holding text the browser cannot
+ * parse (`1e`) gives its value as empty, which must not save as no capacity (#9843).
+ */
+export function capacityProblem(text: string, unreadable = false): string | null {
   const capacity = text.trim()
-  return capacity && !(/^\d+$/.test(capacity) && Number(capacity) >= 1) ? 'Capacity is a whole number of spools, 1 or more, or empty.' : null
+  return unreadable || (capacity && !(/^\d+$/.test(capacity) && Number(capacity) >= 1)) ? 'Capacity is a whole number of spools, 1 or more, or empty.' : null
 }
 
 /** The draft as the API's values: trimmed, and a blank label, capacity or note as none. */
@@ -100,8 +104,21 @@ function valuesOf(draft: Draft): Record<Field, string | number | boolean | null>
  */
 export function patchOf(place: Location, draft: Draft, fields: readonly Field[]): LocationPatch {
   const values = valuesOf(draft)
-  const stored = (field: Field) => (field === 'identifier' || field === 'note' ? place[field] || null : place[field])
-  return Object.fromEntries(fields.filter((field) => values[field] !== stored(field)).map((field) => [field, values[field]]))
+  return Object.fromEntries(fields.filter((field) => values[field] !== storedOf(place, field)).map((field) => [field, values[field]]))
+}
+
+/** `place`'s value of `field` as a draft would give it: a blank label or note is none. */
+const storedOf = (place: Location, field: Field) => (field === 'identifier' || field === 'note' ? place[field] || null : place[field])
+
+/**
+ * #9843 — the fields of `patchOf(opened, draft, fields)` that `current` (the place as reloaded) also
+ * changed since `opened`, to a value other than the draft's: a save would write over that change.
+ */
+export function conflictsOf(opened: Location, current: Location, draft: Draft, fields: readonly Field[]): Field[] {
+  const values = valuesOf(draft)
+  return Object.keys(patchOf(opened, draft, fields))
+    .map((key) => key as Field)
+    .filter((field) => storedOf(current, field) !== storedOf(opened, field) && storedOf(current, field) !== values[field])
 }
 
 /** A new place's body: its name, its kind, and each other field the draft gives. */

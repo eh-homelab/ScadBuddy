@@ -97,6 +97,10 @@ describe('capacityProblem', () => {
     expect(capacityProblem('0')).toMatch(/whole number/)
     expect(capacityProblem('1.5')).toMatch(/whole number/)
   })
+
+  it('refuses the empty value of a field the browser could not read (#9843)', () => {
+    expect(capacityProblem('', true)).toMatch(/whole number/)
+  })
 })
 
 describe('patchOf', () => {
