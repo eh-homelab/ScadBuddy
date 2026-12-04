@@ -3034,6 +3034,52 @@ describe('print_again and pull_print_timelapse (#311)', () => {
     expect(run.body).not.toHaveProperty('project_id')
   })
 
+  // #9740 — a row that links a Bambuddy printer prints over the LAN only when the file's
+  // choices name it among `lan_printers`.
+  describe('on a linked row', () => {
+    const PRINTER = '00000000-0000-4000-8000-000000000002'
+    const sliced = { output_id: null, slug: null, library_file_id: 77, library_file_name: 'sign.gcode.3mf', sliced: true }
+    function linked(lanPrinters: string[], run: { body?: unknown }) {
+      server.use(
+        detail({ ...sliced, seed: { ...SEED, printer_id: 1, printer: PRINTER } }),
+        ...capturedRun('/api/v1/print/library/77/run', run),
+        http.get(`${BACKEND}/api/v1/printers/${PRINTER}`, () =>
+          HttpResponse.json({ id: PRINTER, name: 'H2C', bambuddy_printer_id: 1 }),
+        ),
+        http.get(`${BACKEND}/api/v1/print/library/77/choices`, () =>
+          HttpResponse.json({ printer_id: 1, bed_type: 'Textured PEI Plate', model_choices: {}, lan_printers: lanPrinters }),
+        ),
+      )
+    }
+
+    it('leaves out the recorded project when the choices say it prints over the LAN', async () => {
+      const run: { body?: unknown } = {}
+      linked([PRINTER], run)
+      const pending = firstText(
+        await runTool(tool('print_again'), { archive_id: 35 }, { ...ctx(), pending: new PendingActionStore() }),
+      ) as { arguments: { run: Record<string, unknown> } }
+      expect(pending.arguments.run).not.toHaveProperty('project_id')
+
+      const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(run.body).toMatchObject({ printer: PRINTER, printer_id: 1 })
+      expect(run.body).not.toHaveProperty('project_id')
+    })
+
+    it('keeps the recorded project when the choices do not name it among lan_printers', async () => {
+      const run: { body?: unknown } = {}
+      linked([], run)
+      const pending = firstText(
+        await runTool(tool('print_again'), { archive_id: 35 }, { ...ctx(), pending: new PendingActionStore() }),
+      ) as { arguments: { run: Record<string, unknown> } }
+      expect(pending.arguments.run).toMatchObject({ project_id: 4 })
+
+      const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(run.body).toMatchObject({ printer: PRINTER, printer_id: 1, project_id: 4 })
+    })
+  })
+
   it('refuses a print with nothing to print again', async () => {
     server.use(detail(null))
     const result = await runTool({ ...tool('print_again'), gated: false }, { archive_id: 35 }, ctx())
