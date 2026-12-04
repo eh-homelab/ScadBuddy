@@ -710,10 +710,12 @@ type storeClass struct {
 func (e storeClass) Class() string { return e.class }
 func (e storeClass) Unwrap() error { return e.error }
 
-// sealed are the areas that seal or open with the KEK: without one they refuse to start.
+// sealed are the areas of newRouter's default case that seal or open with the KEK: without
+// one they refuse to start. An area with a case of its own checks the KEK in its case
+// (TestASealedAreaNeedsTheKEKAndTheOthersDoNot).
 var sealed = map[string]bool{
 	"credentials": true, "payload-keys": true, "keys": true, "notify": true, "transcripts": true,
-	"remote-plugins": true, "workspace": true, "invoice-files": true, "invoice-proposals": true,
+	"remote-plugins": true,
 }
 
 // streams are what the event stream's areas (changes, ws) share: the process's one hub and

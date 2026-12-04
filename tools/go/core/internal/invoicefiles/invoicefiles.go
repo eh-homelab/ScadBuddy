@@ -9,8 +9,8 @@
 // for URLTTL and only for the blob whose SHA-256 the worker named: a file the invoice no
 // longer has is 409 file_changed. Each refusal carries its code in the problem's reason, which
 // the worker maps (intake_worker/activities.py _read_invoice_file). The URL is a bearer
-// credential: it is in the answer's body only, never in a log, a span or a refusal. Python
-// has no handler for this route; without the area the worker's read is a missing route.
+// credential. The URL is in the answer's body only; the route logs nothing. Python has no
+// handler for this route; without the area the worker's read is a missing route.
 package invoicefiles
 
 import (
@@ -97,15 +97,28 @@ func (f *files) read(r *http.Request, p crud.Params) (any, error) {
 	url, _, err := f.blobs.PresignGet(ctx, file.Key, URLTTL)
 	switch {
 	case errors.Is(err, blobstore.ErrNotConfigured):
-		// A local store is a fixed state, so a conflict that the worker does not retry.
-		return nil, httpx.WithReason(http.StatusConflict,
-			"the store presigns no URL: store_backend is not s3", "store_not_s3")
+		// A store or a row that is not S3 is a fixed state, so a conflict that the worker
+		// does not retry. The detail names which.
+		return nil, httpx.WithReason(http.StatusConflict, notS3Detail(err), "store_not_s3")
 	case errors.Is(err, blobstore.ErrBlobNotFound):
 		return nil, noFile()
 	case err != nil:
 		return nil, err
 	}
 	return Answer{URL: url, Size: ref.Size, SHA256: ref.SHA256, MediaType: file.MediaType}, nil
+}
+
+// notS3Detail says why the store presigns no URL, in words of its own: never the error's
+// text, which may name the store's settings.
+func notS3Detail(err error) string {
+	switch {
+	case errors.Is(err, blobstore.ErrNotS3):
+		return "the store presigns no URL: store_backend is not s3"
+	case errors.Is(err, blobstore.ErrOtherBackend):
+		return "the store presigns no URL: the invoice's file is on another backend than s3"
+	default:
+		return "the store presigns no URL: its s3 settings are not fully set"
+	}
 }
 
 // noFile is an invoice whose file key names no blob.

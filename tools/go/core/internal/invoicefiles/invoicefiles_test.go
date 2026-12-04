@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -59,7 +60,9 @@ func newHarness(t *testing.T) *harness {
 	blobs := &blobstore.Blobs{Pool: pool, Keys: &seal.Keys{Current: seal.NewKEK(make([]byte, 32))},
 		LookupEnv: func(n string) (string, bool) { v, ok := h.env[n]; return v, ok },
 		HTTP:      store.Client(), Stream: store.Client(), Now: time.Now}
-	router := &crud.Router{Resolver: &auth.Resolver{Pool: pool}, Next: http.NotFoundHandler()}
+	// As main.go builds it: one resolver for service credentials and access tokens.
+	resolver := &auth.Resolver{Pool: pool}
+	router := &crud.Router{Resolver: resolver, Tokens: resolver, Next: http.NotFoundHandler()}
 	router.Add(Caller, Routes(pool, blobs)...)
 	api := httptest.NewServer(router)
 	t.Cleanup(api.Close)
@@ -85,6 +88,19 @@ func (h *harness) credential(caller string, scopes ...string) string {
 	h.exec(`INSERT INTO service_credentials (id, caller, scopes, secret_hash, expires_at, proof)
 		VALUES ($1, $2, $3, $4, now() + interval '15 minutes', 'inprocess')`,
 		hex.EncodeToString(id), caller, scopes, hash[:])
+	return token
+}
+
+// personal is a person's live access token of scope.
+func (h *harness) personal(scope string) string {
+	h.t.Helper()
+	id, secret := make([]byte, 8), make([]byte, 32)
+	_, _ = rand.Read(id)
+	_, _ = rand.Read(secret)
+	token := auth.TokenPrefix + hex.EncodeToString(id) + "." + base64.RawURLEncoding.EncodeToString(secret)
+	h.exec(`INSERT INTO personal_access_tokens (id, principal, name, scope, token_hash, expires_at)
+		VALUES ($1, 'person-1', 'n', $2, sha256($3::bytea), now() + interval '1 day')`,
+		hex.EncodeToString(id), scope, []byte(token))
 	return token
 }
 
@@ -219,12 +235,48 @@ func TestANonS3StoreIsStoreNotS3(t *testing.T) {
 	h.env["SCADBUDDY_STORE_BACKEND"] = "local"
 	id := h.invoice()
 	_, sha := h.file(id, []byte("%PDF on a volume"), "local")
-	refused(t, h.read(h.credential(Caller, "crud.intake"), id, map[string]any{"sha256": sha}),
-		http.StatusConflict, "store_not_s3")
-	// An S3 store with a row of another backend presigns nothing either.
+	got := h.read(h.credential(Caller, "crud.intake"), id, map[string]any{"sha256": sha})
+	refused(t, got, http.StatusConflict, "store_not_s3")
+	if !strings.Contains(got.body["detail"].(string), "store_backend is not s3") {
+		t.Fatal(got.body)
+	}
+	// An S3 store with a row of another backend presigns nothing either, and says so.
 	h.env["SCADBUDDY_STORE_BACKEND"] = "s3"
-	refused(t, h.read(h.credential(Caller, "crud.intake"), id, map[string]any{"sha256": sha}),
-		http.StatusConflict, "store_not_s3")
+	got = h.read(h.credential(Caller, "crud.intake"), id, map[string]any{"sha256": sha})
+	refused(t, got, http.StatusConflict, "store_not_s3")
+	if !strings.Contains(got.body["detail"].(string), "on another backend than s3") {
+		t.Fatal(got.body)
+	}
+}
+
+func TestEachNotS3CauseHasItsOwnDetail(t *testing.T) {
+	for err, want := range map[error]string{
+		blobstore.ErrNotS3:                             "store_backend is not s3",
+		blobstore.ErrOtherBackend:                      "on another backend than s3",
+		blobstore.ErrS3Incomplete:                      "settings are not fully set",
+		fmt.Errorf("%w: x", blobstore.ErrS3Incomplete): "settings are not fully set",
+	} {
+		if got := notS3Detail(err); !strings.Contains(got, want) {
+			t.Errorf("%v: %q", err, got)
+		}
+	}
+}
+
+// A person's access token is no service credential: the route answers it as no credential,
+// with no URL, whatever the token's scope, and a fleet token is out of scope (crud.Router
+// token, auth/check.py).
+func TestAPersonsAccessTokenReadsNothing(t *testing.T) {
+	h := newHarness(t)
+	id := h.invoice()
+	_, sha := h.file(id, []byte("%PDF private"), "s3")
+	ask := map[string]any{"sha256": sha}
+	for scope, want := range map[string][2]any{
+		"read":  {http.StatusUnauthorized, "no_credential"},
+		"write": {http.StatusUnauthorized, "no_credential"},
+		"fleet": {http.StatusForbidden, "out_of_scope"},
+	} {
+		refused(t, h.read(h.personal(scope), id, ask), want[0].(int), want[1].(string))
+	}
 }
 
 func TestOnlyTheIntakeCallerReadsIt(t *testing.T) {
