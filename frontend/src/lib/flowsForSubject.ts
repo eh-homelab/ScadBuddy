@@ -72,7 +72,7 @@ function follow(): void {
   const realtime = getRealtime()
   if (followed === realtime) return
   followed = realtime
-  let quiet = true
+  let quiet = realtime.status === 'live'
   let wasLive = realtime.status === 'live'
   realtime.onStatus(() => {
     if (realtime.status === 'live') {
