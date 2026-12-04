@@ -58,7 +58,7 @@ async def test_a_library_worker_that_fails_while_running_is_started_again(
         built.append(StubWorker(False, second if built else asyncio.Event(), fail_after=not built))
         return built[-1]
 
-    async def no_schedules(*args: Any) -> bool:
+    async def no_schedules(*args: Any, **kwargs: Any) -> bool:
         return False
 
     monkeypatch.setattr(main, "library_worker", build)
@@ -109,7 +109,7 @@ async def test_the_library_worker_is_built_off_the_event_loop(
         built_on.append(threading.get_ident())
         return StubWorker(False, entered)
 
-    async def no_schedules(*args: Any) -> bool:
+    async def no_schedules(*args: Any, **kwargs: Any) -> bool:
         return False
 
     async def no_triggers() -> None:
@@ -162,16 +162,20 @@ async def test_the_schedules_are_set_up_once_temporal_answers(
     calls: list[float] = []
     previews: list[float | None] = []
 
-    async def flaky(client: object, queue: str, interval: float) -> bool:
+    async def flaky(client: object, queue: str, interval: float, *, live: bool = False) -> bool:
         calls.append(interval)
         if len(calls) == 1:
             raise RPCError("unavailable", RPCStatusCode.UNAVAILABLE, b"")
         return False
 
-    async def preview_schedule(client: object, queue: str, render_bound: float | None) -> None:
+    async def preview_schedule(
+        client: object, queue: str, render_bound: float | None, *, live: bool = False
+    ) -> None:
         previews.append(render_bound)
 
-    async def spool_schedule(client: object, queue: str, interval: float) -> None:
+    async def spool_schedule(
+        client: object, queue: str, interval: float, *, live: bool = False
+    ) -> None:
         spools.append(interval)
 
     spools: list[float] = []
@@ -202,7 +206,7 @@ async def test_a_paused_schedule_leaves_the_uploads_backfill_to_the_boot(
     set_up = asyncio.Event()
     backfilled: list[object] = []
 
-    async def schedules(client: object, queue: str, interval: float) -> bool:
+    async def schedules(client: object, queue: str, interval: float, *, live: bool = False) -> bool:
         set_up.set()
         return paused
 
@@ -210,10 +214,14 @@ async def test_a_paused_schedule_leaves_the_uploads_backfill_to_the_boot(
         backfilled.append(assets)
         return 0
 
-    async def no_preview_schedule(client: object, queue: str, render_bound: float | None) -> None:
+    async def no_preview_schedule(
+        client: object, queue: str, render_bound: float | None, *, live: bool = False
+    ) -> None:
         pass
 
-    async def no_spool_schedule(client: object, queue: str, interval: float) -> None:
+    async def no_spool_schedule(
+        client: object, queue: str, interval: float, *, live: bool = False
+    ) -> None:
         pass
 
     monkeypatch.setattr(main, "library_worker", lambda *a, **k: StubWorker(False, asyncio.Event()))
@@ -221,7 +229,7 @@ async def test_a_paused_schedule_leaves_the_uploads_backfill_to_the_boot(
     monkeypatch.setattr(main, "ensure_preview_schedule", no_preview_schedule)
     monkeypatch.setattr(main, "ensure_spool_schedule", no_spool_schedule)
 
-    async def no_notify_schedule(client: object, queue: str) -> None:
+    async def no_notify_schedule(client: object, queue: str, *, live: bool = False) -> None:
         pass
 
     monkeypatch.setattr(main, "ensure_sensor_notify_schedule", no_notify_schedule)
@@ -257,6 +265,87 @@ async def test_a_paused_schedule_leaves_the_uploads_backfill_to_the_boot(
     stop.set()
     await asyncio.wait_for(task, 5)
     assert backfilled == ([state.assets] if paused else [])
+
+
+async def test_a_saved_change_sets_the_schedules_up_live_and_leaves_the_backfill_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9668: a save's set-up runs no Schedule it did not make (``live``), and a set-up
+    that comes while the paused sweeps' uploads backfill runs neither cancels it nor
+    starts it again from the beginning."""
+    lives: list[bool] = []
+    set_ups = asyncio.Event()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    backfills: list[str] = []
+
+    async def schedules(client: object, queue: str, interval: float, *, live: bool = False) -> bool:
+        lives.append(live)
+        set_ups.set()
+        return True
+
+    async def nothing(*args: Any, **kwargs: Any) -> None:
+        pass
+
+    async def backfill(assets: object, *, stop: object = None) -> int:
+        backfills.append("started")
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            backfills.append("cancelled")
+            raise
+        backfills.append("finished")
+        return 0
+
+    async def no_triggers() -> None:
+        pass
+
+    monkeypatch.setattr(main, "library_worker", lambda *a, **k: StubWorker(False, asyncio.Event()))
+    monkeypatch.setattr(main, "ensure_schedules", schedules)
+    monkeypatch.setattr(main, "ensure_preview_schedule", nothing)
+    monkeypatch.setattr(main, "ensure_spool_schedule", nothing)
+    monkeypatch.setattr(main, "ensure_sensor_notify_schedule", nothing)
+    monkeypatch.setattr(main, "_housekeeping_activities", lambda state: [])
+    monkeypatch.setattr(main, "_flow_triggers", lambda *args: ([], no_triggers))
+    state = SimpleNamespace(
+        settings=SimpleNamespace(
+            temporal_task_queue_library="library",
+            temporal_task_queue_bambuddy="bambuddy",
+            revision="test",
+            spool_overlay_refresh_seconds=0,
+        ),
+        temporal=object(),
+        config=SimpleNamespace(asset_sweep_interval=600.0),
+        previews=None,
+        components=SimpleNamespace(get=lambda key: SimpleNamespace(store=None, kinds={})),
+        settings_store=None,
+        store=SimpleNamespace(
+            content=object(), remote_assets=SimpleNamespace(backfill=backfill), fonts=None
+        ),
+        assets=object(),
+        filament_sync=_Nudges(),
+        reschedule=None,
+    )
+    stop = asyncio.Event()
+    task = asyncio.create_task(main._run_library_worker(state, stop))  # type: ignore[arg-type]
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        for count in (2, 3):
+            set_ups.clear()
+            state.reschedule()
+            await asyncio.wait_for(set_ups.wait(), 5)
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert len(lives) == count
+        release.set()
+        for _ in range(10):
+            await asyncio.sleep(0)
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, 5)
+    assert lives == [False, True, True]
+    assert backfills == ["started", "finished"]
 
 
 def _broken(error: Exception) -> Callable[..., Any]:

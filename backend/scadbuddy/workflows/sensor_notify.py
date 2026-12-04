@@ -73,9 +73,12 @@ class SensorNotifyPass:
         return report
 
 
-async def ensure_sensor_notify_schedule(client: Client, task_queue: str) -> None:
+async def ensure_sensor_notify_schedule(
+    client: Client, task_queue: str, *, live: bool = False
+) -> None:
     """The pass's Schedule every `INTERVAL` on ``task_queue`` (the ``bambuddy`` queue),
-    then one run now. A Schedule an operator paused stays paused, and is not run."""
+    then one run now. A Schedule an operator paused stays paused, and is not run.
+    ``live``: `ensure_workflow_schedule`'s."""
     schedule_id = sensor_notify_schedule_id_for(task_queue)
     action = ScheduleActionStartWorkflow(
         SENSOR_NOTIFY_WORKFLOW,
@@ -84,4 +87,4 @@ async def ensure_sensor_notify_schedule(client: Client, task_queue: str) -> None
         execution_timeout=RUN_TIMEOUT,
         task_timeout=SHORT_TASK_TIMEOUT,
     )
-    await ensure_workflow_schedule(client, schedule_id, INTERVAL.total_seconds(), action)
+    await ensure_workflow_schedule(client, schedule_id, INTERVAL.total_seconds(), action, live=live)

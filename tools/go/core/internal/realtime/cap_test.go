@@ -3,6 +3,9 @@ package realtime
 import (
 	"context"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
@@ -51,5 +54,31 @@ func TestTheSocketCapFollowsTheStoredSettingAtEachHandshake(t *testing.T) {
 	}
 	if s.take(ctx) {
 		t.Fatal("a cleared setting did not fall back to the env cap")
+	}
+}
+
+// A handshake waits at most capRead for the cap's read (#9668): while the pool hands out no
+// connection, the cap last read holds, and the handshake is not held up for the pool.
+func TestAHandshakeDoesNotWaitOnABusyPoolForTheCap(t *testing.T) {
+	pool := testdb.NewWith(t, func(config *pgxpool.Config) { config.MaxConns = 1 })
+	ctx := context.Background()
+	s := &Socket{Pool: pool, envSockets: 1, capRead: 100 * time.Millisecond}
+	if _, err := s.sockets(ctx); err != nil {
+		t.Fatal(err)
+	}
+	held, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	started := time.Now()
+	if !s.take(ctx) {
+		t.Fatal("the cap last read, 1, refused the first socket")
+	}
+	if waited := time.Since(started); waited > 2*time.Second {
+		t.Fatalf("the handshake waited %v for a connection", waited)
+	}
+	if s.take(ctx) {
+		t.Fatal("a second socket passed the cap last read, 1")
 	}
 }

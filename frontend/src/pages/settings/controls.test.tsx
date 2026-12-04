@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it } from 'vitest'
@@ -79,6 +79,21 @@ describe('KindSecondsInput (#9626)', () => {
     expect(screen.getByTestId('kinds')).toHaveTextContent(/^job=60 agent=120$/)
     await user.click(screen.getByRole('button', { name: 'Remove job' }))
     expect(screen.getByTestId('kinds')).toHaveTextContent(/^agent=120$/)
+  })
+
+  it('keeps focus and typing on the same row when an earlier row is removed (#9668)', async () => {
+    const user = userEvent.setup()
+    render(<KindsHarness initial={'job=60\nagent=120'} />)
+    const agent = screen.getByLabelText('Kind prefix 2')
+    await user.click(agent)
+    await user.keyboard('.run')
+    // Removed by a pointer that does not take the focus, as a remove button can be.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove job' }))
+    expect(screen.getAllByTestId('kind-row')).toHaveLength(1)
+    expect(screen.getByLabelText('Kind prefix 1')).toBe(agent)
+    expect(agent).toHaveFocus()
+    await user.keyboard('s')
+    expect(screen.getByTestId('kinds')).toHaveTextContent(/^agent\.runs=120$/)
   })
 })
 

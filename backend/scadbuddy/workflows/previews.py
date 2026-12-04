@@ -137,11 +137,12 @@ class VersionedPreviewBackfill(PreviewBackfill):
 
 
 async def ensure_preview_schedule(
-    client: Client, task_queue: str, render_bound: float | None
+    client: Client, task_queue: str, render_bound: float | None, *, live: bool = False
 ) -> None:
     """The backfill's Schedule, its refreshes bounded for previews rendered within
     ``render_bound`` seconds, then one run now (the boot's pass); none with previews
-    off (None). A Schedule an operator paused stays paused, and is not run."""
+    off (None). A Schedule an operator paused stays paused, and is not run. ``live``:
+    `ensure_workflow_schedule`'s."""
     schedule_id = preview_schedule_id_for(task_queue)
     enabled = render_bound is not None
     action = ScheduleActionStartWorkflow(
@@ -152,5 +153,5 @@ async def ensure_preview_schedule(
         execution_timeout=BACKFILL_TIMEOUT,
     )
     await ensure_workflow_schedule(
-        client, schedule_id, BACKFILL_INTERVAL if enabled else 0.0, action
+        client, schedule_id, BACKFILL_INTERVAL if enabled else 0.0, action, live=live
     )

@@ -65,6 +65,9 @@ const (
 	// DefaultSockets is core/config.py DEFAULT_REALTIME_SOCKETS.
 	DefaultSockets = 256
 	via            = "ws"
+	// CapReadTimeout bounds a handshake's read of realtime_sockets (sockets): while the pool
+	// hands out no connection, the handshake goes on with the cap last read (#9668).
+	CapReadTimeout = time.Second
 )
 
 // Socket serves the realtime socket and gives every other request to Next.
@@ -88,6 +91,8 @@ type Socket struct {
 	// envSockets is the cap when the settings table has no realtime_sockets row:
 	// SCADBUDDY_REALTIME_SOCKETS, else DefaultSockets.
 	envSockets int
+	// capRead bounds each read of the cap; zero is CapReadTimeout.
+	capRead time.Duration
 	// mu guards limit and held: the cap last read, and the sockets open now. A smaller cap
 	// closes no open socket; it refuses new ones until fewer are open (api/deps.py Permits).
 	mu    sync.Mutex
@@ -147,9 +152,16 @@ func (s *Socket) sockets(ctx context.Context) (int, error) {
 	return limit, nil
 }
 
-// take holds one of the cap's sockets, false when the cap is reached.
+// take holds one of the cap's sockets, false when the cap is reached. Its read of the cap
+// gets at most capRead, so a pool with no free connection does not hold up the handshake.
 func (s *Socket) take(ctx context.Context) bool {
-	limit, err := s.sockets(ctx)
+	timeout := s.capRead
+	if timeout <= 0 {
+		timeout = CapReadTimeout
+	}
+	read, cancel := context.WithTimeout(ctx, timeout)
+	limit, err := s.sockets(read)
+	cancel()
 	if err != nil {
 		slog.WarnContext(ctx, "realtime: could not read realtime_sockets; the last cap holds", "err", err)
 	}

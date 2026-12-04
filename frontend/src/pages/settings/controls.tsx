@@ -248,6 +248,17 @@ export function BytesInput({
   )
 }
 
+/** A kind row with the key it was made with. */
+type KeyedRow = KindRow & { key: number }
+
+/** The last key a kind row was given; keys are never reused. */
+let lastKindRowKey = 0
+
+/** `rows`, each with a key of its own. */
+function withKeys(rows: readonly KindRow[]): KeyedRow[] {
+  return rows.map((row) => ({ ...row, key: ++lastKindRowKey }))
+}
+
 /**
  * #9626 — a row per kind prefix and how long its events are kept, in place of a JSON
  * object typed by hand. The rows are this input's own; the form holds `rowsValue` of them,
@@ -262,17 +273,19 @@ export function KindSecondsInput({
   value: string
   onChange: (next: string) => void
 }) {
-  const [rows, setRows] = useState<KindRow[]>(() => kindRows(value))
+  // Each row's key is given when the row is made, so a removed row above one being edited
+  // does not move the focus or the field's state onto the next row (#9668).
+  const [rows, setRows] = useState<KeyedRow[]>(() => withKeys(kindRows(value)))
   const own = useRef(value)
 
   // Follow the value when it changes from outside (a discard, a reload).
   useEffect(() => {
     if (own.current === value) return
     own.current = value
-    setRows(kindRows(value))
+    setRows(withKeys(kindRows(value)))
   }, [value])
 
-  function update(next: KindRow[]) {
+  function update(next: KeyedRow[]) {
     setRows(next)
     own.current = rowsValue(next)
     onChange(own.current)
@@ -287,7 +300,7 @@ export function KindSecondsInput({
         const seconds = Number(row.seconds)
         const human = row.seconds !== '' && humanSeconds(seconds)
         return (
-          <div key={index} className="flex flex-wrap items-center gap-2" data-testid="kind-row">
+          <div key={row.key} className="flex flex-wrap items-center gap-2" data-testid="kind-row">
             <Input
               aria-label={`Kind prefix ${index + 1}`}
               value={row.prefix}
@@ -326,7 +339,7 @@ export function KindSecondsInput({
           </div>
         )
       })}
-      <Button type="button" variant="outline" size="sm" onClick={() => setRows([...rows, { prefix: '', seconds: '' }])}>
+      <Button type="button" variant="outline" size="sm" onClick={() => setRows([...rows, ...withKeys([{ prefix: '', seconds: '' }])])}>
         <PlusIcon aria-hidden="true" />
         Add a kind
       </Button>

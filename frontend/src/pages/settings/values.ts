@@ -482,13 +482,17 @@ export function kindsValue(kinds: Record<string, number>): string {
     .join('\n')
 }
 
-/** `kindsValue`'s lines as rows; a line with no `=` is a prefix with no seconds yet. */
+/**
+ * `kindsValue`'s lines as rows; a line with no `=` is a prefix with no seconds yet. Split at
+ * the last `=`: seconds never hold one, so a prefix typed with one stays whole and the check
+ * says it is not a kind (#9668).
+ */
 export function kindRows(raw: string): KindRow[] {
   return raw
     .split('\n')
     .filter((line) => line !== '')
     .map((line) => {
-      const at = line.indexOf('=')
+      const at = line.lastIndexOf('=')
       return at < 0 ? { prefix: line, seconds: '' } : { prefix: line.slice(0, at), seconds: line.slice(at + 1) }
     })
 }
