@@ -121,6 +121,27 @@ export function conflictsOf(opened: Location, current: Location, draft: Draft, f
     .filter((field) => storedOf(current, field) !== storedOf(opened, field) && storedOf(current, field) !== values[field])
 }
 
+/** Every field: a person's place edits them all. */
+const FIELDS = EDITS.place
+
+/**
+ * #9845 — the editor's place and draft after `current` (the place as reloaded) arrives: each field
+ * the person has not changed (not in `patchOf(opened, draft, …)`) that `current` changed takes
+ * `current`'s value in both, so the form shows it and a save still sends only the person's
+ * changes. A field the person changed keeps the draft and `opened`'s value, so `conflictsOf` can
+ * name it. With no such field, it answers `opened` and `draft` themselves.
+ */
+export function rebaseOf(opened: Location, current: Location, draft: Draft): { opened: Location; draft: Draft } {
+  const edited = new Set(Object.keys(patchOf(opened, draft, FIELDS)))
+  const moved = FIELDS.filter((field) => !edited.has(field) && storedOf(current, field) !== storedOf(opened, field))
+  if (moved.length === 0) return { opened, draft }
+  const reloaded = draftOf(current, draft.kind_id)
+  return {
+    opened: { ...opened, ...Object.fromEntries(moved.map((field) => [field, current[field]])) },
+    draft: { ...draft, ...Object.fromEntries(moved.map((field) => [field, reloaded[field]])) },
+  }
+}
+
 /** A new place's body: its name, its kind, and each other field the draft gives. */
 export function createOf(draft: Draft): LocationCreate {
   const values = valuesOf(draft)

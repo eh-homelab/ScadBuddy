@@ -145,7 +145,10 @@ export function LocationsTab() {
 
   /** The edited place as the newest load holds it, which the editor checks for someone else's changes (#9843); the opened one once it left the list. */
   const editedPlace = editing?.node ? ((data && find(data.nodes, editing.node.id)) ?? editing.node) : null
-  /** #9843: a parent the loaded tree leaves out (an archived one under Active) is read by id, and named "(a place that could not be read)" when that read fails. */
+  /**
+   * #9843: a parent the loaded tree leaves out (an archived one under Active) is read by id, and named "(a place that could not be read)" when that read fails.
+   * Each load reads it again (#9845), so a failed read does not stay until the editor closes.
+   */
   const parentId = editedPlace?.parent_id ?? null
   const loadedParentPath = parentId ? paths.find((one) => one.node.id === parentId)?.path : undefined
   const [readParent, setReadParent] = useState<{ id: string; path: string } | null>(null)
@@ -159,7 +162,7 @@ export function LocationsTab() {
     return () => {
       live = false
     }
-  }, [parentId, loadedParentPath])
+  }, [parentId, loadedParentPath, data])
   const parentPath = loadedParentPath ?? (readParent?.id === parentId ? readParent.path : undefined)
 
   /** The kind and the place a filter names, as the box writes them; by id while the list is not loaded. */

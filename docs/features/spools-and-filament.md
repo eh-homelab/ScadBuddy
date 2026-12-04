@@ -1545,7 +1545,9 @@ does not reach it on its own.
   place with the same editor and the same rules (#9830,
   `frontend/src/components/filament/LocationEditor.tsx`, rules in `locationRules.ts`). A save
   sends only the fields that changed; an untouched form sends nothing, and a label or note
-  stored with spaces around it is saved without them (#9839). `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
+  stored with spaces around it is saved without them (#9839). While the form is open, a field
+  the person has not changed shows the place as reloaded (#9845), and a save names each field
+  the person changed that someone else also changed, and asks before it writes over it (#9843). `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
   and `kind_ids` (#7169), after the spools and places. A spool type's, an item's and a kind's
   label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`), its name and the QR
   `<base>/x/<code>`. A type's name is its code and colour name, as `GET /api/v1/codes/{code}`
