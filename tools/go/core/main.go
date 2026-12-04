@@ -425,7 +425,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		})
 	} else if fleetLoginsArea {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: an expired tmux send's text is cleared only " +
-			"at a command write or list, a fleetd rescan poll or a Fleet page read")
+			"at a spawn or send, a list, a fleetd rescan poll or a Fleet page read")
 	}
 	if fleetArea && temporal == nil {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: a person's continue answers 503")
