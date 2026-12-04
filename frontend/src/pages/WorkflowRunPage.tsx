@@ -18,6 +18,7 @@ import {
   actorText,
   FLOW_POLL_MS,
   FLOW_STATUS_LABEL,
+  FLOW_TERMINAL,
   flowPath,
   flowRunPath,
   flowRunTopic,
@@ -159,7 +160,8 @@ export function WorkflowRunPage() {
                   <ForgetRun runId={id} status={view.data.status} />
                 </div>
               </div>
-              {!view.data.live && view.data.status !== 'starting' && (
+              {/* An ended run is never read live (#8525): only a run still going can miss it. */}
+              {!view.data.live && view.data.status !== 'starting' && !FLOW_TERMINAL.has(view.data.status) && (
                 <p className="mb-3 text-[12.5px] text-muted-foreground">Live status unavailable; showing the last known state</p>
               )}
               {notice && (

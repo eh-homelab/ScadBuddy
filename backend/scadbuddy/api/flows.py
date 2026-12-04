@@ -370,7 +370,8 @@ class RunView(BaseModel):
     #: Its flow's display name now (#3186), None when it has none.
     display_name: str | None = None
     run: Run | None = None
-    #: The parked calls, from the running workflow when `live`, else from the row.
+    #: The parked calls, from the running workflow when `live` (and the row's questions
+    #: whose task is open, which it may not list yet), else from the row.
     pending: list[PendingEntry] = []
     #: Whether `pending` was read from the running workflow.
     live: bool = False
@@ -1064,10 +1065,20 @@ async def _run_view(
             _native(printers, settings),
             drafts,
         )
-    if asked := [entry for entry in view.pending if entry.kind == "answer"]:
+    # A question's step is on the row (and its event sent) before its callback is parked,
+    # so a read made on that event may find no callback yet, and no later event comes.
+    # The row's question whose task is open is listed meanwhile (#8525).
+    listed = {entry.call_id for entry in view.pending}
+    early = [
+        PendingEntry.model_validate(w.model_dump())
+        for w in run.waiting_on
+        if w.kind == "answer" and w.call_id not in listed
+    ]
+    if asked := [entry for entry in view.pending if entry.kind == "answer"] + early:
         found = await asyncio.to_thread(tasks.store.of_run, run.id, [e.call_id for e in asked])
         for entry in asked:
             entry.task = found.get(entry.call_id)
+        view.pending += [e for e in early if e.task is not None and e.task.state == "open"]
     return view
 
 

@@ -89,6 +89,8 @@ export function useAsync<T>(
   const sequence = useRef(0)
   /** The newest `sequence` that has settled: below `sequence`, the newest read is in flight. */
   const lastSettled = useRef(0)
+  /** The `sequence` of the answer on screen: an older one never replaces it. */
+  const shownSeq = useRef(0)
 
   const topicList = topics.join('\n')
   /** The topics the subscription effect below follows now, or '' when none. */
@@ -107,13 +109,19 @@ export function useAsync<T>(
       inReadScope(scope, load)
         .then((data) => {
           lastSettled.current = Math.max(lastSettled.current, mine)
-          const current = !cancelled && sequence.current === mine
-          if (current) setSnapshot({ key, data })
+          // #8525: a newer read still in flight (a confirmation's re-read) does not drop this
+          // answer. Dropped, the page would wait on that read with nothing on screen.
+          const current = !cancelled && mine > shownSeq.current
+          if (current) {
+            shownSeq.current = mine
+            setSnapshot({ key, data })
+          }
           shown(current)
         })
         .catch((cause: unknown) => {
           lastSettled.current = Math.max(lastSettled.current, mine)
           if (!cancelled && sequence.current === mine) {
+            shownSeq.current = mine
             setSnapshot({ key, error: cause instanceof Error ? cause : new Error(String(cause)) })
           }
           shown(false)
@@ -188,6 +196,7 @@ export function useAsync<T>(
           lastSettled.current = Math.max(lastSettled.current, mine)
           if (!mounted.current || sequence.current !== mine) return
           if (decide && !decide(data)) return
+          shownSeq.current = mine
           setSnapshot({ key: at, data })
           // A later confirmation (a reconnect's) asks from what is on screen now.
           if (latest.current.key === at) shownRead.current = { scope, shown: Promise.resolve(true) }
@@ -311,7 +320,7 @@ export function useAsync<T>(
   const setData = useCallback((data: T, options?: { supersede?: boolean }) => {
     const superseding = options?.supersede === true && held.current === latest.current.key
     const dropped = superseding && sequence.current > lastSettled.current
-    if (superseding) lastSettled.current = ++sequence.current
+    if (superseding) shownSeq.current = lastSettled.current = ++sequence.current
     setSnapshot((s) => ({ ...s, data, error: undefined }))
     return dropped
   }, [])
