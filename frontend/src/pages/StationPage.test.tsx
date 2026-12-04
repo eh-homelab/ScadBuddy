@@ -3,6 +3,7 @@ import { HttpResponse, http } from 'msw'
 import { server } from '../mocks/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeRealtime } from '../lib/realtime.fake'
+import { CHECK_MS } from '../lib/realtime'
 import { L } from '../mocks/features/filament/seed'
 import { api } from '../api/client'
 import { addTask, setTask } from '../mocks/features/tasks'
@@ -329,6 +330,25 @@ describe('the station page', () => {
   it('says what to do when the place has no tasks', async () => {
     station()
     expect(await screen.findByText(/No open tasks/)).toBeInTheDocument()
+  })
+
+  it('says the place has no tasks when the list answers after a re-read started (#8525)', async () => {
+    // The subscription's confirmation re-reads once the first read takes longer than the
+    // check waits; the re-read hangs. The first answer still shows.
+    fakeRealtime({ confirmation: { last: 'e5' } })
+    const original = api.listTasks
+    let reads = 0
+    vi.spyOn(api, 'listTasks').mockImplementation((filter) =>
+      ++reads === 1
+        ? new Promise((resolve) => setTimeout(() => resolve(original(filter)), CHECK_MS + 1_000))
+        : new Promise(() => undefined),
+    )
+    station()
+    await screen.findByRole('status', { name: 'Loading tasks' })
+    await act(async () => vi.advanceTimersByTimeAsync(CHECK_MS + 2_000))
+    expect(reads).toBe(2)
+    expect(await screen.findByText(/No open tasks/)).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Loading tasks' })).toBeNull()
   })
 
   it('lists the stations at /station', async () => {

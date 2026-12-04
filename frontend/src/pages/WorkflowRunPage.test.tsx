@@ -503,9 +503,15 @@ describe('WorkflowRunPage', () => {
   })
 
   it('says when the live status is unavailable', async () => {
-    setFlowRunOffline('run-done')
-    render('run-done')
+    setFlowRunOffline('run-ask')
+    render('run-ask')
     expect(await screen.findByText('Live status unavailable; showing the last known state')).toBeInTheDocument()
+  })
+
+  it('says nothing of the live status of a run that ended (#8525)', async () => {
+    render('run-done')
+    expect(await screen.findByTestId('flow-run-status')).toHaveTextContent('Succeeded')
+    expect(screen.queryByText(/Live status unavailable/)).not.toBeInTheDocument()
   })
 
   it('shows a run still starting', async () => {

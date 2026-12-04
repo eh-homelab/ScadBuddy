@@ -541,7 +541,8 @@ function view(id: string): FlowRunView | undefined {
     display_name: detailsOf(found.name).display_name,
     run: { ...found, display_name: detailsOf(found.name).display_name },
     pending,
-    live: !offline.has(id),
+    // As the API: an ended run is not read live.
+    live: !offline.has(id) && !['succeeded', 'failed', 'terminated'].includes(found.status),
     images: images.get(id) ?? [],
     grant: grants.get(id) ?? null,
     answers: answered.get(id) ?? [],
