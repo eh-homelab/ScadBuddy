@@ -1,10 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { useState } from 'react'
 import { useLocation } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
-import { resetAiAvailability } from '../../../agent/chat/availability'
+import { recheckAiAvailability, resetAiAvailability } from '../../../agent/chat/availability'
 import { server } from '../../../mocks/server'
 import { Section } from '../controls'
 import { useReportDirty } from '../dirty'
@@ -265,7 +265,12 @@ describe('SettingsSearch', () => {
   it('lists no section the agent serves while the assistant is not configured', async () => {
     server.use(
       http.get('/api/v1/ai/status', () =>
-        HttpResponse.json({ available: false, state: 'disabled', reason: 'No Claude credential is configured yet.' }),
+        HttpResponse.json({
+          available: false,
+          state: 'disabled',
+          ai: 'disabled',
+          reason: 'No Claude credential is configured yet.',
+        }),
       ),
     )
     resetAiAvailability()
@@ -276,8 +281,11 @@ describe('SettingsSearch', () => {
     ]
     renderSettingsSection(<SettingsSearch sections={mixed} />)
     await user.type(await field(), 'zebra')
+    // `checking` hides an agent-served section too, so the status read must settle first.
+    const settled = await act(() => recheckAiAvailability())
+    expect(settled.state).toBe('not_configured')
     const list = await screen.findByRole('listbox')
-    await waitFor(() => expect(within(list).queryByText('Zebra packages')).toBeNull())
+    expect(within(list).queryByText('Zebra packages')).toBeNull()
     expect(within(list).getByText('Zebra fonts')).toBeInTheDocument()
   })
 
