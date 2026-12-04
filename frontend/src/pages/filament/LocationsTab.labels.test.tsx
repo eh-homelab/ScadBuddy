@@ -178,6 +178,18 @@ describe('the Locations tab selection and labels (#9828)', () => {
     expect(bar()).toBeNull()
   })
 
+  it('keeps a place archived while Status is Active selected, and links it after the shown places (#9840)', async () => {
+    const { user } = render()
+    await user.click(await pick('Dry box 1'))
+    await user.click(await pick('3DP-31B-598'))
+    expect(printIds()).toEqual([L.DRY_BOX, L.H2C])
+    await user.click(within(await tree()).getByRole('button', { name: 'Archive Dry box 1' }))
+    await waitFor(async () => expect(await shown()).not.toContain(L.DRY_BOX))
+    expect(screen.getByRole('button', { name: 'Active' })).toHaveAttribute('aria-pressed', 'true')
+    expect(bar()).toHaveTextContent('2 places selected')
+    expect(printIds()).toEqual([L.H2C, L.DRY_BOX])
+  })
+
   it(`links the first ${MAX_LABELS} places past the label limit, and says how many fit`, async () => {
     await addBins()
     const { user } = render()

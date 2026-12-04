@@ -408,7 +408,7 @@ same way, `vite.config.ts`).
   counted at each read, and only before the first progress read the run's
   `lan_queued.place`, which `GET /print/runs/{id}` also counts at the read.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
-  "Dry box" switch in Filament → Locations' place form, shown only for a dry-storage kind, sets
+  "Dry box" switch in the place editor, `components/filament/LocationEditor.tsx`, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads
   `GET /filament/spools?awaiting_home=true` as the unknown trays are read; `needsYou.ts` lists each
   as the kind `home-return` (source `homes`, since `home_asked_at`). The shell owns the dialog
@@ -480,7 +480,7 @@ same way, `vite.config.ts`).
   this server." in place of the table, and the page shows it in place of the versions and the
   document (`PresetsTab.tsx`, `PresetPage.tsx`).
   Codes and labels (#6955): `/x/:code` (`pages/CodePage.tsx`) asks `GET /api/v1/codes/{code}` and opens
-  the spool, place or item kind (`codeTarget`, `inventoryPaths.kind`), and sends a 404 text with no code shape to `lib/scanSearch.ts` `scanSearchPath` (#8372); `filament/locations/:id` (`pages/filament/LocationPage.tsx`) is a place's page, with its files and links (entity `location:<id>`, #6950). Its "Edit details" (#9827) opens `DetailsForm`, the item and unit pages' edit-in-place shape, which sends `PATCH /filament/locations/{id}` with the changed fields only and shows the API's refusal detail in the form (a name taken, a loop, `box_has_many`). What it edits follows `roleOf` and `EDITS`: a person's place every field the Locations tab's form has, a printer's own place its parent ("Inside") and note, an AMS unit its name and note, and a tray nothing. "Inside" is `pages/inventory/PlaceSelect.tsx` over `parentChoices`: no place under the place itself, no archived place and no printer's place. A person's place also has Archive and Restore. The
+  the spool, place or item kind (`codeTarget`, `inventoryPaths.kind`), and sends a 404 text with no code shape to `lib/scanSearch.ts` `scanSearchPath` (#8372); `filament/locations/:id` (`pages/filament/LocationPage.tsx`) is a place's page, with its files and links (entity `location:<id>`, #6950). Its "Edit details" (#9827) opens the place editor in place, the item and unit pages' edit-in-place shape. The Locations tab's add and edit form is the same editor (#9830): `components/filament/LocationEditor.tsx`, with its rules in `components/filament/locationRules.ts` (tests `locationRules.test.ts`). It sends `PATCH /filament/locations/{id}` with the changed fields only (`patchOf`; a stored blank label or note counts as none, any other is compared as stored, so a save strips its spaces, #9839), and an untouched form sends nothing. It shows the API's refusal detail in the form (a name taken, a loop, `box_has_many`). What it edits follows `roleOf` and `editsOf`: a new place and a person's place every field, a printer's own place its parent ("Inside") and note, an AMS unit its name and note, and a tray nothing. "Inside" is `pages/inventory/PlaceSelect.tsx` over `parentChoices`: no place under the place itself, no archived place and no printer's place. `LocationTree` reads its rows' roles with the same `roleOf`. A person's place also has Archive and Restore. The
   Locations tab's name opens that page, its count badge opens the spools filter, and "Print printer
   labels" opens the labels page with `?printers=`. The Locations tab's filters (#9828,
   `components/filament/locationsQuery.ts`, in the URL as `q`, `kind`, `inside`, `printer` and `status`; `archived=true` reads as `all`)
@@ -720,7 +720,7 @@ same way, `vite.config.ts`).
   `pages/StationPage.tsx` is `/station` and `/station/:place` (a location's id; it lists the
   tasks whose place is that location's code, `L-7`), and `pages/CodePage.tsx` offers
   the task that waits for a scanned code before it opens the place or spool. The place's
-  "Station for flow tasks" switch is in `pages/filament/LocationsTab.tsx`. e2e
+  "Station for flow tasks" switch is in the place editor, `components/filament/LocationEditor.tsx`. e2e
   `e2e/flow-station.spec.ts`.
 - "Needs you" (#6399): `lib/needsYou.ts` is every request that waits on the person in one list
   (the agent's pending input, `attention.ts` `WaitingEntry`; the flow grants of
