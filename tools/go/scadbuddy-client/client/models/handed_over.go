@@ -22,6 +22,8 @@ type HandedOver struct {
 	mode HandedOver_HandedOver_modeable
 	// The name property
 	name *string
+	// The named_before property
+	named_before *bool
 	// The options_taken property
 	options_taken *bool
 	// The plate_id property
@@ -418,6 +420,8 @@ type HandedOver_HandedOver_subtask_nameable interface {
 func NewHandedOver() *HandedOver {
 	m := &HandedOver{}
 	m.SetAdditionalData(make(map[string]any))
+	named_beforeValue := false
+	m.SetNamedBefore(&named_beforeValue)
 	options_takenValue := false
 	m.SetOptionsTaken(&options_takenValue)
 	return m
@@ -486,6 +490,16 @@ func (m *HandedOver) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		if val != nil {
 			m.SetName(val)
+		}
+		return nil
+	}
+	res["named_before"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetNamedBefore(val)
 		}
 		return nil
 	}
@@ -598,6 +612,12 @@ func (m *HandedOver) GetName() *string {
 	return m.name
 }
 
+// GetNamedBefore gets the named_before property value. The named_before property
+// returns a *bool when successful
+func (m *HandedOver) GetNamedBefore() *bool {
+	return m.named_before
+}
+
 // GetOptionsTaken gets the options_taken property value. The options_taken property
 // returns a *bool when successful
 func (m *HandedOver) GetOptionsTaken() *bool {
@@ -668,6 +688,12 @@ func (m *HandedOver) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 	}
 	{
 		err := writer.WriteStringValue("name", m.GetName())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteBoolValue("named_before", m.GetNamedBefore())
 		if err != nil {
 			return err
 		}
@@ -759,6 +785,11 @@ func (m *HandedOver) SetName(value *string) {
 	m.name = value
 }
 
+// SetNamedBefore sets the named_before property value. The named_before property
+func (m *HandedOver) SetNamedBefore(value *bool) {
+	m.named_before = value
+}
+
 // SetOptionsTaken sets the options_taken property value. The options_taken property
 func (m *HandedOver) SetOptionsTaken(value *bool) {
 	m.options_taken = value
@@ -802,6 +833,7 @@ type HandedOverable interface {
 	GetLengthBySlot() HandedOver_length_by_slotable
 	GetMode() HandedOver_HandedOver_modeable
 	GetName() *string
+	GetNamedBefore() *bool
 	GetOptionsTaken() *bool
 	GetPlateId() HandedOver_HandedOver_plate_idable
 	GetPrinter() *string
@@ -814,6 +846,7 @@ type HandedOverable interface {
 	SetLengthBySlot(value HandedOver_length_by_slotable)
 	SetMode(value HandedOver_HandedOver_modeable)
 	SetName(value *string)
+	SetNamedBefore(value *bool)
 	SetOptionsTaken(value *bool)
 	SetPlateId(value HandedOver_HandedOver_plate_idable)
 	SetPrinter(value *string)
