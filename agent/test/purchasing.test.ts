@@ -563,16 +563,26 @@ describe('invoice proposal and import claim (#8774)', () => {
   const HOLDER = 'ab7a0000-0000-4000-8000-000000009102'
   const SESSION = 'ab7a0000-0000-4000-8000-000000009103'
 
-  type SessionRow = { status: string; archivedAt: string | null }
+  /** A session row; `hidden` is one the caller may not see (another principal's, Ruling T6-1). */
+  type SessionRow = { status: string; archivedAt: string | null; hidden?: boolean }
 
-  /** The session manager's `get`, over rows by id; any other id is not found. */
+  /**
+   * The session manager's `get` (owner-scoped: a hidden row is not found, as for any id with no
+   * row) and `liveness` (owner-blind: missing, ended or live), over rows by id.
+   */
   function sessionsOf(rows: Record<string, SessionRow> = {}) {
     return {
       async get(id: string) {
         await Promise.resolve()
         const row = rows[id]
-        if (!row) throw new SessionError('not_found', `no session ${id}`)
-        return { id, ...row }
+        if (!row || row.hidden) throw new SessionError('not_found', `no session ${id}`)
+        return { id, status: row.status, archivedAt: row.archivedAt }
+      },
+      async liveness(id: string) {
+        await Promise.resolve()
+        const row = rows[id]
+        if (!row) return 'missing'
+        return row.archivedAt !== null || row.status === 'done' || row.status === 'failed' ? 'ended' : 'live'
       },
     }
   }
@@ -683,7 +693,7 @@ describe('invoice proposal and import claim (#8774)', () => {
   it('claim refuses while another run is live', async () => {
     for (const status of ['starting', 'running']) {
       const b = claimBackend(HOLDER, { [HOLDER]: status })
-      expect(await claim(flowCtx()), status).toEqual({ claimed: false, code: 'import_running', run_id: HOLDER })
+      expect(await claim(flowCtx()), status).toEqual({ claimed: false, code: 'import_running', holder: 'run', run_id: HOLDER })
       expect(b.patches).toHaveLength(0)
       server.resetHandlers()
     }
@@ -691,7 +701,7 @@ describe('invoice proposal and import claim (#8774)', () => {
 
   it('claim refuses while another run waits', async () => {
     const b = claimBackend(HOLDER, { [HOLDER]: 'waiting' })
-    expect(await claim(flowCtx())).toEqual({ claimed: false, code: 'import_running', run_id: HOLDER })
+    expect(await claim(flowCtx())).toEqual({ claimed: false, code: 'import_running', holder: 'run', run_id: HOLDER })
     expect(b.patches).toHaveLength(0)
   })
 
@@ -700,9 +710,50 @@ describe('invoice proposal and import claim (#8774)', () => {
     expect(await claim(flowCtx({ [SESSION]: { status: 'running', archivedAt: null } }))).toEqual({
       claimed: false,
       code: 'import_running',
+      holder: 'session',
       session_id: SESSION,
     })
     expect(b.patches).toHaveLength(0)
+  })
+
+  // Ruling T6-1: a flow call runs as the run's starter, which may not see a browser's session.
+  it('claim refuses while a session it cannot see imports, and does not name that session', async () => {
+    const b = claimBackend(SESSION)
+    const answer = await claim(flowCtx({ [SESSION]: { status: 'running', archivedAt: null, hidden: true } }))
+    expect(answer).toEqual({ claimed: false, code: 'import_running', holder: 'session' })
+    expect(answer).not.toHaveProperty('session_id')
+    expect(JSON.stringify(answer)).not.toContain(SESSION)
+    expect(b.patches).toHaveLength(0)
+  })
+
+  it('claim takes over a session it cannot see once that session has ended', async () => {
+    for (const [name, row] of [
+      ['done', { status: 'done', archivedAt: null, hidden: true }],
+      ['failed', { status: 'failed', archivedAt: null, hidden: true }],
+      ['archived', { status: 'idle', archivedAt: '2026-12-01T00:00:00Z', hidden: true }],
+    ] as const) {
+      const b = claimBackend(SESSION)
+      expect(await claim(flowCtx({ [SESSION]: row })), name).toEqual({ claimed: true, run_id: RUN })
+      expect(b.patches, name).toEqual([{ import_run_id: RUN, if_import_run_id: SESSION }])
+      server.resetHandlers()
+    }
+  })
+
+  it('a claim that answers 202 says to claim again once its operation ends', async () => {
+    claimBackend(null)
+    server.use(http.patch(`${INV}/invoices/${INVOICE}`, () => HttpResponse.json({ id: 'op-9', status: 'running' }, { status: 202 })))
+    const answer = await claim(flowCtx())
+    expect(answer).toMatchObject({ still_running: true, operation_id: 'op-9', run_id: RUN })
+    expect(answer['note']).toContain('inventory_operation_get')
+    expect(answer['note']).toContain('invoice_import_claim again')
+    expect(answer['note']).not.toContain('do not call it again')
+    expect(tool('invoice_import_claim').description).toContain('then call invoice_import_claim again')
+  })
+
+  it('claim takes over a holder with no session row and no run', async () => {
+    const b = claimBackend(SESSION)
+    expect(await claim(flowCtx())).toEqual({ claimed: true, run_id: RUN })
+    expect(b.patches).toEqual([{ import_run_id: RUN, if_import_run_id: SESSION }])
   })
 
   it('claim takes over a dead session or an ended run', async () => {
@@ -727,7 +778,7 @@ describe('invoice proposal and import claim (#8774)', () => {
     b.beforePatch.run = () => {
       b.state.held = HOLDER
     }
-    expect(await claim(flowCtx())).toEqual({ claimed: false, code: 'import_running', run_id: HOLDER })
+    expect(await claim(flowCtx())).toEqual({ claimed: false, code: 'import_running', holder: 'run', run_id: HOLDER })
     server.resetHandlers()
     const confirmed = claimBackend(null)
     confirmed.state.status = 'confirmed'

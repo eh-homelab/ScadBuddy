@@ -1,9 +1,7 @@
 import { z } from 'zod'
-import type { BackendClient } from '../api/backend.js'
 import { invoiceProposalClient } from '../api/invoiceProposal.js'
 import { ownerOf } from '../approvals/mcp.js'
-import { SessionError, type SessionManager } from '../sessions/manager.js'
-import type { Owner } from '../sessions/protocol.js'
+import { liveImportHolder } from '../purchasing/importHolder.js'
 import { ok } from './call.js'
 import { linkingTools, type LinkKind } from './filamentLinks.js'
 import {
@@ -94,38 +92,6 @@ const zeroCost = z
   .optional()
   .describe('The values the person gave for each line that costs 0')
 
-/** A session that no longer takes messages: ended, or put away (it is dead too when archived). */
-const SESSION_ENDED = new Set(['done', 'failed'])
-/** A flow run that has ended (backend flows/models.py `TERMINAL`); a run in any other status is live (Ruling I7). */
-const RUN_ENDED = new Set(['succeeded', 'failed', 'terminated'])
-
-/** Who holds a live import of an invoice: the assistant's import session, or a flow run (#8774). */
-export type ImportHolder = { session_id: string } | { run_id: string }
-
-/**
- * Who imports an invoice whose `import_run_id` is `id`, while that import is live: a session that
- * `sessions.get` finds and that is not done, failed or archived, else a flow run whose status is not
- * succeeded, failed or terminated. Undefined when neither: the holder has ended, and a new import
- * may take it over. Any other failure of either read is thrown, never read as "ended".
- */
-export async function liveImportHolder(
-  id: string,
-  sessions: Pick<SessionManager, 'get'>,
-  owner: Owner,
-  backend: BackendClient,
-): Promise<ImportHolder | undefined> {
-  try {
-    const session = await sessions.get(id, owner)
-    return session.archivedAt === null && !SESSION_ENDED.has(session.status) ? { session_id: id } : undefined
-  } catch (err) {
-    if (!(err instanceof SessionError && err.code === 'not_found')) throw err
-  }
-  const read = await backend.GET('/api/v1/workflow-runs/{run_id}', { params: { path: { run_id: id } } })
-  if (read.response.status === 404) return undefined
-  const run = await ok(Promise.resolve(read), `read flow run ${id}`)
-  return RUN_ENDED.has(run.status) ? undefined : { run_id: id }
-}
-
 /**
  * The proposal route is Go's (#8774). Until core serves the area `invoice-proposals`, the path goes
  * on to Python, which answers a 404 with no `code`; each refusal of Go's has one.
@@ -136,7 +102,7 @@ async function proposalOk<T>(pending: Promise<{ data?: T; error?: unknown; respo
   const problem = result.error as { code?: unknown; detail?: unknown } | undefined
   const code = problem?.code
   if (status === 404 && typeof code !== 'string') {
-    throw new ToolError('the invoice proposal is not on yet on this server (core area invoice-proposals)', status)
+    throw new ToolError('this server does not serve the invoice proposal yet (core area invoice-proposals)', status)
   }
   if (!result.response.ok && typeof code === 'string') {
     // The detail is the backend's text, so it is untrusted; the code is the ToolError's `problem`.
@@ -678,11 +644,12 @@ const generic: Tool[] = [
       "In a flow run only: hold an invoice's import for the run that calls it, so no second import (another run, or " +
       "the assistant's import session) runs at the same time. It sets the invoice's `import_run_id` to the calling " +
       "run's id, which it takes from the call, never from its input. Answers `{claimed: true, run_id}`. While another " +
-      'import is live it writes nothing and answers `{claimed: false, code: "import_running"}` with the holder\'s ' +
-      '`run_id` or `session_id`. A holder that has ended (a session done, failed or archived; a run succeeded, ' +
-      'failed or terminated) is taken over. A claim that answers `still_running` may finish later: read its ' +
-      'operation with inventory_operation_get, then claim again. Refused outside a flow run, and 409 ' +
-      '`invoice_confirmed` for a confirmed invoice. Writes ScadBuddy only.',
+      'import is live it writes nothing and answers `{claimed: false, code: "import_running", holder}`: `holder` ' +
+      'is `run` with its `run_id`, or `session` with its `session_id`, or `session` alone for a session this run ' +
+      "may not see. A holder is taken over only once it is gone or has ended (a session done, failed or archived; a " +
+      'run succeeded, failed or terminated). A claim that answers `still_running` may still land: read its ' +
+      'operation with inventory_operation_get until it ends, then call invoice_import_claim again. Refused outside ' +
+      'a flow run, and 409 `invoice_confirmed` for a confirmed invoice. Writes ScadBuddy only.',
     input: z.object({ invoice_id: invoiceId }),
     risk: 'write',
     source: SOURCE,
@@ -726,7 +693,16 @@ const generic: Tool[] = [
         throw new ToolError(`the import of invoice ${invoice_id} changed while it was claimed; call invoice_import_claim again`, 409, undefined, 'import_run_changed')
       }
       const done = await wrote(Promise.resolve(written), `claim the import of invoice ${invoice_id}`)
-      return json(isStillRunning(done) ? { ...(done as object), run_id: runId } : { claimed: true, run_id: runId })
+      if (!isStillRunning(done)) return json({ claimed: true, run_id: runId })
+      // `wrote`'s note says never to send the write again; the claim's next step is a new claim, which reads first.
+      const { operation_id } = done as { operation_id: string }
+      return json({
+        ...(done as object),
+        run_id: runId,
+        note:
+          `claim the import of invoice ${invoice_id}: still running, operation ${operation_id}. Read it with ` +
+          'inventory_operation_get until it ends, then call invoice_import_claim again.',
+      })
     },
   }),
 

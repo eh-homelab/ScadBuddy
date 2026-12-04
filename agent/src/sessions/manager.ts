@@ -873,6 +873,14 @@ export type SessionManagerDeps = {
   stderr?: (line: string) => void
 }
 
+/** The statuses of a session that has ended: it takes no more messages. */
+const ENDED_STATUSES: ReadonlySet<string> = new Set(['done', 'failed'])
+
+/** Whether a session no longer takes messages: done, failed, or archived. */
+export function sessionEnded(session: Pick<SessionRecord, 'status' | 'archivedAt'>): boolean {
+  return session.archivedAt !== null || ENDED_STATUSES.has(session.status)
+}
+
 function record(row: SessionRow): SessionRecord {
   return {
     id: row.id,
@@ -1083,6 +1091,17 @@ export class SessionManager {
     const session = await this.row(id)
     if (!session || !canSee(principal, session)) throw new SessionError('not_found', `no session ${id}`)
     return session
+  }
+
+  /**
+   * Whether session `id` has no row, has ended (`sessionEnded`), or still takes messages, for
+   * any caller (#8774 Ruling T6-1): an invoice import's holder may be a session the caller may not
+   * see, and a takeover needs proof that it ended. It answers nothing else of the session.
+   */
+  async liveness(id: string): Promise<'missing' | 'ended' | 'live'> {
+    const session = await this.row(id)
+    if (!session) return 'missing'
+    return sessionEnded(session) ? 'ended' : 'live'
   }
 
   /** What the session's tool calls touched, oldest first (#931, touched.ts); a session the principal may not see is not found. */

@@ -8,7 +8,7 @@ import type { OriginPolicy } from '../http/origins.js'
 import { checkedAttachments, DOCUMENT_MEDIA_TYPES, IMAGE_BYTES_MAX, IMAGE_MEDIA_TYPES, PDF_BYTES_MAX, unsupported } from '../sessions/images.js'
 import { SessionError, type SessionManager } from '../sessions/manager.js'
 import { authored, authorHeaders } from '../tools/authorship.js'
-import { type ImportHolder, liveImportHolder } from '../tools/purchasing.js'
+import { type ImportHolder, liveImportHolder } from '../purchasing/importHolder.js'
 import { jsonBodyLimit, type RemoteAddress, uiRequestProblem } from './guard.js'
 import { ready, type RouteModule } from './module.js'
 
@@ -25,12 +25,12 @@ import { ready, type RouteModule } from './module.js'
 //
 //   404  no such invoice (the backend's)
 //   409  `confirmed`: the invoice is confirmed, nothing to import
-//   409  `import_running` + `session_id`: a live session already imports it (Review Focus 2);
-//        the page opens that session. A session that is done, failed, archived or gone is dead,
-//        and a new import replaces it
-//   409  `import_running` + `run_id`: a flow run that claimed it with invoice_import_claim (#8774)
-//        and has not succeeded, failed or terminated imports it; an ended run is replaced
-//        (tools/purchasing.ts `liveImportHolder`)
+//   409  `import_running`, `holder` `session` + `session_id`: a live session already imports it
+//        (Review Focus 2); the page opens that session. A session that is done, failed, archived
+//        or gone is dead, and a new import replaces it
+//   409  `import_running`, `holder` `run` + `run_id`: a flow run that claimed it with
+//        invoice_import_claim (#8774) and has not succeeded, failed or terminated imports it; an
+//        ended run is replaced (purchasing/importHolder.ts `liveImportHolder`)
 //   422  `unreadable_file`: the bytes are not the type the invoice names
 //   422  the invoice has no file, or a file type ScadBuddy cannot read (the person's own sentence
 //        as `detail`, Review Focus 5)
@@ -102,10 +102,13 @@ export function registerInvoiceImportRoutes(app: Hono, deps: InvoiceImportDeps):
     }
   }
 
-  /** The 409 for an invoice whose import `holder` is live: its session or its flow run, which the page opens. */
+  /**
+   * The 409 for an invoice whose import `holder` is live: its session or its flow run, which the
+   * page opens. The browser user sees every session (#4975 D8), so a session here always has its id.
+   */
   const running = (holder: ImportHolder): Answer =>
     answer(409, {
-      detail: `This invoice is already being imported. Open its ${'run_id' in holder ? 'flow run' : 'session'}.`,
+      detail: `This invoice is already being imported. Open its ${holder.holder === 'run' ? 'flow run' : 'session'}.`,
       type: 'import_running',
       ...holder,
     })

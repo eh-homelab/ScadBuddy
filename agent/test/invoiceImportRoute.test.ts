@@ -88,6 +88,12 @@ function fakeSessions() {
       if (!row) throw new SessionError('not_found', `no session ${id}`)
       return { id, ...row }
     },
+    async liveness(id: string) {
+      if (getFails.error) throw getFails.error
+      const row = rows.get(id)
+      if (!row) return 'missing'
+      return row.archivedAt !== null || row.status === 'done' || row.status === 'failed' ? 'ended' : 'live'
+    },
     async start(_owner: unknown, options: Started) {
       started.push(options)
       const id = `s-${++next}`
@@ -311,7 +317,7 @@ describe('starting an invoice import (#6267)', () => {
       const res = await post(hono)
       expect(res.status, status).toBe(409)
       const body = await res.json()
-      expect(body, status).toMatchObject({ type: 'import_running', run_id: RUN })
+      expect(body, status).toMatchObject({ type: 'import_running', holder: 'run', run_id: RUN })
       expect(body, status).not.toHaveProperty('session_id')
       expect(started, status).toEqual([])
       expect(b.patches, status).toEqual([])
@@ -334,7 +340,7 @@ describe('starting an invoice import (#6267)', () => {
     const res = await post(hono)
     expect(res.status).toBe(409)
     const body = await res.json()
-    expect(body).toMatchObject({ type: 'import_running', run_id: RUN })
+    expect(body).toMatchObject({ type: 'import_running', holder: 'run', run_id: RUN })
     expect(body).not.toHaveProperty('session_id')
     expect(archived).toEqual(['s-1'])
   })
