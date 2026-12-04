@@ -337,6 +337,66 @@ def test_plate_cleared_while_not_waiting_for_one_is_a_409(
     assert EventType.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED not in kinds
 
 
+def test_plate_cleared_while_the_printer_prints_is_a_409(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    """#9673: a run waits for a clear, but a print started on the printer or in Bambuddy
+    meanwhile holds the plate. The card and the progress offer no clear then, and a direct
+    POST (or the agent's `confirm_plate_clear`) is refused, with no signal sent. Once that
+    print ends the clear is taken."""
+    printer = _printer(client)
+    printers: Printers = _state(client).components.get(PRINTERS)
+    run_id = _run(
+        client,
+        workflow_reaper,
+        WAITING.model_copy(update={"lan_awaiting_clear": True}),
+        printer=printer,
+    )
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    printers.reports.put(printer, {"gcode_state": "RUNNING"}, datetime.now(UTC))
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == printing_api.PRINTER_PRINTING
+    kinds = [event.event_type for event in _events(workflow_reaper, handle)]
+    assert EventType.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED not in kinds
+    run = client.get(f"/api/v1/print/runs/{run_id}").json()
+    assert run["result"]["lan_awaiting_clear"] is True
+    assert run["result"]["lan_clear_said"] is False
+
+    printers.reports.put(printer, {"gcode_state": "FINISH"}, datetime.now(UTC))
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
+    assert response.status_code == 202, response.text
+
+
+def test_the_printers_card_offers_no_clear_while_the_printer_prints(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    """#9673: `with_lan_runs` through `/print/printers/now`, the route behind the bug seen
+    on prod. A run that waits for a clear on a printer that prints makes no plate warning
+    and offers no clear; once the printer is idle, it does both."""
+    printer = _printer(client)
+    printers: Printers = _state(client).components.get(PRINTERS)
+    run_id = _run(
+        client,
+        workflow_reaper,
+        WAITING.model_copy(update={"lan_awaiting_clear": True}),
+        printer=printer,
+    )
+    _sequence(workflow_reaper, run_id, sequences)
+
+    printers.reports.put(printer, {"gcode_state": "RUNNING"}, datetime.now(UTC))
+    (card,) = client.get("/api/v1/print/printers/now").json()["printers"]
+    assert card["lan_run"]["run_id"] == run_id
+    assert card["lan_run"]["awaiting_clear"] is False
+    assert card["awaiting_plate_clear"] is False
+
+    printers.reports.put(printer, {"gcode_state": "IDLE"}, datetime.now(UTC))
+    (card,) = client.get("/api/v1/print/printers/now").json()["printers"]
+    assert card["lan_run"]["awaiting_clear"] is True
+    assert card["awaiting_plate_clear"] is True
+
+
 def test_the_printers_card_names_the_runs_controls(
     client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
 ) -> None:

@@ -18,14 +18,15 @@ finished the one before (`lan_ended`, which the run's ``lan_wait`` polls): a sta
 run waited out carries how it ended (`LanStarted.ended`), since the printer reports the
 next one by then, and each start still to come (`PrintRunResult.lan_waiting`) is a copy
 ``queued``, as one waiting in Bambuddy's queue is, until the run stops (``lan_stopped``).
-While the run waits for a cleared plate (#4939, ``lan_awaiting_clear``) the next one says
-so (`AWAITING_CLEAR`), and once the plate is said clear, that it starts (#9155,
-`STARTING_NEXT`). A run queued on a busy printer (#6871, ``lan_queued``) has
-started none, and says so (`QUEUED_BUSY`). A run that waits for its spools (#8683,
-``lan_awaiting_spools``) names each and where it is (`AWAITING_SPOOLS`). The progress
-names the run's controls (`lan_control`, #4942): stop the rest, and say the plate is
-clear. A queued run's place is read when the progress is read (#8908, `live_place`). The
-place in the result was read once, when the run checked the printer, and can be stale.
+While the run waits for a cleared plate (#4939, ``lan_awaiting_clear``) and the printer
+prints nothing (`lan_control`), the next one says so (`AWAITING_CLEAR`), and once the plate
+is said clear, that it starts (#9155, `STARTING_NEXT`). A run queued on a busy printer
+(#6871, ``lan_queued``) has started none, and says so (`QUEUED_BUSY`). A run that waits
+for its spools (#8683, ``lan_awaiting_spools``) names each and where it is
+(`AWAITING_SPOOLS`). The progress names the run's controls (`lan_control`, #4942): stop
+the rest, and say the plate is clear. A queued run's place is read when the progress is
+read (#8908, `live_place`). The place in the result was read once, when the run checked
+the printer, and can be stale.
 """
 
 from __future__ import annotations
