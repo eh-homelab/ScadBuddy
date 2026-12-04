@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { listLocations, upsertLocation } from '../../api/filament'
-import { L, spoolId } from '../../mocks/features/filament/seed'
+import { L, LK, spoolId } from '../../mocks/features/filament/seed'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { server } from '../../mocks/server'
 import { NeedsYouHarness } from '../../test/needsYou'
@@ -144,6 +144,41 @@ describe('the Locations tab', () => {
     await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Archive Dry box 1' }))
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Workshop'))
     expect(screen.getByRole('combobox', { name: 'Inside' })).not.toHaveTextContent('(a place that could not be read)')
+  })
+
+  it('reads the parent once while each load after a good read keeps it (#9849)', async () => {
+    await upsertLocation({ archived: true }, L.WORKSHOP)
+    const drawer = await upsertLocation({ name: 'Drawer 2', kind_id: LK.SHELF, sort_order: 0, parent_id: L.SHELF_A })
+    let reads = 0
+    server.events.on('request:start', ({ request }) => {
+      if (request.method === 'GET' && new URL(request.url).pathname.endsWith(`/filament/locations/${L.WORKSHOP}`)) reads += 1
+    })
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Workshop'))
+    // Two loads while the editor stays open.
+    await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Archive Dry box 1' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Dry box 1')).toBeNull())
+    await user.click(within(await place(drawer.id)).getByRole('button', { name: 'Archive Drawer 2' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Drawer 2')).toBeNull())
+    server.events.removeAllListeners()
+    expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Workshop')
+    expect(reads).toBe(1)
+  })
+
+  it('keeps the values the form last showed when the edited place leaves the list (#9849)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await upsertLocation({ name: 'Shelf North', note: 'Left side' }, L.SHELF_A)
+    // A load while the editor is open moves the untouched fields forward.
+    await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Archive Dry box 1' }))
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Shelf North'))
+    // Someone else archives the place; the next load (Active) leaves it out.
+    await upsertLocation({ archived: true }, L.SHELF_A)
+    await user.click(within(await place(L.WORKSHOP)).getByRole('button', { name: 'Archive Workshop' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Workshop')).toBeNull())
+    expect(screen.getByLabelText('Name')).toHaveValue('Shelf North')
+    expect(screen.getByLabelText('Note')).toHaveValue('Left side')
   })
 
   it('shows the reloaded name, parent and note of a place while the person has not changed them (#9845)', async () => {

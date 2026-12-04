@@ -162,6 +162,17 @@ describe('rebaseOf (#9845)', () => {
     expect(rebaseOf(opened, stored({ name: 'Shelf', note: 'theirs' }), draft).draft.name).toBe('Shelf ')
   })
 
+  it("sends only a printer place's parent and note after a reload changed its other fields (#9849)", () => {
+    const opened = stored({ printer_id: 'h2c', printer_root: true, name: 'H2C', kind_id: 'printer', parent_id: 'workshop' })
+    const current = stored({ printer_id: 'h2c', printer_root: true, name: 'H2C left', kind_id: 'rack', parent_id: 'workshop', identifier: 'P1', capacity: 3, station: true })
+    const fields = editsOf(opened)
+    const untouched = rebaseOf(opened, current, draftOf(opened, ''))
+    expect(patchOf(untouched.opened, untouched.draft, fields)).toEqual({})
+    // A draft value of a field the role does not edit (the name) is never sent.
+    const edited = rebaseOf(opened, current, { ...draftOf(opened, ''), name: 'Stray', parent_id: 'dry-box', note: 'mine' })
+    expect(patchOf(edited.opened, edited.draft, fields)).toEqual({ parent_id: 'dry-box', note: 'mine' })
+  })
+
   it('answers the same draft and place when the reload changed none of the fields', () => {
     const opened = stored()
     const draft = draftOf(opened, '')
