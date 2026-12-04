@@ -1482,7 +1482,13 @@ does not reach it on its own.
   named on the page. A spool label from the browser's sheet or from the labels file
   (`POST /filament/labels`, PDF or PNG) holds `<base>/x/S-<n>`, or `scadbuddy:spool:<id>` with no
   label base or a longer address (#8550, #8648). A place links to its own page,
-  `/filament/locations/<id>`. `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
+  `/filament/locations/<id>`. "Edit details" on that page changes the place in place (#9827):
+  its name, kind, the place it is inside, its label, its capacity (the "Dry box" switch for a
+  dry-storage kind), its note and the station switch. So a dry box goes onto a shelf from the
+  box's own page. "Inside" offers no place under the place itself, no archived place and no
+  printer's place. A printer's own place changes only where it stands and its note, an AMS
+  unit its name and its note, and a tray nothing: the printer names and places those. The
+  API's refusal shows in the form, with its own text. `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
   and `kind_ids` (#7169), after the spools and places. A spool type's, an item's and a kind's
   label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`), its name and the QR
   `<base>/x/<code>`. A type's name is its code and colour name, as `GET /api/v1/codes/{code}`
