@@ -18,7 +18,7 @@ import { currencyExponent, dayText } from './format'
 
 const failed = (cause: unknown, fallback: string) => (cause instanceof ApiError ? cause.detail : fallback)
 
-/** A pack price in its own currency, with the digits it holds. */
+/** A pack price in its own currency, rounded to its minor unit (`formatCost`). */
 function priceText(offer: Offer, money: ShopMoney): string {
   const point = offer.latest_price
   if (!point) return 'no price yet'

@@ -163,7 +163,7 @@ describe('the invoice lines table, for every item (#9006 K3)', () => {
     const row = screen.getByRole('row', { name: /Keychain hooks/ })
     expect(within(row).getByRole('link', { name: 'Silver keychain hook' })).toHaveAttribute('href', `/inventory/items/${INVENTORY.HOOK}`)
     expect(within(row).getByRole('link', { name: 'Lot' })).toHaveAttribute('href', `/inventory/items/${INVENTORY.HOOK}#lot-lot-1`)
-    expect(row).toHaveTextContent('$0.1198 each')
+    expect(row).toHaveTextContent('$0.12 each')
     expect(row).toHaveTextContent('2 × 50 = 100')
   })
 

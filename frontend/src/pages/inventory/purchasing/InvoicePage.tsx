@@ -88,6 +88,8 @@ export function InvoicePage() {
   const [kinds, setKinds] = useState<ItemKind[]>([])
   const [offers, setOffers] = useState<Offer[]>([])
   const [candidates, setCandidates] = useState<ReadonlyMap<number, LineCandidates>>(new Map())
+  // Counts the lines saves the server took, so the candidates are read again after each.
+  const [linesSaved, setLinesSaved] = useState(0)
   const [amending, setAmending] = useState(false)
   const [spools, setSpools] = useState<Spool[]>([])
   /** The spool list read after the last confirm; until then a missing spool is unknown, not deleted (R-6869-5). */
@@ -174,6 +176,7 @@ export function InvoicePage() {
   }, [supplierId])
 
   // The server's candidates for each saved line of a draft: an item matched by SKU or name, and the stock it may adopt.
+  // A lines save leaves the invoice's updated_at as it was, so each lines save the page takes reads them again (#9271).
   const draftVersion = invoice?.status === 'draft' ? invoice.updated_at : null
   useEffect(() => {
     if (!draftVersion) return
@@ -185,7 +188,7 @@ export function InvoicePage() {
     return () => {
       live = false
     }
-  }, [id, draftVersion])
+  }, [id, draftVersion, linesSaved])
 
   const readSpools = useCallback(() => {
     const read = ++spoolRead.current
@@ -312,6 +315,7 @@ export function InvoicePage() {
       remember(saved, sending.map((row) => row.key))
       // A refused confirm named the lines as they were: the saved lines are asked about afresh.
       setZeroAsked(null)
+      setLinesSaved((n) => n + 1)
       if (seq === sent.current) {
         setInvoice(saved)
         setSavedKeys(sending.map((row) => row.key))

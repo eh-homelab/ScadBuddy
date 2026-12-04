@@ -2,7 +2,7 @@
  * #6266 — exact decimal strings for money. The backend sends and takes a money amount as
  * a decimal string (`"21.4"`), never a float; this arithmetic works on those strings with
  * `BigInt` over the longest scale, so `0.1 + 0.2` is `0.3` and nothing goes through
- * `Number`. Only `formatCost` hands a string to `Intl`, which reads its digits exactly
+ * `Number`. Only the formatters here hand a string to `Intl`, which reads its digits exactly
  * (https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat/format).
  */
 
@@ -88,23 +88,50 @@ export function divDecimal(a: string, b: string, places: number): string {
 }
 
 /**
- * A money amount in the currency, with at least `exponent` decimals and up to two more,
- * the digits the string gives and never `Intl`'s own for the currency (`lib/money.ts`
- * `formatUnitCost`). `format(string)` keeps the string's exact digits only where the engine
- * has `Intl.NumberFormat` v3; an older one reads it as a float, which can round the last
- * digit of a long amount.
+ * `value` in the currency (a plain number with grouping when `currency` is null) at exactly
+ * `digits` decimals, never `Intl`'s own digits for the currency. `format(string)` keeps the
+ * string's exact digits only where the engine has `Intl.NumberFormat` v3; an older one reads
+ * it as a float, which can round the last digit of a long amount.
  */
-export function formatCost(value: string, currency: string, exponent: number): string {
+function amountText(value: string, currency: string | null, digits: number): string {
   try {
     return new Intl.NumberFormat(undefined, {
-      style: 'currency',
-      currency,
-      minimumFractionDigits: exponent,
-      maximumFractionDigits: exponent + 2,
+      ...(currency ? { style: 'currency', currency } : {}),
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(value as `${number}`)
   } catch {
-    return `${value} ${currency}`
+    return currency ? `${value} ${currency}` : value
   }
+}
+
+/** The decimals `value` holds, trailing zeros left out. */
+const placesOf = (value: string) => split(value).fraction.replace(/0+$/, '').length
+
+/**
+ * The digits `formatCost` shows `value` with (#9276): the minor unit's `exponent`, or every
+ * digit for an amount that is not 0 but rounds to 0 at the minor unit (a cheap part's unit cost).
+ */
+function shownPlaces(value: string, exponent: number): number {
+  const places = placesOf(value)
+  if (places <= exponent) return exponent
+  return cmpDecimals(roundDecimal(value, exponent), '0') === 0 ? Math.min(places, 100) : exponent
+}
+
+/**
+ * A money amount for people, in the currency (a plain number when `currency` is null),
+ * rounded half up to its minor unit (`exponent` decimals). The exact figure stays in the
+ * data; `exactCost` gives it where this drops digits.
+ */
+export function formatCost(value: string, currency: string | null, exponent: number): string {
+  const digits = shownPlaces(value, exponent)
+  return amountText(digits < placesOf(value) ? roundDecimal(value, digits) : value, currency, digits)
+}
+
+/** `value` with every digit it holds, when `formatCost` shows it rounded; else null. */
+export function exactCost(value: string, currency: string | null, exponent: number): string | null {
+  const places = placesOf(value)
+  return shownPlaces(value, exponent) < places ? amountText(value, currency, places) : null
 }
 
 /** A decimal string with grouping and at least two digits, and no currency symbol. */

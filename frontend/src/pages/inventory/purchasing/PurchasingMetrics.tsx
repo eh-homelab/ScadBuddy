@@ -8,6 +8,7 @@ import { EntityLink } from '../../../components/filament/EntityLink'
 import { dayText } from '../../../components/filament/forecastText'
 import { TD, TH } from '../../../components/filament/formClasses'
 import { metricsRange, RANGES, rangeDays, type MetricsRange } from '../../../components/filament/metricsQuery'
+import { Money } from '../../../components/inventory/purchasing/Money'
 import { useMoney } from '../../../components/inventory/purchasing/useMoney'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { addDecimals } from '../../../lib/decimal'
@@ -132,7 +133,7 @@ export function PurchasingMetrics() {
               {data.prices.map((series) => {
                 const kg = series.type_id !== null
                 const value = (point: (typeof series.points)[number]) => (kg ? (point.price_per_kg ?? point.price_per_unit) : point.price_per_unit)
-                const unit = kg ? '/kg' : ` per ${series.pack_uom}`
+                const unit = kg ? '/kg' : series.pack_uom === 'each' ? ' each' : ` per ${series.pack_uom}`
                 const first = series.points[0]!
                 const last = series.points[series.points.length - 1]!
                 const label = series.type_label ?? series.item_name
@@ -147,7 +148,7 @@ export function PurchasingMetrics() {
                         </span>
                       </span>
                       <span className="shrink-0 font-medium tabular-nums">
-                        {money.format(value(last), series.currency)}
+                        <Money text={money.format(value(last), series.currency)} exact={money.exact(value(last), series.currency)} />
                         {unit}
                       </span>
                     </div>

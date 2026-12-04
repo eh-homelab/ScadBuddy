@@ -7,10 +7,11 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { divDecimal, parseDecimal } from '../../../lib/decimal'
+import { parseDecimal } from '../../../lib/decimal'
 import { filamentLinks } from '../../../lib/filamentLinks'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
 import { inventoryApi, type ItemKind, type Offer } from '../../../pages/inventory/api'
+import { minorToMajor } from '../../../pages/inventory/format'
 import { EntityLink } from '../../filament/EntityLink'
 import { bodyOfLines, lineErrors, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
 import { askedLines, useTypeFacts, zeroCostBody, zeroCostHints, type ZeroCostAsked, type ZeroCostText, type ZeroSource } from './zeroCost'
@@ -18,9 +19,8 @@ import { ZeroCostFields } from './ZeroCostFields'
 import { InvoiceLinesTable } from './InvoiceLinesTable'
 import { message } from './priceFormat'
 
-/** A unit cost in minor units (`"1198.5"` cents), as the result list shows it: in the invoice's currency, to two places past its own. */
-const minorText = (minor: string | null | undefined, exponent: number, money: (amount: string) => string) =>
-  minor == null ? 'unknown' : money(divDecimal(minor, String(10 ** exponent), exponent + 2))
+/** A unit cost in minor units (`"1198.5"` cents), as the result list shows it: in the invoice's currency (`money`). */
+const minorText = (minor: string | null | undefined, exponent: number, money: (amount: string) => string) => (minor == null ? 'unknown' : money(minorToMajor(minor, exponent)))
 
 /** A spool's cost per kg, in major units (Go's `CostChange` for a spool). */
 const kgText = (perKg: string | null | undefined, money: (amount: string) => string) => (perKg == null ? 'unknown' : `${money(perKg)}/kg`)
