@@ -399,7 +399,7 @@ def _customer(conn: Conn, address: str) -> str:
     found = conn.execute(
         "SELECT c.id FROM customers c WHERE c.archived_at IS NULL AND EXISTS (SELECT 1"
         " FROM customer_contacts k WHERE k.customer_id = c.id AND k.kind = 'email'"
-        " AND lower(trim(k.value)) = %s) FOR SHARE",
+        " AND lower(trim(k.value)) = %s) ORDER BY c.id FOR SHARE",
         (address,),
     ).fetchall()
     if len(found) == 1:
