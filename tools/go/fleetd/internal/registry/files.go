@@ -90,6 +90,22 @@ func (c *Client) Settings(ctx context.Context) (Settings, error) {
 	return out, err
 }
 
+// SweptSessions lists the machine's sessions whose uploads core's retention deleted, with no
+// upload since, by id after the session id after (#9617). A core that does not serve them
+// answers ErrRouteMissing.
+func (c *Client) SweptSessions(ctx context.Context, machineID, after string, limit int) ([]string, bool, error) {
+	q := url.Values{"limit": {strconv.Itoa(limit)}}
+	if after != "" {
+		q.Set("after", after)
+	}
+	var out struct {
+		Sessions []string `json:"sessions"`
+		More     bool     `json:"more"`
+	}
+	err := c.call(ctx, http.MethodGet, machinePath(machineID)+"/swept-sessions?"+q.Encode(), nil, &out)
+	return out.Sessions, out.More, err
+}
+
 // Files lists where the machine's sessions' uploads stand, after the file id after.
 func (c *Client) Files(ctx context.Context, machineID string, after int64, limit int) ([]FileState, bool, error) {
 	q := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {strconv.Itoa(limit)}}

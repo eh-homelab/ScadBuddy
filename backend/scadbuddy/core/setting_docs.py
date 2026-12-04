@@ -430,6 +430,19 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " from tool output. Off, the API refuses every upload at once. The fleet service"
             " reads this when it starts.",
         ),
+        "fleet_uploads_max_age_days": SettingDoc(
+            "Keep fleet session uploads for (days)",
+            "An ended session whose last upload is older than this is deleted whole: its"
+            " transcripts and its files. 1 to 3650 days, or 0 to keep them at any age. Empty"
+            " is the default, 30 days. A session a machine runs now is never deleted. The"
+            " fleet service does not upload a deleted session again while it has ended.",
+        ),
+        "fleet_uploads_max_total_bytes": SettingDoc(
+            "Most bytes for fleet session uploads",
+            "When the fleet's transcripts and files take more than this, the oldest ended"
+            " sessions are deleted whole until they fit. 0 is no limit. Empty is the"
+            " default, 21474836480 (20 GiB). The sweep runs every 30 minutes.",
+        ),
         "fleet_capture_logins": SettingDoc(
             "Capture machines' Claude logins",
             "On, a machine's fleet service adds a Claude login it finds in a config dir, and"

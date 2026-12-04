@@ -793,7 +793,8 @@ key, since a session moves: `fleet_session_files` keeps one row per session and 
 machine that wrote it last, and `fleet_session_file_chunks` each chunk's offset, size and SHA-256
 (migration `20261128T1627Z_fleet_session_files`). The objects are `store_blobs` rows of kinds
 `fleet_transcript` and `fleet_file`, indexed under their readable key (`Blobs.CommitNamed`), which
-Python's unrecorded sweep never takes (it reads content keys only) and no sweep collects.
+Python's unrecorded sweep never takes (it reads content keys only). Only the retention below
+deletes them.
 
 Caller `fleet-rotator` (its `fleet` token, or a bootstrap proof) writes, under
 `/api/v1/internal/crud/fleet-rotator/machines/{machine_id}`, only for a session that machine has a
@@ -900,6 +901,43 @@ the person routes' `anonymous` entry is on ("The person class"), an anonymous so
 ScadBuddy's own origin the stored principal's sessions; a token's or
 a device's socket follows none. It counts against the same per-frame cap as a device call's
 topic (`MaxCallTopics`).
+
+#### Retention (#9617)
+
+Core deletes old fleet uploads (`internal/fleet/retention.go`). The workflow `FleetUploadRetention`
+runs one activity, `fleet.sweep_uploads`. The Schedule `scadbuddy-fleet-upload-retention-<queue>`
+starts it every 30 minutes (`RetentionEvery`) on core's fleet worker (queue
+`SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`), with one run at a time. Core keeps the Schedule while
+`SCADBUDDY_CORE_AREAS` names `fleet-files` and a Temporal address is set.
+
+Two stored settings set the limits (Settings › System › Administration, "Advanced: fleet upload
+retention"). Each sweep reads them again:
+
+- `fleet_uploads_max_age_days`: an ended session whose last upload is older than this is deleted.
+  No row or `null` is 30 days. 0 turns the limit off.
+- `fleet_uploads_max_total_bytes`: while the fleet's `store_blobs` rows of kinds
+  `fleet_transcript` and `fleet_file` hold more than this, the oldest ended sessions are deleted.
+  No row or `null` is 20 GiB. 0 turns the limit off.
+
+The sweep deletes whole sessions, oldest last upload first: every object under
+`fleet/sessions/<session>/`, its `store_blobs` rows (`blobstore.Blobs.DeleteNamed`: the S3
+object by a presigned DELETE, then the row; a 404 is a delete done) and its `fleet_session_files`
+rows. A session that a machine reports live is never deleted, but its bytes count toward the
+size limit. Before it deletes, the sweep records the session in `fleet_swept_sessions` (migration
+`20261203T2312Z_fleet_swept_sessions`). A run stops after 8 minutes (`retentionBudget`) and the
+next run goes on. Each step is idempotent, so a retried or repeated run deletes nothing twice.
+
+fleetd still holds the session's files and would upload them again. The caller `fleet-rotator`
+reads `GET /api/v1/internal/crud/fleet-rotator/machines/{machine_id}/swept-sessions?after=&limit=`,
+which answers `{sessions, more}`: the swept sessions the machine has a host row of, with no upload
+since the sweep, by session id after `after`, at most `limit` (1000, at most 10000). fleetd sends
+no file of a session on that list while the session has ended (`tools/go/fleetd` README). An
+upload after the sweep (the session ran again) takes the session off the list.
+
+Metrics: `scadbuddy.fleet.uploads.swept.sessions` and `scadbuddy.fleet.uploads.swept.bytes`
+(counters of what the sweep deleted) and `scadbuddy.fleet.uploads.bytes` (a gauge of the fleet
+uploads' bytes, read by each sweep). The store's usage by kind is Python's
+`scadbuddy_store_bytes{kind}` and `scadbuddy_store_max_bytes`.
 
 ### The person class
 

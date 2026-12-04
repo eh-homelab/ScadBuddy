@@ -1370,7 +1370,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (#9063) while the stored setting `fleet_capture_logins` is on, bound to that machine by a row of
   `fleet_login_machines` (migrations `20261130T0336Z_fleet_login_machines.sql` and
   `20261201T0725Z_fleet_login_machines_organization.sql`: one per machine, account and
-  organization). A person forgets a
+  organization). Core's retention (#9617) deletes old ended sessions' uploads by the stored
+  settings `fleet_uploads_max_age_days` and `fleet_uploads_max_total_bytes` (`null` is the default,
+  0 no limit; Python keeps only the settings, test `tests/api/test_settings.py`) and records each
+  in `fleet_swept_sessions` (migration `20261203T2312Z_fleet_swept_sessions.sql`;
+  `tools/go/core/README.md` "Retention (#9617)"). A person forgets a
   machine with core's `DELETE /api/v1/fleet/machines/{machine_id}` (#8450); the stored setting
   `fleet_forget_any_machine` (off by default) lets every person forget any machine. A person asks
   a machine's fleetd to check its logins again with core's `POST

@@ -1,0 +1,448 @@
+package fleet
+
+// The retention of fleet uploads (#9617). fleetd uploads every session's transcripts and files
+// (files.go), and they grow with every session on every machine: on 2026-12-02 they were about
+// half of the blob store when it reached store_max_total_bytes. The sweep deletes whole ended
+// sessions, oldest last activity first: a session whose last upload is older than the setting
+// AgeSetting, then more until the fleet's bytes are at most the setting BytesSetting. 0 turns a
+// limit off. A session's last activity is its newest blob or upload state; a session that a
+// machine reports live is never deleted, but its bytes count.
+//
+// A session goes in this order, so a sweep cut short and run again finishes it:
+//  1. a row of fleet_swept_sessions, written only while no machine reports the session live. fleetd
+//     still has the session on its machine; it reads its machine's swept sessions
+//     (SweptRoutes) and sends no file of an ended one again.
+//  2. each of its blobs, by its readable key under fleet/sessions/<session>/: the object, then
+//     its store_blobs row (blobstore.DeleteNamed).
+//  3. its fleet_session_files rows, and with them their chunks (ON DELETE CASCADE).
+//
+// A session swept before and with no upload since is swept again at the next run while
+// anything of it is left (a commit that was running at step 1), whatever its age. A session
+// with an upload since (it ran again) takes the limits as any other.
+//
+// The sweep is one Temporal activity (RetentionActivity) in the workflow RetentionWorkflow, which
+// a Temporal Schedule core keeps (EnsureRetentionSchedule) starts every RetentionEvery.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/metric"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/temporalx"
+)
+
+const (
+	// AgeSetting is the most days a session's uploads stay after its last activity; 0 keeps
+	// them at any age. No row, or a JSON null, is DefaultMaxAgeDays.
+	AgeSetting = "fleet_uploads_max_age_days"
+	// BytesSetting is the most bytes the fleet's uploads take together; 0 is no limit. No row,
+	// or a JSON null, is DefaultMaxTotalBytes.
+	BytesSetting = "fleet_uploads_max_total_bytes"
+	// DefaultMaxAgeDays is AgeSetting's default.
+	DefaultMaxAgeDays = 30
+	// DefaultMaxTotalBytes is BytesSetting's default: 20 GiB.
+	DefaultMaxTotalBytes = 20 << 30
+
+	// RetentionActivity is the sweep's activity.
+	RetentionActivity = "fleet.sweep_uploads"
+	// RetentionWorkflow is the workflow that the Schedule starts.
+	RetentionWorkflow = "FleetUploadRetention"
+	// RetentionEvery is the Schedule's interval.
+	RetentionEvery = 30 * time.Minute
+	// retentionBudget is how long one attempt deletes before it stops with what it did: the
+	// next run goes on from there. It is under the activity's StartToCloseTimeout.
+	retentionBudget = 8 * time.Minute
+	// retentionBatch is how many sessions one read of their blob keys covers.
+	retentionBatch = 100
+	// retentionTimeout bounds a run: 2 attempts of 10 minutes and their backoff are under it,
+	// and it is under RetentionEvery.
+	retentionTimeout = 25 * time.Minute
+
+	// sweptTableMigration adds fleet_swept_sessions. Until the API has applied it, the sweep
+	// deletes nothing and SweptRoutes lists none.
+	sweptTableMigration = "20261203T2312Z_fleet_swept_sessions"
+)
+
+// fleetKinds are the blob kinds of fleet uploads.
+var fleetKinds = []string{blobstore.TranscriptKind, blobstore.FileKind}
+
+// Limits are the two settings as the sweep reads them.
+type Limits struct {
+	MaxAgeDays    int64 `json:"max_age_days"`
+	MaxTotalBytes int64 `json:"max_total_bytes"`
+}
+
+// ReadLimits reads AgeSetting and BytesSetting now. A row that is not a whole number of at
+// least 0 is logged and read as the default.
+func ReadLimits(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}) (Limits, error) {
+	l := Limits{MaxAgeDays: DefaultMaxAgeDays, MaxTotalBytes: DefaultMaxTotalBytes}
+	rows, err := q.Query(ctx, `SELECT name, value FROM settings WHERE name = ANY($1)`,
+		[]string{AgeSetting, BytesSetting})
+	if err != nil {
+		return l, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			name string
+			raw  []byte
+		)
+		if err := rows.Scan(&name, &raw); err != nil {
+			return l, err
+		}
+		var v *int64
+		if err := json.Unmarshal(raw, &v); err != nil || v != nil && *v < 0 {
+			slog.WarnContext(ctx, "a fleet upload retention setting is not a whole number of at least 0; "+
+				"its default applies", "setting", name)
+			continue
+		}
+		if v == nil {
+			continue
+		}
+		switch name {
+		case AgeSetting:
+			l.MaxAgeDays = *v
+		case BytesSetting:
+			l.MaxTotalBytes = *v
+		}
+	}
+	return l, rows.Err()
+}
+
+// Swept is what one sweep did.
+type Swept struct {
+	// Sessions and Bytes are the sessions it deleted and their blobs' bytes.
+	Sessions int64 `json:"sessions"`
+	Bytes    int64 `json:"bytes"`
+	// Blobs is how many blobs it deleted.
+	Blobs int64 `json:"blobs"`
+	// FleetBytes is the fleet's bytes when it ended.
+	FleetBytes int64 `json:"fleet_bytes"`
+	// More is true when it stopped at its time budget with sessions still to delete.
+	More bool `json:"more"`
+}
+
+// Retention deletes the fleet uploads past the limits.
+type Retention struct {
+	Pool *pgxpool.Pool
+	// Blobs deletes the sessions' blobs.
+	Blobs interface {
+		DeleteNamed(ctx context.Context, name string) (int64, bool, error)
+	}
+	// Meter records the sweep's metrics when not nil.
+	Meter metric.MeterProvider
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+	// Budget is how long one sweep deletes; 0 is retentionBudget.
+	Budget time.Duration
+
+	metrics atomic.Pointer[retentionMetrics]
+}
+
+type retentionMetrics struct {
+	sessions, bytes metric.Int64Counter
+	fleet           metric.Int64Gauge
+}
+
+func (r *Retention) instruments() *retentionMetrics {
+	if m := r.metrics.Load(); m != nil {
+		return m
+	}
+	m := &retentionMetrics{}
+	if r.Meter != nil {
+		meter := r.Meter.Meter("github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet")
+		m.sessions, _ = meter.Int64Counter("scadbuddy.fleet.uploads.swept.sessions", metric.WithUnit("{session}"),
+			metric.WithDescription("Ended fleet sessions whose uploads the retention sweep deleted."))
+		m.bytes, _ = meter.Int64Counter("scadbuddy.fleet.uploads.swept.bytes", metric.WithUnit("By"),
+			metric.WithDescription("Bytes of fleet uploads the retention sweep deleted."))
+		m.fleet, _ = meter.Int64Gauge("scadbuddy.fleet.uploads.bytes", metric.WithUnit("By"),
+			metric.WithDescription("Bytes of fleet uploads (transcripts and session files) when the last sweep ended."))
+	}
+	r.metrics.CompareAndSwap(nil, m)
+	return r.metrics.Load()
+}
+
+// sweptSession is one session's uploads as the sweep reads them.
+type sweptSession struct {
+	id    string
+	bytes int64
+	last  time.Time
+	live  bool
+	// swept is true when a sweep started on it and nothing was uploaded since.
+	swept bool
+}
+
+// listSessions is every session with an upload state or a fleet blob, oldest last activity
+// first, with its blobs' bytes, whether a machine reports it live and whether a sweep started
+// on it with no upload since.
+const listSessions = `WITH b AS (
+	SELECT split_part(key, '/', 3) AS session, sum(size)::bigint AS bytes, max(created_at) AS at
+	FROM store_blobs WHERE kind = ANY($1) AND key LIKE 'fleet/sessions/%' GROUP BY 1),
+f AS (SELECT session_id::text AS session, max(updated_at) AS at FROM fleet_session_files GROUP BY 1),
+s AS (SELECT coalesce(b.session, f.session) AS session, coalesce(b.bytes, 0) AS bytes,
+	greatest(b.at, f.at) AS at FROM b FULL JOIN f ON f.session = b.session)
+SELECT s.session, s.bytes, s.at,
+	EXISTS (SELECT 1 FROM fleet_session_hosts h WHERE h.session_id = s.session::uuid AND h.live),
+	EXISTS (SELECT 1 FROM fleet_swept_sessions w WHERE w.session_id = s.session::uuid
+		AND (s.at IS NULL OR s.at <= w.swept_at))
+FROM s WHERE s.session ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+ORDER BY s.at, s.session`
+
+// Sweep deletes the sessions past the limits, oldest last activity first, until both hold, its
+// budget ends, or ctx ends. Each session it finished stays deleted when a later one fails.
+func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
+	var out Swept
+	now := time.Now
+	if r.Now != nil {
+		now = r.Now
+	}
+	budget := r.Budget
+	if budget <= 0 {
+		budget = retentionBudget
+	}
+	stop := now().Add(budget)
+	ready, err := SweptTableReady(ctx, r.Pool)
+	if err != nil || !ready {
+		if err == nil {
+			slog.WarnContext(ctx, "the fleet upload retention waits for the API's migration", "migration", sweptTableMigration)
+		}
+		return out, err
+	}
+	limits, err := ReadLimits(ctx, r.Pool)
+	if err != nil {
+		return out, err
+	}
+	rows, err := r.Pool.Query(ctx, listSessions, fleetKinds)
+	if err != nil {
+		return out, err
+	}
+	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (sweptSession, error) {
+		var s sweptSession
+		var at *time.Time
+		err := row.Scan(&s.id, &s.bytes, &at, &s.live, &s.swept)
+		if at != nil {
+			s.last = *at
+		}
+		return s, err
+	})
+	if err != nil {
+		return out, err
+	}
+	for _, s := range all {
+		out.FleetBytes += s.bytes
+	}
+	cutoff := now().Add(-time.Duration(limits.MaxAgeDays) * 24 * time.Hour)
+	var victims []sweptSession
+	left := out.FleetBytes
+	for _, s := range all {
+		if s.live {
+			continue
+		}
+		old := limits.MaxAgeDays > 0 && s.last.Before(cutoff)
+		over := limits.MaxTotalBytes > 0 && left > limits.MaxTotalBytes
+		if !old && !over && !s.swept {
+			continue
+		}
+		victims = append(victims, s)
+		left -= s.bytes
+	}
+	if limits.MaxTotalBytes > 0 && left > limits.MaxTotalBytes {
+		slog.WarnContext(ctx, "the live fleet sessions alone hold more than the fleet upload limit",
+			"setting", BytesSetting, "limit", limits.MaxTotalBytes, "bytes", left)
+	}
+	for start := 0; start < len(victims); start += retentionBatch {
+		batch := victims[start:min(start+retentionBatch, len(victims))]
+		keys, err := r.keysOf(ctx, batch)
+		if err != nil {
+			return out, err
+		}
+		for _, s := range batch {
+			if now().After(stop) {
+				out.More = true
+				return out, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return out, err
+			}
+			bytes, blobs, deleted, err := r.deleteSession(ctx, s.id, keys[s.id])
+			if err != nil {
+				return out, fmt.Errorf("sweeping the fleet session %s: %w", s.id, err)
+			}
+			out.Blobs += blobs
+			out.Bytes += bytes
+			out.FleetBytes -= bytes
+			if deleted {
+				out.Sessions++
+			}
+			if activity.IsActivity(ctx) {
+				activity.RecordHeartbeat(ctx, out)
+			}
+		}
+	}
+	return out, nil
+}
+
+// keysOf is the fleet blob keys of the sessions, by session.
+func (r *Retention) keysOf(ctx context.Context, batch []sweptSession) (map[string][]string, error) {
+	ids := make([]string, len(batch))
+	for i, s := range batch {
+		ids[i] = s.id
+	}
+	rows, err := r.Pool.Query(ctx, `SELECT split_part(key, '/', 3), key FROM store_blobs
+		WHERE kind = ANY($1) AND key LIKE 'fleet/sessions/%' AND split_part(key, '/', 3) = ANY($2)
+		ORDER BY key`, fleetKinds, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := map[string][]string{}
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			return nil, err
+		}
+		keys[id] = append(keys[id], key)
+	}
+	return keys, rows.Err()
+}
+
+// deleteSession deletes one session's uploads, in the order the package comment gives. deleted
+// is false when a machine reports it live again: then nothing is deleted.
+func (r *Retention) deleteSession(ctx context.Context, id string, keys []string) (bytes, blobs int64, deleted bool, err error) {
+	tag, err := r.Pool.Exec(ctx, `INSERT INTO fleet_swept_sessions (session_id)
+		SELECT $1::uuid WHERE NOT EXISTS (SELECT 1 FROM fleet_session_hosts WHERE session_id = $1::uuid AND live)
+		ON CONFLICT (session_id) DO UPDATE SET swept_at = now()`, id)
+	if err != nil || tag.RowsAffected() == 0 {
+		return 0, 0, false, err
+	}
+	for _, key := range keys {
+		size, found, err := r.Blobs.DeleteNamed(ctx, key)
+		if err != nil {
+			return bytes, blobs, false, err
+		}
+		if found {
+			bytes += size
+			blobs++
+		}
+	}
+	if _, err := r.Pool.Exec(ctx, `DELETE FROM fleet_session_files WHERE session_id = $1::uuid`, id); err != nil {
+		return bytes, blobs, false, err
+	}
+	if _, err := r.Pool.Exec(ctx, `UPDATE fleet_swept_sessions SET bytes = bytes + $2 WHERE session_id = $1::uuid`,
+		id, bytes); err != nil {
+		return bytes, blobs, false, err
+	}
+	return bytes, blobs, true, nil
+}
+
+// Activity is the sweep as the Temporal activity RetentionActivity.
+func (r *Retention) Activity(ctx context.Context) (Swept, error) {
+	got, err := r.Sweep(ctx)
+	m := r.instruments()
+	if m.sessions != nil {
+		m.sessions.Add(ctx, got.Sessions)
+		m.bytes.Add(ctx, got.Bytes)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "a fleet upload retention attempt failed; what it deleted stays deleted",
+			"error", err.Error(), "sessions", got.Sessions, "bytes", got.Bytes)
+		return got, err
+	}
+	if m.fleet != nil {
+		m.fleet.Record(ctx, got.FleetBytes)
+	}
+	if got.Sessions > 0 || got.More {
+		slog.InfoContext(ctx, "fleet sessions past the upload retention deleted", "sessions", got.Sessions,
+			"bytes", got.Bytes, "blobs", got.Blobs, "fleet_bytes", got.FleetBytes, "more", got.More)
+	}
+	return got, nil
+}
+
+// RetentionRun is the workflow RetentionWorkflow: the sweep's one activity. Temporal tries a
+// failed sweep again with a backoff; the next tick of the Schedule is the last retry.
+func RetentionRun(ctx workflow.Context) (Swept, error) {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 10 * time.Minute,
+		HeartbeatTimeout:    time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval:    30 * time.Second,
+			BackoffCoefficient: 2,
+			MaximumInterval:    2 * time.Minute,
+			MaximumAttempts:    2,
+		},
+	})
+	var got Swept
+	err := workflow.ExecuteActivity(ctx, RetentionActivity).Get(ctx, &got)
+	return got, err
+}
+
+// RetentionScheduleID is the Schedule's id for queue: one per queue, so a test's queue never
+// moves another's.
+func RetentionScheduleID(queue string) string { return "scadbuddy-fleet-upload-retention-" + queue }
+
+func retentionSchedule(queue string) (client.ScheduleSpec, *client.ScheduleWorkflowAction, client.SchedulePolicies) {
+	return client.ScheduleSpec{Intervals: []client.ScheduleIntervalSpec{{Every: RetentionEvery}}},
+		&client.ScheduleWorkflowAction{
+			ID:                       RetentionScheduleID(queue),
+			Workflow:                 RetentionWorkflow,
+			TaskQueue:                queue,
+			WorkflowExecutionTimeout: retentionTimeout,
+		},
+		client.SchedulePolicies{Overlap: enumspb.SCHEDULE_OVERLAP_POLICY_SKIP, CatchupWindow: RetentionEvery}
+}
+
+// EnsureRetentionSchedule makes the Schedule, which also runs the sweep once now, or brings an
+// existing one to this build's spec and action. An operator's pause stays.
+func EnsureRetentionSchedule(ctx context.Context, c client.Client, queue string) error {
+	spec, action, policy := retentionSchedule(queue)
+	return temporalx.EnsureSchedule(ctx, c, RetentionScheduleID(queue), spec, action, policy)
+}
+
+// KeepRetentionSchedule calls EnsureRetentionSchedule until it succeeds or ctx ends, each try
+// bounded by wait and wait apart.
+func KeepRetentionSchedule(ctx context.Context, c client.Client, queue string, wait time.Duration) {
+	temporalx.KeepSchedule(ctx, "fleet upload retention", RetentionScheduleID(queue), wait, func(ctx context.Context) error {
+		return EnsureRetentionSchedule(ctx, c, queue)
+	})
+}
+
+// RegisterRetention registers the workflow and its activity on w.
+func RegisterRetention(w WorkerRegistry, r *Retention) {
+	w.RegisterWorkflowWithOptions(RetentionRun, workflow.RegisterOptions{Name: RetentionWorkflow})
+	w.RegisterActivityWithOptions(r.Activity, activity.RegisterOptions{Name: RetentionActivity})
+}
+
+// sweptReady is set once the API has applied sweptTableMigration.
+var sweptReady atomic.Bool
+
+// SweptTableReady says whether the API's ledger lists sweptTableMigration; once it does, it is
+// not read again.
+func SweptTableReady(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) (bool, error) {
+	if sweptReady.Load() {
+		return true, nil
+	}
+	var applied bool
+	err := q.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM scadbuddy_migrations WHERE id = $1)", sweptTableMigration).
+		Scan(&applied)
+	if applied {
+		sweptReady.Store(true)
+	}
+	return applied, err
+}
