@@ -53,15 +53,19 @@ function explain(cause: unknown): Problem {
  * button (the invoice is reloaded). A refusal reads as a plain sentence. Without the assistant (AI off) there
  * is nothing to open, so nothing shows. `onHolding` tells the page whether a live session holds the
  * import (or the linked id is still being read), so the flow's "Import" is not offered beside it.
+ * With `hidden` it still reads and tells, and draws nothing: the page has not yet read whether a
+ * flow run holds the import.
  */
 export function InvoiceImport({
   invoice,
   onChanged,
   onHolding,
+  hidden = false,
 }: {
   invoice: Pick<InvoiceDetail, 'id' | 'status' | 'file' | 'import_run_id'>
   onChanged: () => void
   onHolding?: (holding: boolean) => void
+  hidden?: boolean
 }) {
   const opener = useAssistantOpener()
   const [session, setSession] = useState<{ id: string; phase: Phase } | null>(null)
@@ -124,7 +128,7 @@ export function InvoiceImport({
   }, [watched, opener])
 
   if (!opener || closed || invoice.status !== 'draft' || !invoice.file) return null
-  if (checking) return null
+  if (checking || hidden) return null
 
   function open(sessionId: string) {
     setSession({ id: sessionId, phase: 'working' })

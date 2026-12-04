@@ -94,13 +94,14 @@ def test_an_invalid_grant_is_refused_and_starts_nothing(client: TestClient) -> N
     assert client.get("/api/v1/workflow-runs").json() == []
 
 
+@pytest.mark.parametrize("tool", ["invoice_confirm", "filament_invoice_confirm"])
 def test_invoice_confirm_is_granted_only_to_the_builtins_own_version(
-    client: TestClient, agent_tools: FakeAgentTools
+    client: TestClient, agent_tools: FakeAgentTools, tool: str
 ) -> None:
     """#8774 ruling T8-4: a version a person wrote, even under the built-in's name, gets
-    no grant of `invoice_confirm`, at the start or at an approval."""
-    agent_tools.tiers = {"invoice_confirm": "outward"}
-    confirm = {"fn": "tool", "tool": "invoice_confirm", "max_calls": 1}
+    no grant of `invoice_confirm`, by any of its names, at the start or at an approval."""
+    agent_tools.tiers = {tool: "outward"}
+    confirm = {"fn": "tool", "tool": tool, "max_calls": 1}
     definition = register(client, WAITS)
     response = client.post(
         f"/api/v1/workflows/{definition['id']}/runs",
@@ -110,7 +111,7 @@ def test_invoice_confirm_is_granted_only_to_the_builtins_own_version(
     assert response.status_code == 422, response.text
     body = response.json()
     assert body["type"] == "https://scadbuddy.dev/problems/flow-grant-invalid"
-    assert "invoice_confirm is granted only to the built-in flow" in json.dumps(body["problems"])
+    assert f"{tool} is granted only to the built-in flow" in json.dumps(body["problems"])
     assert client.get("/api/v1/workflow-runs").json() == []
     # An agent's request is only a proposal; the person's approval is refused the same.
     run_id = started(client, "ic-agent", {"grant": grant({"fn": "queue_print"})}, **AGENT)

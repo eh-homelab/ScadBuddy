@@ -190,7 +190,8 @@ export function InvoiceFlowImport({ invoice, onChanged }: { invoice: Invoice; on
   // Until the reloaded invoice names the session, which the assistant's import then shows.
   const heldBySession = held?.sessionId != null && invoice.import_run_id !== held.sessionId
   const showImport = flow !== null && !live && !run.loading && !heldBySession && assistantHolds === false
-  // Mounted while the run is read too, so it has said whether a session holds the import by then.
+  // Mounted while the run is read too, so it has said whether a session holds the import by then,
+  // but drawn only once the read has settled: a run it finds live hides it.
   const showAssistant = !live
 
   return (
@@ -202,7 +203,7 @@ export function InvoiceFlowImport({ invoice, onChanged }: { invoice: Invoice; on
           {busy ? 'Starting the import…' : 'Import'}
         </Button>
       )}
-      {showAssistant && <InvoiceImport invoice={invoice} onChanged={onChanged} onHolding={setAssistantHolds} />}
+      {showAssistant && <InvoiceImport invoice={invoice} onChanged={onChanged} onHolding={setAssistantHolds} hidden={run.loading} />}
       {newest !== null && flow === null && (
         <p role="status" className="basis-full text-[13px] text-muted-foreground">
           Import is off: someone changed the invoice-import flow, and only the version ScadBuddy ships may confirm invoices. It

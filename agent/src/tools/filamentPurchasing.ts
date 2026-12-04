@@ -34,7 +34,11 @@ const tools: Tool[] = [
 
 ];
 
-/** Each old filament purchasing name and the generic tool it stands for. */
+/**
+ * Each old filament purchasing name and the generic tool it stands for. A run grant names
+ * `invoice_confirm` only for the built-in invoice-import flow, by each of its names
+ * (`backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS`): a new name for it goes there too.
+ */
 const ALIASES: Record<string, string> = {
   filament_supplier_list: 'supplier_list',
   filament_supplier_upsert: 'supplier_upsert',

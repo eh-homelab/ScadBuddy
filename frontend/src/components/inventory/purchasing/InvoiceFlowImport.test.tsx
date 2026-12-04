@@ -208,6 +208,33 @@ describe('InvoiceFlowImport', () => {
     expect(screen.queryByText('The import waits for you')).not.toBeInTheDocument()
   })
 
+  it('shows neither button while the run import_run_id names is still being read', async () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let sessionReads = 0
+    server.use(
+      http.get('/api/v1/workflow-runs/run-slow', async () => {
+        await held
+        return HttpResponse.json(runView('run-slow', 'running'))
+      }),
+      http.get('/api/v1/ai/sessions/run-slow', () => {
+        sessionReads += 1
+        return HttpResponse.json({ title: 'Not Found', status: 404, detail: 'No such session.' }, { status: 404 })
+      }),
+    )
+    render({ ...draft, import_run_id: 'run-slow' })
+    // The assistant's import has read the id (no session has it) before the run answers.
+    await waitFor(() => expect(sessionReads).toBeGreaterThan(0))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole('button', { name: 'Import with the assistant' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument()
+    release()
+    expect(await screen.findByText('Import running')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Import with the assistant' })).not.toBeInTheDocument()
+  })
+
   it('opens the live run that import_run_id names and starts none', async () => {
     const asks: FlowPending = { call_id: 'task-1', kind: 'answer', fn: 'prompt', prompt: 'Which item is line 2?', hops: [], proposed: false, people_only: true }
     runs('run-new', { 'run-live': runView('run-live', 'waiting', null, [asks]) })

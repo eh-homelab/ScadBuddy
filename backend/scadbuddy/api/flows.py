@@ -1579,9 +1579,13 @@ async def agent_tool_names(flows: Flows) -> set[str]:
 
 #: The tools a run grant may name only for a built-in flow's own versions, with the
 #: author the build registers those versions with (#8774 ruling T8-4). A person still
-#: approves such a call by hand in any other flow; only the grant is refused.
+#: approves such a call by hand in any other flow; only the grant is refused. Every name
+#: that reaches the tool's handler is listed: an old name the agent keeps for it runs the
+#: same tool (`agent/src/tools/filamentPurchasing.ts` `ALIASES`). A rule names its tool
+#: exactly (`flows/grants.py` `admits`), so no pattern reaches it.
 BUILTIN_GRANT_TOOLS: dict[str, dict[str, Any]] = {
     "invoice_confirm": INVOICE_IMPORT_FLOW.author,
+    "filament_invoice_confirm": INVOICE_IMPORT_FLOW.author,
 }
 
 
