@@ -163,6 +163,24 @@ func TestASyncOpensEachEntryOnceAndClosesTheGoneOnes(t *testing.T) {
 	}
 }
 
+// #8522: the form draws the fields in the schema's order, so the task keeps the text sent.
+func TestATaskKeepsItsSchemasPropertyOrder(t *testing.T) {
+	a := newAPI(t)
+	entry := map[string]any{}
+	for k, v := range approval {
+		entry[k] = v
+	}
+	schema := `{"type":"object","properties":{"name":{"type":"string"},"due":{"type":"string"},"base_colour":{"type":"string"}}}`
+	entry["schema"] = json.RawMessage(schema)
+	got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{entry}, "complete": true, "read_after": a.fence()})
+	if got.status != 200 {
+		t.Fatalf("%d %v", got.status, got.body)
+	}
+	if stored := a.one(`SELECT schema::text FROM tasks WHERE id = $1`, TaskID(approval["request_id"].(string))); stored != schema {
+		t.Fatalf("the schema's text changed: %s", stored)
+	}
+}
+
 func TestAStaleListNeverClosesATaskOpenedAfterIt(t *testing.T) {
 	a := newAPI(t)
 	id := TaskID(approval["request_id"].(string))

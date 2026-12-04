@@ -245,6 +245,13 @@ no whitespace, no control character, none of `,;<>()[]\"` and at most 254 charac
 letter need not be ASCII. A `default` must fit its field, its `format` included. The inputs of a flow and of a
 pipeline refuse `format`.
 
+**The form.** The fields are drawn in the schema's order: `tasks.schema` is `json`, which
+keeps the text as written (#8522; `jsonb` sorts an object's keys), and core's device routes
+send that text as it is (`tools/go/core/internal/devices/tasks.go` `DeviceTask.SchemaText`).
+An array whose `items` have an `enum` is drawn as checkboxes, and the ticked options are sent
+in the `enum`'s order; any other array is typed one item per line (#8523,
+`frontend/src/lib/flowInputs.ts` `itemChoices`).
+
 **Sizes.** `backend/scadbuddy/tasks/models.py` `TaskOpen` checks them. The title has 1 to
 500 characters. The context has at most 16 KiB of JSON (`MAX_JSON_BYTES`), `ui` at most 200
 characters, and `place` 1 to 100 characters with no control character (a location's code
@@ -449,7 +456,7 @@ change: the call does what the new decision says.
   `flow_trigger_fires`, `flow_trigger_grants`, `tasks` (`20261124T0449Z_tasks`);
   `ai_flow_blobs` for a run's images; flow payloads sealed per subject (`ai_payload_keys`).
 - Only the API has SQL on these tables. The projects worker writes a task through its CRUD
-  area `tasks`. A `tasks` row holds the question and the answer as plain `jsonb`.
+  area `tasks`. A `tasks` row holds the question's schema as `json` and the answer as `jsonb`.
 
 ## Tests
 

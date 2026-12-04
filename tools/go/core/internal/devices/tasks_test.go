@@ -3,6 +3,7 @@ package devices
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
@@ -36,7 +37,7 @@ func (h *harness) task(id, assignee, place, state string, age int, schema string
 		schema = `{"type":"object","properties":{"ok":{"type":"boolean","x-sb-widget":"confirm"}}}`
 	}
 	h.sql(`INSERT INTO tasks (id, run_id, title, schema, place, assignee, state, created_at, updated_at)
-		VALUES ($1, 'r1', 'Q '||$1, $2::jsonb, nullif($3, ''), nullif($4, ''), $5,
+		VALUES ($1, 'r1', 'Q '||$1, $2::json, nullif($3, ''), nullif($4, ''), $5,
 		now() - make_interval(secs => $6), now() - make_interval(secs => $6))`,
 		id, schema, place, assignee, state, age)
 }
@@ -147,6 +148,21 @@ func TestARevokedDeviceGets401(t *testing.T) {
 		got := h.do(req[0], req[1], d.token, "")
 		expectStatus(t, got, 401)
 		expect(t, got.body["reason"], any("device_unauthorized"))
+	}
+}
+
+// #8522: the app draws the fields in the schema's order, so the schema goes out as stored.
+func TestDeviceTaskKeepsItsSchemasPropertyOrder(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	schema := `{"type":"object","properties":{"name":{"type":"string"},"due":{"type":"string"},"base_colour":{"type":"string"}}}`
+	h.task("t1", "", "", "open", 10, schema)
+	for _, path := range []string{"/api/v1/devices/task?id=t1", "/api/v1/devices/tasks"} {
+		got := h.do("GET", path, d.token, "")
+		expectStatus(t, got, 200)
+		if !strings.Contains(got.raw, `"schema":`+schema) {
+			t.Fatalf("%s: the schema is not as stored: %s", path, got.raw)
+		}
 	}
 }
 
