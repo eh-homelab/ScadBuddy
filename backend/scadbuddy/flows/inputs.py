@@ -5,7 +5,7 @@ The schema is the closed subset of `scadbuddy.core.input_schema` (shared with pi
 templates, #5701), without objects, so that each input has one Python type the type
 check can hold a script to, and one control the Start run form can draw.
 
-It is checked when a version is registered (`input_schema.schema_problems`, then the script's
+It is checked when a version is registered (`input_schema.flow_inputs_problems`, then the script's
 type check against :func:`inputs_model`), and a run's values when it starts
 (:func:`resolve_inputs`: validated, defaults filled in). The script reads them with
 ``inputs()``, typed as the ``FlowInputs`` TypedDict the model renders to.
