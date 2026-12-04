@@ -25,8 +25,9 @@ from scadbuddy.analyzers.model import (
 )
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan
 from scadbuddy.bambuddy.filaments import check as check_filaments
-from scadbuddy.bambuddy.prime_tower import slice_no_sparse, tower_asked
+from scadbuddy.bambuddy.prime_tower import slice_no_sparse, tower_asked, tower_overrides
 from scadbuddy.bambuddy.send import file_tower, plate_filaments
+from scadbuddy.bambuddy.tower_check import chosen_tower
 from scadbuddy.render.bambu3mf import (
     author_settings,
     plates_of,
@@ -581,8 +582,10 @@ def _plate_fit(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
         # The tower the send sizes (#6735, #6770). For an author's file, the file's own
         # settings as `send.file_tower` reads them (its width and rib wall), for the
         # filaments the plate prints with (`send.plate_filaments`), else every filament it
-        # lists. Otherwise the output's colours. Either way with the keep-out when
-        # the print asks for "No sparse layers".
+        # lists. Otherwise the output's colours. Either way with the template's and the
+        # print's tower keys over it as the print check builds them
+        # (`tower_check.chosen_tower`): "No sparse layers", the rib wall, the width and
+        # the side scrape (#9639).
         author = author_settings(payload) if payload is not None else None
         if author is not None and payload is not None:
             base = file_tower(author)
@@ -591,7 +594,10 @@ def _plate_fit(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
             )
         else:
             base = TowerSettings(filaments=len(output.colors))
-        settings = dataclasses.replace(base, no_sparse_layers=no_sparse)
+        request = context.request
+        settings = chosen_tower(
+            base, request.prime_tower, tower_overrides(request), context.print_settings
+        )
         problem = None if over else fit_problem(size, plate, tower=tower, settings=settings)
     if not over and problem is None:
         return []

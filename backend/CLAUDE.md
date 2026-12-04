@@ -261,7 +261,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the tower as the send does, by the file, the template's `print_settings` and
   `AnalysisRequest`'s `prime_tower`, `print_sequence` and `process_overrides` (the run's,
   `api/accepted_fixes.py` `analysis_request`), its "No sparse layers" by the send's own
-  `prime_tower.slice_no_sparse`. The tower is `render/plate.py`
+  `prime_tower.slice_no_sparse`; a one-plate output's tower is sized as the print check
+  sizes it (`tower_check.chosen_tower`: rib wall, width and side scrape too, #9639). The
+  tower is `render/plate.py`
   `tower_footprint` (#6735): Bambu Studio's own estimate from the plate's filaments, the prime
   volume and the height (a rib-wall square, 36 mm for two filaments on the H2C, 65 mm for
   eight), and with `wipe_tower_no_sparse_layers` the slicer's keep-out (about 100 mm on the

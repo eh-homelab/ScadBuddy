@@ -250,10 +250,18 @@ def _places(
 
 
 def _message(
-    plate_id: int, reason: ConflictReason, keep_out: float, move: object, *, in_band: bool
+    plate_id: int,
+    reason: ConflictReason,
+    keep_out: float,
+    move: object,
+    *,
+    in_band: bool,
+    scrape_only: bool = False,
 ) -> str:
     """The conflict said for a person. ``in_band``: a keep-out conflict only because tall
-    objects share the tower's rod band (``TowerFootprint.rod_gap``)."""
+    objects share the tower's rod band (``TowerFootprint.rod_gap``). ``scrape_only``: an
+    on-objects conflict only because the side scrape's ring (``TowerFootprint.side_scrape``)
+    reaches the objects, the tower with its brim clear of them (#9639)."""
     keep_out_text = (
         "the prime tower is level on Y with objects too tall to pass under the gantry rod with"
         ' "No sparse layers"'
@@ -262,7 +270,9 @@ def _message(
         ' layers" needs'
     )
     what = {
-        "on-objects": "the prime tower stands on the objects",
+        "on-objects": "the prime tower's side scrape reaches the objects"
+        if scrape_only
+        else "the prime tower stands on the objects",
         "keep-out": keep_out_text,
         "unreachable": "the prime tower is where not every extruder reaches",
     }[reason]
@@ -358,6 +368,9 @@ def judge_towers(
         else:
             continue
         in_band = reason == "keep-out" and not _tower_on(place, no_band, objects)
+        scrape_only = reason == "on-objects" and not _tower_on(
+            place, dataclasses.replace(no_band, keep_out=0.0, side_scrape=0.0), objects
+        )
         spot = _free_spot(objects, plate, height, tower, footprint)
         if spot is not None:
             moved[index - 1] = spot
@@ -369,7 +382,14 @@ def judge_towers(
                 y=place[1],
                 move_x=spot[0] if spot is not None else None,
                 move_y=spot[1] if spot is not None else None,
-                message=_message(index, reason, footprint.keep_out, spot, in_band=in_band),
+                message=_message(
+                    index,
+                    reason,
+                    footprint.keep_out,
+                    spot,
+                    in_band=in_band,
+                    scrape_only=scrape_only,
+                ),
             )
         )
     fix = (
