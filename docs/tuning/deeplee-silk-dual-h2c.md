@@ -46,9 +46,10 @@ Environment, AMS-D (spool #119), from ScadBuddy's AMS sensor readings
 | 369 | 14 % | 14-18 % | about 28 °C, no drying cycle (cool) |
 | 369b | 14-17 % | 14 % | 30 to 45 °C, drying cycle started 2026-12-02 02:33Z (45 °C, 4 h), 6 min before the start (Bambuddy status) |
 
-RH stays 13-20 % in all four prints, so humidity does not separate them. 366 and 367
-printed from a heated AMS, 365 and 368 did not. Only the stern text follows that split
-(2 when cold, 1 when heated); other changes confound it, so it is a lead, not a finding.
+RH stays 13-19 % in all six prints, so humidity does not separate them. 366, 367 and
+369b printed during an AMS-D drying cycle; 365, 368 and 369 did not. In 365-369 the stern
+text followed that split (2 when cool, 1 when heated), but 369b, printed during a drying
+cycle, scored 2, so the split does not explain it (see Comparison 369 to 369b).
 
 Comparison 365 to 366: confounded (preset with its two cooling keys, temperature, layer
 height and four process keys changed). Likely causes: concentric for the deck; elefant_foot 0.2 or 220 °C for the bottom.
