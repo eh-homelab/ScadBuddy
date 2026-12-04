@@ -4,12 +4,57 @@ A step never holds a host call's arguments or result, only what the Workflows pa
 shows. No ``from __future__ import annotations``: the harness reads these types.
 """
 
+import ast
+import json
 from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
 from scadbuddy.flows.grants import Narrowing
+
+#: The largest `result_value` a run's row keeps, as the bytes of its JSON text; a larger
+#: value is not kept (#8774 ruling T8-1).
+RESULT_VALUE_MAX = 65_536
+#: The line the pinned harness ends a script's output with (`code_mode/driver.py`
+#: `run_script`: `result: {_render(value)!r}`, after an optional `output:` block).
+_RESULT_LINE = "result: "
+
+
+def capped_value(value: Any) -> Any | None:
+    """``value`` when it encodes as JSON within `RESULT_VALUE_MAX`, else None."""
+    if value is None:
+        return None
+    try:
+        encoded = json.dumps(value, allow_nan=False, ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return value if len(encoded.encode()) <= RESULT_VALUE_MAX else None
+
+
+def result_value(output: str) -> Any | None:
+    """The value a script's output ends with, read from its last `result: ` line, or None
+    when there is no such line or its value is not JSON within the cap (#8774 ruling
+    T8-1). The harness renders the value through JSON before its repr, and a repr is one
+    line, so the last such line is the result even when the script printed one.
+    `ast.literal_eval` evaluates literals only, with no I/O, clock or randomness, so the
+    run's workflow calls it and replays it alike."""
+    at = output.rfind("\n" + _RESULT_LINE)
+    if at >= 0:
+        text = output[at + 1 + len(_RESULT_LINE) :]
+    elif output.startswith(_RESULT_LINE):
+        text = output[len(_RESULT_LINE) :]
+    else:
+        return None
+    # A repr is about as long as its JSON, so a text far past the cap is not parsed.
+    if len(text) > 2 * RESULT_VALUE_MAX:
+        return None
+    try:
+        value = ast.literal_eval(text)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None
+    return capped_value(value)
+
 
 #: A run grant at the gate (#2481): `workflows/flow_grants.py`'s activities.
 FLOW_GRANT_CHECK = "flow_grant_check"
@@ -119,6 +164,8 @@ class ProjectionWrite(BaseModel):
     waiting_add: FlowWaiting | None = None
     waiting_remove: str | None = None
     result: str | None = None
+    #: The value a succeeded script ended with (`result_value`); written with `result`.
+    result_value: Any | None = None
     #: A Reset's write (6e), the one that may reopen a finished run.
     reset: bool = False
     #: The history length when written (`project` sets it).

@@ -56,6 +56,7 @@ from scadbuddy.workflows.flow_models import (
     Hop,
     HopRecord,
     ProjectionWrite,
+    capped_value,
 )
 
 _DECISION = (
@@ -77,7 +78,7 @@ _GRANT_USE = (
     " session_id, narrowed_by, pins, created_at"
 )
 _RUN = (
-    "id, definition_id, version, name, status, waiting_on, steps, result,"
+    "id, definition_id, version, name, status, waiting_on, steps, result, result_value,"
     " result_truncated, approval_timeout_s, commit, inputs, workflow_id, workflow_run_id,"
     " started_by, created_at, updated_at,"
     # The API's own record of what the run is linked to (#4252), beside the run's row.
@@ -1455,11 +1456,15 @@ class FlowStore:
             else:
                 status = "waiting" if waiting else "running"
             result, truncated = run.result, run.result_truncated
+            value = run.result_value
             if write.result is not None:
                 result, truncated = write.result[:RESULT_MAX], len(write.result) > RESULT_MAX
+                # Capped again here: the CRUD route takes the write from another process.
+                value = capped_value(write.result_value)
             updated = conn.execute(
                 "UPDATE workflow_runs SET status = %s, waiting_on = %s, waiting_done = %s,"
-                " reset_floor = %s, steps = %s, result = %s, result_truncated = %s,"
+                " reset_floor = %s, steps = %s, result = %s, result_value = %s,"
+                " result_truncated = %s,"
                 f" workflow_run_id = %s, updated_at = now() WHERE id = %s RETURNING {_RUN}",
                 (
                     status,
@@ -1468,6 +1473,7 @@ class FlowStore:
                     floor,
                     Jsonb([s.model_dump(mode="json") for s in sorted(steps.values(), key=_seq)]),
                     result,
+                    None if value is None else Jsonb(value),
                     truncated,
                     write.workflow_run_id,
                     write.run_id,
@@ -1556,7 +1562,8 @@ class FlowStore:
                     waiting.append(w.model_copy(update={"resolved_at": None}))
             updated = conn.execute(
                 "UPDATE workflow_runs SET status = %s, waiting_on = %s, waiting_done = %s,"
-                " steps = %s, result = NULL, result_truncated = false, workflow_run_id = %s,"
+                " steps = %s, result = NULL, result_value = NULL, result_truncated = false,"
+                " workflow_run_id = %s,"
                 " superseded_run_ids = array_append(superseded_run_ids, %s),"
                 " reset_request_ids = array_append(reset_request_ids, %s),"
                 f" updated_at = now() WHERE id = %s RETURNING {_RUN}",

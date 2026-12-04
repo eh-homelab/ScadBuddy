@@ -1,0 +1,35 @@
+"""`builtin_tool_problems` (#8774 ruling T8-4): a run grant names `invoice_confirm` only
+for a version of the built-in invoice-import flow that the build wrote."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from scadbuddy.api.flows import builtin_tool_problems
+from scadbuddy.flows.grants import GrantRule, GrantSpec
+from scadbuddy.inventory.invoice_import_flow import INVOICE_IMPORT_FLOW
+
+
+def spec(*tools: str) -> GrantSpec:
+    return GrantSpec(
+        expires_at=datetime.now(UTC) + timedelta(days=1),
+        rules=[GrantRule(fn="tool", tool=tool, max_calls=1) for tool in tools],
+    )
+
+
+def test_the_builtins_own_version_may_be_granted_invoice_confirm() -> None:
+    assert builtin_tool_problems(spec("invoice_confirm"), INVOICE_IMPORT_FLOW.author) == []
+
+
+def test_another_authors_version_may_not() -> None:
+    for author in (
+        {"kind": "browser"},
+        {"kind": "agent", "principal": "p", "session": "s"},
+        {"kind": "builtin", "name": "order-fulfilment"},
+    ):
+        problems = builtin_tool_problems(spec("get_model", "invoice_confirm"), author)
+        assert len(problems) == 1 and problems[0].startswith("rules[1]: invoice_confirm")
+
+
+def test_a_grant_of_other_tools_is_not_asked_about() -> None:
+    assert builtin_tool_problems(spec("get_model"), {"kind": "browser"}) == []
