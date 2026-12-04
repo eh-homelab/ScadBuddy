@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -191,14 +192,14 @@ def test_two_matched_items_are_asked() -> None:
     assert schema["properties"]["item"]["enum"] == ["Jade White", "Jade White (2)", "New type"]
     # A pick takes that item; "New type" keeps the proposed one.
     picked = _in_monty(
-        "apply_item(line, ask, labels, {'item': 'Jade White (2)'})\nline",
+        "apply_item(line, ask, labels, {'item': 'Jade White (2)'}, [])\nline",
         line=lines[0],
         ask=asks[0],
         labels=labels,
     )
     assert picked["item_id"] == "i-2" and picked["proposed_item"] is None
     kept = _in_monty(
-        "apply_item(line, ask, labels, {'item': 'New type'})\nline",
+        "apply_item(line, ask, labels, {'item': 'New type'}, [])\nline",
         line=lines[0],
         ask=asks[0],
         labels=labels,
@@ -450,3 +451,125 @@ def test_data_unwraps_an_envelope_of_either_form() -> None:
         {"a": 1},
         [1],
     ]
+
+
+def _stock(ident: str, item: str | None, *, costed: bool = False) -> dict[str, Any]:
+    """A candidate unit of ``item``, or a spool with no item when ``item`` is None."""
+    if item is None:
+        return _spool(ident, costed=costed)
+    return {**_spool("", costed=costed), "spool_id": None, "unit_id": ident, "item_id": item}
+
+
+TWO_ITEMS = [
+    {"item_id": "i-a", "offer_id": None, "by": "colour"},
+    {"item_id": "i-b", "offer_id": None, "by": "name"},
+]
+STOCK = [
+    _stock("u-a", "i-a"),
+    _stock("u-b", "i-b"),
+    _stock("s-free", None),
+    _stock("u-b2", "i-b", costed=True),
+]
+
+
+def _two_items_decided() -> tuple[dict[str, Any], dict[str, Any]]:
+    lines, asks = _in_monty(
+        "decide(lines, candidates)",
+        lines=[_line(1, quantity=3, proposed=SPOOL_TYPE)],
+        candidates=[{"position": 1, "items": TWO_ITEMS, "adopt": STOCK}],
+    )
+    # Before the pick, the line takes only stock of no item, and asks no costed question.
+    assert asks == [{"kind": "item", "position": 1, "items": ["i-a", "i-b"]}]
+    assert lines[0]["adopt_ids"] == ["s-free"]
+    return lines[0], asks[0]
+
+
+def _pick(line: dict[str, Any], ask: dict[str, Any], picked: str) -> Any:
+    return _in_monty(
+        f"follow = apply_item(line, ask, ['A', 'B'], {{'item': {picked!r}}}, rows)\n[line, follow]",
+        line=line,
+        ask=ask,
+        rows=STOCK,
+    )
+
+
+def test_a_picked_item_keeps_only_its_own_stock() -> None:
+    """Review Important 1: Go refuses a line that adopts another item's stock."""
+    line, ask = _two_items_decided()
+    picked, follow = _pick(line, ask, "A")
+    assert picked["item_id"] == "i-a"
+    assert picked["adopt_ids"] == ["u-a", "s-free"]
+    assert follow is None
+    # The other pick takes its own units, and its costed one is asked while the line has room.
+    picked, follow = _pick(line, ask, "B")
+    assert picked["adopt_ids"] == ["u-b", "s-free"]
+    assert follow == {"kind": "costed", "position": 1, "spools": ["u-b2"]}
+
+
+def test_a_new_type_keeps_no_matched_items_stock() -> None:
+    line, ask = _two_items_decided()
+    picked, follow = _pick(line, ask, "New type")
+    assert "item_id" not in picked and picked["proposed_item"] == SPOOL_TYPE
+    assert picked["adopt_ids"] == ["s-free"]
+    assert follow is None
+
+
+def test_one_matched_item_never_adopts_another_items_stock() -> None:
+    lines, asks = _in_monty(
+        "decide(lines, candidates)",
+        lines=[_line(1, quantity=3, proposed=SPOOL_TYPE)],
+        candidates=[{"position": 1, "items": TWO_ITEMS[1:], "adopt": STOCK}],
+    )
+    assert lines[0]["adopt_ids"] == ["u-b", "s-free"]
+    assert asks == [{"kind": "costed", "position": 1, "spools": ["u-b2"]}]
+
+
+def test_a_worth_of_zero_is_refused_at_the_prompt() -> None:
+    """Review minor (b): Go needs an offer value above 0, and a type cost above 0."""
+    spool = _zero(proposed_item=SPOOL_TYPE)
+    schema: dict[str, Any] = {}
+    for exponent, good, bad in [
+        (2, ["0.01", "12.5", "15.99", "007"], ["0", "0.00", "0.001", "00.0", "1.234", ""]),
+        (0, ["1", "250"], ["0", "000", "1.5"]),
+    ]:
+        _, schema, _ = _in_monty(
+            f"zero_cost_question(entry, line, {exponent})", entry={"position": 1}, line=spool
+        )
+        pattern = re.compile(schema["properties"]["worth"]["pattern"])
+        assert [value for value in good if not pattern.search(value)] == []
+        assert [value for value in bad if pattern.search(value)] == []
+    cost = re.compile(schema["properties"]["cost_per_kg"]["pattern"])
+    assert cost.search("0.0001") and cost.search("20")
+    assert not cost.search("0") and not cost.search("0.0000") and not cost.search("1.23456")
+
+
+def test_a_spool_types_cost_per_kg_is_asked_once() -> None:
+    """Review minor (c): Go refuses two $0 lines of one spool type with different costs."""
+    new = _zero(
+        proposed_item={
+            "kind": "filament",
+            "spool_type": {"code": " bambu-x ", "label_weight_g": 1000},
+        }
+    )
+    same = _zero(
+        proposed_item={
+            "kind": "filament",
+            "spool_type": {"code": "BAMBU-X", "label_weight_g": 1000},
+        }
+    )
+    named = _zero(item_id="i-1")
+    keys = _in_monty("[spool_type_key(line) for line in lines]", lines=[new, same, named, _zero()])
+    assert keys == ["new:BAMBU-X", "new:BAMBU-X", "item:i-1", None]
+    _, schema, context = _in_monty(
+        "zero_cost_question(entry, line, 2, '18.50')",
+        entry={"position": 2, "offer_value_minor": 2000, "type_cost_per_kg": "20.00"},
+        line=same,
+    )
+    assert set(schema["properties"]) == {"worth"}
+    assert "18.50" in context[0]["text"]
+    value = _in_monty(
+        "zero_cost_value(entry, line, {'worth': '20'}, 2, '18.50')",
+        entry={"position": 2},
+        line=same,
+    )
+    assert value == {"position": 2, "offer_value_minor": 2000, "type_cost_per_kg": "18.50"}

@@ -15,8 +15,10 @@ from typing import Any, cast
 
 import pytest
 
+from scadbuddy.auth.component import AUTH
 from scadbuddy.flows import builtin
 from scadbuddy.flows.builtin import BuiltinFlow, ensure_builtin
+from scadbuddy.flows.component import FLOWS
 from scadbuddy.flows.definitions import FlowDefinitions
 from scadbuddy.flows.repository import FlowHistory
 from scadbuddy.flows.states import FlowStates
@@ -26,6 +28,7 @@ from scadbuddy.inventory import component
 from scadbuddy.inventory.invoice_import_flow import INPUTS_SCHEMA, INVOICE_IMPORT_FLOW, NAME, SCRIPT
 from scadbuddy.orders import builtin_flow
 from scadbuddy.render.projection import JobProjection
+from scadbuddy.rows.component import ROWS
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "invoice_import"
 INVOICE = "5e0a1c2d-0000-4000-8000-0000000000a1"
@@ -142,6 +145,29 @@ async def test_the_inventory_component_registers_it_beside_the_start(
     async with component._run(cast(component.InventoryComponent, inventory)):
         await asyncio.sleep(0)
     assert calls == ([NAME] if registered else [])
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_build_hands_over_the_flows_only_with_the_setting(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """Review minor (e): `_build` reads `invoice_import_flow`."""
+    monkeypatch.setattr(component, "InventoryCore", lambda **kwargs: "inventory core")
+    settings = SimpleNamespace(
+        core_crud_url="http://core.invalid",
+        temporal_task_queue_inventory="inventory",
+        invoice_import_flow=switch,
+    )
+    core = SimpleNamespace(settings=settings, render=SimpleNamespace(client=None))
+    definitions = object()
+    parts: dict[object, object] = {
+        AUTH: SimpleNamespace(credentials=None),
+        ROWS: SimpleNamespace(pool="pool"),
+        FLOWS: SimpleNamespace(definitions=definitions),
+    }
+    built = component._build(cast(Any, core), cast(Any, SimpleNamespace(get=parts.__getitem__)))
+    assert built.flows is (definitions if switch else None)
+    assert cast(object, built.pool) == "pool"
 
 
 def _wrapped(tool: str, value: Any) -> str:
@@ -602,6 +628,12 @@ def test_two_matched_items_are_asked_by_their_names() -> None:
         {"item_id": "i-a", "offer_id": None, "by": "colour"},
         {"item_id": "i-b", "offer_id": None, "by": "name"},
     ]
+    # An uncosted unit of each: the line takes only the picked item's (review Important 1).
+    unit = {"lot_id": None, "spool_id": None, "costed": False, "archived": False}
+    candidates["candidates"][2]["adopt"] = [
+        {**unit, "unit_id": "u-a", "item_id": "i-a", "invoice_line_id": None},
+        {**unit, "unit_id": "u-b", "item_id": "i-b", "invoice_line_id": None},
+    ]
     items = [
         {"item": {"id": "i-a", "name": "Candy Red"}},
         {"item": {"id": "i-b", "name": "Candy Red Silk"}},
@@ -618,6 +650,92 @@ def test_two_matched_items_are_asked_by_their_names() -> None:
     assert [args["item_id"] for args in host.args("inventory_item_get")] == ["i-a", "i-b"]
     written = host.args("invoice_upsert")[-1]["lines"][2]
     assert written["item_id"] == "i-b" and written["proposed_item"] is None
+    assert written["adopt_ids"] == ["u-b"]
+
+
+def test_one_spool_types_zero_cost_lines_share_one_cost_per_kg() -> None:
+    """Review minor (c): line 4 is a second $0 line of line 6's spool type; the cost per kg
+    is asked on the first and sent for both."""
+    coloured = _fixture("proposal-coloured.json")
+    gift = coloured["lines"][5]["line"]
+    coloured["lines"][3]["line"].update(
+        line_subtotal="0.00", line_tax="0.00", proposed_item=copy.deepcopy(gift["proposed_item"])
+    )
+    host = _Host(
+        [
+            COLOUR,
+            TAKE,
+            {"worth": "9.74", "cost_per_kg": "18.00"},
+            {"worth": "15.99"},
+            {"confirm": True},
+        ],
+        invoice_proposal=[_fixture("proposal.json"), coloured],
+    )
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    assert set(host.prompts[2][1]["properties"]) == {"worth", "cost_per_kg"}
+    assert set(host.prompts[3][1]["properties"]) == {"worth"}
+    [confirm] = host.args("invoice_confirm")
+    assert confirm["zero_cost"] == [
+        {"position": 4, "offer_value_minor": 974, "type_cost_per_kg": "18.00"},
+        {"position": 6, "offer_value_minor": 1599, "type_cost_per_kg": "18.00"},
+    ]
+
+
+def test_a_part_line_with_no_part_kind_ends_for_the_assistant() -> None:
+    """Review minor (d): a part needs an item kind to be stock or an asset. With none, the
+    run asks nothing about its lines, writes no decision and ends for the assistant."""
+    coloured = _fixture("proposal-coloured.json")
+    coloured["lines"][2]["line"]["proposed_item"] = None
+    filament = {"id": "k-f", "name": "Filament", "tracking": "filament", "archived_at": None}
+    host = _Host(
+        [COLOUR],
+        invoice_proposal=[_fixture("proposal.json"), coloured],
+        inventory_kind_list=[{"kinds": [filament]}],
+    )
+    out = host.run()
+    assert out["outcome"] == "assistant" and out["reason"] == "no_item_kind"
+    assert len(host.prompts) == 1
+    # The header and the proposed lines only: no decided lines, no confirm.
+    assert len(host.args("invoice_upsert")) == 2
+    assert "invoice_confirm" not in host.names()
+
+
+def _confirmed_invoice(host: _Host) -> dict[str, Any]:
+    stored = [
+        {
+            "position": 1,
+            "sku": "A02-B2-1.75-1000-SPL",
+            "variant_id": "A02-B2",
+            "quantity": 1,
+            "item_id": "i-1",
+        }
+    ]
+    return {**host.invoice, "status": "confirmed", "lines": stored}
+
+
+def test_a_confirm_with_no_answer_that_landed_ends_confirmed() -> None:
+    """Review minor (f): a failure with no HTTP status may hide a confirm that landed; the
+    run reads the invoice again and never confirms twice."""
+    lost = _failure(f"confirm invoice {INVOICE} failed: the agent did not answer in time")
+    host = _Host([COLOUR, TAKE, GIFT, {"confirm": True}], invoice_confirm=[lost])
+    host.replies["invoice_get"] = [host.invoice, _confirmed_invoice(host)]
+    out = host.run()
+    assert out["outcome"] == "confirmed" and out["reason"] is None
+    assert out["lines"][0]["item_id"] == "i-1"
+    assert host.names().count("invoice_get") == 2
+    assert len(host.args("invoice_confirm")) == 1
+
+
+def test_a_confirm_with_no_answer_that_did_not_land_leaves_a_draft() -> None:
+    lost = _failure(f"confirm invoice {INVOICE} failed: the agent did not answer in time")
+    host = _Host([COLOUR, TAKE, GIFT, {"confirm": True}], invoice_confirm=[lost])
+    host.replies["invoice_get"] = [host.invoice, host.invoice]
+    out = host.run()
+    assert out["outcome"] == "left_as_draft"
+    assert "did not answer" in out["reason"]
+    assert host.names().count("invoice_get") == 2
+    assert len(host.args("invoice_confirm")) == 1
 
 
 def test_a_supplier_mismatch_answered_no_ends_for_the_assistant() -> None:

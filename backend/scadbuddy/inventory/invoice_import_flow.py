@@ -4,9 +4,7 @@ The inventory component registers it at start through `flows/builtin.py` `ensure
 Its script reads the invoice's proposal (core's `invoice_proposal` tool, which writes
 nothing), claims the import for its run (`invoice_import_claim`), asks a person only where a
 choice exists (`prompt`), writes the draft's header and lines with `invoice_upsert`, and
-confirms after one confirm task. The page's "Import" starts it with a grant that admits one
-`invoice_confirm` of this invoice. A file no parser reads ends the run `assistant`, and the
-page then offers the assistant's import.
+confirms after one confirm task. A file no parser reads ends the run `assistant`.
 
 The script's pure functions (no host call) are top-level, so the tests run each one in
 Monty, the sandbox a flow runs in (`tests/flows/test_invoice_import_flow_sandbox.py`).
@@ -65,8 +63,8 @@ NEW_TYPE = "New type"
 ASK_SPOOLS_MAX = 20
 #: The most rows the confirm task's table holds (`tasks/widgets.py` `MAX_ROWS`).
 TABLE_ROWS_MAX = 50
-#: A money amount as a person types it: whole units, then at most 4 places.
-MONEY_PATTERN = "^[0-9]{1,8}([.][0-9]{1,4})?$"
+#: An amount above 0 as a person types it: whole units, then at most 4 places.
+MONEY_PATTERN = "^(?![0.]*$)[0-9]{1,8}([.][0-9]{1,4})?$"
 #: A colour as a person types it.
 HEX_PATTERN = "^#?[0-9A-Fa-f]{6}$"
 CONFIRM = {
@@ -276,25 +274,55 @@ def decide(lines, candidates):
             asks.append({"kind": "item", "position": position, "items": items})
         elif out.get("proposed_item") is None:
             asks.append({"kind": "part", "position": position, "description": out["description"]})
-        room = int(out.get("quantity") or 0)
-        adopted = []
-        offered = []
-        for row in found.get("adopt") or []:
-            ident = adopt_id(row)
-            if ident is None or row.get("invoice_line_id") is not None:
-                continue
-            if ident in adopted or ident in offered:
-                continue
-            if not row.get("costed") and not row.get("archived"):
-                if len(adopted) < room:
-                    adopted.append(ident)
-            else:
-                offered.append(ident)
-        out["adopt_ids"] = adopted
-        if offered and len(adopted) < room:
-            asks.append({"kind": "costed", "position": position, "spools": offered})
+        offered = adopt(out, found.get("adopt") or [])
+        # A line of more than one match asks about its costed stock after its item's answer.
+        if len(items) <= 1:
+            follow = costed_ask(out, position, offered)
+            if follow is not None:
+                asks.append(follow)
         decided.append(out)
     return decided, asks
+
+
+def adopt(line, rows):
+    """Set the line's `adopt_ids` from its candidate `rows`, and return the costed or archived
+    ones it may offer. Only stock of the line's own item, or stock of no item, counts: Go's
+    confirm refuses stock of another item. Unarchived uncosted stock is adopted in the rows'
+    order up to the line's quantity; stock on another invoice line is never offered."""
+    item = line.get("item_id")
+    room = int(line.get("quantity") or 0)
+    adopted = []
+    offered = []
+    for row in rows:
+        ident = adopt_id(row)
+        if ident is None or row.get("invoice_line_id") is not None:
+            continue
+        if row.get("item_id") is not None and row.get("item_id") != item:
+            continue
+        if ident in adopted or ident in offered:
+            continue
+        if not row.get("costed") and not row.get("archived"):
+            if len(adopted) < room:
+                adopted.append(ident)
+        else:
+            offered.append(ident)
+    line["adopt_ids"] = adopted
+    return offered
+
+
+def costed_ask(line, position, offered):
+    """The question about `offered` stock while the line has room, else None."""
+    if offered and len(line["adopt_ids"]) < int(line.get("quantity") or 0):
+        return {"kind": "costed", "position": position, "spools": offered}
+    return None
+
+
+def rows_at(candidates, position):
+    """The candidate stock of the line at `position`."""
+    for found in candidates:
+        if found["position"] == position:
+            return found.get("adopt") or []
+    return []
 
 
 def unique_labels(names):
@@ -330,11 +358,14 @@ def item_question(ask, names, line):
     return title, schema, context, labels
 
 
-def apply_item(line, ask, labels, answer):
+def apply_item(line, ask, labels, answer, rows):
+    """The picked item, or the proposed one for "New type"; then the line's stock again from
+    its candidate `rows`, and the costed question that follows, or None."""
     picked = answer.get("item")
     if picked in labels:
         line["item_id"] = ask["items"][labels.index(picked)]
         line["proposed_item"] = None
+    return costed_ask(line, ask["position"], adopt(line, rows))
 
 
 def part_kinds(kinds):
@@ -446,6 +477,17 @@ def spool_type_line(line):
     return line.get("item_id") is not None and filament_grams(line.get("sku")) is not None
 
 
+def spool_type_key(line):
+    """The spool type a $0 line's cost per kg belongs to, as Go's confirm groups them
+    (`store/zero_cost.go` `zeroCostValues`): its item, or its proposed type's code, upper
+    case and trimmed. None for a line of no spool type."""
+    if not spool_type_line(line):
+        return None
+    if line.get("item_id") is not None:
+        return "item:" + line["item_id"]
+    return "new:" + str(line["proposed_item"]["spool_type"].get("code") or "").strip().upper()
+
+
 def zero_cost(line):
     """Whether Go counts the line as $0 (`store/zero_cost.go` `zeroCostValues`): its total,
     subtotal plus tax, is 0, and it names an item or proposes one."""
@@ -487,18 +529,25 @@ def zero_cost_defaults(lines, exponent):
     return out
 
 
-def zero_cost_question(entry, line, exponent):
+def worth_pattern(exponent):
+    """An amount above 0 with no more places than the currency's minor units."""
+    if exponent <= 0:
+        return "^(?!0*$)[0-9]{1,8}$"
+    return "^(?![0.]*$)[0-9]{1,8}([.][0-9]{1," + str(exponent) + "})?$"
+
+
+def zero_cost_question(entry, line, exponent, known=None):
     """The question for a $0 line: what one pack is worth, and for a spool type's line its
-    cost per kg."""
+    cost per kg, unless an earlier line of its type gave it (`known`)."""
     worth = {
-        "type": "string", "title": "What one pack is worth", "pattern": MONEY_PATTERN,
+        "type": "string", "title": "What one pack is worth", "pattern": worth_pattern(exponent),
         "maxLength": 13,
     }
     if "offer_value_minor" in entry:
         worth["default"] = money_text(entry["offer_value_minor"], exponent)
     properties = {"worth": worth}
     required = ["worth"]
-    if spool_type_line(line):
+    if spool_type_line(line) and known is None:
         cost = {
             "type": "string", "title": "The type's cost per kg", "pattern": MONEY_PATTERN,
             "maxLength": 13,
@@ -512,16 +561,20 @@ def zero_cost_question(entry, line, exponent):
         "additionalProperties": False,
     }
     title = "Line " + str(entry["position"]) + " cost 0: what is it worth?"
-    context = [{"text": line["description"][:3000] + ". It stays 0 on the invoice and on its stock;"
-                " the worth becomes its offer's price."}]
-    return title, schema, context
+    text = line["description"][:3000] + ". It stays 0 on the invoice and on its stock;"
+    text += " the worth becomes its offer's price."
+    if spool_type_line(line) and known is not None:
+        text += " Its type's cost per kg is " + known + ", as an earlier line gave it."
+    return title, schema, [{"text": text}]
 
 
-def zero_cost_value(entry, line, answer, exponent):
+def zero_cost_value(entry, line, answer, exponent, known=None):
     worth = money_units(answer.get("worth") or "0", exponent)
     value = {"position": entry["position"], "offer_value_minor": worth}
-    if spool_type_line(line) and answer.get("cost_per_kg"):
-        value["type_cost_per_kg"] = answer["cost_per_kg"]
+    if spool_type_line(line):
+        cost = known if known is not None else answer.get("cost_per_kg")
+        if cost:
+            value["type_cost_per_kg"] = cost
     return value
 
 
@@ -747,6 +800,13 @@ async def main():
                 kinds_of[adopt_id(row)] = adopt_kind(row)
     names = {}
     part_kind_list = None
+    if [ask for ask in asks if ask["kind"] == "part"]:
+        listed = data(await tool("inventory_kind_list", {}))
+        part_kind_list = part_kinds(listed.get("kinds") or [])
+        if not part_kind_list:
+            # A part is stock or an asset of an item kind that is not filament; with none,
+            # its line could only be refused at the confirm.
+            return result("assistant", invoice_id, reason="no_item_kind")
     for ask in asks:
         line = lines[ask["position"] - 1]
         if ask["kind"] == "item":
@@ -757,11 +817,13 @@ async def main():
                     names[item_id] = item.get("name") or item_id
             shown = [names[i] for i in ask["items"]]
             title, schema, context, labels = item_question(ask, shown, line)
-            apply_item(line, ask, labels, await prompt(title, schema, context=context))
+            answer = await prompt(title, schema, context=context)
+            rows = rows_at(candidates.get("candidates") or [], ask["position"])
+            follow = apply_item(line, ask, labels, answer, rows)
+            if follow is not None:
+                title, schema, context = costed_question(follow, line, kinds_of)
+                apply_costed(line, follow, await prompt(title, schema, context=context))
         elif ask["kind"] == "part":
-            if part_kind_list is None:
-                listed = data(await tool("inventory_kind_list", {}))
-                part_kind_list = part_kinds(listed.get("kinds") or [])
             title, schema, context, labels = part_question(ask, part_kind_list)
             apply_part(line, part_kind_list, labels, await prompt(title, schema, context=context))
         else:
@@ -777,11 +839,17 @@ async def main():
     if exponent is None:
         exponent = 2
     zero = []
+    type_costs = {}
     for entry in zero_cost_defaults(lines, exponent):
         line = lines[entry["position"] - 1]
-        title, schema, context = zero_cost_question(entry, line, exponent)
+        key = spool_type_key(line)
+        known = type_costs.get(key) if key is not None else None
+        title, schema, context = zero_cost_question(entry, line, exponent, known)
         answer = await prompt(title, schema, context=context)
-        zero.append(zero_cost_value(entry, line, answer, exponent))
+        value = zero_cost_value(entry, line, answer, exponent, known)
+        if key is not None and "type_cost_per_kg" in value:
+            type_costs[key] = value["type_cost_per_kg"]
+        zero.append(value)
 
     number = fields.get("number") or invoice_id
     schema, context = summary(number, lines, proposed, names, zero)
@@ -794,6 +862,12 @@ async def main():
         args = {"invoice_id": invoice_id, "zero_cost": zero}
         done, failed_confirm = await settled(data(await tool("invoice_confirm", args)))
     except Exception as err:
+        if failure_status(err) is not None:
+            return result("left_as_draft", invoice_id, reason=str(err), lines=written)
+        # No answer: the confirm may have landed, so read the invoice rather than confirm again.
+        again = data(await tool("invoice_get", {"invoice_id": invoice_id}))
+        if again.get("status") == "confirmed":
+            return result("confirmed", invoice_id, lines=invoice_lines(again.get("lines") or []))
         return result("left_as_draft", invoice_id, reason=str(err), lines=written)
     if failed_confirm is not None:
         reason = problem_code(failed_confirm) or "refused"
