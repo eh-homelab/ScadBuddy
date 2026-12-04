@@ -62,7 +62,7 @@ export function LocationEditor({ place, kinds, nodes, parentPath, kindName, labe
   const capacityRef = useRef<HTMLInputElement>(null)
   const set = (change: Partial<Draft>) => setDraft((was) => ({ ...was, ...change }))
 
-  /** "Inside" follows the reloaded place while the person has not changed it, as every untouched field does (`conflictsOf`). */
+  /** "Inside" shows the reloaded place's parent while the person has not changed it; like every untouched field, it is not sent (`patchOf(opened, …)`). */
   const parentValue = opened && draft.parent_id === opened.parent_id ? (place?.parent_id ?? null) : draft.parent_id
   const current = place?.parent_id ? { id: place.parent_id, name: parentPath ?? 'Loading…' } : undefined
   const choices = parentChoices(nodes ?? [], place?.id ?? null, current)
