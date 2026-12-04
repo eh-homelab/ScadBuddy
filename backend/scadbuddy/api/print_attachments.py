@@ -35,7 +35,7 @@ from scadbuddy.api.operations import (
 from scadbuddy.api.print_history import PrintAttachment, attachment_view
 from scadbuddy.api.prints import ArchiveIdPath, require_linked_archive
 from scadbuddy.attachments.component import PrintAttachmentsDep
-from scadbuddy.bambuddy.attachments import Attachment
+from scadbuddy.bambuddy.attachments import UNSET, Attachment
 from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.component import ArchiveCacheDep
 from scadbuddy.core.problems import ApiError
@@ -209,13 +209,17 @@ async def caption_attachment(
     if "run_id" in sent and body.run_id is not None:
         async with client_for(store.load()) as client:
             await run_of(cache, client, archive_id, body.run_id)
-    changed: Attachment | None = None
-    if "caption" in sent or "run_id" not in sent:
-        changed = await attachments.set_caption(
-            archive_id, attachment_id, (body.caption or "").strip() or None
-        )
-    if "run_id" in sent:
-        changed = await attachments.set_run(archive_id, attachment_id, body.run_id)
+    # An empty body clears the caption.
+    changed = await attachments.edit(
+        archive_id,
+        attachment_id,
+        caption=(
+            (body.caption or "").strip() or None
+            if "caption" in sent or "run_id" not in sent
+            else UNSET
+        ),
+        run_id=body.run_id if "run_id" in sent else UNSET,
+    )
     if changed is None:
         raise _no_attachment(archive_id, attachment_id)
     return attachment_view(changed)

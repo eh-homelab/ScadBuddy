@@ -1009,6 +1009,35 @@ def test_a_patch_moves_an_attachment_to_another_of_the_print_s_runs_only(
     assert captioned.json()["run_id"] is None
 
 
+@respx.mock
+def test_a_patch_whose_run_write_fails_keeps_the_caption_too(
+    client: TestClient, model: str
+) -> None:
+    """#9642: a PATCH that sends a caption and a run writes both or neither."""
+    linked(client, model)
+    Bambuddy(media_exists=True)
+    _two_runs()
+    added = attach(client, "p.png", PNG, "Side view").json()
+    store = _state(client).components.get(PRINT_ATTACHMENTS)
+    with store._pool.connection() as conn:
+        conn.execute(
+            "CREATE FUNCTION refuse_run_9642() RETURNS trigger LANGUAGE plpgsql AS $$"
+            " BEGIN IF NEW.run_id IS DISTINCT FROM OLD.run_id THEN"
+            " RAISE EXCEPTION 'run write refused'; END IF; RETURN NEW; END $$"
+        )
+        conn.execute(
+            "CREATE TRIGGER refuse_run_9642 BEFORE UPDATE ON print_attachments"
+            " FOR EACH ROW EXECUTE FUNCTION refuse_run_9642()"
+        )
+
+    with pytest.raises(Exception, match="run write refused"):
+        client.patch(f"{URL}/{added['id']}", json={"caption": "Top", "run_id": 363})
+
+    [kept] = asyncio.run(store.for_archive(35))
+    assert kept.caption == "Side view"
+    assert kept.run_id == added["run_id"]
+
+
 def _unassigned(client: TestClient) -> int:
     """An attachment of print 35 as a row made before runs is, made now: its id."""
     store = _state(client).components.get(PRINT_ATTACHMENTS)

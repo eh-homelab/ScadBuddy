@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from typing import IO, Literal
 
 from fastapi import status
-from psycopg import Connection
+from psycopg import Connection, sql
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
@@ -50,6 +50,13 @@ MAX_ATTACHMENTS = 100
 #: The first key of ``pg_advisory_xact_lock(int, int)`` that serialises one print's
 #: attachment inserts ("SBPA"), so concurrent uploads cannot pass the cap together.
 ATTACHMENT_LOCK_CLASS = 0x5342_5041
+
+
+class Unset:
+    """A field `AttachmentStore.edit` leaves as it is."""
+
+
+UNSET = Unset()
 
 
 class TooManyAttachmentsError(Exception):
@@ -150,15 +157,17 @@ class AttachmentStore:
             return {}
         return await asyncio.to_thread(self._counts, archive_ids)
 
-    async def set_caption(
-        self, archive_id: int, attachment_id: int, caption: str | None
+    async def edit(
+        self,
+        archive_id: int,
+        attachment_id: int,
+        *,
+        caption: str | Unset | None = UNSET,
+        run_id: int | Unset | None = UNSET,
     ) -> Attachment | None:
-        return await asyncio.to_thread(self._set_caption, archive_id, attachment_id, caption)
-
-    async def set_run(
-        self, archive_id: int, attachment_id: int, run_id: int | None
-    ) -> Attachment | None:
-        return await asyncio.to_thread(self._set_run, archive_id, attachment_id, run_id)
+        """Write the fields given, in one ``UPDATE``: a PATCH that sends both changes
+        both or neither (#9642). A run given settles the row."""
+        return await asyncio.to_thread(self._edit, archive_id, attachment_id, caption, run_id)
 
     async def assign_runs(self, archive_id: int, runs: dict[int, int]) -> None:
         """Give each attachment of ``runs`` (by id) its run, only while it is not settled:
@@ -258,26 +267,28 @@ class AttachmentStore:
             ).fetchall()
         return {int(row["archive_id"]): int(row["n"]) for row in rows}
 
-    def _set_caption(
-        self, archive_id: int, attachment_id: int, caption: str | None
+    def _edit(
+        self,
+        archive_id: int,
+        attachment_id: int,
+        caption: str | Unset | None,
+        run_id: int | Unset | None,
     ) -> Attachment | None:
+        sets: list[sql.Composable] = []
+        values: list[object] = []
+        if not isinstance(caption, Unset):
+            sets.append(sql.SQL("caption = %s"))
+            values.append(caption)
+        if not isinstance(run_id, Unset):
+            sets.append(sql.SQL("run_id = %s, run_settled = true"))
+            values.append(run_id)
+        if not sets:
+            return self._get(archive_id, attachment_id)
+        query = sql.SQL(
+            "UPDATE print_attachments SET {} WHERE archive_id = %s AND id = %s RETURNING *"
+        ).format(sql.SQL(", ").join(sets))
         with self._pool.connection() as conn:
-            row = conn.execute(
-                "UPDATE print_attachments SET caption = %s"
-                " WHERE archive_id = %s AND id = %s RETURNING *",
-                (caption, archive_id, attachment_id),
-            ).fetchone()
-        return Attachment.model_validate(dict(row)) if row is not None else None
-
-    def _set_run(
-        self, archive_id: int, attachment_id: int, run_id: int | None
-    ) -> Attachment | None:
-        with self._pool.connection() as conn:
-            row = conn.execute(
-                "UPDATE print_attachments SET run_id = %s, run_settled = true"
-                " WHERE archive_id = %s AND id = %s RETURNING *",
-                (run_id, archive_id, attachment_id),
-            ).fetchone()
+            row = conn.execute(query, (*values, archive_id, attachment_id)).fetchone()
         return Attachment.model_validate(dict(row)) if row is not None else None
 
     def _assign_runs(self, archive_id: int, runs: dict[int, int]) -> None:

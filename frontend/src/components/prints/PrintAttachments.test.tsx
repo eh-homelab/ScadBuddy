@@ -379,6 +379,31 @@ describe('a print printed more than once: each run with its own photos (#9558)',
     sent.mockRestore()
   })
 
+  it('moves a photo to another run, then to no run, from its run picker (#9642)', async () => {
+    const moved = vi.spyOn(api, 'movePrintAttachment')
+    const { user } = render()
+    const section = await attachments()
+    await user.upload(within(section).getByLabelText('Choose files'), photo())
+    const second = await within(section).findByRole('list', { name: 'Photos and videos of run 2' })
+    const item = await within(second).findByRole('listitem', { name: 'desk.png' })
+
+    await user.click(within(item).getByRole('combobox', { name: 'Run of desk.png' }))
+    await user.click(await screen.findByRole('option', { name: /^Run 1/ }))
+    await waitFor(() => expect(moved).toHaveBeenCalledTimes(1))
+    const id = moved.mock.calls[0]![1]
+    expect(moved.mock.calls[0]).toEqual([35, id, 71])
+    const first = await within(section).findByRole('list', { name: 'Photos and videos of run 1' })
+    const there = await within(first).findByRole('listitem', { name: 'desk.png' })
+
+    await user.click(within(there).getByRole('combobox', { name: 'Run of desk.png' }))
+    await user.click(await screen.findByRole('option', { name: 'Not assigned to a run' }))
+    await waitFor(() => expect(moved).toHaveBeenCalledTimes(2))
+    expect(moved.mock.calls[1]).toEqual([35, id, null])
+    const loose = await within(section).findByRole('list', { name: 'Photos and videos not assigned to a run' })
+    expect(await within(loose).findByRole('listitem', { name: 'desk.png' })).toBeInTheDocument()
+    moved.mockRestore()
+  })
+
   it('looks as before for a print with one run: one list and no run picker', async () => {
     const only = done.outcome.runs.at(-1)!
     withAttachments([shot(1, 'second.png', only.id)], [only])
