@@ -1,8 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { ChevronRightIcon } from 'lucide-react'
-import { api } from '../api/client'
 import type { Diagnostic, Job } from '../api/types'
-import { useAsync } from '../lib/useAsync'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 
 const SETTLED: ReadonlySet<Job['status']> = new Set(['done', 'failed', 'cancelled'])
@@ -21,15 +19,15 @@ const MARK: Record<Diagnostic['severity'], string> = {
   trace: 'border-transparent pl-6 text-muted-foreground',
 }
 
+type RenderJob = Pick<Job, 'id' | 'status' | 'diagnostics' | 'diagnostics_dropped'>
+
 /**
- * #8186 — OpenSCAD's warnings and errors from the page's own render that did not finish
- * done (`GET /models/{slug}/diagnostics`), as one folded line under the preview. It reads
- * once each time `job` settles and keeps the last answer while the next render runs. It
- * shows only an answer for that settled job: the route answers the model's newest finished
- * render by `finished_at`, and a render reused from cache keeps its first `finished_at`, so
- * the answer can be another render's. It shows nothing for a done render, whose warnings
- * the preview lists itself, when the render reported no warning or error, and when the read
- * fails.
+ * #8186 — OpenSCAD's warnings and errors from the page's own failed render, as one folded
+ * line under the preview. They come from the page's job, not from the model's latest render
+ * (`GET /models/{slug}/diagnostics`), which can be another tab's render (#9695). It keeps the
+ * last settled job's while the next render runs. It shows nothing for a done render, whose
+ * warnings the preview lists itself, for a cancelled one, and when the render reported no
+ * warning or error.
  */
 export function RenderDiagnostics({
   slug,
@@ -38,25 +36,24 @@ export function RenderDiagnostics({
   className = '',
 }: {
   slug: string
-  /** The page's render: each one that settles is read for. */
-  job: Pick<Job, 'id' | 'status'> | undefined
+  /** The page's render: each one that settles replaces the last. */
+  job: RenderJob | undefined
   /** Where to fix them: the source editor. */
   sourceLink?: ReactNode
   className?: string
 }) {
-  const [settled, setSettled] = useState<{ slug: string; id: string }>()
-  if (job && SETTLED.has(job.status) && (settled?.id !== job.id || settled.slug !== slug)) {
-    setSettled({ slug, id: job.id })
+  const [settled, setSettled] = useState<{ slug: string; job: RenderJob }>()
+  if (
+    job &&
+    SETTLED.has(job.status) &&
+    (settled?.job.id !== job.id || settled.job.status !== job.status || settled.slug !== slug)
+  ) {
+    setSettled({ slug, job })
   }
-  const readFor = settled?.slug === slug ? settled.id : undefined
-  const read = useAsync(
-    () => (readFor === undefined ? Promise.resolve(undefined) : api.getModelDiagnostics(slug)),
-    [slug, readFor],
-  )
   const [open, setOpen] = useState(false)
 
-  const report = read.error ? undefined : read.data
-  if (!report || report.job_id !== readFor || report.status === 'done') return null
+  const report = settled?.slug === slug ? settled.job : undefined
+  if (report?.status !== 'failed') return null
   const diagnostics = report.diagnostics ?? []
   const errors = diagnostics.filter((d) => d.severity === 'error').length
   const warnings = diagnostics.filter((d) => d.severity === 'warning').length
