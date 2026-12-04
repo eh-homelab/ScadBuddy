@@ -266,7 +266,7 @@ export function LocationsTab() {
     if (draft.id && !was) {
       // The list was reloaded without this place (an archived one): a post would add a copy.
       setDraft(null)
-      setError('That place is no longer in the list. Show archived places to change it.')
+      setError('That place is no longer in the list. Choose Archived or All under Status to change it.')
       return
     }
     if (!draft.kind_id) {
