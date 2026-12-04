@@ -478,7 +478,13 @@ same way, `vite.config.ts`).
   Codes and labels (#6955): `/x/:code` (`pages/CodePage.tsx`) asks `GET /api/v1/codes/{code}` and opens
   the spool, place or item kind (`codeTarget`, `inventoryPaths.kind`), and sends a 404 text with no code shape to `lib/scanSearch.ts` `scanSearchPath` (#8372); `filament/locations/:id` (`pages/filament/LocationPage.tsx`) is a place's page, with its files and links (entity `location:<id>`, #6950). The
   Locations tab's name opens that page, its count badge opens the spools filter, and "Print printer
-  labels" opens the labels page with `?printers=`. The labels page also takes `?locations=<id>,<id>`
+  labels" opens the labels page with `?printers=`. The Locations tab's filters (#9828,
+  `components/filament/locationsQuery.ts`, in the URL as `q`, `kind`, `inside`, `printer` and `status`; `archived=true` reads as `all`)
+  are a `ScanQueryBox` (free text over the name, the label and the whole code; `kind:`, `inside:` at any depth, `is:printer`, `not:printer`)
+  and the Spools tab's Status group, over the loaded tree; a parent the filters hide stays greyed for its matches' path
+  (`LocationTree` `PathOnly`). Each shown place has a checkbox, "Select all shown" picks only the shown ones, and a filter
+  change keeps the selection; `PlaceLabelsBar` counts it and links "Print labels" to `filamentLinks.locationLabels` in the
+  tree's order, the first `MAX_LABELS` past the limit (`labelIds`). Tests `LocationsTab.labels.test.tsx`. The labels page also takes `?locations=<id>,<id>`
   (`CodeLabel`; a place that cannot be read is named and the rest are drawn; `?types=`, `?items=` and `?kinds=` draw spool type, item and kind labels the same way, #7169;
   `labelSheet.ts` `httpsOrigin`, `labelBase` and `locationPayload`: the QR of every code label is
   `<base>/x/<code>`, and a payload over 84 bytes is refused with an alert). The printer mode and the
