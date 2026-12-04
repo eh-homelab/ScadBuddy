@@ -1758,7 +1758,7 @@ export function PrintPicker({
           : undefined),
     [batch, handSeed, againSeed],
   )
-  const { askPrinter, changeNozzles, changeQuality, setBedType, setPlate, setPartSettings, setSeededParts } = picker
+  const { askPrinter, changeNozzles, changeQuality, setBedType, setSides, setPlate, setPartSettings, setSeededParts } = picker
   const restoreProfiles = filamentProfiles.restore
   useEffect(() => {
     const seed = seeded?.seed
@@ -1820,6 +1820,9 @@ export function PrintPicker({
       // #9520: a quote recorded with no bed type was sliced on the default plate.
       if (handSeed) setBedType(String(dumpedChoices(seedChoices).bed_type))
       else if (againSeed && seedChoices.bed_type) setBedType(seedChoices.bed_type)
+      // #9740: Print again prints each slot on the side the print chose by hand, as the
+      // agent's print_again does; Simple names them (`simple-hand-sides`).
+      if (!handSeed && againSeed && Object.keys(seedChoices.sides ?? {}).length > 0) setSides(seedChoices.sides ?? {})
     }
     // #9480: a partial seed (Print again's) sets only what it names; the rest keeps the
     // dialog's own choice, as another step's seed does.
@@ -1875,6 +1878,7 @@ export function PrintPicker({
     handSeed,
     againSeed,
     setBedType,
+    setSides,
     setPlan,
     setForceColourMatch,
     setPlate,
@@ -2999,6 +3003,16 @@ export function PrintPicker({
                           : `This print leaves out filament settings you chose before, because Bambuddy's slicer takes none: ${filamentSettingsText(shownFilament)}. Switch on Advanced to remove them.`}
                       </p>
                     )
+                  )}
+                  {/* #9740 — Simple sets no side, but never hides sides chosen by hand that
+                      it sends (Print again's recorded ones). */}
+                  {!handing && !picker.advanced && !sliced && handSides > 0 && (
+                    <p className="text-xs text-muted-foreground" data-testid="simple-hand-sides">
+                      {`This print keeps the nozzle sides chosen before: ${Object.entries(selection.sides)
+                        .sort(([a], [b]) => Number(a) - Number(b))
+                        .map(([slot, side]) => `slot ${slot} ${side === 'L' ? 'left' : 'right'}`)
+                        .join(', ')}. Switch on Advanced to change them.`}
+                    </p>
                   )}
                   {!handing && !picker.advanced && (
                     <PrintOptionsDisclosure

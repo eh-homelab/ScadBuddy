@@ -11,7 +11,8 @@
 // so sending again is safe. Files all in core are kept across a restart in Options.DoneFile,
 // and what the uploader keeps of a file or session no longer listed is dropped (#8730). A
 // session waits until core has its row (Options.Known), and a live file core refused for good
-// waits until it changes. Uploads are off by default: Enabled reads core's setting at start, and Run stops for the run
+// waits until it changes. An ended session whose uploads core's retention deleted is not sent
+// again (swept.go, #9617). Uploads are off by default: Enabled reads core's setting at start, and Run stops for the run
 // at core's 409 uploads-off.
 package upload
 
@@ -127,6 +128,10 @@ type Uploader struct {
 	refusedLive map[string]stamp
 	// held is each session core holds a file of: core has its row.
 	held map[string]bool
+	// swept is each session core's retention swept, as last read at sweptAt (swept.go): none
+	// of its files is sent while it has ended.
+	swept   map[string]bool
+	sweptAt time.Time
 	// calm is when the backfill may write to core again after a slow or overloaded answer
 	// (see answered); overload is the pause after the last 5xx or 429 in a row.
 	calm     time.Time
@@ -284,6 +289,7 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 			return fmt.Errorf("reading core's upload states: %w", err)
 		}
 	}
+	u.readSwept(ctx)
 	files = append([]discover.File(nil), files...)
 	for i := range files {
 		files[i].SessionID = u.holder(files[i])
@@ -303,6 +309,9 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		}
 		if at, ok := u.unknown[f.SessionID]; ok && u.now().Sub(at) < unknownWait {
 			continue
+		}
+		if !f.Live && u.swept[f.SessionID] {
+			continue // core's retention deleted its uploads (#9617)
 		}
 		if u.o.Known != nil && !u.held[f.SessionID] && !u.o.Known(f.SessionID) {
 			continue // core has no row of it yet: the reporter sends it first

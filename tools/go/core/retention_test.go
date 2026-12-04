@@ -113,6 +113,54 @@ func TestTheFleetTextExpiryRunsOnTemporal(t *testing.T) {
 	}
 }
 
+// TestTheFleetUploadRetentionRunsOnTemporal starts a Temporal dev server and core with the area
+// fleet-files (#9617): core makes the retention Schedule, which runs once at once, and its fleet
+// worker deletes an ended session's uploads older than the default 30 days.
+func TestTheFleetUploadRetentionRunsOnTemporal(t *testing.T) {
+	cli := temporalCLI(t)
+	setWorkerRetry(t, 100*time.Millisecond)
+	pool := testdb.New(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `WITH m AS (INSERT INTO fleet_machines (id, proof_name, hostname, os, os_user, service_version)
+		VALUES (repeat('a', 64), 'laptop', 'laptop', 'linux', 'me', '1') RETURNING id),
+	o AS (INSERT INTO fleet_session_owners (session_id, principal) VALUES (gen_random_uuid(), 'user:i#me') RETURNING session_id),
+	h AS (INSERT INTO fleet_session_hosts (session_id, machine_id, config_dir, live)
+		SELECT o.session_id, m.id, '/home/me/.claude', false FROM o, m RETURNING session_id, machine_id)
+	INSERT INTO fleet_session_files (session_id, machine_id, path, kind, media_type, updated_at)
+		SELECT session_id, machine_id, 'transcript.jsonl', 'transcript', 'application/x-ndjson', now() - interval '40 days'
+		FROM h`); err != nil {
+		t.Fatal(err)
+	}
+	kek := filepath.Join(t.TempDir(), "kek")
+	if err := os.WriteFile(kek, []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	temporalAddress, c := startTemporal(t, cli)
+	runCore(t, map[string]string{
+		"SCADBUDDY_CORE_UPSTREAM":             "http://127.0.0.1:1",
+		"SCADBUDDY_DATABASE_URL":              pool.Config().ConnString(),
+		"SCADBUDDY_CORE_LISTEN":               freeAddress(t),
+		"SCADBUDDY_CORE_AREAS":                "fleet-files",
+		seal.Variable:                         kek,
+		"SCADBUDDY_TEMPORAL_ADDRESS":          temporalAddress,
+		"SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET": "fleet-test",
+	})
+
+	waitForNone(t, pool, `SELECT count(*) FROM fleet_session_files`)
+	d, err := c.ScheduleClient().GetHandle(ctx, fleet.RetentionScheduleID("fleet-test")).Describe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if every := d.Schedule.Spec.Intervals[0].Every; every != fleet.RetentionEvery {
+		t.Errorf("every %v", every)
+	}
+	// A second start brings the Schedule to the build's spec and stops with no error.
+	if err := fleet.EnsureRetentionSchedule(ctx, c, "fleet-test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // temporalCLI is the temporal CLI's path; the test skips without it, except in CI.
 func temporalCLI(t *testing.T) string {
 	t.Helper()

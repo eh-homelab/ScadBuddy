@@ -241,7 +241,8 @@ interface ChannelView {
  * The Chat's reads. A refresh reads the channels and the newest page of the channel shown, and
  * lays that page over the messages already read; "Show older messages" reads the page below
  * the oldest, and lays it under them only while that oldest is still the first one shown. A
- * refresh aborts the refresh before it. A failed read keeps what is on screen. An unmount aborts
+ * refresh aborts the refresh before it, and a newest-page read (a refresh's or a channel pick's)
+ * aborts the newest-page read before it. A failed read keeps what is on screen. An unmount aborts
  * every read, and an answer that comes after it lays no messages: a read must not outlive the page.
  */
 function useChat(readAt: number | undefined) {
@@ -256,6 +257,7 @@ function useChat(readAt: number | undefined) {
     viewsRef.current = views
   }, [views])
   const refreshing = useRef<AbortController | null>(null)
+  const readingNewest = useRef<AbortController | null>(null)
   // The reads of this mount: aborted when it unmounts. A read keeps the signal it started with,
   // so a StrictMode remount gives new reads a new controller and the old answers stay dropped.
   // Made on the first read that comes before the effect, never on each render.
@@ -302,6 +304,17 @@ function useChat(readAt: number | undefined) {
     [patch, started, ended],
   )
 
+  // Only the last newest-page read lays its page: a pick and a refresh can read the same channel.
+  const readNewestOnly = useCallback(
+    (name: string, signal: AbortSignal) => {
+      readingNewest.current?.abort()
+      const controller = new AbortController()
+      readingNewest.current = controller
+      void readNewest(name, AbortSignal.any([signal, controller.signal]))
+    },
+    [readNewest],
+  )
+
   const refresh = useCallback(async () => {
     refreshing.current?.abort()
     const controller = new AbortController()
@@ -318,13 +331,13 @@ function useChat(readAt: number | undefined) {
         selectedRef.current = shown
         setSelected(shown)
       }
-      if (shown !== null) void readNewest(shown, signal)
+      if (shown !== null) readNewestOnly(shown, signal)
     } catch (cause) {
       if (signal.aborted) return
       if (cause instanceof FleetAbsentError) setAbsent(true)
       else setChannelsError(cause instanceof Error ? cause : new Error(String(cause)))
     }
-  }, [readNewest, lifeSignal])
+  }, [readNewestOnly, lifeSignal])
 
   useEffect(() => {
     void refresh()
@@ -340,9 +353,9 @@ function useChat(readAt: number | undefined) {
     (name: string) => {
       selectedRef.current = name
       setSelected(name)
-      void readNewest(name, lifeSignal())
+      readNewestOnly(name, lifeSignal())
     },
-    [readNewest, lifeSignal],
+    [readNewestOnly, lifeSignal],
   )
 
   const older = useCallback(() => {

@@ -1,0 +1,6 @@
+{
+ "source": "#9734: inventory.Cost's refusal of a query that names no spool. tools/go/core/internal/costing/refusal_vectors_test.go holds Go's ErrNoSpools to no_spools; backend/tests/orders/test_price_book_activity.py holds backend/scadbuddy/orders/price_book_activity.py OLD_CORE_REFUSAL to old_core_no_spools.",
+ "no_spools": "query 0: costing: a query names no spool or type",
+ "old_core_no_spools": "query 0: costing: a query names no spool",
+ "old_core_source": "costing.ErrNoSpools before type queries: tools/go/core/internal/costing/costing.go at 33590c737 (#9429); b438fb4fe (#9543) reworded it"
+}

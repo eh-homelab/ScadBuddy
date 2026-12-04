@@ -17,6 +17,7 @@ import respx
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
+from temporalio.client import WorkflowHandle
 from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -34,6 +35,7 @@ from scadbuddy.bambuddy.print_run import (
     _named_printer,
 )
 from scadbuddy.bambuddy.runs import PrintRunError, PrintRunStore
+from scadbuddy.batches import queue
 from scadbuddy.batches.component import PRINT_BATCHES
 from scadbuddy.batches.queue import (
     FILE_ACTIVITY,
@@ -41,6 +43,7 @@ from scadbuddy.batches.queue import (
     INVALID_INPUT,
     PLAN_ACTIVITY,
     queue_state,
+    start_queue,
 )
 from scadbuddy.batches.store import (
     BatchChoice,
@@ -806,22 +809,60 @@ def test_a_batch_whose_queue_all_temporal_cannot_describe_is_kept(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#9573: when Temporal does not answer, the batch's Queue all may still run, so the
-    delete is refused and the read says it is queueing, so the dialog keeps following."""
+    delete is refused and the read says it is queueing, so the dialog keeps following.
+    The real ``queue_state`` reads a describe that hangs past its bound (#9737)."""
     batch = new_batch(client, 104)
-    real = queue_state
+    monkeypatch.setattr(queue, "READ_TIMEOUT_S", 0.3)
+    real = WorkflowHandle.describe
 
-    async def unknown(*_: Any) -> None:
-        return None
+    async def hangs(*_: Any, **__: Any) -> Any:
+        await asyncio.Event().wait()
 
-    monkeypatch.setattr(print_batches, "queue_state", unknown)
+    monkeypatch.setattr(WorkflowHandle, "describe", hangs)
 
     refused = client.delete(f"{BATCHES}/{batch['id']}")
 
     assert refused.status_code == 409, refused.text
     assert refused.json()["type"] == print_batches.QUEUE_UNKNOWN_PROBLEM
     assert client.get(f"{BATCHES}/{batch['id']}").json()["queueing"] is True
-    monkeypatch.setattr(print_batches, "queue_state", real)
+    monkeypatch.setattr(WorkflowHandle, "describe", real)
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+
+
+def test_a_queue_all_sent_during_a_deletes_check_starts_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9737: a Queue all that lands after the delete has read Temporal, and before it
+    deletes, waits for the delete, then finds no batch: no workflow starts on a batch
+    that is gone."""
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    starts: list[str] = []
+    real_start = start_queue
+
+    async def counted(_client: Any, batch_id: str, **rest: Any) -> None:
+        starts.append(batch_id)
+        await real_start(_client, batch_id, **rest)
+
+    monkeypatch.setattr(print_batches, "start_queue", counted)
+    answers: list[httpx.Response] = []
+    sender = threading.Thread(
+        target=lambda: answers.append(client.post(f"{BATCHES}/{batch['id']}/queue"))
+    )
+
+    async def then_queue_all(*args: Any) -> bool | None:
+        state = await queue_state(*args)
+        sender.start()
+        # Long enough for the Queue all to start, were it not held back.
+        await asyncio.to_thread(sender.join, 2.0)
+        return state
+
+    monkeypatch.setattr(print_batches, "queue_state", then_queue_all)
+
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+    sender.join(QUEUE_WAIT_S)
+    assert [answer.status_code for answer in answers] == [404], [a.text for a in answers]
+    assert starts == []
 
 
 async def test_the_pending_batches_are_read_together(

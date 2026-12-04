@@ -193,9 +193,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	fleetLoginsArea := namesArea(areas, secrets.FleetLoginsArea)
 	// A person's continue (#9633) is a Temporal workflow per target on the fleet worker.
 	fleetArea := namesArea(areas, "fleet")
+	// The retention of fleet uploads (#9617) is a Temporal activity on the fleet worker: with
+	// the area fleet-files and Temporal's address, core keeps its Schedule.
+	fleetFilesArea := namesArea(areas, fleet.FilesArea)
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
-		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea) &&
+		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea || fleetFilesArea) &&
 			env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
@@ -374,15 +377,36 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	}
 	// The fleet worker registers both of the queue's workflows whichever fleet area is named,
 	// so a workflow task never lands on a replica that lacks its type.
-	if (fleetLoginsArea || fleetArea) && temporal != nil {
+	if (fleetLoginsArea || fleetArea || fleetFilesArea) && temporal != nil {
 		expiry := &fleet.TextExpiry{Pool: pool}
 		continues := &fleet.Continues{Pool: pool}
+		retention := &fleet.Retention{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel), Meter: tel.Meter()}
 		stopWorkers = append(stopWorkers, startWorker(ctx, "fleet", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FleetQueue, worker.Options{})
 			fleet.RegisterTextExpiry(w, expiry)
 			fleet.RegisterContinue(w, continues)
+			fleet.RegisterRetention(w, retention)
 			return w
 		}))
+	}
+	if fleetFilesArea && temporal != nil {
+		slog.Info("the fleet uploads' retention runs on a Schedule",
+			"every", fleet.RetentionEvery.String(), "queue", temporal.FleetQueue)
+		// As the devices Schedule's keeper: the drain waits for it.
+		scheduled := make(chan struct{})
+		go func() {
+			defer close(scheduled)
+			fleet.KeepRetentionSchedule(ctx, temporalClient, temporal.FleetQueue, 30*time.Second)
+		}()
+		stopWorkers = append(stopWorkers, func(drain context.Context) {
+			select {
+			case <-scheduled:
+			case <-drain.Done():
+			}
+		})
+	} else if fleetFilesArea {
+		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the fleet uploads' retention does not run, " +
+			"so the fleet's transcripts and session files are never deleted")
 	}
 	if fleetLoginsArea && temporal != nil {
 		slog.Info("the expired tmux sends' texts are cleared on a Schedule",
@@ -888,6 +912,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			transcriptsMounted = true
 			tr := &fleet.Files{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel)}
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, tr.Writes()...)
+			// The sessions the uploads' retention swept, which fleetd does not send again (#9617).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.SweptRoutes(pool)...)
 			for _, p := range tr.Public() {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true

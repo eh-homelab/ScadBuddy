@@ -182,7 +182,7 @@ it('drops an older page that lands after a refresh replaced the view (#9541)', a
   await user.click(screen.getByRole('button', { name: 'Show older messages' }))
 
   // More than one page arrives, so the refresh's newest page replaces the view.
-  for (let n = 1; n <= MESSAGES_PAGE + 1; n++) postChatMessage('agent-fleet', 'c8b24e1d', `Burst ${n}.`)
+  const burst = Array.from({ length: MESSAGES_PAGE + 1 }, (_, index) => postChatMessage('agent-fleet', 'c8b24e1d', `Burst ${index + 1}.`))
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
   const shown = await messages('agent-fleet')
   await waitFor(() => expect(within(shown).getAllByRole('listitem').at(-1)).toHaveTextContent(`Burst ${MESSAGES_PAGE + 1}.`))
@@ -193,6 +193,22 @@ it('drops an older page that lands after a refresh replaced the view (#9541)', a
   expect(items).toHaveLength(MESSAGES_PAGE)
   expect(items[0]).toHaveTextContent('Burst 2.')
   expect(screen.queryByText(/^Status \d+:/)).not.toBeInTheDocument()
+
+  // The next "Show older messages" reads back from the oldest message the refresh shows.
+  const befores: (string | null)[] = []
+  server.use(
+    http.get('/fleet/api/messages', ({ request }) => {
+      befores.push(new URL(request.url).searchParams.get('before'))
+      return undefined
+    }),
+  )
+  await user.click(screen.getByRole('button', { name: 'Show older messages' }))
+  await waitFor(() => expect(within(screen.getByRole('list', { name: 'Messages in agent-fleet, oldest first' })).getAllByRole('listitem')).toHaveLength(2 * MESSAGES_PAGE))
+  expect(befores).toEqual([String(burst[1]!.seq)])
+  const paged = within(screen.getByRole('list', { name: 'Messages in agent-fleet, oldest first' })).getAllByRole('listitem')
+  expect(paged[MESSAGES_PAGE - 1]).toHaveTextContent('Burst 1.')
+  expect(paged[MESSAGES_PAGE]).toHaveTextContent('Burst 2.')
+  expect(paged[0]).toHaveTextContent(/Status \d+:/)
 })
 
 it('keeps an older read busy when a refresh finishes first (#9541)', async () => {
@@ -235,4 +251,31 @@ it('aborts a refresh read when the next refresh starts (#9541)', async () => {
   await waitFor(() => expect(signals).toHaveLength(2))
   await waitFor(() => expect(signals[0]!.aborted).toBe(true))
   expect(signals[1]!.aborted).toBe(false)
+})
+
+it('drops a channel pick\'s newest page when a refresh reads after it (#9728)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const list = await channelList()
+  await messages('agent-fleet')
+  // The pick's read is held, then answers a page the refresh after it has already replaced.
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  let first = true
+  server.use(
+    http.get('/fleet/api/messages', async ({ request }) => {
+      if (new URL(request.url).searchParams.has('before') || !first) return undefined
+      first = false
+      await held
+      return HttpResponse.json({ messages: [{ seq: 1000, from: 'c8b24e1d', channel: 'agent-fleet', text: 'A stale answer.', sent_at: new Date().toISOString() }], more: false })
+    }),
+  )
+  await user.click(within(list).getByRole('button', { name: /^agent-fleet/ }))
+  postChatMessage('agent-fleet', 'c8b24e1d', 'A new message.')
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText('A new message.')).toBeInTheDocument()
+
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(screen.queryByText('A stale answer.')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Show older messages' })).toBeEnabled()
 })

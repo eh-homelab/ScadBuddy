@@ -7,7 +7,7 @@ import { REQUOTE_HINT } from './PrintItem'
 import { quotedSeed } from './quotedSeed'
 import { resetMockState } from '../../mocks/handlers'
 import { verifiedFixDiagnostic } from '../../mocks/analyzers'
-import { setMockAnalyzerDiagnostics } from '../../mocks/features/analyzers'
+import { setMockAnalyzerDiagnostics, storedDecisions } from '../../mocks/features/analyzers'
 import { acceptTimelapseFix } from '../../test/analyzerFix'
 import { ITEM_APPROVED, ITEM_DRAFT, ORDER_ACCEPTED, ORDER_DRAFT, OUTPUT_REAGAN, state } from '../../mocks/features/orders/state'
 import { OrderPage } from '../../pages/OrderPage'
@@ -246,6 +246,44 @@ describe('PrintItem', () => {
       await waitFor(() => expect(state.items.find((i) => i.id === ITEM_APPROVED)!.status).toBe('queued'))
     })
   }
+
+  // #9718 — Checks' list depends on the analysis request: a stored fix scoped to another
+  // printer applies once the person picks it. That is a change the person made, so Print
+  // sends Checks' new list and says the quote lacks it, as for a fix accepted by hand.
+  it("sends Checks' list when a printer change applies a stored fix, and says the quote lacks it", async () => {
+    setMockAnalyzerDiagnostics([verifiedFixDiagnostic])
+    setQuotedFixes(null)
+    const other = choicesView.printers![1]!
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    // An earlier dialog stored the fix; it is scoped to the other printer, so it does not
+    // apply on the printer this dialog opens on.
+    await user.click(await screen.findByTestId('print-item'))
+    const first = await screen.findByRole('dialog', { name: 'Print the line item' })
+    await waitFor(() => expect(within(first).getByTestId('run-item-print')).toBeEnabled())
+    const decision = await acceptTimelapseFix(user, first)
+    await user.click(within(first).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Print the line item' })).toBeNull())
+    storedDecisions().find((row) => row.id === decision)!.scope = { kind: 'printer', key: `id:${other.id}` }
+
+    const printed = vi.spyOn(api, 'printItem')
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    await waitFor(() => expect(within(dialog).getByTestId('run-item-print')).toBeEnabled())
+    // The finding is open on this printer: Checks holds no accepted fix.
+    const row = await within(dialog).findByTestId('diagnostic-SB9901')
+    expect(within(row).getByRole('button', { name: 'Preview fix: Record a timelapse' })).toBeInTheDocument()
+    expect(within(dialog).queryByTestId('fixes-unquoted')).toBeNull()
+
+    await choose(user, within(dialog).getByRole('combobox', { name: 'Printer' }), new RegExp(`^${other.name}`))
+    expect(await within(dialog).findByTestId('fixes-unquoted')).toHaveTextContent(
+      "The accepted changes in Checks are not the accepted quote’s, so the print would be refused.",
+    )
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalled())
+    expect(printed.mock.calls[0]![2].accepted_fixes).toEqual([decision])
+  })
 
   it('sends the fixes the person accepts in a quote without fixes, and says the quote lacks them', async () => {
     setMockAnalyzerDiagnostics([verifiedFixDiagnostic])

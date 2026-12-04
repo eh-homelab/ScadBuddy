@@ -71,6 +71,18 @@ async def test_a_queue_that_temporal_cannot_describe_is_unknown(
     assert await queue.queue_state(_client(answer), "b1") is state
 
 
+@pytest.mark.parametrize(
+    "code",
+    [RPCStatusCode.PERMISSION_DENIED, RPCStatusCode.INVALID_ARGUMENT, RPCStatusCode.UNIMPLEMENTED],
+)
+async def test_a_refusal_no_retry_mends_answers_at_once(code: RPCStatusCode) -> None:
+    """#9737: a permanent refusal is not tried again until the read's bound: it answers
+    "cannot tell" on its first describe."""
+    client = _Client(RPCError("refused", code, b""), WorkflowExecutionStatus.RUNNING)
+    assert await queue.queue_state(cast(Client, client), "b1") is None
+    assert client.calls == 1
+
+
 async def test_a_describe_that_fails_is_tried_again_within_the_bound() -> None:
     down = RPCError("unavailable", RPCStatusCode.UNAVAILABLE, b"")
     client = _Client(down, WorkflowExecutionStatus.RUNNING)

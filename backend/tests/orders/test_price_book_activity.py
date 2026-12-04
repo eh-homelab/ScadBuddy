@@ -4,13 +4,16 @@ the route runs (`run_price_book_import`), as ``system:price-book``."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
+from temporalio.client import ActivityFailureError
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
@@ -20,15 +23,17 @@ from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.inventory.core_client import CostAnswer, CostQuery, CostRefusedError
 from scadbuddy.orders.models import SpoolImport, SpoolImportRow
 from scadbuddy.orders.price_book_activity import (
+    OLD_CORE_REFUSAL,
     PRICE_BOOK_ACTOR,
     PRICE_BOOK_IMPORT,
     price_book_activities,
     run_price_book_import,
 )
 from scadbuddy.orders.store import OrderStore
-from tests.conftest import PgPool
+from tests.conftest import FIXTURES, PgPool
 from tests.orders.test_spool_import import spool_type
 from tests.orders.test_spools import priced
+from tests.support.inventory_core import FakeTemporal, core
 
 ORDERS = object()
 INVENTORY = object()
@@ -82,8 +87,30 @@ class _Spools:
         return {}
 
 
-#: What a core before type queries answers a type query: `ErrNoSpools` as it read then.
-OLD_REFUSAL = "query 0: costing: a query names no spool"
+#: #9734: Go's `ErrNoSpools` as a core with type queries words it (`no_spools`) and as a core
+#: before them did (`old_core_no_spools`); Go's `refusal_vectors_test.go` reads the same file.
+REFUSALS = json.loads((FIXTURES / "cost-refusal-vectors.json").read_text(encoding="utf-8"))
+#: What a core before type queries answers a type query.
+OLD_REFUSAL: str = REFUSALS["old_core_no_spools"]
+
+
+async def _refused(refusal: str) -> CostRefusedError:
+    """The error `InventoryCore.costs` raises when Go refuses the queries with ``refusal``."""
+    failed = ActivityFailureError(
+        cause=ApplicationError(refusal, type="invalid_input", non_retryable=True)
+    )
+    try:
+        await core(FakeTemporal(answers=[failed])).costs([CostQuery(type_ids=[uuid4()])])
+    except CostRefusedError as refused:
+        return refused
+    raise AssertionError("no refusal")
+
+
+async def test_only_the_old_cores_refusal_is_told_by_old_core_refusal() -> None:
+    """#9734: the detail `core_client` builds from the old core's refusal ends with
+    `OLD_CORE_REFUSAL`, and from the current core's does not."""
+    assert (await _refused(OLD_REFUSAL)).detail.endswith(OLD_CORE_REFUSAL)
+    assert not (await _refused(REFUSALS["no_spools"])).detail.endswith(OLD_CORE_REFUSAL)
 
 
 class _Go:
@@ -100,7 +127,7 @@ class _Go:
     ) -> list[CostAnswer]:
         self.calls.append(list(queries))
         if self._refusal is not None and any(q.type_ids for q in queries):
-            raise CostRefusedError(500, f"the inventory activity failed: {self._refusal}")
+            raise await _refused(self._refusal)
         return [
             CostAnswer(
                 cost_per_kg=Decimal(21), currency="USD", method="average", source="x", priced=1
@@ -164,7 +191,7 @@ async def test_a_core_that_refuses_type_queries_still_prices_the_groups(
 @pytest.mark.parametrize(
     "refusal",
     [
-        "query 0: costing: a query names no spool or type",
+        REFUSALS["no_spools"],
         'query 0: costing: a type id is no UUID: "x"',
     ],
 )

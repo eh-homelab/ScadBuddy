@@ -50,6 +50,15 @@ describe('price book mock (#4250)', () => {
     expect((await api.priceBook()).filaments.map((f) => f.id)).not.toContain(made.id)
   })
 
+  // #9734: the identity folds as Postgres's upper(), which keeps ß.
+  it('keeps a Straße filament and a STRASSE filament apart, as Postgres does', async () => {
+    const body = { colour: '#FFFFFF', cost_per_kg: '22' }
+    const street = await api.createFilament({ ...body, material: 'Straße' })
+    const shout = await api.createFilament({ ...body, material: 'STRASSE' })
+    expect(shout.id).not.toBe(street.id)
+    expect((await failure(api.createFilament({ ...body, material: 'STRAßE' })))?.problem.type).toBe(`${PROBLEMS}filament_exists`)
+  })
+
   it('quotes from a slice: 202, then a slice quote with a filament line per slot', async () => {
     await api.setPriceBook({ machine_rate_per_hour: '1.5', setup_fee: '0', labour_per_item: '0', markup_percent: '0', rounding: 'to_minor_unit' })
     const quote = await api.quoteItem(ORDER_DRAFT, ITEM_DRAFT, { ...DIALOG, filaments: { '0': FILAMENT_PLA, '1': FILAMENT_PETG } })

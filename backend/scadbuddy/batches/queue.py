@@ -29,6 +29,16 @@ CALL_TIMEOUT_S: Final = 10.0
 READ_TIMEOUT_S: Final = 2.0
 #: The pause before a failed describe is tried again, within ``READ_TIMEOUT_S``.
 READ_RETRY_S: Final = 0.2
+#: The describe refusals a retry can mend (gRPC's transient codes). Any other refusal
+#: answers "cannot tell" at once (#9737).
+TRANSIENT_CODES: Final = frozenset(
+    {
+        RPCStatusCode.UNAVAILABLE,
+        RPCStatusCode.DEADLINE_EXCEEDED,
+        RPCStatusCode.RESOURCE_EXHAUSTED,
+        RPCStatusCode.ABORTED,
+    }
+)
 
 
 def queue_workflow_id(batch_id: str) -> str:
@@ -52,7 +62,8 @@ async def start_queue(client: Client, batch_id: str, *, queue: str, library_queu
 async def queue_state(client: Client, batch_id: str) -> bool | None:
     """True while the batch's Queue all runs, False when it never ran or has ended, and
     None when Temporal does not answer within ``READ_TIMEOUT_S``: then it may still run
-    (#9573). A describe that fails is tried again within that bound."""
+    (#9573), or when it refuses the describe with a code not in ``TRANSIENT_CODES``. A
+    describe that fails otherwise is tried again within that bound."""
     handle = client.get_workflow_handle(queue_workflow_id(batch_id))
     try:
         async with asyncio.timeout(READ_TIMEOUT_S):
@@ -63,6 +74,8 @@ async def queue_state(client: Client, batch_id: str) -> bool | None:
                 except RPCError as error:
                     if error.status == RPCStatusCode.NOT_FOUND:
                         return False
+                    if error.status not in TRANSIENT_CODES:
+                        return None
                 except (RuntimeError, ConnectionError):
                     pass
                 await asyncio.sleep(READ_RETRY_S)

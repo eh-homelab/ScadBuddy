@@ -48,7 +48,8 @@ PRICE_BOOK_ACTOR: Final = "system:price-book"
 INVALID_INPUT: Final = "invalid_input"
 #: The end of the refusal a core without type queries gives a type query: such a core's
 #: `costing.ErrNoSpools` text (``query <n>: costing: a query names no spool``). A core with
-#: type queries words it ``... no spool or type``, which is raised.
+#: type queries words it ``... no spool or type``, which is raised. Both texts are
+#: ``tests/fixtures/cost-refusal-vectors.json``, which Go's ``costing`` tests read too.
 OLD_CORE_REFUSAL: Final = "costing: a query names no spool"
 
 logger = logging.getLogger(__name__)

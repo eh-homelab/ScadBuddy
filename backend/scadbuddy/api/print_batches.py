@@ -285,13 +285,19 @@ async def post_batch_queue(
         response.status_code = status.HTTP_200_OK
         return await _batch(batches, batch_id)
     settings = state.settings
-    try:
+
+    async def start() -> None:
         await start_queue(
             runs.client,
             batch_id,
             queue=settings.temporal_task_queue_filament_presets,
             library_queue=settings.temporal_task_queue_library,
         )
+
+    try:
+        # Started while the batch is held, so a delete either sees the run or has
+        # deleted the batch first and nothing starts (#9737).
+        kept = await batches.while_kept(batch_id, start)
     except (RPCError, RuntimeError, TimeoutError, ConnectionError):
         raise temporal_unavailable(
             "a batch print's Queue all",
@@ -299,6 +305,8 @@ async def post_batch_queue(
             " Queue all again.",
             may_have_started=None,
         ) from None
+    if not kept:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "There is no such batch print.")
     started = await _batch(batches, batch_id)
     return started.model_copy(update={"queueing": True})
 
@@ -541,25 +549,29 @@ async def delete_batch(batch_id: BatchIdPath, batches: PrintBatchesDep, runs: Pr
     with a file still being checked is kept, 409: it is what follows that file's run, so
     a new batch does not send it again (#3798). One whose Queue all runs is kept too,
     409, and so is one whose Queue all Temporal cannot describe: the workflow would find
-    the batch gone and send none of its remaining files (#9573)."""
-    await _batch(batches, batch_id)
-    state = await queue_state(runs.client, batch_id)
-    if state is True:
-        raise ApiError(
-            status.HTTP_409_CONFLICT,
-            "Queue all is still sending this batch print's files, so the batch is kept."
-            " Delete it once Queue all has ended.",
-            type_=QUEUE_RUNNING_PROBLEM,
-        )
-    if state is None:
-        raise ApiError(
-            status.HTTP_409_CONFLICT,
-            "ScadBuddy's background service did not answer, so it cannot tell whether"
-            " Queue all is still sending this batch print's files. The batch is kept; try"
-            " again later.",
-            type_=QUEUE_UNKNOWN_PROBLEM,
-        )
-    deleted = await batches.delete(batch_id)
+    the batch gone and send none of its remaining files (#9573). The check holds the
+    batch's row, so a Queue all sent meanwhile starts only after the delete, and then
+    finds no batch (#9737)."""
+
+    async def unless_queueing() -> None:
+        state = await queue_state(runs.client, batch_id)
+        if state is True:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "Queue all is still sending this batch print's files, so the batch is"
+                " kept. Delete it once Queue all has ended.",
+                type_=QUEUE_RUNNING_PROBLEM,
+            )
+        if state is None:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                "ScadBuddy's background service did not answer, so it cannot tell whether"
+                " Queue all is still sending this batch print's files. The batch is kept;"
+                " try again later.",
+                type_=QUEUE_UNKNOWN_PROBLEM,
+            )
+
+    deleted = await batches.delete(batch_id, unless=unless_queueing)
     if deleted == "missing":
         raise ApiError(status.HTTP_404_NOT_FOUND, "There is no such batch print.")
     if deleted == "pending":
