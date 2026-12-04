@@ -1,5 +1,5 @@
 import { ArchiveIcon, ArchiveRestoreIcon, ChevronLeftIcon, LogOutIcon, PlusIcon, PrinterIcon } from 'lucide-react'
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError, api } from '../../api/client'
 import { getLocation, listCatalog, listLocations, upsertLocation, type Location, type LocationDetail, type LocationNode, type LocationPatch } from '../../api/filament'
@@ -58,10 +58,12 @@ function Place() {
   const [editing, setEditing] = useState(false)
   const [archiving, setArchiving] = useState(false)
   const [archiveError, setArchiveError] = useState<string | null>(null)
+  const shownId = useRef(id)
 
   /** The place read again after a change, the page staying up meanwhile. */
   async function reread() {
-    setPlace(await getLocation(id))
+    const found = await getLocation(id)
+    if (shownId.current === id) setPlace(found)
   }
 
   /** #9827 — `archived` on the place itself: it leaves the tree and frees its name, or comes back. */
@@ -108,6 +110,7 @@ function Place() {
 
   useEffect(() => {
     let live = true
+    shownId.current = id
     setPlace(null)
     setError(null)
     // React Router keeps this page when only `:id` changes: one tray's error and key are not the next one's.
