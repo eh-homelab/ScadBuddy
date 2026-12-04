@@ -141,6 +141,12 @@ export const deleteInvoice = (id: string) => write<void>(`${BASE}/invoices/${seg
 /** Per line (by `position`): the items it could be, and the lots, units and spools it could adopt. */
 export const getCandidates = (id: string) => request<{ candidates: LineCandidates[] }>(`${BASE}/invoices/${seg(id)}/candidates`).then((body) => body.candidates)
 
+export type NewCandidateLine = Schemas['NewCandidateLine']
+
+/** The candidates of lines an amend will add (#9277), by the positions the amend gives them: after the invoice's last line. A read. */
+export const getNewLineCandidates = (id: string, lines: NewCandidateLine[]) =>
+  request<{ candidates: LineCandidates[] }>(`${BASE}/invoices/${seg(id)}/candidates`, { method: 'POST', body: JSON.stringify({ lines }) }).then((body) => body.candidates)
+
 /** A PDF or a photo, as one multipart `file` part; a second upload replaces the first. */
 export function uploadInvoiceFile(id: string, file: File): Promise<FileRef> {
   const body = new FormData()

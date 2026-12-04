@@ -227,6 +227,30 @@ func TestOneBadLineConfirmsNothing(t *testing.T) {
 	}
 }
 
+// #9277: a line with its own received_at receives its units, spools included, and its lot
+// on that day; a line with none is received when the confirm runs.
+func TestALineIsReceivedOnItsDate(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Acme")
+	tool := item(f, "tool", "Scraper")
+	white := spoolType(f, "PLA-WHT", "White", 1000)
+	paper := item(f, "general_consumable", "A4 ream")
+	invoice := untaxed(f, sid,
+		map[string]any{"description": "Scraper", "quantity": 2, "unit_price": "5", "item_id": tool, "received_at": "2026-10-15"},
+		map[string]any{"description": "PLA white", "quantity": 1, "unit_price": "20", "item_id": white, "received_at": "2026-10-16"},
+		map[string]any{"description": "Paper", "quantity": 1, "unit_price": "4", "item_id": paper, "received_at": "2026-10-17"},
+		map[string]any{"description": "Scraper", "quantity": 1, "unit_price": "5", "item_id": tool})
+	lines := linesOf(confirmInvoice(f, id(invoice)))
+	same(t, receivedOn(f, id(lines[0])), "2026-10-15", "2026-10-15")
+	same(t, receivedOn(f, id(lines[1])), "2026-10-16")
+	same(t, receivedOn(f, id(lines[2])), "2026-10-17")
+	var today string
+	if err := f.pool.QueryRow(context.Background(), `SELECT (now() AT TIME ZONE 'UTC')::date::text`).Scan(&today); err != nil {
+		t.Fatal(err)
+	}
+	same(t, receivedOn(f, id(lines[3])), today)
+}
+
 // 10 billed and 11 received: each unit costs allocated_cost / 11, and the line shows one
 // free unit; 10 billed and 9 received costs allocated_cost / 9; a filament line spreads the
 // same rule over its spools' grams.

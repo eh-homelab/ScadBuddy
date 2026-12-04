@@ -544,7 +544,10 @@ typed only the filament from a large store receipt), click **Amend**.
 ![The Amend dialog with the rest of a receipt](images/purchasing-amend.png)
 
 1. Type the receipt's real subtotal, tax, shipping and total.
-2. Add a line for each product that is missing, as in a draft.
+2. Add a line for each product that is missing, as in a draft. When the item already has
+   stock that no invoice paid for, **Adopts stock** lets the line take it, so the stock
+   gets the line's cost and is not added twice. The new lines are received on the
+   invoice's date.
 3. Choose how the cost is spread:
    - **Keep confirmed lines**: the lines already confirmed keep their cost, and the
      new lines take the rest of the total. Use this when the first confirm was right.

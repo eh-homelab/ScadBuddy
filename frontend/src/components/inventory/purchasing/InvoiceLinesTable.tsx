@@ -46,6 +46,8 @@ interface EditableProps extends Shared {
   kinds: readonly Pick<ItemKind, 'id' | 'name' | 'tracking' | 'archived_at'>[]
   /** The server's candidates for each saved line, by position. */
   candidates: ReadonlyMap<number, LineCandidates>
+  /** Rows not saved yet (an amend's new lines): the first row's position, so each row finds its candidates by `firstNewPosition + index`. */
+  firstNewPosition?: number
   onChange: (rows: LineDraft[]) => void
   /** A field was left, or a choice made: save the lines soon. */
   onCommit: () => void
@@ -69,7 +71,7 @@ function GapChip({ gap }: { gap: ReturnType<typeof receivedGap> }) {
 }
 
 /** What the lines of a draft are: typed in, saved as they are left, the server's figures beside them. */
-function Editable({ rows, computed, errors, pending = false, offers, items, kinds, candidates, spools, money, onChange, onCommit }: EditableProps) {
+function Editable({ rows, computed, errors, pending = false, offers, items, kinds, candidates, firstNewPosition, spools, money, onChange, onCommit }: EditableProps) {
   const change = (at: number, patch: Partial<LineDraft>) => onChange(rows.map((row, i) => (i === at ? { ...row, ...patch } : row)))
   const itemOf = (id: string) => items.find((item) => item.id === id)
   const table = useRef<HTMLTableElement>(null)
@@ -136,7 +138,7 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
               const billed = billedOf(row, offerPack)
               const unit = offer?.pack_uom ?? 'each'
               const filament = item?.tracking === 'filament'
-              const candidate = server ? candidates.get(server.position) : undefined
+              const candidate = server ? candidates.get(server.position) : firstNewPosition === undefined ? undefined : candidates.get(firstNewPosition + at)
               const suggested = !row.itemId && !row.proposedItem ? candidate?.items[0] : undefined
               const received = receivedOf(row, offerPack)
               const adoptMax = received === null ? 1 : Math.max(1, Math.floor(Number(received)))

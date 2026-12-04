@@ -75,6 +75,9 @@ type ReceiveUnits struct {
 	// Line is the invoice line the units are received on (origin invoice_line). Only Go
 	// sets it (an invoice confirm): no body decodes it.
 	Line *LineRef `json:"-"`
+	// ReceivedAt is when the units came: the invoice line's received_at. Only Go sets it,
+	// with Line; nil is the receive's own time.
+	ReceivedAt *time.Time `json:"-"`
 }
 
 // LineRef is an invoice line and its invoice.

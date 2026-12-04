@@ -169,9 +169,9 @@ func (Stock) ReceiveUnits(ctx context.Context, tx pgx.Tx, item wire.Item, in wir
 		var id string
 		var at time.Time
 		err := tx.QueryRow(ctx, `INSERT INTO stock_units (item_id, serial, name, location_id, cost_minor, cost_unknown,
-			origin, invoice_line_id, created_by) VALUES ($1::uuid, $2, $3, $4::uuid, $5::numeric, $6, $7, $8::uuid, $9::jsonb)
-			RETURNING id::text, received_at`,
-			item.ID, serial, in.Name, in.LocationID, arg(unitCost), unknown, origin, line, string(by)).Scan(&id, &at)
+			origin, invoice_line_id, created_by, received_at) VALUES ($1::uuid, $2, $3, $4::uuid, $5::numeric, $6, $7, $8::uuid,
+			$9::jsonb, coalesce($10::timestamptz, clock_timestamp())) RETURNING id::text, received_at`,
+			item.ID, serial, in.Name, in.LocationID, arg(unitCost), unknown, origin, line, string(by), in.ReceivedAt).Scan(&id, &at)
 		switch {
 		case isCode(err, "23505"):
 			return nil, serialExists(deref(serial))

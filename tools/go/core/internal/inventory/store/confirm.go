@@ -513,7 +513,8 @@ func (c Confirmer) adoptSpool(ctx context.Context, tx pgx.Tx, run *confirmRun, l
 // and the step's handler takes the one it counts by: receive.lot one lot of the rest;
 // receive.units and filament.receive the rest as units (a whole number); and
 // receive.service_term one instance from the line's received_at, else the invoice date,
-// that covers the line's links. Nothing is received when the adopted rows cover the line.
+// that covers the line's links. A lot and units are received on the line's received_at, else
+// when the receive runs. Nothing is received when the adopted rows cover the line.
 func (c Confirmer) receive(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.InvoiceLine, itemID string, rest, unitCost *big.Rat) error {
 	if rest.Sign() <= 0 {
 		return nil
@@ -539,11 +540,13 @@ func (c Confirmer) receive(ctx context.Context, tx pgx.Tx, run *confirmRun, l wi
 	in := handlers.ReceiveIn{By: run.by, Shop: run.shop,
 		Lot:  &wire.ReceiveLot{Qty: wire.Decimal(arg(rest)), UnitCostMinor: &cost, Line: ref},
 		Term: &wire.ReceiveTerm{StartsAt: at, CostMinor: &cost, Covers: covers, InvoiceLineID: &l.ID}}
+	var received *time.Time
 	if l.ReceivedAt != nil {
-		in.Lot.ReceivedAt = &at
+		received = &at
 	}
+	in.Lot.ReceivedAt = received
 	if rest.IsInt() && rest.Num().IsInt64() {
-		in.Units = &wire.ReceiveUnits{Count: int(rest.Num().Int64()), CostMinor: &cost, Line: ref}
+		in.Units = &wire.ReceiveUnits{Count: int(rest.Num().Int64()), CostMinor: &cost, Line: ref, ReceivedAt: received}
 	}
 	_, err = c.Receive(ctx, tx, itemID, in)
 	return err
