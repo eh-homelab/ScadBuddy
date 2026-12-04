@@ -57,6 +57,26 @@ export function partlyFulfilled(attempts: readonly Pick<Fulfilment, 'purpose' | 
   return attempts.some((attempt) => attempt.purpose === 'production' && attempt.accepted_at != null)
 }
 
+/** Whether an accepted item takes a slice quote of other slicer settings, and that quote's
+ * acceptance (#9091, `lifecycle.py` `settings_requote_open`): any kind of item with an accepted
+ * quote, `approved` or `failed`, on an accepted, in-production or ready order, while no
+ * production attempt is accepted (`partlyFulfilled`). Its accepted quote stands until then.
+ * The page offers it only off hold, as an accept needs. */
+export function settingsRequoteOpen(
+  order: Pick<Order, 'status' | 'on_hold'>,
+  item: Pick<OrderItem, 'status'>,
+  quotes: readonly Pick<Quote, 'accepted'>[],
+  attempts: readonly Pick<Fulfilment, 'purpose' | 'accepted_at'>[],
+): boolean {
+  return (
+    TAKES_ITEMS.has(order.status) &&
+    !order.on_hold &&
+    (item.status === 'approved' || item.status === 'failed') &&
+    quotes.some((quote) => quote.accepted) &&
+    !partlyFulfilled(attempts)
+  )
+}
+
 /** What the drawer says in place of "New revision" on a partly fulfilled item (#5592). */
 export const PARTLY_FULFILLED_TEXT = 'Some units of this design are accepted as made. To change the design, cancel the item and add one with the new design.'
 

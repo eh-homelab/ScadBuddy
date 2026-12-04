@@ -448,6 +448,7 @@ QUOTED_SETUP = (
     "process_overrides",
     "filament_settings",
     "accepted_fixes",
+    "filament_profiles",
 )
 
 
@@ -495,12 +496,15 @@ def quoted_setup(quote: Quote) -> dict[str, Any] | None:
 
 def _compared(key: str, value: Any) -> Any:
     """``value`` as it slices: supports off is off whatever type or angle rides along
-    (``supports.wanted_settings``; #5720 review), and no accepted fixes are none, recorded
-    as null (a quote from before #9492) or as an empty list."""
+    (``supports.wanted_settings``; #5720 review), no accepted fixes are none, recorded
+    as null (a quote from before #9492) or as an empty list, and no filament profiles are
+    none, null (a quote from before #9091) or empty; profiles keep their order."""
     if key == "supports" and isinstance(value, dict) and value.get("enabled") is False:
         return {"enabled": False}
     if key == "accepted_fixes":
         return sorted(value or [])
+    if key == "filament_profiles":
+        return list(value or [])
     return value
 
 
@@ -534,21 +538,26 @@ def _same_setup(item: OrderItem, quote: Quote, asked: Mapping[str, Any] | None) 
     sliced with: it would print what was not priced, so it is never sliced again
     silently. One not sent is the quote's own. A quote that records none prints with the
     request's, which must then name ``choices`` and ``filament_plan`` (422
-    ``print_setup_missing``). ``asked`` None (a caller that checks no setup) checks
-    nothing."""
+    ``print_setup_missing``); one that records its setup and no spools (a storefront
+    quote, #9086: its slice names none) needs ``filament_plan``. ``asked`` None (a
+    caller that checks no setup) checks nothing."""
     if asked is None:
         return
     recorded = quoted_setup(quote)
+    needed = ("choices", "filament_plan") if recorded is None else ("filament_plan",)
+    missing = [
+        key for key in needed if key not in asked and (recorded is None or recorded[key] is None)
+    ]
+    if missing:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"item {item.id}'s quote records no {'print setup' if recorded is None else 'spools'}"
+            " (a manual, archive or storefront quote, or one made before quotes recorded"
+            f" it): send {' and '.join(missing)}",
+            type_=PROBLEMS + "print_setup_missing",
+            items=[item.id],
+        )
     if recorded is None:
-        missing = [key for key in ("choices", "filament_plan") if key not in asked]
-        if missing:
-            raise ApiError(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                f"item {item.id}'s quote records no print setup (a manual or archive quote,"
-                f" or one made before quotes recorded it): send {' and '.join(missing)}",
-                type_=PROBLEMS + "print_setup_missing",
-                items=[item.id],
-            )
         return
     differs = setup_differences(asked, recorded)
     if differs:

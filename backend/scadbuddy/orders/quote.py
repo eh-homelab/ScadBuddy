@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from fastapi import status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from scadbuddy.bambuddy.filament_profiles import unknown_profiles
 from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.part_settings import PartSettingsMap, dumped
 from scadbuddy.bambuddy.preview import PreviewStarted
@@ -70,6 +71,7 @@ from scadbuddy.orders.lifecycle import (
     LifecycleError,
     check_submitted,
     requote_open,
+    settings_requote_open,
 )
 from scadbuddy.orders.models import (
     Actor,
@@ -160,6 +162,10 @@ class SliceQuoteRequest(BaseModel):
     #: Any Bambu Studio filament settings per slot (#9179,
     #: `PrintRunRequest.filament_settings`), recorded and printed as `process_overrides`.
     filament_settings: FilamentSettings | None = None
+    #: Filament profiles (#717, `PrintRunRequest.filament_profiles`), by id (#9091): the
+    #: quote slices with them and records them, and the item's print that sends none
+    #: prints with them, so a print with Silk PLA's profile can match its quote.
+    filament_profiles: list[str] = Field(default_factory=list, max_length=8)
     #: Accepted analyzer fixes (#9492, `PrintRunRequest.accepted_fixes`): checked again and
     #: laid over the slice's request as a print's run lays them (`api/accepted_fixes.py`),
     #: and recorded with the rest of the setup, so the item's print applies the same ones.
@@ -183,6 +189,15 @@ class SliceQuoteRequest(BaseModel):
         # As the print run keeps them, so the recorded setup compares equal.
         return sorted(set(ids))
 
+    @field_validator("filament_profiles")
+    @classmethod
+    def _known_profiles(cls, ids: list[str]) -> list[str]:
+        # An unknown id is refused here, not skipped by the slice; a repeat is dropped.
+        unknown = unknown_profiles(ids)
+        if unknown:
+            raise ValueError(f"no filament profile {', '.join(map(repr, unknown))}")
+        return list(dict.fromkeys(ids))
+
 
 class ItemSliceQuoteRequest(SliceQuoteRequest):
     """The quote route's body (#4673 PR 3, order operations spec §5.1): a slice quote's,
@@ -199,8 +214,8 @@ class ItemSliceQuoteRequest(SliceQuoteRequest):
 #: The fields of a slice quote's request that are its print setup (#4673): what the print
 #: sends to slice what was priced. `filaments` prices and `filament_plan` has a column
 #: of its own; `part_settings` has its own since #5571. `process_overrides` (#2998),
-#: `filament_settings` (#9179) and `accepted_fixes` (#9492) are in the `choices` column
-#: with the rest, so no migration.
+#: `filament_settings` (#9179), `accepted_fixes` (#9492) and `filament_profiles` (#9091)
+#: are in the `choices` column with the rest, so no migration.
 SETUP_FIELDS = frozenset(
     {
         "printer_id",
@@ -213,6 +228,7 @@ SETUP_FIELDS = frozenset(
         "process_overrides",
         "filament_settings",
         "accepted_fixes",
+        "filament_profiles",
     }
 )
 
@@ -370,7 +386,8 @@ def quote_check(
     404 for an unknown order or item, 409
     ``order_not_open`` unless the order is `draft` or `quoted` (or the item has no
     accepted quote on an order that takes items after acceptance, #5349, or was revised after
-    acceptance, #5350), 409 ``item_not_open``
+    acceptance, #5350, or, for a slice quote, while ``settings_requote_open`` holds, #9091),
+    409 ``item_not_open``
     for a settled item, 422 ``filaments`` for a slot the item lacks, a slot with no
     filament once the body's are applied, or one unknown or archived, and 422
     ``price_book`` when nothing would price the item, and 409 ``order_not_submitted`` for
@@ -386,12 +403,21 @@ def quote_check(
     item = store.item(item_id)
     if item is None or item.order_id != order.id:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"no item {item_id!r} of order {order.label}")
-    if not body_only and not requote_open(order, item, store.quotes(item.id)):
+    quotes = store.quotes(item.id)
+    if (
+        not body_only
+        and not requote_open(order, item, quotes)
+        and not (
+            isinstance(request, SliceQuoteRequest)
+            and settings_requote_open(order, item, quotes, store.fulfilments(item.id))
+        )
+    ):
         raise ApiError(
             status.HTTP_409_CONFLICT,
             f"order {order.label} is {order.status}: an item is quoted while the order is"
             " draft or quoted, or, past that, while the item has no accepted quote or was"
-            " revised after acceptance",
+            " revised after acceptance; a slice quote of an accepted item's settings also"
+            " while it is approved or failed and no attempt of it is accepted",
             type_=PROBLEMS + "order_not_open",
         )
     if not body_only and item.status in SETTLED:

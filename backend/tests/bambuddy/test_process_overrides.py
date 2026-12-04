@@ -5,6 +5,9 @@ slicer judges each; its refusal comes back as a 422 naming the key."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import cast
+
 import pytest
 from pydantic import ValidationError
 from temporalio.contrib.pydantic import pydantic_data_converter
@@ -41,12 +44,15 @@ from scadbuddy.bambuddy.supports import (
     wanted_settings,
     without_overridden,
 )
+from scadbuddy.core.problems import ApiError
 from scadbuddy.library.catalogue import meta_from_raw
 from scadbuddy.library.settings_store import ModelPrintChoices
+from scadbuddy.orders.models import OrderItem, Quote
 from scadbuddy.orders.printing import (
     COMPARED_SETUP,
     QUOTED_SETUP,
     ItemPrintRequest,
+    _same_setup,
     sent_keys,
     sent_setup,
     setup_differences,
@@ -314,7 +320,7 @@ async def test_the_check_says_what_was_dropped() -> None:
     async def unread(_: object) -> object:
         raise AssertionError("no process is read without one")
 
-    [warning] = await _override_warnings(sent, None, unread)  # type: ignore[arg-type]
+    [warning] = await _override_warnings(sent, None, unread)
 
     assert warning.kind == "host-setting-dropped"
     assert "post_process (runs a command on the machine that slices)" in warning.message
@@ -590,6 +596,92 @@ def test_an_item_print_with_other_filament_settings_than_its_quote_differs() -> 
     )
     asked = sent_setup(other, sent_keys(other.model_dump(exclude_unset=True)))
     assert setup_differences(asked, quoted) == ["filament_settings"]
+
+
+def test_a_quotes_filament_profiles_are_its_print_setup() -> None:
+    """#9091: a slice quote records the filament profiles it sliced with, and an item
+    print that sends others is refused; none, null or an empty list match a quote that
+    recorded none."""
+    assert "filament_profiles" in SETUP_FIELDS and "filament_profiles" in COMPARED_SETUP
+    setup = {
+        "filament_plan": FilamentPlan(slots=[]).model_dump(),
+        "choices": PrintChoices(nozzles=[NozzleChoice(size="0.4")]).model_dump(),
+    }
+    quoted = print_setup(
+        SliceQuoteRequest.model_validate({**setup, "filament_profiles": ["silk-pla"]})
+    )
+    assert quoted["filament_profiles"] == ["silk-pla"]
+    with pytest.raises(ValidationError):
+        SliceQuoteRequest.model_validate({**setup, "filament_profiles": ["no-such-profile"]})
+
+    def asked(body: dict[str, object]) -> dict[str, object]:
+        sent = ItemPrintRequest.model_validate(body)
+        return sent_setup(sent, sent_keys(sent.model_dump(exclude_unset=True)))
+
+    assert setup_differences(asked({"filament_profiles": ["silk-pla"]}), quoted) == []
+    assert setup_differences(asked({"filament_profiles": []}), quoted) == ["filament_profiles"]
+    # A quote recorded before #9091 has none.
+    older = {**quoted, "filament_profiles": None}
+    assert setup_differences(asked({"filament_profiles": []}), older) == []
+    assert setup_differences(asked({"filament_profiles": ["silk-pla"]}), older) == [
+        "filament_profiles"
+    ]
+
+
+def _storefront_quote(choices: dict[str, object] | None) -> Quote:
+    return Quote.model_validate(
+        {
+            "id": "q",
+            "order_item_id": "i",
+            "created_at": "2026-12-04T00:00:00Z",
+            "source": "storefront",
+            "accepted": True,
+            "sliced_sha256": None,
+            "sliced_blob_key": None,
+            "plates": [],
+            "lines": [],
+            "unit_cost_minor": 0,
+            "unit_price_minor": 100,
+            "quantity": 1,
+            "total_minor": 100,
+            "created_by": {"kind": "browser"},
+            "choices": choices,
+        }
+    )
+
+
+def test_a_storefront_quotes_setup_is_its_items_print_setup() -> None:
+    """#9086: a storefront quote records the setup it priced and no spools. Its item's
+    print sends the spools; a setup other than the priced one is refused."""
+    recorded = print_setup(
+        SliceQuoteRequest.model_validate(
+            {
+                "filament_plan": FilamentPlan(slots=[]).model_dump(),
+                "choices": PrintChoices(nozzles=[NozzleChoice(size="0.4")]).model_dump(),
+                "process_overrides": {"sparse_infill_density": "15%"},
+            }
+        )
+    )
+    quote = _storefront_quote(recorded)
+    plan = FilamentPlan(slots=[]).model_dump(mode="json")
+    one = cast(OrderItem, SimpleNamespace(id="i"))
+
+    with pytest.raises(ApiError) as missing:
+        _same_setup(one, quote, {})
+    assert missing.value.type.endswith("print_setup_missing")
+    assert "send filament_plan" in missing.value.detail
+    _same_setup(one, quote, {"filament_plan": plan})
+    with pytest.raises(ApiError) as differs:
+        _same_setup(
+            one,
+            quote,
+            {"filament_plan": plan, "process_overrides": {"sparse_infill_density": "40%"}},
+        )
+    assert differs.value.type.endswith("requote_needed")
+    # A quote that records no setup still needs both.
+    with pytest.raises(ApiError) as none:
+        _same_setup(one, _storefront_quote(None), {"filament_plan": plan})
+    assert "send choices" in none.value.detail
 
 
 def test_a_plans_filament_settings_cross_the_history_and_may_be_lists() -> None:

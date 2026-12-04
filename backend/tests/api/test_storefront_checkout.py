@@ -136,6 +136,15 @@ def test_a_firm_only_cart_pays_the_firm_total_with_no_shop_check(
     order_id = r.json()["id"]
     assert status_of(crud, order_id) == "accepted"
     assert quotes(crud, order_id) == [(item["id"], "storefront", price, True)]
+    # #9086: the quote records the setup its slice priced, so the item's Print opens on it;
+    # no spools, which the storefront's slice names none of.
+    [setup] = rows(
+        crud,
+        "SELECT choices, filament_plan FROM order_item_quotes WHERE order_item_id = %s",
+        item["id"],
+    )
+    assert setup["choices"] is not None and setup["choices"]["choices"] is not None
+    assert setup["filament_plan"] is None
     assert requests(crud, order_id) == [("balance", price, "open")]
     [order] = rows(crud, "SELECT deposit_minor FROM orders WHERE id = %s", order_id)
     assert order["deposit_minor"] is None
