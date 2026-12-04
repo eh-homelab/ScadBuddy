@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { AccessStore, CrudAccessRows } from '../src/access/store.js'
 import { createApp } from '../src/app.js'
 import { createBackendClient } from '../src/api/backend.js'
+import { crudRead } from '../src/api/crudRead.js'
 import { type CredentialSource, serviceCredentialMiddleware, withServiceCredential } from '../src/api/serviceCredential.js'
 import { CURSOR_HEADER, forwardLastEvent } from '../src/http/lastEvent.js'
 import { originPolicy } from '../src/http/origins.js'
@@ -78,6 +79,25 @@ describe("the API's cursor on an opted-in route (#8647)", () => {
       return c.json({})
     })
     expect((await app.request('/opted')).headers.get(CURSOR_HEADER)).toBeNull()
+  })
+
+  it('sends none when a read answered only on its retry after a dropped connection', async () => {
+    // The first try drops (`crudRead.ts` TRANSIENT_KINDS) and is never answered; the retry is.
+    let tries = 0
+    const inner: typeof fetch = async () => {
+      tries += 1
+      if (tries === 1) throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) })
+      return new Response('{"ok":true}', { headers: { 'content-type': 'application/json', 'x-scadbuddy-crud': '1', [CURSOR_HEADER]: 'ev-7' } })
+    }
+    const fetchImpl = withServiceCredential(inner, fixed, BASE)
+    const app = new Hono()
+    app.on('GET', '/opted', forwardLastEvent())
+    app.get('/opted', async (c) => c.json(await crudRead<{ ok: boolean }>(fetchImpl, BASE, 'test read', '/x')))
+    const res = await app.request('/opted')
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true })
+    expect(tries).toBe(2)
+    expect(res.headers.get(CURSOR_HEADER)).toBeNull()
   })
 
   it('counts a read through the backend client as well', async () => {
