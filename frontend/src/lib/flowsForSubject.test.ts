@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import type { FlowDefinition, FlowSummary } from '../api/types'
+import { FLOWS_TOPIC } from './flows'
 import { FLOW_READS_AT_ONCE, FLOWS_FRESH_MS, flowsForSubject, readStartableFlows, type StartableFlow } from './flowsForSubject'
+import { RealtimeClient, type RealtimeListener, type RealtimeStatus } from './realtime'
 
 const flow = (id: string, properties: Record<string, unknown>, extra: Partial<StartableFlow> = {}): StartableFlow => ({
   id,
@@ -74,7 +76,20 @@ describe('flowsForSubject', () => {
 
 // #9846 — the read behind every scan's offer.
 describe('readStartableFlows', () => {
+  /** The `flows` topic's listeners, and the socket's status, with no socket. */
+  let listeners: RealtimeListener[]
+  let status: RealtimeStatus
+  beforeEach(() => {
+    listeners = []
+    status = 'live'
+    vi.spyOn(RealtimeClient.prototype, 'status', 'get').mockImplementation(() => status)
+    vi.spyOn(RealtimeClient.prototype, 'subscribe').mockImplementation((topic, listener) => {
+      if (topic === FLOWS_TOPIC) listeners.push(listener)
+      return () => undefined
+    })
+  })
   afterEach(() => vi.restoreAllMocks())
+  const signal = (event: Parameters<RealtimeListener>[0]) => listeners.forEach((listener) => listener(event))
   const listed = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `f${i}`, name: `f${i}` }) as FlowSummary)
   const read = (id: string) => ({ id, name: id, inputs_schema: null }) as FlowDefinition
 
@@ -107,6 +122,54 @@ describe('readStartableFlows', () => {
     expect(await readStartableFlows()).toEqual([])
     expect((await readStartableFlows()).map((flow) => flow.id)).toEqual(['f0'])
     expect(list).toHaveBeenCalledTimes(2)
+    warn.mockRestore()
+  })
+
+  // #9850 — a flow registered, changed or archived shows on the next scan.
+  it('reads them again once the flows topic says a flow changed', async () => {
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValueOnce(listed(2)).mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    expect((await readStartableFlows()).map((flow) => flow.id)).toEqual(['f0', 'f1'])
+    signal({ id: 'e1', kind: 'flow.changed', topics: [FLOWS_TOPIC], data: {} })
+    expect((await readStartableFlows()).map((flow) => flow.id)).toEqual(['f0'])
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads them again after a resync, which may follow lost events', async () => {
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    await readStartableFlows()
+    signal('resync')
+    await readStartableFlows()
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('a reader after a change does not get the read that started before it', async () => {
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    const first = readStartableFlows()
+    signal({ id: 'e1', kind: 'flow.changed', topics: [FLOWS_TOPIC], data: {} })
+    await Promise.all([first, readStartableFlows()])
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps no finished read while the socket is not live, but shares one in flight', async () => {
+    status = 'unavailable'
+    const list = vi.spyOn(api, 'listFlows').mockResolvedValue(listed(1))
+    vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    await Promise.all([readStartableFlows(), readStartableFlows()])
+    expect(list).toHaveBeenCalledTimes(1)
+    await readStartableFlows()
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads a flow whose read failed again on the next call, and offers it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    vi.spyOn(api, 'listFlows').mockResolvedValue(listed(2))
+    const get = vi.spyOn(api, 'getFlow').mockImplementation(async (id) => read(id))
+    get.mockRejectedValueOnce(new Error('blip'))
+    expect((await readStartableFlows()).map((flow) => flow.id)).toEqual(['f1'])
+    expect((await readStartableFlows()).map((flow) => flow.id)).toEqual(['f0', 'f1'])
     warn.mockRestore()
   })
 

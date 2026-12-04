@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { api } from '../../../api/client'
 import type { Resolved } from '../../../api/filament'
 import { filamentLinks } from '../../../lib/filamentLinks'
+import { FLOWS_TOPIC } from '../../../lib/flows'
+import { setFlowState } from '../../../mocks/features/flows'
+import { emitRealtime } from '../../../mocks/realtime'
 import { renderPage } from '../../../test/utils'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
 import { codeLabel } from '../../../lib/resolvedCode'
@@ -63,6 +66,17 @@ describe('CodeCard (#7273, the hand-held Scan mode)', () => {
     await waitFor(() => expect(listFlows).toHaveBeenCalled())
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.queryByRole('region', { name: 'Start a flow' })).toBeNull()
+  })
+
+  // #9850 — a flow archived after a scan is not offered to the next code the same card shows.
+  it('reads the flows again for the next code once a flow changed', async () => {
+    const { rerender } = renderPage(<CodeCard resolved={place} />)
+    const offer = await screen.findByRole('region', { name: 'Start a flow' })
+    expect(within(offer).getByRole('button', { name: 'Start count-shelf' })).toBeInTheDocument()
+    setFlowState({ name: 'count-shelf', archived_at: '2026-12-04T00:00:00Z' })
+    emitRealtime('flow.changed', [FLOWS_TOPIC])
+    rerender(<CodeCard resolved={{ ...place, id: 'loc-2', code: 'L-5' }} />)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Start a flow' })).toBeNull())
   })
 
   it('labels a thing by its kind and code', () => {

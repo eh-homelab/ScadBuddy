@@ -45,7 +45,7 @@ export function CodePage() {
   )
 
   // Read beside the code; `CodeCard` gets the same read (`readStartableFlows`).
-  const flows = useStartableFlows()
+  const flows = useStartableFlows(code)
 
   const [done, setDone] = useState<'sent' | 'elsewhere' | null>(null)
 

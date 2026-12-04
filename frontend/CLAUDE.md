@@ -728,8 +728,11 @@ same way, `vite.config.ts`).
   `flowsForSubject` is the rule (an input with `x-sb-widget` `scan` whose `expects` the thing
   fits, `scanMisfit.ts` `misfit`, or `entity` of its kind; the first such input of each flow) and
   `readStartableFlows` the read (`GET /workflows`, then each flow by id, as the list has no
-  schema, `FLOW_READS_AT_ONCE` at a time; one read serves every caller for `FLOWS_FRESH_MS`,
-  #9846, and `vitest.setup.ts` resets it per test); `components/flows/useStartableFlows.ts` holds it, and `FlowsForScan.tsx` draws "Start
+  schema, `FLOW_READS_AT_ONCE` at a time; readers at the same time share one read, #9846; a
+  finished read serves later readers for at most `FLOWS_FRESH_MS`, only while the realtime socket
+  is live, until a signal on the `flows` topic, and only when it read the list and every flow,
+  #9850; `vitest.setup.ts` resets it per test); `components/flows/useStartableFlows.ts` holds it
+  and reads again for each new code, and `FlowsForScan.tsx` draws "Start
   a flow" with a `StartRun` per flow (`fill`: the form opens with the code in that input as a
   `ScanOffer` with `send: false`; a flow whose only input it is starts at once). Mocks:
   `src/mocks/features/flows.ts` `weigh-spool` (`WEIGH_INPUTS`, a spool and a weight) and

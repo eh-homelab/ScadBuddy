@@ -1,6 +1,8 @@
 import { api } from '../api/client'
 import type { FlowDefinition } from '../api/types'
 import { inputFields, type InputField } from './flowInputs'
+import { FLOWS_TOPIC } from './flows'
+import { getRealtime, type RealtimeClient } from './realtime'
 import { misfit } from './scanMisfit'
 
 /** A flow version as the offer reads it: its names and its inputs schema. */
@@ -46,47 +48,68 @@ export function flowsForSubject(flows: readonly StartableFlow[], subject: Subjec
   })
 }
 
-/** #9846 — how long one read of the flows serves every scan after it. */
+/** #9846 — the longest one finished read of the flows serves the scans after it. */
 export const FLOWS_FRESH_MS = 30_000
 /** #9846 — how many flows `readStartableFlows` reads by id at once. */
 export const FLOW_READS_AT_ONCE = 4
 
-/** The read the scans share, and when it started. */
-let shared: { at: number; flows: Promise<StartableFlow[]> } | null = null
+/** The read the scans share: when it started, and whether it may serve once it has finished. */
+let shared: { at: number; flows: Promise<StartableFlow[]>; keep: boolean } | null = null
+/** The realtime client whose `flows` topic drops `shared`. */
+let followed: RealtimeClient | null = null
+
+/**
+ * #9850 — every signal on the `flows` topic drops the shared read: an event is a flow
+ * registered, restored, renamed, archived or deleted, and a `'resync'` may follow lost events.
+ * The next reader reads again; the readers of the dropped read still get it.
+ */
+function follow(): void {
+  const realtime = getRealtime()
+  if (followed === realtime) return
+  followed = realtime
+  realtime.subscribe(FLOWS_TOPIC, () => {
+    shared = null
+  })
+}
 
 /**
  * Every flow's newest version with its inputs schema: `GET /workflows` lists the flows without
  * one, so each is read by id, `FLOW_READS_AT_ONCE` at a time. A flow whose read fails is left
- * out; a failed list is no flows. #9846: every caller within `FLOWS_FRESH_MS` of a read gets
- * that read, so the cards of a scan session read the flows once; a failed list is not kept.
+ * out; a failed list is no flows. #9846: readers at the same time share one read. #9850: a
+ * finished read serves later readers only while the realtime socket is live (a signal on the
+ * `flows` topic drops it, `follow`), for at most `FLOWS_FRESH_MS`, and only when it read the
+ * list and every flow; otherwise the next reader reads again.
  */
 export function readStartableFlows(): Promise<StartableFlow[]> {
-  if (shared && Date.now() - shared.at < FLOWS_FRESH_MS) return shared.flows
+  follow()
+  if (shared && (!shared.keep || getRealtime().status === 'live') && Date.now() - shared.at < FLOWS_FRESH_MS) return shared.flows
   const mine = {
     at: Date.now(),
-    flows: readEach().then((flows) => {
-      if (flows) return flows
-      if (shared === mine) shared = null
-      return []
+    keep: false,
+    flows: readEach().then((read) => {
+      if (read.whole) mine.keep = true
+      else if (shared === mine) shared = null
+      return read.flows
     }),
   }
   shared = mine
   return mine.flows
 }
 
-/** Tests: the next read starts afresh. */
+/** Tests: the next read starts afresh, and follows the topic on the test's realtime client. */
 export function resetStartableFlowsForTests(): void {
   shared = null
+  followed = null
 }
 
-/** Each flow read by id, in the list's order; null when the list itself fails. */
-async function readEach(): Promise<StartableFlow[] | null> {
+/** Each flow read by id, in the list's order; `whole` when the list and every flow were read. */
+async function readEach(): Promise<{ flows: StartableFlow[]; whole: boolean }> {
   let flows
   try {
     flows = await api.listFlows()
   } catch (cause) {
     console.warn('scan: could not list the flows', cause)
-    return null
+    return { flows: [], whole: false }
   }
   const read: (StartableFlow | null)[] = new Array(flows.length).fill(null)
   let next = 0
@@ -102,5 +125,6 @@ async function readEach(): Promise<StartableFlow[] | null> {
     }
   }
   await Promise.all(Array.from({ length: Math.min(FLOW_READS_AT_ONCE, flows.length) }, worker))
-  return read.filter((flow): flow is StartableFlow => flow !== null)
+  const got = read.filter((flow): flow is StartableFlow => flow !== null)
+  return { flows: got, whole: got.length === flows.length }
 }
