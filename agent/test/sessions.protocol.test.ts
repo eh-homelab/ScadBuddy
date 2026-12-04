@@ -16,7 +16,8 @@ import {
   QUESTION_TEXT_MAX,
   QUESTIONS_MAX,
 } from '../src/harness/questions.js'
-import { MESSAGE_MAX } from '../src/sessions/clientProtocol.js'
+import { MESSAGE_MAX, parseClientFrame } from '../src/sessions/clientProtocol.js'
+import { TAG_SCANS_MAX, type TagScanRef } from '../src/sessions/tagScans.js'
 import { expectPanelAccepts, frontendClientMessages, frontendParseServerEvent } from './support/frontendProtocol.js'
 
 const S = '11111111-2222-4333-8444-555555555555'
@@ -337,6 +338,21 @@ describe('the agent’s protocol mirror', () => {
   it('bounds a queued message\'s edit in the panel exactly where the agent does (#6386)', async () => {
     const panel = (await frontendClientMessages()) as unknown as Record<string, number>
     expect(panel.MESSAGE_MAX).toBe(MESSAGE_MAX)
+  })
+
+  it('carries tag scans both ways as the panel builds and parses them (#7905)', async () => {
+    const scans = Array.from({ length: TAG_SCANS_MAX }, (_, i) => ({ kind: 'tag_read', id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}` }))
+    const panel = await frontendClientMessages()
+    expect((panel as unknown as Record<string, number>).TAG_SCANS_MAX).toBe(TAG_SCANS_MAX)
+    const built = panel.clientMessage({ type: 'user.message', text: 'what is this?', context: { route: '/' }, tagScans: scans })
+    expect(parseClientFrame(JSON.stringify(built))).toEqual({ ok: true, value: built })
+    // What the agent logs for that turn, and for a queued one, the panel parses with the scans kept.
+    const parse = await frontendParseServerEvent()
+    const owner = { kind: 'browser' as const, id: 'browser', label: 'You' }
+    const turn = event({ type: 'user.turn', sessionId: S, turnId: 't', text: 'what is this?', author: owner, tagScans: [scans[0]] as TagScanRef[] })
+    expect(parse(turn)).toEqual({ ok: true, value: turn })
+    const queued = event({ type: 'session.queue', sessionId: S, version: 1, queue: [{ id: 'q1', text: 'and this', author: owner, tagScans: [scans[1]] as TagScanRef[], queuedAt: '2026-12-02T00:00:00.000Z' }] })
+    expect(parse(queued)).toEqual({ ok: true, value: queued })
   })
 
   it('covers every server event type the panel declares', async () => {

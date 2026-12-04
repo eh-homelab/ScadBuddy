@@ -56,16 +56,16 @@ describe('buildIndex', () => {
 
   it('lists a control entry and links a setting to its control', () => {
     const withEntries = [
-      section('connection', 'bambuddy', 'connection', 'Connection', {
-        entries: [{ title: 'Test connection' }],
+      section('server-address', 'system', 'server-address', 'Server address', {
+        entries: [{ title: 'Check the address' }],
         fieldIds: { public_url: 'public-url' },
       }),
     ]
     const built = buildIndex(withEntries, settingDocs, () => false)
-    expect(built.find((e) => e.kind === 'control')?.where).toBe('Bambuddy › Connection')
+    expect(built.find((e) => e.kind === 'control')?.where).toBe('System › Server address')
     const setting = built.find((e) => e.key === 'public_url')
-    expect(setting?.href).toBe('/settings/bambuddy/connection#connection')
-    expect(setting?.sectionId).toBe('connection')
+    expect(setting?.href).toBe('/settings/system/server-address#server-address')
+    expect(setting?.sectionId).toBe('server-address')
     expect(controlId(withEntries[0]!, 'public_url')).toBe('public-url')
   })
 

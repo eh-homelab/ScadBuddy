@@ -4,7 +4,7 @@ import { cancelNfcJob, claimNfcJob, getNfcJob, listPendingNfcJobs, postNfcJobRes
 import { askOverwrite, type OverwriteAsk, type TagHolds } from '../../../lib/tagGuard'
 import { headlineOf, writeWithBackup, type WriteOutcome, type WriteStep } from '../../../lib/tagWrite'
 import { chipFields, decodeText, notWritable, posterRecords, recordsSha256, visibleText, type NfcSession, type PosterRecord, type WireRecord } from '../../../lib/webNfc'
-import { OverwriteQuestion } from './OverwriteQuestion'
+import { OverwriteQuestion, UncheckedNote } from './OverwriteQuestion'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -179,6 +179,8 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
   /** #8068: the write guard's open question for the running job. */
   const [question, setQuestion] = useState<OverwriteAsk | null>(null)
   const ask = (holds: TagHolds, signal: AbortSignal) => askOverwrite(holds, signal, setQuestion)
+  /** #9566: the id of the job whose write went to a blank tag whose raw memory the reader could not read. */
+  const [unchecked, setUnchecked] = useState<string | null>(null)
   /** The running job's id and the controller that stops its run. */
   const stop = useRef<{ id: string; controller: AbortController } | null>(null)
   const announce = useRef(onAnnounce)
@@ -291,6 +293,7 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
     stop.current = { id: target.id, controller }
     const { signal } = controller
     setNotice(null)
+    setUnchecked(null)
     setRun({ job: target, phase: 'arming' })
     // One consumer at a time: a read job holds the session itself, a write through `writeWithBackup`.
     const release = session.claim()
@@ -360,6 +363,9 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
         if (!signal.aborted) setPhase(target, 'asking')
         return ask(holds, signal)
       },
+      onUnchecked: () => {
+        if (!signal.aborted) setUnchecked(target.id)
+      },
     })
     if (outcome.status === 'checked') {
       end(target.id, `Agent job done: ${headlineOf(outcome, 'write')}`)
@@ -398,6 +404,7 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
 
   async function decline(target: NfcJob, sha: string | null) {
     setNotice(null)
+    setUnchecked(null)
     setRun({ job: target, phase: 'arming' })
     if (!(await claim(target, sha))) return
     await fail(target.id, 'declined by the person')
@@ -450,6 +457,8 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
           )}
         </div>
       )}
+      {/* #9566: the note stays with the ended job's notice until the next job is armed or the notice is dismissed. */}
+      {notice && !run && unchecked !== null && <UncheckedNote />}
       {job && (
         <>
           <div className="flex items-baseline justify-between gap-3">
@@ -501,7 +510,10 @@ export function NfcJobBanner({ session, onAnnounce }: { session: NfcSession; onA
           {run && question ? (
             <OverwriteQuestion holds={question.holds} onAnswer={question.answer} />
           ) : run ? (
-            <p className="text-base font-medium">{PHASE_TEXT[run.phase]}</p>
+            <>
+              <p className="text-base font-medium">{PHASE_TEXT[run.phase]}</p>
+              {unchecked === run.job.id && <UncheckedNote />}
+            </>
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <Button type="button" className="h-11" disabled={!ready || refused !== null || cancelling === job.id} onClick={() => void arm(job, sha)}>

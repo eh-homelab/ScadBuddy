@@ -12,9 +12,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
@@ -34,10 +36,16 @@ type api struct {
 
 func newAPI(t *testing.T) *api {
 	t.Helper()
+	return newAPIWith(t, func(h http.Handler) http.Handler { return h })
+}
+
+// newAPIWith is newAPI with its router wrapped by wrap.
+func newAPIWith(t *testing.T, wrap func(http.Handler) http.Handler) *api {
+	t.Helper()
 	pool := testdb.New(t)
 	router := &crud.Router{Resolver: &auth.Resolver{Pool: pool}, Next: http.NotFoundHandler()}
 	router.Add("agent", Areas(pool, nil)["operations"]...)
-	server := httptest.NewServer(router)
+	server := httptest.NewServer(wrap(router))
 	t.Cleanup(server.Close)
 	a := &api{t: t, pool: pool, url: server.URL}
 	id, secret := make([]byte, 8), make([]byte, 32)
@@ -164,6 +172,46 @@ func TestAnEndIsWrittenOnceWithItsActivityRow(t *testing.T) {
 	missing := a.post("/operations/none/finish", `{}`)
 	if missing.status != 404 || missing.body["detail"] != "There is no operation none." {
 		t.Fatalf("%d %s", missing.status, missing.raw)
+	}
+}
+
+// spanned is a span context whose ids are fill repeated, sampled when sampled is set.
+func spanned(fill byte, sampled bool) trace.SpanContext {
+	var config trace.SpanContextConfig
+	for i := range config.TraceID {
+		config.TraceID[i] = fill
+	}
+	for i := range config.SpanID {
+		config.SpanID[i] = fill
+	}
+	if sampled {
+		config.TraceFlags = trace.FlagsSampled
+	}
+	return trace.NewSpanContext(config)
+}
+
+// TestAnActivityRowKeepsTheTraceOfItsSubmit is #9489: the row carries the request's span
+// from the operation's insert, and its end in another trace leaves it.
+func TestAnActivityRowKeepsTheTraceOfItsSubmit(t *testing.T) {
+	var current atomic.Pointer[trace.SpanContext]
+	a := newAPIWith(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r.WithContext(trace.ContextWithSpanContext(r.Context(), *current.Load())))
+		})
+	})
+	submit, finish, unsampled := spanned(0x11, true), spanned(0x22, true), spanned(0x33, false)
+	current.Store(&submit)
+	a.post("/operations", newOperation("op1", "run1", ""))
+	current.Store(&finish)
+	a.post("/operations/op1/finish", `{"result":{}}`)
+	want := "succeeded 00-11111111111111111111111111111111-1111111111111111-01"
+	if got := a.one(`SELECT status || ' ' || traceparent FROM activity WHERE id = 'agent_operation:op1'`); got != want {
+		t.Fatalf("activity %s", got)
+	}
+	current.Store(&unsampled)
+	a.post("/operations", newOperation("op2", "run2", ""))
+	if got := a.one(`SELECT coalesce(traceparent, 'none') FROM activity WHERE id = 'agent_operation:op2'`); got != "none" {
+		t.Fatalf("unsampled %s", got)
 	}
 }
 

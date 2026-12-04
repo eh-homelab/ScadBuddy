@@ -20,7 +20,8 @@ test.describe('print detail', () => {
     await expect(page.getByRole('region', { name: 'Provenance' }).getByRole('table', { name: 'Parameters' })).toContainText(
       'Reagan',
     )
-    await expect(page.getByTestId('preview-canvas')).toBeVisible()
+    // #8639 — the render in the colours the sliced file printed, not the design's.
+    await expect(page.getByRole('region', { name: 'As printed' }).getByTestId('plate-scene').locator('canvas')).toBeVisible()
 
     // A native <video> against the proxy: the browser asks for byte ranges.
     const video = page.getByRole('region', { name: 'Timelapse' }).locator('video')

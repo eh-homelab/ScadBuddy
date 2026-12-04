@@ -14,7 +14,7 @@ type V1PrintLibraryItemChoicesRequestBuilder struct {
 	i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.BaseRequestBuilder
 }
 
-// V1PrintLibraryItemChoicesRequestBuilderGetQueryParameters as “/print/outputs/{id}/choices“; “model_choices“ is what this file last printed with, so the dialog reopens on it. The file's filament slots are read from the file itself, the fetch its preview shares, and from Bambuddy only for a file ScadBuddy cannot read them from (#2550). On a printer a run reaches natively (“printer“, plan 2026-10-18 D2) nothing is read of Bambuddy, as an output's.
+// V1PrintLibraryItemChoicesRequestBuilderGetQueryParameters as “/print/outputs/{id}/choices“; “model_choices“ is what this file last printed with (a per-print copy's are those of the file it copies, `choices_file`), so the dialog reopens on it. The file's filament slots are read from the file itself, the fetch its preview shares, and from Bambuddy only for a file ScadBuddy cannot read them from (#2550). On a printer a run reaches natively (“printer“, plan 2026-10-18 D2) nothing is read of Bambuddy, as an output's.
 type V1PrintLibraryItemChoicesRequestBuilderGetQueryParameters struct {
 	Max_objects           *int32 "uriparametername:\"max_objects\""
 	Max_paint_code_digits *int32 "uriparametername:\"max_paint_code_digits\""
@@ -59,7 +59,7 @@ func NewV1PrintLibraryItemChoicesRequestBuilder(rawUrl string, requestAdapter i2
 	return NewV1PrintLibraryItemChoicesRequestBuilderInternal(urlParams, requestAdapter)
 }
 
-// Get as “/print/outputs/{id}/choices“; “model_choices“ is what this file last printed with, so the dialog reopens on it. The file's filament slots are read from the file itself, the fetch its preview shares, and from Bambuddy only for a file ScadBuddy cannot read them from (#2550). On a printer a run reaches natively (“printer“, plan 2026-10-18 D2) nothing is read of Bambuddy, as an output's.
+// Get as “/print/outputs/{id}/choices“; “model_choices“ is what this file last printed with (a per-print copy's are those of the file it copies, `choices_file`), so the dialog reopens on it. The file's filament slots are read from the file itself, the fetch its preview shares, and from Bambuddy only for a file ScadBuddy cannot read them from (#2550). On a printer a run reaches natively (“printer“, plan 2026-10-18 D2) nothing is read of Bambuddy, as an output's.
 // returns a ChoicesViewable when successful
 // returns a HTTPValidationError error when the service returns a 422 status code
 func (m *V1PrintLibraryItemChoicesRequestBuilder) Get(ctx context.Context, requestConfiguration *V1PrintLibraryItemChoicesRequestBuilderGetRequestConfiguration) (i8d9add18fd21ba71f257fafce3c8847e2e76951093179452374b66086efe5942.ChoicesViewable, error) {
@@ -80,7 +80,7 @@ func (m *V1PrintLibraryItemChoicesRequestBuilder) Get(ctx context.Context, reque
 	return res.(i8d9add18fd21ba71f257fafce3c8847e2e76951093179452374b66086efe5942.ChoicesViewable), nil
 }
 
-// Put replaces this file's entry whole; an empty body forgets it. Needs no Bambuddy.
+// Put replaces the entry of the file whose choices this file reads (`choices_file`) whole; an empty body forgets it. Needs no Bambuddy.
 // returns a ModelPrintChoicesable when successful
 // returns a HTTPValidationError error when the service returns a 422 status code
 func (m *V1PrintLibraryItemChoicesRequestBuilder) Put(ctx context.Context, body i8d9add18fd21ba71f257fafce3c8847e2e76951093179452374b66086efe5942.ModelPrintChoicesable, requestConfiguration *V1PrintLibraryItemChoicesRequestBuilderPutRequestConfiguration) (i8d9add18fd21ba71f257fafce3c8847e2e76951093179452374b66086efe5942.ModelPrintChoicesable, error) {
@@ -101,7 +101,7 @@ func (m *V1PrintLibraryItemChoicesRequestBuilder) Put(ctx context.Context, body 
 	return res.(i8d9add18fd21ba71f257fafce3c8847e2e76951093179452374b66086efe5942.ModelPrintChoicesable), nil
 }
 
-// ToGetRequestInformation as “/print/outputs/{id}/choices“; “model_choices“ is what this file last printed with, so the dialog reopens on it. The file's filament slots are read from the file itself, the fetch its preview shares, and from Bambuddy only for a file ScadBuddy cannot read them from (#2550). On a printer a run reaches natively (“printer“, plan 2026-10-18 D2) nothing is read of Bambuddy, as an output's.
+// ToGetRequestInformation as “/print/outputs/{id}/choices“; “model_choices“ is what this file last printed with (a per-print copy's are those of the file it copies, `choices_file`), so the dialog reopens on it. The file's filament slots are read from the file itself, the fetch its preview shares, and from Bambuddy only for a file ScadBuddy cannot read them from (#2550). On a printer a run reaches natively (“printer“, plan 2026-10-18 D2) nothing is read of Bambuddy, as an output's.
 // returns a *RequestInformation when successful
 func (m *V1PrintLibraryItemChoicesRequestBuilder) ToGetRequestInformation(ctx context.Context, requestConfiguration *V1PrintLibraryItemChoicesRequestBuilderGetRequestConfiguration) (*i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.RequestInformation, error) {
 	requestInfo := i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewRequestInformationWithMethodAndUrlTemplateAndPathParameters(i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.GET, m.BaseRequestBuilder.UrlTemplate, m.BaseRequestBuilder.PathParameters)
@@ -116,7 +116,7 @@ func (m *V1PrintLibraryItemChoicesRequestBuilder) ToGetRequestInformation(ctx co
 	return requestInfo, nil
 }
 
-// ToPutRequestInformation replaces this file's entry whole; an empty body forgets it. Needs no Bambuddy.
+// ToPutRequestInformation replaces the entry of the file whose choices this file reads (`choices_file`) whole; an empty body forgets it. Needs no Bambuddy.
 // returns a *RequestInformation when successful
 func (m *V1PrintLibraryItemChoicesRequestBuilder) ToPutRequestInformation(ctx context.Context, body i8d9add18fd21ba71f257fafce3c8847e2e76951093179452374b66086efe5942.ModelPrintChoicesable, requestConfiguration *V1PrintLibraryItemChoicesRequestBuilderPutRequestConfiguration) (*i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.RequestInformation, error) {
 	requestInfo := i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewRequestInformationWithMethodAndUrlTemplateAndPathParameters(i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.PUT, m.BaseRequestBuilder.UrlTemplate, m.BaseRequestBuilder.PathParameters)

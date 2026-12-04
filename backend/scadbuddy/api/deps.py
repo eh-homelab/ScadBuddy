@@ -4,8 +4,9 @@ import asyncio
 import logging
 import math
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -117,6 +118,65 @@ IMPORT_CONCURRENCY = RESOLVER_THREADS
 DEPENDENCY_CHECK_CONCURRENCY = 2
 
 
+class Permits:
+    """`asyncio.Semaphore`'s interface (`acquire`, `release`, `locked`, ``async with``)
+    with a limit that `resize` changes while permits are out, so a setting that sizes it
+    applies at once (#9626). A smaller limit takes no permit back: each holder keeps its
+    own, and no new one is given until fewer than the limit are held. Used on the event
+    loop only."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        #: The permits taken and not yet given back.
+        self.held = 0
+        self._waiters: deque[asyncio.Future[None]] = deque()
+
+    def locked(self) -> bool:
+        """Whether `acquire` would wait: as many held as the limit, or a waiter first."""
+        return self.held >= self.limit or any(not waiter.done() for waiter in self._waiters)
+
+    async def acquire(self) -> bool:
+        if not self.locked():
+            self.held += 1
+            return True
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._waiters.append(waiter)
+        try:
+            await waiter
+        except asyncio.CancelledError:
+            if waiter.done() and not waiter.cancelled():
+                # Given a permit, then cancelled before it ran: hand it on.
+                self.release()
+            raise
+        finally:
+            with suppress(ValueError):
+                self._waiters.remove(waiter)
+        return True
+
+    def release(self) -> None:
+        self.held -= 1
+        self._wake()
+
+    def resize(self, limit: int) -> None:
+        """Hold at most ``limit`` from now on; a larger one lets waiters in at once."""
+        self.limit = limit
+        self._wake()
+
+    def _wake(self) -> None:
+        for waiter in self._waiters:
+            if self.held >= self.limit:
+                return
+            if not waiter.done():
+                self.held += 1
+                waiter.set_result(None)
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
+
+    async def __aexit__(self, *_: object) -> None:
+        self.release()
+
+
 class ImportPermits:
     """The import fetch budget (#178): at most `limit` fetches at once, each
     remembered by when it started, so a refusal can say when the oldest must end
@@ -206,7 +266,7 @@ class AppState:
     #: parse check and the schema derivation behind it. Its own budget, not the render
     #: one: the worker's cap is its activity slots, so there is no semaphore to share, and
     #: the pod's worst case is render_concurrency + check_concurrency + lsp_sessions.
-    checks: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
+    checks: Permits = field(default_factory=lambda: Permits(1))
     #: At most INSTALL_CONCURRENCY library clones at once, across every process that
     #: shares the database (#1131). Each runs in a worker thread for up to the git
     #: timeout; uncapped, a burst of installs would hold the default executor that
@@ -236,12 +296,15 @@ class AppState:
     #: One permit per open editor's openscad-lsp process (``SCADBUDDY_LSP_SESSIONS``),
     #: held for as long as the editor stays open rather than for one piece of work —
     #: the third term in the pod's worst case above.
-    language_servers: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
+    language_servers: Permits = field(default_factory=lambda: Permits(1))
     #: One permit per open realtime socket (``SCADBUDDY_REALTIME_SOCKETS``, #266).
-    realtime_sockets: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
+    realtime_sockets: Permits = field(default_factory=lambda: Permits(1))
     #: Pomerium's signed identity check (#9444), which the gate and a front-door caller's
     #: realtime socket read; None where the app built none.
     front_door: FrontDoor | None = None
+    #: Sets the library queue's Schedules up again from the settings in effect (#9626);
+    #: None until the library worker has connected, and after it stops.
+    reschedule: Callable[[], None] | None = None
     openscad_version: str | None = field(default=None)
     #: Read through :attr:`components`. An ``__init__`` field, so ``dataclasses.replace``
     #: carries the built registry over to the copy rather than dropping it.
@@ -527,9 +590,9 @@ def _build_core(settings: Settings) -> AppState:
         ),
         checkouts=checkouts,
         installs=installs,
-        checks=asyncio.Semaphore(config.check_concurrency),
-        language_servers=asyncio.Semaphore(config.lsp_sessions),
-        realtime_sockets=asyncio.Semaphore(config.realtime_sockets),
+        checks=Permits(config.check_concurrency),
+        language_servers=Permits(config.lsp_sessions),
+        realtime_sockets=Permits(config.realtime_sockets),
         projection=projection,
         refs=BlobRefs(pool),
     )
@@ -559,8 +622,9 @@ def build_previews(
 
 
 def set_previews(state: AppState, enabled: bool) -> None:
-    """Turn the default-render previews on or off before the boot starts them (#322:
-    ``preview_renders`` saved in Settings applies at the next start)."""
+    """Turn the default-render previews on or off. A scheduler it builds is not started:
+    the boot starts it, and a change in a running process (`api/runtime.py`
+    `_switch_previews`, #9626) starts it and closes the one it replaced."""
     state.catalogue.serve_previews = enabled
     state.outputs.draw_thumbnails = enabled
     if enabled and state.previews is None:
@@ -655,7 +719,7 @@ def get_print_runs(state: StateDep) -> PrintCommands:
     return state.print_runs
 
 
-def get_checks(state: StateDep) -> asyncio.Semaphore:
+def get_checks(state: StateDep) -> Permits:
     return state.checks
 
 
@@ -692,7 +756,7 @@ RenderDep = Annotated[RenderService, Depends(get_render)]
 EventsDep = Annotated[EventBus, Depends(get_events)]
 PrintProgressDep = Annotated[ProgressObserver, Depends(get_print_progress)]
 PrintRunsDep = Annotated[PrintCommands, Depends(get_print_runs)]
-ChecksDep = Annotated[asyncio.Semaphore, Depends(get_checks)]
+ChecksDep = Annotated[Permits, Depends(get_checks)]
 InstallsDep = Annotated[InstallPermits, Depends(get_installs)]
 DependencyChecksDep = Annotated[asyncio.Semaphore, Depends(get_dependency_checks)]
 ImportsDep = Annotated[ImportPermits, Depends(get_imports)]

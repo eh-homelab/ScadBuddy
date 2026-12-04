@@ -55,7 +55,7 @@ from scadbuddy.api.prints import PHOTO_NAME, ArchiveIdPath
 from scadbuddy.attachments.component import PrintAttachmentsDep
 from scadbuddy.bambuddy import linking
 from scadbuddy.bambuddy.archive_cache import ArchiveCache
-from scadbuddy.bambuddy.attachments import Attachment, AttachmentStore
+from scadbuddy.bambuddy.attachments import Attachment, AttachmentStore, backfill_runs
 from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.component import ArchiveCacheDep
 from scadbuddy.bambuddy.costs import archive_cost, run_cost
@@ -286,6 +286,9 @@ class PrintAttachment(_Response):
     #: The templates whose gallery already has a copy (``promote``).
     promoted_to: list[str] = []
     created_at: datetime | None = None
+    #: The run of the print it belongs to (one of ``outcome.runs``), or None when it is
+    #: not assigned to a run (#9558).
+    run_id: int | None = None
 
 
 def attachment_view(attachment: Attachment) -> PrintAttachment:
@@ -298,6 +301,7 @@ def attachment_view(attachment: Attachment) -> PrintAttachment:
         size_bytes=attachment.size_bytes,
         promoted_to=attachment.promoted_to,
         created_at=attachment.created_at,
+        run_id=attachment.run_id,
     )
 
 
@@ -523,6 +527,9 @@ class PrintAgain(_Response):
 
     #: The output it opens on; null when it opens on a library file.
     output_id: str | None = None
+    #: The model of that output, which the dialog reads its remembered choices under;
+    #: null when it opens on a library file.
+    slug: str | None = None
     #: The library file it opens on: the print's own sliced file while the library still
     #: holds it, else the library file the print was made from; null for an output.
     library_file_id: int | None = None
@@ -779,7 +786,7 @@ async def _print_again(
             library_file_id=sliced_id, library_file_name=sliced.filename, sliced=True, seed=seed
         )
     if meta is not None:
-        return PrintAgain(output_id=meta.id, seed=seed)
+        return PrintAgain(output_id=meta.id, slug=meta.slug, seed=seed)
     if link.library_file_id is not None and file is not None:
         return PrintAgain(
             library_file_id=link.library_file_id,
@@ -863,7 +870,9 @@ def _photos(archive: ArchiveDetail) -> list[str]:
 
 
 def _cover(archive: ArchiveDetail) -> PrintCover | None:
-    photos = _photos(archive)
+    # A print still going has no photo of its own yet: the archive's are an earlier
+    # run's, when this is a reprint (#8297).
+    photos = [] if archive.status in UNFINISHED_STATUSES else _photos(archive)
     if photos:
         # The one Bambuddy captured at the end of the print, when it did (plan L11).
         chosen = archive.finish_photo if archive.finish_photo in photos else photos[0]
@@ -1530,6 +1539,23 @@ async def _plate_names(
     return {plate.index: plate.name for plate in plates.plates if plate.name}
 
 
+async def _with_runs(
+    store: AttachmentStore, archive_id: int, added: list[Attachment], runs: list[ArchiveRun]
+) -> list[Attachment]:
+    """#9558: the attachments, each one made before runs given the run whose window holds
+    its ``created_at`` when exactly one does (`backfill_runs`), and that run kept."""
+    found = backfill_runs(added, runs)
+    if not found:
+        return added
+    await store.assign_runs(archive_id, found)
+    return [
+        each.model_copy(update={"run_id": found[each.id], "run_settled": True})
+        if each.id in found
+        else each
+        for each in added
+    ]
+
+
 def _run(run: ArchiveRun, archive_grams: float | None) -> PrintedRun:
     cost, suspect = run_cost(run, archive_grams)
     if not suspect:
@@ -1537,12 +1563,35 @@ def _run(run: ArchiveRun, archive_grams: float | None) -> PrintedRun:
     return PrintedRun(**run.model_dump(exclude={"cost"}), cost=cost, filament_reading_suspect=True)
 
 
+def _with_open_run(archive: ArchiveDetail, runs: list[ArchiveRun]) -> list[ArchiveRun]:
+    """``runs`` with the archive's run still printing first, when the list lacks it
+    (#8297). Bambuddy's run list hides a run that has not ended (``models/print_log.py``
+    ``_hide_open_runs``), while the archive's status and start are that run's
+    (``services/print_log.py`` ``mirror_latest_run``) and ``latest_run_id`` names it, at
+    https://github.com/maziggy/bambuddy/tree/d3be761f3bd0b6bac78045dc53599331d64c3672/backend/app."""
+    latest = archive.latest_run_id
+    if (
+        latest is None
+        or archive.status not in UNFINISHED_STATUSES
+        or any(run.id == latest for run in runs)
+    ):
+        return runs
+    still_printing = ArchiveRun(
+        id=latest,
+        archive_id=archive.id,
+        printer_id=archive.printer_id,
+        status=archive.status or UNKNOWN_STATUS,
+        started_at=archive.started_at,
+    )
+    return [still_printing, *runs]
+
+
 def _outcome(
     summary: PrintSummary, archive: ArchiveDetail | None, runs: list[ArchiveRun]
 ) -> PrintOutcome:
     if archive is None:
         return PrintOutcome(status=summary.status, printer_id=summary.printer_id)
-    shown = [_run(run, archive.filament_used_grams) for run in runs]
+    shown = [_run(run, archive.filament_used_grams) for run in _with_open_run(archive, runs)]
     # Bambuddy's cost includes what it worked out from a suspect reading (#950).
     cost = archive_cost(archive.cost, archive.filament_used_grams, runs)
     return PrintOutcome(
@@ -1617,8 +1666,9 @@ async def get_print(
         added = await attachments.for_archive(archive_id)
         summary = summary.model_copy(update={"attachment_count": len(added)})
         if archive is not None:
-            media = _media(link, archive, added)
             runs = (await cache.runs(client, archive_id)).items
+            added = await _with_runs(attachments, archive_id, added, runs)
+            media = _media(link, archive, added)
             if media.plate_thumbnails:
                 names = await _plate_names(link, outputs, client, native)
                 media.plate_thumbnails = [

@@ -153,6 +153,36 @@ describe('Administration activity settings', () => {
     expect(put.mock.calls[1]?.[0]).toMatchObject({ fleet_session_files_upload: false })
   })
 
+  it('keeps fleet uploads as long and as large as asked: 0 is no limit, empty the default (#9617)', async () => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    await user.click(screen.getByRole('button', { name: 'Advanced: fleet upload retention' }))
+    const days = screen.getByLabelText('Keep fleet session uploads for (days)')
+    const bytes = screen.getByLabelText('Most bytes for fleet session uploads')
+    expect(days).toHaveAttribute('placeholder', '30')
+    expect(bytes).toHaveAttribute('placeholder', String(20 * 2 ** 30))
+
+    await enter(user, days, '-1')
+    await user.click(save())
+    expect(await screen.findByText(/Enter 1 to 3650 days, 0 to keep them at any age/)).toBeInTheDocument()
+    expect(put).not.toHaveBeenCalled()
+
+    await user.clear(days)
+    await enter(user, days, '7')
+    await enter(user, bytes, '0')
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({ fleet_uploads_max_age_days: 7, fleet_uploads_max_total_bytes: 0 })
+    await waitFor(async () => expect((await api.getSettings()).fleet_uploads_max_age_days).toBe(7))
+    await landed(put, 0)
+
+    await user.clear(days)
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(put.mock.calls[1]?.[0]).toMatchObject({ fleet_uploads_max_age_days: null })
+  })
+
   it('turns fleetd\'s login capture on and off; off by default (#9063)', async () => {
     const put = vi.spyOn(api, 'putSettings')
     const { user } = renderSettingsSection(<Administration />)

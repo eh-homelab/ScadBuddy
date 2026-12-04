@@ -179,6 +179,27 @@ def test_without_photos_the_cover_is_the_thumbnail(client: TestClient, model: st
 
 
 @respx.mock
+def test_a_reprint_still_printing_is_not_covered_by_the_last_runs_photo(
+    client: TestClient, model: str
+) -> None:
+    """#8297: a reprint adds a run to the archive, whose photos are still the earlier
+    run's. While it prints, the card shows the sliced plate, not that run's finish."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35)
+    mock_archive(35, status="printing", completed_at=None, latest_run_id=28)
+
+    [summary] = client.get("/api/v1/prints").json()["items"]
+
+    assert summary["status"] == "printing"
+    assert summary["cover"] == {
+        "kind": "thumbnail",
+        "url": "/api/v1/prints/35/thumbnail",
+        "full_url": "/api/v1/prints/35/thumbnail",
+    }
+
+
+@respx.mock
 def test_a_deleted_archive_is_listed_not_dropped(client: TestClient, model: str) -> None:
     configure(client)
     output_id = make_output(client, model)
@@ -669,6 +690,65 @@ def test_the_detail_joins_provenance_files_media_and_outcome(
 
 
 @respx.mock
+def test_the_runs_list_the_reprint_still_printing(client: TestClient, model: str) -> None:
+    """#8297: Bambuddy's run list leaves out a run that has not ended, while the
+    archive's status, start and ``latest_run_id`` are that run's. The detail lists it,
+    printing, before the runs that ended."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1)
+    started = "2026-11-27T15:30:55"
+    mock_archive(35, status="printing", started_at=started, completed_at=None, latest_run_id=28)
+    mock_detail_reads()
+
+    outcome = client.get("/api/v1/prints/35").json()["outcome"]
+
+    assert outcome["status"] == "printing"
+    assert [(run["id"], run["status"]) for run in outcome["runs"]] == [
+        (28, "printing"),
+        (27, "completed"),
+    ]
+    [reprint, _] = outcome["runs"]
+    assert reprint["started_at"] == f"{started}Z", "as the archive's start, in UTC"
+    assert reprint["completed_at"] is None
+    assert reprint["printer_id"] == 1
+
+
+@respx.mock
+def test_a_first_print_still_printing_lists_its_one_run(client: TestClient, model: str) -> None:
+    """#9643: an archive's first print, still going, has no run in Bambuddy's list. Its
+    runs are that one run, printing, named by ``latest_run_id``."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1)
+    started = "2026-11-27T15:30:55"
+    mock_archive(35, status="printing", started_at=started, completed_at=None, latest_run_id=27)
+    respx.routes["runs-35"].mock(return_value=httpx.Response(200, json={"items": [], "total": 0}))
+    mock_detail_reads()
+
+    outcome = client.get("/api/v1/prints/35").json()["outcome"]
+
+    assert [(run["id"], run["status"]) for run in outcome["runs"]] == [(27, "printing")]
+    [run] = outcome["runs"]
+    assert run["started_at"] == f"{started}Z"
+    assert run["completed_at"] is None
+
+
+@respx.mock
+def test_a_finished_archive_adds_no_run(client: TestClient, model: str) -> None:
+    """#8297: only a run still going is missing from Bambuddy's list."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1)
+    mock_archive(35, latest_run_id=27)
+    mock_detail_reads()
+
+    outcome = client.get("/api/v1/prints/35").json()["outcome"]
+
+    assert [run["id"] for run in outcome["runs"]] == [27]
+
+
+@respx.mock
 def test_the_printers_media_is_read_only_on_request(client: TestClient, model: str) -> None:
     configure(client)
     output_id = make_output(client, model)
@@ -1098,6 +1178,8 @@ def test_print_again_opens_on_the_output_with_what_its_run_chose(
     again = client.get("/api/v1/prints/35").json()["print_again"]
 
     assert again["output_id"] == output_id
+    # #9562: the output's model, so the dialog reads its remembered choices under it.
+    assert again["slug"] == model
     assert (again["library_file_id"], again["sliced"]) == (None, False)
     seed = again["seed"]
     assert (seed["printer_id"], seed["plate_id"], seed["copies"], seed["project_id"]) == (
@@ -1158,7 +1240,7 @@ def test_print_again_opens_on_the_runs_sliced_file_while_the_library_has_it(
             "sign.gcode.3mf",
             True,
         )
-        assert again["output_id"] is None
+        assert (again["output_id"], again["slug"]) == (None, None)
     else:
         assert (again["output_id"], again["library_file_id"]) == (output_id, None)
     assert again["seed"]["filament_plan"]["slots"] == [{"slot_id": 1, "spool_id": 9}]

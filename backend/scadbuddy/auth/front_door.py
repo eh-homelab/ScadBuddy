@@ -277,17 +277,20 @@ def fetch_jwks(url: str) -> bytes:
 class FrontDoor:
     """The gate's check (`auth/gate.py`): settings read at each call, the JWKS kept for
     :data:`JWKS_TTL` and read again early for an unknown key id, at most every
-    :data:`JWKS_REFETCH_MIN`."""
+    :data:`JWKS_REFETCH_MIN`. ``fresh_settings`` reads the rows past any cache, for a
+    recheck that a change's event starts (`api/realtime.py`); ``settings`` when not given."""
 
     def __init__(
         self,
         settings: Callable[[], FrontDoorSettings],
         *,
+        fresh_settings: Callable[[], FrontDoorSettings] | None = None,
         fetch: Callable[[str], bytes] = fetch_jwks,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
     ) -> None:
         self._settings = settings
+        self._fresh_settings = fresh_settings or settings
         self._fetch = fetch
         self._clock = clock
         self._wall = wall
@@ -315,8 +318,8 @@ class FrontDoor:
             self._jwks[url] = (now, keys)
             return keys
 
-    def resolve(self, header: str, source: str) -> Person | None:
-        settings = self._settings()
+    def resolve(self, header: str, source: str, *, fresh: bool = False) -> Person | None:
+        settings = self._fresh_settings() if fresh else self._settings()
         if not settings.ready() or not header:
             return None
         token = header.strip()

@@ -108,6 +108,28 @@ describe.skipIf(!TEST_DATABASE_URL)(`session.finish_turn${TEST_DATABASE_URL ? ''
       expect(await types(session.id, before)).toHaveLength(5)
     })
 
+    it("writes the head's tag scans on its user.turn, from the turn's end and from begin_turn (#7905)", async () => {
+      const m = manager({ sql: db.sql, paths: await tempPaths() })
+      const { session } = await m.start(browser, { origin: 'chat', title: 'scans' })
+      const activities = sessionFinishActivities(new PgTurnRows(db.sql), m.events)
+      const scans = [{ kind: 'tag_read' as const, id: '7d1c2b3a-4e5f-4a6b-8c7d-0e1f2a3b4c5d' }]
+      const userTurns = async (after: number) => (await types(session.id, after)).filter((e) => e.type === 'user.turn')
+      const [t1, q1, q2] = [randomUUID(), randomUUID(), randomUUID()]
+      await db.sql`UPDATE ai_sessions SET status = 'running', durable_turn_id = ${t1} WHERE id = ${session.id}`
+      let before = await m.events.lastSeq(session.id)
+      expect(await activities[SESSION_FINISH_ACTIVITY]({ sessionId: session.id, turnId: t1, outcome: 'done', next: next(q1, { tag_scans: scans }) })).toEqual({ written: true, next: 'started' })
+      expect(await userTurns(before)).toEqual([expect.objectContaining({ turnId: q1, tagScans: scans })])
+      await db.sql`UPDATE ai_sessions SET status = 'idle', durable_turn_id = NULL WHERE id = ${session.id}`
+      before = await m.events.lastSeq(session.id)
+      expect(await activities[SESSION_BEGIN_TURN_ACTIVITY]({ sessionId: session.id, next: next(q2, { tag_scans: scans }) })).toBe('started')
+      expect(await userTurns(before)).toEqual([expect.objectContaining({ turnId: q2, tagScans: scans })])
+      // A head with no scans: its user.turn has no tagScans key.
+      await db.sql`UPDATE ai_sessions SET status = 'idle', durable_turn_id = NULL WHERE id = ${session.id}`
+      before = await m.events.lastSeq(session.id)
+      expect(await activities[SESSION_BEGIN_TURN_ACTIVITY]({ sessionId: session.id, next: next(randomUUID()) })).toBe('started')
+      expect((await userTurns(before))[0]).not.toHaveProperty('tagScans')
+    })
+
     it('begin_turn: busy while another turn has the row, started once it is free, dropped with its reason when the session cannot run it', async () => {
       const m = manager({ sql: db.sql, paths: await tempPaths() })
       const { session } = await m.start(browser, { origin: 'chat', title: 'queued' })

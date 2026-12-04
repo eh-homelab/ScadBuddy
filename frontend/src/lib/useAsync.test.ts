@@ -212,6 +212,19 @@ it('never lets an older read overwrite a newer one', async () => {
   expect(result.current.data).toBe('new')
 })
 
+it('shows the first answer while a newer read is still in flight (#8525)', async () => {
+  const { load, resolvers } = deferred<string>()
+  const { result } = renderHook(() => useAsync(load, [], ['m']))
+  await waitFor(() => expect(resolvers).toHaveLength(1))
+  // A confirmation's re-read starts before the first read answers, and hangs.
+  act(() => signals[0]?.('resync'))
+  await waitFor(() => expect(resolvers).toHaveLength(2))
+  await act(async () => resolvers[0]?.('first'))
+  expect(result.current).toMatchObject({ data: 'first', loading: false })
+  await act(async () => resolvers[1]?.('second'))
+  expect(result.current.data).toBe('second')
+})
+
 it('drops a refresh that was in flight when the deps changed', async () => {
   const resolvers: Record<string, ((value: string) => void)[]> = {}
   const { result, rerender } = renderHook(

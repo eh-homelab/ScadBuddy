@@ -5,7 +5,7 @@ import { clearTag, headlineOf, restoreBackup, writeWithBackup, type WriteMode, t
 import { askOverwrite, type OverwriteAsk, type TagHolds } from '../../../lib/tagGuard'
 import { cleanTagUid } from '../../../lib/tagUid'
 import type { NfcSession, Reading, WireRecord } from '../../../lib/webNfc'
-import { OverwriteQuestion } from './OverwriteQuestion'
+import { OverwriteQuestion, UncheckedNote } from './OverwriteQuestion'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -20,6 +20,8 @@ export interface RunHooks {
   onClaimed: () => void
   /** Pass to `writeWithBackup` (#8068): the flow asks the person whether to write over what the tag holds. */
   confirmOverwrite: (holds: TagHolds) => Promise<boolean>
+  /** Pass to `writeWithBackup` (#9566): the flow says it cannot check a blank tag for other data. */
+  onUnchecked: () => void
   signal: AbortSignal
 }
 
@@ -66,6 +68,8 @@ export function WriteFlow({
   const [outcome, setOutcome] = useState<WriteOutcome | null>(null)
   /** #8068: the write guard's open question. */
   const [question, setQuestion] = useState<OverwriteAsk | null>(null)
+  /** #9566: the run wrote to a blank tag whose raw memory the reader could not read. */
+  const [unchecked, setUnchecked] = useState(false)
   /** The run waits for the first tap: set just before `run`, which starts listening at once. */
   const [ready, setReady] = useState(false)
   const latest = useRef({ run, onSettled, onRunning })
@@ -82,6 +86,7 @@ export function WriteFlow({
     setRecords(null)
     setOutcome(null)
     setQuestion(null)
+    setUnchecked(false)
     setReady(false)
     // The parent hears of a run only while it holds the session's claim: a run another one
     // refused must not tell the parent that runs ended while the other still goes on.
@@ -108,6 +113,7 @@ export function WriteFlow({
               latest.current.onRunning?.(true)
             },
             confirmOverwrite: (holds) => askOverwrite(holds, controller.signal, (ask) => live() && setQuestion(ask)),
+            onUnchecked: () => live() && setUnchecked(true),
           })
         } catch (cause) {
           // The run may have stopped after its write: only the tag can say what it holds.
@@ -185,6 +191,7 @@ export function WriteFlow({
         })}
       </ol>
 
+      {unchecked && <UncheckedNote />}
       {outcome ? (
         <Outcome outcome={outcome} mode={mode} onRestore={onRestore} />
       ) : question ? (
@@ -320,12 +327,13 @@ export function WriteTag({
         key="write"
         session={session}
         label="Write tag"
-        run={({ onStep, onRecords, onClaimed, confirmOverwrite, signal }) =>
+        run={({ onStep, onRecords, onClaimed, confirmOverwrite, onUnchecked, signal }) =>
           writeWithBackup({
             session,
             reason: 'spool_write',
             target: { kind: 'spool', id: spool.id },
             confirmOverwrite,
+            onUnchecked,
             onStep,
             onClaimed,
             signal,

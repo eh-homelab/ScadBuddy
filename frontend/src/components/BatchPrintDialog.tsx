@@ -76,8 +76,6 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
   /** The Queue all POST in flight, dropped when the dialog goes (#2718 review). */
   const queueRun = useRef<AbortController | null>(null)
   useEffect(() => () => queueRun.current?.abort(), [])
-  /** Whether a Queue all was seen running, so its end remembers the plates once. */
-  const followedQueue = useRef(false)
 
   useEffect(() => {
     let live = true
@@ -92,24 +90,17 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
     }
   }, [batchId])
 
-  // #9479 — while Queue all's workflow runs, the batch is read again until it ends, and
-  // its end remembers each printer's plate, as a print does.
+  // #9479 — while Queue all's workflow runs, the batch is read again until it ends. Each
+  // file's step choices and its printer's plate are remembered by Queue all as it starts
+  // the file (#9520), so a dialog closed meanwhile loses none.
   const serverQueueing = batch?.queueing ?? false
   useEffect(() => {
     if (!serverQueueing) return
-    followedQueue.current = true
     let live = true
     const timer = window.setTimeout(() => {
       api
         .getPrintBatch(batchId)
-        .then((next) => {
-          if (!live) return
-          setBatch(next)
-          if (!next.queueing && followedQueue.current) {
-            followedQueue.current = false
-            rememberBedTypes(next)
-          }
-        })
+        .then((next) => live && setBatch(next))
         // A failed read is read again: the effect runs anew once the batch changes.
         .catch(() => live && setBatch((now) => (now ? { ...now } : now)))
     }, batchQueuePoll.intervalMs)
@@ -336,8 +327,6 @@ export function BatchPrintDialog({ batchId, onClose }: Props) {
       const started = await api.queuePrintBatch(batchId, run.signal)
       if (run.signal.aborted) return
       setBatch(started)
-      // Every kept file had started already: nothing runs, so nothing is followed.
-      if (!started.queueing) rememberBedTypes(started)
     } catch (cause) {
       if (run.signal.aborted) return
       setError(cause instanceof ApiError ? cause.detail : 'Could not queue the batch print.')
@@ -544,23 +533,6 @@ function overridesOf(request: NonNullable<BatchItem['request']>): string[] {
   const profiles = request.filament_profiles ?? []
   if (profiles.length > 0) shown.push(`Filament ${profiles.length === 1 ? 'profile' : 'profiles'}: ${profiles.join(', ')}`)
   return shown
-}
-
-/**
- * #9476 — the plate each printer has on it once Queue all started its files, as a print
- * remembers it (`useRunPrint` `rememberBedType`): the last started file's, per printer.
- * Called when the dialog sees Queue all end (#9479). Best effort.
- */
-function rememberBedTypes(batch: PrintBatch) {
-  const last = new Map<number | string, string>()
-  for (const item of batch.items) {
-    const request = item.request
-    const printer = request?.printer ?? request?.printer_id ?? null
-    const bedType = request?.choices?.bed_type
-    if (item.outcome?.status !== 'started' || printer === null || !bedType) continue
-    last.set(printer, bedType)
-  }
-  for (const [printer, bedType] of last) void api.putPrinterBedType(printer, bedType).catch(() => undefined)
 }
 
 /** A file whose print has started, or may have: its choices no longer change. */

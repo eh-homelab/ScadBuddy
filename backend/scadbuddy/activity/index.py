@@ -24,6 +24,7 @@ from scadbuddy.core.authorship import browser_principal, current_author
 from scadbuddy.core.events import ActivityEvent
 from scadbuddy.core.metrics import Metrics
 from scadbuddy.core.pg_events import hold_event_log
+from scadbuddy.core.tracing import current_traceparent
 from scadbuddy.render.pg_store import TransactionalEvents
 
 logger = logging.getLogger(__name__)
@@ -288,6 +289,10 @@ class ActivityIndex:
                     # must stay a short read of its source row, never a slow call.
                     row = row()
                 activity_id = row.id
+                if row.traceparent is None and not restore:
+                    # #9489: the writer's span is in the submit's trace when the source
+                    # keeps no trace of its own; a restore runs in the sweep's span.
+                    row = row.model_copy(update={"traceparent": current_traceparent()})
                 values = row.model_dump(include=set(_WRITTEN))
                 values["facets"] = json.dumps(values["facets"])
                 values["detail"] = json.dumps(values["detail"])
@@ -325,7 +330,13 @@ class ActivityIndex:
                         cols=sql.SQL(", ").join(map(sql.Identifier, _WRITTEN)),
                         vals=sql.SQL(", ").join(sql.Placeholder(c) for c in _WRITTEN),
                         sets=sql.SQL(", ").join(
-                            sql.SQL("{c} = EXCLUDED.{c}").format(c=sql.Identifier(c))
+                            # A row keeps the trace of its first write (#9489): a later
+                            # one (an operation's end, on a worker) can be in another.
+                            sql.SQL(
+                                "{c} = coalesce(activity.{c}, EXCLUDED.{c})"
+                                if c == "traceparent"
+                                else "{c} = EXCLUDED.{c}"
+                            ).format(c=sql.Identifier(c))
                             for c in _WRITTEN
                         ),
                     ),
@@ -466,7 +477,8 @@ class ActivityIndex:
 
         op = conn.execute(
             "SELECT id, kind, subject, status, workflow_id, attempt, actor, problem,"
-            " last_error, created_at, finished_at FROM inventory_operations WHERE id = %s",
+            " last_error, traceparent, created_at, finished_at FROM inventory_operations"
+            " WHERE id = %s",
             (operation_id,),
         ).fetchone()
         if op is None:
@@ -483,6 +495,7 @@ class ActivityIndex:
                 source="inventory_operations",
                 source_id=op["id"],
                 workflow_id=op["workflow_id"],
+                traceparent=op["traceparent"],
                 created_at=op["created_at"],
                 finished_at=op["finished_at"],
                 detail={
@@ -548,10 +561,13 @@ class ActivityIndex:
                 "operation:",
                 "operations",
                 "r.id, r.kind, r.subject, r.status, r.result, r.error, r.created_at,"
-                " r.finished_at, r.workflow_id, r.workflow_run_id",
+                " r.finished_at, r.workflow_id, r.workflow_run_id, r.request",
                 lambda f: timed(
                     operation_row_of(
-                        Operation.model_validate(f), f["workflow_id"], f["workflow_run_id"]
+                        Operation.model_validate(f),
+                        f["workflow_id"],
+                        f["workflow_run_id"],
+                        f["request"],
                     ),
                     f,
                 ),
@@ -811,14 +827,19 @@ class ActivityIndex:
             ).fetchall()
         return [ActivityRow.model_validate(r) for r in found]
 
-    async def counts(self, *, since: datetime | None) -> Counts:
+    async def counts(self, *, since: datetime | None, until: datetime | None = None) -> Counts:
         """The principals, tools and subjects present since ``since`` (default the last
-        ``FACETS_WINDOW``), most frequent first."""
-        return await asyncio.to_thread(self._counts, since)
+        ``FACETS_WINDOW``) and before ``until`` when given, most frequent first."""
+        return await asyncio.to_thread(self._counts, since, until)
 
-    def _counts(self, since: datetime | None) -> Counts:
+    def _counts(self, since: datetime | None, until: datetime | None) -> Counts:
         start = since if since is not None else datetime.now(UTC) - FACETS_WINDOW
-        where = _where([_VISIBLE, sql.SQL("created_at >= %s")])
+        clauses: builtins.list[sql.Composable] = [_VISIBLE, sql.SQL("created_at >= %s")]
+        params: list[datetime] = [start]
+        if until is not None:
+            clauses.append(sql.SQL("created_at < %s"))
+            params.append(until)
+        where = _where(clauses)
         counted: dict[str, list[Count]] = {}
         with self.pool.connection() as conn:
             for column, blank in (("principal", None), ("via_tool", None), ("subject", "")):
@@ -834,7 +855,7 @@ class ActivityIndex:
                         "SELECT {v} AS value, count(*) AS count FROM activity"
                         " WHERE {where} AND {present} GROUP BY 1 ORDER BY count DESC, 1"
                     ).format(v=value, where=where, present=present),
-                    [start],
+                    params,
                 ).fetchall()
                 counted[column] = [Count(r["value"], r["count"]) for r in found]
         return Counts(counted["principal"], counted["via_tool"], counted["subject"])

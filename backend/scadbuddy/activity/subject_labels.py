@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 
 #: How long a subject's name (or that it has none) is kept: a renamed model or output
-#: shows its new name on its chip within this.
+#: shows its new name in the query box's completion within this.
 LABELS_TTL = 30.0
 
 

@@ -1,10 +1,10 @@
-import { ArrowLeftRightIcon, CalendarClockIcon, Columns3Icon, DownloadIcon, ListFilterIcon, RefreshCwIcon, LayoutGridIcon, PlusIcon, Rows3Icon, UploadIcon, XIcon } from 'lucide-react'
+import { ArrowLeftRightIcon, CalendarClockIcon, Columns3Icon, DownloadIcon, RefreshCwIcon, LayoutGridIcon, PlusIcon, Rows3Icon, UploadIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
 import { getInventory, getSummary, listLocations, listSpools, listTags, listTypes, syncAmsWeights, type InventorySummary, type LocationNode, type Spool, type SpoolType } from '../../api/filament'
 import { BulkBar, type Place } from '../../components/filament/BulkBar'
-import { FilamentSearchBox } from '../../components/filament/FilamentSearchBox'
+import { ScanQueryBox } from '../../components/filament/ScanQueryBox'
 import { trayChecks, type TrayCheck } from '../../components/filament/CheckTray'
 import { SpoolCards } from '../../components/filament/SpoolCards'
 import { SpoolForecast } from '../../components/filament/SpoolForecast'
@@ -33,6 +33,10 @@ import {
   type SpoolsQuery,
   type SpoolsStatus,
 } from '../../components/filament/spoolsQuery'
+import { fixed, withCurrent } from '../../components/search/fields'
+import type { QueryField } from '../../components/search/QueryBox'
+import { useQueryText } from '../../components/search/useQueryText'
+import { readQueryText, writeQueryText } from '../../lib/queryTokens'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -42,10 +46,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { downloadBlob } from '../../lib/embed'
@@ -54,7 +54,6 @@ import { loadTypeSkus, spoolSearchDoc, tagsBySpool, traysBySpool, type PropertyT
 import { toast } from '../../lib/toast'
 import { syncText } from './syncText'
 import { cn } from '@/lib/utils'
-import { Checkbox } from '@/components/ui/checkbox'
 import { filamentLinks } from '../../lib/filamentLinks'
 
 interface Loaded {
@@ -94,13 +93,42 @@ const CHIPS: { key: keyof SpoolsQuery; title: (q: SpoolsQuery, place: string) =>
   { key: 'place', title: (_q, place) => `Location: ${place}` },
 ]
 
-/** The filters picked by name: the spool's names they match, and the query key each sets. */
+/** The filters picked by name: the box's key, the spool's names they match, and the query key each sets. */
 const NAME_FILTERS = [
-  { key: 'material', title: 'Material', name: (spool: Spool) => spool.names?.material },
-  { key: 'brand', title: 'Brand', name: (spool: Spool) => spool.names?.brand },
-  { key: 'insertType', title: 'Insert type', name: (spool: Spool) => spool.names?.insert_type },
-  { key: 'location', title: 'Location', name: (spool: Spool) => spool.names?.location },
+  { box: 'material', key: 'material', title: 'Material', name: (spool: Spool) => spool.names?.material },
+  { box: 'brand', key: 'brand', title: 'Brand', name: (spool: Spool) => spool.names?.brand },
+  { box: 'insert', key: 'insertType', title: 'Insert type', name: (spool: Spool) => spool.names?.insert_type },
+  { box: 'location', key: 'location', title: 'Location', name: (spool: Spool) => spool.names?.location },
 ] as const
+
+/** The query box's keys (#9487); any other `key:value` is the search's own (a property, `gtin:…`). */
+const SPOOL_KEYS: ReadonlySet<string> = new Set(['is', 'not', 'material', 'brand', 'insert', 'location', 'place'])
+
+/** The yes-or-no filters: `is:<value>` sets one true, `not:<value>` false (#9487). */
+const FLAG_FILTERS = [
+  { key: 'needsType', value: 'needs_type', label: 'Needs a type' },
+  { key: 'lowStock', value: 'low', label: 'Low stock' },
+  { key: 'used', value: 'used', label: 'Used: some filament gone' },
+  { key: 'fresh', value: 'new', label: 'New: full and never printed' },
+  { key: 'loaded', value: 'loaded', label: 'Loaded in a printer' },
+  { key: 'incomplete', value: 'incomplete', label: 'Incomplete' },
+] as const
+
+/**
+ * The box's text for the tab's filters: the flags, the names, the place, then the search.
+ * The place is named by its path (`placeText`), by its id while the places are not loaded.
+ */
+function spoolsText(q: SpoolsQuery, placeText: string): string {
+  return writeQueryText(
+    [
+      ...FLAG_FILTERS.filter((f) => q[f.key] !== undefined).map((f) => [q[f.key] ? 'is' : 'not', f.value] as const),
+      ...NAME_FILTERS.map((f) => [f.box, q[f.key] ?? ''] as const),
+      ['place', placeText],
+    ],
+    q.q ?? '',
+    SPOOL_KEYS,
+  )
+}
 
 /** The distinct names in use, in alphabetical order (any case counts once, as the filter matches). */
 function namesIn(spools: Spool[], name: (spool: Spool) => string | null | undefined): string[] {
@@ -254,9 +282,21 @@ export function SpoolsTab() {
     void load()
   }, [load])
 
-  const update = (next: Partial<SpoolsQuery>) => {
+  const placeText = q.place ? (data?.places.find((one) => one.id === q.place)?.path ?? q.place) : ''
+  const box = useQueryText(writeQuery(q).toString(), spoolsText(q, placeText))
+  const merge = (next: Partial<SpoolsQuery>) => {
     const merged = { ...q, ...next }
     for (const key of Object.keys(next) as (keyof SpoolsQuery)[]) if (next[key] === undefined) delete merged[key]
+    return merged
+  }
+  /**
+   * A change made outside the box. The view, the sort and the columns keep a half-typed text;
+   * a filter's change (`filter`) shows in the box.
+   */
+  const update = (next: Partial<SpoolsQuery>, { filter = false }: { filter?: boolean } = {}) => {
+    const merged = merge(next)
+    if (filter) box.reset()
+    else box.keep(writeQuery(merged).toString())
     setParams(writeQuery(merged), { replace: true })
     if (next.view) rememberSpoolsView(next.view)
   }
@@ -332,7 +372,46 @@ export function SpoolsTab() {
 
   const tileFilter: TileFilter = { lowStock: q.lowStock, needsType: q.needsType, material: q.material, loaded: q.loaded }
   const filterFromTile = (filter: TileFilter) =>
-    update({ lowStock: undefined, needsType: undefined, material: undefined, loaded: undefined, used: undefined, fresh: undefined, ...filter })
+    update({ lowStock: undefined, needsType: undefined, material: undefined, loaded: undefined, used: undefined, fresh: undefined, ...filter }, { filter: true })
+
+  const names = useMemo(
+    () => Object.fromEntries(NAME_FILTERS.map((f) => [f.box, namesIn(data?.spools ?? [], f.name)])) as Record<(typeof NAME_FILTERS)[number]['box'], string[]>,
+    [data],
+  )
+  // Memoized: the box re-reads an open list when its fields change identity.
+  const fields = useMemo<QueryField[]>(
+    () => [
+      { key: 'is', label: 'Is', values: fixed(FLAG_FILTERS.map((f) => ({ value: f.value, label: f.label }))) },
+      { key: 'not', label: 'Is not', values: fixed(FLAG_FILTERS.map((f) => ({ value: f.value, label: f.label }))) },
+      ...NAME_FILTERS.map((f) => ({ key: f.box, label: f.title, values: fixed(withCurrent(names[f.box].map((n) => ({ value: n, label: n })), q[f.key])) })),
+      { key: 'place', label: 'Place', values: fixed(withCurrent((data?.places ?? []).map((p) => ({ value: p.path, label: p.path })), placeText)) },
+    ],
+    [names, data, q, placeText],
+  )
+
+  /**
+   * The box's text as the tab's filters. A name or place the list does not hold (a half-typed
+   * one) filters nothing, except the one in force; a name matches in any case.
+   */
+  function onText(text: string) {
+    const { values, free } = readQueryText(text, SPOOL_KEYS)
+    const last = (key: string) => values.get(key)?.at(-1)
+    const next: Partial<SpoolsQuery> = { q: free || undefined }
+    for (const f of FLAG_FILTERS) {
+      next[f.key] = values.get('is')?.includes(f.value) ? true : values.get('not')?.includes(f.value) ? false : undefined
+    }
+    for (const f of NAME_FILTERS) {
+      const typed = last(f.box)?.toUpperCase()
+      const known = typed !== undefined && (typed === q[f.key]?.toUpperCase() || names[f.box].some((n) => n.toUpperCase() === typed))
+      next[f.key] = known ? last(f.box) : undefined
+    }
+    const place = last('place')
+    next.place = place === undefined ? undefined : place === placeText ? q.place : data?.places.find((p) => p.path === place || p.id === place)?.id
+
+    const merged = merge(next)
+    box.typed(text, writeQuery(merged).toString())
+    setParams(writeQuery(merged), { replace: true })
+  }
 
   const exportCsv = async () => {
     try {
@@ -360,7 +439,7 @@ export function SpoolsTab() {
   }
 
   const chips = CHIPS.filter((chip) => q[chip.key] !== undefined)
-  const clearFilters = () => update({ status: 'all', ...Object.fromEntries(CHIPS.map((chip) => [chip.key, undefined])) })
+  const clearFilters = () => update({ status: 'all', ...Object.fromEntries(CHIPS.map((chip) => [chip.key, undefined])) }, { filter: true })
   /** The `place` filter's path (a tray's, from a spool in it), so two places of one name read apart. */
   const placeName = (q.place && (data?.places.find((one) => one.id === q.place)?.path ?? data?.spools.find((spool) => spool.location_id === q.place)?.names?.location)) || 'one place'
   /** #8411: names the list filters that hide the search's spools, with a way to clear them. */
@@ -380,12 +459,13 @@ export function SpoolsTab() {
       {data?.summary && <SpoolTiles summary={data.summary} active={tileFilter} onFilter={filterFromTile} />}
 
       <div className="flex flex-wrap items-center gap-2">
-        <FilamentSearchBox
+        <ScanQueryBox
           label="Search spools"
-          placeholder="Search: #87, brand, colour, hex, SKU, place, tag  /"
-          value={q.q ?? ''}
-          onChange={(text) => update({ q: text || undefined })}
-          className="w-full sm:w-80"
+          placeholder="Search: #87, brand, colour, hex, SKU, place, tag, or key:value"
+          value={box.text}
+          fields={fields}
+          onChange={onText}
+          className="w-full sm:w-96"
         />
         <div role="group" aria-label="Status" className="inline-flex rounded-md border p-0.5">
           {STATUSES.map((status) => (
@@ -430,10 +510,6 @@ export function SpoolsTab() {
           </button>
         </div>
         <label className="flex items-center gap-2 text-[12px] text-muted-foreground">
-          <Checkbox checked={q.incomplete === true} aria-label="Only incomplete" onCheckedChange={(on) => update({ incomplete: on === true ? true : undefined })} />
-          Incomplete
-        </label>
-        <label className="flex items-center gap-2 text-[12px] text-muted-foreground">
           <Switch
             size="sm"
             checked={keeping}
@@ -444,46 +520,6 @@ export function SpoolsTab() {
           />
           Remember my view
         </label>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="outline">
-              <ListFilterIcon /> Filter
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            {NAME_FILTERS.map((filter) => {
-              const names = namesIn(data?.spools ?? [], filter.name)
-              const picked = q[filter.key]
-              // A link may differ in case from the list's name; the filter matches in any case.
-              const current = names.find((name) => name.toUpperCase() === picked?.toUpperCase()) ?? picked ?? ''
-              return (
-                <DropdownMenuSub key={filter.key}>
-                  <DropdownMenuSubTrigger>{filter.title}</DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="max-h-72 overflow-y-auto">
-                    <DropdownMenuRadioGroup value={current} onValueChange={(value) => update({ [filter.key]: value || undefined })}>
-                      <DropdownMenuRadioItem value="">Any {filter.title.toLowerCase()}</DropdownMenuRadioItem>
-                      {names.map((name) => (
-                        <DropdownMenuRadioItem key={name} value={name}>
-                          {name}
-                        </DropdownMenuRadioItem>
-                      ))}
-                    </DropdownMenuRadioGroup>
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              )
-            })}
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>Use</DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              value={q.used ? 'used' : q.fresh ? 'new' : ''}
-              onValueChange={(value) => update({ used: value === 'used' ? true : undefined, fresh: value === 'new' ? true : undefined })}
-            >
-              <DropdownMenuRadioItem value="">Any</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="used">Used: some filament gone</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="new">New: full and never printed</DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button size="sm" variant="outline">
@@ -545,23 +581,6 @@ export function SpoolsTab() {
           </Button>
         </div>
       </div>
-
-      {chips.length > 0 && (
-        <ul aria-label="Filters" className="flex flex-wrap gap-1.5">
-          {chips.map((chip) => (
-            <li key={chip.key}>
-              <button
-                type="button"
-                onClick={() => update({ [chip.key]: undefined })}
-                aria-label={`Clear filter ${chip.title(q, placeName)}`}
-                className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[12px] hover:bg-muted"
-              >
-                {chip.title(q, placeName)} <XIcon className="size-3" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
 
       {/* #6701: on the Needs-type filter, the types ScadBuddy proposes for those spools. */}
       {q.needsType === true && data && (

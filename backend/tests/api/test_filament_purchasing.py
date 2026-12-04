@@ -543,6 +543,42 @@ def test_candidates_are_the_spools_go_finds(client: TestClient, go: Go) -> None:
     assert row["uncosted"][0]["rgba"] == "#FFFFFFFF"
 
 
+def test_an_amends_new_lines_get_their_candidates_from_go(client: TestClient, go: Go) -> None:
+    """#9277: the lines an amend will add are POSTed to Go's candidates read as they are."""
+    unit = str(uuid4())
+    found = {
+        "position": 3,
+        "items": [],
+        "adopt": [
+            {
+                "unit_id": unit,
+                "lot_id": None,
+                "item_id": MISSING,
+                "spool_id": None,
+                "costed": False,
+                "archived": False,
+                "invoice_line_id": None,
+            }
+        ],
+    }
+    go.reads[f"/invoices/{MISSING}/candidates"] = (200, {"candidates": [found]})
+    line = {"description": "H2C hotend", "sku": "HE-1", "item_id": MISSING}
+
+    got = client.post(f"/api/v1/inventory/invoices/{MISSING}/candidates", json={"lines": [line]})
+
+    assert got.status_code == 200, got.text
+    assert got.json()["candidates"][0]["adopt"][0]["unit_id"] == unit
+    [sent] = go.seen
+    assert sent.method == "POST"
+    assert json.loads(sent.content) == {
+        "lines": [{**line, "colour_code": None, "proposed_item": None}]
+    }
+    too_many = client.post(
+        f"/api/v1/inventory/invoices/{MISSING}/candidates", json={"lines": [line] * 201}
+    )
+    assert too_many.status_code == 422
+
+
 # -- confirming an invoice ----------------------------------------------------------------
 
 

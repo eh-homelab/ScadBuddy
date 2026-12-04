@@ -194,9 +194,9 @@ stored on ScadBuddy's server and is never sent to the browser.
 
 2. Open **Settings** in ScadBuddy. Under **Connection**, enter the **Bambuddy URL**
    and the **API key**, then press **Test connection**.
-3. Also under **Connection**, enter **ScadBuddy's own URL** (the address Bambuddy
-   should link to; ScadBuddy can't work it out from behind a proxy) and press the
-   section's **Save**. Then press **Add to Bambuddy sidebar**. This creates an External
+3. Under **System › Server address**, enter **ScadBuddy's own URL** (the address Bambuddy
+   should link to; ScadBuddy can't work it out from behind a proxy) and press
+   **Save Server address**. Then, back in **Bambuddy › Connection**, press **Add to Bambuddy sidebar**. This creates an External
    Link called "ScadBuddy" with "open in new tab" turned off, so ScadBuddy opens inside
    Bambuddy in a sandboxed frame. Pressing it again updates the existing entry instead
    of adding a second one.
@@ -320,8 +320,10 @@ Top to bottom, the dialog is:
 - **Filament** — a spool-inventory picker. Loaded spools are
   marked with printer and AMS slot and listed first; an unloaded spool is still allowed,
   with a warning to load it first. Advanced adds a preset dropdown per slot, listing the
-  presets Bambuddy has for the chosen nozzle size — "The spool's own preset" is always
-  the first option. The slicer picks each color's extruder, and
+  presets Bambuddy has for the chosen nozzle size. The first option always keeps the
+  spool's own preset and names the preset the slicer takes: the spool's preset for that
+  nozzle size ("Spool's preset: …", set on the spool or from its filament type), else
+  the tray's ("Tray's preset: …"), else Bambu's Generic preset of its material. The slicer picks each color's extruder, and
   ScadBuddy can't steer it. So when only one nozzle is the chosen size, a multi-color
   print is refused before upload (the slicer would put a color on the other nozzle and
   the printer would pause at the first layer), and a one-color print warns you. With the
@@ -425,8 +427,8 @@ resumes it; **Cancel** forgets it. A batch with a file still being checked is ke
 Cancel, so its **Queue all** follows that file's print rather than starting it twice; the
 Library page offers it again with **Resume it**.
 
-Choices are remembered per library file, the way an output's are remembered per
-model. There's no ScadBuddy progress panel or History entry for a library print —
+Choices are remembered per library file (a per-print copy shares the choices of the
+file it copies), the way an output's are remembered per model. There's no ScadBuddy progress panel or History entry for a library print —
 Bambuddy's queue and archives are the record — so once it's queued, the dialog
 links to Bambuddy's queue instead. The queue item is tagged with the last-used
 project, the same as an output's.
@@ -542,7 +544,10 @@ typed only the filament from a large store receipt), click **Amend**.
 ![The Amend dialog with the rest of a receipt](images/purchasing-amend.png)
 
 1. Type the receipt's real subtotal, tax, shipping and total.
-2. Add a line for each product that is missing, as in a draft.
+2. Add a line for each product that is missing, as in a draft. When the item already has
+   stock that no invoice paid for, **Adopts stock** lets the line take it, so the stock
+   gets the line's cost and is not added twice. The new lines are received on the
+   invoice's date.
 3. Choose how the cost is spread:
    - **Keep confirmed lines**: the lines already confirmed keep their cost, and the
      new lines take the rest of the total. Use this when the first confirm was right.
@@ -636,7 +641,7 @@ turns per reply) and **Assistant images**. The assistant's HTTP request tool is 
 **Make an HTTP request** row (`http_request`) of **Settings › Tools & plugins → Built-in**,
 on its **HTTP requests** card: **By call (default)** runs GET and HEAD at once and waits
 for your approval on anything else, and **Enabled** turns the tool off or on (see
-[Tool access](#tool-access)). **AI activity** is the log of what the assistant did, under **Settings › Access & security › Audit log**.
+[Tool access](#tool-access)). **AI activity** is the log of what the assistant did, on the **Audit log** page (`/activity/audit`, linked from the Activity page).
 
 **Settings › Assistant › Sessions & limits › Runtime** tunes how replies run
 ([operating.md §1.2](ai/operating.md#12-where-a-sessions-turns-run)). **Park hold** is how

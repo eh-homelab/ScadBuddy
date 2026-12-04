@@ -1,12 +1,12 @@
 import { expect, test } from '@playwright/test'
 
-test.describe('AI activity in Settings › Access & security › Audit log (#258, #781)', () => {
+test.describe('AI activity on the Audit log page, /activity/audit (#258, #781)', () => {
   // The mocked build serves the agent's audit log from msw (src/mocks/features/audit.ts);
   // against a real stack the section needs a running agent service.
   test.skip(!!process.env.E2E_BASE_URL, 'mock-agent-backed')
 
   test('lists the audit log, filters it, and saves the retention', async ({ page }) => {
-    await page.goto('/settings/access/audit-log')
+    await page.goto('/activity/audit')
     await expect(page.getByRole('tab', { name: 'AI activity' })).toHaveAttribute('aria-selected', 'true')
     const section = page.getByRole('tabpanel', { name: 'AI activity' })
     await expect(section).toBeVisible()

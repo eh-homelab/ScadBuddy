@@ -43,6 +43,11 @@ const FileAttempts = 3
 // answer, and may read the file's filament slots and run its accepted fixes' checks first.
 const FileTimeout = 10 * time.Minute
 
+// FileHeartbeat is how long a file's step may go without a heartbeat before Temporal tries
+// it again. The Python activity heartbeats while it works, so a lost API pod costs this,
+// not FileTimeout (#9573).
+const FileHeartbeat = 30 * time.Second
+
 // Input is the run's input: the batch, and the queue its activities run on.
 type Input struct {
 	BatchID      string `json:"batch_id"`
@@ -95,6 +100,7 @@ func Workflow(ctx workflow.Context, in Input) error {
 	file := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:           in.LibraryQueue,
 		StartToCloseTimeout: FileTimeout,
+		HeartbeatTimeout:    FileHeartbeat,
 		RetryPolicy: &temporal.RetryPolicy{
 			MaximumAttempts:        FileAttempts,
 			NonRetryableErrorTypes: []string{InvalidInput},

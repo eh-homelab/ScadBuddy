@@ -1,7 +1,17 @@
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { server } from '../mocks/server'
-import { continueFleet, readSessions, trimSummary, FleetAbsentError, FleetContinueTooSoonError, FleetReadError, FleetUnknownTargetError } from './fleet'
+import {
+  CONTINUE_TIMEOUT_MS,
+  continueFleet,
+  readSessions,
+  trimSummary,
+  FleetAbsentError,
+  FleetContinueTimeoutError,
+  FleetContinueTooSoonError,
+  FleetReadError,
+  FleetUnknownTargetError,
+} from './fleet'
 
 const PATH = '/fleet/api/continue'
 const PROBLEM = { 'Content-Type': 'application/problem+json' }
@@ -10,9 +20,27 @@ const problem = (status: number, detail: string, headers: Record<string, string>
 const answer = (resolver: () => Response) => server.use(http.post(PATH, resolver))
 
 describe('continueFleet', () => {
-  it('gives the sessions the fleet told', async () => {
-    answer(() => HttpResponse.json({ told: [{ session_id: 's1', seq: 4 }] }))
-    await expect(continueFleet({ all: true })).resolves.toEqual([{ session_id: 's1', seq: 4 }])
+  it('gives the started send and how many sessions it tells', async () => {
+    answer(() => HttpResponse.json({ workflow_id: 'fleet-continue-all', sessions: 4 }))
+    await expect(continueFleet({ all: true })).resolves.toEqual({ workflow_id: 'fleet-continue-all', sessions: 4 })
+  })
+
+  it('stops waiting after CONTINUE_TIMEOUT_MS with a timeout error', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      const controller = new AbortController()
+      setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms)
+      return controller.signal
+    })
+    try {
+      server.use(http.post(PATH, () => new Promise<Response>(() => {})))
+      const result = continueFleet({ all: true }).catch((cause: unknown) => cause)
+      await vi.advanceTimersByTimeAsync(CONTINUE_TIMEOUT_MS)
+      expect(await result).toBeInstanceOf(FleetContinueTimeoutError)
+    } finally {
+      timeout.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it('takes a 429 retry_at as the time it can be sent again', async () => {
@@ -75,6 +103,22 @@ describe('continueFleet', () => {
   })
 })
 
+describe('seen since', () => {
+  it('goes in the body as an ISO time beside the target, and not without one; so does a text', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.post(PATH, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ workflow_id: 'fleet-continue-all', sessions: 0 })
+      }),
+    )
+    await continueFleet({ all: true }, { seenSince: new Date('2026-12-01T10:00:00Z') })
+    await continueFleet({ machine_id: 'ab'.repeat(32) })
+    await continueFleet({ all: true }, { text: 'Go on.' })
+    expect(bodies).toEqual([{ all: true, seen_since: '2026-12-01T10:00:00.000Z' }, { machine_id: 'ab'.repeat(32) }, { all: true, text: 'Go on.' }])
+  })
+})
+
 describe('the request header', () => {
   // Core's forward (`tools/go/core/fleet_proxy.go`) refuses a request without it.
   it('goes with every read and every continue', async () => {
@@ -86,7 +130,7 @@ describe('the request header', () => {
       }),
       http.post(PATH, ({ request }) => {
         seen.push(request.headers.get('X-ScadBuddy-Request'))
-        return HttpResponse.json({ told: [] })
+        return HttpResponse.json({ workflow_id: 'fleet-continue-all', sessions: 0 })
       }),
     )
     await readSessions(5)

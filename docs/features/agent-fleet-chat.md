@@ -43,12 +43,16 @@ rotation is over, a session still `pending` shows as `no-answer` when it was tol
 `unreachable` (core's README, area `fleet-logins`). It reads
 core's `GET …/fleet/rotations` (area `fleet-logins`) with the same credential, and takes
 `limit`, `after` and `machine_id`. The fleet server's `POST /api/continue` (#8693) tells every
-live session, one machine's live sessions or one live session "The Claude login may have
-changed. Continue the task you were doing." from `rotator`: the body names the target alone
-(`{"all": true}`, `{"machine_id"}` or `{"session_id"}`), never text, and core allows each
+live session, one machine's live sessions or one live session a message from `rotator`: the
+person's own `text`, or "The Claude login may have changed. Continue the task you were doing."
+when the body has none. The body names the target (`{"all": true}`, `{"machine_id"}` or
+`{"session_id"}`), and may add `text` and `seen_since` (only the sessions last seen at or after
+it are told). The Fleet page's dialog fills the text with that default and the time with an
+hour ago. Core allows each
 target once a minute (429 `continue-too-soon` with `retry_at` otherwise; a continue that told
 no session does not count). It calls core's
-`POST …/fleet/continue` with the same credential (`tools/go/core/README.md`, area `fleet`). The
+`POST …/fleet/continue` with the same credential, which starts one Temporal workflow per target
+and answers at once with how many sessions it tells (#9633; `tools/go/core/README.md`, area `fleet`). The
 Fleet page (`frontend/src/pages/FleetPage.tsx`, #7994) sends the fleet server's `POST /api/continue` after a confirmation. After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
 
 ## How it works

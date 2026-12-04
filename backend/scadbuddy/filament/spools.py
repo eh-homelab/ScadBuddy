@@ -9,6 +9,8 @@ ledger is never deleted (`SpoolInUseError`); it is archived.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -287,6 +289,25 @@ class SpoolUnitLockedError(ValueError):
     """The spool's stock unit refuses the write (#9006, R-K3-3): its type is not cleared
     while an invoice line bought the unit or the unit holds stock moves besides its
     receive, and the spool is not deleted while the unit holds such moves."""
+
+
+class PresetsChangedError(ValueError):
+    """The spool's own presets are not the ones the write's ``If-Match`` names: another
+    edit came between the caller's read and its write (#9225)."""
+
+    def __init__(self) -> None:
+        super().__init__("the spool's presets changed since they were read: read them again")
+
+
+def presets_version(rows: Sequence[m.EffectivePreset]) -> str:
+    """The ``ETag`` of a spool's own presets (the rows ``overridden``, each its key's), a
+    quoted SHA-256 prefix. A write's ``If-Match`` must name it (#9225)."""
+    own = sorted(
+        (r.printer_model, r.nozzle_diameter, r.slicer_filament, r.slicer_filament_name, r.migrated)
+        for r in rows
+        if r.overridden
+    )
+    return '"' + hashlib.sha256(json.dumps(own).encode()).hexdigest()[:32] + '"'
 
 
 @contextmanager
@@ -1348,17 +1369,25 @@ class FilamentSpoolStore:
                 return None
             return p.effective_presets(conn, spool_id)
 
-    def set_presets(self, spool_id: UUID, rows: _PresetRows, *, actor: str) -> _Presets | None:
+    def set_presets(
+        self, spool_id: UUID, rows: _PresetRows, *, actor: str, if_match: str | None = None
+    ) -> _Presets | None:
         """Replace the spool's own presets with ``rows`` (``[]`` resets it to its type's);
         ``None`` for no such spool. One ``edited`` event holds the spool's own rows
         before and after, as ``changes.presets``. Two rows of one key are
         `TypeRowsDuplicateError`. A row sent back as a ``migrated`` row was (the same key
         and values) stays ``migrated``, so the spool's first type still drops it
-        (`presets.drop_migrated`); a new or changed row is the person's."""
+        (`presets.drop_migrated`); a new or changed row is the person's. With ``if_match``,
+        own rows whose `presets_version` is not it are `PresetsChangedError`, checked with
+        the spool locked (#9225)."""
         try:
             with self._pool.connection() as conn, conn.transaction():
                 if self._lock(conn, spool_id) is None:
                     return None
+                if if_match is not None and if_match.removeprefix("W/") != presets_version(
+                    p.effective_presets(conn, spool_id)
+                ):
+                    raise PresetsChangedError()
                 self.set_presets_on(conn, spool_id, rows, actor=actor)
                 return p.effective_presets(conn, spool_id)
         except errors.UniqueViolation:

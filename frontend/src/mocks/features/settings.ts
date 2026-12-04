@@ -87,6 +87,7 @@ const NULLABLE = new Set([
   'default_plate',
   'google_fonts_api_key',
   'temporal_ui_url',
+  'trace_url_template',
   'filament_default_cost_per_kg',
   'filament_drying_temp_c',
   'filament_drying_hours',
@@ -236,6 +237,11 @@ function putSettings(body: Record<string, unknown>) {
     // #8539 — `SettingsPatch`'s bounds: 0 to 3650 days.
     if (name === 'service_credential_retention_days' && typeof value === 'number' && (value < 0 || value > 3650))
       return refused(name, value < 0 ? 'Input should be greater than or equal to 0' : 'Input should be less than or equal to 3650')
+    // #9617 — `SettingsPatch`'s bounds: 0 to 3650 days, 0 to 2^50 bytes.
+    if (name === 'fleet_uploads_max_age_days' && typeof value === 'number' && (value < 0 || value > 3650))
+      return refused(name, value < 0 ? 'Input should be greater than or equal to 0' : 'Input should be less than or equal to 3650')
+    if (name === 'fleet_uploads_max_total_bytes' && typeof value === 'number' && (value < 0 || value > 2 ** 50))
+      return refused(name, value < 0 ? 'Input should be greater than or equal to 0' : `Input should be less than or equal to ${2 ** 50}`)
     // #7170 — `label_printing.server_url`: http or https, a host, no login, path, query or fragment.
     if (name === 'filament_label_server_url' && typeof value === 'string') {
       const text = value.trim()
@@ -391,6 +397,14 @@ function putSettings(body: Record<string, unknown>) {
     }
     if (name === 'temporal_ui_url' && typeof value === 'string' && !/^https?:\/\//.test(value)) {
       return refused(name, `Value error, ${envName(name)} must be an http(s) URL, not '${value}'`)
+    }
+    if (name === 'trace_url_template' && typeof value === 'string') {
+      if (!/^https?:\/\//.test(value)) {
+        return refused(name, `Value error, ${envName(name)} must be an http(s) URL, not '${value}'`)
+      }
+      if (!value.includes('{trace_id}')) {
+        return refused(name, `Value error, ${envName(name)} must contain {trace_id}, where the trace id goes`)
+      }
     }
     if (typeof value === 'number') {
       if (AT_LEAST_ONE.has(name) && value < 1) return refused(name, `Value error, ${envName(name)} must be at least 1, not ${value}`)

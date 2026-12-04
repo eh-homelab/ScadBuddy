@@ -26,7 +26,7 @@ type CostOutput struct {
 // Cost answers each query's cost per kg, and a use query's cost, and each offer's newest
 // price point (package costing). It only reads. No query and no offer, a query with no
 // id, a bad id, an unknown method, a bad keep, bad grams, a use query of more than one
-// spool or with a keep, or a bad offer id is the caller's fault and is not retried; a
+// spool or with a keep, a type query that names spools or grams, a bad type id, or a bad offer id is the caller's fault and is not retried; a
 // database error is retried.
 func (a *Activities) Cost(ctx context.Context, in CostInput) (CostOutput, error) {
 	if len(in.Queries) == 0 && len(in.Offers) == 0 {
@@ -43,7 +43,7 @@ func (a *Activities) Cost(ctx context.Context, in CostInput) (CostOutput, error)
 	}
 	if errors.Is(err, costing.ErrNoSpools) || errors.Is(err, costing.ErrBadSpoolID) || errors.Is(err, costing.ErrMethod) ||
 		errors.Is(err, costing.ErrBadKeep) || errors.Is(err, costing.ErrBadGrams) || errors.Is(err, costing.ErrUseQuery) ||
-		errors.Is(err, costing.ErrBadOfferID) {
+		errors.Is(err, costing.ErrBadOfferID) || errors.Is(err, costing.ErrTypeQuery) || errors.Is(err, costing.ErrBadTypeID) {
 		return CostOutput{}, temporal.NewNonRetryableApplicationError(err.Error(), "invalid_input", err)
 	}
 	if err != nil {

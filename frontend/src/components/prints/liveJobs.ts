@@ -135,6 +135,36 @@ export interface HistoryRow {
 }
 
 /**
+ * #8297 — the print a working job is, by its archive's key, else, for a job that names
+ * no archive (`printer:<id>`), the listed print on its Bambuddy printer that is in
+ * progress (`printing`, `running` or `paused`) and started last. A card from the
+ * printer's own LAN report names no archive, and a reprint started on the printer
+ * itself is not ScadBuddy's job, so Bambuddy's run on the archive it reprints ties them
+ * only by printer. A printer prints one thing at a time, so an older print still marked
+ * in progress (Bambuddy missed its end) is stale and is not taken (#9643).
+ */
+function printOf(job: LiveJob, byArchive: ReadonlyMap<string, PrintSummary>, prints: readonly PrintSummary[]) {
+  const print = byArchive.get(job.key)
+  if (print || job.kind !== 'working' || !job.key.startsWith('printer:')) return print ?? null
+  const printerId = job.card.printer.printer_id
+  if (printerId == null) return null
+  let newest: PrintSummary | null = null
+  for (const p of prints) {
+    if (p.printer_id !== printerId || !IN_PROGRESS.has(p.status)) continue
+    if (newest === null || startedMs(p) > startedMs(newest)) newest = p
+  }
+  return newest
+}
+
+/** The statuses of a print that has started and not ended: `status.ts` `isUnfinished`'s, less those not started. */
+const IN_PROGRESS = new Set(['printing', 'running', 'paused'])
+
+function startedMs(print: PrintSummary): number {
+  const ms = print.started_at == null ? NaN : Date.parse(print.started_at)
+  return Number.isNaN(ms) ? -Infinity : ms
+}
+
+/**
  * #3745 — the one list: each print once. On the unfiltered list the live jobs come
  * first (working, then queued), each with its print when the loaded history has it,
  * and the history follows without those prints. A queued item the history already has
@@ -151,13 +181,18 @@ export function printRows(
   const started = new Set(prints.flatMap((print) => (print.queue_item_id == null ? [] : [print.queue_item_id])))
   const shown = jobs.filter((job) => job.kind === 'working' || !started.has(job.item.id))
   if (filtered) {
-    const live = new Map(shown.filter((job) => job.kind === 'working').map((job) => [job.key, job]))
+    const live = new Map(
+      shown.flatMap((job) => {
+        const print = job.kind === 'working' ? printOf(job, byArchive, prints) : null
+        return print ? [[print.archive_id, job] as const] : []
+      }),
+    )
     return {
       top: [],
-      rest: prints.map((print) => ({ print, live: live.get(`archive:${print.archive_id}`) ?? null })),
+      rest: prints.map((print) => ({ print, live: live.get(print.archive_id) ?? null })),
     }
   }
-  const top = shown.map((live) => ({ key: live.key, live, print: byArchive.get(live.key) ?? null }))
+  const top = shown.map((live) => ({ key: live.key, live, print: printOf(live, byArchive, prints) }))
   const lifted = new Set(top.flatMap((row) => (row.print ? [row.print.archive_id] : [])))
   return {
     top,

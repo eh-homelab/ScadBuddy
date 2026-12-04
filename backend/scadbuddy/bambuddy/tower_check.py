@@ -45,6 +45,7 @@ from scadbuddy.bambuddy.send import (
     _tower_on,
     _tower_value,
     file_tower,
+    plate_filaments,
 )
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import span
@@ -56,6 +57,8 @@ from scadbuddy.render.bambu3mf import (
 )
 from scadbuddy.render.objects3mf import UnreadableObjectsError, plate_boxes
 from scadbuddy.render.plate import (
+    SIDE_SCRAPE_LENGTH,
+    SIDE_SCRAPE_WALL_GAP,
     PlateGeometry,
     Rect,
     TowerFootprint,
@@ -160,6 +163,32 @@ def _width(value: object) -> float | None:
     return width if math.isfinite(width) and width > 0 else None
 
 
+def _number(value: object) -> float | None:
+    try:
+        number = float(str(first_value(value)))
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _side_scrape(layers: Sequence[Mapping[str, object]]) -> float:
+    """How far the side scrape takes the nozzle outside the tower, mm, as the last of
+    ``layers`` that states each key sets it: ``prime_tower_side_scrape_wall_gap`` +
+    ``prime_tower_side_scrape_length`` with ``prime_tower_side_scrape`` on, else 0
+    (``prime_tower_side_scrape_margin``, ``src/libslic3r/GCode/WipeTower.cpp`` at
+    v02.09.02.62, #8327). A key no layer states is Bambu Studio's default."""
+    on = False
+    gap, length = SIDE_SCRAPE_WALL_GAP, SIDE_SCRAPE_LENGTH
+    for layer in layers:
+        flag = setting_flag(layer.get("prime_tower_side_scrape"))
+        on = flag if flag is not None else on
+        stated_gap = _number(layer.get("prime_tower_side_scrape_wall_gap"))
+        gap = stated_gap if stated_gap is not None else gap
+        stated_length = _number(layer.get("prime_tower_side_scrape_length"))
+        length = stated_length if stated_length is not None else length
+    return max(0.0, gap + length) if on else 0.0
+
+
 def chosen_tower(
     stated: TowerSettings,
     choice: PrimeTowerChoice | None,
@@ -171,7 +200,8 @@ def chosen_tower(
     overrides, as the slice lays them over each other (#2998: an explicit override wins).
 
     "No sparse layers" is :func:`~scadbuddy.bambuddy.prime_tower.no_sparse_asked`, never
-    the file's own value."""
+    the file's own value. The side scrape (:func:`_side_scrape`) is the template's and the
+    overrides', never the file's: the slice's process preset replaces the file's keys."""
     no_sparse = no_sparse_asked(choice, overrides, template)
     rib_wall = stated.rib_wall
     width = stated.width
@@ -179,7 +209,13 @@ def chosen_tower(
         rib = setting_flag(layer.get("prime_tower_rib_wall"))
         rib_wall = rib if rib is not None else rib_wall
         width = _width(layer.get("prime_tower_width")) or width
-    return dataclasses.replace(stated, no_sparse_layers=no_sparse, rib_wall=rib_wall, width=width)
+    return dataclasses.replace(
+        stated,
+        no_sparse_layers=no_sparse,
+        rib_wall=rib_wall,
+        width=width,
+        side_scrape=_side_scrape((template, overrides)),
+    )
 
 
 def _places(
@@ -214,10 +250,18 @@ def _places(
 
 
 def _message(
-    plate_id: int, reason: ConflictReason, keep_out: float, move: object, *, in_band: bool
+    plate_id: int,
+    reason: ConflictReason,
+    keep_out: float,
+    move: object,
+    *,
+    in_band: bool,
+    scrape_only: bool = False,
 ) -> str:
     """The conflict said for a person. ``in_band``: a keep-out conflict only because tall
-    objects share the tower's rod band (``TowerFootprint.rod_gap``)."""
+    objects share the tower's rod band (``TowerFootprint.rod_gap``). ``scrape_only``: an
+    on-objects conflict only because the side scrape's ring (``TowerFootprint.side_scrape``)
+    reaches the objects, the tower with its brim clear of them (#9639)."""
     keep_out_text = (
         "the prime tower is level on Y with objects too tall to pass under the gantry rod with"
         ' "No sparse layers"'
@@ -226,7 +270,9 @@ def _message(
         ' layers" needs'
     )
     what = {
-        "on-objects": "the prime tower stands on the objects",
+        "on-objects": "the prime tower's side scrape reaches the objects"
+        if scrape_only
+        else "the prime tower stands on the objects",
         "keep-out": keep_out_text,
         "unreachable": "the prime tower is where not every extruder reaches",
     }[reason]
@@ -270,7 +316,8 @@ def judge_towers(
     """Each tower of ``laid_out`` (a file as the send lays it out for ``plate``), judged
     as :func:`~scadbuddy.bambuddy.send.towers_within_reach` judges one, but at the size
     and keep-out ``asked`` gives (``None``: the file's own size, ``send.file_tower``, with
-    "No sparse layers" off) and at
+    "No sparse layers" off), for the filaments each plate prints with
+    (``send.plate_filaments``, #8237), and at
     the place ``overrides`` give over the ``template``'s ``print_settings``. Only
     ``plates`` (``None``: all) are judged. A file whose objects, project settings or tower
     places cannot be read has no conflicts: the slicer then says why."""
@@ -285,12 +332,13 @@ def judge_towers(
     bed = _source_bed(settings)
     if places is None or bed is None:
         return TowerCheck()
-    tower = asked or file_tower(settings)
+    stated = asked or file_tower(settings)
     try:
         with span("tower_check.plate_boxes"):
             read = plate_boxes(laid_out)
     except UnreadableObjectsError:
         return TowerCheck()
+    filaments = plate_filaments(laid_out)
     source = PlateGeometry(
         model=None, size=bed, usable=Rect(0, 0, *bed), exclusions=(), extruders=1, height=0
     )
@@ -301,6 +349,7 @@ def judge_towers(
             continue
         if plates is not None and index not in plates:
             continue
+        tower = dataclasses.replace(stated, filaments=filaments.get(index, stated.filaments))
         low, high = read.boxes[index]
         height = float(high[2] - low[2])
         ox, oy = plate_origin(index, read.count, source)
@@ -319,6 +368,9 @@ def judge_towers(
         else:
             continue
         in_band = reason == "keep-out" and not _tower_on(place, no_band, objects)
+        scrape_only = reason == "on-objects" and not _tower_on(
+            place, dataclasses.replace(no_band, keep_out=0.0, side_scrape=0.0), objects
+        )
         spot = _free_spot(objects, plate, height, tower, footprint)
         if spot is not None:
             moved[index - 1] = spot
@@ -330,7 +382,14 @@ def judge_towers(
                 y=place[1],
                 move_x=spot[0] if spot is not None else None,
                 move_y=spot[1] if spot is not None else None,
-                message=_message(index, reason, footprint.keep_out, spot, in_band=in_band),
+                message=_message(
+                    index,
+                    reason,
+                    footprint.keep_out,
+                    spot,
+                    in_band=in_band,
+                    scrape_only=scrape_only,
+                ),
             )
         )
     fix = (

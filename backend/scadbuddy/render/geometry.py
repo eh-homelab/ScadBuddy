@@ -352,7 +352,8 @@ class Unreadable3MFError(ValueError):
 
 
 def parts_from_3mf(path: Path | IO[bytes], plate: int = 1) -> list[ColourPart]:
-    """The parts on one plate of a ScadBuddy 3MF, in extruder order.
+    """The parts on one plate of a ScadBuddy 3MF, object by object, each object's parts
+    in extruder order; a colour on several objects is one part per object.
 
     Read from the ``3D/Objects/object_<n>.model`` files `bambu3mf.write_plates_3mf`
     wrote for that plate -- the meshes in model coordinates, without the build
@@ -424,8 +425,9 @@ def _read_parts(path: Path | IO[bytes], plate: int) -> tuple[list[ColourPart], i
         if PROJECT_SETTINGS_NAME in names:
             settings = read_project_settings(archive)  # capped: untrusted (#6799)
             colours = [str(value) for value in settings.get("filament_colour") or []]
-        # Object N is extruder N in a one-plate file; a multi-plate one numbers its
-        # objects across plates (spec §6.4), so each part's extruder is read from
+        # Object N is not always extruder N: a multi-plate file numbers its objects
+        # across plates (spec §6.4), and a template plate split into objects (#6245)
+        # holds one part per colour per object, so each part's extruder is read from
         # the part list rather than assumed.
         extruders: dict[int, int] = {}
         # Negative parts (an arranged library file's, #1863): cut out, never checked.
@@ -837,7 +839,7 @@ def analyze_geometry(
     split: Collection[str] = (),
     extruders: Sequence[int] | None = None,
 ) -> GeometryAnalysis:
-    """Measure ``parts`` (one mesh per extruder, in extruder order).
+    """Measure ``parts`` (one mesh per part; ``extruders`` gives each part's extruder).
 
     ``split`` names the colours whose mesh is the preview split rather than a closed
     solid; their edges are not checked. ``extruders`` numbers the parts when they

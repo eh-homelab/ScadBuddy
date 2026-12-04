@@ -109,6 +109,85 @@ def test_a_free_spot_sent_back_is_never_judged_unreachable(tmp_path: Path) -> No
     assert fixed is not None and fixed.conflicts == [] and fixed.fix is None
 
 
+def test_each_plates_tower_is_judged_for_the_filaments_that_plate_prints(
+    tmp_path: Path,
+) -> None:
+    """#8237: Arrange packed a six-colour dollhouse kit, sizing each plate's tower by
+    that plate's colours, as Bambu Studio sizes it (``Print::extruders``). The check
+    sized every tower for all six, said it stood on the objects with no free spot, and
+    "Re-arrange with room for the tower" never cleared it. A 240 x 300 mm wall in two of
+    the six colours leaves room for a two-filament tower only."""
+    colours = ["#D3CFB5", "#27272C", "#FF0000", "#00FF00", "#0000FF", "#FFFF00"]
+    wall = trimesh.creation.box(extents=(240, 300, 20))
+    paper = trimesh.creation.box(extents=(4, 4, 4))
+    plates = [
+        PlateParts(
+            (ColourPart(1, "Wall", colours[0], wall), ColourPart(2, "Paper", colours[1], paper)),
+            (1, 2),
+        )
+    ]
+    out = tmp_path / "kit.3mf"
+    write_plates_3mf(plates, colours, out, thumbnails=None, plate=H2C, prime_tower=True)
+
+    check = tower_check(out.read_bytes(), H2C, choice=None, overrides={}, template={}, plates=None)
+
+    assert check is not None and check.conflicts == [] and check.fix is None
+
+
+def test_the_side_scrape_grows_the_tower_the_check_judges(tmp_path: Path) -> None:
+    """#8327: Bambu Studio 02.09's side scrape takes the nozzle
+    ``prime_tower_side_scrape_wall_gap + prime_tower_side_scrape_length`` (0.2 + 2 mm by
+    default) outside the tower, and the slicer grows the tower's hull by that before it
+    tests it against the objects (``prime_tower_side_scrape_margin``). A tower whose brim
+    ends 1 mm right of the cat's body (x 190) passes with the scrape off, and stands on
+    the objects with it on. The free spot offered keeps the scrape clear too."""
+    payload = _author_file(tmp_path, ("200", "150"))
+    # A 20 mm tall plate draws a 3 mm brim: the brim starts at x 191.
+    near = {"wipe_tower_x": "194", "wipe_tower_y": "150"}
+
+    off = tower_check(payload, H2C, choice=None, overrides=near, template={}, plates=None)
+    assert off is not None and off.conflicts == []
+
+    scraped = {**near, "prime_tower_side_scrape": "1"}
+    check = tower_check(payload, H2C, choice=None, overrides=scraped, template={}, plates=None)
+    assert check is not None and check.fix is not None
+    [conflict] = check.conflicts
+    assert conflict.reason == "on-objects"
+    # #9639: the brim is clear of the objects, so the message names the scrape.
+    assert conflict.message == (
+        "Plate 1: the prime tower's side scrape reaches the objects. Move the prime tower"
+        " to a free spot."
+    )
+    fixed = tower_check(
+        payload,
+        H2C,
+        choice=None,
+        overrides={**scraped, **check.fix},
+        template={},
+        plates=None,
+    )
+    assert fixed is not None and fixed.conflicts == []
+
+    # The template's print_settings can turn it on too, and a shorter scrape that ends
+    # inside the 1 mm gap passes.
+    by_template = tower_check(
+        payload,
+        H2C,
+        choice=None,
+        overrides=near,
+        template={"prime_tower_side_scrape": "1"},
+        plates=None,
+    )
+    assert by_template is not None and len(by_template.conflicts) == 1
+    short = {
+        **scraped,
+        "prime_tower_side_scrape_wall_gap": "0",
+        "prime_tower_side_scrape_length": "0.5",
+    }
+    passes = tower_check(payload, H2C, choice=None, overrides=short, template={}, plates=None)
+    assert passes is not None and passes.conflicts == []
+
+
 def test_the_files_own_no_sparse_layers_is_not_what_the_slice_uses(tmp_path: Path) -> None:
     """The slice loads a process preset, whose ``wipe_tower_no_sparse_layers`` replaces
     the file's, and every BBL process preset states "0" (``fdm_process_common.json``).
@@ -139,6 +218,13 @@ def test_a_tower_on_the_objects_is_said_to_stand_on_them(tmp_path: Path) -> None
     assert check is not None
     [conflict] = check.conflicts
     assert conflict.reason == "on-objects" and (conflict.x, conflict.y) == (165.0, 150.0)
+    assert "the prime tower stands on the objects" in conflict.message
+    # With the side scrape on too, the brim itself still overlaps: the same message.
+    scraped = {**on, "prime_tower_side_scrape": "1"}
+    check = tower_check(payload, H2C, choice=None, overrides=scraped, template={}, plates=None)
+    assert check is not None
+    [conflict] = check.conflicts
+    assert "the prime tower stands on the objects" in conflict.message
 
 
 def test_the_templates_tower_place_is_judged_under_the_overrides(tmp_path: Path) -> None:
@@ -286,6 +372,15 @@ def test_an_explicit_override_wins_over_the_choice_and_the_template() -> None:
     assert chosen_tower(stated, None, {}, {"wipe_tower_no_sparse_layers": "1"}).no_sparse_layers
     walls = chosen_tower(stated, None, {"prime_tower_rib_wall": "0", "prime_tower_width": "50"}, {})
     assert (walls.rib_wall, walls.width, walls.filaments) == (False, 50.0, 3)
+    assert chosen_tower(stated, None, {}, {}).side_scrape == 0.0
+    on = {"prime_tower_side_scrape": "1"}
+    assert chosen_tower(stated, None, on, {}).side_scrape == pytest.approx(2.2)
+    assert chosen_tower(stated, None, {"prime_tower_side_scrape": "0"}, on).side_scrape == 0.0
+    longer = {"prime_tower_side_scrape_length": "5", "prime_tower_side_scrape_wall_gap": "1"}
+    assert chosen_tower(stated, None, on, longer).side_scrape == pytest.approx(6.0)
+    # A wall gap below zero can cut the scrape to nothing, never below.
+    inside = {"prime_tower_side_scrape_length": "1", "prime_tower_side_scrape_wall_gap": "-2"}
+    assert chosen_tower(stated, None, {**on, **inside}, {}).side_scrape == 0.0
 
 
 class _Source:

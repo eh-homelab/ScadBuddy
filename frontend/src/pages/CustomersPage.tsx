@@ -5,13 +5,31 @@ import type { Customer } from '../api/types'
 import { CustomerForm } from '../components/orders/CustomerForm'
 import { refusalText } from '../components/orders/refusal'
 import { DataTable, type Column } from '../components/records/DataTable'
-import { FilterBar } from '../components/records/FilterBar'
+import { fixed } from '../components/search/fields'
+import { ListSearch } from '../components/search/ListSearch'
+import type { QueryField } from '../components/search/QueryBox'
+import { useQueryText } from '../components/search/useQueryText'
 import { RecordDrawer } from '../components/records/RecordDrawer'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { readQueryText, writeQueryText } from '../lib/queryTokens'
 import { useAsync } from '../lib/useAsync'
 
-/** `/customers` (spec 2026-10-18 §3.1, §9): the list, searched by `q`, and a new customer. */
+/** The box's keys: `show:archived` is the URL's `archived=1`, archived customers listed too. */
+const FIELDS: QueryField[] = [{ key: 'show', label: 'Show', values: fixed([{ value: 'archived', label: 'Archived customers too' }]) }]
+const KEYS = new Set(FIELDS.map((f) => f.key))
+
+function customersParams(q: string, archived: boolean): URLSearchParams {
+  const out = new URLSearchParams()
+  if (q.trim()) out.set('q', q.trim())
+  if (archived) out.set('archived', '1')
+  return out
+}
+
+/**
+ * `/customers` (spec 2026-10-18 §3.1, §9): the list, searched by `q` in the query box, and a
+ * new customer.
+ */
 export function CustomersPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
@@ -22,12 +40,13 @@ export function CustomersPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  function setQuery(next: { q?: string; archived?: boolean }, typing = false) {
-    const out = new URLSearchParams()
-    const text = (next.q ?? q).trim()
-    if (text) out.set('q', text)
-    if (next.archived ?? archived) out.set('archived', '1')
-    setParams(out, { replace: typing })
+  const box = useQueryText(customersParams(q, archived).toString(), writeQueryText(archived ? [['show', 'archived']] : [], q))
+
+  function onText(text: string, { typing }: { typing: boolean }) {
+    const { values, free } = readQueryText(text, KEYS)
+    const next = customersParams(free, values.get('show')?.includes('archived') ?? false)
+    box.typed(text, next.toString())
+    setParams(next, { replace: typing })
   }
 
   const columns: Column<Customer>[] = [
@@ -59,12 +78,17 @@ export function CustomersPage() {
           <h1 className="text-xl font-semibold tracking-tight">Customers</h1>
           <Button onClick={() => setAdding(true)}>New customer</Button>
         </div>
-        <FilterBar
+        <ListSearch
           label="Customer filters"
-          search={{ value: q, onChange: (next) => setQuery({ q: next }, true), placeholder: 'Search customers' }}
-          chips={[{ key: 'archived', label: 'Show', chips: [{ value: 'archived', label: 'Archived too' }], selected: archived ? ['archived'] : [], onChange: (values) => setQuery({ archived: values.includes('archived') }) }]}
+          boxLabel="Search customers"
+          value={box.text}
+          fields={FIELDS}
+          onChange={onText}
           filtered={Boolean(q) || archived}
-          onClear={() => setParams(new URLSearchParams())}
+          onClear={() => {
+            box.reset()
+            setParams(new URLSearchParams())
+          }}
         />
         {list.error ? (
           <p role="alert" className="text-[13px] text-warn">

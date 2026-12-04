@@ -4,7 +4,7 @@ import { LINE_INVOICES_MAX } from '../../api/purchasing'
 import type { components } from '../../api/schema'
 import { addDecimals, cmpDecimals, divDecimal, fromScaled, mulDecimal, mulDecimals, roundDecimal, subDecimals, toScaled } from '../../lib/decimal'
 // Cycles (`filament/index.ts` and `inventory.ts` import from here): use them only inside functions.
-import { addInvoicedSpools, adoptableSpools, checkTypeProposal, createType, spoolClaimRefusal, spoolLabelWeight, setInvoicedTypeCost, spoolUsage, typeCodeTaken, typeInfo, updateInvoicedSpool } from './filament'
+import { addInvoicedSpools, adoptableSpools, checkTypeProposal, createType, linkBookType, spoolClaimRefusal, spoolLabelWeight, setInvoicedTypeCost, spoolUsage, typeCodeTaken, typeInfo, updateInvoicedSpool } from './filament'
 import {
   adoptableStock,
   adoptStock,
@@ -652,6 +652,8 @@ function confirmLines(invoice: Stored, lines: Line[], zero: Map<number, S['ZeroC
         if (!madeTypes.has(key)) {
           const type = createType(proposed.spool_type)
           if (type instanceof Response) throw new Error('a checked proposal was refused')
+          // Go's `CreateSpoolType` names no book row: the price book import links it (#9301).
+          linkBookType(type.id, null)
           madeTypes.set(key, type.id)
           newTypes.push(type.id)
         }
@@ -736,6 +738,29 @@ const itemsOrdered = () => {
 
 /** An entity ref `kind:ref`, as `EntityRefText` checks it. */
 const ENTITY_REF = /^[a-z_]{1,40}:.+$/
+
+/** What a line could be and could adopt at the supplier, as Go's candidates read it. */
+function lineCandidates(supplierId: string, position: number, line: { description: string; sku?: string | null; item_id?: string | null }): S['InventoryLineCandidates'] {
+  const offers = offerRows({ supplierId }).filter((offer) => !offer.archived_at)
+  const items: S['ItemMatch'][] = []
+  const add = (itemId: string, by: S['ItemMatch']['by']) => {
+    if (items.some((one) => one.item_id === itemId)) return
+    items.push({ item_id: itemId, offer_id: offers.find((offer) => offer.item_id === itemId)?.id ?? null, by })
+  }
+  for (const offer of offers) if (line.sku && sameName(offer.sku, line.sku)) add(offer.item_id, 'sku')
+  for (const offer of offers) {
+    const item = purchasingItem(offer.item_id)
+    if (item && !item.archived_at && line.description.toLowerCase().includes(item.name.toLowerCase())) add(item.id, 'name')
+  }
+  const wanted = line.item_id ? [line.item_id] : items.map((one) => one.item_id)
+  const adopt: S['Adoptable'][] = wanted.flatMap((itemId): S['Adoptable'][] => {
+    const item = purchasingItem(itemId)
+    if (!item) return []
+    if (item.tracking === 'filament') return adoptableSpools(itemId).map((spool) => ({ unit_id: null, lot_id: null, item_id: itemId, spool_id: spool.id, costed: spool.costed, archived: spool.archived, invoice_line_id: null }))
+    return adoptableStock(itemId).map((one) => ({ ...one, item_id: itemId, spool_id: null, invoice_line_id: null }))
+  })
+  return { position, items, adopt }
+}
 
 // The filament offers are laid before each route answers by the inventory mock's catch-all
 // (`inventory.ts` `ready`), which answers every `/api/v1/inventory/*` route first.
@@ -946,7 +971,8 @@ export const handlers = [
     }
     if (!row) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
     if (row.status === 'confirmed') return problem(409, 'invoice_confirmed', 'a confirmed invoice takes its note only; amend it to add lines')
-    const next: Stored = { ...row, lines: (body.lines as Record<string, unknown>[]).map((line, at) => newLine(row.id, line, at + 1)), updated_at: now() }
+    // The server's ReplaceLines leaves the invoice's updated_at as it was.
+    const next: Stored = { ...row, lines: (body.lines as Record<string, unknown>[]).map((line, at) => newLine(row.id, line, at + 1)) }
     const failed = worked(next)
     if (failed) return failed
     state.invoices[state.invoices.indexOf(row)] = next
@@ -962,28 +988,15 @@ export const handlers = [
   http.get(`${BASE}/invoices/:id/candidates`, ({ params }) => {
     const row = invoiceOf(String(params.id))
     if (!row) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
-    const offers = offerRows({ supplierId: row.supplier_id }).filter((offer) => !offer.archived_at)
-    const candidates = row.lines.map((line): S['InventoryLineCandidates'] => {
-      const items: S['ItemMatch'][] = []
-      const add = (itemId: string, by: S['ItemMatch']['by']) => {
-        if (items.some((one) => one.item_id === itemId)) return
-        items.push({ item_id: itemId, offer_id: offers.find((offer) => offer.item_id === itemId)?.id ?? null, by })
-      }
-      for (const offer of offers) if (line.sku && sameName(offer.sku, line.sku)) add(offer.item_id, 'sku')
-      for (const offer of offers) {
-        const item = purchasingItem(offer.item_id)
-        if (item && !item.archived_at && line.description.toLowerCase().includes(item.name.toLowerCase())) add(item.id, 'name')
-      }
-      const wanted = line.item_id ? [line.item_id] : items.map((one) => one.item_id)
-      const adopt: S['Adoptable'][] = wanted.flatMap((itemId): S['Adoptable'][] => {
-        const item = purchasingItem(itemId)
-        if (!item) return []
-        if (item.tracking === 'filament') return adoptableSpools(itemId).map((spool) => ({ unit_id: null, lot_id: null, item_id: itemId, spool_id: spool.id, costed: spool.costed, archived: spool.archived, invoice_line_id: null }))
-        return adoptableStock(itemId).map((one) => ({ ...one, item_id: itemId, spool_id: null, invoice_line_id: null }))
-      })
-      return { position: line.position, items, adopt }
-    })
-    return HttpResponse.json({ candidates })
+    return HttpResponse.json({ candidates: row.lines.map((line) => lineCandidates(row.supplier_id, line.position, line)) })
+  }),
+  // #9277: an amend's new lines, by the positions the amend gives them (after the last line).
+  http.post(`${BASE}/invoices/:id/candidates`, async ({ params, request }) => {
+    const row = invoiceOf(String(params.id))
+    if (!row) return problem(404, 'invoice_not_found', `no invoice ${String(params.id)}`)
+    const body = (await request.json()) as S['NewLineCandidatesIn']
+    const last = row.lines.reduce((most, line) => Math.max(most, line.position), 0)
+    return HttpResponse.json({ candidates: body.lines.map((line, at) => lineCandidates(row.supplier_id, last + 1 + at, { ...line, description: line.description ?? '' })) })
   }),
   http.post(`${BASE}/invoices/:id/confirm`, async ({ params, request }) => {
     const raw = await request.text()
@@ -1028,7 +1041,8 @@ export const handlers = [
     const total = money(body.total == null ? addDecimals(addDecimals(subtotal, tax), shipping) : String(body.total))
     const respread = body.respread === true
     const old = row.lines.map((line) => ({ ...line }))
-    const added = (lines as Record<string, unknown>[]).map((line, at) => newLine(row.id, line, row.lines.length + at + 1))
+    // A new line is received on the invoice's date unless it gives its own (#9277).
+    const added = (lines as Record<string, unknown>[]).map((line, at) => newLine(row.id, { ...line, received_at: line.received_at ?? row.invoice_date }, row.lines.length + at + 1))
     const next: Stored = { ...row, subtotal, tax, shipping, total, lines: [...old.map((line) => ({ ...line })), ...added] }
     const failed = worked(next)
     if (failed) return failed

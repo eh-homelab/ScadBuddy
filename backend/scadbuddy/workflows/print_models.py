@@ -269,6 +269,16 @@ LAN_WAIT_ACTIVITY = "lan_wait"
 LAN_WAIT_POLL = 10.0
 #: A succeeded run's result rewritten as its later LAN starts are made (#4541).
 PRINT_LAN_UPDATE_ACTIVITY = "print_lan_update"
+#: A plate handed to a Bambuddy virtual printer (#9494): the sliced 3MF over FTPS,
+#: then its ``print.project_file`` over MQTT, in one activity.
+LAN_HAND_OVER_ACTIVITY = "lan_hand_over"
+#: How long ``lan_hand_over`` waits for the virtual printer's answer to its
+#: ``project_file``, in seconds: Bambuddy answers it at once, with no printer involved
+#: (`printers/virtual_dispatch.py`).
+LAN_HAND_OVER_WAIT = 10.0
+#: Until the target of a queue virtual printer starts a file handed to it (#9500): read
+#: from the target's report, as ``lan_wait`` reads it, every `LAN_WAIT_POLL`.
+LAN_HANDED_START_ACTIVITY = "lan_handed_start"
 #: The printer read before a LAN run's first upload (#6871): busy, the run waits.
 LAN_CHECK_ACTIVITY = "lan_check"
 #: The printer's trays read for the spools a native run chose (#8683): with the plan's
@@ -423,11 +433,56 @@ class LanPrintInput(BaseModel):
     sides: dict[int, Literal["L", "R"]] = Field(default_factory=dict)
 
 
+class LanHandOverInput(BaseModel):
+    """``lan_hand_over`` (#9494): ``printer`` is the virtual printer's registry row,
+    ``target`` the printer it forwards to, whose report maps the trays. The other fields
+    are `LanUploadInput`'s and `LanPrintInput`'s."""
+
+    printer: str
+    target: str
+    run_id: str
+    sliced: SlicedSource
+    remote_name: str
+    plate_id: int
+    subtask_name: str
+    plan: FilamentPlan
+    timelapse: bool = False
+    layer_inspect: bool = True
+    calibrations: LanCalibrations = Field(default_factory=LanCalibrations)
+    rack_algorithm: RackAlgorithm = DEFAULT_ALGORITHM
+    rack_position: int | None = None
+    spools: dict[int, SpoolOption] = Field(default_factory=dict)
+    sides: dict[int, Literal["L", "R"]] = Field(default_factory=dict)
+
+
 class LanWaitInput(BaseModel):
     """``lan_wait``: the registry row, and the start whose print it waits out."""
 
     printer: str
     started: LanStarted
+
+
+class HandedWait(BaseModel):
+    """A plate copy handed to a queue virtual printer that its target has not started
+    yet (#9500): the ``subtask_name`` the target reports it by, its plate, and what its
+    start books, as ``lan_print`` books a LAN start (``LanPrintInput.spools``,
+    ``LanUploaded.grams_by_slot`` and ``length_by_slot``)."""
+
+    subtask_name: str
+    plate_id: int
+    spools: dict[int, SpoolOption] = Field(default_factory=dict)
+    grams_by_slot: dict[int, float] = Field(default_factory=dict)
+    length_by_slot: dict[int, float] = Field(default_factory=dict)
+    sliced_library_file_id: int | None = None
+
+
+class LanHandedStartInput(BaseModel):
+    """``lan_handed_start``: the target's registry row, the run, and the copies it waits
+    for; the first the target's report names is the start."""
+
+    printer: str
+    run_id: str
+    waiting: list[HandedWait]
 
 
 class LanStart(BaseModel):
@@ -462,6 +517,10 @@ class LanSequenceInput(BaseModel):
     #: its plan chose (#8683, the plan's ``force_colour_match``). ``False`` in a
     #: sequence from before it.
     spool_wait: bool = False
+    #: The copies a run handed to a queue virtual printer (#9500): the sequence starts
+    #: none, and follows each once the target starts it (``starts`` is empty). Empty in
+    #: a sequence from before it.
+    handed: list[HandedWait] = Field(default_factory=list)
 
 
 class LanUpdateInput(BaseModel):

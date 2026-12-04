@@ -29,6 +29,7 @@ from scadbuddy.core.pg_pool import row_pool
 from scadbuddy.render.inputs import legacy_inputs
 from scadbuddy.render.job_models import (
     CANCELLED_ERROR,
+    PLATE_WRITER,
     SUPERSEDED_ERROR,
     Job,
     JobNotFoundError,
@@ -460,10 +461,11 @@ class JobProjection:
         return _job(row)
 
     def reuse_done(self, key: str) -> Job | None:
-        """The newest done render of ``key`` whose result is still held (#4870), or
-        None. Its row is locked while its refs are counted, and its `reused_at` set in
-        the same transaction: the prune, which deletes a row with its refs, either took
-        it first (no row) or waits and then keeps it for another TTL, refs and all."""
+        """The newest done render of ``key`` whose result is still held (#4870) and
+        was written by this build's `PLATE_WRITER`, or None. Its row is locked while its
+        refs are counted, and its `reused_at` set in the same transaction: the prune,
+        which deletes a row with its refs, either took it first (no row) or waits and
+        then keeps it for another TTL, refs and all."""
         with self._pool.connection() as conn, conn.transaction():
             row = conn.execute(
                 "SELECT * FROM render_jobs WHERE render_key = %s AND state = 'done'"
@@ -475,6 +477,13 @@ class JobProjection:
                 return None
             job = _job(row)
             if job.result is None or not job.outputs:
+                return None
+            # A 3MF an older writer wrote is rendered again (#9663), and the newer job
+            # then answers the key.
+            if any(
+                result.plate_writer < PLATE_WRITER
+                for result in (job.result, *(output.result for output in job.outputs))
+            ):
                 return None
             keys = sorted(_held_keys(job))
             held = conn.execute(

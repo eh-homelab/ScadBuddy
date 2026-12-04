@@ -978,7 +978,14 @@ export function PluginPackagesPanel() {
       state.refresh()
       void caps.reload()
     },
-    (confirmation) => state.staleFor(PACKAGES_TOPIC, confirmation),
+    // #8647: the tree is its own read, which a change can reach before the list's does.
+    async (confirmation) => {
+      const [listStale, treeStale] = await Promise.all([
+        state.staleFor(PACKAGES_TOPIC, confirmation),
+        caps.staleFor(PACKAGES_TOPIC, confirmation),
+      ])
+      return listStale || treeStale
+    },
   )
   const replace = (pkg: PluginPackage) => {
     // A built-in and a package stored under its name share a name.

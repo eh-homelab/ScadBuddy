@@ -49,7 +49,7 @@ export type SettingsSection = {
   order: number
   Component: ComponentType
   hideWhenEmpty?: boolean
-  /** Setting keys the section saves beyond `HAND_LAID` and `RUNTIME_FIELDS`, for search. */
+  /** Setting keys the section shows a control for beyond `HAND_LAID` and `RUNTIME_FIELDS`, for search. */
   keys?: readonly string[]
   /** Controls with no setting key (buttons, panels) that search lists. */
   entries?: readonly { title: string; help?: string }[]

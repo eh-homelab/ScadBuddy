@@ -2,7 +2,6 @@ import { HttpResponse, http } from 'msw'
 import {
   SUMMARY_MAX,
   trimSummary,
-  type ContinueTold,
   type FleetChannel,
   type FleetHost,
   type FleetMachine,
@@ -14,9 +13,9 @@ import {
 /**
  * #7994 — the fleet server's `GET /api/sessions`, `GET /api/rotations` and
  * `POST /api/continue` (`tools/go/fleetchat` `registry.go`, `rotations.go`, `continue.go`),
- * as the LAN host serves them under `/fleet/api/`. A continue tells the target's sessions
- * that have a host that is not stale, and refuses the same target again within
- * `CONTINUE_EVERY_MS` with a 429. Machines `LAPTOP` and `BUILDER`, sessions on one or both of them (one stale),
+ * as the LAN host serves them under `/fleet/api/`. A continue answers how many of the target's
+ * sessions have a host that is not stale, and, when that is not 0, refuses the same target again
+ * within `CONTINUE_EVERY_MS` with a 429. Machines `LAPTOP` and `BUILDER`, sessions on one or both of them (one stale),
  * and rotations newest first. `setFleetAbsent()` answers as a host that does not route the path (a plain
  * 404), and `setRotationsAbsent()` as a fleet server that has no rotations route yet.
  *
@@ -196,7 +195,13 @@ let chatAbsent = false
 let chat: FleetMessage[] = chatSeed()
 /** When each target (`all`, `machine:<id>`, `session:<id>`) was last continued. */
 const continuedAt = new Map<string, number>()
-let seq = 0
+/** How many next continues answer 502 before anything is held (`failNextContinue`). */
+let failNext = 0
+
+/** The next `times` continues fail with the fleet server's 502, as a core that did not answer. */
+export function failNextContinue(times = 1) {
+  failNext = times
+}
 
 export function setFleetSessions(next: FleetSession[]): void {
   sessions = next
@@ -235,7 +240,7 @@ export function reset(): void {
   chatAbsent = false
   chat = chatSeed()
   continuedAt.clear()
-  seq = 0
+  failNext = 0
 }
 
 const problem = (status: number, detail: string) => HttpResponse.json({ status, detail }, { status, headers: { 'Content-Type': 'application/problem+json' } })
@@ -260,6 +265,17 @@ async function targetOf(request: Request): Promise<{ key: string; told: (session
     return problem(400, 'the body must be one JSON object')
   }
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return problem(400, 'the body must be one JSON object')
+  const { seen_since: sinceText, text, ...rest } = body as Record<string, unknown>
+  if (text !== undefined && (typeof text !== 'string' || text.trim() === '' || [...text].length > 4000)) return problem(422, BAD_TARGET)
+  const since = sinceText === undefined ? undefined : typeof sinceText === 'string' ? Date.parse(sinceText) : NaN
+  if (since !== undefined && Number.isNaN(since)) return problem(422, BAD_TARGET)
+  const target = targetIn(rest)
+  if (target instanceof Response || since === undefined) return target
+  return { key: target.key, told: (session) => target.told(session) && Date.parse(session.last_seen) >= since }
+}
+
+/** The target alone, without `seen_since`. */
+function targetIn(body: Record<string, unknown>): { key: string; told: (session: FleetSession) => boolean } | Response {
   const entries = Object.entries(body)
   if (entries.length !== 1) return problem(422, BAD_TARGET)
   const [name, value] = entries[0]!
@@ -353,8 +369,13 @@ export const handlers = [
         { status: 429, headers: { 'Content-Type': 'application/problem+json', 'Retry-After': String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))) } },
       )
     }
-    continuedAt.set(target.key, Date.now())
-    const told: ContinueTold[] = sessions.filter((session) => session.hosts.some((h) => !h.stale) && target.told(session)).map((session) => ({ session_id: session.session_id, seq: ++seq }))
-    return HttpResponse.json({ told }, { headers: { 'Cache-Control': 'no-store' } })
+    if (failNext > 0) {
+      failNext -= 1
+      return problem(502, 'the continue could not be sent')
+    }
+    const told = sessions.filter((session) => session.hosts.some((h) => !h.stale) && target.told(session)).length
+    // As core's workflow: only a continue that tells a session holds its target.
+    if (told > 0) continuedAt.set(target.key, Date.now())
+    return HttpResponse.json({ workflow_id: `fleet-continue-${target.key}`, sessions: told }, { headers: { 'Cache-Control': 'no-store' } })
   }),
 ]

@@ -8,17 +8,24 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TaskPanel } from '../components/flows/TaskPanel'
+import { useStartableFlows } from '../components/flows/useStartableFlows'
+import { CodeCard } from '../components/filament/scan/CodeCard'
 import { SpoolScanButton } from '../components/filament/SpoolScanButton'
 import { filamentLinks } from '../lib/filamentLinks'
 import { parseRead } from '../lib/scanRead'
 import { inputFields } from '../lib/flowInputs'
+import { flowsForSubject } from '../lib/flowsForSubject'
 import { flowRunPath } from '../lib/flows'
 import { misfit } from '../lib/scanMisfit'
 import { codeTarget } from '../lib/resolvedCode'
 import { isScadBuddyCode, scanSearchPath } from '../lib/scanSearch'
 import { useAsync } from '../lib/useAsync'
 
-/** #6955 — `/x/<code>`: the address a label's QR holds. It opens the place, spool, spool type, item or item kind the code names. #8062: an open task that waits for the code comes first. */
+/**
+ * #6955 — `/x/<code>`: the address a label's QR holds. It opens the place, spool, spool type, item or item kind the code names. #8062: an open task that waits for the code comes first.
+ * #9833: with no task, the flows whose inputs take the thing are offered beside Open (`CodeCard`, `FlowsForScan`); with none, the thing opens.
+ * #9846: the flow reads hold only that choice. A task, a 404 and an archived thing do not wait for them, and the thing's card, with Open, shows while they run.
+ */
 export function CodePage() {
   const { code = '' } = useParams()
   const navigate = useNavigate()
@@ -36,6 +43,9 @@ export function CodePage() {
       }),
     [code],
   )
+
+  // Read beside the code; `CodeCard` gets the same read (`readStartableFlows`).
+  const flows = useStartableFlows(code)
 
   const [done, setDone] = useState<'sent' | 'elsewhere' | null>(null)
 
@@ -96,6 +106,15 @@ export function CodePage() {
           </>
         )}
         {instead}
+      </div>
+    )
+  }
+  // Null while the flows are read: the card shows meanwhile, and opens the thing in one tap.
+  const offers = found.data && (found.data.archived || !flows.loading) ? flowsForSubject(flows.data ?? [], found.data) : null
+  if (found.data && (offers === null || offers.length > 0)) {
+    return (
+      <div className="mx-auto flex w-full max-w-md flex-col gap-4 p-4">
+        <CodeCard resolved={found.data} page />
       </div>
     )
   }

@@ -60,6 +60,7 @@ DEFAULTS: dict[str, object] = {
     "media_upload_max_bytes": 1024**3,
     "last_project_id": None,
     "temporal_ui_url": None,
+    "trace_url_template": None,
     "has_render_api_key": False,
     "store_backend": "local",
     "library_backend": "bambuddy",
@@ -613,6 +614,32 @@ def test_a_temporal_ui_url_that_is_not_http_is_a_422(client: TestClient) -> None
     response = client.put("/api/v1/settings", json={"temporal_ui_url": "javascript:alert(1)"})
     assert response.status_code == 422
     assert response.json()["errors"][0]["loc"] == ["body", "temporal_ui_url"]
+
+
+def test_the_trace_url_template_round_trips(client: TestClient, settings: Settings) -> None:
+    url = "https://grafana.lan/explore?trace={trace_id}"
+    body = client.put("/api/v1/settings", json={"trace_url_template": url}).json()
+    assert body["trace_url_template"] == url
+    assert body["sources"]["trace_url_template"] == "stored"
+    assert client.get("/api/v1/settings").json()["trace_url_template"] == url
+    assert read_stored(settings.database_url)["trace_url_template"] == url
+    cleared = client.put("/api/v1/settings", json={"trace_url_template": None}).json()
+    assert cleared["trace_url_template"] is None
+
+
+def test_a_trace_url_template_that_is_not_http_is_a_422(client: TestClient) -> None:
+    response = client.put(
+        "/api/v1/settings", json={"trace_url_template": "javascript:alert({trace_id})"}
+    )
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["loc"] == ["body", "trace_url_template"]
+
+
+def test_a_trace_url_template_without_a_trace_id_is_a_422_naming_it(client: TestClient) -> None:
+    response = client.put("/api/v1/settings", json={"trace_url_template": "https://grafana.lan/"})
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["loc"] == ["body", "trace_url_template"]
+    assert "{trace_id}" in response.text
 
 
 def test_the_render_key_is_write_only(client: TestClient) -> None:
@@ -1171,6 +1198,34 @@ def test_the_fleet_session_files_switch_is_off_until_saved_on(client: TestClient
     assert row == {"value": True}
     assert client.put("/api/v1/settings", json={name: None}).status_code == 200
     assert client.get("/api/v1/settings").json()[name] is False
+
+
+def test_the_fleet_upload_retention_is_stored_and_bounded(client: TestClient) -> None:
+    """#9617: stored only, empty (core's defaults) until saved; core reads each row as a JSON
+    number, 0 turning a limit off."""
+    body = client.get("/api/v1/settings").json()
+    for name in ("fleet_uploads_max_age_days", "fleet_uploads_max_total_bytes"):
+        assert body[name] is None
+        assert name not in body["sources"]
+    assert body["docs"]["fleet_uploads_max_age_days"]["title"] == (
+        "Keep fleet session uploads for (days)"
+    )
+    saved = client.put(
+        "/api/v1/settings",
+        json={"fleet_uploads_max_age_days": 0, "fleet_uploads_max_total_bytes": 10 << 30},
+    )
+    assert saved.status_code == 200
+    assert saved.json()["fleet_uploads_max_age_days"] == 0
+    with _state(client).settings_store.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE name = 'fleet_uploads_max_total_bytes'"
+        ).fetchone()
+    # `tools/go/core/internal/fleet/retention.go` `ReadLimits` reads this value.
+    assert row == {"value": 10 << 30}
+    age = "fleet_uploads_max_age_days"
+    assert client.put("/api/v1/settings", json={age: -1}).status_code == 422
+    assert client.put("/api/v1/settings", json={age: None}).status_code == 200
+    assert client.get("/api/v1/settings").json()[age] is None
 
 
 def test_the_fleet_capture_switch_is_off_until_saved_on(client: TestClient) -> None:

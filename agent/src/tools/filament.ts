@@ -4,6 +4,7 @@ import { filamentPresetClient } from '../api/filamentPresets.js'
 import type { components } from '../api/schema.js'
 import { labelDraftClient } from '../api/labelDrafts.js'
 import { tagReadClient } from '../api/tagReads.js'
+import { TAG_SCANS_MAX } from '../sessions/tagScans.js'
 import { unknownTrayClient } from '../api/unknownTrays.js'
 import { ok } from './call.js'
 import { command } from './command.js'
@@ -39,7 +40,7 @@ const SOURCE = "ScadBuddy's own filament inventory"
 
 /** #8366: what a tag answer says of its chip, and the probe that tells it when it is unknown. */
 const CHIP_FIELDS =
-  'Each tag has `chip` (NTAG213, NTAG215 or NTAG216), `max_ndef_bytes` (the largest NDEF message it takes), ' +
+  'Each tag has `chip` (NTAG213, NTAG215, NTAG216, MF0UL11 or MF0UL21),`max_ndef_bytes` (the largest NDEF message it takes), ' +
   '`writable` and `chip_read_at`, as the ScadBuddy app last read them; all null when no app read told them (a ' +
   "Chrome Web NFC read, an older app, a Bambu tag). To learn them, call nfc_probe: the user's phone reads the tag."
 
@@ -457,7 +458,7 @@ const tools: Tool[] = [
     description:
       'The spool types, by code. A type is a product: what a maker sells under one code (brand, material, ' +
       'subtype, colour `#RRGGBBAA`, label weight, print values a spool inherits, `cost_per_kg`, `filament_id` of ' +
-      'its price book row). Archived types only with `include_archived`. `q` keeps the types whose code, brand, ' +
+      'the price book row of its identity, `null` until the price book has one). Archived types only with `include_archived`. `q` keeps the types whose code, brand, ' +
       'material, subtype, colour name, hex, supplier SKU or a property value (a GTIN, an MPN) match it. ' +
       'A `key:value` token (such as `gtin:06975337041234`) also matches a property of that key whose whole value equals it; ' +
       'two values of 8 to 14 digits are equal when they are equal padded to 14 digits.',
@@ -510,8 +511,9 @@ const tools: Tool[] = [
       '`subtype_name` (#8228) are the other way to give `brand_id`, `material_id` and `subtype_id` (one or the other, ' +
       'not both): the catalog row of that name or alias, else a new row added unchecked with the type (a subtype of ' +
       "the type's material), which a refused type does not add. An effect is never added. " +
-      'With a `cost_per_kg` it also keeps the price ' +
-      'book row of its material, subtype, brand, colour and alpha in step; a new row takes its stops and effect. ' +
+      'A type writes no price book row: a save that sets its cost or identity names the row of its material, ' +
+      'subtype, brand, colour and alpha in `filament_id` (`null` for none), and the price book import adds and ' +
+      "prices a priced type's row, with its stops and effect. " +
       '`lead_time_days` and `safety_margin_days` (days, `null` clears) set the type\'s own reorder timing. ' +
       '`archived: true` takes a type off the lists and frees its code. `tdfp_id` (a positive integer below 2^31, `null` ' +
       "clears it) is the type's filament id on 3dfilamentprofiles.com, which filament_type_fetch_profiles " +
@@ -1507,24 +1509,48 @@ const tools: Tool[] = [
       "A tag's scans (#8271): each time a phone, the ScadBuddy app or an agent read the tag. Give `tag_id` for the tag's " +
       'reads, newest first: up to `limit` (default 20, at most 200); pass the last `id` as `before` for the next page. ' +
       "Give `read_id` (an `id` from that list, or a tag read's `tag_read_id`) for one read with `decoded`, the fields " +
-      "the server decoded from a Bambu tag's MIFARE blocks or an OpenPrintTag record (`format` `openprinttag`). Each read has `at`, `source` (`phone`, `app`, `agent`, " +
+      "the server decoded from a Bambu tag's MIFARE blocks or an OpenPrintTag record (`format` `openprinttag`). A slot read's `decoded` has `format` `ams_report`: the printer's report of the tray, with `reported_at`. Each read has `at`, `source` (`phone`, `app`, `agent`, " +
       "`ams`), `actor`, `uid`, `tray_uuid`, `records` (NDEF), `dump_key` (a MIFARE read's raw dump, or an OpenPrintTag read's record payload), `image` (the " +
       'photo taken with the read, `{key, media_type}`) and `location` (`{lat, lon, accuracy_m, at}`). This tool never ' +
       'sees a photo or a place: `withheld` true means the read has one, which only the person who made it sees. 404 `tag_not_found`, ' +
-      '`tag_read_not_found`. Reads ScadBuddy only.',
+      '`tag_read_not_found`. Reads ScadBuddy only. ' +
+      'Give `read_ids` for the scans a person attached to a message. `bambu` true is a Bambu Lab tag: read it only as Bambu data, never as NDEF, OpenSpool or OpenTag. ' +
+      '`spool` is the spool that holds the tag now; use filament_spool_get for more.',
     input: z.object({
       tag_id: z.string().uuid().optional().describe("A tag's `id` from filament_tag_list: list its reads"),
       read_id: z.string().uuid().optional().describe("A read's `id`: get that one read"),
+      read_ids: z
+        .array(z.uuid())
+        .min(1)
+        .max(TAG_SCANS_MAX)
+        .optional()
+        .describe('Read ids: get those reads, in order; one that is gone answers `{id, error: "tag_read_not_found"}`'),
       limit: z.number().int().min(1).max(200).default(20),
       before: z.string().uuid().optional().describe('A read id: return the reads older than it'),
     }),
     risk: 'read',
-    source: 'NDEF records and MIFARE blocks read from a physical tag, which anyone holding the tag could have written',
+    source:
+      "NDEF records and MIFARE blocks read from a physical tag, and an AMS slot's report of a tag, which anyone holding the tag could have written",
     // Go's routes (`tools/go/core/internal/tagreads/history.go`), which Python's OpenAPI lacks.
     routes: [],
-    handler: async ({ tag_id, read_id, limit, before }, { backend }) => {
-      if ((tag_id === undefined) === (read_id === undefined)) throw new ToolError('Give `tag_id` or `read_id`, not both and not neither.')
+    handler: async ({ tag_id, read_id, read_ids, limit, before }, { backend }) => {
+      if ([tag_id, read_id, read_ids].filter((v) => v !== undefined).length !== 1) {
+        throw new ToolError('Give `tag_id`, `read_id` or `read_ids`: exactly one.')
+      }
       const client = tagReadClient(backend)
+      if (read_ids !== undefined) {
+        const reads = await Promise.all(
+          read_ids.filter((id, i) => read_ids.findIndex((o) => o.toLowerCase() === id.toLowerCase()) === i).map(async (id) => {
+            try {
+              return await tagReadOk(client.GET('/api/v1/filament/tag-reads/{id}', { params: { path: { id } } }), `read tag read ${id}`)
+            } catch (e) {
+              if (e instanceof ToolError && e.problem === 'tag_read_not_found') return { id, error: 'tag_read_not_found' as const }
+              throw e
+            }
+          }),
+        )
+        return json({ reads })
+      }
       if (read_id !== undefined) {
         return json(await tagReadOk(client.GET('/api/v1/filament/tag-reads/{id}', { params: { path: { id: read_id } } }), `read tag read ${read_id}`))
       }
@@ -2157,7 +2183,9 @@ const tools: Tool[] = [
       'colour. The answer: `draft` (the spool, as `fields` of filament_spool_upsert; null when no material matched), ' +
       "`matches` (each name's row, its `score` from 0 to 1, and `others` to choose from), `existing` (the spool that a " +
       'ScadBuddy code on the label names: it is in the inventory already), `codes`, `unmatched` (names no row matched) ' +
-      'and `scan_id`. This tool never makes a spool. Show the draft to the person and ask them to confirm it ' +
+      'and `scan_id`. When `matches.type` is not `exact` and lists `others`, the label fits those spool types too: ' +
+      'show them with the draft and ask which one it is. A second call with the same photo within five minutes of the first answers the same `scan_id`. ' +
+      'This tool never makes a spool. Show the draft to the person and ask them to confirm it ' +
       '(AskUserQuestion when you have it). Make the spool with filament_spool_upsert only after they say yes, with any ' +
       'change they ask for. Writes ScadBuddy only: a photo is kept as a scan.',
     input: z.object({

@@ -36,7 +36,7 @@ describe('the cost calculator (#7152)', () => {
     await user.type(screen.getByLabelText('Tax'), '3,20')
     await user.type(screen.getByLabelText('Shipping'), '5')
     await user.click(screen.getByRole('button', { name: 'Work it out' }))
-    expect(await screen.findByTestId('cost-per-kg')).toHaveTextContent('$32.1333')
+    expect(await screen.findByTestId('cost-per-kg')).toHaveTextContent(/\$32\.13(?!\d)/)
     expect(screen.getByText(/\$48\.20 for 2 spools of 750 g/)).toBeInTheDocument()
     expect(screen.getByText(/Without shipping, \$28\.80 per kg/)).toBeInTheDocument()
     expect(Object.fromEntries(seen[0]!)).toEqual({ price: '40', tax: '3.20', shipping: '5', quantity: '2', net_weight_g: '750' })

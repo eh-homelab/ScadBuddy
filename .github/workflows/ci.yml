@@ -337,6 +337,9 @@ jobs:
       - name: Test the issue-intake failure check
         run: .github/scripts/intake-verify.test.sh
 
+      - name: Test the issue-intake Priority step
+        run: .github/scripts/intake-priority.test.sh
+
       - name: Test the follow-up-issues delivery check
         run: .github/scripts/follow-up-verify.test.sh
 

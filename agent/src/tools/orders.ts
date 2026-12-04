@@ -3042,7 +3042,10 @@ export const orderTools: Tool[] = [
       'or whose colour and alpha another record ' +
       'of its material, subtype and brand already has (`colour_taken`), is `skipped` with its `reason`. A matched ' +
       "record whose spools' colour another record of its names holds keeps its own colour, alpha, stops and " +
-      'effect, and comes back `updated` or `unchanged` with `reason` `colour_taken`. Needs no Bambuddy. Quotes ' +
+      'effect, and comes back `updated` or `unchanged` with `reason` `colour_taken`. ' +
+      "Then every unarchived spool type is linked to its identity's record (`filament_id`); a record that only " +
+      "priced types hold is made or priced at core's answer for those types, and reported with `type_ids` and no " +
+      '`spool_ids`. Needs no Bambuddy. Quotes ' +
       'never read spools.',
     input: z.object({}),
     risk: 'write',

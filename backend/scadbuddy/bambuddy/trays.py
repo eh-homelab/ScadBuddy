@@ -25,7 +25,9 @@ tray that holds each at send (:func:`held_tray_plan`).
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
+
+from opentelemetry import trace
 
 from scadbuddy.bambuddy.extruders import Side, extruder_of, side_of, track_switch, two_nozzles
 from scadbuddy.bambuddy.filaments import (
@@ -92,6 +94,28 @@ _WORDS: dict[str, tuple[int, int, int]] = {
     "pink": (240, 120, 180),
     "brown": (110, 70, 40),
 }
+
+
+def _asked(
+    printer_id: int,
+    ams_id: int,
+    tray_id: int,
+    path: Literal["native", "bambuddy"],
+    reason: Literal["keyless_no_holder", "not_taken"],
+) -> None:
+    """A span event on the current span for one tray question (#9102): which tray, on
+    which path, and why it is asked. ``reason`` is ``keyless_no_holder`` for
+    :func:`tray_questions` and ``not_taken`` for :func:`unknown_trays`."""
+    trace.get_current_span().add_event(
+        "scadbuddy.tray_question",
+        {
+            "scadbuddy.printer_id": printer_id,
+            "scadbuddy.ams_id": ams_id,
+            "scadbuddy.tray_id": tray_id,
+            "scadbuddy.tray_path": path,
+            "scadbuddy.reason": reason,
+        },
+    )
 
 
 def tray_spool_id(ams_id: int, tray_id: int) -> int:
@@ -315,6 +339,7 @@ def unknown_trays(
                 candidates=[spool.spool_id for spool in candidates],
             )
         )
+        _asked(printer_id, ams_id, tray.id, "bambuddy", "not_taken")
     return found
 
 
@@ -787,4 +812,5 @@ def tray_questions(
                 candidates=[spool.spool_id for spool in candidates],
             )
         )
+        _asked(status.id, seen.ams_id, seen.tray_id, "native", "keyless_no_holder")
     return questions, [spool for spool in shelf if spool.spool_id in offered]

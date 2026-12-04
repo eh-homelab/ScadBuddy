@@ -276,6 +276,47 @@ func TestTheTouchesReadNamesTheSessionsContext(t *testing.T) {
 	expect(t, f.page("/touches", signedOut).status, 404)
 }
 
+// Each host's rotations stop at the most a read answers, the latest first, and rotations_more says
+// that older ones wait, per host: a host with fewer has none waiting.
+func TestEachHostsRotationsSayWhetherMoreWait(t *testing.T) {
+	f := newFilesAPI(t)
+	f.uploadFixture()
+	const rotationsMax = 20 // internal/fleet hostRotationsMax
+	other := "6" + machineID[1:]
+	f.sql(`INSERT INTO fleet_machines (id, proof_name, hostname, os, os_user, service_version)
+		VALUES ($1, 'builder', 'builder', 'linux', 'me', '1')`, other)
+	f.sql(`INSERT INTO fleet_session_hosts (session_id, machine_id, cwd, config_dir, live, last_seen)
+		VALUES ($1, $2, '/repo', '/home/elan/.claude', false, now() - interval '1 hour')`, f.session, other)
+	f.sql(`INSERT INTO fleet_rotations (id, machine_id, config_dir, reason, rotated_at, sessions, remote_control)
+		SELECT gen_random_uuid(), $1, '/home/elan/.claude', 'rate_limit',
+			'2026-12-01T00:00:00Z'::timestamptz + n * interval '1 minute', '[]', '[]'
+		FROM generate_series(1, $2::int) n`, machineID, rotationsMax+1)
+	f.sql(`INSERT INTO fleet_rotations (id, machine_id, config_dir, reason, rotated_at, sessions, remote_control)
+		SELECT gen_random_uuid(), $1, '/home/elan/.claude', 'permanent',
+			'2026-12-02T00:00:00Z'::timestamptz + n * interval '1 minute', '[]', '[]'
+		FROM generate_series(1, 2) n`, other)
+
+	got := f.page("/touches", cookie(f.cookie))
+	expect(t, got.status, 200)
+	hosts := got.body["hosts"].([]any)
+	expect(t, len(hosts), 2)
+	byMachine := map[string]map[string]any{}
+	for _, h := range hosts {
+		byMachine[h.(map[string]any)["machine_id"].(string)] = h.(map[string]any)
+	}
+	full, few := byMachine[machineID], byMachine[other]
+	expect(t, full["rotations_more"], true)
+	rotations := full["rotations"].([]any)
+	expect(t, len(rotations), rotationsMax)
+	expect(t, rotations[0].(map[string]any)["rotated_at"], "2026-12-01T00:21:00Z")
+	expect(t, rotations[rotationsMax-1].(map[string]any)["rotated_at"], "2026-12-01T00:02:00Z")
+	expect(t, few["rotations_more"], false)
+	theirs := few["rotations"].([]any)
+	expect(t, len(theirs), 2)
+	expect(t, theirs[0].(map[string]any)["reason"], "permanent")
+	expect(t, theirs[0].(map[string]any)["rotated_at"], "2026-12-02T00:02:00Z")
+}
+
 // Each commit tells the session's page through the bus: a fleet.session_files event on the
 // session's topic, with the path and where its upload stands, and no byte.
 func TestACommitTellsTheSessionsTopic(t *testing.T) {

@@ -186,14 +186,12 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		bool reading;
 		Action<Tag>? call;
 		lock (gate) { lastTag = tag; pending = write; reading = scanning; call = callTaps; }
-		// A tap that goes to a device call or a pending write settles an NFC-V tag's kept journal
-		// first, as a scan does in ReadTagFor, so the "Tap the tag again" refusal ends on this tap
-		// (#9555). The scan path settles in ReadTagFor.
-		if ((call is not null || pending is not null) && tag.GetTechList()?.Contains("android.nfc.tech.NfcV") == true)
-		{
-			try { NfcVTag.Settle(tag); }
-			catch (Exception error) { Android.Util.Log.Info("ScadBuddyNfc", $"nfcv journal not settled: {error.GetType().Name}"); }
-		}
+		// A tap that goes to a device call or to a pending write settles an NFC-V tag's kept journal
+		// as it arrives, so the "Tap the tag again" refusal ends on this tap (#9555), also when the
+		// call turns the tap away without a read (#9589). A read of this tap takes this settle, and a
+		// scan's tap settles in its read (NfcVMemory.SettlesAtTap, Settles).
+		if (NfcVMemory.SettlesAtTap(call is not null, pending is not null) && tag.GetTechList()?.Contains("android.nfc.tech.NfcV") == true)
+			Settles.Once(tag, () => SettleJournal(tag));
 		if (call is not null)
 		{
 			call(tag);
@@ -323,15 +321,16 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 
 	/// <summary>
 	/// The tag's chip and capacity (#8362), for the page beside its records: Android's
-	/// <c>Ndef.getMaxSize()</c> and <c>isWritable()</c>, and for an NTAG the chip from GET_VERSION
-	/// (command 0x60; byte 6 of the reply is the storage size: 0x0F NTAG213, 144 bytes of user
-	/// memory, 0x11 NTAG215, 504, 0x13 NTAG216, 888; NXP NTAG213/215/216 data sheet,
-	/// https://www.nxp.com/docs/en/data-sheet/NTAG213_215_216.pdf). A tag that does not answer
-	/// GET_VERSION has no chip name.
+	/// <c>Ndef.getMaxSize()</c> and <c>isWritable()</c>, and for an NTAG or Ultralight EV1 the chip and
+	/// its user memory from GET_VERSION (<see cref="TagMemory.ChipOf"/>). A tag that does not answer
+	/// GET_VERSION has no chip name. <c>raw_memory</c> (#9566) is what the raw memory of a tag whose
+	/// records read as blank holds (<see cref="TagMemory.Name"/>), null when it was not checked.
+	/// <paramref name="version"/> is the chip that a GET_VERSION in this read already gave
+	/// (<see cref="RawCheck"/>); when it is null, <see cref="ChipOf"/> sends GET_VERSION.
 	/// </summary>
-	static JsonObject InfoOf(Tag tag, int? maxSize, bool? writable)
+	static JsonObject InfoOf(Tag tag, int? maxSize, bool? writable, RawMemory? raw = null, (string? Chip, int? UserBytes)? version = null)
 	{
-		var (chip, userBytes) = ChipOf(tag);
+		var (chip, userBytes) = version ?? ChipOf(tag);
 		return new JsonObject
 		{
 			["tech"] = TechOf(tag),
@@ -339,6 +338,7 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			["user_bytes"] = userBytes,
 			["max_ndef_bytes"] = maxSize,
 			["writable"] = writable,
+			["raw_memory"] = raw is { } r ? TagMemory.Name(r) : null,
 		};
 	}
 
@@ -353,16 +353,7 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			nfcA = NfcA.Get(tag);
 			if (nfcA is null) return (null, null);
 			nfcA.Connect();
-			var version = nfcA.Transceive([0x60]);
-			// Byte 1 is the vendor (0x04, NXP), byte 2 the product type (0x04, NTAG).
-			if (version is null || version.Length < 8 || version[1] != 0x04 || version[2] != 0x04) return (null, null);
-			return version[6] switch
-			{
-				0x0F => ("NTAG213", 144),
-				0x11 => ("NTAG215", 504),
-				0x13 => ("NTAG216", 888),
-				_ => (null, null),
-			};
+			return TagMemory.ChipOf(nfcA.Transceive([0x60]));
 		}
 		catch (Exception) { return (null, null); }
 		finally { Close(nfcA); }
@@ -386,6 +377,20 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 	// MIFARE reads that started from the sectors an earlier, partial read of the same tag kept.
 	static readonly Counter<long> ResumedReads = Telemetry.Meter.CreateCounter<long>("scadbuddy_app.nfc.resumed_reads");
 
+	// Each tap's settle of an NFC-V tag's kept journal, so one tap settles once (#9589).
+	static readonly TapSettles<Tag> Settles = new();
+
+	/// <summary>Settles an NFC-V tag's kept journal (<see cref="NfcVTag.Settle"/>); a settle that throws is <see cref="TapSettle.Failed"/>.</summary>
+	static TapSettle SettleJournal(Tag tag)
+	{
+		try { return new TapSettle(NfcVTag.Settle(tag), Failed: false); }
+		catch (Exception error)
+		{
+			Android.Util.Log.Info("ScadBuddyNfc", $"nfcv journal not settled: {error.GetType().Name}");
+			return new TapSettle(null, Failed: true);
+		}
+	}
+
 	static JsonObject ReadTagFor(Tag tag, ITagProgress? progress, out bool ndefFailed)
 	{
 		using var span = Telemetry.Source.StartActivity("nfc.read");
@@ -404,29 +409,21 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		var records = new JsonArray();
 		JsonObject? mifare = null;
 		Ndef? ndef = null;
-		// True when the tag can hold other bytes than Android read when it found the tag: Settle
-		// wrote blocks back, or stopped before it knew.
+		// True when the tag can hold other bytes than Android read when it found the tag (TapSettle.CacheStale).
 		var cacheStale = false;
 		if (isNfcV)
 		{
 			// A write to this tag that stopped part way goes back first (#8067), so the read
-			// below sees the tag as it was before it.
-			try
-			{
-				var settled = NfcVTag.Settle(tag);
-				cacheStale = settled is JournalOutcome.Torn or JournalOutcome.StillTorn or JournalOutcome.Unread;
-				if (progress is null && settled == JournalOutcome.Torn)
-					Toast("The tag's last weight write stopped part way. Its old weight is back.");
-				else if (progress is null && settled == JournalOutcome.StillTorn)
-					Toast("The tag's last weight write stopped part way, and its old weight did not go back. Tap the tag again.");
-				else if (progress is null && settled == JournalOutcome.Unread)
-					Toast("The tag's last weight write may not have ended, and the tag did not read. Hold the tag still and tap it again.");
-			}
-			catch (Exception error)
-			{
-				cacheStale = true;
-				Android.Util.Log.Info("ScadBuddyNfc", $"nfcv journal not settled: {error.GetType().Name}");
-			}
+			// below sees the tag as it was before it. A tap settles once: a read takes the settle
+			// its tap made as it arrived (Settles).
+			var settled = Settles.Once(tag, () => SettleJournal(tag));
+			cacheStale = settled.CacheStale;
+			if (progress is null && settled.Outcome == JournalOutcome.Torn)
+				Toast("The tag's last weight write stopped part way. Its old weight is back.");
+			else if (progress is null && settled.Outcome == JournalOutcome.StillTorn)
+				Toast("The tag's last weight write stopped part way, and its old weight did not go back. Tap the tag again.");
+			else if (progress is null && settled.Outcome == JournalOutcome.Unread)
+				Toast("The tag's last weight write may not have ended, and the tag did not read. Hold the tag still and tap it again.");
 		}
 		try
 		{
@@ -457,23 +454,37 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		// A Tag has one connected technology at a time: close Ndef before MifareClassic connects,
 		// and before a write or the next read connects again.
 		finally { Close(ndef); }
-		if (isNfcV && records.Count == 0)
+		// #9566: what the tag's raw memory holds, when its records read as blank (TagMemory).
+		RawMemory? raw = null;
+		(string? Chip, int? UserBytes)? version = null;
+		var rawRead = isNfcV && records.Count == 0;
+		if (rawRead)
 		{
 			// No NDEF message from Android: the raw blocks (READ MULTIPLE, else READ SINGLE BLOCK,
 			// each tried again), and the message in them.
 			try
 			{
-				var raw = NfcVTag.ReadNdef(tag);
-				foreach (var record in raw?.GetRecords() ?? []) records.Add(NdefWire.Parse(record));
-				if (raw is not null) ndefFailed = false;
+				var memory = NfcVTag.ReadRaw(tag);
+				raw = TagMemory.OfNfcV(memory);
+				if (NfcVMemory.NdefMessageOf(memory) is { Length: > 0 } bytes)
+				{
+					NdefMessage? message = null;
+					// A message Android cannot parse is no valid NDEF: other data.
+					try { message = new NdefMessage(bytes); }
+					catch (Exception) { raw = RawMemory.Data; }
+					foreach (var record in message?.GetRecords() ?? []) records.Add(NdefWire.Parse(record));
+					if (message is not null) ndefFailed = false;
+				}
 			}
 			catch (Exception error) { Android.Util.Log.Info("ScadBuddyNfc", $"nfcv raw read failed: {error.GetType().Name}"); }
 			if (ndefFailed) progress?.Lost(0, "ndef: the NFC-V tag's NDEF and raw reads failed");
 		}
+		// The raw read above answers for an NFC-V tag; any other tag whose records read as blank is read now.
+		if (!rawRead && !isClassic && !ndefFailed && TagMemory.ReadsBlank(records)) raw = RawCheck(tag, isNfcV, out version);
 		if (!isClassic && !ndefFailed) progress?.Found(Convert.ToHexString(uid), TechOf(tag), 0, 0);
 		if (isClassic) mifare = ReadClassic(tag, uid, out resumed, out retries, out of, progress);
 		Android.Util.Log.Info("ScadBuddyNfc",
-			$"read {Convert.ToHexString(uid)} techs={string.Join(',', techs.Select(t => t.Split('.').Last()))} records={records.Count} " +
+			$"read {Convert.ToHexString(uid)} techs={string.Join(',', techs.Select(t => t.Split('.').Last()))} records={records.Count} raw={(raw is null ? "none" : TagMemory.Name(raw.Value))} " +
 			(mifare is null ? "mifare=none" : $"blocks={mifare["blocks"]!.AsArray().Count} refused={mifare["refusedSectors"]!.ToJsonString()} retries={retries} error={mifare["error"]?.ToString() ?? "none"}"));
 		Record(span, started, techs, records.Count, isClassic, ndefFailed, resumed, retries, mifare);
 		// A device call's read shows its progress on the call's screen instead.
@@ -488,8 +499,73 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		}
 		var reading = new JsonObject { ["type"] = "reading", ["serialNumber"] = serial, ["records"] = records };
 		if (mifare is not null) reading["mifare"] = mifare;
-		else reading["tag"] = InfoOf(tag, maxSize, writable);
+		else reading["tag"] = InfoOf(tag, maxSize, writable, raw, version);
 		return reading;
+	}
+
+	/// <summary>
+	/// #9566: what the user memory of a tag whose records read as blank holds (<see cref="TagMemory"/>):
+	/// an NFC-V tag's blocks, or an NTAG or Ultralight tag's pages. Null for any other tag, and when
+	/// the memory does not read. <paramref name="version"/> is the GET_VERSION result when the check
+	/// sent GET_VERSION and it named the chip, so that <see cref="InfoOf"/> does not send it again;
+	/// else null, and <see cref="InfoOf"/> sends GET_VERSION itself. A tag that does not answer
+	/// GET_VERSION, such as an original Ultralight (MF0ICU1), gets a second GET_VERSION from
+	/// <see cref="InfoOf"/> after its raw read. An `nfc.write` call writes the tag after that read on the same tap
+/// (`DeviceMethods`).
+	/// </summary>
+	static RawMemory? RawCheck(Tag tag, bool isNfcV, out (string? Chip, int? UserBytes)? version)
+	{
+		version = null;
+		try
+		{
+			if (isNfcV) return TagMemory.OfNfcV(NfcVTag.ReadRaw(tag));
+			if (tag.GetTechList()?.Contains("android.nfc.tech.MifareUltralight") != true) return null;
+			// GET_VERSION first, never to an Ultralight C, which does not answer it: ChipOf closes its NfcA connection before ReadUltralight connects.
+			if (MifareUltralight.Get(tag)?.Type == MifareUltralightType.UltralightC) return ReadUltralight(tag, null);
+			var answer = ChipOf(tag);
+			// A GET_VERSION that did not name the chip is not passed on: InfoOf sends its own.
+			if (answer.Chip is not null) version = answer;
+			if (answer.UserBytes is { } chipBytes) return ReadUltralight(tag, chipBytes);
+			// #9640: no answer to GET_VERSION. An original Ultralight (MF0ICU1) does not answer it, and
+			// Android types it as an Ultralight, as it types an NTAG. The command can leave it halted, so
+			// the read can fail. Then the read runs once more, without a chip size, on a fresh connect.
+			try { return ReadUltralight(tag, null); }
+			catch (Exception error)
+			{
+				Android.Util.Log.Info("ScadBuddyNfc", $"raw memory read again after no GET_VERSION answer: {error.GetType().Name}");
+				return ReadUltralight(tag, null);
+			}
+		}
+		catch (Exception error)
+		{
+			Android.Util.Log.Info("ScadBuddyNfc", $"raw memory not read: {error.GetType().Name}");
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// An NTAG or Ultralight tag's user memory: READ answers 4 pages (16 bytes) from the page asked.
+	/// Page 3 is the capability container, and the user memory starts at page 4 (NXP NTAG213/215/216
+	/// data sheet, https://www.nxp.com/docs/en/data-sheet/NTAG213_215_216.pdf, "Memory organization").
+	/// <paramref name="chipBytes"/> is the user memory from GET_VERSION, null when the chip does not
+	/// answer it: the read stops there (<see cref="TagMemory.UltralightDataBytes"/>).
+	/// </summary>
+	static RawMemory ReadUltralight(Tag tag, int? chipBytes)
+	{
+		MifareUltralight? ultralight = null;
+		try
+		{
+			ultralight = MifareUltralight.Get(tag) ?? throw new InvalidOperationException("no MifareUltralight");
+			ultralight.Connect();
+			var first = ultralight.ReadPages(3) ?? throw new InvalidOperationException("page 3 did not read");
+			var cc = first[..4];
+			var size = TagMemory.UltralightDataBytes(cc, ultralight.Type == MifareUltralightType.UltralightC, chipBytes);
+			var data = new List<byte>(first[4..]);
+			foreach (var page in TagMemory.UltralightReadPages(size))
+				data.AddRange(ultralight.ReadPages(page) ?? throw new InvalidOperationException($"page {page} did not read"));
+			return TagMemory.OfUltralight(cc, [.. data.Take(size)]);
+		}
+		finally { Close(ultralight); }
 	}
 
 	/// <summary>The read's span attributes, metrics and OTLP log: counts and names only, never the UID or block data.</summary>

@@ -1,11 +1,13 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import { listLocations } from '../../api/filament'
-import { L, spoolId } from '../../mocks/features/filament/seed'
+import { listLocations, upsertLocation } from '../../api/filament'
+import { L, LK, spoolId } from '../../mocks/features/filament/seed'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
+import { server } from '../../mocks/server'
 import { NeedsYouHarness } from '../../test/needsYou'
 import { renderPage } from '../../test/utils'
-import { choose } from '../../test/select'
+import { choose, optionsOf } from '../../test/select'
 import { LocationsTab } from './LocationsTab'
 
 const tree = () => screen.findByRole('list', { name: 'Locations' })
@@ -39,14 +41,17 @@ describe('the Locations tab', () => {
     expect(within(tray).queryByRole('button', { name: /Edit|Archive/ })).toBeNull()
   })
 
-  it('shows the 409 text inline when a move would make a cycle', async () => {
+  it('offers no place under the place itself, and shows a 409 the API sends inline (#9830)', async () => {
     const { user } = renderPage(<LocationsTab />)
-    const workshop = await place(L.WORKSHOP)
-    await user.click(within(workshop).getByRole('button', { name: 'Edit Workshop' }))
-    await choose(user, await screen.findByRole('combobox', { name: 'Inside' }), 'Workshop / Shelf A')
+    await user.click(within(await place(L.WORKSHOP)).getByRole('button', { name: 'Edit Workshop' }))
+    expect(await optionsOf(user, await screen.findByRole('combobox', { name: 'Inside' }))).toEqual(['Nowhere (top level)'])
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    server.use(http.patch('*/api/v1/filament/locations/:id', () => HttpResponse.json({ detail: 'a place cannot be its own parent or sit under one of its own' }, { status: 409 })))
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await choose(user, await screen.findByRole('combobox', { name: 'Inside' }), 'Workshop / Dry box 1')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('a place cannot be its own parent or sit under one of its own')
-    expect((await listLocations()).find((node) => node.id === L.WORKSHOP)?.parent_id).toBeNull()
+    expect(screen.getByRole('form', { name: 'Place' })).toBeInTheDocument()
   })
 
   it('links a place name to its page and its spool count to the spools filter', async () => {
@@ -96,15 +101,228 @@ describe('the Locations tab', () => {
     const { user } = renderPage(<LocationsTab />)
     await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Archive Dry box 1' }))
     await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Dry box 1')).toBeNull())
-    const toggle = screen.getByRole('checkbox', { name: 'Show archived places' })
-    await user.click(toggle)
+    await user.click(screen.getByRole('button', { name: 'All' }))
     await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Edit Dry box 1' }))
-    await screen.findByLabelText('Name')
-    await user.click(toggle)
+    // A change to save: an untouched form sends nothing (#9837).
+    await user.type(await screen.findByLabelText('Name'), ' old')
+    await user.click(screen.getByRole('button', { name: 'Active' }))
     await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Dry box 1')).toBeNull())
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('That place is no longer in the list')
     expect(JSON.stringify(await listLocations({ includeArchived: true })).split('"name":"Dry box 1"')).toHaveLength(2)
+  })
+
+  it("names an active place's archived parent under Inside, never by its id (#9843)", async () => {
+    await upsertLocation({ archived: true }, L.WORKSHOP)
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const inside = await screen.findByRole('combobox', { name: 'Inside' })
+    await waitFor(() => expect(inside).toHaveTextContent('Workshop'))
+    expect(inside).not.toHaveTextContent(L.WORKSHOP)
+  })
+
+  it('says "(a place that could not be read)" under Inside when the parent read fails (#9843)', async () => {
+    await upsertLocation({ archived: true }, L.WORKSHOP)
+    server.use(http.get('*/api/v1/filament/locations/:id', () => HttpResponse.json({ detail: 'no' }, { status: 500 })))
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const inside = await screen.findByRole('combobox', { name: 'Inside' })
+    await waitFor(() => expect(inside).toHaveTextContent('(a place that could not be read)'))
+    expect(inside).not.toHaveTextContent('(archived place)')
+    expect(inside).not.toHaveTextContent(L.WORKSHOP)
+  })
+
+  it('reads the parent again on the next load after a failed read (#9845)', async () => {
+    await upsertLocation({ archived: true }, L.WORKSHOP)
+    let fail = true
+    server.use(http.get(`*/api/v1/filament/locations/${L.WORKSHOP}`, () => (fail ? HttpResponse.json({ detail: 'no' }, { status: 500 }) : undefined)))
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('(a place that could not be read)'))
+    fail = false
+    // Another place's archive reloads the tab while the editor stays open.
+    await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Archive Dry box 1' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Workshop'))
+    expect(screen.getByRole('combobox', { name: 'Inside' })).not.toHaveTextContent('(a place that could not be read)')
+  })
+
+  it('reads the parent once while each load after a good read keeps it (#9849)', async () => {
+    await upsertLocation({ archived: true }, L.WORKSHOP)
+    const drawer = await upsertLocation({ name: 'Drawer 2', kind_id: LK.SHELF, sort_order: 0, parent_id: L.SHELF_A })
+    let reads = 0
+    server.events.on('request:start', ({ request }) => {
+      if (request.method === 'GET' && new URL(request.url).pathname.endsWith(`/filament/locations/${L.WORKSHOP}`)) reads += 1
+    })
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Workshop'))
+    // Two loads while the editor stays open.
+    await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Archive Dry box 1' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Dry box 1')).toBeNull())
+    await user.click(within(await place(drawer.id)).getByRole('button', { name: 'Archive Drawer 2' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Drawer 2')).toBeNull())
+    server.events.removeAllListeners()
+    expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Workshop')
+    expect(reads).toBe(1)
+  })
+
+  it('reads an out-of-list parent again at each opening of the editor (#9853)', async () => {
+    await upsertLocation({ archived: true }, L.WORKSHOP)
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Workshop'))
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await upsertLocation({ name: 'Garage' }, L.WORKSHOP)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Garage'))
+  })
+
+  it('keeps the values the form last showed when the edited place leaves the list (#9849)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await upsertLocation({ name: 'Shelf North', note: 'Left side' }, L.SHELF_A)
+    // A load while the editor is open moves the untouched fields forward.
+    await user.click(within(await place(L.DRY_BOX)).getByRole('button', { name: 'Archive Dry box 1' }))
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Shelf North'))
+    // Someone else archives the place; the next load (Active) leaves it out.
+    await upsertLocation({ archived: true }, L.SHELF_A)
+    await user.click(within(await place(L.WORKSHOP)).getByRole('button', { name: 'Archive Workshop' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Locations' })).queryByText('Workshop')).toBeNull())
+    expect(screen.getByLabelText('Name')).toHaveValue('Shelf North')
+    expect(screen.getByLabelText('Note')).toHaveValue('Left side')
+  })
+
+  it('shows the reloaded name, parent and note of a place while the person has not changed them (#9845)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await user.type(await screen.findByLabelText('Label'), 'A9')
+    await upsertLocation({ name: 'Shelf North', parent_id: L.DRY_BOX, note: 'Left side' }, L.SHELF_A)
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Shelf North'))
+    expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Dry box 1')
+    expect(screen.getByLabelText('Note')).toHaveValue('Left side')
+    expect(screen.getByLabelText('Label')).toHaveValue('A9')
+    let sent: unknown
+    server.events.on('request:start', async ({ request }) => {
+      if (request.method === 'PATCH') sent = await request.clone().json()
+    })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved')
+    server.events.removeAllListeners()
+    expect(sent).toEqual({ identifier: 'A9' })
+  })
+
+  it('sends a name set back to its value when the editor opened, after another user renamed the place (#9845)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await upsertLocation({ name: 'Shelf North' }, L.SHELF_A)
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    const name = screen.getByLabelText('Name')
+    await waitFor(() => expect(name).toHaveValue('Shelf North'))
+    await user.clear(name)
+    await user.type(name, 'Shelf A')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved')
+    expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)?.name).toBe('Shelf A')
+  })
+
+  it('refuses a capacity the browser cannot read, and saves nothing (#9843)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const capacity = await screen.findByLabelText('Capacity (spools)')
+    // A number field holding text it cannot parse ("1e") reports an empty value and `validity.badInput`.
+    Object.defineProperty(capacity, 'validity', { configurable: true, get: () => ({ badInput: true }) })
+    fireEvent.change(capacity, { target: { value: '' } })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Capacity is a whole number of spools')
+    expect(screen.getByRole('form', { name: 'Place' })).toBeInTheDocument()
+    expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)?.capacity).toBe(12)
+  })
+
+  it('refuses unreadable text typed into an already empty capacity field, which fires no change event (#9843)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const capacity = await screen.findByLabelText('Capacity (spools)')
+    fireEvent.change(capacity, { target: { value: '' } })
+    Object.defineProperty(capacity, 'validity', { configurable: true, get: () => ({ badInput: true }) })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Capacity is a whole number of spools')
+    expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)?.capacity).toBe(12)
+  })
+
+  it('saves a capacity field that was unreadable and is empty again, which fires no change event (#9843)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const capacity = await screen.findByLabelText('Capacity (spools)')
+    let unreadable = true
+    Object.defineProperty(capacity, 'validity', { configurable: true, get: () => ({ badInput: unreadable }) })
+    fireEvent.change(capacity, { target: { value: '' } })
+    unreadable = false
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)?.capacity ?? null).toBeNull()
+  })
+
+  it('follows a parent another user set while the editor is open, when "Inside" was not touched (#9843)', async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const inside = await screen.findByRole('combobox', { name: 'Inside' })
+    expect(inside).toHaveTextContent('Workshop')
+    await upsertLocation({ parent_id: L.DRY_BOX }, L.SHELF_A)
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Inside' })).toHaveTextContent('Dry box 1'))
+    let sent: unknown
+    server.events.on('request:start', async ({ request }) => {
+      if (request.method === 'PATCH') sent = await request.clone().json()
+    })
+    const name = screen.getByLabelText('Name')
+    await user.clear(name)
+    await user.type(name, 'Shelf B')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved')
+    server.events.removeAllListeners()
+    expect(sent).toEqual({ name: 'Shelf B' })
+  })
+
+  it("sends only the person's changes, so another user's change to an untouched field stays (#9843)", async () => {
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    const name = await screen.findByLabelText('Name')
+    // Someone else changes the note and the capacity, and the tab reloads while the editor is open.
+    await upsertLocation({ note: 'Left side', capacity: 20 }, L.SHELF_A)
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    await waitFor(async () => expect(await place(L.SHELF_A)).toHaveTextContent('/ 20'))
+    let sent: unknown
+    server.events.on('request:start', async ({ request }) => {
+      if (request.method === 'PATCH') sent = await request.clone().json()
+    })
+    await user.clear(name)
+    await user.type(name, 'Shelf B')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved')
+    server.events.removeAllListeners()
+    expect(sent).toEqual({ name: 'Shelf B' })
+    expect((await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)).toMatchObject({ name: 'Shelf B', note: 'Left side', capacity: 20 })
+  })
+
+  it('names a field another user also changed, and saves over it only on "Save anyway" (#9843)', async () => {
+    const shelf = async () => (await listLocations())[0]!.children?.find((one) => one.id === L.SHELF_A)
+    const { user } = renderPage(<LocationsTab />)
+    await user.click(within(await place(L.SHELF_A)).getByRole('button', { name: 'Edit Shelf A' }))
+    await user.type(await screen.findByLabelText('Note'), 'Right side')
+    await upsertLocation({ note: 'Left side', capacity: 20 }, L.SHELF_A)
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    await waitFor(async () => expect(await place(L.SHELF_A)).toHaveTextContent('/ 20'))
+    expect(screen.getByLabelText('Note')).toHaveValue('Right side')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const form = screen.getByRole('form', { name: 'Place' })
+    const changed = await within(form).findByRole('list', { name: 'Changed by someone else' })
+    expect(within(changed).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Note: Left side'])
+    expect((await shelf())?.note).toBe('Left side')
+    await user.click(within(form).getByRole('button', { name: 'Save anyway' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved')
+    expect((await shelf())?.note).toBe('Right side')
   })
 
   it('archives a place, which leaves the tree', async () => {

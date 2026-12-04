@@ -414,8 +414,11 @@ public static partial class DeviceProtocol
 	/// <summary>What the phone's screen says after "Write over it".</summary>
 	public const string OverwriteTapAgain = "Lift the tag and tap the same tag again to write it.";
 
-	/// <summary>What an nfc.write would replace on a tag (#8068).</summary>
-	public enum WriteHolds { None, OpenPrintTag, OtherData }
+	/// <summary>
+	/// What an nfc.write would replace on a tag (#8068). <c>RawData</c> (#9566): the tag reads as
+	/// blank, but its memory holds data outside an NDEF message (<see cref="TagMemory"/>).
+	/// </summary>
+	public enum WriteHolds { None, OpenPrintTag, OtherData, RawData }
 
 	/// <summary>The OpenPrintTag record's media type (tools/go/core/internal/openprinttag <c>MediaType</c>).</summary>
 	public const string OpenPrintTagMedia = "application/vnd.openprinttag";
@@ -426,21 +429,29 @@ public static partial class DeviceProtocol
 	/// the records to write, read the same way, as JSON. A blank tag (no record, or only empty ones)
 	/// and a tag that already holds the records to write are <c>None</c>. Core sends records only, so
 	/// the app cannot know which spool a record is of: any other record is data the write replaces.
+	/// A blank tag whose raw memory holds other data (<paramref name="rawData"/>,
+	/// <see cref="TagMemory.HoldsRawData"/>) is <c>RawData</c> (#9566).
 	/// </summary>
-	public static WriteHolds WriteGuard(JsonArray records, string wanted)
+	public static WriteHolds WriteGuard(JsonArray records, string wanted, bool rawData = false)
 	{
 		if (records.ToJsonString() == wanted) return WriteHolds.None;
 		static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 		var held = records.Where(r => r is not JsonObject o || Str(o["recordType"]) != "empty").ToList();
-		if (held.Count == 0) return WriteHolds.None;
+		if (held.Count == 0) return rawData ? WriteHolds.RawData : WriteHolds.None;
 		var openPrintTag = held.Any(r => r is JsonObject o && string.Equals(Str(o["mediaType"])?.Trim(), OpenPrintTagMedia, StringComparison.OrdinalIgnoreCase));
 		return openPrintTag ? WriteHolds.OpenPrintTag : WriteHolds.OtherData;
 	}
 
-	/// <summary>The question the phone's screen asks, with the buttons "Write over it" and "Keep the tag", when a tag holds data.</summary>
-	public static string OverwriteAsk(WriteHolds holds) =>
-		(holds == WriteHolds.OpenPrintTag ? "This tag holds OpenPrintTag data." : "This tag holds data that the write would replace.") +
-		" Its backup is kept. Write over it, or keep the tag as it is?";
+	/// <summary>
+	/// The question the phone's screen asks, with the buttons "Write over it" and "Keep the tag", when a tag holds data.
+	/// The backup holds the tag's records only, so for <c>RawData</c> it says the backup does not keep that data.
+	/// </summary>
+	public static string OverwriteAsk(WriteHolds holds) => holds switch
+	{
+		WriteHolds.OpenPrintTag => "This tag holds OpenPrintTag data. Its backup is kept.",
+		WriteHolds.RawData => "This tag holds data outside an NDEF message, maybe another app's. Its backup does not keep that data.",
+		_ => "This tag holds data that the write would replace. Its backup is kept.",
+	} + " Write over it, or keep the tag as it is?";
 
 	/// <summary>The error of an nfc.write whose deadline came: what its last tap was says why.</summary>
 	public static string WriteTimedOut(WriteTap last) => last switch
@@ -649,6 +660,40 @@ public sealed class OverwriteConsent
 			else kept = true;
 		}
 	}
+}
+
+/// <summary>
+/// #9585: the backup an nfc.write took, a <c>tag_dump</c> upload. A tap of the same UID whose records
+/// did not change uses that backup again, so the taps while the screen asks, and the tap that writes
+/// after "Write over it", upload no more dumps. A tap of another UID, or a tag whose records changed,
+/// needs a backup of its own. <c>DeviceMethods.NfcWrite</c>'s call loop takes each tap through <see cref="Tap"/>.
+/// </summary>
+public sealed class WriteBackup
+{
+	string? uid, records, key;
+
+	/// <summary>
+	/// One tap of an nfc.write: <paramref name="upload"/> backs the tag up when no backup holds
+	/// <paramref name="records"/> of <paramref name="uid"/>, then <paramref name="consent"/> gives the
+	/// tap's step. An upload that throws takes no step and keeps no backup.
+	/// </summary>
+	public async Task<(string Backup, DeviceProtocol.OverwriteStep Step)> Tap(
+		OverwriteConsent consent, string uid, string records, DeviceProtocol.WriteHolds holds, Func<Task<string>> upload)
+	{
+		var backup = KeyFor(uid, records);
+		if (backup is null)
+		{
+			backup = await upload();
+			Took(uid, records, backup);
+		}
+		return (backup, consent.Tap(uid, records, holds));
+	}
+
+	/// <summary>The key of the backup of <paramref name="uid"/> that holds <paramref name="records"/> (as JSON), or null when the tap needs a new backup.</summary>
+	public string? KeyFor(string uid, string records) => uid == this.uid && records == this.records ? key : null;
+
+	/// <summary>Keeps <paramref name="key"/> as the backup of <paramref name="uid"/> that holds <paramref name="records"/>.</summary>
+	public void Took(string uid, string records, string key) => (this.uid, this.records, this.key) = (uid, records, key);
 }
 
 /// <summary>A pairing: the origin it belongs to, the device's id, its token and its hard cap.</summary>

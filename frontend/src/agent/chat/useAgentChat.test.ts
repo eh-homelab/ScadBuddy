@@ -368,6 +368,23 @@ describe('useAgentChat', () => {
     expect(result.current.state.activeId).toBe('s1')
   })
 
+  it('says whether a message went: sent or held is true, refused or no transport is false (#9658)', () => {
+    let answer: SendResult = 'sent'
+    const t = scripted(() => answer)
+    const { result, unmount } = renderHook(() => useAgentChat(t.factory))
+    act(() => t.h().onOpen?.())
+    const send = () => result.current.send('hello', { route: '/' })
+    expect(send()).toBe(true)
+    answer = 'queued'
+    expect(send()).toBe(true)
+    answer = 'refused'
+    expect(send()).toBe(false)
+    // Unmounted, the hook holds no transport.
+    const { send: unmounted } = result.current
+    unmount()
+    expect(unmounted('hello', { route: '/' })).toBe(false)
+  })
+
   it('attaches a session picked while disconnected once, on the reconnect', () => {
     const t = scripted(() => 'queued')
     const { result } = renderHook(() => useAgentChat(t.factory))
@@ -532,6 +549,19 @@ describe('useAgentChat', () => {
     act(() => t.h().onFrame(frame({ type: 'session.started', sessionId: 's1', origin: 'chat', owner, title: 't' })))
     act(() => result.current.send('again', { route: '/' }, undefined, browser))
     expect(t.chat()).toContainEqual({ v: 1, type: 'user.message', sessionId: 's1', text: 'again', context: { route: '/' } })
+  })
+
+  it('sends the attached tag scans with no images key, and the attached images with no tagScans key (#7905)', () => {
+    const t = scripted()
+    const { result } = renderHook(() => useAgentChat(t.factory))
+    act(() => t.h().onOpen?.())
+    const ref = { kind: 'tag_read' as const, id: '00000000-0000-4000-8000-000000000001' }
+    act(() => result.current.send('hi', { route: '/' }, { tagScans: [ref] }))
+    expect(t.chat().at(-1)).toEqual({ v: 1, type: 'user.message', text: 'hi', context: { route: '/' }, tagScans: [ref] })
+    act(() => t.h().onFrame(frame({ type: 'session.started', sessionId: 's1', origin: 'chat', owner, title: 't' })))
+    const image = { kind: 'attachment' as const, id: '00000000-0000-4000-8000-000000000002' }
+    act(() => result.current.send('and this', { route: '/' }, { images: [image], tagScans: [] }))
+    expect(t.chat().at(-1)).toEqual({ v: 1, type: 'user.message', sessionId: 's1', text: 'and this', context: { route: '/' }, images: [image] })
   })
 
   it('sends no browser key when the options are empty (#7027)', () => {

@@ -25,8 +25,9 @@ from scadbuddy.analyzers.model import (
 )
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan
 from scadbuddy.bambuddy.filaments import check as check_filaments
-from scadbuddy.bambuddy.prime_tower import slice_no_sparse, tower_asked
-from scadbuddy.bambuddy.send import file_tower
+from scadbuddy.bambuddy.prime_tower import slice_no_sparse, tower_asked, tower_overrides
+from scadbuddy.bambuddy.send import file_tower, plate_filaments
+from scadbuddy.bambuddy.tower_check import chosen_tower
 from scadbuddy.render.bambu3mf import (
     author_settings,
     plates_of,
@@ -579,15 +580,23 @@ def _plate_fit(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
         over = list(overshoots(size, plate))
         tower = len(output.colors) > 1 and (not stated_off or tower_on)
         # The tower the send sizes (#6735, #6770). For an author's file, the file's own
-        # settings as `send.file_tower` reads them: every filament it lists, its width
-        # and rib wall. Otherwise the output's colours. Either way with the keep-out when
-        # the print asks for "No sparse layers".
+        # settings as `send.file_tower` reads them (its width and rib wall), for the
+        # filaments the plate prints with (`send.plate_filaments`), else every filament it
+        # lists. Otherwise the output's colours. Either way with the template's and the
+        # print's tower keys over it as the print check builds them
+        # (`tower_check.chosen_tower`): "No sparse layers", the rib wall, the width and
+        # the side scrape (#9639).
         author = author_settings(payload) if payload is not None else None
-        settings = dataclasses.replace(
-            file_tower(author)
-            if author is not None
-            else TowerSettings(filaments=len(output.colors)),
-            no_sparse_layers=no_sparse,
+        if author is not None and payload is not None:
+            base = file_tower(author)
+            base = dataclasses.replace(
+                base, filaments=plate_filaments(payload).get(1, base.filaments)
+            )
+        else:
+            base = TowerSettings(filaments=len(output.colors))
+        request = context.request
+        settings = chosen_tower(
+            base, request.prime_tower, tower_overrides(request), context.print_settings
         )
         problem = None if over else fit_problem(size, plate, tower=tower, settings=settings)
     if not over and problem is None:

@@ -118,3 +118,6 @@ export function formatLocalTime(at: number, now = Date.now()): string {
 export function formatFullTime(at: number): string {
   return new Date(at).toLocaleString([], { dateStyle: 'full', timeStyle: 'long' })
 }
+
+/** "1 spool", "2 spools". */
+export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`

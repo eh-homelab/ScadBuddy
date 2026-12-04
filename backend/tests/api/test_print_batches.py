@@ -17,6 +17,7 @@ import respx
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
+from temporalio.client import WorkflowHandle
 from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -34,8 +35,16 @@ from scadbuddy.bambuddy.print_run import (
     _named_printer,
 )
 from scadbuddy.bambuddy.runs import PrintRunError, PrintRunStore
+from scadbuddy.batches import queue
 from scadbuddy.batches.component import PRINT_BATCHES
-from scadbuddy.batches.queue import FILE_ACTIVITY, FINISH_ACTIVITY, INVALID_INPUT, PLAN_ACTIVITY
+from scadbuddy.batches.queue import (
+    FILE_ACTIVITY,
+    FINISH_ACTIVITY,
+    INVALID_INPUT,
+    PLAN_ACTIVITY,
+    queue_state,
+    start_queue,
+)
 from scadbuddy.batches.store import (
     BatchChoice,
     BatchItem,
@@ -249,6 +258,40 @@ def test_a_refused_file_never_stops_the_files_after_it(client: TestClient) -> No
         assert follow_run(client, done["items"][n]["outcome"]["run_id"])["status"] == "succeeded"
     assert queued.call_count == 2
     assert gone.call_count == refused_reads
+
+
+@respx.mock
+def test_queue_all_remembers_each_started_files_choices_and_plate(client: TestClient) -> None:
+    """#9520: a started file's step choices (`remember`) are remembered for the file, and its
+    printer keeps the plate of the last file started on it, as a print remembers them. A
+    refused file, and a file chosen with nothing to remember, remember nothing."""
+    configure(client)
+    sliced_file(104)
+    sliced_file(105)
+    respx.get(f"{API}/library/files/109").mock(return_value=httpx.Response(404))
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104, 109, 105)
+    remember = {"tier": "fine", "process_name": "0.12mm Fine @BBL X1C"}
+
+    def plate(bed_type: str) -> dict[str, Any]:
+        choices = cast(dict[str, Any], SLICED_RUN["choices"])
+        return {**SLICED_RUN, "choices": {**choices, "bed_type": bed_type}}
+
+    choose(client, batch["id"], 0, request=plate("Cool Plate"), remember=remember)
+    choose(client, batch["id"], 1, request=plate("Cool Plate"), remember=remember)
+    choose(client, batch["id"], 2, request=plate("Engineering Plate"))
+    store = _state(client).settings_store
+    assert store.library_choices(104).tier is None  # nothing until the file starts
+
+    done = queue_all(client, batch["id"])
+
+    assert [i["outcome"]["status"] for i in done["items"]] == ["started", "refused", "started"]
+    assert store.library_choices(104).tier == "fine"
+    assert store.library_choices(104).process_name == "0.12mm Fine @BBL X1C"
+    assert store.library_choices(109).tier is None
+    assert store.library_choices(105).tier is None
+    assert store.load().bed_type_of(bambuddy_printer_id=1) == "Engineering Plate"
 
 
 def _gated_starts(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, list[int]]:
@@ -734,6 +777,92 @@ async def test_a_batch_following_a_pending_file_cannot_be_deleted(client: TestCl
     await store.record_outcome(batch["id"], 0, BatchOutcome(status="refused", detail="no"))
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 404
+
+
+@respx.mock
+def test_a_batch_whose_queue_all_runs_cannot_be_deleted(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9573: between two files no file is pending, but the workflow still has files to
+    send. A delete then would leave them unsent with no error: it is refused until the
+    workflow ends."""
+    gate, _started = _gated_starts(monkeypatch)
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    assert client.post(f"{BATCHES}/{batch['id']}/queue").status_code == 202
+
+    refused = client.delete(f"{BATCHES}/{batch['id']}")
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["type"] == print_batches.QUEUE_RUNNING_PROBLEM
+    gate.set()
+    done = settled(client, batch["id"])
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+
+
+def test_a_batch_whose_queue_all_temporal_cannot_describe_is_kept(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9573: when Temporal does not answer, the batch's Queue all may still run, so the
+    delete is refused and the read says it is queueing, so the dialog keeps following.
+    The real ``queue_state`` reads a describe that hangs past its bound (#9737)."""
+    batch = new_batch(client, 104)
+    monkeypatch.setattr(queue, "READ_TIMEOUT_S", 0.3)
+    real = WorkflowHandle.describe
+
+    async def hangs(*_: Any, **__: Any) -> Any:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(WorkflowHandle, "describe", hangs)
+
+    refused = client.delete(f"{BATCHES}/{batch['id']}")
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["type"] == print_batches.QUEUE_UNKNOWN_PROBLEM
+    assert client.get(f"{BATCHES}/{batch['id']}").json()["queueing"] is True
+    monkeypatch.setattr(WorkflowHandle, "describe", real)
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+
+
+def test_a_queue_all_sent_during_a_deletes_check_starts_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9737: a Queue all that lands after the delete has read Temporal, and before it
+    deletes, waits for the delete, then finds no batch: no workflow starts on a batch
+    that is gone."""
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    starts: list[str] = []
+    real_start = start_queue
+
+    async def counted(_client: Any, batch_id: str, **rest: Any) -> None:
+        starts.append(batch_id)
+        await real_start(_client, batch_id, **rest)
+
+    monkeypatch.setattr(print_batches, "start_queue", counted)
+    answers: list[httpx.Response] = []
+    sender = threading.Thread(
+        target=lambda: answers.append(client.post(f"{BATCHES}/{batch['id']}/queue"))
+    )
+
+    async def then_queue_all(*args: Any) -> bool | None:
+        state = await queue_state(*args)
+        sender.start()
+        # Long enough for the Queue all to start, were it not held back.
+        await asyncio.to_thread(sender.join, 2.0)
+        return state
+
+    monkeypatch.setattr(print_batches, "queue_state", then_queue_all)
+
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+    sender.join(QUEUE_WAIT_S)
+    assert [answer.status_code for answer in answers] == [404], [a.text for a in answers]
+    assert starts == []
 
 
 async def test_the_pending_batches_are_read_together(

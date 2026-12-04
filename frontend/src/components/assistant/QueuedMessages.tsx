@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { MESSAGE_MAX, type QueuedEntry } from '../../agent/chat/protocol'
 import { SentImages } from './SentImages'
+import { TagScanChip } from './TagScanChip'
 import { Tip } from './Tip'
 
 /**
@@ -144,6 +145,15 @@ function QueuedMessage({
         )}
       </div>
       {entry.images && <SentImages images={entry.images} sessionId={sessionId} />}
+      {entry.tagScans && entry.tagScans.length > 0 && (
+        <ul aria-label="Tag scans queued" className="mb-1 flex flex-wrap gap-1.5">
+          {entry.tagScans.map((scan) => (
+            <li key={scan.id}>
+              <TagScanChip scan={scan} />
+            </li>
+          ))}
+        </ul>
+      )}
       {editing ? (
         <form onSubmit={save} className="space-y-1.5">
           <Textarea

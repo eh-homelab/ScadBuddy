@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -20,6 +21,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
 from scadbuddy.bambuddy.print_run import PrintRunRequest
+from scadbuddy.library.settings_store import ModelPrintChoices
 
 BatchStatus = Literal["open", "queued"]
 
@@ -78,6 +80,8 @@ class BatchItem(BaseModel):
     #: Removed in the review: Queue all leaves it out, and the strip no longer shows it.
     removed: bool = False
     request: PrintRunRequest | None = None
+    #: #9520 — what the step remembers for the file, saved by Queue all once its run starts.
+    remember: ModelPrintChoices | None = None
     summary: BatchSummary | None = None
     problems: list[str] = Field(default_factory=list)
     outcome: BatchOutcome | None = None
@@ -106,6 +110,10 @@ class BatchChoice(BaseModel):
     """One step's choices, saved as the person leaves it."""
 
     request: PrintRunRequest | None = None
+    #: #9520 — what a print of these choices would remember for the file (the dialog's
+    #: ``PUT /print/library/{file_id}/choices`` body), or ``None`` for nothing to remember.
+    #: Queue all saves it once the file's run starts, so a batch cancelled saves none.
+    remember: ModelPrintChoices | None = None
     skipped: bool = False
     removed: bool = False
     summary: BatchSummary | None = None
@@ -119,6 +127,10 @@ def _request_json(request: PrintRunRequest | None) -> Jsonb | None:
     # Unset fields stay unset: an omitted ``project_id`` is the remembered project, an
     # explicit null is none (``chosen_project``).
     return None if request is None else Jsonb(request.model_dump(mode="json", exclude_unset=True))
+
+
+def _remember_json(remember: ModelPrintChoices | None) -> Jsonb | None:
+    return None if remember is None else Jsonb(remember.model_dump(mode="json"))
 
 
 def _summary_json(summary: BatchSummary | None) -> Jsonb | None:
@@ -206,13 +218,30 @@ class PrintBatchStore:
             pending=sorted(row["id"] for row in deleted if row["pending"]),
         )
 
-    async def delete(self, batch_id: str) -> Deleted:
+    async def delete(
+        self, batch_id: str, *, unless: Callable[[], Coroutine[Any, Any, None]] | None = None
+    ) -> Deleted:
         """``pending`` refuses it: a file still being checked is followed by the batch,
-        and a new one would send it again (#3798). One statement, so the check and the
-        delete read one snapshot; a Queue all that commits ``pending`` after that
-        snapshot is not seen, and its batch goes (#3932 review). The window is the
-        statement's own few milliseconds, and the run itself is untouched."""
-        return await asyncio.to_thread(self._delete, batch_id)
+        and a new one would send it again (#3798).
+
+        The batch's row is locked ``FOR UPDATE`` first, so a file's write
+        (``_lock_batch``) waits for the delete and then finds the batch gone. ``unless``
+        runs under that lock, before the delete, and an error it raises keeps the
+        batch: no ``while_kept`` action can start between its check and the delete
+        (#9737)."""
+        loop = asyncio.get_running_loop()
+        return await asyncio.to_thread(self._delete, batch_id, unless, loop)
+
+    async def while_kept(
+        self, batch_id: str, action: Callable[[], Coroutine[Any, Any, None]]
+    ) -> bool:
+        """Runs ``action`` while the batch's row is held, so a ``delete`` waits for it to
+        end and its ``unless`` sees what the action did (#9737). False, and ``action`` not
+        run, when the batch is gone. An error ``action`` raises is raised. The hold is
+        ``FOR KEY SHARE``: the files' writes, which lock the row ``FOR NO KEY UPDATE``,
+        do not wait for it."""
+        loop = asyncio.get_running_loop()
+        return await asyncio.to_thread(self._while_kept, batch_id, action, loop)
 
     def _create(self, files: list[NewBatchFile]) -> PrintBatch:
         batch_id = uuid.uuid4().hex
@@ -284,8 +313,8 @@ class PrintBatchStore:
                 return None
             request = _request_json(choice.request)
             changed = conn.execute(
-                "UPDATE print_batch_items SET request = %s, skipped = %s, removed = %s,"
-                " summary = %s, problems = %s,"
+                "UPDATE print_batch_items SET request = %s, remember = %s, skipped = %s,"
+                " removed = %s, summary = %s, problems = %s,"
                 # A refusal of other choices than these says so (#3798), and one edited
                 # back to the choices it refused does not (#3932 review).
                 " outcome = CASE WHEN outcome->>'status' = 'refused'"
@@ -296,6 +325,7 @@ class PrintBatchStore:
                 " AND (outcome IS NULL OR outcome->>'status' NOT IN ('started', 'pending'))",
                 (
                     request,
+                    _remember_json(choice.remember),
                     choice.skipped,
                     choice.removed,
                     _summary_json(choice.summary),
@@ -331,12 +361,13 @@ class PrintBatchStore:
         ]
         if if_unchanged is not None:
             guard = (
-                " AND request IS NOT DISTINCT FROM %s AND skipped = %s AND removed = %s"
-                " AND outcome IS NOT DISTINCT FROM %s"
+                " AND request IS NOT DISTINCT FROM %s AND remember IS NOT DISTINCT FROM %s"
+                " AND skipped = %s AND removed = %s AND outcome IS NOT DISTINCT FROM %s"
             )
             was = if_unchanged.outcome
             params += [
                 _request_json(if_unchanged.request),
+                _remember_json(if_unchanged.remember),
                 if_unchanged.skipped,
                 if_unchanged.removed,
                 None if was is None else Jsonb(was.model_dump(mode="json")),
@@ -373,8 +404,35 @@ class PrintBatchStore:
                 == 1
             )
 
-    def _delete(self, batch_id: str) -> Deleted:
-        with self._pool.connection() as conn:
+    def _while_kept(
+        self,
+        batch_id: str,
+        action: Callable[[], Coroutine[Any, Any, None]],
+        loop: asyncio.AbstractEventLoop,
+    ) -> bool:
+        with self._pool.connection() as conn, conn.transaction():
+            held = conn.execute(
+                "SELECT 1 FROM print_batches WHERE id = %s FOR KEY SHARE", (batch_id,)
+            ).fetchone()
+            if held is None:
+                return False
+            asyncio.run_coroutine_threadsafe(action(), loop).result()
+        return True
+
+    def _delete(
+        self,
+        batch_id: str,
+        unless: Callable[[], Coroutine[Any, Any, None]] | None,
+        loop: asyncio.AbstractEventLoop,
+    ) -> Deleted:
+        with self._pool.connection() as conn, conn.transaction():
+            locked = conn.execute(
+                "SELECT 1 FROM print_batches WHERE id = %s FOR UPDATE", (batch_id,)
+            ).fetchone()
+            if locked is None:
+                return "missing"
+            if unless is not None:
+                asyncio.run_coroutine_threadsafe(unless(), loop).result()
             found = conn.execute(
                 # Every part reads the statement's one snapshot: `kept` sees the batch as
                 # it was before the DELETE, so it is true whenever the batch existed.
@@ -415,8 +473,8 @@ class Pruned:
 
 
 _ITEM_COLUMNS = (
-    "position, library_file_id, filename, sliced, skipped, removed, request, summary,"
-    " problems, outcome"
+    "position, library_file_id, filename, sliced, skipped, removed, request, remember,"
+    " summary, problems, outcome"
 )
 
 
@@ -439,6 +497,9 @@ def _item(row: dict[str, Any]) -> BatchItem:
         skipped=row["skipped"],
         removed=row["removed"],
         request=None if row["request"] is None else PrintRunRequest.model_validate(row["request"]),
+        remember=(
+            None if row["remember"] is None else ModelPrintChoices.model_validate(row["remember"])
+        ),
         summary=None if row["summary"] is None else BatchSummary.model_validate(row["summary"]),
         problems=list(row["problems"] or []),
         outcome=None if row["outcome"] is None else BatchOutcome.model_validate(row["outcome"]),

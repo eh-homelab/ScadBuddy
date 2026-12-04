@@ -48,6 +48,8 @@ type ChoicesView struct {
 	sliced SlicedProfileable
 	// The tiers property
 	tiers ChoicesView_tiersable
+	// The virtual_printers property
+	virtual_printers []VirtualTargetable
 }
 
 // ChoicesView_ChoicesView_last_bed_type composed type wrapper for classes ChoicesView_last_bed_typeMember1able, string
@@ -521,6 +523,22 @@ func (m *ChoicesView) GetFieldDeserializers() map[string]func(i878a80d2330e89d26
 		}
 		return nil
 	}
+	res["virtual_printers"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfObjectValues(CreateVirtualTargetFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]VirtualTargetable, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = v.(VirtualTargetable)
+				}
+			}
+			m.SetVirtualPrinters(res)
+		}
+		return nil
+	}
 	return res
 }
 
@@ -612,6 +630,12 @@ func (m *ChoicesView) GetSliced() SlicedProfileable {
 // returns a ChoicesView_tiersable when successful
 func (m *ChoicesView) GetTiers() ChoicesView_tiersable {
 	return m.tiers
+}
+
+// GetVirtualPrinters gets the virtual_printers property value. The virtual_printers property
+// returns a []VirtualTargetable when successful
+func (m *ChoicesView) GetVirtualPrinters() []VirtualTargetable {
+	return m.virtual_printers
 }
 
 // Serialize serializes information the current object
@@ -755,6 +779,18 @@ func (m *ChoicesView) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6
 			return err
 		}
 	}
+	if m.GetVirtualPrinters() != nil {
+		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetVirtualPrinters()))
+		for i, v := range m.GetVirtualPrinters() {
+			if v != nil {
+				cast[i] = v.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable)
+			}
+		}
+		err := writer.WriteCollectionOfObjectValues("virtual_printers", cast)
+		if err != nil {
+			return err
+		}
+	}
 	{
 		err := writer.WriteAdditionalData(m.GetAdditionalData())
 		if err != nil {
@@ -864,6 +900,11 @@ func (m *ChoicesView) SetTiers(value ChoicesView_tiersable) {
 	m.tiers = value
 }
 
+// SetVirtualPrinters sets the virtual_printers property value. The virtual_printers property
+func (m *ChoicesView) SetVirtualPrinters(value []VirtualTargetable) {
+	m.virtual_printers = value
+}
+
 type ChoicesViewable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
@@ -886,6 +927,7 @@ type ChoicesViewable interface {
 	GetRackAlgorithm() *ChoicesView_rack_algorithm
 	GetSliced() SlicedProfileable
 	GetTiers() ChoicesView_tiersable
+	GetVirtualPrinters() []VirtualTargetable
 	SetBedType(value *string)
 	SetBedTypeLabels(value ChoicesView_bed_type_labelsable)
 	SetBedTypes(value []string)
@@ -905,4 +947,5 @@ type ChoicesViewable interface {
 	SetRackAlgorithm(value *ChoicesView_rack_algorithm)
 	SetSliced(value SlicedProfileable)
 	SetTiers(value ChoicesView_tiersable)
+	SetVirtualPrinters(value []VirtualTargetable)
 }

@@ -123,7 +123,10 @@ import {
 // earlier turn re-reserves as the turn arrives, and refuses NoCapacity when every slot there
 // runs a turn: that move is free, once per turn (FULL_HOME_PATCH). Each placement carries
 // its attempt id (run id and cycle), so a cut-off one still running stops. An interrupt never
-// moves it. On `end` the workflow releases its place on `home`.
+// moves it. A move first cancels the entries the lost placement opened (MOVE_CANCELS_PATCH), and
+// `open_input` names its placement, so one moved off is refused. A call the activity gave up on
+// (`withdraw_input`) is kept for the turn (STICKY_WITHDRAW_PATCH), so it never parks, even if it
+// is still being described. On `end` the workflow releases its place on `home`.
 //
 // The queue (#6386): a send while a turn runs is `queue_message`, appended here (FIFO, at most
 // QUEUE_MAX entries and QUEUE_BYTES_MAX of JSON as UTF-8) and answered with its place; `remove_queued` and
@@ -226,6 +229,11 @@ const QUEUE_PUBLISH_PATCH = 'agent-session-queue-publish'
  */
 const BEGIN_RETRY_MS = 5_000
 const BEGIN_RETRY_MAX_MS = 300_000
+/** A withdraw is kept for the turn, so a call withdrawn while it is described never parks. */
+const STICKY_WITHDRAW_PATCH = 'agent-session-sticky-withdraw'
+/** A placement lost to another worker leaves no entry: its entries are cancelled before the turn is placed again. */
+const MOVE_CANCELS_PATCH = 'agent-session-move-cancels'
+const THE_TURN_MOVED = 'the turn moved to another worker'
 const THE_TURN_ENDED = 'the turn ended'
 
 type Activities = Record<string, (input?: unknown) => Promise<unknown>>
@@ -307,12 +315,19 @@ export function queuedTurnMessage(q: QueuedMessage): Message {
   }
 }
 
-/** The text the turn gets: the words, then the page context the sender gave (manager.ts `send`). */
+/** The text the turn gets: the words, then the context the sender gave: the tag scans' note and the page context (manager.ts `send`). */
 export const queuedText = (words: string, context: string | undefined): string => (context ? `${words}\n\n${context}` : words)
 
 /** What the queue's readers see of an entry. */
 export function queuedView(q: QueuedMessage): QueuedView {
-  return { id: q.turn_id, text: q.words, author: q.author, ...(q.sent?.length ? { images: q.sent } : {}), queuedAt: q.queued_at }
+  return {
+    id: q.turn_id,
+    text: q.words,
+    author: q.author,
+    ...(q.sent?.length ? { images: q.sent } : {}),
+    ...(q.tag_scans?.length ? { tagScans: q.tag_scans } : {}),
+    queuedAt: q.queued_at,
+  }
 }
 
 /** Whether `author` may still send to a session `owner` owns: DurableTurns.send's claim condition. */
@@ -370,6 +385,10 @@ export async function AgentSession(started: SessionStart): Promise<void> {
   let ended = false
   let home: string | undefined = start.host_queue ?? undefined
   let running: CancellationScope | undefined
+  /** The placement whose `session_turn` runs now (its attempt id): only its calls may park. */
+  let placement: string | undefined
+  /** The running turn's calls TurnHost gave up on: none of them parks from here, even one still being described. */
+  const withdrawn = new Set<string>()
   /**
    * The running turn's parked calls, by request id, as `open_input` named them: what a released
    * turn's continuation runs once each is decided (§5.4 step 5). Already in this history (the
@@ -546,33 +565,47 @@ export async function AgentSession(started: SessionStart): Promise<void> {
     running?.cancel()
   })
   setHandler(turnQuery, () => turn?.turn_id ?? message?.turn_id ?? null)
-  /** Whether turn `turnId`'s activity still runs: only then may a call of it park (closeTurn sees every entry parked before it). */
-  const runs = (turnId: string): boolean => running !== undefined && turn?.turn_id === turnId
+  /**
+   * Whether turn `turnId`'s activity still runs, in placement `attempt` when one is named: only
+   * then may a call of it park (closeTurn, and a move, see every entry parked before it).
+   */
+  const runs = (turnId: string, attempt?: string): boolean =>
+    running !== undefined && turn?.turn_id === turnId && (attempt === undefined || attempt === placement)
   const stale = (turnId: string) => ApplicationFailure.nonRetryable(`turn ${String(turnId)} is not running`, 'stale')
   setHandler(
     openInputUpdate,
-    async ({ turn_id, call }: OpenInputArgs): Promise<OpenInputAnswer> => {
-      // A turn that ended while its call was described writes nothing: the call is settled `cancelled`.
-      const requestId = await gate.open({ id: call.id, name: call.name, input: call.input }, () => runs(turn_id))
+    async ({ turn_id, attempt, call }: OpenInputArgs): Promise<OpenInputAnswer> => {
+      // A turn that ended, or moved, or gave the call up while it was described writes nothing: the call is settled `cancelled`.
+      const live = () => runs(turn_id, attempt) && !withdrawn.has(call.id)
+      const requestId = await gate.open({ id: call.id, name: call.name, input: call.input }, live)
       // Settled at once: no entry waits, and the activity is told how.
       if (!gate.isParked(requestId)) return { request_id: requestId, resolution: await gate.resolution(requestId) }
       parkedCalls.set(requestId, { toolUseId: call.id, tool: call.name, input: call.input })
       return { request_id: requestId }
     },
     {
-      validator: ({ turn_id }: OpenInputArgs) => {
-        if (!runs(turn_id)) throw stale(turn_id)
+      validator: ({ turn_id, attempt, call }: OpenInputArgs) => {
+        if (!runs(turn_id, attempt)) throw stale(turn_id)
+        if (withdrawn.has(call.id)) throw ApplicationFailure.nonRetryable(`call ${String(call.id)} was withdrawn`, 'withdrawn')
       },
     },
   )
   // Between turns there is no tab wait to end, and the gate finds none: no validator, so the hub's
   // process never needs to know whether a turn runs.
   setHandler(tabReconnectedUpdate, (args?: TabReconnectedArgs) => gate.reconnected(args?.request_id))
-  setHandler(withdrawInputUpdate, ({ tool_use_id, reason }: WithdrawInputArgs) => gate.cancelCall(tool_use_id, reason), {
+  setHandler(
+    withdrawInputUpdate,
+    ({ tool_use_id, reason }: WithdrawInputArgs) => {
+      // Kept even when nothing is parked yet: an open still in describe_call then settles `cancelled`.
+      if (patched(STICKY_WITHDRAW_PATCH)) withdrawn.add(tool_use_id)
+      return gate.cancelCall(tool_use_id, reason)
+    },
+    {
     validator: ({ turn_id }: WithdrawInputArgs) => {
       if (!runs(turn_id)) throw stale(turn_id)
     },
-  })
+    },
+  )
 
   /**
    * The turn on the session's home, acquired first when there is none; placed again when its
@@ -634,6 +667,7 @@ export async function AgentSession(started: SessionStart): Promise<void> {
         })
         // This placement (§5.2): the row records it, and an earlier one that still runs stops.
         const attempt = `${workflowInfo().runId}:${cycle}`
+        placement = attempt
         return (await onHome[SESSION_TURN_ACTIVITY]!({ ...rest, attempt, ...(continuation ? { continuation } : {}) })) as SessionTurnResult
       } catch (err) {
         // An interrupt cancels the turn; it never moves the session (BudgetExhausted, CredentialRefused, SessionGone: the turn's end).
@@ -641,6 +675,17 @@ export async function AgentSession(started: SessionStart): Promise<void> {
         if (failureType(err) === PLACEMENT_MOVED && !patched(PLACEMENT_MOVED_PATCH)) throw err
         const dropped = failureType(err) === BACKEND_UNREACHABLE
         if (dropped && !patched(BACKEND_UNREACHABLE_PATCH)) throw err
+        placement = undefined
+        // The lost placement may still run, but nothing waits on its calls: its entries are
+        // cancelled before the next one starts, and its later opens are refused (`placement`).
+        if (patched(MOVE_CANCELS_PATCH)) {
+          // Not cut short by a Stop that lands meanwhile: each resolve_input runs to its end, as closeTurn's do.
+          await CancellationScope.nonCancellable(async () => {
+            parkedCalls.clear()
+            await gate.cancelAll(THE_TURN_MOVED)
+            await gate.settle(THE_TURN_MOVED)
+          })
+        }
         last = err
         // A kept home whose slots all run turns refused this one as it arrived (session_turn
         // re-reserves there, TurnHost.run): nothing ran, and its place was never this turn's, so
@@ -735,6 +780,7 @@ export async function AgentSession(started: SessionStart): Promise<void> {
       else outcome = { outcome: 'failed', message: failureText(err) }
     } finally {
       running = undefined
+      placement = undefined
     }
     return outcome
   }
@@ -873,6 +919,7 @@ export async function AgentSession(started: SessionStart): Promise<void> {
     const fromQueue = await closeTurn(current, await runTurn(current, continuation))
     turn = undefined
     continuation = undefined
+    withdrawn.clear()
     interrupted = interruptNext ? INTERRUPTED : undefined
     interruptNext = false
     closing = false

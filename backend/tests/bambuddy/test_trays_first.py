@@ -39,6 +39,7 @@ from scadbuddy.bambuddy.trays import (
     tray_spool_id,
     unknown_trays,
 )
+from scadbuddy.core.tracing import span
 from scadbuddy.filament.models import (
     EffectivePreset,
     HeldSpool,
@@ -580,6 +581,32 @@ def test_a_tray_with_no_material_is_not_asked_about(
     )
     held = _view(_holding(0, 2), shelf=(_sb(61, material=material, rgba="#FFFFFFFF"),))
     assert trays.tray_questions(h2c_status(), held) == ([], [])
+
+
+def test_a_native_tray_question_leaves_a_span_event(
+    monkeypatch: pytest.MonkeyPatch, spans: InMemorySpanExporter
+) -> None:
+    """#9102: each question names its tray and why it is asked on the current span, so
+    Tempo alone tells which tray the dialog asked about."""
+    monkeypatch.setattr(
+        trays,
+        "seen_trays",
+        lambda status: [SeenTray(ams_id=0, tray_id=2, material="PLA", colour="#FFFFFF")],
+    )
+    held = _view(_holding(0, 2), shelf=(_sb(61, material="PLA", rgba="#FFFFFFFF"),))
+    spans.clear()
+    with span("test.choices"):
+        questions, _ = trays.tray_questions(h2c_status(), held)
+    assert [(question.ams_id, question.tray_id) for question in questions] == [(0, 2)]
+    (read,) = [s for s in spans.get_finished_spans() if s.name == "test.choices"]
+    (event,) = [e for e in read.events if e.name == "scadbuddy.tray_question"]
+    assert dict(event.attributes or {}) == {
+        "scadbuddy.printer_id": h2c_status().id,
+        "scadbuddy.ams_id": 0,
+        "scadbuddy.tray_id": 2,
+        "scadbuddy.tray_path": "native",
+        "scadbuddy.reason": "keyless_no_holder",
+    }
 
 
 # --- the resolver ------------------------------------------------------------------

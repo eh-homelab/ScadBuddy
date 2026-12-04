@@ -110,22 +110,30 @@ SHOP_ONLY_FIELDS = frozenset({"price_key", "grams", "print_seconds"})
 
 
 def part_volumes(model_3mf: Path, plates: int, warnings: Sequence[str]) -> list[EstimatedPart]:
-    """Every part of plates 1 to ``plates`` of a ScadBuddy 3MF, with its enclosed volume.
+    """Every part of plates 1 to ``plates`` of a ScadBuddy 3MF, with its enclosed volume:
+    one per plate and extruder, so a plate split into objects (#6245) lists a colour once,
+    its volume the sum of its objects' (``None`` when any of them is not measured).
     Blocking: call it in a thread. ``ValueError`` or ``zipfile.BadZipFile`` for a 3MF that
     cannot be analysed."""
     parts: list[EstimatedPart] = []
     for plate in range(1, plates + 1):
         analysis = analyze_3mf(model_3mf, warnings=warnings, plate=plate)
-        parts += [
-            EstimatedPart(
-                plate=plate,
-                part=part.part,
-                name=part.name,
-                colour=part.colour,
-                volume_mm3=part.volume_mm3,
-            )
-            for part in analysis.parts
-        ]
+        merged: dict[int, EstimatedPart] = {}
+        for part in analysis.parts:
+            seen = merged.get(part.part)
+            if seen is None:
+                merged[part.part] = EstimatedPart(
+                    plate=plate,
+                    part=part.part,
+                    name=part.name,
+                    colour=part.colour,
+                    volume_mm3=part.volume_mm3,
+                )
+            elif seen.volume_mm3 is not None:
+                seen.volume_mm3 = (
+                    None if part.volume_mm3 is None else seen.volume_mm3 + part.volume_mm3
+                )
+        parts += merged.values()
     return parts
 
 

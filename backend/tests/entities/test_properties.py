@@ -555,6 +555,21 @@ def test_a_detail_stays_with_its_value_and_a_new_value_clears_it(
     assert _details(props, pla)["tensile_strength"] == (52, None, None, None)
 
 
+def test_a_new_value_sent_with_the_same_detail_keeps_that_detail(
+    pg_pool: PgPool, props: EntityPropertyStore
+) -> None:
+    """#9533: the value change clears the detail, and the patch's own detail puts it back."""
+    pla = _material(pg_pool)
+    iso = PropertyDetail(unit="MPa", method="ISO 527", basis="datasheet")
+    props.apply(
+        pla, PropertyPatch(set={"tensile_strength": 48}, detail={"tensile_strength": iso}), BY
+    )
+    props.apply(
+        pla, PropertyPatch(set={"tensile_strength": 50}, detail={"tensile_strength": iso}), BY
+    )
+    assert _details(props, pla)["tensile_strength"] == (50, "MPa", "ISO 527", "datasheet")
+
+
 def test_a_detail_needs_a_value(pg_pool: PgPool, props: EntityPropertyStore) -> None:
     pla = _material(pg_pool)
     detail = PropertyDetail(unit="°C")

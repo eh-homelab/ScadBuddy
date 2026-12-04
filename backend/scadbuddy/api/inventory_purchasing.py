@@ -66,6 +66,7 @@ from scadbuddy.inventory.purchasing_models import (
     LineInvoiceList,
     LineLinkList,
     LineLinksInput,
+    NewLineCandidatesIn,
     PriceSheet,
     ShoppingCleared,
     ShoppingItemChange,
@@ -537,6 +538,27 @@ async def delete_inventory_invoice(
 async def inventory_invoice_candidates(invoice_id: UUID, inventory: InventoryDep) -> CandidateList:
     return CandidateList.model_validate(
         await inventory.core.read(f"/invoices/{invoice_id}/candidates")
+    )
+
+
+@router.post(
+    "/invoices/{invoice_id}/candidates",
+    response_model=CandidateList,
+    summary="What lines not saved yet could be",
+    description=(
+        "The candidates of lines an amend will add, by the same rules as the saved lines' "
+        "(`GET …/candidates`). Each line's `position` is the one the amend gives it: after "
+        "the invoice's last line, in the order sent. A read: it writes nothing."
+    ),
+    responses=codes((404, "`invoice_not_found`"), _UNAVAILABLE),
+)
+async def inventory_new_line_candidates(
+    invoice_id: UUID, body: NewLineCandidatesIn, inventory: InventoryDep
+) -> CandidateList:
+    return CandidateList.model_validate(
+        await inventory.core.read(
+            f"/invoices/{invoice_id}/candidates", body=body.model_dump(mode="json")
+        )
     )
 
 

@@ -77,7 +77,7 @@ async def _run_once(
         made.set_result(build_id)
         routed.set()
 
-    async def no_schedules(*args: Any) -> bool:
+    async def no_schedules(*args: Any, **kwargs: Any) -> bool:
         return False
 
     async def no_triggers() -> None:
@@ -129,15 +129,15 @@ async def test_the_schedules_wait_for_this_build_to_route_the_queue(
         order.append("routed")
         routed.set()
 
-    async def schedules(*args: Any) -> bool:
+    async def schedules(*args: Any, **kwargs: Any) -> bool:
         order.append("schedules")
         set_up.set()
         return False
 
-    async def no_preview_schedule(*args: Any) -> None:
+    async def no_preview_schedule(*args: Any, **kwargs: Any) -> None:
         pass
 
-    async def notify_schedule(client: object, queue: str) -> None:
+    async def notify_schedule(client: object, queue: str, *, live: bool = False) -> None:
         # The sensor notifications' pass runs on the print worker's queue (#6646).
         order.append(f"sensor-notify:{queue}")
 
@@ -182,7 +182,7 @@ async def test_a_restarted_worker_does_not_make_its_build_current_again(
         made.append(build_id)
         routed.set()
 
-    async def no_schedules(*args: Any) -> bool:
+    async def no_schedules(*args: Any, **kwargs: Any) -> bool:
         return False
 
     async def no_triggers() -> None:

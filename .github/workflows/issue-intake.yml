@@ -452,7 +452,13 @@ jobs:
 
             Look for OPEN issues that genuinely block this one: explicitly named as prerequisites in the body, or an earlier phase of the same epic. Be conservative — only when clearly justified. For each, post `Blocked by #<N>` as a comment, and check you have not created a cycle.
 
-            Then post one summary comment covering: what you labelled and why, the duplicate candidates you considered and rejected, the epic you wired to (or why none fit), and any blockers. If Hindsight surfaced prior work on this — a past incident, a decision already taken, a fix already shipped — include it under the blockquote header above, with enough specifics (issue/PR numbers, values, file paths) that a human can check it. Attribute only what memory actually contributed; do not add the header decoratively.
+            Then pick the issue's Priority with the rules in `docs/project/issue-priority.md` (read it). Do this in both modes; a pr-feedback issue follows that file's pr-feedback rows.
+
+            Then post one summary comment covering: what you labelled and why, the duplicate candidates you considered and rejected, the epic you wired to (or why none fit), any blockers, and the Priority you picked with the rule that decided it. End the comment with this line, with your pick in place of `P<n>` (one of P0, P1, P2, P3, P4):
+
+            <!-- intake-priority: P<n> -->
+
+            A later step reads that line from your comment and sets the board's Priority; nothing else sets it. If Hindsight surfaced prior work on this — a past incident, a decision already taken, a fix already shipped — include it under the blockquote header above, with enough specifics (issue/PR numbers, values, file paths) that a human can check it. Attribute only what memory actually contributed; do not add the header decoratively.
 
             ## Project board
 
@@ -552,6 +558,7 @@ jobs:
             exit 1
           fi
           echo "Issue is on the board as ${item_id}"
+          echo "item_id=${item_id}" >> "$GITHUB_OUTPUT"
 
           # Status is best-effort ONLY: the item is on the board by here, which
           # is the part that matters. A renamed or removed field should not red
@@ -575,6 +582,23 @@ jobs:
           else
             echo "::warning::Item is on the board but the Status field could not be resolved (field_id='${field_id}' option_id='${option_id}')."
           fi
+
+      # The agent picks the Priority (docs/project/issue-priority.md) and ends
+      # its summary comment with `<!-- intake-priority: P<n> -->`; this step
+      # writes it, for the same reason the step above adds the item: an agent
+      # that reports a board write it never made is a silent no-op. It reads
+      # the marker from the App's own comments only, and keeps a Priority that
+      # is already set. The script and its tests are
+      # .github/scripts/intake-priority{,.test}.sh.
+      - name: Set the issue's Priority
+        if: always() && steps.board.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
+          ITEM_ID: ${{ steps.board.outputs.item_id }}
+        run: bash .github/scripts/intake-priority.sh
 
       # A run can report is_error=false with zero permission_denials while
       # having silently done nothing at all (forge#3053: a 7-turn run made no

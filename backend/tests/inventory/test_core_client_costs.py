@@ -79,6 +79,18 @@ async def test_costs_starts_inventory_cost_with_a_fresh_id() -> None:
     assert options["schedule_to_close_timeout"] == timedelta(seconds=30)
 
 
+async def test_a_type_query_sends_its_types_and_no_spools() -> None:
+    """#9301: the price book import's query of a row that only spool types hold."""
+    temporal = FakeTemporal(answers=[{"answers": [_answer("20.0000", "type", 1)]}])
+
+    [answer] = await core(temporal).costs([CostQuery(type_ids=[A], keep=Decimal("19.5"))])
+
+    assert answer.source == "type"
+    assert temporal.starts[0].arg == {
+        "queries": [{"spool_ids": [], "type_ids": [str(A)], "keep": "19.5"}]
+    }
+
+
 async def test_a_keep_is_sent_as_a_string() -> None:
     temporal = FakeTemporal(answers=[{"answers": [_answer("24.0000")]}])
 

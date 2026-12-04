@@ -88,7 +88,7 @@ describe('WorkflowsPage', () => {
     expect(within(plates).getByRole('link', { name: 'plates' })).toHaveAttribute('href', '/workflows/flows/def-plates-2')
     expect(plates).toHaveTextContent('latest v2')
     // `GET /workflows` is each name's newest version: one row per flow.
-    expect(flows.querySelectorAll('[data-flow]')).toHaveLength(3)
+    expect(flows.querySelectorAll('[data-flow]')).toHaveLength(5)
     expect(plates).toHaveTextContent('Registered by you, in the browser')
     const swap = flows.querySelector<HTMLElement>('[data-flow="swap"]')!
     expect(swap).toHaveTextContent('latest v1')
@@ -113,7 +113,7 @@ describe('WorkflowsPage', () => {
     expect(within(dialog).getByRole('button', { name: 'Archive' })).not.toHaveAttribute('data-agent-user-only')
     await user.click(within(dialog).getByRole('button', { name: 'Archive' }))
     await waitFor(() => expect(swap()).toBeNull())
-    expect(within(flows).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(flows).getAllByRole('listitem')).toHaveLength(4)
 
     await user.click(screen.getByRole('switch', { name: 'Show archived' }))
     await waitFor(() => expect(swap()).not.toBeNull())

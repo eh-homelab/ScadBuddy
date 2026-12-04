@@ -222,7 +222,9 @@ def test_a_tray_place_made_for_an_unknown_tray_publishes(pg_pool: PgPool) -> Non
 
 
 def test_an_ams_unit_place_or_an_archived_tray_place_publishes_nothing(pg_pool: PgPool) -> None:
-    """#9418: the place insert trigger's WHEN keeps to unarchived tray places."""
+    """#9418: an AMS unit place and an archived tray place publish nothing. The unit place
+    has no tray, so the function's join (`u.tray_id = NEW.tray_id`) keeps it out as well as
+    the trigger's WHEN; only the archived half pins a WHEN condition (`archived_at IS NULL`)."""
     pid = _printer(pg_pool)
     places = LocationStore(pg_pool)
     with pg_pool.connection() as conn:

@@ -18,7 +18,7 @@ export type SearchEntry = {
 
 const KIND_RANK: Record<SearchEntry['kind'], number> = { setting: 0, control: 1, section: 2, elsewhere: 3 }
 
-/** The keys a section saves: its `HAND_LAID` and `RUNTIME_FIELDS` keys and its own `keys`. */
+/** The keys a section shows: its `HAND_LAID` and `RUNTIME_FIELDS` keys and its own `keys`. */
 export function keysOf(section: { id: string; keys?: readonly string[] }): string[] {
   const hand: readonly string[] = (HAND_LAID as Record<string, readonly string[] | undefined>)[section.id] ?? []
   const runtime = RUNTIME_FIELDS.filter((spec) => spec.section === section.id).map((spec) => spec.name as string)

@@ -27,7 +27,8 @@ import { ColourSources } from './ColourSources'
 
 type Row = { id: string; name: string; sort_order: number; archived_at: string | null; missing_properties?: string[]; invalid_properties?: string[] } & Record<string, unknown>
 type Value = string | boolean | null
-type Draft = { id: string | null; name: string; values: Record<string, Value> }
+/** `basisPicked`: the person chose the colour's basis in this form, so a hex change keeps it. */
+type Draft = { id: string | null; name: string; values: Record<string, Value>; basisPicked?: boolean }
 
 const NONE = '__none'
 /** #6907: the most rows the table draws; a synced colour catalog holds thousands, so a search narrows it. */
@@ -304,7 +305,7 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
       </label>
       {spec.fields.map((field) => {
         const value = draft.values[field.name] ?? null
-        const set = (next: Value) => setDraft({ ...draft, values: { ...draft.values, [field.name]: next } })
+        const set = (next: Value) => setDraft({ ...draft, values: { ...draft.values, [field.name]: next }, ...(field.name === 'rgba_basis' ? { basisPicked: true } : {}) })
         if (field.kind === 'bool')
           return (
             <label key={field.name} className="flex items-center gap-2 self-end pb-1.5">
@@ -319,10 +320,12 @@ export function CatalogList({ kind }: { kind: CatalogKind }) {
               <RgbaColourField
                 value={typeof value === 'string' ? value : null}
                 onChange={(next) => {
-                  // #8070: a new hex is approximate until the person says how it is known.
-                  const shown = rows?.find((row) => row.id === draft.id)?.rgba_basis ?? 'approximate'
-                  const picked = 'rgba_basis' in draft.values && draft.values.rgba_basis !== shown
-                  setDraft({ ...draft, values: { ...draft.values, [field.name]: next, ...('rgba_basis' in draft.values && !picked ? { rgba_basis: 'approximate' } : {}) } })
+                  // #8070: a new hex is approximate until the person says how it is known. The
+                  // saved hex keeps the saved basis, so `save` sends no basis change (#9533).
+                  const saved = rows?.find((row) => row.id === draft.id)
+                  const same = typeof saved?.rgba === 'string' && saved.rgba.toUpperCase() === next.toUpperCase()
+                  const basis = same && typeof saved.rgba_basis === 'string' ? saved.rgba_basis : 'approximate'
+                  setDraft({ ...draft, values: { ...draft.values, [field.name]: next, ...('rgba_basis' in draft.values && !draft.basisPicked ? { rgba_basis: basis } : {}) } })
                 }}
               />
             </div>

@@ -24,7 +24,7 @@ Queue names are settings (`scadbuddy/core/config.py:40`, `scadbuddy/core/setting
 | `filament-presets` | scadbuddy-core, the Go worker, when `SCADBUDDY_TEMPORAL_ADDRESS` is set and `SCADBUDDY_CORE_AREAS` names `filament-presets` or `unknown-trays` (`tools/go/core/main.go`; queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS`) | `LibraryRun` (#7204, #8489, `tools/go/core/internal/libraryrun`; `FilamentPresetWrite` until #8489): one run per preset write or unknown-tray resolve, started by core's routes; its one activity runs on `library`, one attempt, and the run closes when the route stops waiting. `PrintBatch` (#9479, `tools/go/core/internal/printbatch`): a batch print's Queue all, `print-batch-<batch id>`, started by the API's `POST /print/batches/{id}/queue` (a start while one runs joins it); its plan, each file's step (a library run started as the single print starts one) and its finish run on `library` |
 | `inventory` | scadbuddy-core, the Go worker (`tools/go/core/internal/inventory/activities`) | no workflow of its own: the activities `inventory.<Name>` (`activities/register.go` `Register`), started by the API as standalone activities (id `inventory.<Name>:<scoped key>`) and run as workflow steps of the stock workflows (activity id = the key, `scadbuddy/workflows/order_stock.py`) (#6949 K1) |
 | `devices` | scadbuddy-core, the Go worker, when `SCADBUDDY_TEMPORAL_ADDRESS` is set and `SCADBUDDY_CORE_AREAS` names `devices` (`tools/go/core/main.go`; queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`) | `DeviceRetention` (#8251, `tools/go/core/internal/devices/retention.go`): one run per tick of the Schedule `scadbuddy-device-retention-<queue>`, every hour, overlap `SKIP`; its one activity `devices.sweep_retention` deletes the device calls past `SCADBUDDY_DEVICE_CALL_RETENTION`, their reads and their `device_call` holds |
-| `fleet` | scadbuddy-core, the Go worker, when `SCADBUDDY_TEMPORAL_ADDRESS` is set and `SCADBUDDY_CORE_AREAS` names `fleet-logins` (`tools/go/core/main.go`; queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`) | `FleetTextExpiry` (#9527, `tools/go/core/internal/fleet/text_expiry.go`): one run per tick of the Schedule `scadbuddy-fleet-text-expiry-<queue>`, every 5 minutes, overlap `SKIP`; its one activity `fleet.clear_expired_texts` clears the text of every tmux send that expired unclaimed |
+| `fleet` | scadbuddy-core, the Go worker, when `SCADBUDDY_TEMPORAL_ADDRESS` is set and `SCADBUDDY_CORE_AREAS` names `fleet-logins` or `fleet` (`tools/go/core/main.go`; queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`) | `FleetTextExpiry` (#9527, `tools/go/core/internal/fleet/text_expiry.go`): one run per tick of the Schedule `scadbuddy-fleet-text-expiry-<queue>`, every 5 minutes, overlap `SKIP`; its one activity `fleet.clear_expired_texts` clears the text of every tmux send that expired unclaimed. `FleetContinue` (#9633, `continue_target.go`): id `fleet-continue-<target>`, conflict policy `FAIL`, started by core's continue route; its one activity `fleet.continue_target` tells the target's live sessions in one batched write, then the run sleeps until a minute after its start (the once-a-minute limit), or ends at once when it told no one |
 | `projects` | projects worker, `--queue projects` (`scadbuddy/worker.py:1597`) | `ProjectWorkflow` (flow runs), `Operation` (flow kinds) (`scadbuddy/workflows/projects_worker.py:81-110`) |
 | `slicer` | the Rust slicer (`workers/rust/bins/scadbuddy-slicer/src/main.rs:103-107`) | activity `slice_plate` only (`workers/rust/crates/sb-slicer/src/activity.rs:22-23`) |
 | `profile-fetch` | profile-fetch worker, `python -m scadbuddy.profile_fetch` (`scadbuddy/profile_fetch/worker.py` `temporal_workers`) | `ProfileFetch`, started by the API per run (`scadbuddy/profile_fetch/workflow.py:126`); `TdfpSearch` and `TdfpCreate`, started by the API per 3DFP search or add and awaited (#7025, `scadbuddy/filament/tdfp.py`) |
@@ -110,7 +110,8 @@ sequenceDiagram
      falls back to the split mesh for a colour that fails (`:146-151`);
    - `finish_piece`: plate covers in numpy, then `write_plates_3mf`
      (`scadbuddy/render/bambu3mf.py:862`), which writes one assembly object per declared
-     object with a component per colour, `model_settings.config` and
+     object (or, with none declared, per group of shells that `render/jobs.py`
+     `template_objects` finds, #6245) with a component per colour, `model_settings.config` and
      `project_settings.config` (`scadbuddy/render/bambu3mf.py:586-642`).
 5. Back in the pipeline, `pack` lays parts out on plates (`scadbuddy/workflows/arrange.py:223`)
    and `write_output` writes the output under `output-<job>-<i>`
@@ -214,6 +215,12 @@ sequenceDiagram
      `nozzle_mapping`, then waits up to 30 s for the printer to start
      (`scadbuddy/printers/print_activities.py:259`, `:302`, `:537-583`;
      `scadbuddy/printers/lan.py:174`).
+   - **Bambuddy virtual printer (#9494):** `lan_hand_over` uploads each plate copy to
+     the virtual printer and sends its `project_file`. The run succeeds there. For a
+     `queue` virtual printer the run then starts `PrintLanSequence` with the copies
+     (`LanSequenceInput.handed`, #9500): `lan_handed_start` waits for the target's
+     report to name each copy, books its spool use, and the sequence records it as a
+     LAN start (`scadbuddy/workflows/printing.py` `LanSequenceWorkflow._follow_handed`).
 6. `FollowPrint` (`scadbuddy/workflows/follow.py:70`) follows progress; `PrinterWatch`
    (`scadbuddy/workflows/printer_watch.py:79`) holds each printer's MQTT connection and
    writes `printer_reports`. More copies or plates on the LAN go to `PrintLanSequence`

@@ -1,9 +1,8 @@
 // Package money is the invoice arithmetic, with math/big (#9006): tax per line, shipping by
 // value, the price of a pack and the difference to the invoice total. Every result has four
 // decimal places, rounded half away from zero (Python's ROUND_HALF_UP), to match the
-// numeric(12,4) money columns and what was paid. testdata/cases.json holds the answers
-// Python gave before its copy was removed (#9301); the tests check that Go gives the same
-// decimal strings.
+// numeric(12,4) money columns and what was paid. testdata/cases.json holds the expected
+// answers (Go's own fixture, #9301); the tests check that Go gives the same decimal strings.
 package money
 
 import (

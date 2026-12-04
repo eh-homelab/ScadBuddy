@@ -12,6 +12,7 @@ or hold its key (#5295). The import is an operation on the ``library`` worker
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from fastapi import APIRouter, Response, status
 from fastapi.responses import JSONResponse
@@ -89,13 +90,33 @@ async def post_makerworld_resolve(
         )
     return MakerWorldResolved(
         model_id=resolved.model_id,
-        profile_id=resolved.profile_id,
+        profile_id=link_profile(resolved.profile_id, resolved.instances, resolved.design),
         design=resolved.design,
         instances=resolved.instances,
         already_imported_bambuddy_ids=bambuddy_ids,
         already_imported_library_ids=library_ids,
         library="bambuddy" if native is None else "native",
     )
+
+
+def link_profile(
+    linked: int | None, instances: list[dict[str, Any]], design: dict[str, Any]
+) -> int | None:
+    """The import's ``profile_id`` for the number a link's ``#profileId-`` carries. That
+    number is an instance's ``id``, not its ``profileId`` (#9461, measured on prod
+    2026-12-01: model 914674's link names 876010, the instance whose ``profileId`` is
+    186541616). A number that is already a ``profileId``, or names no instance, is
+    answered as it came."""
+    if linked is None:
+        return None
+    listed = [*instances, *(design.get("instances") or [])]
+    if any(entry.get("profileId") == linked for entry in listed):
+        return linked
+    for entry in listed:
+        profile = entry.get("profileId")
+        if entry.get("id") == linked and isinstance(profile, int):
+            return profile
+    return linked
 
 
 async def _native_copies(

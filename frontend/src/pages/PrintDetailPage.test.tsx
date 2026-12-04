@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
+import * as THREE from 'three'
 import type { ReactNode } from 'react'
 import { Route, Routes, useNavigate, useParams } from 'react-router'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -8,6 +9,8 @@ import type { Job } from '../api/types'
 import { resetBambuddyLinks, setBambuddyLinks } from '../lib/bambuddyLinks'
 import type * as embed from '../lib/embed'
 import { DownloadBlockedError, downloadBlob, isEmbedded, openExternal } from '../lib/embed'
+import { recolourParts } from '../lib/partOpacity'
+import { previewOpacity } from '../lib/rgba'
 import { outputs, prints, versionIds } from '../mocks/fixtures'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
@@ -19,6 +22,13 @@ vi.mock('../components/Preview', () => ({
     <div data-testid="preview" data-url={job?.preview_url ?? ''}>
       {leading}
     </div>
+  ),
+}))
+
+// #8639 — the print as printed: a stand-in that says which mesh and which colours it was given.
+vi.mock('../components/print/PlateScene', () => ({
+  PlateScene: ({ url, colors }: { url: string; colors: Map<string, string> }) => (
+    <div data-testid="plate-scene" data-url={url} data-colors={JSON.stringify([...colors])} />
   ),
 }))
 
@@ -205,6 +215,88 @@ describe('PrintDetailPage (#311)', () => {
     expect(await section('Provenance')).toHaveTextContent('Printed from a Bambuddy library file, not a ScadBuddy template')
   })
 
+  it('names the library file a print was imported onto, never "null" (#8296)', async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    const imported = {
+      archive_id: 35,
+      subject: 'library:1000001802',
+      slug: null,
+      source: 'archive',
+      library_file_id: 1000001802,
+      printer_id: null,
+      printer_path: null,
+      filename: 'Sunlu_Spool_Adapter_V3.gcode.3mf',
+      size: null,
+      sha256: null,
+      content_hash: null,
+      created_model: false,
+      imported_at: null,
+    }
+    const library = { ...done, output_id: null, slug: null, provenance: null, imported, library_file_id: 1000001802 }
+    server.use(
+      http.get('/api/v1/prints/35', () => HttpResponse.json({ ...library, library_file_name: 'Sunlu_Spool_Adapter_V3.3mf' })),
+    )
+    const { unmount } = render(35)
+    const provenance = await section('Provenance')
+    expect(provenance).toHaveTextContent(
+      "Imported onto the library file Sunlu_Spool_Adapter_V3.3mf from the archive's file Sunlu_Spool_Adapter_V3.gcode.3mf.",
+    )
+    expect(provenance).not.toHaveTextContent('null')
+    unmount()
+
+    // The print's file name belongs to the print's file: an import onto another file is named by its id.
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({ ...library, library_file_id: 7, library_file_name: 'Other.3mf' }),
+      ),
+    )
+    const other = render(35)
+    const elsewhere = await section('Provenance')
+    expect(elsewhere).toHaveTextContent("Imported onto the library file #1000001802 from the archive's file Sunlu_Spool_Adapter_V3.gcode.3mf.")
+    expect(elsewhere).not.toHaveTextContent('Other.3mf')
+    other.unmount()
+
+    // With neither a model nor a file to name, the sentence leaves the "onto" part out.
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({ ...library, library_file_id: null, library_file_name: null, imported: { ...imported, library_file_id: null } }),
+      ),
+    )
+    render(35)
+    const bare = await section('Provenance')
+    expect(bare).toHaveTextContent("Imported from the archive's file Sunlu_Spool_Adapter_V3.gcode.3mf.")
+    expect(bare).not.toHaveTextContent('null')
+  })
+
+  it('names the model a print was imported onto (#4698)', async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({
+          ...done,
+          provenance: null,
+          imported: {
+            archive_id: 35,
+            subject: 'model:spool-adapter',
+            slug: 'spool-adapter',
+            source: 'printer',
+            library_file_id: null,
+            printer_id: 1,
+            printer_path: '/cache/a.3mf',
+            filename: 'a.3mf',
+            size: null,
+            sha256: null,
+            content_hash: null,
+            created_model: false,
+            imported_at: null,
+          },
+        }),
+      ),
+    )
+    render(35)
+    expect(await section('Provenance')).toHaveTextContent("Imported onto spool-adapter from the printer's file a.3mf.")
+  })
+
   it('marks a run whose filament reading is not believed (#950)', async () => {
     const done = prints.find((print) => print.archive_id === 35)!
     const [, last] = done.outcome.runs
@@ -273,7 +365,10 @@ describe('PrintDetailPage (#311)', () => {
     // #1860 — the section says why it is empty.
     expect(screen.getByRole('region', { name: 'Provenance' })).toHaveTextContent('not a ScadBuddy template')
     expect(screen.queryByRole('link', { name: 'Customize from this' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'ScadBuddy render' })).not.toBeInTheDocument()
+    // No preview mesh in its files: no render section of any kind.
+    for (const name of ['As printed', 'Design render', 'Library file']) {
+      expect(screen.queryByRole('region', { name })).not.toBeInTheDocument()
+    }
     const files = await section('Files')
     expect(within(files).getByText('Sliced file')).toBeInTheDocument()
     expect(within(files).queryByText('Parameters')).not.toBeInTheDocument()
@@ -435,10 +530,94 @@ describe('PrintDetailPage (#311)', () => {
     expect(within(gallery).getByText('1 of 4')).toBeInTheDocument()
   })
 
-  it('shows the ScadBuddy render beside the print, for comparison', async () => {
+  it('shows the print in the colours it printed in, not the design colours (#8639)', async () => {
+    // The output's design colours are #1B6CA8 and #E8532F; the sliced file printed its
+    // slots 1 and 2 in #00629B and #FF9425 (`mocks/fixtures.ts` print 35).
     render(35)
-    const render3d = await screen.findByTestId('preview')
-    expect(render3d).toHaveAttribute('data-url', `/api/v1/outputs/${REAGAN}/preview.glb`)
+    const printed = await section('As printed')
+    const scene = await within(printed).findByTestId('plate-scene')
+    expect(scene).toHaveAttribute('data-url', `/api/v1/outputs/${REAGAN}/preview.glb`)
+    expect(JSON.parse(scene.getAttribute('data-colors')!)).toEqual([
+      ['#1B6CA8', '#00629B'],
+      ['#E8532F', '#FF9425'],
+    ])
+    expect(screen.queryByTestId('preview')).not.toBeInTheDocument()
+    const remap = within(printed).getByRole('list', { name: 'Design colour to printed colour' })
+    const rows = within(remap).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual(['Slot 1', 'Slot 2'])
+    expect(printed).toHaveTextContent('in the colours the sliced file printed it in')
+    expect(within(rows[0]!).getByRole('img', { name: 'Design #1B6CA8' })).toBeInTheDocument()
+    expect(within(rows[0]!).getByRole('img', { name: 'Printed #00629B' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Design render' })).not.toBeInTheDocument()
+  })
+
+  it('draws a slot printed in a translucent filament see-through (#9636)', async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    const slots = done.slicing!.filament_slots
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({ ...done, slicing: { ...done.slicing!, filament_slots: [slots[0]!, { ...slots[1]!, color: '#ff942580' }] } }),
+      ),
+    )
+    render(35)
+    const printed = await section('As printed')
+    const scene = await within(printed).findByTestId('plate-scene')
+    const colors = new Map<string, string>(JSON.parse(scene.getAttribute('data-colors')!))
+    expect(colors.get('#E8532F')).toBe('#FF942580')
+    // What the real PlateScene does with that map: the part takes the slot's alpha.
+    const material = new THREE.MeshStandardMaterial()
+    material.userData.designColor = '#E8532F'
+    material.userData.designOpacity = 1
+    const part = new THREE.Mesh(new THREE.BoxGeometry(), material)
+    recolourParts(part, colors)
+    expect(material.opacity).toBeCloseTo(previewOpacity('#FF942580'))
+    expect(material.opacity).toBeLessThan(1)
+    expect(material.transparent).toBe(true)
+    const rows = within(within(printed).getByRole('list', { name: 'Design colour to printed colour' })).getAllByRole('listitem')
+    expect(within(rows[1]!).getByRole('img', { name: 'Printed #FF9425' })).toBeInTheDocument()
+  })
+
+  it('says the output could not be read, not that the printed colours are unknown (#9636)', async () => {
+    server.use(http.get('/api/v1/outputs/:id', () => HttpResponse.json({ detail: 'boom' }, { status: 500 })))
+    render(35)
+    const design = await section('Design render')
+    expect(await within(design).findByTestId('preview')).toHaveAttribute('data-url', `/api/v1/outputs/${REAGAN}/preview.glb`)
+    expect(design).toHaveTextContent('ScadBuddy could not read the output, so it cannot show the colours it printed in.')
+    expect(design).not.toHaveTextContent('are not known')
+    expect(screen.queryByTestId('plate-scene')).not.toBeInTheDocument()
+  })
+
+  it('shows a slot the sliced file does not list in its design colour, and says so (#8639)', async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({ ...done, slicing: { ...done.slicing!, filament_slots: [done.slicing!.filament_slots[0]!] } }),
+      ),
+    )
+    render(35)
+    const printed = await section('As printed')
+    const scene = await within(printed).findByTestId('plate-scene')
+    expect(JSON.parse(scene.getAttribute('data-colors')!)).toEqual([['#1B6CA8', '#00629B']])
+    const rows = within(within(printed).getByRole('list', { name: 'Design colour to printed colour' })).getAllByRole('listitem')
+    expect(rows[1]).toHaveTextContent('Slot 2')
+    expect(rows[1]).toHaveTextContent('not in the sliced file')
+  })
+
+  it.each([
+    ['the print has no slicing record', { slicing: null }],
+    ['its sliced file lists no slots', { slicing: { filament_slots: [] } }],
+  ])('labels the design render as such when %s (#8639)', async (_, change) => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    const slicing = change.slicing === null ? null : { ...done.slicing!, ...change.slicing }
+    server.use(http.get('/api/v1/prints/35', () => HttpResponse.json({ ...done, slicing })))
+    render(35)
+    const design = await section('Design render')
+    expect(await within(design).findByTestId('preview')).toHaveAttribute(
+      'data-url',
+      `/api/v1/outputs/${REAGAN}/preview.glb`,
+    )
+    expect(design).toHaveTextContent("In the design's colours: the colours it printed in are not known.")
+    expect(screen.queryByTestId('plate-scene')).not.toBeInTheDocument()
   })
 
   it('plays the timelapse in a native video from the proxy, and its frames seek it', async () => {
@@ -756,6 +935,22 @@ describe('PrintDetailPage (#311)', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Print again' })
     expect(dialog).toHaveTextContent('It opens on what this print chose')
     expect(posted).toBe(0)
+  })
+
+  it("reads the dialog's model by the output's slug, though the print names none (#9562)", async () => {
+    const done = prints.find((print) => print.archive_id === 35)!
+    const again = done.print_again!
+    server.use(http.get('/api/v1/prints/35', () => HttpResponse.json({ ...done, slug: null })))
+    const asked: string[] = []
+    server.events.on('request:start', ({ request }) => {
+      const { pathname } = new URL(request.url)
+      if (request.method === 'GET' && pathname.startsWith('/api/v1/models/')) asked.push(pathname)
+    })
+    onTestFinished(() => server.events.removeAllListeners())
+    const { user } = render(35)
+    await user.click(await screen.findByRole('button', { name: 'Print again' }))
+    await screen.findByRole('dialog', { name: 'Print again' })
+    await waitFor(() => expect(asked).toContain(`/api/v1/models/${again.slug}`))
   })
 
   it('offers no Print again when the print has no file left to print', async () => {

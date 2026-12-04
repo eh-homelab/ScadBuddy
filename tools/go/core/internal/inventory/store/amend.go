@@ -28,7 +28,8 @@ const amendRefKind = "invoice_amend"
 // Amend amends the confirmed invoice invoiceID in the caller's transaction. key is the
 // amend's idempotency key. In order: the header FOR UPDATE (invoice_not_found,
 // invoice_not_confirmed), the body's checks, the new header, the new lines after the
-// others; then the money: without respread the new lines take the tax and shipping that
+// others (each received on the invoice's date unless it gives its own received_at); then
+// the money: without respread the new lines take the tax and shipping that
 // no confirmed line holds (TaxPerLine, Allocate), with respread every line is recomputed
 // (recompute). Then the reconcile (invoice_not_reconciled, with difference), the values of
 // the $0 lines it adds or changes (zeroCostValues, as the confirm's), the new lines'
@@ -75,6 +76,13 @@ func (c Confirmer) Amend(ctx context.Context, tx pgx.Tx, invoiceID, shop, key st
 	rows, err := checkLines(ctx, tx, h.supplierID, body.Lines)
 	if err != nil {
 		return wire.InvoiceAmended{}, err
+	}
+	// A new line came with the receipt: it is received on the invoice's date unless it gives
+	// its own (#9277).
+	for i := range rows {
+		if rows[i].receivedAt == nil {
+			rows[i].receivedAt = &h.date
+		}
 	}
 	if len(rows) > 0 {
 		if err := c.receivable(ctx, tx, h, shop); err != nil {

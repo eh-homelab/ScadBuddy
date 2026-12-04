@@ -1,7 +1,7 @@
 package fleet
 
-// The strict bound on an expired send's text (#9527). clearExpiredTexts runs on each command
-// write and list, each fleetd rescan poll and each Fleet page read, so with no fleetd running
+// The strict bound on an expired send's text (#9527). clearExpiredTexts runs on each spawn or
+// send, each list, each fleetd rescan poll and each Fleet page read, so with no fleetd running
 // and no one on the Fleet page a text would stay. The activity TextExpiryActivity runs the same
 // clearing in the workflow TextExpiryWorkflow, which a Temporal Schedule core keeps
 // (EnsureTextExpirySchedule) starts every TextExpiryEvery. A send's text expires

@@ -4,15 +4,24 @@ import { listTags, postTagRead } from '../../api/filament'
 import { entityMock } from '../../mocks/features/entities'
 import { L, M, spoolId } from '../../mocks/features/filament/seed'
 import { seedNfcJob } from '../../mocks/features/filament/tags'
+import { OLD_PHONE, setDevices, setStepMs } from '../../mocks/features/devices'
 import { queueScanCodes } from '../../mocks/features/scan'
+import { resetRealtime } from '../../lib/realtime'
 import { server } from '../../mocks/server'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { HttpResponse, http } from 'msw'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useParams } from 'react-router'
 import { renderPage } from '../../test/utils'
 import { LOCATION_WAIT_MS, READ_PHOTO_WAIT_MS } from '../../components/filament/scan/scanCamera'
+import { LIST_POLL_MS } from '../../components/devices/useDevices'
 import { ScanPage } from './ScanPage'
+
+/** A stand-in for `CodePage` at `/x/<code>`, where "Open what I scan at once" opens a thing (#9833). */
+function Opened() {
+  const { code } = useParams()
+  return <h1>{`Opened ${code}`}</h1>
+}
 
 const open = () => renderPage(<ScanPage />, { route: '/scan', path: '/scan' })
 const json = (text: string) => new TextEncoder().encode(text)
@@ -43,9 +52,14 @@ function sent() {
 }
 
 describe('the scan page without Web NFC (#7273)', () => {
-  it('asks for Chrome on Android with a copyable link when Web NFC is missing', async () => {
+  it('asks for Chrome on Android with a copyable link under Help when Web NFC is missing', async () => {
     const { user } = open()
     expect(screen.getByRole('heading', { level: 1, name: 'Scan' })).toBeInTheDocument()
+    // #9825: the set-up is out of the way of the scan, behind "Help".
+    const help = screen.getByRole('button', { name: 'Help' })
+    expect(help).toHaveAttribute('aria-expanded', 'false')
+    await user.click(help)
+    expect(help).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('Open this page in Chrome on Android')).toBeInTheDocument()
     expect(screen.queryByText(/in its own tab, not inside Bambuddy/)).toBeNull()
     const field = screen.getByRole('textbox', { name: "This page's address" })
@@ -68,12 +82,13 @@ describe('the scan page without Web NFC (#7273)', () => {
     expect(screen.getByText('Hold a tag or a label to the phone: a spool\'s tag, a place\'s tag, or a label with a code such as L-12 or S-142.')).toBeInTheDocument()
   })
 
-  it('says to open it in its own tab inside a frame', () => {
+  it('says to open it in its own tab inside a frame', async () => {
     const stub = installNdefStub()
     const top = window.top
     Object.defineProperty(window, 'top', { value: {}, configurable: true })
     try {
-      open()
+      const { user } = open()
+      await user.click(screen.getByRole('button', { name: 'Help' }))
       expect(screen.getByText('Open this page in Chrome on Android')).toBeInTheDocument()
       expect(screen.getByText(/in its own tab, not inside Bambuddy/)).toBeInTheDocument()
     } finally {
@@ -562,6 +577,17 @@ describe('the scan page (#7273)', () => {
     expect(screen.queryByRole('button', { name: 'Create a spool from this tag' })).toBeNull()
   })
 
+  // #9833 — the mocks' `count-shelf` takes a place (src/mocks/features/flows.ts).
+  it('offers the flows that take the place a tapped label names, when no task waits for it', async () => {
+    const { user } = open()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+    stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
+    const card = await screen.findByRole('region', { name: 'Place L-4' })
+    const offer = await within(card).findByRole('region', { name: 'Start a flow' })
+    expect(within(offer).getByRole('button', { name: 'Start count-shelf' })).toBeInTheDocument()
+  })
+
   it('announces a place label by its code', async () => {
     const { user } = open()
     await user.click(screen.getByRole('button', { name: 'Scan' }))
@@ -632,14 +658,13 @@ describe('the scan page (#7273)', () => {
   describe('Open what I scan at once', () => {
     beforeEach(() => localStorage.clear())
 
-    /** The page with a stand-in for the place's and the spool's pages, so a navigation shows. */
+    /** The page with a stand-in for `/x/<code>`, where a thing opens (#9833), so a navigation shows. */
     const openWithTargets = () =>
       render(
         <MemoryRouter initialEntries={['/scan']}>
           <Routes>
             <Route path="/scan" element={<ScanPage />} />
-            <Route path="/filament/locations/:id" element={<h1>Place page</h1>} />
-            <Route path="/filament/spools/:id" element={<h1>Spool page</h1>} />
+            <Route path="/x/:code" element={<Opened />} />
           </Routes>
         </MemoryRouter>,
       )
@@ -653,7 +678,7 @@ describe('the scan page (#7273)', () => {
       expect(await screen.findByRole('region', { name: 'Place L-4' })).toBeInTheDocument()
     })
 
-    it('with Open at once on, a tapped place label navigates to the place', async () => {
+    it('with Open at once on, a tapped place label opens its code', async () => {
       openWithTargets()
       const { default: userEvent } = await import('@testing-library/user-event')
       const user = userEvent.setup()
@@ -661,10 +686,10 @@ describe('the scan page (#7273)', () => {
       await user.click(screen.getByRole('button', { name: 'Scan' }))
       await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
       stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
-      expect(await screen.findByRole('heading', { name: 'Place page' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Opened L-4' })).toBeInTheDocument()
     })
 
-    it("with Open at once on, a known tag navigates to its spool", async () => {
+    it("with Open at once on, a known tag opens its spool's code", async () => {
       openWithTargets()
       const { default: userEvent } = await import('@testing-library/user-event')
       const user = userEvent.setup()
@@ -672,7 +697,7 @@ describe('the scan page (#7273)', () => {
       await user.click(screen.getByRole('button', { name: 'Scan' }))
       await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
       stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
-      expect(await screen.findByRole('heading', { name: 'Spool page' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Opened S-3' })).toBeInTheDocument()
     })
 
     it('with Open at once on, two taps in flight navigate once, to the first', async () => {
@@ -696,12 +721,12 @@ describe('the scan page (#7273)', () => {
       )
       stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
       stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
-      expect(await screen.findByRole('heading', { name: 'Place page' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Opened L-4' })).toBeInTheDocument()
       release()
       // The answer that would open the spool lands on a page that is gone, and is dropped.
       await new Promise((resolve) => setTimeout(resolve, 50))
-      expect(screen.queryByRole('heading', { name: 'Spool page' })).toBeNull()
-      expect(screen.getByRole('heading', { name: 'Place page' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Opened S-3' })).toBeNull()
+      expect(screen.getByRole('heading', { name: 'Opened L-4' })).toBeInTheDocument()
     })
 
     it('with Open at once on, a new tag stays on the page', async () => {
@@ -714,7 +739,7 @@ describe('the scan page (#7273)', () => {
       stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [] })
       // Nothing to open: the New tag card (a blank tag has no draft, so it offers the form).
       expect(await screen.findByRole('link', { name: 'Make the spool by hand' })).toBeInTheDocument()
-      expect(screen.queryByRole('heading', { name: 'Place page' })).toBeNull()
+      expect(screen.queryByRole('heading', { name: 'Opened L-4' })).toBeNull()
       expect(screen.getByRole('heading', { name: 'Scan', level: 1 })).toBeInTheDocument()
     })
 
@@ -1086,5 +1111,251 @@ describe("a tag read's photo and place (#8271)", () => {
     } finally {
       log.off()
     }
+  })
+})
+
+describe('one way on for every reader (#9825)', () => {
+  /** The page with a stand-in for `/x/<code>`, where a scan opens a waiting task or, with the switch on, a thing (#9833). */
+  const openWithTargets = () =>
+    render(
+      <MemoryRouter initialEntries={['/scan']}>
+        <Routes>
+          <Route path="/scan" element={<ScanPage />} />
+          <Route path="/x/:code" element={<h1>Code page</h1>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+  const user = async () => (await import('@testing-library/user-event')).default.setup()
+  const photo = (u: Awaited<ReturnType<typeof user>>) => u.upload(screen.getByLabelText('Photo of a code'), new File(['jpeg'], 'a.jpg', { type: 'image/jpeg' }))
+  /** The mocks' station task waits for spool S-9. */
+  const S9 = { kind: 'spool', id: spoolId(9), code: 'S-9', name: null, archived: false }
+  const PLACE_URL = 'https://scadbuddy.example/x/L-4'
+
+  beforeEach(() => {
+    localStorage.removeItem(OPEN_AT_ONCE_KEY)
+    setStepMs(10)
+    // jsdom draws nothing: a canvas that "draws" and makes a small JPEG of a chosen photo.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: () => undefined } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback: BlobCallback) {
+      callback(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }))
+    })
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 400, height: 300, close: () => undefined }))
+  })
+  afterEach(() => {
+    resetRealtime()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  describe('the camera or a photo', () => {
+    it('opens the place a photo names with "Open what I scan at once" on, where the browser has no Web NFC', async () => {
+      setDevices([])
+      openWithTargets()
+      const u = await user()
+      await u.click(screen.getByRole('switch', { name: 'Open what I scan at once' }))
+      queueScanCodes([{ format: 'qr_code', text: PLACE_URL }])
+      await photo(u)
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
+    })
+
+    it('answers a task that waits for the spool a photo names', async () => {
+      setDevices([])
+      openWithTargets()
+      queueScanCodes([{ format: 'qr_code', text: `scadbuddy:spool:${spoolId(9)}` }])
+      await photo(await user())
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
+    })
+  })
+
+  describe('Web NFC', () => {
+    let stub: NdefStub
+    beforeEach(() => {
+      stub = installNdefStub()
+    })
+    afterEach(() => stub.restore())
+
+    it("drops a photo's task check that answers after a newer tag read", async () => {
+      // The photo names S-9, which a task waits for; its check answers only after the tag of L-4 is shown.
+      let release = () => {}
+      const held = new Promise<void>((resolve) => (release = resolve))
+      server.use(
+        http.get('/api/v1/tasks', async ({ request }) => {
+          if (new URL(request.url).searchParams.get('code') === 'S-9') await held
+          return undefined
+        }),
+      )
+      setDevices([])
+      openWithTargets()
+      const u = await user()
+      queueScanCodes([{ format: 'qr_code', text: `scadbuddy:spool:${spoolId(9)}` }])
+      await photo(u)
+      expect(await screen.findByRole('region', { name: 'Spool S-9' })).toBeInTheDocument()
+      await u.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
+      expect(await screen.findByRole('region', { name: 'Place L-4' })).toBeInTheDocument()
+      release()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(screen.queryByRole('heading', { name: 'Code page' })).toBeNull()
+    })
+
+    it('opens the spool a tag names with the switch on', async () => {
+      setDevices([])
+      openWithTargets()
+      const u = await user()
+      await u.click(screen.getByRole('switch', { name: 'Open what I scan at once' }))
+      await u.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
+    })
+  })
+
+  describe('a paired phone', () => {
+    it('answers a task that waits for the spool a phone read names', async () => {
+      server.use(http.post('*/api/v1/filament/tags/reads', () => HttpResponse.json({ next: 'open_code', spool: null, resolved: S9, tag: null, decoded: null, draft: null })))
+      openWithTargets()
+      const u = await user()
+      await u.click(await screen.findByRole('button', { name: 'Read a tag' }))
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
+    })
+
+    it('shows the spool a phone read names, and opens it at once with the switch on', async () => {
+      server.use(
+        http.post('*/api/v1/filament/tags/reads', () =>
+          HttpResponse.json({ next: 'open_spool', spool: { id: spoolId(3), number: 3, archived_at: null }, resolved: null, tag: null, decoded: null, draft: null }),
+        ),
+      )
+      openWithTargets()
+      const u = await user()
+      await u.click(await screen.findByRole('button', { name: 'Read a tag' }))
+      const card = await screen.findByRole('region', { name: 'Spool S-3' })
+      expect(within(card).getByRole('link', { name: 'Open' })).toHaveAttribute('href', filamentLinks.spool(spoolId(3)))
+      await u.click(screen.getByRole('switch', { name: 'Open what I scan at once' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Read a tag' })).toBeEnabled())
+      await u.click(screen.getByRole('button', { name: 'Read a tag' }))
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
+    })
+
+    it('opens the place a phone scans at once with the switch on', async () => {
+      openWithTargets()
+      const u = await user()
+      await u.click(screen.getByRole('switch', { name: 'Open what I scan at once' }))
+      queueScanCodes([{ format: 'qr_code', text: PLACE_URL }])
+      await u.click(await screen.findByRole('button', { name: 'Scan a code' }))
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
+    })
+  })
+
+  describe('no match', () => {
+    it('says a code that names nothing has no match, and offers a spool made by hand', async () => {
+      openWithTargets()
+      const u = await user()
+      queueScanCodes([{ format: 'qr_code', text: 'L-99' }])
+      await u.click(await screen.findByRole('button', { name: 'Scan a code' }))
+      const codes = await screen.findByRole('list', { name: 'Codes read' })
+      expect(within(codes).getByText(/Nothing in ScadBuddy has this code/)).toBeInTheDocument()
+      expect(within(codes).getByRole('link', { name: 'make the spool by hand' })).toHaveAttribute('href', filamentLinks.newSpool)
+    })
+
+    it("offers to bind a phone's tag that no spool holds, or to make its spool", async () => {
+      openWithTargets()
+      const u = await user()
+      await u.click(await screen.findByRole('button', { name: 'Read a tag' }))
+      expect(await screen.findByText('No spool holds this tag.')).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Bind to a spool' })).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Scan', level: 1 })).toBeInTheDocument()
+    })
+  })
+
+  describe('the primary way', () => {
+    /** A way's block (`phone` or `camera`), which stays at one place in the tree; `data-place` says where CSS draws it (#9836). */
+    const way = (name: 'phone' | 'camera') => screen.getByTestId(`scan-way-${name}`)
+
+    it('puts a callable phone first, the camera among the other ways, and the Web NFC set-up under Help', async () => {
+      const { user } = open()
+      expect(await within(way('phone')).findByRole('region', { name: 'Use my phone' })).toBeInTheDocument()
+      expect(way('phone')).toHaveAttribute('data-place', 'primary')
+      expect(screen.getByRole('heading', { name: 'Other ways to scan' })).toBeInTheDocument()
+      expect(way('camera')).toHaveAttribute('data-place', 'other')
+      expect(within(way('camera')).getByRole('button', { name: 'Start camera' })).toBeInTheDocument()
+      const help = screen.getByRole('button', { name: 'Help' })
+      expect(help).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByRole('region', { name: 'Turn NFC on' })).not.toBeInTheDocument()
+      await user.click(help)
+      const content = document.getElementById(help.getAttribute('aria-controls')!)!
+      expect(within(content).getByText('Open this page in Chrome on Android')).toBeInTheDocument()
+      expect(within(content).getByRole('region', { name: 'Turn NFC on' })).toBeInTheDocument()
+    })
+
+    it('puts the camera first with no callable phone and no Web NFC, and the phone among the other ways', async () => {
+      setDevices([OLD_PHONE])
+      open()
+      expect(await within(way('phone')).findByRole('region', { name: 'Use my phone' })).toBeInTheDocument()
+      expect(way('phone')).toHaveAttribute('data-place', 'other')
+      expect(screen.getByRole('heading', { name: 'Other ways to scan' })).toBeInTheDocument()
+      expect(way('camera')).toHaveAttribute('data-place', 'primary')
+      expect(within(way('camera')).getByRole('button', { name: 'Start camera' })).toBeInTheDocument()
+    })
+
+    describe('when the phones change while a way is in use (#9836)', () => {
+      beforeEach(() => {
+        // Only the phone list's poll is faked: the call's events and the requests keep real time.
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      })
+      afterEach(() => {
+        vi.useRealTimers()
+      })
+      /** The phone stops being callable, and the page's next poll of the list sees it. */
+      const phoneLeaves = async () => {
+        setDevices([OLD_PHONE])
+        await act(() => vi.advanceTimersByTimeAsync(LIST_POLL_MS))
+        expect(await screen.findByRole('button', { name: 'Pair a phone' })).toBeInTheDocument()
+        expect(way('phone')).toHaveAttribute('data-place', 'other')
+        expect(way('camera')).toHaveAttribute('data-place', 'primary')
+      }
+
+      it("keeps the phone's read on screen when the phone stops being callable", async () => {
+        const { user } = open()
+        await user.click(await screen.findByRole('button', { name: 'Read a tag' }))
+        expect(await screen.findByText('No spool holds this tag.')).toBeInTheDocument()
+        await phoneLeaves()
+        expect(screen.getByText('No spool holds this tag.')).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: 'Bind to a spool' })).toBeInTheDocument()
+      })
+
+      it("keeps the phone's open call when the phone stops being callable, and shows its read", async () => {
+        setStepMs(300)
+        const cancels: string[] = []
+        const count = ({ request }: { request: Request }) => {
+          if (request.method === 'POST' && request.url.endsWith('/cancel')) cancels.push(request.url)
+        }
+        server.events.on('request:start', count)
+        try {
+          const { user } = open()
+          await user.click(await screen.findByRole('button', { name: 'Read a tag' }))
+          await screen.findByText('Hold the tag to the back of the phone.')
+          await phoneLeaves()
+          expect(await screen.findByText('No spool holds this tag.', {}, { timeout: 5_000 })).toBeInTheDocument()
+          expect(cancels).toEqual([])
+        } finally {
+          server.events.removeListener('request:start', count)
+        }
+      })
+    })
+
+    it('fills the Scan button when Web NFC is the way that works here', async () => {
+      const stub = installNdefStub()
+      try {
+        setDevices([OLD_PHONE])
+        open()
+        await screen.findByRole('region', { name: 'Use my phone' })
+        expect(screen.getByRole('button', { name: 'Scan' })).toHaveClass('bg-primary')
+        expect(way('camera')).toHaveAttribute('data-place', 'other')
+        expect(way('phone')).toHaveAttribute('data-place', 'other')
+      } finally {
+        stub.restore()
+      }
+    })
   })
 })

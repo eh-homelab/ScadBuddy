@@ -19,6 +19,7 @@ from scadbuddy.bambuddy.runs import PrintRun, RecentRuns, given_run, newest_fail
 from scadbuddy.core.events import PrintEvent, PrintRunEvent
 from scadbuddy.printers.lan_models import (
     AwaitedSpool,
+    HandedOver,
     LanQueued,
     LanStarted,
     LanStopped,
@@ -35,6 +36,7 @@ from scadbuddy.printers.progress import (
     QUEUED_BUSY,
     QUEUED_IDLE,
     QUEUED_PLATE,
+    STARTING_NEXT,
     WAITING,
     LanProgress,
     QueuePlace,
@@ -331,6 +333,36 @@ def test_a_lan_run_reports_no_bambuddy_link() -> None:
     assert result.queue_item_ids == []
 
 
+@pytest.mark.parametrize(
+    ("mode", "page"),
+    [("queue", "/queue"), ("archive", "/archives"), ("review", "/archives")],
+)
+def test_a_hand_over_links_to_its_virtual_printers_page(mode: str, page: str) -> None:
+    """#9638: a file handed to a virtual printer is in Bambuddy's queue only in
+    ``queue`` mode; an ``archive`` or ``review`` one's is on the archives page."""
+    planned = PlannedRun(
+        library_file_id=41,
+        printer_id=1,
+        nozzle_size="0.4",
+        copies=1,
+        options=PrintOptions(),
+        plates=[],
+        path="native",
+    )
+    handed = HandedOver(
+        printer="vp",
+        name="Bambuddy",
+        mode=mode,
+        remote_name="scadbuddy-run-p1.3mf",
+        handed_at=datetime.now(UTC),
+    )
+    outcome = QueueOutcome(sliced_library_file_id=77, printer_id=1, handed_over=handed)
+    config = BambuddyConfig(base_url="http://bambuddy.test", api_key="k")
+    result = finish_run(config, planned, [outcome])
+    assert result.path == "native" and result.handed_over == [handed]
+    assert result.bambuddy_url == f"http://bambuddy.test{page}"
+
+
 def test_a_lan_run_queued_on_a_busy_printer_reports_no_start_yet() -> None:
     """#6871: a run that started nothing is reported over the LAN, with its plan's
     printer and warnings, and no Bambuddy link."""
@@ -547,6 +579,7 @@ async def test_a_sequenced_run_names_its_controls() -> None:
         "awaiting_spools": [],
         "waiting_for_trays": False,
         "queue_place": None,
+        "clear_said": False,
     }
     stopped = result.model_copy(
         update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
@@ -577,6 +610,62 @@ async def test_a_run_waiting_for_a_cleared_plate_says_so() -> None:
         AWAITING_CLEAR.format(printer="H2C"),
         WAITING,
     ]
+
+
+async def test_a_run_waiting_for_a_cleared_plate_offers_no_clear_while_the_printer_prints() -> None:
+    """A run queued on a busy printer waits for a clear once that print ended. When
+    someone starts another print meanwhile, the plate holds it: the controls offer no
+    clear, and the run says it waits for the print the printer runs."""
+    theirs = LanStarted(subtask_name="theirs", started_at=at())
+    result = PrintRunResult(
+        library_file_id=41,
+        copies=1,
+        path="native",
+        lan_waiting=[1],
+        lan_queued=LanQueued(state="RUNNING", job=theirs, place=1),
+        lan_awaiting_clear=True,
+    )
+    running = ({"subtask_name": "another", "gcode_state": "RUNNING"}, at(seconds=10))
+    progress = await _lan(_run(result), running).read("o" * 32)
+    assert progress is not None and progress.lan_run is not None
+    assert not progress.lan_run.awaiting_clear
+    assert progress.lan_run.queued_for_print
+    assert [copy.waiting_reason for copy in progress.copies_detail] == [
+        QUEUED_BUSY.format(printer="H2C")
+    ]
+    # Once that print ends, the clear is offered again.
+    finished = ({"subtask_name": "another", "gcode_state": "FINISH"}, at(seconds=10))
+    progress = await _lan(_run(result), finished).read("o" * 32)
+    assert progress is not None and progress.lan_run is not None
+    assert progress.lan_run.awaiting_clear
+
+
+async def test_a_run_whose_plate_was_said_clear_says_the_next_print_starts() -> None:
+    """#9155: once the plate is said clear, the next print is starting: the controls
+    offer no clear, and a queued run's next print no longer says it waits for one."""
+    done = OURS.model_copy(update={"plate_id": 1, "ended": "done"})
+    result = PrintRunResult(
+        library_file_id=41,
+        copies=3,
+        path="native",
+        lan=[done],
+        lan_waiting=[1, 1],
+        lan_clear_said=True,
+    )
+    queued = PrintRunResult(
+        library_file_id=41,
+        copies=1,
+        path="native",
+        lan_waiting=[1],
+        lan_queued=LanQueued(state="FINISH", job=None, place=1),
+        lan_clear_said=True,
+    )
+    for run in (result, queued):
+        progress = await _lan(_run(run), report(gcode_state="FINISH")).read("o" * 32)
+        assert progress is not None and progress.lan_run is not None
+        assert progress.lan_run.clear_said and not progress.lan_run.awaiting_clear
+        waiting = [copy for copy in progress.copies_detail if copy.stage == "queued"]
+        assert waiting[0].waiting_reason == STARTING_NEXT.format(printer="H2C")
 
 
 async def test_a_run_waiting_for_its_spools_names_each_and_where_it_is() -> None:
@@ -663,6 +752,7 @@ async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls(
         "awaiting_spools": [],
         "waiting_for_trays": False,
         "queue_place": 1,
+        "clear_said": False,
     }
     assert asked == [("p1", "r")]
 
@@ -711,7 +801,7 @@ async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls(
         QUEUED_PLATE.format(printer="H2C")
     ]
     clear = result.model_copy(update={"lan_awaiting_clear": True})
-    progress = await _lan(_run(clear), value).read("o" * 32)
+    progress = await _lan(_run(clear), ended).read("o" * 32)
     assert progress is not None and progress.lan_run is not None
     assert progress.lan_run.awaiting_clear
     assert [copy.waiting_reason for copy in progress.copies_detail] == [

@@ -1,7 +1,11 @@
-import { screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { api } from '../../../api/client'
 import type { Resolved } from '../../../api/filament'
 import { filamentLinks } from '../../../lib/filamentLinks'
+import { FLOWS_TOPIC } from '../../../lib/flows'
+import { setFlowState } from '../../../mocks/features/flows'
+import { emitRealtime } from '../../../mocks/realtime'
 import { renderPage } from '../../../test/utils'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
 import { codeLabel } from '../../../lib/resolvedCode'
@@ -37,6 +41,42 @@ describe('CodeCard (#7273, the hand-held Scan mode)', () => {
   it('says when the thing is archived', () => {
     renderPage(<CodeCard resolved={{ ...place, archived: true }} />)
     expect(within(screen.getByRole('region', { name: 'Place L-4' })).getByText('Archived')).toBeInTheDocument()
+  })
+
+  // #9833 — src/mocks/features/flows.ts's `weigh-spool` takes a spool, `count-shelf` a place.
+  it('offers the flows that take a place, each with Start', async () => {
+    renderPage(<CodeCard resolved={place} />)
+    const card = screen.getByRole('region', { name: 'Place L-4' })
+    const offer = await within(card).findByRole('region', { name: 'Start a flow' })
+    expect(within(offer).getByRole('button', { name: 'Start count-shelf' })).toBeInTheDocument()
+    expect(within(offer).getByText('Fills Shelf')).toBeInTheDocument()
+    expect(within(offer).queryByRole('button', { name: 'Start weigh-spool' })).toBeNull()
+  })
+
+  it('offers the flows that take a spool', async () => {
+    renderPage(<CodeCard resolved={spool} />)
+    const offer = await screen.findByRole('region', { name: 'Start a flow' })
+    expect(within(offer).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Start weigh-spool'])
+  })
+
+  it('shows nothing extra when no flow takes the thing, or the thing is archived', async () => {
+    const listFlows = vi.spyOn(api, 'listFlows')
+    renderPage(<CodeCard resolved={kind} />)
+    renderPage(<CodeCard resolved={{ ...place, archived: true }} />)
+    await waitFor(() => expect(listFlows).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole('region', { name: 'Start a flow' })).toBeNull()
+  })
+
+  // #9850 — a flow archived after a scan is not offered to the next code the same card shows.
+  it('reads the flows again for the next code once a flow changed', async () => {
+    const { rerender } = renderPage(<CodeCard resolved={place} />)
+    const offer = await screen.findByRole('region', { name: 'Start a flow' })
+    expect(within(offer).getByRole('button', { name: 'Start count-shelf' })).toBeInTheDocument()
+    setFlowState({ name: 'count-shelf', archived_at: '2026-12-04T00:00:00Z' })
+    emitRealtime('flow.changed', [FLOWS_TOPIC])
+    rerender(<CodeCard resolved={{ ...place, id: 'loc-2', code: 'L-5' }} />)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Start a flow' })).toBeNull())
   })
 
   it('labels a thing by its kind and code', () => {

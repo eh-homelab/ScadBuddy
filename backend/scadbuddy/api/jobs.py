@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import threading
 import time
@@ -41,7 +42,7 @@ from scadbuddy.api.deps import (
     get_state,
 )
 from scadbuddy.api.library_pins import pin_fixer, with_pin_fixes
-from scadbuddy.api.models import missing_of, require_model, require_model_exists
+from scadbuddy.api.models import etag_matches, missing_of, require_model, require_model_exists
 from scadbuddy.api.operations import (
     RETRY_FOLLOWS,
     TEMPORAL_UNAVAILABLE_PROBLEM,
@@ -63,7 +64,7 @@ from scadbuddy.library.history import (
 )
 from scadbuddy.render.diagnostics import Diagnostic
 from scadbuddy.render.geometry import NoSuchPlateError
-from scadbuddy.render.glb import BoundingBox, read_glb
+from scadbuddy.render.glb import BoundingBox, glb_triangles, read_glb
 from scadbuddy.render.inputs import InputsError, legacy_inputs, normalize_inputs
 from scadbuddy.render.job_models import (
     BomEntry,
@@ -76,6 +77,7 @@ from scadbuddy.render.job_models import (
 )
 from scadbuddy.render.jobs import SnapshotPendingError, SnapshotUnavailableError
 from scadbuddy.render.objects3mf import UnreadableObjectsError
+from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.runner import with_defaults
 from scadbuddy.render.schema import ParamValue
 from scadbuddy.render.submit import RenderService
@@ -708,7 +710,7 @@ async def withdraw_job(
 
 
 #: A done job's plate cut, which never changes: the piece its 3MF is in is keyed by
-#: its content.
+#: its content. A done job's views use it too (#9510).
 PLATE_GLB_CACHE_CONTROL = "private, max-age=86400, immutable"
 #: The most bytes of plate cuts this process keeps (#2913): the plate picker invites
 #: switching back and forth, and each cut re-reads and re-cuts the whole 3MF.
@@ -838,9 +840,33 @@ async def get_model_diagnostics(
     )
 
 
-def draw_view(glb: Path, view: ViewName, size: int, camera: Camera | None) -> bytes | None:
-    parts = read_glb(glb)
-    return render_view(parts, view, size, camera) if parts else None
+class ViewOverBudgetError(Exception):
+    """A preview with more triangles than the read budget allows."""
+
+
+def draw_view(
+    glb: Path,
+    view: ViewName,
+    size: int,
+    camera: Camera | None,
+    budget: ReadBudget | None = None,
+) -> bytes | None:
+    """``glb`` drawn from ``view``, or None when it holds no geometry. With ``budget``,
+    a preview past its triangle limit is :class:`ViewOverBudgetError` before any mesh
+    is loaded, and running out of memory is :class:`ReadOutOfMemoryError`."""
+    if budget is not None:
+        limit = budget.limit("max_triangles")
+        if limit is not None and (count := glb_triangles(glb)) > limit:
+            raise ViewOverBudgetError(
+                budget.refusal("max_triangles", f"has a preview of {count:,} triangles")
+            )
+    try:
+        parts = read_glb(glb)
+        return render_view(parts, view, size, camera) if parts else None
+    except MemoryError:
+        if budget is None:
+            raise
+        raise ReadOutOfMemoryError from None
 
 
 async def preview_view(
@@ -851,19 +877,25 @@ async def preview_view(
     config: Config,
     owner: str,
     camera: Camera | None = None,
+    budget: ReadBudget | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Response:
-    """``glb`` drawn from ``view`` as a PNG, with the plate cover's rasteriser.
+    """``glb`` drawn from ``view`` as a PNG, with the plate cover's rasteriser, sent
+    with ``headers`` (``Cache-Control: no-store`` without them).
 
     Off the loop and under the render budget, for the reasons `plate_thumbnails`
-    gives: it is seconds of numpy on a large mesh, and has no child to kill.
+    gives: it is seconds of numpy on a large mesh, and has no child to kill. With
+    ``budget``, a preview past it is a 422, as the plate GLB route's read is.
     """
     if not await asyncio.to_thread(glb.is_file):
         raise ApiError(status.HTTP_404_NOT_FOUND, f"the preview for {owner} is gone")
     try:
         png = await asyncio.wait_for(
-            asyncio.to_thread(draw_view, glb, view, size, camera),
+            asyncio.to_thread(draw_view, glb, view, size, camera, budget),
             timeout=config.render_timeout,
         )
+    except (ViewOverBudgetError, ReadOutOfMemoryError) as error:
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
     except TimeoutError:
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -871,7 +903,9 @@ async def preview_view(
         ) from None
     if png is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"the preview for {owner} has no geometry")
-    return Response(png, media_type=PNG_MEDIA_TYPE, headers={"Cache-Control": "no-store"})
+    return Response(
+        png, media_type=PNG_MEDIA_TYPE, headers=headers or {"Cache-Control": "no-store"}
+    )
 
 
 @router.get(
@@ -884,16 +918,20 @@ async def preview_view(
         "bottom) as a shaded PNG, so the geometry can be checked without a 3D viewer. "
         "`azimuth`, `elevation`, `zoom` and `target_*` turn and frame it further: an angle "
         "left out is the named view's, so `front` with `elevation=30` looks down at 30 "
-        "degrees from the front."
+        "degrees from the front. A done job's view never changes: it is sent with an "
+        "`ETag` and kept by the browser, and a matching `If-None-Match` is a 304. The "
+        "preview is read under the read budget (`?max_triangles=`), a 422 past it."
     ),
 )
 async def get_job_view(
     job_id: JobIdPath,
     view: ViewName,
+    request: Request,
     render: RenderDep,
     paths: PathsDep,
     config: ConfigDep,
     state: StateDep,
+    budget: ReadBudgetDep,
     camera: ViewCamera,
     size: ViewSize = PLATE_PNG_SIZE,
 ) -> Response:
@@ -902,6 +940,13 @@ async def get_job_view(
         raise ApiError(
             status.HTTP_404_NOT_FOUND, f"job {job_id!r} is {job.state} and has no preview"
         )
+    headers = None
+    if job.state == "done":
+        drawn = f"{job.result.preview_glb}|{view}|{size}|{camera!r}"
+        etag = f'"{hashlib.sha256(drawn.encode()).hexdigest()}"'
+        headers = {"Cache-Control": PLATE_GLB_CACHE_CONTROL, "ETag": etag}
+        if etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
     await materialize_result(state.store.blobs, job.result)
     return await preview_view(
         result_file(state.store.blobs, paths.root, job.result.preview_glb),
@@ -910,6 +955,8 @@ async def get_job_view(
         config=config,
         owner=f"job {job_id!r}",
         camera=camera,
+        budget=budget,
+        headers=headers,
     )
 
 

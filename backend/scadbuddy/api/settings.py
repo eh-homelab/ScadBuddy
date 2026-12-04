@@ -260,6 +260,9 @@ class SettingsView(BaseModel):
     service_credential_retention_days: int | None = None
     #: #8612: whether fleetd uploads session transcripts and files; off by default.
     fleet_session_files_upload: bool = False
+    #: #9617: the fleet uploads' retention; ``None``: 30 days and 20 GiB, ``0``: no limit.
+    fleet_uploads_max_age_days: int | None = None
+    fleet_uploads_max_total_bytes: int | None = None
     #: #9063: whether fleetd captures a machine's Claude login into the pool; off by default.
     fleet_capture_logins: bool = False
     #: #8450: whether every person may forget any fleet machine; off by default.
@@ -380,6 +383,8 @@ class SettingsView(BaseModel):
     log_level: str
     #: The Temporal web UI, which Settings > System > Administration links to (#668).
     temporal_ui_url: str | None = None
+    #: A link to one trace, with {trace_id} where the id goes (the Activity page).
+    trace_url_template: str | None = None
 
     #: Where each env-seeded field's value comes from.
     sources: dict[str, SettingSource] = Field(default_factory=dict)
@@ -598,6 +603,8 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         activity_ttl_seconds=stored.activity_ttl_seconds,
         service_credential_retention_days=stored.service_credential_retention_days,
         fleet_session_files_upload=stored.fleet_session_files_upload,
+        fleet_uploads_max_age_days=stored.fleet_uploads_max_age_days,
+        fleet_uploads_max_total_bytes=stored.fleet_uploads_max_total_bytes,
         fleet_capture_logins=stored.fleet_capture_logins,
         fleet_forget_any_machine=stored.fleet_forget_any_machine,
         fleet_rescan_any_machine=stored.fleet_rescan_any_machine,

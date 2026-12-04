@@ -1,7 +1,8 @@
 """Stand-ins for Go's `inventory.Cost` (#9301, `tools/go/core/internal/costing`).
 
 `newest` answers by its ``newest`` method: the cost of the highest-numbered spool that has
-one. The import tests that predate Go's costing check the import's matching, look and
+one; a type query (the price book import's, ``type_ids``) is answered the same way over its
+types. The import tests that predate Go's costing check the import's matching, look and
 links; this keeps their costs as they were. `GoRule` answers use queries by Go's rule for
 one spool, for the value reads, and offers' newest price points by Go's price rule
 (`tools/go/core/internal/costing/prices.go`), for the spool page and the Bambuddy sync. It is
@@ -46,12 +47,21 @@ def install_newest_costs(client: TestClient) -> Go:
 
     def respond(activity: str, arg: Any) -> Any:
         assert activity == "inventory.Cost", activity
+        filament = state.components.get(FILAMENT)
         spools = {
             row.spool.id: (row.spool.number, row.spool.effective.cost_per_kg)
-            for row in state.components.get(FILAMENT).inventory.rows()
+            for row in filament.inventory.rows()
+        }
+        types = {
+            t.id: (t.number, t.cost_per_kg if t.cost_per_kg and t.cost_per_kg > 0 else None)
+            for t in filament.types.list()
         }
         answers = [
-            newest(spools[UUID(i)] for i in query["spool_ids"]).model_dump(mode="json")
+            newest(
+                (types[UUID(i)] for i in query["type_ids"])
+                if query.get("type_ids")
+                else (spools[UUID(i)] for i in query["spool_ids"])
+            ).model_dump(mode="json")
             for query in arg["queries"]
         ]
         return {"answers": answers}
@@ -68,7 +78,8 @@ class GoRule:
     ``filament_default_cost_per_kg``) above 0; a use's cost is its grams at that cost, both
     to 4 places, half to even (Go prices a use from the unrounded cost per kg; this stand-in
     rounds the cost per kg first, so it differs from Go only for a cost with more than 4
-    places). Called, it is a `SpoolPrices` for a store read; `newest` is
+    places). A type query (``type_ids``) is the plain mean of its unarchived types' costs
+    above 0, else ``default``. Called, it is a `SpoolPrices` for a store read; `newest` is
     a `NewestPrices` (Go's ``costing.NewestPrices``: the newest point by date, then by when
     it was written, then by id descending, in any currency; per unit and per kg rounded once
     to 4 places, half to even). `install_go_rule` puts it behind an app's `InventoryCore`.
@@ -129,6 +140,13 @@ class GoRule:
         return self.answers(queries, self.default)
 
     def answers(self, queries: Sequence[CostQuery], default: Decimal | None) -> list[CostAnswer]:
+        if any(q.type_ids for q in queries):
+            return [
+                _rule_type_answer(self.pool, q.type_ids, default)
+                if q.type_ids
+                else self.answers([q], default)[0]
+                for q in queries
+            ]
         ids = [q.spool_ids[0] for q in queries]
         with self.pool.connection() as conn:
             rows = conn.execute(
@@ -167,6 +185,28 @@ class GoRule:
                 )
             )
         return answers
+
+
+def _rule_type_answer(pool: Any, type_ids: Sequence[UUID], default: Decimal | None) -> CostAnswer:
+    with pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT cost_per_kg FROM filament_spool_types"
+            " WHERE id = ANY(%s) AND archived_at IS NULL AND cost_per_kg > 0",
+            (list(type_ids),),
+        ).fetchall()
+    costs = [row["cost_per_kg"] for row in rows]
+    per_kg, source = None, "none"
+    if costs:
+        per_kg, source = sum(costs) / len(costs), "type"
+    elif default is not None and default > 0:
+        per_kg, source = default, "default"
+    return CostAnswer(
+        cost_per_kg=None if per_kg is None else per_kg.quantize(_PLACES, ROUND_HALF_EVEN),
+        currency="USD",
+        method="average",
+        source=source,
+        priced=len(costs),
+    )
 
 
 def install_go_rule(client: TestClient) -> GoRule:

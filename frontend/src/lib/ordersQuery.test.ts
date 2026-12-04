@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_ORDERS_QUERY, isOrdersFiltered, isReportFiltered, moreFiltersOn, ordersApiParams, parseOrdersQuery, toOrdersParams } from './ordersQuery'
+import { DEFAULT_ORDERS_QUERY, isOrdersFiltered, isReportFiltered, ordersApiParams, parseOrdersQuery, toOrdersParams } from './ordersQuery'
 
 describe('ordersQuery (#4249)', () => {
   it('round-trips through the URL, defaults left out', () => {
@@ -49,7 +49,14 @@ describe('ordersQuery (#4249)', () => {
     expect(q).toMatchObject({ status: 'draft,ready,draft', owing: true, old: true })
     expect(toOrdersParams(q).toString()).toBe('status=draft%2Cready%2Cdraft&owing=1&old=1')
     expect(ordersApiParams(q).toString()).toBe('status=draft&status=ready&owing=true')
-    expect(moreFiltersOn(q)).toBe(2)
-    expect(moreFiltersOn({ ...DEFAULT_ORDERS_QUERY, q: 'x', old: true })).toBe(0)
+  })
+  it('sends the time range resolved, and an old link\'s UTC bound as it was (#9487)', () => {
+    const now = new Date('2026-12-02T12:00:00Z')
+    const relative = ordersApiParams({ ...DEFAULT_ORDERS_QUERY, from: 'now-7d', to: 'now' }, now)
+    expect(relative.get('from')).toBe(new Date('2026-11-25T12:00:00Z').toISOString())
+    expect(relative.get('to')).toBe(now.toISOString())
+    const old = ordersApiParams(parseOrdersQuery(new URLSearchParams('from=2026-10-01T00:00:00Z&to=2026-10-31T23:59:59Z')), now)
+    expect([old.get('from'), old.get('to')]).toEqual(['2026-10-01T00:00:00.000Z', '2026-10-31T23:59:59.000Z'])
+    expect(ordersApiParams({ ...DEFAULT_ORDERS_QUERY, from: 'soon' }, now).has('from')).toBe(false)
   })
 })

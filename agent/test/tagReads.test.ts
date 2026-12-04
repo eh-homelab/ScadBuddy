@@ -2,6 +2,7 @@ import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { tiersUpTo } from '../src/auth/principal.js'
+import { TAG_SCANS_MAX } from '../src/sessions/tagScans.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
 import type { Tool, ToolContext } from '../src/tools/registry.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
@@ -78,10 +79,57 @@ describe('filament_tag_reads', () => {
   })
 
   it('takes a tag or a read, not both and not neither', async () => {
-    await expect(tool().execute({ tag_id: TAG, read_id: READ }, ctx())).rejects.toThrow('not both')
-    await expect(tool().execute({}, ctx())).rejects.toThrow('not neither')
+    await expect(tool().execute({ tag_id: TAG, read_id: READ }, ctx())).rejects.toThrow('Give `tag_id`, `read_id` or `read_ids`')
+    await expect(tool().execute({ read_id: READ, read_ids: [READ] }, ctx())).rejects.toThrow('Give `tag_id`, `read_id` or `read_ids`')
+    await expect(tool().execute({}, ctx())).rejects.toThrow('Give `tag_id`, `read_id` or `read_ids`')
     expect(() => tool().parse({ tag_id: TAG, limit: 201 })).toThrow()
     expect(() => tool().parse({ read_id: 'x' })).toThrow()
+  })
+
+  it('reads the scans a message names, in order, and marks one that is gone', async () => {
+    const GONE = '8d6f3c1e-0000-4000-8000-0000000061c3'
+    const one = { ...ROW, tag_kind: 'bambu', bambu: true, spool: { id: TAG, number: 7 }, records: null }
+    server.use(
+      http.get(`${BACKEND}/api/v1/filament/tag-reads/${READ}`, () => HttpResponse.json(one)),
+      http.get(`${BACKEND}/api/v1/filament/tag-reads/${GONE}`, () =>
+        HttpResponse.json({ status: 404, detail: 'gone', code: 'tag_read_not_found' }, { status: 404 }),
+      ),
+    )
+    const out = firstText(await tool().execute({ read_ids: [GONE, READ] }, ctx())) as { reads: unknown[] }
+    expect(out.reads).toEqual([{ id: GONE, error: 'tag_read_not_found' }, one])
+  })
+
+  it('fails the call when one read_id answers 500, or a 404 with no code', async () => {
+    const BAD = '8d6f3c1e-0000-4000-8000-0000000061c4'
+    server.use(http.get(`${BACKEND}/api/v1/filament/tag-reads/${READ}`, () => HttpResponse.json(ROW)))
+    server.use(http.get(`${BACKEND}/api/v1/filament/tag-reads/${BAD}`, () => HttpResponse.json({ detail: 'boom' }, { status: 500 })))
+    await expect(tool().execute({ read_ids: [READ, BAD] }, ctx())).rejects.toThrow()
+    server.use(http.get(`${BACKEND}/api/v1/filament/tag-reads/${BAD}`, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
+    await expect(tool().execute({ read_ids: [READ, BAD] }, ctx())).rejects.toThrow('core area filament-tag-reads')
+  })
+
+  it('reads a read_id once when it is repeated in another case', async () => {
+    let hits = 0
+    server.use(
+      http.get(`${BACKEND}/api/v1/filament/tag-reads/:id`, () => {
+        hits += 1
+        return HttpResponse.json(ROW)
+      }),
+    )
+    const out = firstText(await tool().execute({ read_ids: [READ, READ.toUpperCase()] }, ctx())) as { reads: unknown[] }
+    expect(hits).toBe(1)
+    expect(out.reads).toEqual([ROW])
+  })
+
+  it('refuses more than TAG_SCANS_MAX read ids, and none', () => {
+    const ids = Array.from({ length: TAG_SCANS_MAX + 1 }, (_, i) => `8d6f3c1e-0000-4000-8000-00000000${String(i).padStart(4, '0')}`)
+    expect(() => tool().parse({ read_ids: ids })).toThrow()
+    expect(() => tool().parse({ read_ids: [] })).toThrow()
+    expect(() => tool().parse({ read_ids: ids.slice(0, TAG_SCANS_MAX) })).not.toThrow()
+  })
+
+  it('says how to read a Bambu tag', () => {
+    expect(tool().description).toContain('read it only as Bambu data')
   })
 
   it("names core's code, and a server whose core does not serve the history", async () => {

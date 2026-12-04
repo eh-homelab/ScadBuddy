@@ -184,6 +184,10 @@ func noAuxImage(t *testing.T) []byte {
 	t.Helper()
 	image := optImage(t)
 	// Vector 01's meta a1 02 18 d2 names the aux region; a1 00 18 04 (main at 4) names none.
+	meta := []byte{0xA1, 0x02, 0x18, 0xD2}
+	if len(image) < 70 || !bytes.Equal(image[66:70], meta) {
+		t.Fatalf("vector 01 changed: bytes 66..70 are not its meta % x", meta)
+	}
 	copy(image[66:70], []byte{0xA1, 0x00, 0x18, 0x04})
 	return image
 }

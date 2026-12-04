@@ -212,6 +212,112 @@ public class NfcVMemoryTests
 	}
 
 	[Fact]
+	public void ATapToACallOrAPendingWriteSettlesAsItArrives()
+	{
+		// The page's pending write reads nothing first.
+		Assert.True(NfcVMemory.SettlesAtTap(toCall: false, toPendingWrite: true));
+		// A device call can turn the tap away without a read (#9589), also while a pending write waits.
+		Assert.True(NfcVMemory.SettlesAtTap(toCall: true, toPendingWrite: false));
+		Assert.True(NfcVMemory.SettlesAtTap(toCall: true, toPendingWrite: true));
+		// A scan's tap is read at once, and settles in that read.
+		Assert.False(NfcVMemory.SettlesAtTap(toCall: false, toPendingWrite: false));
+	}
+
+	[Fact]
+	public void OneTapSettlesAJournalOnce()
+	{
+		var settles = new TapSettles<object>();
+		var runs = 0;
+		TapSettle Settle()
+		{
+			runs++;
+			return new TapSettle(JournalOutcome.Torn, Failed: false);
+		}
+		// A call's tap settles as it arrives: a tap the call turns away is settled all the same.
+		var turnedAway = new object();
+		Assert.Equal(JournalOutcome.Torn, settles.Once(turnedAway, Settle).Outcome);
+		Assert.Equal(1, runs);
+		// A tap the call reads, and reads back after a write, takes the settle it made as it arrived.
+		var read = new object();
+		settles.Once(read, Settle);
+		Assert.Equal(2, runs);
+		Assert.True(settles.Once(read, Settle).CacheStale);
+		settles.Once(read, Settle);
+		Assert.Equal(2, runs);
+		// A scan's tap settles in its read.
+		settles.Once(new object(), Settle);
+		Assert.Equal(3, runs);
+	}
+
+	[Fact]
+	public void AFailedSettleIsKeptAndNotRunAgain()
+	{
+		var settles = new TapSettles<object>();
+		var runs = 0;
+		var tap = new object();
+		var first = settles.Once(tap, () => { runs++; return new TapSettle(null, Failed: true); });
+		Assert.True(first.Failed);
+		var later = settles.Once(tap, () => { runs++; return new TapSettle(JournalOutcome.Done, Failed: false); });
+		Assert.True(later.Failed);
+		Assert.Equal(1, runs);
+	}
+
+	[Fact]
+	public void ASettleThatThrowsIsKeptAsAFailedSettle()
+	{
+		var settles = new TapSettles<object>();
+		var runs = 0;
+		var tap = new object();
+		var first = settles.Once(tap, () => { runs++; throw new InvalidOperationException("tag lost"); });
+		Assert.True(first.Failed);
+		Assert.True(first.CacheStale);
+		var later = settles.Once(tap, () => { runs++; return new TapSettle(JournalOutcome.Done, Failed: false); });
+		Assert.True(later.Failed);
+		Assert.Equal(1, runs);
+	}
+
+	[Fact]
+	public async Task TwoTapsSettleWithoutWaitingOnEachOther()
+	{
+		var settles = new TapSettles<object>();
+		var tapA = new object();
+		var tapB = new object();
+		using var aStarted = new ManualResetEventSlim(false);
+		using var releaseA = new ManualResetEventSlim(false);
+		var a = Task.Run(() => settles.Once(tapA, () =>
+		{
+			aStarted.Set();
+			releaseA.Wait();
+			return new TapSettle(JournalOutcome.Torn, Failed: false);
+		}));
+		aStarted.Wait();
+		// Tap A's settle is still running: tap B settles all the same.
+		// A shared lock would block tap B behind tap A: the bounded wait fails the test, not hangs it.
+		try
+		{
+			var b = await Task.Run(() => settles.Once(tapB, () => new TapSettle(JournalOutcome.Done, Failed: false)))
+				.WaitAsync(TimeSpan.FromSeconds(10));
+			Assert.Equal(JournalOutcome.Done, b.Outcome);
+			Assert.False(a.IsCompleted);
+		}
+		// A failed wait or assert releases tap A too, so its thread does not wait on a disposed event.
+		finally { releaseA.Set(); }
+		Assert.Equal(JournalOutcome.Torn, (await a).Outcome);
+	}
+
+	[Fact]
+	public void ASettleThatWroteBackThrewOrDidNotReadMakesTheCacheStale()
+	{
+		Assert.False(new TapSettle(null, Failed: false).CacheStale);
+		Assert.False(new TapSettle(JournalOutcome.Done, Failed: false).CacheStale);
+		Assert.False(new TapSettle(JournalOutcome.NotWritten, Failed: false).CacheStale);
+		Assert.True(new TapSettle(JournalOutcome.Torn, Failed: false).CacheStale);
+		Assert.True(new TapSettle(JournalOutcome.StillTorn, Failed: false).CacheStale);
+		Assert.True(new TapSettle(JournalOutcome.Unread, Failed: false).CacheStale);
+		Assert.True(new TapSettle(null, Failed: true).CacheStale);
+	}
+
+	[Fact]
 	public void AJournalIsKeptByItsUID() =>
 		Assert.Equal("scadbuddy.nfcv.journal.BC6F2F66080104E0", NfcVMemory.JournalKey("bc:6f:2f:66:08:01:04:e0"));
 }

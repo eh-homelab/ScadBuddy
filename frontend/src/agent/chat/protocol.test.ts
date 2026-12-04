@@ -5,6 +5,7 @@ import {
   isDoneSummary,
   parseClientMessage,
   parseServerEvent,
+  TAG_SCANS_MAX,
   type ServerEvent,
 } from './protocol'
 
@@ -118,6 +119,30 @@ describe('client messages', () => {
     expect(
       parseClientMessage({ v: 1, type: 'user.message', text: '', context: { route: '/' } }).ok,
     ).toBe(false)
+  })
+
+  it('takes up to TAG_SCANS_MAX tag scans on a user message, and no more (#7905)', () => {
+    const scans = (n: number) => Array.from({ length: n }, (_, i) => ({ kind: 'tag_read' as const, id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}` }))
+    const message = (n: number) => clientMessage({ type: 'user.message', text: 'hi', context: { route: '/' }, tagScans: scans(n) })
+    expect(parseClientMessage(message(TAG_SCANS_MAX))).toEqual({ ok: true, value: message(TAG_SCANS_MAX) })
+    expect(parseClientMessage(message(TAG_SCANS_MAX + 1)).ok).toBe(false)
+    expect(parseClientMessage(message(0)).ok).toBe(false)
+    expect(parseClientMessage({ ...message(1), tagScans: [{ kind: 'tag_read', id: 'not-a-uuid' }] }).ok).toBe(false)
+    expect(parseClientMessage({ ...message(1), tagScans: [{ kind: 'attachment', id: scans(1)[0]!.id }] }).ok).toBe(false)
+  })
+})
+
+describe('tag scans on a turn (#7905)', () => {
+  const scan = { kind: 'tag_read', id: '00000000-0000-4000-8000-000000000001' } as const
+
+  it('takes a user.turn with tagScans, and keeps them', () => {
+    const turn = { v: 1, type: 'user.turn', sessionId: 's1', turnId: 'u1', text: 'what is this?', author: owner, tagScans: [scan] }
+    expect(parseServerEvent(turn)).toEqual({ ok: true, value: turn })
+  })
+
+  it('takes a queued entry with tagScans, and keeps them', () => {
+    const queued = { v: 1, type: 'session.queue', sessionId: 's1', version: 1, queue: [{ id: 'q1', text: 'and this', author: owner, tagScans: [scan], queuedAt: '2026-12-02T00:00:00.000Z' }] }
+    expect(parseServerEvent(queued)).toEqual({ ok: true, value: queued })
   })
 })
 

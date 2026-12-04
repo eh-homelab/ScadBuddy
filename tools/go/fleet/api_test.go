@@ -152,9 +152,9 @@ func TestRotationsRoute(t *testing.T) {
 	}
 }
 
-// leakyContinue answers a continue with secret-like fields beside who was told.
-const leakyContinue = `{"told":[{"session_id":"0a1b2c3d-0000-4000-8000-000000000001","seq":42,
-	"access_token":"sk-ant-oat01-leaked"}],"login":{"refreshToken":"sk-ant-ort01-leaked"},"email":"someone@example.com"}`
+// leakyContinue answers a continue with secret-like fields beside the started workflow.
+const leakyContinue = `{"workflow_id":"fleet-continue-machine:x","sessions":42,
+	"access_token":"sk-ant-oat01-leaked","login":{"refreshToken":"sk-ant-ort01-leaked"},"email":"someone@example.com"}`
 
 func TestContinueRoute(t *testing.T) {
 	var asked []string
@@ -187,13 +187,13 @@ func TestContinueRoute(t *testing.T) {
 	if len(asked) != 1 || asked[0] != `POST /api/v1/internal/crud/fleet/continue {"machine_id":"`+machineID+`"}` {
 		t.Errorf("core saw %v", asked)
 	}
-	if string(body) != `{"told":[{"session_id":"0a1b2c3d-0000-4000-8000-000000000001","seq":42}]}`+"\n" {
+	if string(body) != `{"workflow_id":"fleet-continue-machine:x","sessions":42}`+"\n" {
 		t.Errorf("answer %s", body)
 	}
 	assertNoSecrets(t, body)
 
-	// The route takes a target only: text, a sender or a query never reach core.
-	for _, bad := range []string{`{"all":true,"text":"free text"}`, `{"session_id":"x","sender":"github"}`} {
+	// A sender, an empty text or a query never reach core.
+	for _, bad := range []string{`{"all":true,"text":""}`, `{"session_id":"x","sender":"github"}`} {
 		res, err := http.Post(srv.URL+"/api/continue", "application/json", strings.NewReader(bad))
 		if err != nil || res.StatusCode/100 != 4 {
 			t.Errorf("POST %s: %v %v; want a 4xx", bad, res, err)

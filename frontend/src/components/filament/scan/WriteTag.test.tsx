@@ -123,6 +123,29 @@ describe('WriteTag (#7273)', () => {
     expect(onSettled).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }))
   })
 
+  it('says it cannot check a blank tag for other data, and writes it (#9566)', async () => {
+    render()
+    await listening()
+    stub.tap({ serialNumber: UID, records: [] })
+    const note = await screen.findByRole('region', { name: 'Not checked for other data' })
+    expect(within(note).getByText(/ScadBuddy could not read its raw memory/)).toBeInTheDocument()
+    await readBack(UID)
+    expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
+    // The note stays beside the outcome.
+    expect(screen.getByRole('region', { name: 'Not checked for other data' })).toBeInTheDocument()
+  })
+
+  it('asks before it writes over data the app found outside an NDEF message (#9566)', async () => {
+    render()
+    await listening()
+    stub.tap({ serialNumber: UID, records: [], tag: { tech: 'ndef_formatable', raw_memory: 'data' } })
+    const question = await screen.findByRole('region', { name: 'Write over the tag?' })
+    expect(within(question).getByText("This tag holds data outside an NDEF message, maybe another app's.")).toBeInTheDocument()
+    expect(within(question).getByText(/The backup does not keep this data/)).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Not checked for other data' })).toBeNull()
+    expect(stub.writes).toHaveLength(0)
+  })
+
   it('shows the missing fields the format named', async () => {
     server.use(
       http.post('/api/v1/filament/spools/:id/tag-records', () =>

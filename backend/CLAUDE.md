@@ -261,7 +261,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the tower as the send does, by the file, the template's `print_settings` and
   `AnalysisRequest`'s `prime_tower`, `print_sequence` and `process_overrides` (the run's,
   `api/accepted_fixes.py` `analysis_request`), its "No sparse layers" by the send's own
-  `prime_tower.slice_no_sparse`. The tower is `render/plate.py`
+  `prime_tower.slice_no_sparse`; a one-plate output's tower is sized as the print check
+  sizes it (`tower_check.chosen_tower`: rib wall, width and side scrape too, #9639). The
+  tower is `render/plate.py`
   `tower_footprint` (#6735): Bambu Studio's own estimate from the plate's filaments, the prime
   volume and the height (a rib-wall square, 36 mm for two filaments on the H2C, 65 mm for
   eight), and with `wipe_tower_no_sparse_layers` the slicer's keep-out (about 100 mm on the
@@ -279,9 +281,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   "Move the prime tower" and the agent's `print_output` `move_prime_tower` send. The process and filament presets are not known there, so it takes
   BBL's defaults or largest values (0.2 mm layers, 45 mm³ prime volume).
   It packs with `packing.py` `GAP_MM` (5 mm) and ignores Bambu's by-object clearance, so a
-  by-object plate fails "too close to others" (#6246). A template plate is one object with
-  colour parts (#6245), so by-object slicing does nothing useful on it: render each piece
-  alone and arrange the pieces, which makes each one its own object (#956). The print check
+  by-object plate fails "too close to others" (#6246). A template plate with no
+  `echo(objects = N)` is written as the objects `render/jobs.py` `template_objects` finds
+  (`render/split.py` `group_shells`: connected shells joined within `GAP_MM`, #6245); a plate
+  with a painted or negative part, or past `group_shells`' caps or the default read budget's
+  object count (`core/config.py` `DEFAULT_READ_MAX_OBJECTS`, over the whole file, #9663),
+  stays one object with colour parts, and a template's placed copy in an Arrange layout is one object (#956). The print check
   says so: a by-object print of a plate that is one object of several filaments gets a
   `by-object-one-object` warning with the plate id, never a refusal (`bambuddy/clearance.py`
   `one_object_warnings`, #6781).
@@ -703,6 +708,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `command()` (`frontend/src/api/client.ts`) and the agent's (`agent/src/tools/command.ts`)
   send the
   key, re-send it after an answer that never arrived, and follow a 202.
+  A change to how a result's 3MF is written that makes a cached one wrong raises
+  `render/job_models.py` `PLATE_WRITER` (#9663): `piece_key` takes it (behind
+  `workflows/ctx.py` `PLATE_WRITER_PATCH`), and `reuse_done` skips a job an older one wrote.
   `render_key` coalesces identical *jobs*; `piece_key` dedupes identical *openscad
   renders* across jobs. Never swap them. A third key, `geometry_key`
   (`render/geometry_cache.py`, the `piece_geometry` table), is a mesh model's only: its
@@ -767,7 +775,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   2026-11-20, BambuStudio 02.08.02.61). It keeps its tower unless the target's extruders cannot reach it, it stands on
   its plate's objects' box (#3770), or the print asks for "No sparse layers" and the tower
   is inside that keep-out or rod band of them (#6735, `send.Target.no_sparse_layers`); the tower is judged at the size the slice builds,
-  `tower_footprint` with the file's filaments and rib wall (`towers_within_reach`, in
+  `tower_footprint` with each plate's own filaments (`send.plate_filaments`; every filament the file lists when a plate's cannot be read) and the file's rib wall (`towers_within_reach`, in
   `bambuddy/send.py` `_laid_out_for`). A sliced file, another
   slicer's, or one past the caps (`layout_of` `as_is`) prints as it is. The headless CLI
   draws no plate covers (its GLFW is Wayland-only) and copies the input's (#6170).
@@ -965,8 +973,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   space per catalog, a subtype's per material, filled by a trigger and `set_aliases`; every
   name lookup goes through `find_by_key` or `resolve_or_add`, the type match
   `SpoolTypeStore.match` included, #6706), `types.py`
-  (`effective()`: spool → type → subtype → material, the one resolver; a type links its
-  price-book row by identity, alpha included, and never rewrites a found row; a spool
+  (`effective()`: spool → type → subtype → material, the one resolver; a type's save
+  looks up its price-book row by identity, alpha included, and writes no book row; a spool
   overrides a type's `drying_temp_c` and `drying_hours` as any other value: a spool's
   `drying_defaults` and a `dried` event that leaves them out take the spool's, else the
   type's, else the subtype's, else the material's, #6720, R-6714-18; each type K row has a
@@ -1050,8 +1058,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   keeps it current: a `spool.changed`, `spool_type.changed` or `settings.changed` event
   past its cursor runs the `library` activity `price_book_import` once per batch, while
   the setting `price_book_auto_update` is on. Go's `inventory.Cost` (`internal/costing`)
-  gives each group's cost by `price_book_spool_cost`. A row whose `cost_source` is
-  `manual` keeps its cost (the import under `orders/` below).
+  gives each group's cost, and each priced type identity's (a type query), by
+  `price_book_spool_cost`. A row whose `cost_source` is `manual` keeps its cost (the
+  import under `orders/` below).
   The pull, widened (#6265 Task 9, plan `docs/superpowers/plans/2026-11-18-filament-bb-sync.md`
   Decisions 138-152): the pull reads `spool_rows(include_archived=True)` (on the print worker since #6772). A linked
   spool takes BB's archive and restore, K values (under `pulls(presets)`, a person's rows
@@ -1372,7 +1381,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (#9063) while the stored setting `fleet_capture_logins` is on, bound to that machine by a row of
   `fleet_login_machines` (migrations `20261130T0336Z_fleet_login_machines.sql` and
   `20261201T0725Z_fleet_login_machines_organization.sql`: one per machine, account and
-  organization). A person forgets a
+  organization). Core's retention (#9617) deletes old ended sessions' uploads by the stored
+  settings `fleet_uploads_max_age_days` and `fleet_uploads_max_total_bytes` (`null` is the default,
+  0 no limit; Python keeps only the settings, test `tests/api/test_settings.py`) and records each
+  in `fleet_swept_sessions` (migration `20261203T2312Z_fleet_swept_sessions.sql`;
+  `tools/go/core/README.md` "Retention (#9617)"). A person forgets a
   machine with core's `DELETE /api/v1/fleet/machines/{machine_id}` (#8450); the stored setting
   `fleet_forget_any_machine` (off by default) lets every person forget any machine. A person asks
   a machine's fleetd to check its logins again with core's `POST
@@ -2022,7 +2035,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   TTL needs another plan; never edit a merged migration. The agent: `src/activity/kinds.ts` (its kinds) and `tools/activity.ts`
   (`activity_list`, `activity_get`, `activity_watch`), the tier boundary: a caller without
   `outward` sees only its own principal's. Frontend: `pages/ActivityPage.tsx`,
-  `components/activity/` (table, filters, drawer, `ActivityBell`) and
+  `components/activity/` (table, query box and time range picker, drawer and its `renderers/`, `ActivityBell`) and
   `mocks/features/activity.ts`.
 - `backend/scadbuddy/inventory/` — the item core (#7067, spec
   `docs/superpowers/specs/2026-11-21-inventory-and-purchasing-design.md` §6.4-6.6; page
@@ -2109,8 +2122,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `agent/src/tools/orders.ts` (`read` lists and gets, `write` records the shop keeps,
   `outward` what commits it to the customer: accept, a quote's acceptance, fulfil, ship,
   close, cancel, a deposit, shipping without full payment). Frontend: `pages/OrdersPage.tsx`, `OrderPage.tsx`, `CustomersPage.tsx`,
-  `CustomerPage.tsx` over `components/records/` (`DataTable`, `FilterBar`, `RecordDrawer`,
-  extracted from the Activity components, which wrap them) and `components/orders/`; the
+  `CustomerPage.tsx` over `components/records/` (`DataTable`, `RecordDrawer`, extracted from
+  the Activity components, which wrap them), `components/search/` (`ListSearch`, the query box,
+  #9487) and `components/orders/`; the
   Customize page's "Add to order…" and an output's "Order this" (`AddToOrderDialog`); mocks
   `src/mocks/features/orders/`; `lib/ordersQuery.ts` keeps the list's filters in the URL.
   Phase 4, flows (#4252): `builtin_flow.py` is the built-in `order-fulfilment` flow (its
@@ -2772,7 +2786,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   true); a group is the spools' effective names and `#RRGGBBAA` (#6316: an opaque and a
   translucent spool of one hue are two records), its `spool_ids` are spool numbers, and Go's
   `inventory.Cost` prices it (`InventoryCore.costs`, #9301), unless a person set the
-  record's cost (`filaments.cost_source` `manual`). `GET /filament/inventory` and
+  record's cost (`filaments.cost_source` `manual`). Its type pass (`spool_import.py`
+  `_type_pass`) links every unarchived spool type to its identity's record and makes or
+  prices a record that only priced types hold (a type's save writes no record).
+  `GET /filament/inventory` and
   `GET /filament/spools/{spool_id}/summary` (`api/filament.py`, `filament/inventory.py`
   `view`, `summary`) replace the removed `/farm/inventory` and `/farm/spools/{id}/summary`;
   they, and an item print's fill on the Bambuddy path, place a spool by the tray a
@@ -2793,7 +2810,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `alpha` 0), beside `alpha`, `extra_colours` (at most 8 stops) and `effect` (Bambuddy's
   `effect_type` set), all on `Filament` and the storefront's `PublicFilament`. The
   identity index holds `alpha` too (#6261, `20261115T0154Z_filaments_identity_alpha.sql`):
-  a spool type's book row (`filament/types.py` `_link_price_book`) is one per alpha.
+  a spool type's book row (`orders/spool_import.py` `_type_pass`) is one per alpha.
   `colour_source` is `import` or `manual`: a look sent by a person that differs from the
   record's makes it `manual`, and the import never sets a `manual` record's look;
   `colour_source: "import"` in a PATCH hands it back; the editor's "Use spool colour"

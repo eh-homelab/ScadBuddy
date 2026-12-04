@@ -2,8 +2,10 @@
 
 import threading
 import time
+from datetime import UTC, datetime
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from psycopg import Connection, errors, sql
 
 from scadbuddy.activity import index as activity_index
@@ -20,6 +22,7 @@ from scadbuddy.core.events import (
 from scadbuddy.core.metrics import Metrics
 from scadbuddy.core.pg_events import PgNotifyEventBus
 from scadbuddy.core.pg_listener import PgListener
+from scadbuddy.core.tracing import current_traceparent, span
 from tests.conftest import PgPool
 
 
@@ -156,6 +159,57 @@ async def test_upsert_with_attribution_publishes_principal(pg_pool: PgPool) -> N
     got = await index.get("render:j4")
     assert got is not None and got.principal == "browser"
     assert [getattr(e, "principal", None) for e in events.published] == ["browser"]
+
+
+@pytest.mark.requires_postgres
+async def test_a_row_keeps_the_trace_of_its_first_write(
+    pg_pool: PgPool, spans: InMemorySpanExporter
+) -> None:
+    """#9489: a row whose source names no trace takes the writer's span, and a later write
+    in another trace (an operation's end, on a worker) leaves it."""
+    index = ActivityIndex(pg_pool, events=None)
+    with span("submit"), pg_pool.connection() as conn:
+        submitted = current_traceparent()
+        assert submitted is not None
+        index.upsert_in(conn, row(id="operation:o1", source="operations", source_id="o1"))
+    with span("finish"), pg_pool.connection() as conn:
+        index.upsert_in(
+            conn,
+            row(id="operation:o1", source="operations", source_id="o1", status="succeeded"),
+        )
+    got = await index.get("operation:o1")
+    assert got is not None and got.status == "succeeded"
+    assert got.traceparent == submitted
+
+
+@pytest.mark.requires_postgres
+async def test_a_row_without_a_span_or_a_source_trace_has_none(pg_pool: PgPool) -> None:
+    index = ActivityIndex(pg_pool, events=None)
+    with pg_pool.connection() as conn:
+        index.upsert_in(conn, row(id="operation:o2", source="operations", source_id="o2"))
+    got = await index.get("operation:o2")
+    assert got is not None and got.traceparent is None
+
+
+@pytest.mark.requires_postgres
+async def test_a_restore_takes_no_trace_from_the_sweep(
+    pg_pool: PgPool, spans: InMemorySpanExporter
+) -> None:
+    """The repair's span is the sweep's, not the source's submit."""
+    index = ActivityIndex(pg_pool, events=None)
+    with span("sweep"), pg_pool.connection() as conn:
+        index.upsert_in(
+            conn,
+            row(
+                id="operation:o3",
+                source="operations",
+                source_id="o3",
+                created_at=datetime.now(UTC),
+            ),
+            restore=True,
+        )
+    got = await index.get("operation:o3")
+    assert got is not None and got.traceparent is None
 
 
 @pytest.mark.requires_postgres

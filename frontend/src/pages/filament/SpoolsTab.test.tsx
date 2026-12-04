@@ -4,8 +4,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { L, spoolId } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { entityMock, seedEntityProperties } from '../../mocks/features/entities'
+import { useLocation } from 'react-router'
+import { addToQueryBox } from '../../test/queryBox'
 import { renderPage } from '../../test/utils'
 import { SpoolsTab } from './SpoolsTab'
+
+function Where() {
+  return <output data-testid="where">{useLocation().search}</output>
+}
 
 function render(route = '/filament/spools') {
   return renderPage(<SpoolsTab />, { route })
@@ -13,12 +19,15 @@ function render(route = '/filament/spools') {
 
 const table = () => screen.findByRole('table', { name: 'Spools' })
 const spoolRows = (body: HTMLElement) => within(body).getAllByRole('row').filter((row) => row.dataset.spool)
+const searchBox = () => screen.getByRole('combobox', { name: 'Search spools' })
 
 describe('the Spools tab', () => {
-  it('lists the spools in one place by its id, and names the place on its chip (#6869)', async () => {
+  it('lists the spools in one place by its id, and names the place by its path in the box (#6869)', async () => {
     const { user } = render(`/filament/spools?place=${L.SHELF_A}`)
     await waitFor(async () => expect(spoolRows(await table()).map((row) => row.dataset.spool)).toEqual(['1', '3']))
-    await user.click(await screen.findByRole('button', { name: 'Clear filter Location: Workshop / Shelf A' }))
+    const box = searchBox()
+    await waitFor(() => expect(box).toHaveValue('place:"Workshop / Shelf A"'))
+    await user.clear(box)
     await waitFor(async () => expect(spoolRows(await table()).length).toBe(11))
   })
 
@@ -107,45 +116,46 @@ describe('the Spools tab', () => {
     await waitFor(async () => expect(spoolRows(await table()).map((row) => row.dataset.spool)).toEqual(['6', '7']))
   })
 
-  it('filters by insert type from the Filter menu', async () => {
+  it('filters by insert type with the insert key', async () => {
     const { user } = render()
     await table()
-    await user.click(screen.getByRole('button', { name: /Filter/ }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Insert type' }))
-    const cardboard = await screen.findByRole('menuitemradio', { name: 'Cardboard spool' })
-    cardboard.focus()
-    await user.keyboard('{Enter}')
-    expect(await screen.findByRole('button', { name: 'Clear filter Insert: Cardboard spool' })).toBeInTheDocument()
+    await addToQueryBox(user, 'Search spools', 'insert:')
+    await user.click(await screen.findByRole('option', { name: 'Cardboard spool' }))
+    expect(searchBox()).toHaveValue('insert:"Cardboard spool" ')
+    await waitFor(async () => expect(spoolRows(await table()).length).toBeLessThan(11))
     const rows = spoolRows(await table())
     expect(rows.length).toBeGreaterThan(0)
     expect(rows.length).toBeLessThan(11)
   })
 
-  it('checks the radio of a URL filter that differs in case from the list name', async () => {
-    const { user } = render('/filament/spools?material=petg')
-    await table()
-    await user.click(screen.getByRole('button', { name: /Filter/ }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Material' }))
-    expect(await screen.findByRole('menuitemradio', { name: 'PETG' })).toHaveAttribute('aria-checked', 'true')
+  it('keeps a URL filter that differs in case from the list name, and matches in any case', async () => {
+    render('/filament/spools?material=petg')
+    expect(searchBox()).toHaveValue('material:petg')
+    await waitFor(async () => expect(spoolRows(await table()).length).toBeLessThan(11))
+    expect(spoolRows(await table()).length).toBeGreaterThan(0)
   })
 
-  it('filters by material, and by use, from the Filter menu; the URL keeps the state', async () => {
-    const { user } = render()
+  it('filters by material, and by use with is: and not:; the URL keeps the state', async () => {
+    const { user } = renderPage(
+      <>
+        <SpoolsTab />
+        <Where />
+      </>,
+      { route: '/filament/spools' },
+    )
     await table()
-    await user.click(screen.getByRole('button', { name: /Filter/ }))
-    await user.click(await screen.findByRole('menuitem', { name: 'Material' }))
-    const petg = await screen.findByRole('menuitemradio', { name: 'PETG' })
-    // A sub-menu's item takes the keyboard here: jsdom's pointer grace area closes it on a click.
-    petg.focus()
-    await user.keyboard('{Enter}')
-    expect(await screen.findByRole('button', { name: 'Clear filter Material: PETG' })).toBeInTheDocument()
+    await addToQueryBox(user, 'Search spools', 'material:')
+    await user.click(await screen.findByRole('option', { name: 'PETG' }))
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('?material=PETG'))
     const rows = spoolRows(await table())
     expect(rows.length).toBeGreaterThan(0)
     expect(rows.length).toBeLessThan(11)
-    await user.click(screen.getByRole('button', { name: 'Clear filter Material: PETG' }))
-    await user.click(screen.getByRole('button', { name: /Filter/ }))
-    await user.click(await screen.findByRole('menuitemradio', { name: /^Used/ }))
-    expect(await screen.findByRole('button', { name: 'Clear filter Used' })).toBeInTheDocument()
+    await user.clear(searchBox())
+    await addToQueryBox(user, 'Search spools', 'is:')
+    await user.click(await screen.findByRole('option', { name: /^Used/ }))
+    expect(screen.getByTestId('where')).toHaveTextContent('?used=true')
+    await addToQueryBox(user, 'Search spools', 'not:loaded')
+    expect(screen.getByTestId('where')).toHaveTextContent('?used=true&loaded=false')
   })
 
   it('shows the grams every plate used in the Consumed tile (#6269): 140 g by the one plate rule', async () => {
@@ -208,7 +218,7 @@ describe('the Spools tab', () => {
     const two = rows.find((row) => row.dataset.spool === '2')!
     expect(within(two).getByText('Missing required: lot_number')).toBeVisible()
     expect(within(one).queryByText(/Missing required/)).toBeNull()
-    await user.click(screen.getByRole('checkbox', { name: 'Only incomplete' }))
+    await addToQueryBox(user, 'Search spools', 'is:incomplete')
     await waitFor(async () => expect(spoolRows(await table()).map((row) => row.dataset.spool)).not.toContain('1'))
     expect(spoolRows(await table()).length).toBe(rows.length - 1)
   })

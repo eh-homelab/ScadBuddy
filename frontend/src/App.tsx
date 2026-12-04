@@ -16,6 +16,7 @@ import { MovedPurchasing, MovedPurchasingTab } from './pages/inventory/purchasin
 // change inside `startTransition` (react-router 8, unless `useTransitions={false}`), so
 // React keeps the old page up until the next one's chunk is in. `lazyRetry`, not `lazy`:
 // a chunk that failed is imported again on the next visit (#3241).
+const AuditLogPage = lazyRetry(async () => ({ default: (await import('./pages/AuditLogPage')).AuditLogPage }))
 const CodePage = lazyRetry(async () => ({ default: (await import('./pages/CodePage')).CodePage }))
 const CustomerPage = lazyRetry(async () => ({ default: (await import('./pages/CustomerPage')).CustomerPage }))
 const CustomersPage = lazyRetry(async () => ({ default: (await import('./pages/CustomersPage')).CustomersPage }))
@@ -192,6 +193,11 @@ export function App() {
         <Route path="workflows/flows/:id" element={<FlowPage />} />
         <Route path="workflows/runs/:id" element={<WorkflowRunPage />} />
         <Route path="activity" element={<ActivityPage />} />
+        <Route path="activity/audit" element={<AuditLogPage />} />
+        {/* The audit log and the hotend usage left Settings; their old addresses redirect. */}
+        <Route path="settings/audits" element={<Navigate to="/activity/audit" replace />} />
+        <Route path="settings/access/audit-log" element={<Navigate to="/activity/audit" replace />} />
+        <Route path="settings/printers/hotend-usage" element={<Navigate to="/printers#hotend-usage" replace />} />
         <Route path="settings/*" element={<SettingsPage />} />
         {UiGalleryPage && <Route path="ui-gallery" element={<UiGalleryPage />} />}
         <Route path="*" element={<Navigate to="/" replace />} />

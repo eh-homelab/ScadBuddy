@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 
 namespace ScadBuddy;
@@ -287,6 +288,58 @@ public static class NfcVMemory
 			? null
 			: "The tag's last weight write did not end. Tap the tag again so the app can settle it, then try again. Nothing was written.";
 
+	/// <summary>
+	/// True when a tap settles an NFC-V tag's kept journal (<c>NfcVTag.Settle</c>) as it arrives
+	/// (#9589): a tap that goes to a device call (<paramref name="toCall"/>) or to the page's pending
+	/// write (<paramref name="toPendingWrite"/>). A device call can turn a tap away without a read,
+	/// and a pending write reads nothing first, so the tap settles before either takes it. A tap that
+	/// goes to the page's scan is read at once, and settles in that read (<c>NfcBridge.ReadTagFor</c>).
+	/// <see cref="TapSettles{TTap}"/> keeps each tap to one settle.
+	/// </summary>
+	public static bool SettlesAtTap(bool toCall, bool toPendingWrite) => toCall || toPendingWrite;
+
 	/// <summary>The Preferences key of a UID's journal.</summary>
 	public static string JournalKey(string uidHex) => "scadbuddy.nfcv.journal." + Hex(uidHex).ToUpperInvariant();
+}
+
+/// <summary>
+/// What the settle of an NFC-V tag's kept journal found at a tap (#9589). <see cref="Outcome"/> is
+/// null when the tag had no journal. <see cref="Failed"/> is true when the settle threw.
+/// </summary>
+public sealed record TapSettle(JournalOutcome? Outcome, bool Failed)
+{
+	/// <summary>
+	/// True when the tag can hold other bytes than Android read when it found the tag: the settle
+	/// wrote blocks back, or stopped before it knew. A read then does not take the cached NDEF message.
+	/// </summary>
+	public bool CacheStale => Failed || Outcome is JournalOutcome.Torn or JournalOutcome.StillTorn or JournalOutcome.Unread;
+}
+
+/// <summary>
+/// One settle of an NFC-V tag's kept journal per tap (#9589). A tap is the object Android gives
+/// for one discovery of a tag (<c>Tag</c>, a new one at each discovery). The first
+/// <see cref="Once"/> for a tap runs the settle and keeps what it found. Each later one for that
+/// tap answers the kept settle and does not settle again. So the settle at the tap
+/// (<see cref="NfcVMemory.SettlesAtTap"/>) and the reads of that tap (<c>NfcBridge.ReadTagFor</c>,
+/// a write's read-back of the same tap included) settle the tag once. A kept settle goes when its
+/// tap is collected.
+/// </summary>
+public sealed class TapSettles<TTap> where TTap : class
+{
+	readonly ConditionalWeakTable<TTap, Lazy<TapSettle>> settled = new();
+
+	/// <summary>
+	/// The settle of <paramref name="tap"/>: the kept one, else the one <paramref name="settle"/> runs now.
+	/// The table finds a tap's entry without a wait; the settle runs in that entry's own
+	/// <see cref="Lazy{T}"/>, so one tap settles once and two taps never wait on each other. A settle
+	/// that throws is kept as a failed settle, so a tap never settles twice.
+	/// </summary>
+	public TapSettle Once(TTap tap, Func<TapSettle> settle) =>
+		settled.GetValue(tap, _ => new Lazy<TapSettle>(() => Run(settle), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+
+	static TapSettle Run(Func<TapSettle> settle)
+	{
+		try { return settle(); }
+		catch (Exception) { return new TapSettle(null, Failed: true); }
+	}
 }

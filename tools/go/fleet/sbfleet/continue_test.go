@@ -9,14 +9,17 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetchat"
 )
 
-// Continue posts the target alone to core's POST …/crud/fleet/continue and reads who was told.
+// Continue posts the target, with its text and its seen_since in UTC when set, to core's POST …/crud/fleet/continue and reads the started
+// workflow and its count.
 func TestContinue(t *testing.T) {
-	r, f := newRegistry(t, 200, `{"told":[{"session_id":"`+sid+`","seq":42}]}`)
+	r, f := newRegistry(t, 200, `{"workflow_id":"fleet-continue-all","sessions":42}`)
 	c := ChatContinue(r)
 	for target, want := range map[fleetchat.ContinueTarget]string{
-		{All: true}:             `{"all":true}`,
-		{MachineID: rotMachine}: `{"machine_id":"` + rotMachine + `"}`,
-		{SessionID: sid}:        `{"session_id":"` + sid + `"}`,
+		{All: true}:                      `{"all":true}`,
+		{MachineID: rotMachine}:          `{"machine_id":"` + rotMachine + `"}`,
+		{SessionID: sid}:                 `{"session_id":"` + sid + `"}`,
+		{SessionID: sid, Text: "Go on."}: `{"session_id":"` + sid + `","text":"Go on."}`,
+		{All: true, SeenSince: time.Date(2026, 12, 1, 10, 0, 0, 0, time.FixedZone("x", 3600))}: `{"all":true,"seen_since":"2026-12-01T09:00:00Z"}`,
 	} {
 		told, err := c.Continue(context.Background(), target)
 		if err != nil {
@@ -26,7 +29,7 @@ func TestContinue(t *testing.T) {
 		if got.Method != "POST" || got.Path != base+"/continue" || got.Auth != "Bearer tok" || got.Body != want {
 			t.Errorf("core saw %+v; want body %s", got, want)
 		}
-		if len(told) != 1 || told[0].SessionID != sid || told[0].Seq != 42 {
+		if told.WorkflowID != "fleet-continue-all" || told.Sessions != 42 {
 			t.Errorf("told %+v", told)
 		}
 	}

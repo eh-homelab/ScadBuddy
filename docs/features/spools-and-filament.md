@@ -20,7 +20,7 @@ The **Filament** section is ScadBuddy's own filament inventory. It covers:
 
 The print dialog picks from these spools (ScadBuddy's own, "SB" spools). Tray changes and
 finished prints are recorded against them. The inventory can sync with Bambuddy's in
-either direction. A new spool type with a 3dfilamentprofiles.com id can have its slicer
+either direction (Settings › Bambuddy › Filament sync). A new spool type with a 3dfilamentprofiles.com id can have its slicer
 presets fetched per printer model and nozzle. Filament profiles (#717) bundle print
 settings for a filament. The design is the
 [filament-management spec](../superpowers/specs/2026-11-14-filament-management-design.md).
@@ -68,6 +68,23 @@ print dialog's remembered choices starts none.
   `PATCH /api/v1/orders/price-book/filaments/{id}`, or call the assistant's `price_book_set`
   tool with `filament` holding the row's `filament_id` and `cost_source: "import"`. The
   import report says "cost kept ..., as set by hand" for each row it held (`kept_manual`).
+- **Spool types** (#9301). A type's `filament_id` names the price book row of its
+  identity: its material, subtype and brand names, its colour and its alpha. Saving a type
+  writes no row; a save that sets its cost or identity looks the row up, and `filament_id`
+  is null when the book has none. The import links every unarchived type, with a cost or
+  not, to its identity's row. A type with a cost above 0 whose identity has no row gets one
+  from the import, with the type's colour name, colour, alpha, stops and effect (its colour
+  stays the type's: `colour_source` `manual`). A row that only such types hold (no spools
+  matched it in the import) takes Go's cost for them: the plain average of their costs
+  (`average`) or the highest-numbered type's (`newest`), else `filament_default_cost_per_kg`
+  (`tools/go/core/internal/costing`, a type query). A row that spools matched is priced by
+  its spools. A type with no cost gets no row. The import report lists a row it made or
+  priced for types with their `type_ids` and no `spool_ids`
+  (`backend/scadbuddy/orders/spool_import.py` `_type_pass`).
+- **What waits for the next import.** A type's insert, and a change of its cost, material,
+  subtype, brand or colour, start an import. Archiving or restoring a type, or changing only
+  its colour name, stops or effect, start none: the book follows at the next import. An
+  archived type keeps the row it names.
 - **Rows from before the import was automatic.** The migration that added `cost_source`
   marks a row `manual` when no import ever linked it to spools (no `spool_colour` and no
   `spool_ids`). It marks every other row `import`.
@@ -185,7 +202,7 @@ fill read none. Bambuddy's presets come in three ways only, each reading `GET
 while `filament_sync.presets` is `bb_to_sb` or `two_way` (a binding that names a Bambuddy
 local preset is moved to a ScadBuddy preset made from it, and a preset made in Bambuddy
 takes a new version when Bambuddy edits it); the one-time import, whatever the direction
-(`POST /filament/presets/bambuddy-import`, Settings › Filament's "Import presets
+(`POST /filament/presets/bambuddy-import`, Settings › Bambuddy › Imports' "Import presets
 from Bambuddy now", agent `filament_bambuddy_presets_import`); and the API's start, which
 adopts every binding that still names a Bambuddy local id (`adopt_at_start`), unless the
 links are another Bambuddy's. A binding left naming one is an error the print dialog shows
@@ -778,6 +795,43 @@ place of another kind, or with another capacity, keeps capacity as a number only
 place, so its label is the place label, `L-<n>`; the row of every place on the Locations tab
 has a "Print label" link to it (`frontend/src/components/filament/LocationTree.tsx`).
 
+### Filter the Locations list and print many place labels (#9828)
+
+The Locations tab filters its loaded tree in the browser, as the Spools tab filters its list
+(`frontend/src/components/filament/locationsQuery.ts`). The filters are in the URL (`q`,
+`kind`, `inside`, `printer`, `status`), so a reload or a shared link keeps them. The query box
+takes free text and `key:value` words:
+
+- Free text: each word must match the name, the label (`identifier`) or the whole code
+  (`L-12`).
+- `kind:<name>`: the places of that kind.
+- `inside:<path>`: the places below that place, at any depth.
+- `is:printer` shows only a printer's places; `not:printer` hides them.
+
+The Status buttons (Active, Archived, All) choose the archived places, as on the Spools tab.
+A parent that the filters hide stays in the tree, greyed and with no checkbox, so each match
+keeps its path.
+
+Each shown place has a checkbox. "Select all shown" picks or drops the shown places only. The
+selection stays when the filters change, so a person can pick from several filters in turn.
+The bar above the tree (`PlaceLabelsBar.tsx`) counts the picked places and links "Print labels"
+to the labels page with `?locations=<id>,<id>`, in the tree's order. The labels page draws at
+most `MAX_LABELS` labels; past it, the bar links the first that many and says how many stay
+selected.
+
+The selection is kept for the browser tab in `sessionStorage`, as ids only
+(`frontend/src/components/filament/placeSelection.ts`). Following "Print labels" takes the
+linked places out of it, so the labels page's "Locations" link, or the browser's Back,
+shows only the rest still picked. "Clear selection" empties it. Where the browser blocks
+storage, the selection holds only while the tab shows the Locations list. A Ctrl, Meta, Shift,
+Alt or middle click on "Print labels" leaves the selection as it is, because the list stays open
+in this tab. Once the list has loaded the archived places too (status Archived or All), a kept id
+of a place that no longer exists leaves the selection.
+
+The Locations tab's links to the labels page pass the list's query in the history state, and
+the labels page's "Locations" link returns to the list with the same filters. A direct visit to
+the labels page links to the whole list.
+
 A spool's home is the last dry box it sat in (#7167). When a spool that went into its tray
 from a place that is a live dry box now comes out of the tray, capture puts it in no place,
 makes that box its home and sets `home_asked_at`: ScadBuddy never assumes which spool goes into
@@ -846,8 +900,8 @@ no fit; every cause waits for the history to load. Design: the same spec, §5.6.
 phone's own NFC reader, through Web NFC
 (spec `docs/superpowers/specs/2026-11-23-web-nfc-tags-design.md`; the Scan mode's plan
 `docs/superpowers/plans/2026-11-25-scan-mode.md`). It works only in Chrome on
-Android, in its own tab: Web NFC refuses a frame, so inside Bambuddy the page shows its address
-to open. A tap posts the tag's UID and records to `POST /filament/tags/reads`, which opens
+Android, in its own tab: Web NFC refuses a frame, so inside Bambuddy the page's "Help" shows its
+address to open. A tap posts the tag's UID and records to `POST /filament/tags/reads`, which opens
 what the tag names, in this order: the spool that holds the tag (`next` `open_spool`; the
 binding wins over anything the records say); else the thing a typed code in the records names,
 a `url` record whose path ends `/x/<code>` (a printed label) or a `text` record such as `L-12`
@@ -883,13 +937,29 @@ so use an NTAG215 or NTAG216, as the OpenSpool README asks. A phone reads a Bamb
 the same tag as `7E7482BB00000100`, so ScadBuddy stores every 4-byte UID in the AMS's form
 (`spools/models.py` `clean_tag_uid`, #8042; all 38 Bambu tags on prod end `00000100`, read
 2026-11-26), and a phone's scan of a Bambu spool opens it. A 4-byte tag that is not a Bambu
-tag (typed in, or another maker's) is stored and shown in that longer form too. The switch "Open what I scan at once" (remembered on the phone, localStorage
-`scadbuddy.scan.openAtOnce`) opens the thing's page on each such read, and the page then starts
-scanning by itself when it opens. A read that names a spool or a place (a tag or a photo of a
-label) first asks `GET /tasks?code=<code>`. When an open task waits for that code, the page
-opens `/x/<code>`, which shows the task first; this does not need the switch (#8550,
-`frontend/src/lib/waitingTask.ts`). When no task waits, or the read of the tasks fails, the page
-acts as it did before.
+tag (typed in, or another maker's) is stored and shown in that longer form too.
+
+Every way the page reads (Web NFC, the camera or a photo, and a paired phone's tag read or code
+scan) goes on the same way (#9825, `frontend/src/components/filament/scan/scanRouter.ts` over
+`frontend/src/lib/scanOutcome.ts`). A read that names a spool or a place first asks
+`GET /tasks?code=<code>`. When an open task waits for that code, the page opens `/x/<code>`,
+which shows the task first, as a label's QR does; this does not need the switch (#8550,
+`frontend/src/lib/waitingTask.ts`). Else the switch "Open what I scan at once" (remembered on
+the phone, localStorage `scadbuddy.scan.openAtOnce`) opens `/x/<code>`, which offers the flows
+whose inputs take the thing, or opens the thing's page when no flow does (#9833,
+[flows](flows.md#a-scan-offers-flows)); with the switch
+off the read shows on the page (a failed read of the tasks counts as no task waiting): the thing's card with
+"Open" and those flows, a new tag's card (its candidates, "Create a spool from this tag" and "Bind to a
+spool"), or a code that names nothing, with a spool search or "make the spool by hand". Only the
+newest read, of any way, opens a page. With the switch on, the page also starts the Web NFC scan
+by itself when it opens.
+
+The page puts one way first (`ScanPage.tsx` `primaryWay`): in the ScadBuddy app its own reader;
+else a paired phone that core can call; else Web NFC in Chrome on Android; else the camera or a
+photo. The other ways are under "Other ways to scan", and the Web NFC set-up (open the page in
+Chrome on Android, turn NFC on) is under "Help". The phone block names offline phones that
+share a name once, the one seen last, and links the older pairings to the Devices page, where
+they are revoked.
 
 While the "Scan code" camera is on, each tap also takes a photo and the phone's place (#8271,
 `frontend/src/components/filament/scan/scanCamera.ts` `scanOfRead`). Both depend on the camera:
@@ -932,8 +1002,13 @@ the page can write back.
 Every tag write is read back; a write of new data is also guarded (#8068; plan
 `docs/superpowers/plans/2026-12-02-tag-write-guard.md`). Before a write of new data (a spool's
 "Write tag", a place's tag, an agent's write), the write guard looks at what the tag holds. A
-blank tag (no record, or only empty records), and a tag that holds exactly the records to
-write, are written at once. Otherwise the page reads the tag as it is (`POST
+tag that holds exactly the records to write is written at once. A tag that reads as blank (no
+record, or only empty records) can still hold another app's data outside an NDEF message, and
+the write erases it (#9566). The ScadBuddy app reads the raw memory of such a tag (NTAG and
+Ultralight pages, NFC-V blocks; `app/ScadBuddy/TagMemory.cs`): when it holds other data, the
+page and the app's call screen ask first, and say that the backup, which holds records only,
+does not keep it. A browser's Web NFC cannot read raw memory, so there the page writes the tag
+and says that it could not check it for other data ("Not checked for other data"). Otherwise the page reads the tag as it is (`POST
 /filament/tags/reads` with `tap: false`, so no scan history row; a tag with an OpenPrintTag record is not read) and asks the person when the
 tag holds OpenPrintTag data, another spool's record (a spool record of another spool, or of
 no spool), or data in another format (a code of another thing, or any other record). On a tag
@@ -950,7 +1025,8 @@ person's paired phone when its app is in front and lists `nfc.read` or `nfc.writ
 tool makes a device call (core's `/api/v1/devices` routes), records the read as the page records
 its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`. A
 write there waits for a person's approval of core's pending action first, and the app backs the
-tag up and reads it back. The approval does not show what the tag holds, so the app guards the
+tag up and reads it back. A later tap of the same tag with the same records uses that backup
+again, so the taps while the screen asks upload no more dumps (`DeviceProtocol.cs` `WriteBackup`). The approval does not show what the tag holds, so the app guards the
 write too: core sends records only, so a tag that holds any record but an empty one, other than
 the records to write, is written only after the person presses "Write over it" on the phone's
 call screen and then taps that same tag again while it holds the same records. A second tap
@@ -960,7 +1036,8 @@ and nothing is written (`DeviceProtocol.cs` `OverwriteConsent`). A call that end
 over it" with no later tap of that tag fails `overwrite_not_tapped`, and nothing is written. On the page, an agent's job asks
 the same question as "Write tag", and a "Keep the tag" ends the job with that sentence as its
 error. While the question is open, the job's records are hidden, so the agent's text cannot sit
-beside it, and the job is not yet written: at 0:00 the page ends it with nothing written. With
+beside it, and the job is not yet written: at 0:00 the page ends it with nothing written, also
+when the tag answers again as the time runs out. With
 no such phone, the tool queues an NFC job: the page shows the job
 and its records, and nothing runs until a person arms it and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
 (`ARM_SECONDS`) for the tap. Once the page has backed the tag up for a write (`write_begun`), the
@@ -995,6 +1072,39 @@ When a block of the journal does not read at a tap, the phone puts nothing back,
 keeps the journal for the tap after.
 The write is not in the tag's history.
 
+### Tag scans in an assistant message (#7905)
+
+A person attaches tag scans to a message in the assistant panel (plan
+`docs/superpowers/plans/2026-12-02-assistant-tag-scan-attachment.md`). The composer's "Scan"
+button (`frontend/src/components/assistant/TagScanPicker.tsx`) opens a list of the sources the
+page can use now:
+
+- "Read with {phone name}": a paired phone that core says is `callable` and that lists
+  `nfc.read`. The phone reads the tag (`DeviceCall`), and the read goes to
+  `POST /filament/tags/reads` with its `read_id`.
+- "Read with this phone": Web NFC on this page, the ScadBuddy app's MIFARE blocks included
+  (`postTap`). The tap goes to `POST /filament/tags/reads`.
+- "From an AMS slot": a printer's AMS slots whose report has a tag. A printer with no LAN link
+  shows "Not linked over the LAN". A pick records the slot's tag as a read,
+  `POST /filament/tags/reads/slot` (core's `slot.go`), from the printer's latest report.
+
+With no phone and no Web NFC, the list says how to get a source and offers "Pair a phone"
+(`AddDevice`) where core serves the devices routes. When the devices read fails, it says "Could
+not read your phones." and offers no pairing. A slot whose tag ScadBuddy has no row for (core's
+`tag_not_found`) says "ScadBuddy does not know this slot's tag yet. Read it with a phone first,
+or add its spool." Escape, or closing the list, stops the read that runs: the phone's call is
+cancelled and the NFC scan stops.
+
+A scan is a ref to a recorded read, `{kind: 'tag_read', id}`, and the id is core's: the
+`tag_read_id` of the tag decoder's answer, or the `id` of the slot read. An answer with no
+`tag_read_id` adds nothing and says "ScadBuddy read the tag but kept no record of the scan. Try
+again." The composer shows each scan as a chip (`TagScanChip`) and
+keeps one scan per tag: a later scan of the same read, or of a tag already attached (each scan
+records a new read), is dropped with the note "This tag is already attached." It holds at most `TAG_SCANS_MAX` (`frontend/src/agent/chat/protocol.ts`); a scan past that is dropped with the note "This message holds the most scans it can." A message needs words
+to go with its scans. A message that did not go (the panel's `useAgentChat` `send` answers
+false) keeps its words, images and scans in the composer. The message sends them as `tagScans`, and the model reads them with the
+tool `filament_tag_reads` (`read_ids`), as untrusted data.
+
 ### A spool draft from a photo of its label (#8069)
 
 The person shows the assistant a photo of a spool's label (plan
@@ -1012,7 +1122,10 @@ decodes the photo, records it as a scan (source `file`), and resolves each code.
 fills the label in place of the text the assistant read; a URL is answered as it is; a ScadBuddy
 code that names a spool answers `existing`. Each name is matched to the catalog with a fuzzy match,
 and a spool type of the matched material, brand and subtype is found by its colour. The answer
-shows each match with its score and the other rows to choose from.
+shows each match with its score and the other rows to choose from. When the label fits more than
+one spool type equally, the type match is not exact and lists the other types; the tool's
+description tells the assistant to show them. A second draft of the same photo by the same person
+soon after the first answers the same scan, so a retry records no second scan (#9511).
 
 Nothing makes the spool until the person says yes. The tool's description tells the assistant to
 show the draft, ask the person, and only then call `filament_spool_upsert` with the draft as its
@@ -1099,7 +1212,10 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   its brand, material and subtype (`brand_name`, `material_name`, `subtype_name`) in place
   of their ids; a name the catalog lacks is added, unchecked, in the type's transaction, so
   a refused type adds no row (#8228). The price book's "Make a type" sends the names
-  (`frontend/src/components/filament/makeType.ts`). Reads carry
+  (`frontend/src/components/filament/makeType.ts`); the new type has the row's identity, so
+  its `filament_id` names that row. Linking an existing type sets only its cost: when the
+  type's identity is not the row's, the answer's `filament_id` names the type's own row, or
+  is null until the price book import adds it (#9301). Reads carry
   `missing_properties` and `invalid_properties` (keys only); an archived row is never
   marked. `PATCH /entities/{ref}/properties` refuses removing or emptying a required key
   that has a value (`backend/scadbuddy/entities/required.py`). Items and item kinds follow
@@ -1108,7 +1224,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   many live rows lack the key. The spool, type and catalog forms show the defined keys as
   fields, required ones first and marked. A refused save marks each missing or ill-fitting
   field and says "Fill the required properties first". The Spools, Types and catalog lists
-  mark an incomplete row and filter to them ("Incomplete"). "Create type from this spool",
+  mark an incomplete row and filter to them (`is:incomplete` in the search box). "Create type from this spool",
   the price book's "Make a type" and a new tag's "Create a spool from this tag" ask for the
   required keys before they make the row. "Reset to type", the bulk bar's type and linking
   a type to a price book row use the unchecked routes, so they work on an incomplete row
@@ -1138,7 +1254,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   (`frontend/src/components/filament/SpoolScanButton.tsx`, on `ScanButton` from #8550). The
   paired phone comes first ("Tap on my phone", "Scan on my phone", `PhoneRow`). Then the button
   reads with the camera (`BarcodeDetector`) or Web NFC where the device has them. A read fills
-  the box. A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
+  the box's free text; a tab's box keeps its `key:value` filters (`ScanQueryBox`, #9487). A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
   and the quick find and the code box open it. A tag with no text record is looked up with
   `POST /api/v1/filament/tags/reads`; a tag on no spool offers a new spool (`UnknownTag`, as
   the shared spool picker shows it). The station's scan box has the same button.
@@ -1268,7 +1384,8 @@ does not reach it on its own.
   - its routes (`frontend/src/App.tsx:121-138`);
   - `frontend/src/pages/filament/FilamentPage.tsx:45`, `SpoolPage.tsx:418`;
   - `frontend/src/components/filament/`;
-  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx`);
+  - Settings › Filament (`frontend/src/pages/settings/sections/filament.tsx`), and the sync with Bambuddy and its
+    one-time imports in Settings › Bambuddy › Filament sync and Imports (`bambuddy-sync.tsx`, `bambuddy-imports.tsx`);
   - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:477`) and its tray question (`frontend/src/components/print/TrayQuestion.tsx`);
   - a printer's K-profiles on its card in Settings › Printers (`frontend/src/components/settings/PrinterKProfiles.tsx`);
   - a printer's AMS slots on the Printers page (`frontend/src/pages/PrintersPage.tsx`, `frontend/src/components/printers/`).
@@ -1418,7 +1535,19 @@ does not reach it on its own.
   named on the page. A spool label from the browser's sheet or from the labels file
   (`POST /filament/labels`, PDF or PNG) holds `<base>/x/S-<n>`, or `scadbuddy:spool:<id>` with no
   label base or a longer address (#8550, #8648). A place links to its own page,
-  `/filament/locations/<id>`. `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
+  `/filament/locations/<id>`. "Edit details" on that page changes the place in place (#9827):
+  its name, kind, the place it is inside, its label, its capacity (the "Dry box" switch for a
+  dry-storage kind), its note and the station switch. So a dry box goes onto a shelf from the
+  box's own page. "Inside" offers no place under the place itself, no archived place and no
+  printer's place. A printer's own place changes only where it stands and its note, an AMS
+  unit its name and its note, and a tray nothing: the printer names and places those. The
+  API's refusal shows in the form, with its own text. The Locations tab adds and changes a
+  place with the same editor and the same rules (#9830,
+  `frontend/src/components/filament/LocationEditor.tsx`, rules in `locationRules.ts`). A save
+  sends only the fields that changed; an untouched form sends nothing, and a label or note
+  stored with spaces around it is saved without them (#9839). While the form is open, a field
+  the person has not changed shows the place as reloaded (#9845), and a save names each field
+  the person changed that someone else also changed, and asks before it writes over it (#9843). `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
   and `kind_ids` (#7169), after the spools and places. A spool type's, an item's and a kind's
   label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`), its name and the QR
   `<base>/x/<code>`. A type's name is its code and colour name, as `GET /api/v1/codes/{code}`
@@ -1552,6 +1681,7 @@ does not reach it on its own.
   `presetMemory.test.ts` (mocks `frontend/src/mocks/features/printerAmsSlots.ts`), and the e2e
   `frontend/e2e/printers-page.spec.ts`,
   and the AMS unit place's rename in `frontend/src/pages/filament/LocationsTab.test.tsx`;
+  the place editor's rules in `frontend/src/components/filament/locationRules.test.ts`;
   the #7151 operations in `components/filament/BulkBar.test.tsx`, `pages/filament/LocationPage.test.tsx`,
   `pages/filament/SpoolsTab.search.test.tsx` and `pages/filament/TagsTab.test.tsx`.
 - Agent: `agent/test/printerSlots.test.ts`, `agent/test/printerKProfiles.test.ts`.

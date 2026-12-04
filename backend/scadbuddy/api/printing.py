@@ -21,7 +21,7 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from fastapi import APIRouter, Path, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, Field
@@ -51,6 +51,7 @@ from scadbuddy.api.deps import (
     UploadsDep,
 )
 from scadbuddy.api.filament import actor as filament_actor
+from scadbuddy.api.filament import tray_on_span
 from scadbuddy.api.models import require_model_exists
 from scadbuddy.api.operations import (
     OPERATION_RESPONSES,
@@ -82,7 +83,8 @@ from scadbuddy.bambuddy.client import MJPEG_TYPE, client_for
 from scadbuddy.bambuddy.component import ArchiveCacheDep
 from scadbuddy.bambuddy.destinations import DefaultDestination, default_destination
 from scadbuddy.bambuddy.filament_ids import filament_material, filament_name
-from scadbuddy.bambuddy.filaments import MAX_PLATES, FilamentOptions
+from scadbuddy.bambuddy.filaments import MAX_PLATES, FilamentOptions, name_held_presets
+from scadbuddy.bambuddy.follow import MAX_AGE
 from scadbuddy.bambuddy.models import DEFAULT_ALGORITHM, RackAlgorithm
 from scadbuddy.bambuddy.output_reader import LocalOutputs
 from scadbuddy.bambuddy.preview import (
@@ -161,6 +163,7 @@ from scadbuddy.dialog_reads.reads import dialog_client, maybe_dialog_client
 from scadbuddy.filament.component import FilamentDep
 from scadbuddy.filament.inventory import FilamentInventory, route_trays
 from scadbuddy.filament.models import TrayView
+from scadbuddy.filament.presets import SpoolPresetSource
 from scadbuddy.filament.unknown_tray_rows import PoolUnknownTrays
 from scadbuddy.library.outputs import require_output
 from scadbuddy.library.presets import TEMPLATE_ID_PREFIX
@@ -706,6 +709,7 @@ def _tray_link_refused(error: Exception) -> ApiError:
 
 @router.post(
     "/printers/{printer_id}/trays/{ams_id}/{tray_id}/spool",
+    dependencies=[Depends(tray_on_span)],
     response_model=TrayAssigned,
     summary="Record which spool is in a tray",
     description=(
@@ -1347,6 +1351,9 @@ NOTHING_WAITING = (
     "This run has no prints still to start: it started every one, or they were stopped."
 )
 NOT_AWAITING_CLEAR = "This run is not waiting for the plate to be cleared."
+PRINTER_PRINTING = (
+    "The printer is printing, so its plate is in use: say it is clear once that print ends."
+)
 SEQUENCE_GONE = (
     "This run's later prints are no longer running in ScadBuddy's background service, so"
     " they will never start; the run now records them as stopped."
@@ -1364,7 +1371,8 @@ SEQUENCE_GONE_STOP = LanStopped(
 LAN_CONTROL_RESPONSES: dict[int | str, dict[str, Any]] = {
     status.HTTP_404_NOT_FOUND: {"description": "There is no such run."},
     status.HTTP_409_CONFLICT: {
-        "description": f"Nothing to act on: {NOTHING_WAITING} {NOT_AWAITING_CLEAR} {SEQUENCE_GONE}"
+        "description": f"Nothing to act on: {NOTHING_WAITING} {NOT_AWAITING_CLEAR}"
+        f" {PRINTER_PRINTING} {SEQUENCE_GONE}"
     },
     status.HTTP_503_SERVICE_UNAVAILABLE: {
         "description": f"{TEMPORAL_DOWN_DETAIL} Nothing was sent; send it again."
@@ -1435,16 +1443,24 @@ async def _leave_running(handle: WorkflowHandle[Any, Any]) -> None:
 
 
 async def _to_sequence(
-    runs: PrintCommands, run_id: str, send: Callable[[WorkflowHandle[Any, Any]], Awaitable[None]]
+    runs: PrintCommands,
+    run_id: str,
+    send: Callable[[WorkflowHandle[Any, Any]], Awaitable[None]],
+    *,
+    ask_first: bool = True,
 ) -> PrintRun | None:
     """``send`` to the run's ``PrintLanSequence``; ``None`` once it is sent. A sequence
     that closed, or never started, without recording its end is the run with its prints
-    still to start recorded stopped (`SEQUENCE_GONE_STOP`): nothing will start them. The
-    sequence is asked first, since Temporal takes a cancel of a closed one as done."""
+    still to start recorded stopped (`SEQUENCE_GONE_STOP`): nothing will start them. With
+    ``ask_first`` the sequence is asked first, since Temporal takes a cancel of a closed
+    one as done; a signal needs no ask (#9155), as Temporal answers one to a closed
+    sequence NOT_FOUND."""
     handle = runs.client.get_workflow_handle(lan_sequence_id(run_id))
     try:
-        described = await handle.describe()
-        running = described.status == WorkflowExecutionStatus.RUNNING
+        running = True
+        if ask_first:
+            described = await handle.describe()
+            running = described.status == WorkflowExecutionStatus.RUNNING
         if running:
             await send(handle)
     except Exception as error:
@@ -1484,6 +1500,22 @@ async def post_stop_run(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     return await _shown(runs, stopped or run)
 
 
+async def _printing(printers: Printers, printer: str | None) -> bool | None:
+    """Whether ``printer`` prints now (`printing_now`), from its LAN report when one is
+    as fresh as the progress reads (`LanProgress`, `MAX_AGE`); ``None`` with no printer,
+    no such report, or a registry that cannot be read, as `lan_control` takes it."""
+    if printer is None:
+        return None
+    try:
+        report = await asyncio.to_thread(printers.reports.get, printer)
+    except DATABASE_ERRORS:
+        logger.warning("the printer's report is unreadable; a plate clear reads the run alone")
+        return None
+    if report is None or datetime.now(UTC) - report[1] > MAX_AGE:
+        return None
+    return printing_now(report[0].get("gcode_state"))
+
+
 @router.post(
     "/runs/{run_id}/plate-cleared",
     status_code=status.HTTP_202_ACCEPTED,
@@ -1491,29 +1523,40 @@ async def post_stop_run(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     responses=LAN_CONTROL_RESPONSES,
     summary="Say the plate is clear, so a native run starts its next print",
 )
-async def post_plate_cleared(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
+async def post_plate_cleared(
+    run_id: RunIdPath, runs: PrintRunsDep, printers: PrintersDep
+) -> PrintRun:
     """With ``lan_require_plate_clear`` on (#4939), a native run of several prints waits,
     once the printer has ended each, for someone to say the plate is clear, as Bambuddy's
     queue does with its ``require_plate_clear``. A run queued on a busy printer
     (#6871, ``lan_queued``), even of one print, waits so before its first print whatever
     the setting says. While it waits its result says so (``lan_awaiting_clear``). This
-    tells it the plate is clear, and it starts the next print. Answers **202** with the
-    run as it was read; 409 when the run is not waiting for a clear, or its sequence is
-    no longer running (the run then records its prints still to start as stopped). A run
-    queued on a busy printer has its place read now, as ``GET /print/runs/{run_id}`` reads
-    it (#8995)."""
+    tells it the plate is clear, and it starts the next print. The run records the clear
+    at once (#9155, ``lan_clear_said``, with ``lan_awaiting_clear`` false), so a read
+    before the start offers no second clear. Answers **202** with the run as recorded;
+    409 when the run is not waiting for a clear, when the printer prints now (#9673: a
+    print started on the printer or in Bambuddy meanwhile holds the plate, as
+    `lan_control` says), or when its sequence is no longer running (the run then records
+    its prints still to start as stopped). A run queued on a busy printer has its place
+    read now, as ``GET /print/runs/{run_id}`` reads it (#8995)."""
     run = await _waiting_run(runs, run_id)
     assert run.result is not None  # `_waiting_run` answers a run with a result
     if not run.result.lan_awaiting_clear:
         raise ApiError(status.HTTP_409_CONFLICT, NOT_AWAITING_CLEAR)
+    if await _printing(printers, run.printer) is True:
+        raise ApiError(status.HTTP_409_CONFLICT, PRINTER_PRINTING)
     # The prints started when the person saw it, so a late one never clears a later wait.
     starts = len(run.result.lan)
     gone = await _to_sequence(
-        runs, run_id, lambda handle: handle.signal(PLATE_CLEARED_SIGNAL, starts)
+        runs,
+        run_id,
+        lambda handle: handle.signal(PLATE_CLEARED_SIGNAL, starts),
+        ask_first=False,
     )
     if gone is not None:
         raise ApiError(status.HTTP_409_CONFLICT, SEQUENCE_GONE)
-    return await _shown(runs, run)
+    said = await runs.store.record_clear_said(run_id, starts)
+    return await _shown(runs, said or run)
 
 
 @router.post(
@@ -1799,6 +1842,7 @@ async def get_filaments(
             OutputSource(store=outputs, meta=meta, uploads=uploads, settings=settings),
             route,
             filament.inventory,
+            presets=filament.presets,
             plate_id=plate_id,
             all_plates=all_plates,
             plate_ids=plate_ids,
@@ -1856,6 +1900,7 @@ async def get_choices(
             profiles=slicing.profiles,
             registry=printers,
             inventory=filament.inventory,
+            presets=filament.presets,
             rack=rack,
         )
         return await with_lan_printers(native_view, settings, printers)
@@ -1885,6 +1930,28 @@ async def _held_in(inventory: FilamentInventory, route: RunRoute) -> TrayView | 
     return await route_trays(inventory, route.row, route.status)
 
 
+async def _named(
+    options: FilamentOptions, route: RunRoute, presets: SpoolPresetSource
+) -> FilamentOptions:
+    """``options`` with each SB spool's preset named for the printer's mounted nozzle
+    (`name_held_presets`, #9094), so the dialog says which preset a slot slices with. The
+    names are a label only: a failed read is logged and ``options`` answered unnamed."""
+    assert route.status is not None
+    numbers = [option.sb_number for option in options.spools if option.sb_number is not None]
+    nozzle = route.status.nozzles[0].nozzle_diameter if route.status.nozzles else None
+    if not numbers or not nozzle:
+        return options
+    try:
+        held = await presets.presets(numbers)
+    except DATABASE_ERRORS as error:
+        logger.warning(
+            "could not read the spools' presets to name them",
+            extra={"printer_id": route.printer_id, "error": type(error).__name__},
+        )
+        return options
+    return name_held_presets(options, held, nozzle)
+
+
 async def native_filaments(
     source: PrintSource,
     route: RunRoute,
@@ -1893,10 +1960,12 @@ async def native_filaments(
     plate_id: int,
     all_plates: bool,
     plate_ids: list[int] | None,
+    presets: SpoolPresetSource | None = None,
 ) -> FilamentOptions:
-    """The filament step on a native run (#3818 tier A, D1): no Bambuddy call."""
+    """The filament step on a native run (#3818 tier A, D1): no Bambuddy call. With
+    ``presets``, each SB spool's preset is named (`_named`) for the dialog."""
     assert route.status is not None
-    return await filament_options(
+    options = await filament_options(
         None,
         source,
         printer_id=route.printer_id,
@@ -1906,6 +1975,7 @@ async def native_filaments(
         trays_from=route.status,
         held=await _held_in(inventory, route),
     )
+    return options if presets is None else await _named(options, route, presets)
 
 
 async def native_choices(
@@ -1917,11 +1987,12 @@ async def native_choices(
     profiles: Profiles | None,
     registry: Printers,
     inventory: FilamentInventory,
+    presets: SpoolPresetSource,
     rack: RackUsage | None,
 ) -> ChoicesView:
     """The dialog's choices on a native run (D2-D5): the registry, the report, the
     image's presets and the trays with the SB spool in each; no Bambuddy call."""
-    return await native_choices_for(
+    view = await native_choices_for(
         source,
         settings,
         route,
@@ -1931,6 +2002,8 @@ async def native_choices(
         held=await _held_in(inventory, route),
         rack=rack,
     )
+    view.filaments = await _named(view.filaments, route, presets)
+    return view
 
 
 async def failed_before_queueing(state: AppState, run_subject: str) -> str | None:
@@ -2102,17 +2175,17 @@ PROJECT_NAME_SUBJECT_CHARS = 200
 
 
 def project_subject(body: ProjectRequest) -> str:
-    """The project linked, or the name of the one created: one chip per project on the
+    """The project linked, or the name of the one created: one completion label per project on the
     Activity page, not one for them all (#3856). The name is prefixed, so one that reads
-    like a model's slug or ``library:89`` never shares that subject's chip.
+    like a model's slug or ``library:89`` never shares that subject's completion label.
 
     The name is what a person typed, and it is shown to everyone who reads the
     operations record or the Activity facets, as the project itself is in Bambuddy.
 
-    The create keeps this subject once the project has an id, so its chip is apart
+    The create keeps this subject once the project has an id, so its completion label is apart
     from the ``project:<id>`` one its later links share: the record says what was
     asked for, and the id is not known until Bambuddy answers. Two creates of one name
-    share a chip, as two asks for the same thing would."""
+    share a completion label, as two asks for the same thing would."""
     if body.project_id is not None:
         return f"project:{body.project_id}"
     if body.name:

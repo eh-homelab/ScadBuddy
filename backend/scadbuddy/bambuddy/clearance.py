@@ -11,9 +11,10 @@ https://github.com/bambulab/BambuStudio/blob/79df7ae309be398ed30c9f397c13c9911c2
 This says so before the print, as warnings, and never refuses: Bambuddy's slicer still
 has the last word (``docs/superpowers/specs/2026-10-13-declared-objects-design.md`` §4).
 
-A plate that is one object of several colours (a template's own render, one part per
-colour) gets a warning of its own (#6781): by object has no effect there, and the slicer
-changes filament on every layer.
+A plate that is one object of several colours (a template plate whose shells are one
+group, that holds a painted or negative part, or whose shells pass `split.group_shells`'
+caps or the read budget's object count, #6245) gets a warning of its own (#6781): by object
+has no effect there, and the slicer changes filament on every layer.
 
 An object's footprint here is its bounding box on the bed, which holds Bambu's convex
 hull: the check may warn where Bambu Studio would not, never the other way round.
@@ -450,7 +451,9 @@ def _stated_extruders(obj: ET.Element) -> frozenset[int]:
 
 def one_object_warnings(objects: Sequence[PlacedObject], plate: int) -> list[FilamentWarning]:
     """#6781: a by-object print of a plate that is one object of several colours. A
-    template's own multi-plate render writes each plate so, one part per colour; a
+    template plate is written so, one part per colour, when its shells are one group,
+    it holds a painted or negative part, or its shells pass `split.group_shells`' caps
+    or the read budget's object count (`render/jobs.py` `template_objects`, #6245); a
     single part painted in several filaments counts the same (#6797). By
     object then has no effect: the slicer prints the plate layer by layer and changes
     filament on every layer. A warning, never a refusal."""

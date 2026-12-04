@@ -180,7 +180,8 @@ describe('linkTypeToBook (#7159 R-7159-4)', () => {
       const linked = await linkTypeToBook(typeOf({ id: T.GOLD, code: 'EL-PLA-SILK-GOLD' }), { cost_per_kg: '22.5000' })
       expect(await Promise.all(bodies)).toEqual([{ cost_per_kg: '22.5000' }])
       expect(linked.id).toBe(T.GOLD)
-      expect(linked.filament_id).not.toBeNull()
+      // #9301: the book has no row of the type's identity yet; the price book import adds it.
+      expect(linked.filament_id).toBeNull()
     } finally {
       server.events.removeAllListeners()
     }

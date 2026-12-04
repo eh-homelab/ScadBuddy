@@ -258,6 +258,17 @@ export const PREVIEW_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as 
 export const AttachmentRefSchema = z.object({ kind: z.literal('attachment'), id: z.uuid() })
 export type AttachmentRef = z.infer<typeof AttachmentRefSchema>
 
+/** The most tag scans a person attaches to one message (agent `src/sessions/tagScans.ts` `TAG_SCANS_MAX`). */
+export const TAG_SCANS_MAX = 8
+
+/**
+ * #7905 — a tag scan the person attached to a message: a tag read's id (core's
+ * `GET /api/v1/filament/tag-reads/{id}`), which the model reads with `filament_tag_reads`
+ * (agent `src/sessions/tagScans.ts` `TagScanRefSchema`).
+ */
+export const TagScanRefSchema = z.strictObject({ kind: z.literal('tag_read'), id: z.uuid() })
+export type TagScanRef = z.infer<typeof TagScanRefSchema>
+
 /**
  * #782 — an image a tool result carried, by name: the agent keeps the bytes (agent
  * `src/sessions/blobs.ts`) and serves them on the panel's own origin (`blobUrl`).
@@ -309,6 +320,8 @@ export const QueuedEntrySchema = z.object({
   text: z.string(),
   author: OwnerSchema,
   images: z.array(SentImageSchema).optional(),
+  /** #7905 — the tag scans the person attached. */
+  tagScans: z.array(TagScanRefSchema).optional(),
   queuedAt: z.string(),
 })
 export type QueuedEntry = z.infer<typeof QueuedEntrySchema>
@@ -349,6 +362,8 @@ export const ServerEventSchema = z.discriminatedUnion('type', [
     author: OwnerSchema,
     /** #1866 — previews of the images sent with the turn, each naming its stored full image. */
     images: z.array(SentImageSchema).optional(),
+    /** #7905 — the tag scans the person attached to the turn, by read id. */
+    tagScans: z.array(TagScanRefSchema).optional(),
   }),
   z.object({
     v,
@@ -567,6 +582,8 @@ export const ClientMessageSchema = z.discriminatedUnion('type', [
     context: PageContextSchema,
     /** #1941 — uploaded images for the model, by id (#1866 sent them inline). */
     images: z.array(AttachmentRefSchema).min(1).optional(),
+    /** #7905 — tag scans the person attached, by read id. */
+    tagScans: z.array(TagScanRefSchema).min(1).max(TAG_SCANS_MAX).optional(),
     /** #7027 — a new chat's browser options; the agent ignores them on a message with a `sessionId`. */
     browser: SessionBrowserInputSchema.optional(),
     /**

@@ -2403,27 +2403,50 @@ async def _run_library_worker(state: AppState, stop: asyncio.Event) -> None:
     build_id = settings.revision
 
     routed = asyncio.Event()
+    #: Whether the boot's set-up finished: each later one is a saved change (#9668), which
+    #: every replica applies, so it runs no Schedule it did not make.
+    booted = False
+    #: The uploads' backfill while a paused sweeps' Schedule leaves it to the start. A
+    #: change's set-up starts none while one runs, and none once one has finished.
+    backfill: asyncio.Task[None] | None = None
 
     async def set_up() -> None:
-        # After this build routes the queue (#4090): each set-up triggers a run with this
+        nonlocal booted, backfill
+        # After this build routes the queue (#4090): a set-up may trigger a run with this
         # build's sweeps, which a previous build still routed to would fail as
         # unregistered.
         with suppress(TimeoutError):
             await asyncio.wait_for(routed.wait(), LIBRARY_ROUTED_WAIT)
+        # Read from the settings in effect at each set-up: a change sets them up again.
         paused = await _set_up_housekeeping(
             client,
             queue,
             state.config.asset_sweep_interval,
             state.previews.timeout if state.previews is not None else None,
             stop,
-            spool_refresh=settings.spool_overlay_refresh_seconds,
+            spool_refresh=state.settings.spool_overlay_refresh_seconds,
             print_queue=settings.temporal_task_queue_bambuddy,
+            live=booted,
         )
-        if paused and state.store.content is not None:
+        booted = True
+        if (
+            paused
+            and state.store.content is not None
+            and (backfill is None or backfill.cancelled())
+        ):
             # Its sweep would backfill the uploads (review #1095 2); paused, the start does.
-            await _backfill_store_logged(state, uploads=True, fonts=False)
+            # A task of its own, so a change's set-up does not cancel it partway.
+            backfill = asyncio.create_task(_backfill_store_logged(state, uploads=True, fonts=False))
 
     schedules = asyncio.create_task(set_up())
+
+    def reschedule() -> None:
+        """#9626: a saved sweep interval, spool refresh or preview switch, at once."""
+        nonlocal schedules
+        schedules.cancel()
+        schedules = asyncio.create_task(set_up())
+
+    state.reschedule = reschedule
     # Once per process, beside the restart loop below, as the render worker does at its
     # start: a worker restarted late in a rollout must not take the deployment back from
     # a newer build (`make_current_until_polled` writes on its first attempt).
@@ -2449,8 +2472,11 @@ async def _run_library_worker(state: AppState, stop: asyncio.Event) -> None:
                 with suppress(TimeoutError):
                     await asyncio.wait_for(stop.wait(), PRINT_WORKER_RECONNECT)
     finally:
+        state.reschedule = None
         current.cancel()
         schedules.cancel()
+        if backfill is not None:
+            backfill.cancel()
         boot_nudge.cancel()
         await stop_triggers()
 
@@ -2607,6 +2633,7 @@ async def _set_up_housekeeping(
     *,
     spool_refresh: float,
     print_queue: str | None = None,
+    live: bool = False,
 ) -> bool:
     """The housekeeping Schedules, the spool refresh (Bambuddy's spools pulled, its
     presets while ``filament_sync.presets`` pulls, and the filament capture backstop,
@@ -2615,17 +2642,18 @@ async def _set_up_housekeeping(
     and the
     preview backfill's (``previews``: the scheduler's render bound; None, previews off:
     none), retried until Temporal takes them: a frontend can answer the connect before
-    it can create one. Each set-up triggers its Schedule, so the preview one comes last:
-    a retry after the housekeeping ones failed does not run the backfill twice (a refresh
-    or a notification pass run twice is only a pass). True when the sweeps' one is
-    paused."""
+    it can create one. Each boot's set-up triggers its Schedule, so the preview one comes
+    last: a retry after the housekeeping ones failed does not run the backfill twice (a
+    refresh or a notification pass run twice is only a pass). With ``live`` (a saved
+    change, #9668) a Schedule runs only when this set-up made it
+    (`ensure_workflow_schedule`). True when the sweeps' one is paused."""
     while not stop.is_set():
         try:
-            paused = await ensure_schedules(client, queue, interval)
-            await ensure_spool_schedule(client, queue, spool_refresh)
+            paused = await ensure_schedules(client, queue, interval, live=live)
+            await ensure_spool_schedule(client, queue, spool_refresh, live=live)
             if print_queue is not None:
-                await ensure_sensor_notify_schedule(client, print_queue)
-            await ensure_preview_schedule(client, queue, previews)
+                await ensure_sensor_notify_schedule(client, print_queue, live=live)
+            await ensure_preview_schedule(client, queue, previews, live=live)
             return paused
         except Exception:
             logger.warning("could not set up the library Schedules; retrying", exc_info=True)
@@ -3137,7 +3165,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         ],
     )
     # Pomerium's signed identity (#9444), read from the stored settings at each request.
-    front_door = FrontDoor(lambda: front_door_settings(state.settings_store))
+    front_door = FrontDoor(
+        lambda: front_door_settings(state.settings_store),
+        fresh_settings=lambda: front_door_settings(state.settings_store, fresh=True),
+    )
     state.front_door = front_door
     # Who the request is from (#4975), inside the cross-site gate (spec 2026-11-01 §8.1).
     # In SCADBUDDY_AUTH_MODE=off it refuses nothing.

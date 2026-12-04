@@ -33,6 +33,7 @@ import {
   type SpoolTypeDetail,
 } from '../../api/filament'
 import { ArchiveSpoolDialog } from '../../components/filament/ArchiveSpoolDialog'
+import { ByCode } from '../../components/filament/ByCode'
 import { HomeReturnDialog } from '../../components/filament/HomeReturnDialog'
 import { homeReturnTitle, spoolCode, useHomeReturns } from '../../lib/homeReturns'
 import { NeedsYouContext } from '../../lib/needsYou'
@@ -433,6 +434,14 @@ const grams = (value: number) => `${Number(value.toFixed(1))} g`
  * field with an unsaved edit stays on screen.
  */
 export function SpoolPage() {
+  return (
+    <ByCode kind="spool" frame={(body) => <Shell>{body}</Shell>}>
+      <SpoolForm />
+    </ByCode>
+  )
+}
+
+function SpoolForm() {
   const { id = 'new' } = useParams()
   const location = useLocation()
   const [search] = useSearchParams()

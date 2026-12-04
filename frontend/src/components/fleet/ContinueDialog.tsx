@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   FleetAbsentError,
   FleetContinueTooSoonError,
   FleetUnknownTargetError,
   continueFleet,
   type ContinueTarget,
-  type ContinueTold,
 } from '../../api/fleet'
 import { Spinner } from '../ui/spinner'
 import {
@@ -18,9 +17,14 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 
-/** The text the fleet server sends (core's `rotator` continue, spec 2026-11-26 §6.7). */
+/** The text the fleet server sends when the person gives none (core's `PersonContinueText`). */
 export const CONTINUE_TEXT = 'The Claude login may have changed. Continue the task you were doing.'
+
+/** The most characters a message may have (core's `ContinueTextMax`). */
+const CONTINUE_TEXT_MAX = 4000
 
 /** What a continue button asks to send, and how the dialog names its target. */
 export interface ContinueAsk {
@@ -33,61 +37,171 @@ export interface ContinueAsk {
   kind: 'machine' | 'session' | null
 }
 
-type Phase = { at: 'ask' } | { at: 'sending' } | { at: 'told'; told: ContinueTold[] } | { at: 'failed'; message: string }
+/**
+ * `failed` with `retry` is an error the person may send again after; without it (a refusal
+ * that sending again cannot change at once) the dialog offers only Close.
+ */
+type Phase = { at: 'ask' } | { at: 'sending' } | { at: 'sent'; sessions: number } | { at: 'failed'; message: string; retry: boolean }
+
+/** The quick choices for "seen since", each a span back from now. */
+const SEEN_SINCE_CHOICES = [
+  { label: '15 min', ms: 15 * 60_000 },
+  { label: '1 hour', ms: 60 * 60_000 },
+  { label: '1 day', ms: 24 * 60 * 60_000 },
+] as const
+
+/** How far back "seen since" starts when the dialog opens. */
+const SEEN_SINCE_DEFAULT_MS = 60 * 60_000
+
+const pad = (n: number) => String(n).padStart(2, '0')
+
+/** d as a `datetime-local` value, in local time to the minute. */
+function toLocalInput(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** A `datetime-local` value as a Date, or null when it is empty or not a date. */
+function fromLocalInput(value: string): Date | null {
+  if (!value) return null
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? null : d
+}
 
 const clock = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
-function failureText(ask: ContinueAsk, cause: unknown): string {
+function failure(ask: ContinueAsk, cause: unknown): { message: string; retry: boolean } {
   if (cause instanceof FleetContinueTooSoonError) {
     const were = ask.kind === 'session' ? 'was' : 'were'
-    return `${ask.subject} ${were} sent the message less than a minute ago. You can send it again at ${clock(cause.retryAt)}.`
+    return { message: `${ask.subject} ${were} sent the message less than a minute ago. You can send it again at ${clock(cause.retryAt)}.`, retry: false }
   }
-  if (cause instanceof FleetUnknownTargetError) return `The fleet no longer knows this ${ask.kind ?? 'target'}. Refresh to see the fleet as it is now.`
-  if (cause instanceof FleetAbsentError) return 'The fleet is not served on this host, so nothing was sent.'
-  return `Could not send the message: ${cause instanceof Error ? cause.message : String(cause)}`
+  if (cause instanceof FleetUnknownTargetError) return { message: `The fleet no longer knows this ${ask.kind ?? 'target'}. Refresh to see the fleet as it is now.`, retry: false }
+  if (cause instanceof FleetAbsentError) return { message: 'The fleet is not served on this host, so nothing was sent.', retry: false }
+  return { message: `Could not send the message: ${cause instanceof Error ? cause.message : String(cause)}`, retry: true }
 }
+
+const sentText = (sessions: number) =>
+  sessions === 0 ? 'No session was live, so none was told.' : `Sent to ${sessions} ${sessions === 1 ? 'session' : 'sessions'}.`
 
 /**
  * #7994 — the confirmation before a continue, its pending state and its answer. It messages
- * live Claude sessions, so it never sends without the "Send" click. Closing the dialog
- * while it sends drops the answer, not the send.
+ * live Claude sessions, so it never sends without the "Send" click. The fleet answers once the
+ * send has started (#9633), so the answer counts the sessions it tells. An error that sending
+ * again may fix offers "Try again". Closing the dialog while it sends drops the answer, not the
+ * send. A continue of every session or of a machine's tells only the sessions last seen at or
+ * after the "Seen since" time (`SEEN_SINCE_DEFAULT_MS` back when the dialog opens), so an old
+ * session the fleet still counts as live is left alone. The message starts as `CONTINUE_TEXT`
+ * and the person may change it; the request carries it only when it differs.
  */
 export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onClose: () => void }) {
   const [phase, setPhase] = useState<Phase>({ at: 'ask' })
+  const [since, setSince] = useState(() => toLocalInput(new Date(Date.now() - SEEN_SINCE_DEFAULT_MS)))
+  const [text, setText] = useState(CONTINUE_TEXT)
+  const textId = useId()
   const sendSeq = useRef(0)
+  const sinceId = useId()
+  const sinceHintId = useId()
 
   useEffect(() => {
     sendSeq.current += 1
     setPhase({ at: 'ask' })
+    setSince(toLocalInput(new Date(Date.now() - SEEN_SINCE_DEFAULT_MS)))
+    setText(CONTINUE_TEXT)
   }, [ask])
 
+  // A single session is the person's own pick, so it takes no "seen since".
+  const picksSince = ask !== null && ask.kind !== 'session'
+  const seenSince = picksSince ? fromLocalInput(since) : null
+  const sinceMissing = picksSince && seenSince === null
+  const message = text.trim()
+  const textMissing = message === ''
+
   const send = () => {
-    if (!ask) return
+    if (!ask || sinceMissing || textMissing) return
     const mine = ++sendSeq.current
     setPhase({ at: 'sending' })
-    continueFleet(ask.target)
-      .then((told) => mine === sendSeq.current && setPhase({ at: 'told', told }))
-      .catch((cause: unknown) => mine === sendSeq.current && setPhase({ at: 'failed', message: failureText(ask, cause) }))
+    continueFleet(ask.target, { seenSince: seenSince ?? undefined, text: message === CONTINUE_TEXT ? undefined : message })
+      .then((started) => mine === sendSeq.current && setPhase({ at: 'sent', sessions: started.sessions }))
+      .catch((cause: unknown) => mine === sendSeq.current && setPhase({ at: 'failed', ...failure(ask, cause) }))
   }
 
-  const done = phase.at === 'told' || phase.at === 'failed'
+  const done = phase.at === 'sent' || (phase.at === 'failed' && !phase.retry)
+  const retry = phase.at === 'failed' && phase.retry
+  const locked = phase.at === 'sending' || done
   return (
     <AlertDialog open={ask !== null} onOpenChange={(open) => !open && onClose()}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{ask ? `${ask.name}?` : ''}</AlertDialogTitle>
-          <AlertDialogDescription>
-            Each live session gets this message from the fleet: “{CONTINUE_TEXT}” A target takes one continue a minute.
-          </AlertDialogDescription>
+          <AlertDialogDescription>Each live session gets this message from the fleet. A target takes one continue a minute.</AlertDialogDescription>
         </AlertDialogHeader>
+        <div className="flex flex-col gap-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <label htmlFor={textId} className="text-sm font-medium">
+              Message
+            </label>
+            {text !== CONTINUE_TEXT && !locked && (
+              <Button type="button" variant="ghost" size="xs" onClick={() => setText(CONTINUE_TEXT)} className="text-muted-foreground hover:text-foreground">
+                Use the default
+              </Button>
+            )}
+          </div>
+          <Textarea
+            id={textId}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            disabled={locked}
+            maxLength={CONTINUE_TEXT_MAX}
+            rows={3}
+            aria-invalid={textMissing || undefined}
+            className="text-sm"
+          />
+          {textMissing && <p className="text-xs text-warn">Write a message.</p>}
+        </div>
+        {picksSince && (
+          <div className="flex flex-col gap-2">
+            <label htmlFor={sinceId} className="text-sm font-medium">
+              Seen since
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                id={sinceId}
+                type="datetime-local"
+                value={since}
+                onChange={(e) => setSince(e.target.value)}
+                disabled={locked}
+                aria-describedby={sinceHintId}
+                aria-invalid={sinceMissing || undefined}
+                className="h-8 w-auto font-mono text-xs"
+              />
+              <div role="group" aria-label="Seen in the last" className="flex gap-1">
+                {SEEN_SINCE_CHOICES.map((choice) => (
+                  <Button
+                    key={choice.label}
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={locked}
+                    aria-label={`Seen in the last ${choice.label}`}
+                    onClick={() => setSince(toLocalInput(new Date(Date.now() - choice.ms)))}
+                  >
+                    {choice.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <p id={sinceHintId} className={sinceMissing ? 'text-xs text-warn' : 'text-xs text-muted-foreground'}>
+              {sinceMissing ? 'Pick a date and time.' : 'Sessions last seen before this time are not told.'}
+            </p>
+          </div>
+        )}
         {phase.at === 'sending' && (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Spinner /> Sending…
           </p>
         )}
-        {phase.at === 'told' && (
+        {phase.at === 'sent' && (
           <p role="status" aria-label="Continue result" className="text-sm">
-            {phase.told.length === 0 ? 'No session was live, so none was told.' : `Told ${phase.told.length} ${phase.told.length === 1 ? 'session' : 'sessions'}.`}
+            {sentText(phase.sessions)}
           </p>
         )}
         {phase.at === 'failed' && (
@@ -101,8 +215,8 @@ export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onCl
           ) : (
             <>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <Button type="button" onClick={send} disabled={phase.at === 'sending'} aria-busy={phase.at === 'sending'}>
-                Send
+              <Button type="button" onClick={send} disabled={phase.at === 'sending' || sinceMissing || textMissing} aria-busy={phase.at === 'sending'}>
+                {retry ? 'Try again' : 'Send'}
               </Button>
             </>
           )}

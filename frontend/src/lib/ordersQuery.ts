@@ -1,3 +1,5 @@
+import { resolveTime } from './timeRange'
+
 /**
  * The Orders page's filters, kept in the URL (`?status=&customer=&q=&from=&to=&margin=`) so
  * back/forward and deep links work, as the Activity page's are (`activityQuery.ts`).
@@ -13,6 +15,8 @@
  * as `status` repeated; `owing=1` lists orders with an unpaid payment request; `old=1` shows
  * the closed and cancelled orders the list otherwise hides after N days. `ended_since` is not
  * in the URL: the page sets it from N (`orderViews.ts` `endedSince`) unless `old` is on.
+ * #9487: `from` and `to` are the time range picker's times (`now-7d`, or a date), resolved
+ * at each read; an empty one is open.
  */
 export type OrdersQuery = {
   status: string
@@ -97,14 +101,6 @@ export function isOrdersFiltered(query: OrdersQuery): boolean {
   return toOrdersParams(query).size > 0
 }
 
-/** The filters behind the page's Filters button that are on: every one but the search and `old`. */
-export function moreFiltersOn(query: OrdersQuery): number {
-  const params = toOrdersParams(query)
-  params.delete('q')
-  params.delete('old')
-  return params.size
-}
-
 /** The query narrows to a profit report row's orders. */
 export function isReportFiltered(query: OrdersQuery): boolean {
   return REPORT_KEYS.some((key) => query[key] !== '')
@@ -114,12 +110,18 @@ export function isReportFiltered(query: OrdersQuery): boolean {
  * The query as `GET /api/v1/orders` parameters: `customer` is `customer_id`, and `margin`
  * is `margin_state`, repeated. An unknown `margin` value asks for nothing. Each of `FLAGS`
  * is `<flag>=true`. `status` is repeated, one per status; `old` is the page's alone, and
- * `ended_since` is passed as it is.
+ * `ended_since` is passed as it is. `from` and `to` are resolved against `now`; one that
+ * does not resolve is left out.
  */
-export function ordersApiParams(query: OrdersQuery): URLSearchParams {
+export function ordersApiParams(query: OrdersQuery, now: Date = new Date()): URLSearchParams {
   const out = new URLSearchParams()
   for (const [key, value] of toOrdersParams(query)) {
     if (key === 'old') continue
+    if (key === 'from' || key === 'to') {
+      const at = resolveTime(value, now, key)
+      if (at) out.set(key, at.toISOString())
+      continue
+    }
     if (key === 'status') for (const status of statusesOf(query)) out.append('status', status)
     else if (key === 'margin') for (const state of MARGIN_STATES[value] ?? []) out.append('margin_state', state)
     else if ((FLAGS as readonly string[]).includes(key)) out.set(key, 'true')

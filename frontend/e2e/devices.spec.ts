@@ -26,4 +26,15 @@ test('"Use my phone" on the Scan page shows a tag read as it happens', async ({ 
   await expect(steps.getByRole('listitem').last()).toHaveText('Done.', { timeout: 10_000 })
   await expect(steps.getByRole('listitem')).toHaveCount(7)
   await expect(block.getByRole('progressbar', { name: 'Blocks read' })).toHaveAttribute('aria-valuenow', '48')
+  // #9825: the mock phone's tag is on no spool, so the read offers to bind it or make its spool.
+  await expect(block.getByText('No spool holds this tag.')).toBeVisible()
+  await expect(block.getByRole('heading', { name: 'Bind to a spool' })).toBeVisible()
+})
+
+test('the Scan page keeps the Web NFC set-up under Help (#9825)', async ({ page }) => {
+  await page.goto('/scan')
+  await expect(page.getByRole('region', { name: 'Use my phone' }).getByRole('button', { name: 'Read a tag' })).toBeVisible()
+  await expect(page.getByText('Open this page in Chrome on Android')).toBeHidden()
+  await page.getByText('Help', { exact: true }).click()
+  await expect(page.getByText('Open this page in Chrome on Android')).toBeVisible()
 })

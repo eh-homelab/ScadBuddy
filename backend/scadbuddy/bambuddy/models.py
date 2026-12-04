@@ -330,6 +330,16 @@ class VirtualPrinterDiagnostic(BambuddyModel):
     checks: list[VirtualPrinterCheck] = Field(default_factory=list)
 
 
+class VirtualPrinterCa(BambuddyModel):
+    """``GET /api/v1/virtual-printers/ca-certificate``: the CA that signs every virtual
+    printer's certificate, as PEM (``get_ca_certificate_info`` in
+    ``backend/app/services/virtual_printer/certificate.py``, maziggy/bambuddy v1.3.2,
+    commit b7d894b5). Only the public certificate: never the CA's key."""
+
+    pem: str
+    fingerprint_sha256: str | None = None
+
+
 class VirtualPrinterList(BambuddyModel):
     """``GET /api/v1/virtual-printers``: the VPs, and every model code with its name."""
 
@@ -417,6 +427,8 @@ class ArchiveDetail(Archive):
     successful_run_count: int = 0
     failed_run_count: int = 0
     last_run_at: datetime | None = None
+    #: The archive's newest run, by start, the one still printing included (#8297).
+    latest_run_id: int | None = None
     # #1860 — the rest of what the print detail shows.
     project_name: str | None = None
     object_count: int | None = None

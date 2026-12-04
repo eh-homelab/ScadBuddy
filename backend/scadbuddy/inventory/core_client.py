@@ -41,7 +41,13 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import status
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_serializer,
+    model_serializer,
+)
 from temporalio.client import ActivityFailureError, Client
 from temporalio.common import ActivityIDConflictPolicy, ActivityIDReusePolicy, RetryPolicy
 from temporalio.exceptions import ActivityAlreadyStartedError, ApplicationError
@@ -95,9 +101,12 @@ class CostQuery(BaseModel):
     from it. Sent as a string, and left out when ``None``. ``grams`` makes it a use query:
     the grams one spool gave to a print, which Go prices as ``CostAnswer.cost``; it names
     one spool and no ``keep``. Both are sent as plain decimals (no exponent, no sign), the
-    only form Go reads."""
+    only form Go reads. ``type_ids`` with no ``spool_ids`` makes it a type query: the cost
+    per kg of a price book row that only those spool types hold; it takes a ``keep`` and no
+    ``grams``, and is left out when empty."""
 
-    spool_ids: list[UUID]
+    spool_ids: list[UUID] = Field(default_factory=list)
+    type_ids: list[UUID] = Field(default_factory=list)
     method: Literal["average", "newest"] | None = None
     keep: Decimal | None = Field(default=None, ge=0)
     grams: Decimal | None = Field(default=None, ge=0)
@@ -106,6 +115,13 @@ class CostQuery(BaseModel):
     def _plain(self, value: Decimal | None) -> str | None:
         # ``ge=0`` lets ``-0`` through; ``abs`` drops its sign.
         return None if value is None else format(abs(value), "f")
+
+    @model_serializer(mode="wrap")
+    def _no_empty_types(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        if not self.type_ids:
+            out.pop("type_ids", None)
+        return out
 
 
 class CostRefusedError(ApiError):
@@ -219,10 +235,13 @@ class InventoryCore:
         if self._client is not None:
             await self._client.aclose()
 
-    async def read(self, path: str, *, params: Mapping[str, Any] | None = None) -> Any:
+    async def read(
+        self, path: str, *, params: Mapping[str, Any] | None = None, body: Any = None
+    ) -> Any:
         """Go's JSON for ``GET {path}`` (a route under the inventory's CRUD prefix), with
         the query ``params`` that are not None (a bool as ``true``/``false``, a list as the
-        parameter repeated once for each value)."""
+        parameter repeated once for each value). With a ``body`` it is ``POST {path}`` with
+        that JSON: a read whose input does not fit a query."""
         if self._client is None:
             raise unavailable("ScadBuddy's inventory service is not set up here.")
         query = {
@@ -238,7 +257,11 @@ class InventoryCore:
         }
         target = f"{PREFIX}/inventory{path}" + (f"?{urlencode(query, doseq=True)}" if query else "")
         try:
-            response = await self._client.request("GET", target)
+            response = await (
+                self._client.request("GET", target)
+                if body is None
+                else self._client.request("POST", target, json=body)
+            )
         except CrudRefusedError as refused:
             raise passed_through(refused.status, refused.problem) from None
         except CrudUnavailableError as error:

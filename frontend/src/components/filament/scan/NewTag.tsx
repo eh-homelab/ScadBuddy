@@ -126,7 +126,7 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
   // #7703 and the kept spool of a failed bind (`made`): the next tap binds it, and makes none.
   const { schema, defined, setDefined, fieldErrors, made, busy: making, error: makeError, create: makeAndBind } = useSpoolFromTag(uid, records, result.draft)
   const busy = binding || making
-  // #8633: the spools core ranks for an unbound Bambu tag.
+  // #8633, #8472: the spools core ranks for a tag no spool holds.
   const candidates = useMemo(() => candidatesOf(result), [result])
   const error = bindError ?? makeError
 

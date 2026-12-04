@@ -10,6 +10,7 @@ import type {
   BatchSummary,
   FilamentOptions,
   FilamentWarning,
+  ModelPrintChoices,
   NozzlePlan as NozzlePlanView,
   Output,
   PartSettingsMap,
@@ -18,7 +19,6 @@ import type {
   PrintRunRequest,
   PrintRunResult,
   PrintSequence,
-  PrintChoices,
   OrderItemPrintRequest,
   SliceQuoteRequest,
   SupportsChoice,
@@ -26,6 +26,7 @@ import type {
   RackAlgorithm,
   Filament,
   SpoolOption,
+  VirtualTarget,
 } from '../api/types'
 import {
   arrangedName,
@@ -57,7 +58,7 @@ import {
   withoutDefaults,
   withoutSeededDefaults,
 } from '../lib/partSettings'
-import { printChoicesOf, sliceOverrides } from '../lib/printChoices'
+import { dumpedChoices, printChoicesOf, sliceOverrides } from '../lib/printChoices'
 import {
   filamentChangedCount,
   filamentSettingsText,
@@ -189,6 +190,9 @@ import { Link } from 'react-router'
 /** What a batch step saves: its run request, what the review lists, what the check refuses. */
 export interface BatchStepChoice {
   request: PrintRunRequest
+  /** #9520: what a print of `request` remembers for the file; Queue all saves it once the
+   * file's print starts. */
+  remember: ModelPrintChoices | null
   summary: BatchSummary
   problems: string[]
 }
@@ -378,6 +382,14 @@ function withoutMove<T extends Record<string, unknown>>(move: TowerMove | null):
   }
 }
 const NO_IDS: string[] = []
+const NO_VIRTUAL: VirtualTarget[] = []
+
+/** The same decision ids, as sets. */
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  const left = new Set(a)
+  const right = new Set(b)
+  return left.size === right.size && [...left].every((id) => right.has(id))
+}
 
 /** Whether two JSON values are equal, whatever the order of their keys. */
 function sameJson(a: unknown, b: unknown): boolean {
@@ -392,6 +404,16 @@ function sameJson(a: unknown, b: unknown): boolean {
           )
         : value
   return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b))
+}
+
+/** #9520 — each field of `dumpedChoices`, as the item print's notice names it. */
+const CHOICE_NAMES: Record<string, string> = {
+  nozzles: 'nozzles',
+  tier: 'quality',
+  process_name: 'quality',
+  bed_type: 'bed plate',
+  filament_overrides: 'filament presets',
+  sides: 'nozzle sides',
 }
 
 /** `['a', 'b', 'c']` as "a, b and c". */
@@ -557,10 +579,22 @@ export function PrintPicker({
   const registryPrinter =
     picker.registryAsked ??
     (printerId === null ? null : (registryRows.find((row) => row.bambuddy_printer_id === printerId)?.id ?? null))
-  const nativeRow = nativeRows.find((row) => row.id === registryPrinter) ?? null
+  /**
+   * #9494 — Bambuddy's virtual printers, listed among the printers by their own names while
+   * Bambuddy is set up (`ChoicesView.virtual_printers`). A run on one is planned on the printer
+   * it forwards to (its `target`, whose trays the dialog shows) and handed to it over the LAN, so
+   * it is native. One the server gives a `reason` for is listed but not choosable.
+   */
+  const virtualPrinters = choices?.virtual_printers ?? NO_VIRTUAL
+  const virtualChosen =
+    virtualPrinters.find((entry) => entry.printer === registryPrinter && !entry.reason) ?? null
+  const virtualRow = virtualChosen ? (registryRows.find((row) => row.id === virtualChosen.printer) ?? null) : null
+  const nativeRow = nativeRows.find((row) => row.id === registryPrinter) ?? virtualRow
   const native = nativeRow !== null
-  /** The printer's name, whichever link names it. */
-  const printerName = printer?.name ?? nativeRow?.name ?? null
+  /** The printer's name, whichever link names it: a virtual printer's own, never its target's. */
+  const printerName = virtualChosen?.name ?? printer?.name ?? nativeRow?.name ?? null
+  /** The registry row whose trays the dialog asks about: a virtual printer's target. */
+  const trayRow = virtualChosen?.target ?? nativeRow?.id ?? null
   // Only a row the LAN reaches and Bambuddy does not: one just created by serial reaches
   // neither, and one linked to a Bambuddy printer is that printer's entry (#4340 review M3).
   const lanOnly = registryRows.filter((row) => row.lan_host != null && row.bambuddy_printer_id == null)
@@ -583,7 +617,8 @@ export function PrintPicker({
    * printer's read the old id would ride along with the asked row, and the server refuses
    * that pair (422) rather than print on the Bambuddy printer.
    */
-  const sentPrinterId = lanOnly.some((row) => row.id === registryPrinter) ? null : printerId
+  const sentPrinterId =
+    lanOnly.some((row) => row.id === registryPrinter) || virtualChosen !== null ? null : printerId
   const { askRegistry } = picker
   /** #4601 — the registry rows a failed read's problem says a run reaches natively. */
   const offeredRows = useMemo(
@@ -634,6 +669,12 @@ export function PrintPicker({
    * while it holds no report (loading, failed, or not shown).
    */
   const [checksFixes, setChecksFixes] = useState<string[] | null>(null)
+  /** #9545 — the first list Checks reported: what it held before the person changed it. */
+  const [checksLoaded, setChecksLoaded] = useState<string[] | null>(null)
+  const onAcceptedFixes = useCallback((ids: string[] | null) => {
+    setChecksFixes(ids)
+    if (ids !== null) setChecksLoaded((loaded) => loaded ?? ids)
+  }, [])
   const acceptedFixes = checksFixes ?? NO_IDS
   const slicedPlates = useMemo(() => (sliced?.plates ?? []).map((entry) => entry.index), [sliced])
   const plates = useMemo(
@@ -1561,7 +1602,7 @@ export function PrintPicker({
     slicedNow ??
     (previewPlate !== single && check.current && lastSliced?.key === slicedFor ? lastSliced.plan : null)
   /** #2164 — filled trays Bambuddy has no spool for, and the ones answered "no". */
-  const trays = useDeclinedTrays(nativeRow?.id ?? printerId, filaments?.trays ?? [])
+  const trays = useDeclinedTrays(trayRow ?? printerId, filaments?.trays ?? [])
   /**
    * #3818 — what this answer's native questions have linked: the trays answered and the
    * shelf rows they claimed, by link identity (`linkKey`, never the positional
@@ -1604,12 +1645,22 @@ export function PrintPicker({
     }
     picker.reload()
   }
-  /** Who a tray question's answer is recorded for: the registry row natively, else Bambuddy's printer. */
-  const trayTarget = nativeRow
-    ? { native: { printer: nativeRow.id } }
-    : printerId !== null
-      ? { printerId }
-      : null
+  /**
+   * Who a tray question's answer is recorded for: the registry row natively, else Bambuddy's
+   * printer. None until the path is known (#9102): before the registry read lands, a row
+   * that prints natively would get Bambuddy's question, which counts only the spools
+   * Bambuddy places. A printer whose registry row prints natively never gets Bambuddy's,
+   * also while another row the LAN does not reach is asked (#9667): that row has no
+   * question of its own, and Bambuddy's would be about a printer the person did not pick.
+   */
+  const bambuddyRowNative = nativeRows.some((row) => row.bambuddy_printer_id === printerId)
+  const trayTarget = !pathKnown
+    ? null
+    : trayRow
+      ? { native: { printer: trayRow } }
+      : printerId !== null && !bambuddyRowNative
+        ? { printerId }
+        : null
   // #836 — a hand pick the current check no longer offers (no rack this time, or the
   // position gone from its options) would be sent unseen, so it goes back to Automatic.
   // Only a current verdict decides: one still on its way keeps the pick.
@@ -1709,7 +1760,7 @@ export function PrintPicker({
           : undefined),
     [batch, handSeed, againSeed],
   )
-  const { askPrinter, changeNozzles, changeQuality, setBedType, setPlate, setPartSettings, setSeededParts } = picker
+  const { askPrinter, changeNozzles, changeQuality, setBedType, setSides, setPlate, setPartSettings, setSeededParts } = picker
   const restoreProfiles = filamentProfiles.restore
   useEffect(() => {
     const seed = seeded?.seed
@@ -1768,7 +1819,12 @@ export function PrintPicker({
     if (!sliced && seedChoices) {
       if ((seedChoices.nozzles ?? []).length > 0) changeNozzles(seedChoices.nozzles ?? [])
       changeQuality({ tier: seedChoices.tier ?? null, processName: seedChoices.process_name ?? null })
-      if (handSeed && seedChoices.bed_type) setBedType(seedChoices.bed_type)
+      // #9520: a quote recorded with no bed type was sliced on the default plate.
+      if (handSeed) setBedType(String(dumpedChoices(seedChoices).bed_type))
+      else if (againSeed && seedChoices.bed_type) setBedType(seedChoices.bed_type)
+      // #9740: Print again prints each slot on the side the print chose by hand, as the
+      // agent's print_again does; Simple names them (`simple-hand-sides`).
+      if (!handSeed && againSeed && Object.keys(seedChoices.sides ?? {}).length > 0) setSides(seedChoices.sides ?? {})
     }
     // #9480: a partial seed (Print again's) sets only what it names; the rest keeps the
     // dialog's own choice, as another step's seed does.
@@ -1822,7 +1878,9 @@ export function PrintPicker({
     changeNozzles,
     changeQuality,
     handSeed,
+    againSeed,
     setBedType,
+    setSides,
     setPlan,
     setForceColourMatch,
     setPlate,
@@ -1839,44 +1897,53 @@ export function PrintPicker({
   /**
    * #9476 — the parts of an item's print setup that are not its accepted quote's
    * (`itemPrint.seed`), named as the dialog names them. The server refuses such a print
-   * (`requote_needed`, `orders/printing.py` `setup_differences`); this says so before
-   * Print. A printer name either side leaves null is not compared, as the server does.
+   * (`requote_needed`). #9520: this mirrors `orders/printing.py` `setup_differences` field
+   * for field: each key of `COMPARED_SETUP` that `runItemPrint` sends, `choices` compared
+   * whole as both sides dump it (`dumpedChoices`), and a printer name either side leaves
+   * null not compared. `accepted_fixes` are `fixesUnquoted`'s.
    */
   const unquotedSetup: string[] = []
   if (itemSeed && seedDone && printChoices && !sliced) {
-    const quoted = itemSeed.choices
     const printerDiffers =
       (itemSeed.printer_id != null && sentPrinterId !== null && itemSeed.printer_id !== sentPrinterId) ||
       (itemSeed.printer != null && registryPrinter !== null && itemSeed.printer !== registryPrinter)
     if (printerDiffers) unquotedSetup.push('printer')
-    if (quoted) {
-      const nozzlesOf = (list: PrintChoices['nozzles'] | undefined) =>
-        (list ?? []).map((nozzle) => `${nozzle.size}:${nozzle.flow ?? 'standard'}`).join(',')
-      if (nozzlesOf(quoted.nozzles) !== nozzlesOf(printChoices.nozzles)) unquotedSetup.push('nozzles')
-      if (
-        (quoted.tier ?? null) !== (printChoices.tier ?? null) ||
-        (quoted.process_name ?? null) !== (printChoices.process_name ?? null)
-      )
-        unquotedSetup.push('quality')
-      if (quoted.bed_type != null && quoted.bed_type !== printChoices.bed_type) unquotedSetup.push('bed plate')
-      if (!sameJson(quoted.filament_overrides ?? {}, printChoices.filament_overrides ?? {}))
-        unquotedSetup.push('filament presets')
+    if (itemSeed.choices) {
+      const quoted = dumpedChoices(itemSeed.choices)
+      const sent = dumpedChoices(printChoices)
+      for (const [key, name] of Object.entries(CHOICE_NAMES)) {
+        if (!sameJson(quoted[key], sent[key]) && !unquotedSetup.includes(name)) unquotedSetup.push(name)
+      }
     }
     if (!sameJson(itemSeed.prime_tower ?? null, primeTower)) unquotedSetup.push('prime tower')
     if (!sameJson(slicedSupports(itemSeed.supports ?? null), slicedSupports(supports))) unquotedSetup.push('supports')
     if ((itemSeed.print_sequence ?? null) !== printSequence) unquotedSetup.push('print sequence')
+    if (!sameJson(itemSeed.process_overrides ?? null, sentProcess)) unquotedSetup.push('slicer settings')
+    // #9294: a quote's filament settings that Bambuddy's slicer refuses have a notice of their own.
+    if (!quoteFilamentRefused && !sameJson(itemSeed.filament_settings ?? null, sentFilament)) unquotedSetup.push('filament settings')
   }
   /**
-   * #9492 — the accepted analyzer fixes this item's print sends are not its quote's, so
-   * the server refuses the print (`requote_needed`). It sends Checks' list once Checks
-   * holds a report, an empty one included; before that it sends none, which prints the
-   * quote's. "Use the quote's" cannot change them: a fix is accepted or removed in Checks.
+   * #9492, #9545 — the accepted analyzer fixes this item's print sends, which are not its
+   * quote's, so the server refuses the print (`requote_needed`). It sends Checks' list only
+   * when the person changed it in this dialog and it is not the quote's (null and `[]` are
+   * both none); otherwise it sends none, which prints the quote's. "Use the quote's"
+   * cannot change them: a fix is accepted or removed in Checks.
    */
   const fixesUnquoted =
     itemSeed !== null &&
     !sliced &&
     checksFixes !== null &&
-    [...checksFixes].sort().join(',') !== [...(itemSeed.accepted_fixes ?? [])].sort().join(',')
+    checksLoaded !== null &&
+    !sameIds(checksFixes, checksLoaded) &&
+    !sameIds(checksFixes, itemSeed.accepted_fixes ?? NO_IDS)
+  /**
+   * #9545 — the quote's fix count when this item prints as quoted while Checks lists other
+   * fixes the person did not change: `AnalyzerPanel` says the print goes without them.
+   */
+  const fixesAsQuoted =
+    itemSeed !== null && !sliced && checksFixes !== null && !fixesUnquoted && !sameIds(checksFixes, itemSeed.accepted_fixes ?? NO_IDS)
+      ? (itemSeed.accepted_fixes ?? NO_IDS).length
+      : undefined
 
   /** #2672 — this step's run request, what the review lists, and what the check refuses. */
   function stepChoice(): BatchStepChoice | null {
@@ -1924,15 +1991,14 @@ export function PrintPicker({
     }
     // A sliced file is never refused (#2671): what its check says is only ever a warning.
     const problems = check.current && !sliced ? (check.verdict?.errors ?? []) : []
-    return { request, summary, problems }
+    // #9476, #9520: what the file remembers goes with the step, and Queue all saves it once
+    // it starts the file's print, as a print remembers its choices; the bed type then too.
+    return { request, remember: runPrint.rememberedChoices(), summary, problems }
   }
 
   function nextStep() {
     const choice = stepChoice()
     if (!batch || !choice) return
-    // #9476: the file's choices, remembered as a print remembers them (the bed type is
-    // remembered by Queue all, once the printer has the file).
-    runPrint.rememberChoices()
     batch.onNext(choice)
   }
 
@@ -2015,10 +2081,9 @@ export function PrintPicker({
         // #9179: the filament settings follow the same rule. Simple sends the quote's,
         // never the remembered ones (#9230).
         ...(sliced ? {} : { filament_settings: sentFilament }),
-        // #9492: the accepted analyzer fixes Checks holds, none included; none sent (no
-        // report yet) applies the quote's. Others than the quote's are refused
-        // `requote_needed`, which `fixesUnquoted` says.
-        ...(!sliced && checksFixes !== null ? { accepted_fixes: [...checksFixes] } : {}),
+        // #9492, #9545: the accepted analyzer fixes Checks holds, only when `fixesUnquoted`
+        // (the server refuses them `requote_needed`); none sent applies the quote's.
+        ...(fixesUnquoted && checksFixes !== null ? { accepted_fixes: [...checksFixes] } : {}),
       })
       // #9476: the plate the printer now has on it, as a print remembers it. Not the
       // model's choices: an item's spools and setup are the customer's.
@@ -2102,7 +2167,7 @@ export function PrintPicker({
     sections.set(id, true)
     setScrollTo(id)
   }
-  const choosePrinter = printers.length + lanChoosable.length > 1
+  const choosePrinter = printers.length + lanChoosable.length + virtualPrinters.length > 1
   const printerSelect = choosePrinter && (
     <Select
       value={
@@ -2149,6 +2214,25 @@ export function PrintPicker({
             </SelectItem>
           ),
         )}
+        {/* #9494 — a printer by its own name; Bambuddy's mode for it is only a quiet detail. */}
+        {virtualPrinters.map((entry) => (
+          <SelectItem
+            key={entry.printer}
+            value={`registry:${entry.printer}`}
+            disabled={Boolean(entry.reason)}
+            data-testid="virtual-printer-option"
+          >
+            {entry.name}
+            {entry.model ? ` (${entry.model})` : ''}
+            {entry.mode && (
+              <>
+                {' '}
+                <span className="text-muted-foreground">{entry.mode}</span>
+              </>
+            )}
+            {entry.reason ? `: ${entry.reason}` : ''}
+          </SelectItem>
+        ))}
       </SelectContent>
     </Select>
   )
@@ -2336,7 +2420,9 @@ export function PrintPicker({
             <Button
               type="button"
               onClick={() => guardMissing(() => void runItemPrint())}
-              disabled={handingHolds || partsUnquoted || quoteFilamentRefused}
+              // #9520: and until the quote's setup has seeded the dialog, or Print would send
+              // the dialog's own, which the server refuses `requote_needed`.
+              disabled={handingHolds || (itemSeed !== null && !seedDone) || partsUnquoted || quoteFilamentRefused}
               data-testid="run-item-print"
               {...USER_ONLY}
             >
@@ -2573,10 +2659,8 @@ export function PrintPicker({
                       .filter((tray) => !nativeRow || !claimed?.trays.includes(`${tray.ams_id}:${tray.tray_id}`))
                       .map((tray) => (
                       <TrayQuestion
-                        // Keyed by its target too: a Bambuddy printer's view whose registry
-                        // row prints natively asks Bambuddy's question until the registry
-                        // read lands, and the native one must start over on the shelf. The
-                        // printer is in it, so one printer's error and key are not the next one's.
+                        // Keyed by its target and printer, so one printer's error and key
+                        // are not the next one's.
                         key={`${nativeRow ? `native:${nativeRow.id}` : `bambuddy:${printerId}`}:${tray.ams_id}:${tray.tray_id}`}
                         {...trayTarget}
                         tray={tray}
@@ -2615,7 +2699,16 @@ export function PrintPicker({
                         return (
                           <div className="grid gap-2.5 border-t pt-2.5" data-testid={`slot-settings-${slotId}`}>
                             {showPreset && (
-                              <SlotPreset slot={slot} presets={presets} chosen={chosenPreset} onChange={picker.setOverride} />
+                              <SlotPreset
+                                slot={slot}
+                                presets={presets}
+                                chosen={chosenPreset}
+                                size={size}
+                                spool={(filaments.spools ?? []).find(
+                                  (row) => row.spool_id === plan.find((choice) => choice.slot_id === slotId)?.spool_id,
+                                )}
+                                onChange={picker.setOverride}
+                              />
                             )}
                             {pricing && (
                               <SlotPricing
@@ -2913,6 +3006,16 @@ export function PrintPicker({
                       </p>
                     )
                   )}
+                  {/* #9740 — Simple sets no side, but never hides sides chosen by hand that
+                      it sends (Print again's recorded ones). */}
+                  {!handing && !picker.advanced && !sliced && handSides > 0 && (
+                    <p className="text-xs text-muted-foreground" data-testid="simple-hand-sides">
+                      {`This print keeps the nozzle sides chosen before: ${Object.entries(selection.sides)
+                        .sort(([a], [b]) => Number(a) - Number(b))
+                        .map(([slot, side]) => `slot ${slot} ${side === 'L' ? 'left' : 'right'}`)
+                        .join(', ')}. Switch on Advanced to change them.`}
+                    </p>
+                  )}
                   {!handing && !picker.advanced && (
                     <PrintOptionsDisclosure
                       heldOnly
@@ -3085,9 +3188,10 @@ export function PrintPicker({
                       target={analysisTarget}
                       request={analysisRequest}
                       allPlates={single === null}
-                      onAcceptedFixes={setChecksFixes}
-                      // A single print, a batch step's Queue all (#9479), a quote and an
-                      // item's print (#9492) all send `accepted_fixes`.
+                      onAcceptedFixes={onAcceptedFixes}
+                      asQuoted={fixesAsQuoted}
+                      // A single print, a batch step's Queue all (#9479) and a quote send
+                      // `accepted_fixes`; an item's print sends them when `fixesUnquoted`.
                     >
                       {verdict}
                     </AnalyzerPanel>

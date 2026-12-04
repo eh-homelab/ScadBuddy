@@ -284,13 +284,14 @@ describe('the write guard (#8068)', () => {
   const openPrintTag: WireRecord = { record_type: 'mime', media_type: 'application/vnd.openprinttag', data_hex: 'a100' }
 
   /** A spool write, as "Write tag" runs it, of spool `id`, asking `confirmOverwrite` when given. */
-  const writeSpool = (id: string, confirmOverwrite?: (holds: TagHolds) => Promise<boolean>) => {
+  const writeSpool = (id: string, confirmOverwrite?: (holds: TagHolds) => Promise<boolean>, signal?: AbortSignal) => {
     const steps: WriteStep[] = []
     const outcome = writeWithBackup({
       session,
       reason: 'spool_write',
       target: { kind: 'spool', id },
       confirmOverwrite,
+      signal,
       prepare: (now, backupId) => spoolTagRecords(id, { uid: now.uid, records: now.records, backup_id: backupId }).then((answer) => answer.records),
       confirm: (now, backupId, records, back) => spoolTagWritten(id, { uid: now.uid, backup_id: backupId, sent: records, read_back: back.records }),
       onStep: (step) => steps.push(step),
@@ -347,6 +348,32 @@ describe('the write guard (#8068)', () => {
     stub.tap(tapOf(UID, [openSpool]))
     const done = await outcome
     expect(done).toEqual({ status: 'failed', message: 'The tag changed after the question. Nothing was written. Write the tag again.', backupId: expect.any(String) })
+    expect(stub.writes).toEqual([])
+  })
+
+  it('writes nothing when the run stops as the confirming tap lands (#9585)', async () => {
+    const controller = new AbortController()
+    const { outcome, steps } = writeSpool(SPOOL, async () => true, controller.signal)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('checking_tag'))
+    // The tap's reading comes first, then the stop, before the run goes on.
+    stub.tap(tapOf(UID, [openPrintTag]))
+    controller.abort('expired')
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'Stopped. Nothing was written.', backupId: expect.any(String) })
+    expect(steps).not.toContain('writing')
+    expect(stub.writes).toEqual([])
+  })
+
+  it('writes nothing when a plain stop comes with the confirming tap', async () => {
+    const controller = new AbortController()
+    const { outcome, steps } = writeSpool(SPOOL, async () => true, controller.signal)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('checking_tag'))
+    stub.tap(tapOf(UID, [openPrintTag]))
+    controller.abort()
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'Stopped. Nothing was written.', backupId: expect.any(String) })
     expect(stub.writes).toEqual([])
   })
 
@@ -417,6 +444,71 @@ describe('the write guard (#8068)', () => {
     expect(done).toEqual({ status: 'failed', message: 'ScadBuddy could not read what the tag holds, so nothing was written: the store is down', backupId: expect.any(String) })
     expect(asked).toEqual([])
     expect(stub.writes).toEqual([])
+  })
+
+  describe('a tag that reads as blank (#9566)', () => {
+    /** A spool write, as "Write tag" runs it, that records each question and each "cannot check" note. */
+    const writeBlank = (answer?: boolean) => {
+      const asked: TagHolds[] = []
+      let unchecked = 0
+      const steps: WriteStep[] = []
+      const outcome = writeWithBackup({
+        session,
+        reason: 'spool_write',
+        target: { kind: 'spool', id: SPOOL },
+        confirmOverwrite:
+          answer === undefined
+            ? undefined
+            : async (holds) => {
+                asked.push(holds)
+                return answer
+              },
+        onUnchecked: () => void (unchecked += 1),
+        prepare: (now, backupId) => spoolTagRecords(SPOOL, { uid: now.uid, records: now.records, backup_id: backupId }).then((records) => records.records),
+        confirm: (now, backupId, records, back) => spoolTagWritten(SPOOL, { uid: now.uid, backup_id: backupId, sent: records, read_back: back.records }),
+        onStep: (step) => steps.push(step),
+      })
+      return { outcome, steps, asked, unchecked: () => unchecked }
+    }
+
+    it('says it cannot check a blank tag in a browser, and writes it with no question', async () => {
+      const { outcome, steps, asked, unchecked } = writeBlank(true)
+      stub.tap({ serialNumber: UID, records: [] })
+      await waitFor(() => expect(steps).toContain('reading_back'))
+      expect(unchecked()).toBe(1)
+      expect(asked).toEqual([])
+      stub.tap(tapOf(UID, lastWrite(stub)))
+      expect((await outcome).status).toBe('checked')
+    })
+
+    it("asks before it writes over data the app found outside an NDEF message", async () => {
+      const { outcome, steps, asked, unchecked } = writeBlank(false)
+      stub.tap({ serialNumber: UID, records: [], tag: { tech: 'ndef_formatable', raw_memory: 'data' } })
+      const done = await outcome
+      expect(asked).toEqual([{ kind: 'raw_data' }])
+      expect(unchecked()).toBe(0)
+      expect(done.status === 'failed' && done.message).toBe("This tag holds data outside an NDEF message, maybe another app's. The tag keeps it. Nothing was written.")
+      expect(steps).not.toContain('writing')
+      expect(stub.writes).toEqual([])
+    })
+
+    it('refuses such a tag when no one can be asked', async () => {
+      const { outcome } = writeBlank()
+      stub.tap({ serialNumber: UID, records: [], tag: { tech: 'ndef_formatable', raw_memory: 'data' } })
+      const done = await outcome
+      expect(done.status === 'failed' && done.message).toBe("This tag holds data outside an NDEF message, maybe another app's. Nothing was written.")
+      expect(stub.writes).toEqual([])
+    })
+
+    it('writes with no note when the app found the memory blank', async () => {
+      const { outcome, steps, asked, unchecked } = writeBlank(true)
+      stub.tap({ serialNumber: UID, records: [], tag: { tech: 'ndef', raw_memory: 'blank' } })
+      await waitFor(() => expect(steps).toContain('reading_back'))
+      stub.tap(tapOf(UID, lastWrite(stub)))
+      expect((await outcome).status).toBe('checked')
+      expect(asked).toEqual([])
+      expect(unchecked()).toBe(0)
+    })
   })
 
   it('does not guard a restore, which puts a backup back by choice', async () => {

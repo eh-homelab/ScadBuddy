@@ -9,6 +9,7 @@ import { entityMock, seedEntityProperties } from '../../mocks/features/entities'
 import { SUPPLIER } from '../../mocks/features/purchasingSeed'
 import { M, ST, T } from '../../mocks/features/filament/seed'
 import { FILAMENT_PETG } from '../../mocks/features/orders/state'
+import { addToQueryBox } from '../../test/queryBox'
 import { renderPage } from '../../test/utils'
 import { filamentLabel } from '../../components/orders/FilamentsEditor'
 import { TypesTab } from './TypesTab'
@@ -49,7 +50,7 @@ describe('the Types tab', () => {
     renderPage(<TypesTab />)
     const rows = typeRows(await types())
     const jade = rows.find((row) => row.dataset.type === T.JADE)!
-    await waitFor(() => expect(within(jade).getByText('$17.305/kg')).toBeInTheDocument())
+    await waitFor(() => expect(within(jade).getByText('$17.31/kg')).toBeInTheDocument())
     const mistletoe = rows.find((row) => row.dataset.type === T.MISTLETOE)!
     expect(within(mistletoe).getByLabelText('No supplier price')).toBeInTheDocument()
   })
@@ -59,7 +60,7 @@ describe('the Types tab', () => {
     renderPage(<TypesTab />)
     const rows = typeRows(await types())
     const jade = rows.find((row) => row.dataset.type === T.JADE)!
-    await waitFor(() => expect(within(jade).getByText('$17.305/kg')).toBeInTheDocument())
+    await waitFor(() => expect(within(jade).getByText('$17.31/kg')).toBeInTheDocument())
     const inland = rows.find((row) => row.dataset.type === T.INLAND_BLACK)!
     expect(within(inland).getByText('Not loaded')).toBeInTheDocument()
     expect(within(inland).queryByLabelText('No supplier price')).toBeNull()
@@ -216,9 +217,9 @@ describe('the Types tab', () => {
           const dialog = await dialogOf()
           expect(within(dialog).getByRole('radio', { name: /EL-PLA-SILK-GOLD/ })).toBeChecked()
           expect(within(dialog).getByText('Its subtype and effect differ from this row')).toBeInTheDocument()
-          expect(within(dialog).getByText(/this row still has no type\. Setting its cost gives 21 per kg to its own price book row/)).toBeInTheDocument()
+          expect(within(dialog).getByText(/this row still has no type\. Setting its cost sets the type's cost; the price book adds or prices the type's own row at its next update/)).toBeInTheDocument()
           await user.click(within(dialog).getByRole('button', { name: "Set EL-PLA-SILK-GOLD's cost" }))
-          expect(await screen.findByRole('status', { name: 'Type link' })).toHaveTextContent(/EL-PLA-SILK-GOLD now costs 21 per kg.*its own price book row/)
+          expect(await screen.findByRole('status', { name: 'Type link' })).toHaveTextContent(/EL-PLA-SILK-GOLD now costs 21 per kg\. The price book adds its own row at its next update/)
         })
         expect(patches).toEqual([{ cost_per_kg: '21' }])
         expect(within(screen.getByTestId(`filament-${row.id}`)).getByRole('button', { name: /Make a type/ })).toBeInTheDocument()
@@ -233,10 +234,10 @@ describe('the Types tab', () => {
           const dialog = await dialogOf()
           expect(within(dialog).getByRole('radio', { name: /EL-PLA-SILK-GOLD/ })).toBeChecked()
           expect(within(dialog).getByText('Its opacity differs from this row')).toBeInTheDocument()
-          expect(within(dialog).getByText(/this row still has no type\. Setting its cost gives 24 per kg to its own price book row/)).toBeInTheDocument()
+          expect(within(dialog).getByText(/this row still has no type\. Setting its cost sets the type's cost; the price book adds or prices the type's own row at its next update/)).toBeInTheDocument()
           expect(within(dialog).queryByRole('button', { name: 'Link EL-PLA-SILK-GOLD' })).toBeNull()
           await user.click(within(dialog).getByRole('button', { name: "Set EL-PLA-SILK-GOLD's cost" }))
-          expect(await screen.findByRole('status', { name: 'Type link' })).toHaveTextContent(/EL-PLA-SILK-GOLD now costs 24 per kg.*its own price book row/)
+          expect(await screen.findByRole('status', { name: 'Type link' })).toHaveTextContent(/EL-PLA-SILK-GOLD now costs 24 per kg\. The price book adds its own row at its next update/)
         })
         expect(patches).toEqual([{ cost_per_kg: '24' }])
         expect(within(screen.getByTestId(`filament-${row.id}`)).getByRole('button', { name: /Make a type/ })).toBeInTheDocument()
@@ -257,6 +258,21 @@ describe('the Types tab', () => {
         expect(within(dialog).getByText(/this row still has no type/)).toBeInTheDocument()
         await user.click(within(dialog).getByRole('button', { name: "Set EL-PLA-SILK-GOLD's cost" }))
         expect(await screen.findByRole('status', { name: 'Type link' })).toHaveTextContent(`Linked EL-PLA-SILK-GOLD to ${filamentLabel(row)}.`)
+      })
+
+      // #9301: a type whose identity has a book row names it; with none, the import adds it later.
+      it('says the type is linked to its own row when the server names another', async () => {
+        const row = await api.createFilament({ material: 'PLA', brand: 'Elegoo', colour: '#D4AF37', cost_per_kg: '21' })
+        server.use(
+          http.put('/api/v1/filament/types/:id/cost-per-kg', async ({ request, params }) => {
+            const type = (await listTypes()).find((one) => one.id === params.id)
+            return HttpResponse.json({ ...type, ...((await request.json()) as object), filament_id: 'f-other' })
+          }),
+        )
+        const { user } = renderPage(<TypesTab />)
+        await user.click(await within(await screen.findByTestId(`filament-${row.id}`)).findByRole('button', { name: /Make a type/ }))
+        await user.click(within(await dialogOf()).getByRole('button', { name: "Set EL-PLA-SILK-GOLD's cost" }))
+        expect(await screen.findByRole('status', { name: 'Type link' })).toHaveTextContent(/EL-PLA-SILK-GOLD now costs 21 per kg\. It is linked to its own price book row/)
       })
 
       it('makes a new type anyway when asked, and nothing on Cancel', async () => {
@@ -295,7 +311,7 @@ describe('the Types tab', () => {
     const { user } = renderPage(<TypesTab />)
     const lacking = await screen.findByRole('link', { name: types[0]!.code })
     expect(within(lacking.closest('tr')!).getByText('Missing required: mpn')).toBeVisible()
-    await user.click(screen.getByRole('checkbox', { name: 'Only incomplete' }))
+    await addToQueryBox(user, 'Search types', 'is:incomplete')
     await waitFor(() => expect(screen.queryByRole('link', { name: types[1]!.code })).toBeNull())
     expect(screen.getByRole('link', { name: types[0]!.code })).toBeInTheDocument()
   })

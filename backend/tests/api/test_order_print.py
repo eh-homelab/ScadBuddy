@@ -7,6 +7,7 @@ recorded outcome."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 from collections.abc import Iterator
@@ -22,7 +23,9 @@ from fastapi.testclient import TestClient
 import scadbuddy.orders.projects as projects_module
 from scadbuddy.activity.component import ACTIVITY
 from scadbuddy.analyzers import builtin
+from scadbuddy.api import library_print as library_print_api
 from scadbuddy.api import printing as printing_api
+from scadbuddy.api.library_print import start_library_run
 from scadbuddy.api.printing import accept_run
 from scadbuddy.bambuddy.part_settings import dumped
 from scadbuddy.bambuddy.print_run import PrintRunRequest
@@ -43,11 +46,18 @@ from scadbuddy.workflows.print_models import SourceSpec
 from tests.api.conftest import follow_operation
 from tests.api.test_analyzers import VERIFIED
 from tests.api.test_customers import create as create_customer
-from tests.api.test_order_quote import COPY, BambuddySlices, sliced_plate, two_colours
+from tests.api.test_order_quote import (
+    COPY,
+    BambuddySlices,
+    price_book,
+    sliced_plate,
+    two_colours,
+)
 from tests.api.test_order_quote import Shop as QuoteShop
 from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import add_item, problem, quote_and_accept
 from tests.api.test_print_filaments import queue_route, slice_routes
+from tests.api.test_print_library import flow_copy_routes, library_file, one_color
 from tests.api.test_print_preview_native import kek_file  # noqa: F401
 from tests.api.test_print_run_accepted_fixes import _accept as accept_fix
 from tests.api.test_print_run_choices import body, follow_run, run_routes
@@ -532,11 +542,15 @@ def test_an_attempts_archive_offers_its_finish_photo_as_a_copy(bambuddy: TestCli
 
 def _books_spools(shop: QuoteShop) -> None:
     """The book's records made the dialog's spools' filaments, so the slots match."""
+    _book_spools(shop.client, shop.pla, shop.petg)
+
+
+def _book_spools(client: TestClient, pla: str, petg: str) -> None:
     for record, (material, subtype, colour) in (
-        (shop.pla, ("PETG", "Basic", "#688197")),
-        (shop.petg, ("PLA", "Tri Color", "#0047BB")),
+        (pla, ("PETG", "Basic", "#688197")),
+        (petg, ("PLA", "Tri Color", "#0047BB")),
     ):
-        fixed = shop.client.patch(
+        fixed = client.patch(
             f"/api/v1/orders/price-book/filaments/{record}",
             json={"material": material, "subtype": subtype, "brand": "Bambu Lab", "colour": colour},
         )
@@ -1115,6 +1129,104 @@ def test_a_quote_naming_a_fix_that_no_longer_holds_fails(
     assert op["status"] == "failed", op
     assert op["error"]["type"].endswith("/analyzer-fix-stale")
     assert shop.get_item()["quotes"] == []
+
+
+#: The library file a library-file item prints (#5544), as `test_order_library_items.py`'s.
+LIBRARY_FILE_ID = 89
+
+
+def _accept_library_fix(client: TestClient, file_id: int, request: dict[str, Any]) -> str:
+    """SB9001's timelapse fix accepted on the library file, as Checks applies it."""
+    analysis = {key: request[key] for key in ("printer_id", "filament_plan", "choices", "copies")}
+    fix = {
+        "target": {"library_file_id": file_id},
+        "request": analysis,
+        "diagnostic_key": "SB9001",
+        "fix_id": "timelapse",
+    }
+    preview = client.post("/api/v1/analyzers/fixes/preview", json=fix)
+    assert preview.status_code == 200, preview.text
+    applied = client.post(
+        "/api/v1/analyzers/fixes/apply",
+        json={**fix, "fingerprint": preview.json()["fingerprint"], "confirm": True},
+    )
+    assert applied.status_code == 200, applied.text
+    decision: str = applied.json()["id"]
+    return decision
+
+
+@pytest.mark.parametrize("sends_fixes", [True, False], ids=["same-fixes", "no-fixes"])
+def test_a_library_file_items_quote_records_its_fixes_and_its_print_applies_them(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, sends_fixes: bool
+) -> None:
+    """#9545: a library file item's slice quote applies the accepted fixes it names
+    (`PreviewSlicer._fixed` through `Fixes.for_library`) and records them. Its print that
+    sends the same fixes, or none (#9718: the print dialog omits them when the person did
+    not change Checks' fixes), applies them; one that sends other fixes wants a new
+    quote."""
+    # VERIFIED needs an output; a library file's print has none.
+    on_files = dataclasses.replace(VERIFIED, needs=frozenset())
+    monkeypatch.setattr(builtin, "BUILTIN", (*builtin.BUILTIN, on_files))
+    sent: list[PrintRunRequest] = []
+
+    async def recorded(file_id: int, request: PrintRunRequest, **kwargs: Any) -> Any:
+        sent.append(request)
+        return await start_library_run(file_id, request, **kwargs)
+
+    monkeypatch.setattr(library_print_api, "start_library_run", recorded)
+    with respx.mock as router:
+        router.route(host="testserver").pass_through()
+        configure(client)
+        one_color(LIBRARY_FILE_ID)
+        flow_copy_routes()
+        library_file(LIBRARY_FILE_ID)
+        run_routes()
+        Projects()
+        BambuddySlices({1: sliced_plate(1, 3600, [12.5, 3.0])}, copy=141)
+        pla, petg = price_book(client)
+        order = create_order(client, create_customer(client)["id"])
+        item = add_item(client, order["id"], library_file_id=LIBRARY_FILE_ID, quantity=1)
+        path = f"/api/v1/orders/{order['id']}/items/{item['id']}"
+        decision = _accept_library_fix(client, LIBRARY_FILE_ID, body())
+
+        dialog = {name: value for name, value in body().items() if name != "copies"}
+        started = client.post(
+            f"{path}/quote",
+            json={**dialog, "filaments": {"0": pla, "1": petg}, "accepted_fixes": [decision]},
+            headers=press(),
+        )
+        assert started.status_code == 202, started.text
+        op = follow_operation(client, started.json(), timeout=120, poll=0.2)
+        assert op["status"] == "succeeded", op.get("error")
+        quote = op["result"]
+        assert quote["choices"]["accepted_fixes"] == [decision]
+        assert client.post(f"{path}/quotes/{quote['id']}/accept").status_code == 200
+        assert client.post(f"/api/v1/orders/{order['id']}/accept").status_code == 200
+        _book_spools(client, pla, petg)
+
+        refusal = problem(
+            client.post(f"{path}/print", json={**body(), "accepted_fixes": []}, headers=press()),
+            "requote_needed",
+        )
+        assert refusal["differs"] == ["accepted_fixes"]
+        assert not sent
+
+        # The copy is filed in the item's project's folder (§8.1), empty so far.
+        respx.get(f"{API}/library/files", params={"folder_id": 801}).mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        queued = queue_route()
+        fixes = {"accepted_fixes": [decision]} if sends_fixes else {}
+        attempt = answered(
+            client, client.post(f"{path}/print", json={**body(), **fixes}, headers=press())
+        )
+        assert attempt["sliced_sha256"] == quote["sliced_sha256"]
+        [request] = sent
+        assert request.accepted_fixes == [decision]
+        run = follow_run(client, attempt["print_run_id"])
+        assert run["status"] == "succeeded", run
+        assert run["subject"] == f"library:{LIBRARY_FILE_ID}"
+        assert json.loads(queued.calls.last.request.content)["timelapse"] is True
 
 
 def test_a_manual_quote_prints_with_the_requests_choices_and_needs_some(

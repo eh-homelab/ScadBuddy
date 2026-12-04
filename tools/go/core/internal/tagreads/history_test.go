@@ -155,6 +155,13 @@ func TestATagsReadsAreListedNewestFirstAndOneReadHasItsFields(t *testing.T) {
 		t.Errorf("page: %d %s", status, body)
 	}
 
+	// #9530: a before that names a read of another tag lists nothing.
+	other := h.readWithDecoded(h.newTag(), "")
+	status, body, _ = get("/api/v1/filament/tags/" + tag + "/reads?before=" + other)
+	if page := decodeJSON(t, body)["reads"].([]any); status != http.StatusOK || len(page) != 0 {
+		t.Errorf("before another tag's read: %d %s", status, body)
+	}
+
 	// One read: its decoded fields too.
 	id := older["id"].(string)
 	status, body, _ = get("/api/v1/filament/tag-reads/" + id)
@@ -168,6 +175,10 @@ func TestATagsReadsAreListedNewestFirstAndOneReadHasItsFields(t *testing.T) {
 	if status != http.StatusOK || string(body) != string(photo) || header.Get("Content-Type") != "image/jpeg" ||
 		header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Errorf("image: %d %q %v", status, body, header)
+	}
+	// #9530: who may see the photo depends on who is signed in, so no cache keeps it.
+	if got := header.Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("image Cache-Control %q", got)
 	}
 
 	// Its raw dump: the UID and the data blocks, never a key trailer.
@@ -252,4 +263,146 @@ func (h *harness) newTag() string {
 	h.t.Helper()
 	// A tag needs a uid or a tray UUID (filament_tags' check); each test tag has its own.
 	return h.one("INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', 'TEST-' || gen_random_uuid()::text) RETURNING id::text").(string)
+}
+
+// readWithDecoded adds a read row of tag with decoded (a JSON string, or "" for none).
+func (h *harness) readWithDecoded(tag, decoded string) string {
+	h.t.Helper()
+	var d any
+	if decoded != "" {
+		d = decoded
+	}
+	return h.one(`INSERT INTO filament_tag_reads (tag_id, source, records, decoded)
+ VALUES ($1::uuid, 'phone', '[{"record_type":"text"}]'::jsonb, $2::jsonb) RETURNING id::text`, tag, d).(string)
+}
+
+func TestOneReadNamesItsTagKindAndTheSpoolThatHoldsIt(t *testing.T) {
+	h := newHarness(t)
+	status, answer := h.post(mifareRead(uidA, block0A+" "+shared))
+	if status != http.StatusOK {
+		t.Fatal(status, answer)
+	}
+	read := answer["tag_read_id"].(string)
+	tag := h.tagOf(uidA + "00000100")
+	spool := h.spool(nil)
+	number := h.one("SELECT number::bigint FROM filament_spools WHERE id = $1::uuid", spool).(int64)
+	h.exec("INSERT INTO filament_tag_bindings (tag_id, spool_id) VALUES ($1::uuid, $2::uuid)", tag, spool)
+	status, body, _ := h.history()("/api/v1/filament/tag-reads/" + read)
+	got := decodeJSON(t, body)
+	if status != http.StatusOK || got["tag_kind"] != "bambu_mifare" || got["bambu"] != true || got["records"] != nil {
+		t.Fatalf("%d %s", status, body)
+	}
+	held, ok := got["spool"].(map[string]any)
+	if !ok || held["id"] != spool || int64(held["number"].(float64)) != number {
+		t.Errorf("spool %v, want %v number %d", got["spool"], spool, number)
+	}
+}
+
+func TestAReadOfABambuDecodeIsBambuOnAnOtherTag(t *testing.T) {
+	h := newHarness(t)
+	get := h.history()
+	for decoded, want := range map[string]bool{
+		`{"guide_commit":"abc"}`:                         true,
+		`{"guide_commit":null}`:                          true,
+		`{"guide_commit":"abc","format":1}`:              true,
+		`{"guide_commit":"abc","bambu":"x","format":[]}`: true,
+		`{"format":"ams_report","bambu":true}`:           true,
+		`{"format":"ams_report","bambu":false}`:          false,
+		`{"format":"ams_report","bambu":"yes"}`:          false,
+		`{"format":1,"bambu":true}`:                      false,
+		`{"material_id":"GFA17"}`:                        false,
+	} {
+		read := h.readWithDecoded(h.newTag(), decoded)
+		status, body, _ := get("/api/v1/filament/tag-reads/" + read)
+		got := decodeJSON(t, body)
+		if status != http.StatusOK || got["tag_kind"] != "other" || got["bambu"] != want || (got["records"] == nil) != want {
+			t.Errorf("%s: %d %s", decoded, status, body)
+		}
+	}
+}
+
+func TestAnNDEFReadIsNotBambuAndKeepsItsRecords(t *testing.T) {
+	h := newHarness(t)
+	read := h.readWithDecoded(h.newTag(), "")
+	status, body, _ := h.history()("/api/v1/filament/tag-reads/" + read)
+	got := decodeJSON(t, body)
+	records, _ := got["records"].([]any)
+	if status != http.StatusOK || got["bambu"] != false || len(records) != 1 || got["spool"] != nil {
+		t.Errorf("%d %s", status, body)
+	}
+}
+
+func TestTheListRowsCarryNoTagFields(t *testing.T) {
+	h := newHarness(t)
+	tag := h.newTag()
+	h.readWithDecoded(tag, "")
+	status, body, _ := h.history()("/api/v1/filament/tags/" + tag + "/reads")
+	row := decodeJSON(t, body)["reads"].([]any)[0].(map[string]any)
+	for _, key := range []string{"tag_kind", "bambu", "spool"} {
+		if _, ok := row[key]; ok || status != http.StatusOK {
+			t.Errorf("list row has %s: %d %s", key, status, body)
+		}
+	}
+}
+
+// foldTags folds the tag from into the tag into, as a read that names both sides of a spool does.
+func (h *harness) foldTags(from, into string) {
+	h.t.Helper()
+	ctx := context.Background()
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := fold(ctx, tx, from, into); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// onBetweenReadAndTag sets the betweenReadAndTag hook for the test.
+func onBetweenReadAndTag(t *testing.T, hook func()) {
+	betweenReadAndTag = hook
+	t.Cleanup(func() { betweenReadAndTag = nil })
+}
+
+// #9658: a fold between the read and its tag query moves the read to the tag that stays, and
+// the answer names that tag.
+func TestAFoldBetweenTheReadAndItsTagAnswersTheTagThatStays(t *testing.T) {
+	h := newHarness(t)
+	from, into := h.newTag(), h.newTag()
+	read := h.readWithDecoded(from, "")
+	folded := false
+	onBetweenReadAndTag(t, func() {
+		if !folded {
+			folded = true
+			h.foldTags(from, into)
+		}
+	})
+	status, body, _ := h.history()("/api/v1/filament/tag-reads/" + read)
+	got := decodeJSON(t, body)
+	if status != http.StatusOK || got["tag_id"] != into || got["tag_kind"] != "other" {
+		t.Fatalf("%d %s, want the read on %s", status, body, into)
+	}
+}
+
+// #9658: the read is read again once; a tag folded away again is 404 tag_read_not_found, not 500.
+func TestATagFoldedAwayTwiceIsNotFound(t *testing.T) {
+	h := newHarness(t)
+	tags := []string{h.newTag(), h.newTag(), h.newTag()}
+	read := h.readWithDecoded(tags[0], "")
+	folds := 0
+	onBetweenReadAndTag(t, func() {
+		if folds < 2 {
+			h.foldTags(tags[folds], tags[folds+1])
+			folds++
+		}
+	})
+	status, body, _ := h.history()("/api/v1/filament/tag-reads/" + read)
+	got := decodeJSON(t, body)
+	if status != http.StatusNotFound || got["code"] != "tag_read_not_found" || folds != 2 {
+		t.Fatalf("%d %s after %d folds", status, body, folds)
+	}
 }

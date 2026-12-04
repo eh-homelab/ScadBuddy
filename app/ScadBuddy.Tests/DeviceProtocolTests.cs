@@ -253,6 +253,24 @@ public class DeviceProtocolTests
 	}
 
 	[Fact]
+	public void AWriteGuardsABlankTagWhoseMemoryHoldsOtherData()
+	{
+		var wanted = Records(Read("text", hex: "6869")).ToJsonString();
+		// #9566: no record but empty ones, and other data outside an NDEF message.
+		Assert.Equal(DeviceProtocol.WriteHolds.RawData, DeviceProtocol.WriteGuard(Records(), wanted, rawData: true));
+		Assert.Equal(DeviceProtocol.WriteHolds.RawData, DeviceProtocol.WriteGuard(Records(Read("empty")), wanted, rawData: true));
+		// The records decide when the tag holds any.
+		Assert.Equal(DeviceProtocol.WriteHolds.OtherData, DeviceProtocol.WriteGuard(Records(Read("url", hex: "00")), wanted, rawData: true));
+		Assert.Equal(DeviceProtocol.WriteHolds.None, DeviceProtocol.WriteGuard(Records(), wanted, rawData: false));
+	}
+
+	[Fact]
+	public void TheQuestionAboutOtherDataSaysTheBackupDoesNotKeepIt() =>
+		Assert.Equal(
+			"This tag holds data outside an NDEF message, maybe another app's. Its backup does not keep that data. Write over it, or keep the tag as it is?",
+			DeviceProtocol.OverwriteAsk(DeviceProtocol.WriteHolds.RawData));
+
+	[Fact]
 	public void TheWriteGuardAsksOnThePhonesScreen()
 	{
 		Assert.Equal(
@@ -316,6 +334,56 @@ public class DeviceProtocolTests
 		Assert.Equal(DeviceProtocol.OverwriteStep.Write, consent.Tap("04A1", "[]", DeviceProtocol.WriteHolds.None));
 		Assert.False(consent.Waiting);
 		Assert.False(consent.Refuses("04B2"));
+	}
+
+	[Fact]
+	public async Task AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps()
+	{
+		var consent = new OverwriteConsent();
+		var backup = new WriteBackup();
+		var uploads = 0;
+		Task<DeviceProtocol.OverwriteStep> Tap() => Step(backup, consent, "04A1", Held, DeviceProtocol.WriteHolds.OtherData, () => ++uploads);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, await Tap());
+		// Taps while the question is open, then the tap after "Write over it", reuse the first backup.
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, await Tap());
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, await Tap());
+		consent.Answer(true);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Write, await Tap());
+		Assert.Equal(1, uploads);
+		Assert.Equal("dump-1", backup.KeyFor("04A1", Held));
+	}
+
+	[Fact]
+	public async Task ATagTappedAgainAfterAnotherTagIsBackedUpAgain()
+	{
+		// WriteBackup keeps only the last tag's backup, so tag A, then B, then A uploads two dumps of A.
+		var backup = new WriteBackup();
+		var uploads = new List<string>();
+		foreach (var uid in new[] { "04A1", "04B2", "04A1" })
+			await Step(backup, new OverwriteConsent(), uid, "[]", DeviceProtocol.WriteHolds.None, () => { uploads.Add(uid); return uploads.Count; });
+		Assert.Equal(["04A1", "04B2", "04A1"], uploads);
+		Assert.Equal("dump-3", backup.KeyFor("04A1", "[]"));
+	}
+
+	/// <summary>One tap through <see cref="WriteBackup.Tap"/>, as <c>DeviceMethods.NfcWrite</c> runs it; <paramref name="upload"/> numbers the dump.</summary>
+	static async Task<DeviceProtocol.OverwriteStep> Step(
+		WriteBackup backup, OverwriteConsent consent, string uid, string records, DeviceProtocol.WriteHolds holds, Func<int> upload) =>
+		(await backup.Tap(consent, uid, records, holds, () => Task.FromResult($"dump-{upload()}"))).Step;
+
+	[Fact]
+	public void AWriteBacksUpATagAgainOnlyWhenItsRecordsOrItsUidChanged()
+	{
+		var backup = new WriteBackup();
+		Assert.Null(backup.KeyFor("04A1", Held));
+		backup.Took("04A1", Held, "dump-1");
+		Assert.Equal("dump-1", backup.KeyFor("04A1", Held));
+		// Other records on the same tag: the backup no longer holds what the tag holds.
+		Assert.Null(backup.KeyFor("04A1", Changed));
+		// Another tag needs a backup of its own.
+		Assert.Null(backup.KeyFor("04B2", Held));
+		backup.Took("04A1", Changed, "dump-2");
+		Assert.Equal("dump-2", backup.KeyFor("04A1", Changed));
+		Assert.Null(backup.KeyFor("04A1", Held));
 	}
 
 	[Theory]

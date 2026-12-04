@@ -13,6 +13,7 @@ import { server } from '../../mocks/server'
 import { PrintersPage } from '../../pages/PrintersPage'
 import { renderPage } from '../../test/utils'
 import { clearToasts, getToasts } from '../../lib/toast'
+import { REMEMBER_ATTEMPTS } from './presetMemory'
 
 /** The H2C row's card, as `printersNow.ts` names it. */
 const H2C_NAME = '3DP-31B-598'
@@ -588,6 +589,31 @@ it('keeps the dialog open when the spool does not remember the preset', async ()
   expect(getToasts()).toEqual([])
 })
 
+it('says the spool does not remember the preset when every retry meets another edit', async () => {
+  let writes = 0
+  server.use(
+    http.put('/api/v1/filament/spools/:id/presets', () => {
+      writes += 1
+      return HttpResponse.json(
+        { detail: "the spool's presets changed since they were read: read them again", code: 'presets_changed' },
+        { status: 412 },
+      )
+    }),
+  )
+  setMockSuggested(BASIC)
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  await user.click(within(group).getByRole('radio', { name: new RegExp(MATTE) }))
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+
+  expect(
+    await within(dialog).findByText(/S-3 does not remember the preset: the spool's presets changed since they were read/),
+  ).toBeInTheDocument()
+  expect(writes).toBe(REMEMBER_ATTEMPTS)
+  expect(getToasts()).toEqual([])
+})
+
 /** Opens Advanced in `dialog` and answers its form. */
 async function advanced(user: ReturnType<typeof renderPage>['user'], dialog: HTMLElement) {
   await user.click(within(dialog).getByRole('button', { name: 'Advanced' }))
@@ -690,6 +716,43 @@ it('drops the mismatch once the spool remembers the sent preset', async () => {
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
   expect(getToasts().map((one) => one.title)).toContainEqual(expect.stringMatching(/now suggests/))
   expect(within(third).queryByRole('img', { name: 'Preset does not match the spool' })).toBeNull()
+  releaseReads()
+})
+
+it('builds the remembered view on a read that landed after the configure answered (#9697)', async () => {
+  setMockSuggested(BASIC)
+  await withSlot(2, { spool_id: S3, spool_number: 3, spool_preset_id: 'GFA00', preset_mismatch: true })
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.put('/api/v1/filament/spools/:id/presets', async () => {
+      await held
+    }),
+  )
+  const { user } = renderPage(<PrintersPage />)
+  const third = await swatch('AMS-A slot 3')
+  const fourth = await swatch('AMS-A slot 4')
+  await user.click(third)
+  const dialog = await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })
+  await pickS3(user, dialog)
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  await user.click(within(group).getByRole('radio', { name: new RegExp(MATTE) }))
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+  // The configure answered; the spool's preset write is held.
+  await waitFor(() => expect(bodies('PUT', `/spools/${S3}/presets`)).toHaveLength(1))
+
+  // A read lands before the spool remembers the preset: slot 4 now holds filament.
+  await withSlot(3, { filled: true, material: 'ABS', colour: '#202020FF', preset_name: 'Shop ABS' })
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(within(fourth).getByText('Shop ABS')).toBeInTheDocument())
+  expect(within(third).getByRole('img', { name: 'Preset does not match the spool' })).toBeInTheDocument()
+  const releaseReads = holdReads()
+  release()
+
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  expect(within(third).getByText(MATTE)).toBeInTheDocument()
+  expect(within(third).queryByRole('img', { name: 'Preset does not match the spool' })).toBeNull()
+  expect(within(fourth).getByText('Shop ABS')).toBeInTheDocument()
   releaseReads()
 })
 

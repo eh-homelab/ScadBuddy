@@ -161,6 +161,81 @@ it("scrolls the address's printer into view once its card is drawn, and again on
   await waitFor(() => expect(scrolled.map((element) => element.id)).toEqual([`printer-${GARAGE}`, `printer-${GARAGE}`]))
 })
 
+it('scrolls to the hotend usage once it draws, and again as the cards above it grow', async () => {
+  // Each scroll, and whether the rack had drawn by then: a scroll to a section still empty is lost.
+  const scrolled: string[] = []
+  Element.prototype.scrollIntoView = function (this: Element) {
+    const drawn = this.querySelector('[aria-label^="Hotend usage for"]') && !(this as HTMLElement).hidden
+    scrolled.push(`${this.id}:${drawn ? 'drawn' : 'empty'}`)
+  }
+  setLanLinked(H2C)
+  setLanLinked(GARAGE)
+  renderPage(<PrintersPage />, { route: '/printers#hotend-usage' })
+
+  await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
+  await swatches(await card('Garage'))
+  await swatches(await card(H2C_NAME))
+  await waitFor(() => expect(scrolled).toContain('hotend-usage:drawn'))
+  expect(scrolled.every((one) => one === 'hotend-usage:drawn')).toBe(true)
+})
+
+it('stops scrolling to the hotend usage once the person scrolls away', async () => {
+  const scrolled: string[] = []
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.id)
+  }
+  setLanLinked(H2C)
+  setLanLinked(GARAGE)
+  // The Garage's slots answer only after the person has scrolled.
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  const real = await api.printerAms(GARAGE)
+  server.use(
+    http.get(`/api/v1/printers/${GARAGE}/ams`, async () => {
+      await held
+      return HttpResponse.json(real)
+    }),
+  )
+  renderPage(<PrintersPage />, { route: '/printers#hotend-usage' })
+
+  await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
+  await waitFor(() => expect(scrolled).toContain('hotend-usage'))
+  window.dispatchEvent(new WheelEvent('wheel', { deltaY: 400 }))
+  const before = scrolled.length
+
+  release()
+  await swatches(await card('Garage'))
+  expect(scrolled).toHaveLength(before)
+})
+
+it('shows no hotend usage heading at any point when no printer has a rack', async () => {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  let answered = false
+  server.use(
+    http.get('/api/v1/print/printers/:id/rack-usage', async ({ params }) => {
+      await held
+      answered = true
+      return HttpResponse.json({ printer_id: Number(params['id']), hotends: [] })
+    }),
+  )
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  renderPage(<PrintersPage />)
+  const section = () => document.getElementById('hotend-usage')
+
+  await swatches(await card(H2C_NAME))
+  await waitFor(() => expect(section()).not.toBeNull())
+  expect(section()).not.toBeVisible()
+  expect(screen.queryByRole('heading', { name: 'Hotend usage' })).toBeNull()
+
+  release()
+  await waitFor(() => expect(answered).toBe(true))
+  await waitFor(() => expect(screen.queryByText('Loading hotend usage')).toBeNull())
+  expect(section()).not.toBeVisible()
+  expect(screen.queryByRole('heading', { name: 'Hotend usage' })).toBeNull()
+})
+
 it('ignores a hash that does not decode', async () => {
   const scrolled: Element[] = []
   Element.prototype.scrollIntoView = function (this: Element) {

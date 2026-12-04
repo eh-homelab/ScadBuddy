@@ -300,6 +300,12 @@ interface Props {
    * null while there is no report (loading or failed) and once the panel unmounts.
    */
   onAcceptedFixes?: (decisionIds: string[] | null) => void
+  /**
+   * #9545 — set when the print goes as its quote, with the quote's accepted fixes and not
+   * the ones listed here: the number of fixes the quote holds. The line under the findings
+   * says so instead of "goes with this print".
+   */
+  asQuoted?: number
 }
 
 /**
@@ -313,6 +319,7 @@ export function AnalyzerPanel({
   allPlates = false,
   children,
   onAcceptedFixes,
+  asQuoted,
 }: Props) {
   const { report, error, checking, reload } = useAnalysis(target, request)
   const acceptedKey = report
@@ -383,11 +390,15 @@ export function AnalyzerPanel({
         </>
       )}
 
-      {accepted > 0 && (
+      {(accepted > 0 || (asQuoted ?? 0) > 0) && (
         // backend/scadbuddy/analyzers/apply.py: a print that names its accepted fixes is
         // checked against them again and sends them with it.
         <p data-testid="accepted-changes" className="mt-1.5 text-[12px] text-faint">
-          {`${accepted} accepted ${accepted === 1 ? 'change goes' : 'changes go'} with this print.`}
+          {asQuoted === undefined
+            ? `${accepted} accepted ${accepted === 1 ? 'change goes' : 'changes go'} with this print.`
+            : asQuoted === 0
+              ? 'This print goes as quoted, without these accepted changes.'
+              : `This print goes as quoted, with its quote’s ${asQuoted} accepted ${asQuoted === 1 ? 'change' : 'changes'}, not these.`}
         </p>
       )}
 

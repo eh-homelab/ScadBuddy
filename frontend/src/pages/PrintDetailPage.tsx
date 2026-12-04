@@ -1,5 +1,5 @@
 import { Fragment, Suspense, lazy, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronRightIcon, ExternalLinkIcon, PackageIcon, PrinterIcon, SlidersHorizontalIcon, TriangleAlertIcon } from 'lucide-react'
+import { ArrowRightIcon, ChevronRightIcon, ExternalLinkIcon, PackageIcon, PrinterIcon, SlidersHorizontalIcon, TriangleAlertIcon } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 import { api, ApiError } from '../api/client'
 import type { Job, PrintAgain, PrintDetail, PrinterMedia, PrintRunRequest } from '../api/types'
@@ -25,21 +25,26 @@ import { USER_ONLY } from '../agent/dom'
 import { AttachToOrderItem } from '../components/orders/AttachToOrderItem'
 import { bambuddyLink } from '../lib/bambuddyLinks'
 import { isEmbedded, openExternal } from '../lib/embed'
-import { formatBytes, formatDuration } from '../lib/format'
+import { formatBytes, formatDuration, normalizeHex } from '../lib/format'
 import type { PrintSource } from '../lib/printSource'
 import { useAsync } from '../lib/useAsync'
 import { fineLength, useDisplayUnit } from '../lib/units'
 
 // The 3D viewer is three.js, the biggest thing in the bundle: loaded only when shown.
 const Preview = lazy(async () => ({ default: (await import('../components/Preview')).Preview }))
+const PlateScene = lazy(async () => ({ default: (await import('../components/print/PlateScene')).PlateScene }))
+
+function background(): string {
+  return getComputedStyle(document.documentElement).getPropertyValue('--sb-bg').trim() || '#0b0e13'
+}
 
 type Run = PrintDetail['outcome']['runs'][number]
 
 /** #9480 — the file Print again opens the print dialog on. */
-function againSource(print: PrintDetail, again: PrintAgain): PrintSource | undefined {
+function againSource(again: PrintAgain): PrintSource | undefined {
   if (again.library_file_id !== null)
     return { kind: 'library', file: { id: again.library_file_id, filename: again.library_file_name ?? `File ${again.library_file_id}` } }
-  if (again.output_id !== null) return { kind: 'output', output: { id: again.output_id, slug: print.slug ?? '' } }
+  if (again.output_id !== null && again.slug !== null) return { kind: 'output', output: { id: again.output_id, slug: again.slug } }
   return undefined
 }
 
@@ -164,7 +169,7 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
   // #9480: a print run on the print's own file; it needs nothing of Bambuddy's archive,
   // so a print deleted in Bambuddy is printed again too.
   const again = print.print_again
-  const againFrom = useMemo(() => (again ? againSource(print, again) : undefined), [print, again])
+  const againFrom = useMemo(() => (again ? againSource(again) : undefined), [again])
   const seed = useMemo(() => (again ? { seed: againSeed(again) } : undefined), [again])
   const [attaching, setAttaching] = useState(false)
   const title = print.output_name ?? `Print ${print.archive_id}`
@@ -253,8 +258,8 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
               {/* #1860 — say why there is none, rather than leave the section out. */}
               <p className="text-[13px] text-muted-foreground" data-testid="print-provenance">
                 {print.imported
-                  ? // #4698 — a print a person linked to the model, from the file they chose.
-                    `Imported onto ${print.imported.slug} from ${IMPORT_SOURCE[print.imported.source]} ${print.imported.filename}. ScadBuddy did not print it, so there are no parameters.`
+                  ? // #4698 — a print a person linked to the model or library file, from the file they chose.
+                    `Imported${importedOnto(print)} from ${IMPORT_SOURCE[print.imported.source]} ${print.imported.filename}. ScadBuddy did not print it, so there are no parameters.`
                   : print.library_file_id !== null
                     ? 'Printed from a Bambuddy library file, not a ScadBuddy template: there is no template, revision or parameters.'
                     : 'The ScadBuddy output this print came from is not known.'}
@@ -317,14 +322,44 @@ function GallerySection({ print }: { print: PrintDetail }) {
 }
 
 /**
+ * #8639 — one slot of an output's print: its design colour, and the colour the sliced file
+ * printed it in (`#RRGGBB`, or `#RRGGBBAA` when the slot's colour spells an alpha, #9636).
+ */
+type SlotColour = { slot: number; design: string; printed: string | null }
+
+/** A hex colour in full and upper case, its alpha kept: `#RGB` and `#RRGGBB` give `#RRGGBB`, `#RGBA` and `#RRGGBBAA` give `#RRGGBBAA`. */
+function fullHex(colour: string): string {
+  const clean = colour.replace(/^#/, '')
+  const full = clean.length <= 4 ? [...clean].map((c) => c + c).join('') : clean
+  return `#${full.toUpperCase()}`
+}
+
+/**
+ * #8639 — each of the output's design colours (`colors`, in extruder order: slot 1 first)
+ * beside the colour the print's sliced file gives that slot (`slicing.filament_slots`, as
+ * Bambuddy read it when it archived the print). Empty when the file lists no slots.
+ */
+function slotColours(design: readonly string[] | null | undefined, slicing: PrintDetail['slicing']): SlotColour[] {
+  const slots = slicing?.filament_slots ?? []
+  if (!design || slots.length === 0) return []
+  const bySlot = new Map(slots.map((slot) => [slot.slot_id, slot.color?.trim() ?? '']))
+  return design.map((colour, index) => {
+    const printed = bySlot.get(index + 1) ?? ''
+    return { slot: index + 1, design: normalizeHex(colour), printed: HEX_COLOUR.test(printed) ? fullHex(printed) : null }
+  })
+}
+
+/**
  * ScadBuddy's view of what was printed, beside the photos for comparison: the output's
- * render, or the library file's plate, read from its 3MF as a print of it reads it (#1753).
+ * render in the colours the sliced file printed it in (#8639), or the library file's
+ * plate, read from its 3MF as a print of it reads it (#1753). An output's render with no
+ * printed colours known, or whose output could not be read (#9636), is labelled as the design's.
  */
 function RenderSection({ print }: { print: PrintDetail }) {
   const unit = useDisplayUnit()
   const glb = print.files.find((file) => file.kind === 'preview_glb')
   const output = useAsync(
-    async () => (glb && print.output_id ? await api.getOutput(print.output_id).catch(() => null) : null),
+    async () => (glb && print.output_id ? await api.getOutput(print.output_id) : null),
     [print.output_id, glb?.url],
   )
   const job = useMemo<Job | undefined>(() => {
@@ -351,13 +386,63 @@ function RenderSection({ print }: { print: PrintDetail }) {
   const [meshAskedFor, setMeshAskedFor] = useState<string | null>(null)
   // #2915 — the plate image that would not load: shown as a placeholder, not a broken image.
   const [brokenImage, setBrokenImage] = useState<string | null>(null)
+  const slots = useMemo(() => slotColours(output.data?.colors, print.slicing), [output.data, print.slicing])
+  const printed = useMemo(
+    () => new Map(slots.flatMap(({ design, printed }) => (printed ? [[design, printed] as const] : []))),
+    [slots],
+  )
   if (!glb || !job) return null
+  if (print.output_id !== null) {
+    if (output.loading) return null
+    if (printed.size === 0) {
+      return (
+        <Section title="Design render">
+          <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
+            <Suspense fallback={null}>
+              <Preview job={job} unit={unit} rendering={false} />
+            </Suspense>
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            {output.error
+              ? "In the design's colours: ScadBuddy could not read the output, so it cannot show the colours it printed in."
+              : "In the design's colours: the colours it printed in are not known."}
+          </p>
+        </Section>
+      )
+    }
+    return (
+      <Section title="As printed">
+        <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
+          <Suspense fallback={null}>
+            <PlateScene url={glb.url} colors={printed} cutAt={null} onHeight={() => undefined} background={background()} />
+          </Suspense>
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          ScadBuddy's render, in the colours the sliced file printed it in.
+        </p>
+        <ul aria-label="Design colour to printed colour" className="mt-1 space-y-1">
+          {slots.map((slot) => (
+            <li key={slot.slot} className="sb-num flex items-center gap-2 text-[13px]">
+              <span>Slot {slot.slot}</span>
+              <Swatch colour={slot.design} label={`Design ${slot.design}`} />
+              <ArrowRightIcon aria-hidden="true" className="size-3 text-muted-foreground" />
+              {slot.printed ? (
+                <Swatch colour={slot.printed} label={`Printed ${normalizeHex(slot.printed)}`} />
+              ) : (
+                <span className="text-muted-foreground">not in the sliced file</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </Section>
+    )
+  }
   const meshAsked = meshAskedFor === glb.url
   const library = print.library_file_id
   const plate = Number(new URL(glb.url, window.location.origin).searchParams.get('plate') ?? '1')
   const thumbnail = library !== null ? api.libraryPlateThumbnailUrl(library, plate) : null
   return (
-    <Section title={print.output_id !== null ? 'ScadBuddy render' : 'Library file'}>
+    <Section title="Library file">
       <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
         {library !== null && !meshAsked ? (
           <>
@@ -631,13 +716,13 @@ const HEX_COLOUR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
  * One filament colour. Only a hex colour is painted: the value is Bambuddy's, and a CSS
  * `background` would otherwise load whatever `url(...)` it named.
  */
-function Swatch({ colour }: { colour: string }) {
+function Swatch({ colour, label }: { colour: string; label?: string }) {
   const paint = HEX_COLOUR.test(colour.trim()) ? colour.trim() : undefined
   return (
-    <Hint content={colour}>
+    <Hint content={label ?? colour}>
       <span
         role="img"
-        aria-label={colour}
+        aria-label={label ?? colour}
         className="inline-block size-3.5 shrink-0 rounded-full border"
         style={paint ? { background: paint } : undefined}
       />
@@ -787,6 +872,18 @@ const IMPORT_SOURCE: Record<NonNullable<PrintDetail['imported']>['source'], stri
   archive_source: "the archive's slicer project",
   library: 'the library file',
   printer: "the printer's file",
+}
+
+/** #8296 — what an import linked the print to: its model, or its library file (#6394). */
+function importedOnto(print: PrintDetail): string {
+  const imported = print.imported
+  if (!imported) return ''
+  if (imported.slug !== null) return ` onto ${imported.slug}`
+  const fileId = imported.library_file_id ?? print.library_file_id
+  if (fileId === null) return ''
+  // library_file_name names print.library_file_id, so another file is named by its id.
+  const name = fileId === print.library_file_id ? print.library_file_name : null
+  return ` onto the library file ${name ?? `#${fileId}`}`
 }
 
 function ProvenanceSection({ provenance }: { provenance: NonNullable<PrintDetail['provenance']> }) {

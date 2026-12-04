@@ -114,6 +114,47 @@ describe('printRows (#3745): each print once, in one list', () => {
       [37, 'archive:37'],
     ])
   })
+
+  // #8297: a reprint from the printer's touch screen, on a card from the printer's own
+  // LAN report, which names no archive. Bambuddy added the run to the archive it reprints.
+  const reprint = card({ id: 'p9', printer_id: 4, activity: 'printing', archive_id: null, scadbuddy: null })
+  const reprinted = [print(38), print(361, { status: 'printing', printer_id: 4 }), print(36, { printer_id: 4 })]
+
+  it("takes the print still printing on a job's printer when the job names no archive", () => {
+    const { top, rest } = printRows(liveJobs([reprint], []), reprinted, false)
+    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+    expect(rest.map((row) => row.print.archive_id)).toEqual([38, 36])
+  })
+
+  it("on a filtered list gives that print the printer's live state in place", () => {
+    const { rest } = printRows(liveJobs([reprint], []), reprinted, true)
+    expect(rest.map((row) => [row.print.archive_id, row.live?.key ?? null])).toEqual([
+      [38, null],
+      [361, 'printer:p9'],
+      [36, null],
+    ])
+  })
+
+  it('takes the print that started last, not an older one Bambuddy left printing (#9643)', () => {
+    const stale = print(300, { status: 'printing', printer_id: 4, started_at: '2026-11-01T08:00:00' })
+    const current = print(361, { status: 'printing', printer_id: 4, started_at: '2026-11-27T15:30:55' })
+    const { top, rest } = printRows(liveJobs([reprint], []), [stale, current], false)
+    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+    expect(rest.map((row) => row.print.archive_id)).toEqual([300])
+  })
+
+  it('takes a print Bambuddy calls running', () => {
+    const prints = [print(361, { status: 'running', printer_id: 4 })]
+    const { top } = printRows(liveJobs([reprint], []), prints, false)
+    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+  })
+
+  it('takes no print of another printer, nor one that has finished', () => {
+    const prints = [print(361, { status: 'printing', printer_id: 5 }), print(36, { printer_id: 4 })]
+    const { top, rest } = printRows(liveJobs([reprint], []), prints, false)
+    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', null]])
+    expect(rest.map((row) => row.print.archive_id)).toEqual([361, 36])
+  })
 })
 
 describe('newStart (#5940, #5946): a working job that started since the last read', () => {

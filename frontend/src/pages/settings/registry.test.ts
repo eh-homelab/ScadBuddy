@@ -78,14 +78,16 @@ describe('registry', () => {
     ] as const)
     expect(map).toEqual([
       ['printers/printers', ['printers']],
-      ['printers/hotend-usage', ['hotend-usage']],
       ['printing/defaults', ['printing']],
       ['printing/print-watcher', ['print-watcher']],
       ['printing/remembered', ['remembered']],
       ['bambuddy/connection', ['connection']],
+      ['bambuddy/filament-sync', ['bambuddy-sync']],
+      ['bambuddy/imports', ['bambuddy-imports']],
       ['filament/filament', ['filament']],
       ['shop/orders', ['orders']],
       ['shop/pricing', ['storefront-pricing']],
+      ['shop/storefront', ['storefront']],
       ['shop/payments', ['payments']],
       ['shop/customer-mail', ['storefront-mail']],
       ['library/projects', ['projects']],
@@ -107,9 +109,9 @@ describe('registry', () => {
       ['access/sessions', ['signed-in-sessions']],
       ['access/service-credentials', ['service-credentials']],
       ['access/mcp', ['mcp-auth-mode', 'mcp-access-tokens', 'mcp-oidc', 'mcp-connect', 'mcp-plugin-feed']],
-      ['access/audit-log', ['audit-log']],
+      ['system/server-address', ['server-address']],
       ['system/diagnostics', ['diagnostics']],
-      ['system/administration', ['administration']],
+      ['system/administration', ['administration', 'live-updates']],
       ['system/about', ['about']],
     ])
   })

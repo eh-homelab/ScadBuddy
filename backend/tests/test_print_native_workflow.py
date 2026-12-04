@@ -8,38 +8,51 @@ does (Task 7)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
+import ssl
 import uuid
 import zipfile
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 
 import pytest
 from temporalio import activity
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError
-from temporalio.worker import Worker
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
+from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 
 from scadbuddy.bambuddy.dispatch import QueueOutcome
+from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
 from scadbuddy.bambuddy.filaments import FilamentPlan
-from scadbuddy.bambuddy.models import RackAlgorithm, SlotChoice
+from scadbuddy.bambuddy.models import RackAlgorithm, SlotChoice, VirtualPrinter, VirtualPrinterCa
 from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan, PrintRunRequest, PrintRunResult
 from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
 from scadbuddy.bambuddy.runs import PrintRun
 from scadbuddy.bambuddy.trays import tray_spool_id
+from scadbuddy.core.problems import ApiError
+from scadbuddy.crud.client import CrudUnavailableError
 from scadbuddy.filament.models import FilamentInventorySpool, TrayHolder, TrayView
 from scadbuddy.library.outputs import PlateSend
 from scadbuddy.library.settings_store import SettingsStore
 from scadbuddy.print_library.ids import NATIVE_ID_BASE
-from scadbuddy.printers.models import LanLink, PrinterCreate
-from scadbuddy.printers.print_activities import LanActivities, LanDeps
+from scadbuddy.printers.lan import LanPrinter
+from scadbuddy.printers.models import BambuddyView, LanLink, PrinterCreate
+from scadbuddy.printers.print_activities import (
+    HAND_OVER_READ_TRIES,
+    ConnectVirtual,
+    LanActivities,
+    LanDeps,
+)
 from scadbuddy.printers.spool_wait import TrayReads
 from scadbuddy.printers.store import PrinterStore
+from scadbuddy.printers.virtual_dispatch import listed_plates
 from scadbuddy.rack.usage import PickedHotend
 from scadbuddy.workflows.follow import FollowPrint, follow_queue
 from scadbuddy.workflows.print_models import (
@@ -244,6 +257,8 @@ class NativeFake(Fake):
         self.succeeded: list[PrintRunResult] = []
         #: The run's id: another for a second run on the same printer (#8683).
         self.run_id = "run-1"
+        #: The Bambuddy virtual printer the plan hands the run to (#9494), if any.
+        self.virtual: str | None = None
 
     def _run(self, status: str = "running", **fields: object) -> PrintRun:
         return super()._run(status, **fields).model_copy(update={"id": self.run_id})
@@ -275,6 +290,7 @@ class NativeFake(Fake):
             has_rack=True,
             plate_clear=self.plate_clear,
             queue_when_busy=self.queue_when_busy,
+            virtual=self.virtual,
         )
 
     @activity.defn(name=SLICE_RUN_ACTIVITY)
@@ -292,7 +308,10 @@ class NativeFake(Fake):
         # As `finish_run` reports a LAN run: its starts, and no Bambuddy link.
         self.calls.append("finish")
         lan = [outcome.lan for outcome in input.outcomes if outcome.lan is not None]
-        return PrintRunResult(library_file_id=41, copies=self.copies, path="native", lan=lan)
+        handed = [o.handed_over for o in input.outcomes if o.handed_over is not None]
+        return PrintRunResult(
+            library_file_id=41, copies=self.copies, path="native", lan=lan, handed_over=handed
+        )
 
     @activity.defn(name="print_succeed")
     async def succeed(self, input: SucceedInput) -> PrintRun:
@@ -342,6 +361,14 @@ def registry_native(pg_pool: PgPool, fake_lan: FakeLan) -> str:
         cert_sha256=fake_lan.cert_sha256,
     )
     return row.id
+
+
+class Unread:
+    """The settings as a hand-over reads them before it asks Bambuddy (#9494): the test
+    replaces the client those settings would build."""
+
+    def load(self) -> None:
+        return None
 
 
 class FakeReports:
@@ -417,6 +444,11 @@ async def _run(
     places: Places | None = None,
     sb_spools: TrayReads | None = None,
     run_id: str = "run-1",
+    virtual: str | None = None,
+    connect_virtual: ConnectVirtual | None = None,
+    settings_store: object | None = None,
+    unsandboxed: bool = False,
+    after: Callable[[Client, PrintRun], Awaitable[None]] | None = None,
 ) -> tuple[NativeFake, PrintRun]:
     queue = f"print-{uuid.uuid4().hex[:8]}"
     fake = NativeFake(printer, queue)
@@ -433,10 +465,13 @@ async def _run(
     fake.plate_clear = plate_clear
     fake.queue_when_busy = queue_when_busy
     fake.run_id = run_id
+    fake.virtual = virtual
+    extra: dict[str, Any] = {} if connect_virtual is None else {"connect_virtual": connect_virtual}
     deps = LanDeps(
         printers=PrinterStore(pg_pool, KEK),
-        # Never read: a native file and a blob need no Bambuddy client.
-        settings_store=cast(SettingsStore, None),
+        # Read only by a hand-over (#9494), whose Bambuddy client the test replaces: a
+        # native file and a blob need no Bambuddy client.
+        settings_store=cast(SettingsStore, settings_store or Unread()),
         library=library,  # type: ignore[arg-type]
         blobs=blobs,
         start_wait=10.0,
@@ -445,6 +480,7 @@ async def _run(
         wait_poll=0.2,
         runs=places or Places(),
         sb_spools=sb_spools,
+        **extra,
     )
     lan = Unsure(deps, unsure, unsent)
     arg = PrintRunInput(
@@ -463,6 +499,10 @@ async def _run(
             task_queue=queue,
             workflows=[PrintRunWorkflow, FollowPrint, LanSequenceWorkflow],
             activities=[*fake.all(), *lan.all()],
+            # A test that patches the workflow's own constants runs it unsandboxed.
+            workflow_runner=(
+                UnsandboxedWorkflowRunner() if unsandboxed else SandboxedWorkflowRunner()
+            ),
         ),
         Worker(client, task_queue=follow_queue(queue), activities=[fake.follow_print]),
     ):
@@ -470,6 +510,14 @@ async def _run(
         if during is not None:
             await during(client, arg, fake)
         run = await ended(client, arg)
+        if after is not None:
+            await after(client, run)
+        if virtual is not None:
+            # A queue virtual printer's copies are followed by the run's sequence
+            # (#9500), which waits for the target to start each: ended here, so the
+            # next test's run of the same id starts its own.
+            with contextlib.suppress(RPCError):
+                await client.get_workflow_handle(lan_sequence_id(run.id)).terminate()
         stopped = run.result is not None and run.result.lan_stopped is not None
         waiting = run.result is not None and bool(run.result.lan_waiting)
         if waiting and run.status == "succeeded" and not stopped:
@@ -504,6 +552,429 @@ async def test_native_run_uploads_and_starts(
     assert [sent[k] for k in ("project_id", "profile_id", "task_id", "subtask_id")] == ["0"] * 4
     # The printer moved the started upload away, as the H2C does.
     assert (fake_lan.sdcard / "cache" / f"{stem}.3mf.gcode.3mf").is_file()
+
+
+#: The Bambuddy printer id of the virtual printer's target (`virtual_row` links it).
+VP_TARGET = 9
+
+
+class VirtualBambuddy:
+    """Bambuddy as `lan_hand_over` reads it (#9494): its virtual printer 1, prod's
+    "Bambuddy" in queue mode, running and reached at the fake printer's address."""
+
+    def __init__(self, host: str, *, running: bool = True, target: int = VP_TARGET) -> None:
+        self.host = host
+        self.running = running
+        self.target = target
+
+    async def __aenter__(self) -> VirtualBambuddy:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def virtual_printer(self, vp_id: int) -> VirtualPrinter:
+        return VirtualPrinter.model_validate(
+            {
+                "id": vp_id,
+                "name": "Bambuddy",
+                "enabled": True,
+                "mode": "queue",
+                "remote_interface_ip": self.host,
+                "target_printer_id": self.target,
+                "status": {"running": self.running},
+            }
+        )
+
+    async def virtual_printer_ca(self) -> VirtualPrinterCa:
+        return VirtualPrinterCa(pem="unused: the test pins the fake printer")
+
+
+def virtual_row(pg_pool: PgPool, target: str, host: str) -> str:
+    """Prod's virtual printer's registry row, forwarding to ``target``, which is linked
+    to Bambuddy's printer `VP_TARGET`, as a sync records it."""
+    PrinterStore(pg_pool, KEK).link_bambuddy(target, VP_TARGET, by=MERGED_BY)
+    row, _, _ = PrinterStore(pg_pool, KEK).upsert_virtual(
+        1,
+        serial=None,
+        name="Bambuddy",
+        model="H2C",
+        mode="queue",
+        forwards_to=target,
+        view=BambuddyView(
+            seen_at=datetime.now(UTC),
+            name="Bambuddy",
+            enabled=True,
+            running=True,
+            mode="queue",
+            remote_interface_ip=host,
+        ),
+    )
+    return row.id
+
+
+def _pinned(fake_lan: FakeLan) -> ConnectVirtual:
+    """The virtual printer's connection, pinned to the fake printer in place of
+    Bambuddy's CA (`tests/printers/test_virtual_dispatch.py` checks the CA)."""
+    return lambda host, serial, code, _pem: LanPrinter(
+        host, fake_lan.serial, code, fake_lan.cert_sha256
+    )
+
+
+async def test_a_run_on_a_virtual_printer_hands_each_copy_over(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9494: a run planned on a virtual printer uploads each copy to it and sends its
+    ``project_file`` with the file's name, never ``lan_print``, and succeeds as handed
+    over: a virtual printer never reports the print running."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host),
+    )
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    fake, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        copies=2,
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+    )
+    assert run.status == "succeeded", run.error
+    assert run.result is not None and run.result.path == "native"
+    assert run.result.lan == []
+    first, second = run.result.handed_over
+    stem = f"scadbuddy-{'run-1'[:8]}-p1"
+    assert (first.remote_name, second.remote_name) == (f"{stem}.3mf", f"{stem}-c2.3mf")
+    assert first.printer == vp and first.name == "Bambuddy" and first.mode == "queue"
+    assert first.options_taken
+    uploads = [upload["name"] for upload in fake_lan.received()["ftps"]]
+    assert uploads == [f"/{stem}.3mf", f"/{stem}-c2.3mf"]
+    sent = fake_lan.project_files()[0]
+    # A queue virtual printer keeps the options under the uploaded file's name.
+    assert sent["file"] == f"{stem}.3mf" and sent["ams_mapping"] == [1, 128]
+    # Each copy is followed by the name the target starts it under (#9500).
+    assert (first.subtask_name, second.subtask_name) == (stem, f"{stem}-c2")
+    assert first.sliced_library_file_id == 77
+    assert all(not update.lan for update in fake.succeeded)
+
+
+#: A sliced file whose ``slice_info.config`` lists plates 1 and 2, as Bambu Studio's
+#: export of every plate writes it (#9500).
+TWO_PLATES_INFO = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'
+    '  <plate>\n    <metadata key="index" value="1"/>\n  </plate>\n'
+    '  <plate>\n    <metadata key="index" value="2"/>\n  </plate>\n</config>\n'
+)
+
+
+def two_plates_3mf() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            "Metadata/project_settings.config",
+            json.dumps({"filament_colour": ["#FF0000", "#00FF00"], "filament_type": ["PLA"]}),
+        )
+        archive.writestr("Metadata/slice_info.config", TWO_PLATES_INFO)
+        archive.writestr("Metadata/plate_1.gcode", "; plate 1\n" * 2000)
+        archive.writestr("Metadata/plate_2.gcode", "; plate 2\n" * 2000)
+    return out.getvalue()
+
+
+async def test_a_queued_copy_is_handed_over_alone_and_followed_once_its_target_starts_it(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9500: a file that lists two plates goes to a queue virtual printer with its plate's
+    entry alone, so Bambuddy queues that plate once. The run succeeds at the hand-over;
+    its sequence then follows the copy once the target's report names it (here the fake
+    printer, which starts what it took)."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host),
+    )
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    run_id = f"run-{uuid.uuid4().hex[:6]}"
+    followed: list[PrintRun] = []
+
+    async def follow(client: Client, run: PrintRun) -> None:
+        sequence = client.get_workflow_handle(lan_sequence_id(run.id), result_type=PrintRun)
+        followed.append(await asyncio.wait_for(sequence.result(), timeout=60))
+
+    payload = two_plates_3mf()
+    fake, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(payload),
+        plates=[2],
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+        run_id=run_id,
+        after=follow,
+    )
+    assert run.status == "succeeded", run.error
+    assert run.result is not None and run.result.lan == []
+    stem = f"scadbuddy-{run_id[:8]}-p2"
+    [handed] = run.result.handed_over
+    assert handed.subtask_name == stem
+    [upload] = fake_lan.received()["ftps"]
+    assert upload["name"] == f"/{stem}.3mf" and upload["size"] != len(payload)
+    [sent] = fake_lan.project_files()
+    assert sent["param"] == "Metadata/plate_2.gcode" and sent["md5"] == upload["md5"]
+    taken = (fake_lan.sdcard / "cache" / f"{stem}.3mf.gcode.3mf").read_bytes()
+    assert listed_plates(io.BytesIO(payload)) == [1, 2]
+    assert listed_plates(io.BytesIO(taken)) == [2]
+    [row] = followed
+    assert row.result is not None
+    [start] = row.result.lan
+    assert (start.subtask_name, start.plate_id, start.run_id) == (stem, 2, run_id)
+    assert [update.lan[0].subtask_name for update in fake.updates] == [stem]
+
+
+async def test_a_stopped_virtual_printer_is_sent_nothing(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9494: every refusal comes before the upload, so the run fails having sent
+    nothing."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host, running=False),
+    )
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+    )
+    assert run.status == "failed"
+    assert run.error is not None and "not running" in run.error.detail
+    assert fake_lan.received()["ftps"] == []
+
+
+class FlakyBambuddy(VirtualBambuddy):
+    """Bambuddy that answers its virtual printer's read 503 ``fails`` times first."""
+
+    def __init__(self, host: str, *, fails: int) -> None:
+        super().__init__(host)
+        self.fails = fails
+
+    async def virtual_printer(self, vp_id: int) -> VirtualPrinter:
+        if self.fails:
+            self.fails -= 1
+            raise ApiError(503, "Bambuddy is restarting", type_=UNAVAILABLE_PROBLEM)
+        return await super().virtual_printer(vp_id)
+
+
+class FlakyBlobs(Blobs):
+    """The sliced file, whose first read the API answers 503 part way through."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+
+    async def stream(self, key: str) -> AsyncGenerator[bytes]:
+        if not self.failed:
+            self.failed = True
+            self.read.append(key)
+            yield self.payload[:4096]
+            raise ApiError(503, "the store is unavailable", type_=UNAVAILABLE_PROBLEM)
+        async for chunk in super().stream(key):
+            yield chunk
+
+
+async def test_a_hand_overs_reads_are_tried_again_before_its_upload(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9494: the hand-over runs once, so a Bambuddy blip on the virtual printer's read
+    and a 503 part way through the sliced file's read are tried again inside it, before
+    anything is sent, and the whole file is handed over once."""
+    monkeypatch.setattr("scadbuddy.printers.print_activities.HAND_OVER_READ_BACKOFF_S", 0.0)
+    bambuddy = FlakyBambuddy(fake_lan.host, fails=1)
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for", lambda _settings: bambuddy
+    )
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    blobs = FlakyBlobs()
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=blobs,
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+    )
+    assert run.status == "succeeded", run.error
+    assert bambuddy.fails == 0 and blobs.read == [BLOB, BLOB]
+    [upload] = fake_lan.received()["ftps"]
+    assert upload["size"] == len(SLICED)
+
+
+class UnavailableSettings:
+    """The settings as the print worker reads them over CRUD, with the API away."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def load(self) -> None:
+        self.reads += 1
+        raise CrudUnavailableError("the API did not answer", "unreached")
+
+
+async def test_a_hand_over_whose_settings_cannot_be_read_sent_nothing(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9638: the settings read before Bambuddy's is tried again, and once its tries run
+    out the run is refused as having sent nothing, never "may have been sent"."""
+    monkeypatch.setattr("scadbuddy.printers.print_activities.HAND_OVER_READ_BACKOFF_S", 0.0)
+    settings = UnavailableSettings()
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+        settings_store=settings,
+    )
+    assert run.status == "failed" and not run.may_have_queued
+    assert run.error is not None and "did not say how to reach" in run.error.detail
+    assert settings.reads == HAND_OVER_READ_TRIES
+    assert fake_lan.received()["ftps"] == []
+
+
+async def test_a_virtual_printer_retargeted_in_bambuddy_is_sent_nothing(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9638: a virtual printer Bambuddy forwards to another printer than the registry
+    says would take another access code, so the run asks for a sync and sends nothing."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host, target=VP_TARGET + 1),
+    )
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+    )
+    assert run.status == "failed" and not run.may_have_queued
+    assert run.error is not None and "Sync the printers from Bambuddy" in run.error.detail
+    assert fake_lan.received()["ftps"] == []
+
+
+async def test_a_slow_project_file_answer_still_heartbeats(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9638: the ``project_file`` after the upload heartbeats while it waits, so a
+    slow answer past the heartbeat timeout never fails a run whose file Bambuddy holds."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host),
+    )
+    monkeypatch.setattr("scadbuddy.workflows.printing.HEARTBEAT", timedelta(seconds=3))
+    monkeypatch.setattr("scadbuddy.core.heartbeat.HEARTBEAT_EVERY", 0.5)
+
+    class SlowAnswer(LanPrinter):
+        async def request(self, *args: Any, **kwargs: Any) -> dict[str, Any] | None:
+            await asyncio.sleep(6)
+            return await super().request(*args, **kwargs)
+
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=lambda host, _serial, code, _pem: SlowAnswer(
+            host, fake_lan.serial, code, fake_lan.cert_sha256
+        ),
+        unsandboxed=True,
+    )
+    assert run.status == "succeeded", run.error
+    [handed] = run.result.handed_over if run.result is not None else []
+    assert handed.options_taken
+
+
+async def test_a_tls_error_after_the_file_was_taken_is_not_nothing_sent(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9494: only a failed certificate check sends nothing. A TLS error once the
+    virtual printer took the file (here at the read of its ``226``) fails the run with
+    "check Bambuddy", never as a refusal that sent nothing."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host),
+    )
+
+    class ResetAfterTaken(LanPrinter):
+        async def upload(self, data: BinaryIO, remote_name: str) -> str:
+            await super().upload(data, remote_name)
+            raise ssl.SSLEOFError("EOF occurred in violation of protocol")
+
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=lambda host, _serial, code, _pem: ResetAfterTaken(
+            host, fake_lan.serial, code, fake_lan.cert_sha256
+        ),
+    )
+    assert run.status == "failed"
+    assert run.error is not None and "Check Bambuddy" in run.error.detail
+    assert "not signed" not in run.error.detail
+    assert len(fake_lan.received()["ftps"]) == 1
 
 
 async def test_a_native_file_is_read_from_scadbuddys_library(

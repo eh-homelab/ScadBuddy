@@ -194,11 +194,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "store_s3_bucket": SettingDoc(
             "Bucket",
-            "An existing bucket. ScadBuddy does not create it.",
+            "An existing bucket. ScadBuddy does not create it. Takes effect when ScadBuddy and"
+            " its render workers restart.",
         ),
         "store_s3_prefix": SettingDoc(
             "Prefix",
-            "Every object goes under this key prefix in the bucket.",
+            "Every object goes under this key prefix in the bucket. Takes effect when"
+            " ScadBuddy and its render workers restart.",
         ),
         "store_s3_access_key_id": SettingDoc(
             "Access key id",
@@ -216,12 +218,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "store_max_total_bytes": SettingDoc(
             "Blob store, total size",
             "A new file past this total is refused, unless the store already holds it. 0 is"
-            " no limit. Applies on restart.",
+            " no limit.",
         ),
         "store_max_count": SettingDoc(
             "Blob store, file count",
             "A new file past this count is refused, unless the store already holds it. 0 is"
-            " no limit. Applies on restart.",
+            " no limit.",
         ),
         "worker_cache_max_bytes": SettingDoc(
             "Render worker cache size",
@@ -428,6 +430,19 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " from tool output. Off, the API refuses every upload at once. The fleet service"
             " reads this when it starts.",
         ),
+        "fleet_uploads_max_age_days": SettingDoc(
+            "Keep fleet session uploads for (days)",
+            "An ended session whose last upload is older than this is deleted whole: its"
+            " transcripts and its files. 1 to 3650 days, or 0 to keep them at any age. Empty"
+            " is the default, 30 days. A session a machine runs now is never deleted. The"
+            " fleet service does not upload a deleted session again while it has ended.",
+        ),
+        "fleet_uploads_max_total_bytes": SettingDoc(
+            "Most bytes for fleet session uploads",
+            "When the fleet's transcripts and files take more than this, the oldest ended"
+            " sessions are deleted whole until they fit. 0 is no limit. Empty is the"
+            " default, 21474836480 (20 GiB). The sweep runs every 30 minutes.",
+        ),
         "fleet_capture_logins": SettingDoc(
             "Capture machines' Claude logins",
             "On, a machine's fleet service adds a Claude login it finds in a config dir, and"
@@ -544,6 +559,11 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Temporal UI URL",
             "The Temporal web UI, where render workflows can be inspected. Empty shows no link.",
         ),
+        "trace_url_template": SettingDoc(
+            "Trace URL",
+            "A link to one trace, with {trace_id} where the trace id goes, for example a"
+            " Grafana Explore URL on the Tempo data source. Empty shows no link.",
+        ),
         # -- Filament (#6262) -----------------------------------------------------------
         "filament_sync": SettingDoc(
             "Spools",
@@ -582,8 +602,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " Bambuddy sync runs a full pass of what ScadBuddy sends to Bambuddy. 0 turns the"
             " pull, the presets import and the backstop off, and stops the sync's timer: the"
             " sync then runs only after a filament change or Sync now."
-            " A change applies to the pull at the next start, and to the sync after its"
-            " next pass.",
+            " A change applies to the pull at once, and to the sync after its next pass.",
         ),
         "filament_low_stock_pct": SettingDoc(
             "Low stock below, percent",
@@ -723,7 +742,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "log_level": SettingDoc(
             "Log level",
             "The least severe message the server logs: DEBUG, INFO, WARNING, ERROR or"
-            " CRITICAL. DEBUG can be verbose.",
+            " CRITICAL. DEBUG can be verbose. The HTTP client's own request lines show"
+            " only at WARNING and above, because a request URL can hold a signature.",
         ),
         "event_log_retention_seconds": SettingDoc(
             "Keep live-update events for",
@@ -737,8 +757,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "event_log_retention_kinds": SettingDoc(
             "Keep events of a kind for",
-            "Seconds to keep each kind of event, by kind prefix, such as job: 3600. A"
-            " prefix covers its sub-kinds, and the longest matching prefix wins. 0 keeps"
+            "Seconds to keep each kind of event, one row per kind prefix, such as job and"
+            " 3600. A prefix covers its sub-kinds, and the longest matching prefix wins. 0 keeps"
             " that kind forever. An event's own retention beats this, and the first two"
             " settings apply to the kinds left over.",
         ),

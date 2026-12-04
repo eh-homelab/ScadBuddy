@@ -4,10 +4,21 @@ from __future__ import annotations
 
 import itertools
 
+import numpy as np
 import pytest
 
 from scadbuddy.render.glb import BoundingBox
-from scadbuddy.render.plate import TowerSettings, fit_problem, plate_for
+from scadbuddy.render.plate import (
+    PlateFitError,
+    Rect,
+    TowerSettings,
+    fit_problem,
+    in_rod_band,
+    place_on_plate,
+    plate_for,
+    rod_gap,
+    tower_footprint,
+)
 from scadbuddy.template import Part
 from scadbuddy.workflows.arrange import GOALS, arrange, geometry_of, order_plates, signature_of
 from scadbuddy.workflows.models import Layout, PackItem, PlateSize, SlotPlan
@@ -266,3 +277,46 @@ def test_no_sparse_layers_keeps_the_keep_out_on_every_plate() -> None:
             10.0,
         )
         assert fit_problem(block, geometry, tower=True, settings=settings) is None
+
+
+def _rod_band_kept(layout: Layout, parts: dict[str, Part], height: float) -> list[bool]:
+    """For each plate of ``layout``: whether the tower the send places for its block
+    stands clear of the block on Y by the H2C's rod gap for objects ``height`` tall
+    (`render/plate.py` `rod_gap`, read apart from the tower the packer sized)."""
+    geometry = plate_for("H2C")
+    gap = rod_gap(geometry, height)
+    settings = TowerSettings(filaments=2, no_sparse_layers=True)
+    footprint = tower_footprint(geometry, height, settings)
+    kept = []
+    for rects in footprints(layout, parts):
+        low = (min(r[0] for r in rects), min(r[1] for r in rects), 0.0)
+        high = (max(r[2] for r in rects), max(r[3] for r in rects), height)
+        try:
+            placed = place_on_plate(np.array([low, high]), geometry, settings=settings)
+        except PlateFitError:
+            kept.append(False)
+            continue
+        assert placed.tower is not None
+        dx, dy, _ = placed.offset
+        objects = Rect(low[0] + dx, low[1] + dy, high[0] + dx, high[1] + dy)
+        kept.append(not in_rod_band(footprint.hull(placed.tower), objects, gap))
+    return kept
+
+
+def test_no_sparse_layers_keeps_the_rod_band_free_of_objects_taller_than_the_rod() -> None:
+    """#9565: with "No sparse layers", objects taller than the H2C's
+    ``extruder_clearance_height_to_rod`` stay out of the tower's Y band, not only its
+    keep-out, so fewer share a plate; the same objects under that height pack without
+    the band. The parts are deep, so a block of them leaves the tower room only beside
+    it on X, where the keep-out holds and the band does not."""
+    h2c = PlateSize(key="Bambu Lab H2C", width=300.0, depth=320.0)
+    tall = part("tall", 60, 150, "#FF0000", "#00FF00", h=60.0)
+    short = part("short", 60, 150, "#FF0000", "#00FF00", h=40.0)
+    assert rod_gap(plate_for("H2C"), 60.0) > 0 and rod_gap(plate_for("H2C"), 40.0) == 0
+
+    tall_layout = arrange([PackItem(part=tall, count=6)], h2c, no_sparse_layers=True)
+    short_layout = arrange([PackItem(part=short, count=6)], h2c, no_sparse_layers=True)
+
+    assert all(_rod_band_kept(tall_layout, {"tall": tall}, 60.0))
+    assert all(_rod_band_kept(short_layout, {"short": short}, 40.0))
+    assert len(tall_layout.plates[0].items) < len(short_layout.plates[0].items)

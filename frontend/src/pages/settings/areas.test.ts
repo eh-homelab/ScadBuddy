@@ -17,7 +17,6 @@ const sections: readonly SectionRef[] = [
   { id: 'packages', group: 'tools', page: 'packages' },
   { id: 'model', group: 'assistant', page: 'status' },
   { id: 'assistant-credentials', group: 'assistant', page: 'status' },
-  { id: 'audit-log', group: 'access', page: 'audit-log' },
 ]
 
 describe('groups and pages', () => {
@@ -40,7 +39,7 @@ describe('groups and pages', () => {
   })
 
   it('gives each group its pages in order, and each page an id unique in its group', () => {
-    expect(pagesOf('shop').map((p) => p.title)).toEqual(['Orders', 'Pricing', 'Payments', 'Customer mail'])
+    expect(pagesOf('shop').map((p) => p.title)).toEqual(['Orders', 'Pricing', 'Storefront', 'Payments', 'Customer mail'])
     for (const { id } of GROUPS) {
       const ids = pagesOf(id).map((p) => p.id)
       expect(ids.length, id).toBeGreaterThan(0)
@@ -58,7 +57,6 @@ describe('groups and pages', () => {
       'tools/hosted',
       'tools/remote',
       'access/mcp',
-      'access/audit-log',
     ])
   })
 
@@ -119,24 +117,26 @@ describe('resolveLocation', () => {
   it('sends each old area address to its fixed page', () => {
     expect(OLD_AREA_PAGE).toEqual({
       general: { group: 'bambuddy', page: 'connection' },
-      printing: { group: 'printing', page: 'defaults' },
-      library: { group: 'library', page: 'projects' },
-      assistant: { group: 'assistant', page: 'status' },
-      tools: { group: 'tools', page: 'builtin' },
       mcp: { group: 'access', page: 'mcp' },
-      audits: { group: 'access', page: 'audit-log' },
-      system: { group: 'system', page: 'diagnostics' },
     })
     for (const [area, { group, page }] of Object.entries(OLD_AREA_PAGE)) {
       expect(resolveLocation(`/settings/${area}`, '', sections), area).toEqual({ group, page, hash: '' })
     }
+  })
+
+  it("opens an old area that is a group now at that group's first page", () => {
+    // The old Printing area held Printers, Filament, Orders and Pricing; its address now opens Print defaults.
+    expect(resolveLocation('/settings/printing', '', sections)).toEqual({ group: 'printing', page: 'defaults', hash: '' })
+    expect(resolveLocation('/settings/library', '', sections)).toEqual({ group: 'library', page: 'projects', hash: '' })
+    expect(resolveLocation('/settings/assistant', '', sections)).toEqual({ group: 'assistant', page: 'status', hash: '' })
+    expect(resolveLocation('/settings/tools', '', sections)).toEqual({ group: 'tools', page: 'builtin', hash: '' })
+    expect(resolveLocation('/settings/system', '', sections)).toEqual({ group: 'system', page: 'server-address', hash: '' })
   })
 })
 
 describe('settingsTarget', () => {
   it('maps an old anchor to the page of its new section', () => {
     expect(settingsTarget('#assistant-plugins', sections)).toEqual({ group: 'tools', page: 'packages', hash: '#packages' })
-    expect(settingsTarget('#assistant-audit', sections)).toEqual({ group: 'access', page: 'audit-log', hash: '#audit-log' })
   })
 
   it('knows nothing of an id no page holds, or a malformed escape (#2113)', () => {

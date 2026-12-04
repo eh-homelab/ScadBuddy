@@ -267,7 +267,7 @@ async def read_profile(
     if preset_id.isdigit():
         return Unread(
             f"preset {preset_id} is a Bambuddy local preset, which ScadBuddy no longer reads:"
-            " import Bambuddy's presets (Settings, Printing, Filament), then bind one"
+            " import Bambuddy's presets (Settings, Bambuddy, Imports), then bind one"
         )
     profiles = None if table is None else table.profiles
     if table is None or profiles is None:

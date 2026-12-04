@@ -19,6 +19,7 @@ import { ModelLibrariesButton } from '../components/ModelLibrariesButton'
 import { PreviewGallery } from '../components/media/PreviewGallery'
 import { ParameterPanel } from '../components/ParameterPanel'
 import { RawInputs } from '../components/RawInputs'
+import { RenderDiagnostics } from '../components/RenderDiagnostics'
 import { PresetPicker, type OfferedPreset, type SelectedElsewhere } from '../components/PresetPicker'
 import type { PreviewCapture } from '../components/Preview'
 import { UpstreamUpdateButton } from '../components/UpstreamUpdate'
@@ -1144,6 +1145,11 @@ export function CustomizePage() {
         ? importedFrom(record.origin_url)
         : 'mine'
 
+  // Where OpenSCAD's messages are fixed: the source editor.
+  const sourceLink = origin && (
+    <Link to={modelPath(slug, 'source')}>{origin === 'builtin' ? 'View source' : 'Edit source'}</Link>
+  )
+
   // One element, in the workspace or in the template's <sb-preview>: only one of them is
   // ever mounted (sb-preview renders it only in the page slot, where the workspace does not).
   const previewElement = (
@@ -1161,11 +1167,7 @@ export function CustomizePage() {
         stage={renderStage}
         plate={plate}
         captureRef={captureRef}
-        sourceLink={
-          origin && (
-            <Link to={modelPath(slug, 'source')}>{origin === 'builtin' ? 'View source' : 'Edit source'}</Link>
-          )
-        }
+        sourceLink={sourceLink}
         leading={
           // The page slot has no parameters flyout: the template's own page is the panel.
           full && customUi?.slot !== 'page' && (
@@ -1618,6 +1620,7 @@ export function CustomizePage() {
               )}
             </p>
           )}
+          <RenderDiagnostics slug={slug} job={job} sourceLink={sourceLink} className={STRIP} />
           {workflowUrl && (
             <p data-testid="render-workflow" className={`${STRIP} text-muted-foreground`}>
               <a href={workflowUrl} {...NEW_TAB} className="text-primary underline-offset-4 hover:underline">

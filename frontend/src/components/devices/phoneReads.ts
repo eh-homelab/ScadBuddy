@@ -43,9 +43,43 @@ export async function decodeDeviceRead(method: DeviceMethod, end: CallEnd): Prom
   }
 }
 
+/**
+ * #9836 — the UID a phone's tag read binds by: core keeps the tag the phone read whole by its
+ * UID (`tag.tag_uid`). Null when the read names none: an empty UID binds nothing, so the Scan
+ * page's `UseMyPhone` and the scan fields' `SpoolScanButton` offer no bind and say `NO_TAG_UID`.
+ */
+export function phoneTagUid(result: TagReadResult): string | null {
+  return result.tag?.tag_uid || null
+}
+
+/** What a phone's read of a tag with no UID says instead of a bind. */
+export const NO_TAG_UID = 'The phone sent no ID for this tag, so it cannot be bound to a spool. Read the tag again.'
+
 /** "Pixel 8 is offline", "Pixel 8, Old phone are online with the app behind". */
 export function awayText(away: readonly Device[], behind: boolean): string {
   return `${away.map((one) => one.name).join(', ')} ${away.length === 1 ? 'is' : 'are'} ${behind ? 'online with the app behind' : 'offline'}`
+}
+
+/** The methods the Scan page's "Use my phone" offers (`UseMyPhone`), which it asks `usePhones` for. */
+export const PHONE_METHODS: readonly DeviceMethod[] = ['nfc.read', 'code.scan']
+
+/** The Scan page's phones (`usePhones(PHONE_METHODS)`), which also choose its primary way. */
+export type Phones = ReturnType<typeof usePhones>
+
+/**
+ * #9825 — the away phones, one per name: the one seen last (a phone never seen goes last), and
+ * how many older pairings share its name. A phone paired again keeps its old pairing until it
+ * is revoked, so one phone can be listed many times.
+ */
+export function awayByName(away: readonly Device[]): { device: Device; older: number }[] {
+  const seen = (one: Device) => (one.last_seen_at ? Date.parse(one.last_seen_at) : -Infinity)
+  const groups = new Map<string, { device: Device; older: number }>()
+  for (const one of [...away].sort((a, b) => seen(b) - seen(a))) {
+    const group = groups.get(one.name)
+    if (group) group.older += 1
+    else groups.set(one.name, { device: one, older: 0 })
+  }
+  return [...groups.values()]
 }
 
 /**
@@ -68,6 +102,8 @@ export function usePhones(methods: readonly DeviceMethod[]) {
     hidden: missing || !devices.data,
     /** Core serves no devices routes (404): there is no phone to call. */
     missing,
+    /** The list read failed with no list read before it (not a 404): no phone is known. */
+    failed: !missing && !!devices.error && !devices.data,
     devices: devices.data,
     usable,
     device: usable.find((one) => one.id === chosen) ?? usable[0],

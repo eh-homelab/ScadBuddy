@@ -131,7 +131,8 @@ def _type(client: TestClient, **over: object) -> dict[str, object]:
 def test_a_type_is_made_read_changed_and_archived(client: TestClient) -> None:
     made = _type(client, cost_per_kg="20")
     assert made["rgba"] == "#FF0000FF"
-    assert made["filament_id"] is not None
+    # No book row has its identity: the price book import adds it (#9301).
+    assert made["filament_id"] is None
     assert client.get(TYPES).json() == [made]
     one = client.get(f"{TYPES}/{made['id']}").json()
     assert one["presets"] == []
@@ -532,6 +533,33 @@ def test_a_spool_has_its_own_presets_and_k_values(client: TestClient) -> None:
     assert client.put(f"{one}/k-values", json=[k]).status_code == 422
     assert client.put(f"{one}/k-values", json=[]).json() == []
     assert client.get(f"{one}/k-values").json() == []
+
+
+def test_a_presets_write_with_a_stale_if_match_is_refused(client: TestClient) -> None:
+    """#9225: a read-change-write that met another edit is refused, not a lost update."""
+    one = f"{SPOOLS}/{_spool(client)['id']}"
+    read = client.get(f"{one}/presets")
+    tag = read.headers["ETag"]
+    p1 = {"printer_model": "H2C", "nozzle_diameter": "0.4", "slicer_filament": "P1"}
+    p2 = {"printer_model": "H2C", "nozzle_diameter": "0.6", "slicer_filament": "P2"}
+    first = client.put(f"{one}/presets", json=[p1], headers={"If-Match": tag})
+    assert first.status_code == 200, first.text
+    assert first.headers["ETag"] != tag
+    stale = client.put(f"{one}/presets", json=[p2], headers={"If-Match": tag})
+    assert stale.status_code == 412, stale.text
+    assert stale.json()["code"] == "presets_changed"
+    assert [r["slicer_filament"] for r in client.get(f"{one}/presets").json()] == ["P1"]
+    fresh = client.get(f"{one}/presets").headers["ETag"]
+    assert fresh == first.headers["ETag"]
+    both = client.put(f"{one}/presets", json=[p1, p2], headers={"If-Match": fresh})
+    assert both.status_code == 200, both.text
+    # A gzipped read's tag is weak (`W/"…"`); the tag names the rows, so it still matches.
+    weak = client.put(
+        f"{one}/presets", json=[p2], headers={"If-Match": f"W/{both.headers['ETag']}"}
+    )
+    assert weak.status_code == 200, weak.text
+    # Without If-Match the write replaces the rows as before.
+    assert client.put(f"{one}/presets", json=[]).status_code == 200
 
 
 def test_a_k_value_is_set_and_read_back(client: TestClient, pg_conninfo: str) -> None:

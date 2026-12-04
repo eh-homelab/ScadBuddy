@@ -232,6 +232,24 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void AQuestionWhoseTaskIsNotOpenIsCancelled()
+	{
+		// #8788: a question posted by an earlier process, or for a task answered on the web or
+		// whose run was forgotten, goes once a list read no longer has its task.
+		var posted = new (string? Tag, int Id, string? Channel)[]
+		{
+			("open-task", 1, "questions"),
+			("answered-task", 1, "questions"),
+			("forgotten-task", 1, "questions"),
+			(null, 2, "listening"),
+			("other-id", 7, "questions"),
+			("other-channel", 1, "listening"),
+		};
+		Assert.Equal(["answered-task", "forgotten-task"], TaskForm.QuestionsToCancel(posted, 1, "questions", ["open-task"]));
+		Assert.Equal(["open-task", "answered-task", "forgotten-task"], TaskForm.QuestionsToCancel(posted, 1, "questions", []));
+	}
+
+	[Fact]
 	public void AListGivesItsTasks()
 	{
 		var one = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "tasks", "field-scan.json"));

@@ -1,3 +1,4 @@
+import { pictureResponse } from '../picture'
 import { HttpResponse, delay, http } from 'msw'
 import { BAMBUDDY_LIBRARY_FILES_MISSING } from '../../api/client'
 import type {
@@ -46,6 +47,7 @@ import {
   nextNumber,
   problem,
   recordMockPrintRun,
+  rememberMockPrinterBedType,
   setMockLibraryChoices,
 } from '../handlers'
 import { SLICED_REASON, mockLibraryObjects } from '../libraryObjects'
@@ -409,8 +411,8 @@ export const handlers = [
     return HttpResponse.json(result)
   }),
 
-  http.get(`${base}/print/library/:id/plates/:index/thumbnail`, () => pngResponse()),
-  http.get(`${base}/print/library/:id/thumbnail`, () => pngResponse()),
+  http.get(`${base}/print/library/:id/plates/:index/thumbnail`, () => pictureResponse()),
+  http.get(`${base}/print/library/:id/thumbnail`, () => pictureResponse()),
   // #1031 — the file itself, always a download, as `get_library_file` serves it.
   http.get(`${base}/print/library/:id/file`, ({ params }) => {
     const file = listedFiles().find((row) => row.id === Number(params['id']))
@@ -606,6 +608,7 @@ function startLibraryRun(fileId: number, body: PrintRunRequest): PrintRun {
     folder_id: body.folder_id ?? null,
     bambuddy_url: `${mockSettings().bambuddy_url}/queue`,
     lan_awaiting_clear: false,
+    lan_clear_said: false,
   } satisfies PrintRunResult
   // #742: a 202 with a run, like an output's; this one has already finished.
   const now = new Date().toISOString()
@@ -664,6 +667,19 @@ function sendOne(batch: PrintBatch, position: number) {
   item.outcome = refused
     ? { status: 'refused', run_id: null, detail: `${item.filename} cannot be printed.`, attempt: 0, stale: false }
     : { status: 'started', run_id: startLibraryRun(item.library_file_id, item.request).id, detail: null, attempt: 0, stale: false }
+  if (!refused) rememberStarted(item)
+}
+
+/**
+ * #9520 — a started file's step choices and its printer's plate, remembered as the
+ * backend's Queue all remembers them (`print_batches.py` `_remember`).
+ */
+function rememberStarted(item: PrintBatch['items'][number]) {
+  if (item.remember) setMockLibraryChoices(item.library_file_id, item.remember)
+  const request = item.request
+  const printer = request?.printer ?? (request?.printer_id == null ? null : String(request.printer_id))
+  const bedType = request?.choices?.bed_type
+  if (printer !== null && bedType) rememberMockPrinterBedType(printer, bedType)
 }
 
 /** Open until every file kept has started, as the backend leaves it (#2718 review). */
@@ -756,6 +772,7 @@ function batchHandlers() {
       }
       Object.assign(item, {
         request: choice.request ?? null,
+        remember: choice.remember ?? null,
         skipped: choice.skipped ?? false,
         removed: choice.removed ?? false,
         summary: choice.summary ?? null,

@@ -229,7 +229,7 @@ async def _failing_multipart(
     s3: S3Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, abort_fails: bool
 ) -> S3ContentBackend:
     backend = S3ContentBackend(s3, multipart_threshold=5 << 20, part_size=5 << 20)
-    client = await backend._s3()
+    client = await backend.client()
     upload_part = client.upload_part
     calls = 0
 
@@ -259,7 +259,7 @@ async def test_a_failed_multipart_upload_is_aborted(
 ) -> None:
     backend = await _failing_multipart(s3, tmp_path, monkeypatch, abort_fails=False)
     try:
-        client = await backend._s3()
+        client = await backend.client()
         assert "Uploads" not in await client.list_multipart_uploads(Bucket=s3.bucket)
     finally:
         await backend.aclose()
@@ -344,7 +344,7 @@ async def test_sweep_unrecorded_removes_old_unrecorded_objects_only(s3: S3Settin
     backend = S3ContentBackend(s3)
     try:
         kept = await backend.upload("piece", b"recorded", name="a", scope=SCOPE)
-        client = await backend._s3()
+        client = await backend.client()
         await client.put_object(Bucket=s3.bucket, Key="t/stray.txt", Body=b"not ours")
         swept = await backend.upload("piece", b"orphan", name="b", scope=SCOPE)
         cutoff = datetime.now(UTC)
@@ -459,7 +459,7 @@ async def test_a_frozen_copy_keeps_the_bytes_of_the_moment_it_was_made(s3: S3Set
         staging_key("t", STAGED, frozen="../x")
     try:
         assert await backend.freeze_staged(source, frozen) is None  # nothing to copy
-        client = await backend._s3()
+        client = await backend.client()
         await client.put_object(Bucket=s3.bucket, Key=source, Body=b"first")
         copy = await backend.freeze_staged(source, frozen)
         assert copy is not None and copy.size == 5 and copy.etag.startswith('"')
@@ -483,7 +483,7 @@ async def test_an_uploads_staging_objects_go_together(s3: S3Settings) -> None:
         staging_key("t", other),
     ]
     try:
-        client = await backend._s3()
+        client = await backend.client()
         for key in keys:
             await client.put_object(Bucket=s3.bucket, Key=key, Body=b"x")
         await backend.remove_staged_of(staging_key("t", STAGED))
@@ -497,7 +497,7 @@ async def test_an_uploads_staging_objects_go_together(s3: S3Settings) -> None:
 async def test_staged_objects_lists_the_staging_area_only(s3: S3Settings) -> None:
     backend = S3ContentBackend(s3)
     try:
-        client = await backend._s3()
+        client = await backend.client()
         await client.put_object(Bucket=s3.bucket, Key=staging_key("t", STAGED), Body=b"x")
         await backend.upload("piece", b"recorded", name="a", scope=SCOPE)
         listed = [key async for key, _ in backend.staged_objects()]
@@ -509,7 +509,7 @@ async def test_staged_objects_lists_the_staging_area_only(s3: S3Settings) -> Non
 async def test_sweep_unrecorded_never_touches_the_staging_area(s3: S3Settings) -> None:
     backend = S3ContentBackend(s3)
     try:
-        client = await backend._s3()
+        client = await backend.client()
         await client.put_object(Bucket=s3.bucket, Key=staging_key("t", STAGED), Body=b"x")
         await asyncio.sleep(1.1)
         swept = await backend.sweep_unrecorded(cutoff=datetime.now(UTC), recorded=lambda _: False)
@@ -562,7 +562,7 @@ async def test_a_connect_timeout_on_a_read_is_tried_again(
     backend = S3ContentBackend(s3, connect_backoff=(0, 0, 0))
     try:
         key = await backend.upload("piece", b"kept", name="p", scope=SCOPE)
-        client = await backend._s3()
+        client = await backend.client()
         heads: list[int] = []
         monkeypatch.setattr(
             client,
@@ -588,7 +588,7 @@ async def test_a_connect_timeout_on_a_put_is_tried_again(
     second PUT writes the object once, from the start of the file."""
     backend = S3ContentBackend(s3, connect_backoff=(0, 0, 0))
     try:
-        client = await backend._s3()
+        client = await backend.client()
         puts: list[int] = []
         monkeypatch.setattr(
             client,
@@ -616,7 +616,7 @@ async def test_a_retried_put_starts_where_the_stream_was(
     bytes on every try, not the file from its start, and the stream is left there."""
     backend = S3ContentBackend(s3, connect_backoff=(0, 0, 0))
     try:
-        client = await backend._s3()
+        client = await backend.client()
         puts: list[int] = []
         monkeypatch.setattr(
             client,
@@ -651,7 +651,7 @@ async def test_a_connect_failure_past_the_backoff_propagates(
 
     monkeypatch.setattr(asyncio, "sleep", sleep)
     try:
-        client = await backend._s3()
+        client = await backend.client()
         heads: list[int] = []
         errors: list[Exception] = [ConnectTimeoutError(endpoint_url=URL) for _ in range(9)]
         monkeypatch.setattr(
@@ -680,7 +680,7 @@ async def test_an_error_after_the_request_was_sent_is_not_tried_again(
     """#8471: the store may have taken the request, so the error is the caller's."""
     backend = S3ContentBackend(s3, connect_backoff=(0, 0, 0))
     try:
-        client = await backend._s3()
+        client = await backend.client()
         puts: list[int] = []
         monkeypatch.setattr(client, "put_object", _failing_first(client.put_object, [error], puts))
         with pytest.raises(type(error)):
@@ -699,7 +699,7 @@ async def test_a_connect_failure_on_a_staging_call_is_tried_again(
     source = staging_key("t", STAGED)
     frozen = staging_key("t", STAGED, frozen="0123456789abcdef")
     try:
-        client = await backend._s3()
+        client = await backend.client()
         await client.put_object(Bucket=s3.bucket, Key=source, Body=b"staged")
 
         def fail_once(*names: str) -> dict[str, list[int]]:

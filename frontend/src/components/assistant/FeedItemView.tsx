@@ -17,6 +17,7 @@ import { WORKER_RESTARTED } from '../../agent/chat/toolGroups'
 import { formatBytes } from '../../lib/format'
 import { RiskBadge } from './badges'
 import { SentImages } from './SentImages'
+import { TagScanChip } from './TagScanChip'
 import { Tip } from './Tip'
 import { ToolCallView } from './ToolGroup'
 
@@ -597,6 +598,15 @@ export function FeedItemView({
             <p className="mb-0.5 text-[11px] text-muted-foreground">{item.author.label}</p>
           )}
           {item.images && <SentImages images={item.images} sessionId={sessionId} />}
+          {item.tagScans && item.tagScans.length > 0 && (
+            <ul aria-label="Tag scans sent" className="mb-1 flex flex-wrap gap-1.5">
+              {item.tagScans.map((scan) => (
+                <li key={scan.id}>
+                  <TagScanChip scan={scan} />
+                </li>
+              ))}
+            </ul>
+          )}
           <p className="whitespace-pre-wrap">{item.text}</p>
           {onForkHere && (
             <ForkHere

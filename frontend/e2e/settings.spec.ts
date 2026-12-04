@@ -145,13 +145,14 @@ test.describe('settings', () => {
 
   test('old anchors land on their pages (#781)', async ({ page }) => {
     for (const [from, to] of [
-      ['/settings#assistant-audit', '/settings/access/audit-log#audit-log'],
+      ['/settings/audits', '/activity/audit'],
+      ['/settings/printers/hotend-usage', '/printers#hotend-usage'],
       ['/settings#assistant-mcp', '/settings/access/mcp#mcp-auth-mode'],
       ['/settings/general', '/settings/bambuddy/connection'],
     ]) {
       await page.goto(from)
       await expect(page).toHaveURL(new RegExp(`${to}$`))
-      if (to.startsWith('/settings/access/audit-log')) {
+      if (to === '/activity/audit') {
         await expect(page.getByRole('tab', { name: 'AI activity' })).toHaveAttribute('aria-selected', 'true')
       }
     }

@@ -1,5 +1,6 @@
+import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { setSpoolPresets, type PresetInput } from '../../api/filament'
+import { getSpoolPresets, setSpoolPresets, type PresetInput } from '../../api/filament'
 import { spoolId } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { rememberSpoolPreset } from './presetMemory'
@@ -51,4 +52,23 @@ it('sends no type row', async () => {
   // S-3 has no own rows; its type gives ('H2C', '0.4').
   await rememberSpoolPreset(S3, { printer_model: 'P1S', nozzle_diameter: '0.4' }, { slicer_filament: 'GFA00', name: 'Bambu PLA Basic @BBL P1S' })
   expect(puts).toEqual([[P1S]])
+})
+
+it('reads again and keeps an edit that came between its read and its write (#9225)', async () => {
+  await setSpoolPresets(S3, [P1S])
+  const before = await getSpoolPresets(S3)
+  // The first read is from before another tab added the P1S row: its version is stale.
+  let stale = true
+  server.use(
+    http.get('*/filament/spools/:id/presets', () => {
+      if (!stale) return undefined
+      stale = false
+      return HttpResponse.json(before.filter((row) => !row.overridden), { headers: { ETag: '"before"' } })
+    }),
+  )
+  puts = []
+  await rememberSpoolPreset(S3, { printer_model: 'H2C', nozzle_diameter: '0.4' }, MATTE)
+  const matte = { printer_model: 'H2C', nozzle_diameter: '0.4', slicer_filament: MATTE.slicer_filament, slicer_filament_name: MATTE.name }
+  // The stale write was refused (412); the second is built from a fresh read.
+  expect(puts).toEqual([[matte], [P1S, matte]])
 })

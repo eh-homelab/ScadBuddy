@@ -58,5 +58,10 @@ printing is the print dialog's job.
 
 - A Rust tool for thumbnails and the split is
   [#3824](https://github.com/eh-homelab/ScadBuddy/issues/3824).
-- A template plate is one object, so print by object does nothing
-  ([#6245](https://github.com/eh-homelab/ScadBuddy/issues/6245)).
+- A template plate with no `echo(objects = N)` is written as the objects
+  `backend/scadbuddy/render/split.py` `group_shells` finds: connected shells, joined
+  when their outlines on the bed are closer than `GAP_MM` (`workflows/packing.py`)
+  ([#6245](https://github.com/eh-homelab/ScadBuddy/issues/6245)). A plate with a painted
+  or negative part stays one object, or one past `render/split.py` `group_shells`' caps
+  or past the default read budget's object count (`render/jobs.py` `template_objects`),
+  and a template's placed copy in an Arrange layout is one object.

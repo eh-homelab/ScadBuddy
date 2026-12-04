@@ -87,7 +87,7 @@ test.describe('storefront listings', () => {
 
     // The server's search. Every fourth listing is a coaster, numbered 3, 7, 11, …; those
     // whose number starts with 1 are 11, 15, 19, 103 … 199 and 1003 … 1999: 3 + 25 + 250.
-    await page.getByRole('searchbox', { name: 'Search title or model' }).fill('coaster 1')
+    await page.getByRole('combobox', { name: 'Search listings' }).fill('coaster 1')
     await expect(page).toHaveURL(/[?&]q=coaster\+1/)
     await expect(page.getByTestId('storefront-range')).toHaveText('1–50 of 278')
     await expect(rowTitles(page).first()).toHaveText('Coaster 11')
@@ -100,8 +100,13 @@ test.describe('storefront listings', () => {
     }
     await page.getByRole('region', { name: 'Selected listings' }).getByRole('button', { name: 'Publish', exact: true }).click()
     await expect(page.getByText('Published 3 of 3.')).toBeVisible()
-    await page.getByRole('combobox', { name: 'Status' }).click()
+    // The status is a key of the search box: `status:` lists its values.
+    const search = page.getByRole('combobox', { name: 'Search listings' })
+    await search.press('End')
+    await search.pressSequentially(' status:')
     await page.getByRole('option', { name: 'Published' }).click()
+    await expect(search).toHaveValue('coaster 1 status:published ')
+    await expect(page).toHaveURL(/[?&]status=published/)
     await expect(page.getByTestId('storefront-range')).toHaveText('1–3 of 3')
     await expect(rowTitles(page)).toHaveText(['Coaster 11', 'Coaster 15', 'Coaster 19'])
 

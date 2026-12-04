@@ -20,6 +20,12 @@ JobState = Literal["pending", "running", "done", "failed", "cancelled"]
 JobTableKind = Literal["render", "arrange"]
 StepState = Literal["pending", "running", "done", "failed", "cancelled"]
 
+#: How this build writes a result's 3MF. Raise it when a cached result's file would be
+#: wrong on this build: a piece's key takes it (`workflows/models.py` `piece_key`) and a
+#: finished job of an older one is not reused (`JobProjection.reuse_done`). 1: a template
+#: plate is written as its objects (#6245, #9663).
+PLATE_WRITER = 1
+
 
 class StepInfo(BaseModel):
     """One row of `render_jobs.steps`: what `ctx.progress` writes (spec §3.2)."""
@@ -78,6 +84,8 @@ class JobResult(BaseModel):
     #: checkout on its OPENSCADPATH. Empty for a model with none, and on a result
     #: stored before the field existed.
     libraries: list[ModelLibrary] = Field(default_factory=list)
+    #: The `PLATE_WRITER` that wrote ``model_3mf``; 0 on a result stored before the field.
+    plate_writer: int = 0
 
 
 class BomEntry(BaseModel):
