@@ -33,7 +33,10 @@ back, forward and links keep them.
   the box. Typing replaces the current history entry; an accepted value adds one.
 - The picker sets `from` and `to`: a relative time (`now-24h`, `now/d`) or a date. It
   offers quick ranges, recently used ranges, and buttons to move the range earlier or
-  later and to zoom out. The default is the last 7 days (`from=now-7d`, `to=now`), which
+  later and to zoom out. "Later" is off while the range ends at now or later, and a move
+  later that reaches now ends at `now` (`timeRange.ts` `shiftRange`), so the window never
+  asks for the future and keeps following live updates. The default is the last 7 days
+  (`from=now-7d`, `to=now`), which
   the URL leaves out. A relative range is resolved again at each read, so live updates
   move the window. A range that does not resolve (a bad time, or `from` not before `to`)
   reads as the default. An old link's `since=24h`, `7d` or `30d` reads as `from=now-24h`,

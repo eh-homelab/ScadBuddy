@@ -151,6 +151,26 @@ def test_facets_until_counts_only_rows_created_before_it(
     assert {"value": "token:t1", "count": 1, "label": None} in after["principals"]
 
 
+def test_facets_until_is_exclusive(
+    client: TestClient, seed_activity: SeedActivity, activity_index: ActivityIndex
+) -> None:
+    """#9624: a row created just before ``until`` counts; one created at it does not."""
+    seed_activity(id="render:early", principal="token:early")
+    seed_activity(id="render:edge", principal="token:edge")
+    with activity_index.pool.connection() as conn:
+        conn.execute(
+            "UPDATE activity SET created_at = CASE id"
+            " WHEN 'render:early' THEN '2026-06-01T11:59:59.999999Z'::timestamptz"
+            " ELSE '2026-06-01T12:00:00Z'::timestamptz END"
+            " WHERE id IN ('render:early', 'render:edge')"
+        )
+    body = client.get(
+        "/api/v1/activity/facets",
+        params={"since": "2026-05-01T00:00:00Z", "until": "2026-06-01T12:00:00Z"},
+    ).json()
+    assert body["principals"] == [{"value": "token:early", "count": 1, "label": None}]
+
+
 def test_the_printer_facet_offers_the_registry_by_name(
     client: TestClient, seed_activity: SeedActivity
 ) -> None:

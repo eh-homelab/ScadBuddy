@@ -121,8 +121,14 @@ describe('shiftRange and zoomOut', () => {
   it('shifts back and forward by the width', () => {
     const back = shiftRange({ from: 'now-1h', to: 'now' }, -1, now)
     expect(back).toEqual({ from: at(10).toISOString(), to: at(11).toISOString() })
-    const fwd = shiftRange({ from: 'now-2h', to: 'now-1h' }, 1, now)
-    expect(fwd).toEqual({ from: at(11).toISOString(), to: at(12).toISOString() })
+    const fwd = shiftRange({ from: 'now-3h', to: 'now-2h' }, 1, now)
+    expect(fwd).toEqual({ from: at(10).toISOString(), to: at(11).toISOString() })
+  })
+
+  it('caps a forward shift that reaches now to now, so the range follows live updates', () => {
+    expect(shiftRange({ from: 'now-2h', to: 'now-1h' }, 1, now)).toEqual({ from: at(11).toISOString(), to: 'now' })
+    const r = { from: at(4).toISOString(), to: at(10).toISOString() }
+    expect(shiftRange(r, 1, now)).toEqual({ from: at(10).toISOString(), to: 'now' })
   })
 
   it('leaves an unresolved range alone', () => {

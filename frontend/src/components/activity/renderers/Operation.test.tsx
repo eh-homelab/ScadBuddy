@@ -47,7 +47,8 @@ describe('the operation renderer', () => {
     expect(thumb('output_create', 'name-keychain')).toContain('/api/v1/models/name-keychain/thumbnail')
     expect(thumb('send', 'library:140')).toBe('/api/v1/print/library/140/thumbnail')
     expect(thumb('preview_slice', 'library-140')).toBe('/api/v1/print/library/140/thumbnail')
-    expect(thumb('reprint', 'archive:35')).toBe('/api/v1/farm/archives/35/thumbnail')
+    // A print archive's thumbnail route asks Bambuddy: the list asks nothing for it (#9624).
+    expect(thumb('reprint', 'archive:35')).toBeNull()
     expect(thumb('flow_run', 'flow:abc')).toBeNull()
     expect(thumb('order_item_edit', 'order_item:7')).toBeNull()
     expect(thumb('library_delete', 'library-files')).toBeNull()
