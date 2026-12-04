@@ -869,7 +869,9 @@ function importedOnto(print: PrintDetail): string {
   if (imported.slug !== null) return ` onto ${imported.slug}`
   const fileId = imported.library_file_id ?? print.library_file_id
   if (fileId === null) return ''
-  return ` onto the library file ${print.library_file_name ?? `#${fileId}`}`
+  // library_file_name names print.library_file_id, so another file is named by its id.
+  const name = fileId === print.library_file_id ? print.library_file_name : null
+  return ` onto the library file ${name ?? `#${fileId}`}`
 }
 
 function ProvenanceSection({ provenance }: { provenance: NonNullable<PrintDetail['provenance']> }) {

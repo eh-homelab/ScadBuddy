@@ -241,6 +241,18 @@ describe('PrintDetailPage (#311)', () => {
     expect(provenance).not.toHaveTextContent('null')
     unmount()
 
+    // The print's file name belongs to the print's file: an import onto another file is named by its id.
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({ ...library, library_file_id: 7, library_file_name: 'Other.3mf' }),
+      ),
+    )
+    const other = render(35)
+    const elsewhere = await section('Provenance')
+    expect(elsewhere).toHaveTextContent("Imported onto the library file #1000001802 from the archive's file Sunlu_Spool_Adapter_V3.gcode.3mf.")
+    expect(elsewhere).not.toHaveTextContent('Other.3mf')
+    other.unmount()
+
     // With neither a model nor a file to name, the sentence leaves the "onto" part out.
     server.use(
       http.get('/api/v1/prints/35', () =>
