@@ -217,15 +217,15 @@ Answer shapes (`parse_answer`):
 
 ```python
 def test_single_value_for_one_key():
-    assert parse_answer(SettingBinding(keys=["bed_temperature"], flow_id="f"), 65) == ({"bed_temperature": 65}, None)
+    assert parse_answer(SettingBinding(keys=["bed_temperature"], flow_id="f"), 65) == ({"bed_temperature": "65"}, None)
 
 def test_single_value_with_reason():
     b = SettingBinding(keys=["bed_temperature"], flow_id="f")
-    assert parse_answer(b, {"value": 65, "reason": "only PETG touches the bed"}) == ({"bed_temperature": 65}, "only PETG touches the bed")
+    assert parse_answer(b, {"value": 65, "reason": "only PETG touches the bed"}) == ({"bed_temperature": "65"}, "only PETG touches the bed")
 
 def test_map_for_several_keys():
     b = SettingBinding(keys=["a", "b"], flow_id="f")
-    assert parse_answer(b, {"a": 1, "b": 2, "reason": "r"}) == ({"a": 1, "b": 2}, "r")
+    assert parse_answer(b, {"a": 1, "b": 2, "reason": "r"}) == ({"a": "1", "b": "2"}, "r")
 
 def test_single_value_for_several_keys_is_refused():
     with pytest.raises(BoundFlowError, match="returned one value for 2 keys"):
@@ -325,7 +325,7 @@ def test_accepts_slice():
 def test_context_has_slots_and_resolved():
     ctx = slice_context(checked_fixture(), run_input_fixture(process_overrides={"layer_height": 0.16}))
     assert [s.material for s in ctx.slots] == ["PLA", "PETG"]
-    assert ctx.resolved["layer_height"] == 0.16
+    assert ctx.resolved["layer_height"] == "0.16"
     assert ctx.source == {"kind": "output", "id": "out-1", "plate_id": 1}
 ```
 
@@ -435,8 +435,8 @@ A refusal is `PrintRunError` with problem type `bound-flow-failed` and detail `F
 ```python
 async def test_bound_value_reaches_the_slice(env):
     result = await env.print(bound_settings=[{"keys": ["bed_temperature"], "flow_id": FLOW_65}])
-    assert env.sliced_process_overrides()["bed_temperature"] == 65
-    assert result.bound_settings[0].model_dump().items() >= {"key": "bed_temperature", "value": 65, "flow_name": "bed-contact", "version": 2}.items()
+    assert env.sliced_process_overrides()["bed_temperature"] == "65"
+    assert result.bound_settings[0].model_dump().items() >= {"key": "bed_temperature", "value": "65", "flow_name": "bed-contact", "version": 2}.items()
 
 async def test_one_flow_for_two_keys_runs_once(env):
     await env.print(bound_settings=[{"keys": ["a", "b"], "flow_id": FLOW_AB}])
@@ -445,7 +445,7 @@ async def test_one_flow_for_two_keys_runs_once(env):
 async def test_later_flow_sees_earlier_value(env):
     await env.print(bound_settings=[{"keys": ["a"], "flow_id": FLOW_A_IS_1},
                                    {"keys": ["b"], "flow_id": FLOW_B_IS_A_PLUS_1}])
-    assert env.sliced_process_overrides()["b"] == 2
+    assert env.sliced_process_overrides()["b"] == "2"
 
 async def test_failed_flow_stops_the_slice(env):
     with pytest.raises(PrintRefused) as err:
@@ -457,7 +457,7 @@ async def test_failed_flow_stops_the_slice(env):
 async def test_prompt_waits_then_resolves(env):
     task = env.start_print(bound_settings=[{"keys": ["a"], "flow_id": FLOW_PROMPTS}])
     await env.answer_task({"a": 7})
-    assert (await task).bound_settings[0].value == 7
+    assert (await task).bound_settings[0].value == "7"
 
 async def test_cancel_while_flow_waits_cancels_flow_run(env): ...
 async def test_retry_reuses_flow_runs(env): ...      # same request key twice → one flow start
@@ -479,7 +479,7 @@ async def test_no_bindings_adds_no_commands(env):    # replay of a recorded hist
 
 **Files:**
 - Modify: `backend/scadbuddy/bambuddy/print_run.py` (`PrintRunResult.bound_settings: list[BoundSource] | None`, `RecordedChoices.bound_settings: list[SettingBinding] | None`)
-- Modify: `backend/scadbuddy/api/print_history.py` (`PrintRecord` lists the sources; Print again sends the bindings, not the values)
+- Modify: `backend/scadbuddy/api/print_history.py` (`PrintRecord` lists the sources; `PrintAgainSeed.bound_settings`: Print again sends the bindings, not the values)
 - Modify: `backend/scadbuddy/library/settings_store.py` (`ModelPrintChoices.bound_settings`, with its remember toggle as the other choices)
 - Test: `backend/tests/api/test_print_history.py` (or the file that tests `PrintRecord`), `backend/tests/test_settings_store*.py`
 
@@ -488,11 +488,11 @@ async def test_no_bindings_adds_no_commands(env):    # replay of a recorded hist
 ```python
 def test_print_record_lists_bound_sources(client, recorded_run_with_bound):
     body = client.get(f"/api/v1/prints/{ARCHIVE_ID}").json()
-    assert body["bound_settings"] == [{"key": "bed_temperature", "value": 65, "flow_id": "f", "flow_name": "bed-contact",
+    assert body["bound_settings"] == [{"key": "bed_temperature", "value": "65", "flow_id": "f", "flow_name": "bed-contact",
                                        "version": 2, "run_id": "r", "reason": "only PETG touches the bed"}]
 
 def test_print_again_sends_bindings_not_values(client, recorded_run_with_bound):
-    again = client.get(f"/api/v1/prints/{ARCHIVE_ID}/again").json()
+    again = client.get(f"/api/v1/prints/{ARCHIVE_ID}").json()["print_again"]["seed"]
     assert again["bound_settings"] == [{"keys": ["bed_temperature"], "flow_id": "f", "grant": None}]
     assert "bed_temperature" not in (again.get("process_overrides") or {})
 
