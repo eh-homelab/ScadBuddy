@@ -77,6 +77,27 @@ def test_archive_hides_from_the_default_list(client: TestClient) -> None:
     assert client.post("/api/v1/customers/nobody/archive").status_code == 404
 
 
+def test_a_merged_customer_names_the_kept_one_until_unarchived(
+    app: FastAPI, client: TestClient
+) -> None:
+    """#8701: core's merge archives the customer merged away and sets ``merged_into``,
+    which the reads show; an unarchive clears it."""
+    kept = create(client)
+    merged = create(client, {**ADA, "display_name": "Ada again", "addresses": []})
+    assert merged["merged_into"] is None
+    state: AppState = getattr(app.state, STATE_ATTR)
+    store = state.components.get(ORDERS).store
+    with store.transaction() as conn:
+        conn.execute(
+            "UPDATE customers SET archived_at = now(), merged_into = %s WHERE id = %s",
+            (kept["id"], merged["id"]),
+        )
+    assert client.get(f"/api/v1/customers/{merged['id']}").json()["merged_into"] == kept["id"]
+    back = client.post(f"/api/v1/customers/{merged['id']}/unarchive").json()
+    assert back["archived_at"] is None
+    assert back["merged_into"] is None
+
+
 def test_a_second_primary_of_a_kind_is_422(client: TestClient) -> None:
     body = {
         **ADA,

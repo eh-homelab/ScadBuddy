@@ -91,7 +91,102 @@ function patch(customer: Customer, body: CustomerPatch): Customer | string {
   return next
 }
 
+/** Whether core serves area `customer-merge` (#8701); off, its routes are 404 with no code. */
+let mergeServed = true
+
+export function setCustomerMergeServed(served: boolean): void {
+  mergeServed = served
+}
+
+export function reset(): void {
+  mergeServed = true
+}
+
+const emailsOf = (customer: Customer) =>
+  new Set(customer.contacts.filter((k) => k.kind === 'email' && k.value.trim()).map((k) => k.value.trim().toLowerCase()))
+
+/** As Go's `internal/customers` merge: contacts equal to the kept customer's are dropped, the rest follow its own. */
+function mergeInto(into: Customer, from: Customer) {
+  const kept = new Set(into.contacts.map((k) => `${k.kind}:${k.value.trim().toLowerCase()}`))
+  const contacts = from.contacts.filter((k) => !kept.has(`${k.kind}:${k.value.trim().toLowerCase()}`))
+  const dropped = from.contacts.length - contacts.length
+  const base = into.contacts.length
+  into.contacts = [
+    ...into.contacts,
+    ...contacts.map((k, i) => ({ ...k, position: base + i, primary: k.primary && !into.contacts.some((t) => t.kind === k.kind && t.primary) })),
+  ]
+  const addressBase = into.addresses.length
+  into.addresses = [
+    ...into.addresses,
+    ...from.addresses.map((a, i) => ({
+      ...a,
+      position: addressBase + i,
+      default_shipping: a.default_shipping && !into.addresses.some((t) => t.default_shipping),
+      default_billing: a.default_billing && !into.addresses.some((t) => t.default_billing),
+    })),
+  ]
+  const moved = state.orders.filter((o) => o.customer_id === from.id)
+  for (const order of moved) order.customer_id = into.id
+  into.tags = [...new Set([...into.tags, ...from.tags])].sort()
+  into.updated_at = now()
+  const answer = {
+    customer_id: into.id,
+    merged_from: from.id,
+    already_merged: false,
+    orders_moved: moved.length,
+    contacts_moved: contacts.length,
+    contacts_dropped: dropped,
+    addresses_moved: from.addresses.length,
+    accounts_moved: 0,
+  }
+  from.contacts = []
+  from.addresses = []
+  from.archived_at = now()
+  from.merged_into = into.id
+  from.updated_at = now()
+  return answer
+}
+
 export const handlers = [
+  http.get('/api/v1/customers/:id/duplicates', ({ request, params }) => {
+    if (!mergeServed) return problem(request, 404, 'Not Found')
+    const found = state.customers.find((c) => c.id === params.id)
+    if (!found) return problem(request, 404, `no customer ${String(params.id)}`, 'about:blank', { reason: 'customer_not_found' })
+    const mine = emailsOf(found)
+    const duplicates = state.customers
+      .filter((c) => c.id !== found.id && c.archived_at === null)
+      .map((c) => ({ c, shared: [...emailsOf(c)].filter((e) => mine.has(e)).sort() }))
+      .filter(({ shared }) => shared.length > 0)
+      .sort((a, b) => a.c.created_at.localeCompare(b.c.created_at))
+      .map(({ c, shared }) => ({
+        id: c.id,
+        display_name: c.display_name,
+        company: c.company,
+        created_at: c.created_at,
+        shared_emails: shared,
+        orders: state.orders.filter((o) => o.customer_id === c.id).length,
+      }))
+    return HttpResponse.json({ duplicates })
+  }),
+  http.post('/api/v1/customers/:id/merge', async ({ request, params }) => {
+    if (!mergeServed) return problem(request, 404, 'Not Found')
+    const body = (await request.json()) as { from_customer_id?: unknown }
+    const fromId = typeof body.from_customer_id === 'string' ? body.from_customer_id : ''
+    if (fromId === params.id) return problem(request, 422, 'a customer cannot be merged into itself', 'about:blank', { reason: 'merge_into_itself' })
+    const into = state.customers.find((c) => c.id === params.id)
+    const from = state.customers.find((c) => c.id === fromId)
+    if (!into || !from) return problem(request, 404, `no customer ${into ? fromId : String(params.id)}`, 'about:blank', { reason: 'customer_not_found' })
+    if (from.merged_into === into.id) {
+      return HttpResponse.json({
+        customer_id: into.id, merged_from: from.id, already_merged: true, orders_moved: 0,
+        contacts_moved: 0, contacts_dropped: 0, addresses_moved: 0, accounts_moved: 0,
+      })
+    }
+    if (into.archived_at !== null || from.archived_at !== null) {
+      return problem(request, 409, into.archived_at !== null ? 'the customer to keep is archived; unarchive it first' : 'the customer to merge is archived; unarchive it first', 'about:blank', { reason: 'customer_archived' })
+    }
+    return HttpResponse.json(mergeInto(into, from))
+  }),
   http.get('/api/v1/customers', ({ request }) => {
     const sp = new URL(request.url).searchParams
     for (const name of sp.keys()) {
@@ -172,6 +267,7 @@ export const handlers = [
     const found = state.customers.find((c) => c.id === params.id)
     if (!found) return problem(request, 404, `no customer '${String(params.id)}'`)
     found.archived_at = null
+    found.merged_into = null
     found.updated_at = now()
     return HttpResponse.json(found)
   }),
