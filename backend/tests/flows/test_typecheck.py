@@ -1,13 +1,16 @@
 """A flow script's check at registration and before each run (#1057, plan
 2026-10-09-durable-phase-6-flows.md Task B2)."""
 
+import time
 from typing import Any
 
+import jsonschema
 import pydantic_monty
 import pytest
 from temporal_agent_harness.harness import agent
 
-from scadbuddy.core.input_schema import patterns_deadline, schema_problems
+from scadbuddy.core import input_schema
+from scadbuddy.core.input_schema import PATTERNS_BUDGET_S, patterns_deadline, schema_problems
 from scadbuddy.flows import typecheck
 from scadbuddy.flows.typecheck import (
     CHECK_ATTEMPTS,
@@ -15,7 +18,6 @@ from scadbuddy.flows.typecheck import (
     CheckerUnavailableError,
     check_script,
 )
-from scadbuddy.tasks.schema import prompt_schema_problems
 
 
 def _script(*body: str) -> str:
@@ -107,32 +109,63 @@ async def test_a_literal_prompt_schema_whose_patterns_time_out_is_left_to_the_ru
     problems = await check_script(body)
     assert [p.line for p in problems] == [3]
     assert problems[0].message.startswith("prompt's schema: ")
-    monkeypatch.setattr(typecheck, "PATTERNS_BUDGET_S", 0)
+    monkeypatch.setattr(input_schema, "PATTERNS_BUDGET_S", 0)
     assert await check_script(body) == []
 
 
 async def test_one_pattern_budget_covers_the_inputs_and_every_literal_prompt_schema(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#9711: the inputs schema and the literal prompt schemas share one deadline."""
-    seen: list[float | None] = []
+    """#9711: the inputs schema's patterns spend the budget the literal prompt schemas get;
+    with a fresh one, the prompt's default would be refused here."""
+    monkeypatch.setattr(input_schema, "PATTERNS_BUDGET_S", 0.05)
 
-    def spy(real: Any) -> Any:
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            seen.append(patterns_deadline.get())
-            return real(*args, **kwargs)
+    def slow_patterns(*args: Any, **kwargs: Any) -> list[str]:
+        found = schema_problems(*args, **kwargs)
+        time.sleep(0.1)  # as if the inputs schema's patterns took that long
+        return found
 
-        return wrapper
-
-    monkeypatch.setattr(typecheck, "schema_problems", spy(schema_problems))
-    monkeypatch.setattr(typecheck, "prompt_schema_problems", spy(prompt_schema_problems))
-    inputs = {"type": "object", "properties": {"name": {"type": "string"}}}
-    body = _script(f"await prompt('q', {_PATTERNED})", f"await prompt('r', {_PATTERNED})")
-    await check_script(body, inputs)
-    assert len(seen) == 3
-    assert seen[0] is not None
-    assert set(seen) == {seen[0]}
+    monkeypatch.setattr(typecheck, "schema_problems", slow_patterns)
+    inputs = {
+        "type": "object",
+        "properties": {
+            "code": {"type": "string", "pattern": "^a$", "maxLength": 10, "default": "a"}
+        },
+    }
+    assert await check_script(_script(f"await prompt('q', {_PATTERNED})"), inputs) == []
     assert patterns_deadline.get() is None
+
+
+async def test_the_literal_ranges_wait_for_the_type_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A script that does not type-check has its literal prompt schemas left unchecked."""
+    calls: list[str] = []
+    monkeypatch.setattr(typecheck, "_literal_ranges", lambda script, **_: calls.append(script))
+    problems = await check_script(_script(f"await prompt('q', {_PATTERNED})", "1 + 'a'"))
+    assert problems
+    assert calls == []
+
+
+async def test_a_slow_metaschema_check_spends_none_of_the_pattern_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9711: the budget starts at the first pattern, after the inputs schema's metaschema
+    check, so a busy pod's slow check does not refuse a default that fits."""
+    real = jsonschema.Draft202012Validator.check_schema
+
+    def slow(schema: Any, *args: Any, **kwargs: Any) -> None:
+        time.sleep(PATTERNS_BUDGET_S + 0.1)
+        real(schema, *args, **kwargs)
+
+    monkeypatch.setattr(jsonschema.Draft202012Validator, "check_schema", staticmethod(slow))
+    inputs = {
+        "type": "object",
+        "properties": {
+            "code": {"type": "string", "pattern": "^a$", "maxLength": 10, "default": "a"}
+        },
+    }
+    assert await check_script(_script("await sleep(1)"), inputs) == []
 
 
 async def test_a_computed_prompt_schema_is_left_to_the_run() -> None:
