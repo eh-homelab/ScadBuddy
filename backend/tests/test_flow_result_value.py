@@ -70,3 +70,21 @@ def test_capped_value_keeps_only_json_under_the_cap() -> None:
     assert capped_value(float("nan")) is None
     assert capped_value({"x": object()}) is None
     assert capped_value("x" * RESULT_VALUE_MAX) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"a": "x\x00y"}, ["ok", {"nested": "\x00"}], {"key\x00": 1}, "\x00"],
+)
+def test_a_value_with_a_nul_character_has_none(value: Any) -> None:
+    """Final review I3: Postgres `jsonb` refuses U+0000, so a run that kept such a value
+    would fail its last projection write on every try and never end."""
+    assert result_value(harness(value)) is None
+    assert capped_value(value) is None
+
+
+def test_a_text_that_spells_the_nul_escape_has_none_too() -> None:
+    """The check reads the encoded text, so a text that spells `\\u0000` is dropped too: a
+    false positive that only drops the value."""
+    assert capped_value({"a": "\\u0000"}) is None
+    assert capped_value({"a": "\\u0001"}) == {"a": "\\u0001"}

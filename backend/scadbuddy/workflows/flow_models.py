@@ -22,12 +22,17 @@ _RESULT_LINE = "result: "
 
 
 def capped_value(value: Any) -> Any | None:
-    """``value`` when it encodes as JSON within `RESULT_VALUE_MAX`, else None."""
+    """``value`` when it encodes as JSON within `RESULT_VALUE_MAX` and holds no NUL
+    character, else None. Postgres `jsonb` refuses U+0000, which `json.dumps` writes as
+    `\\u0000` even with `ensure_ascii=False`; a text that spells that escape is dropped
+    too, which only loses the value."""
     if value is None:
         return None
     try:
         encoded = json.dumps(value, allow_nan=False, ensure_ascii=False)
     except (TypeError, ValueError, RecursionError):
+        return None
+    if "\\u0000" in encoded:
         return None
     return value if len(encoded.encode()) <= RESULT_VALUE_MAX else None
 

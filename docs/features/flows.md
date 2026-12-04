@@ -522,8 +522,8 @@ change: the call does what the new decision says.
   `ai_flow_blobs` for a run's images; flow payloads sealed per subject (`ai_payload_keys`).
 - A run keeps its end as text in `result` (`result: <Python repr>`, cut at 4096 characters)
   and, when the value encodes as JSON, as data in `workflow_runs.result_value` (jsonb).
-  `backend/scadbuddy/workflows/flow_models.py` `RESULT_VALUE_MAX` caps it in bytes of JSON; over the cap, or a value that does
-  not encode, it is null. `ProjectWorkflow` reads it from the harness's last `result: ` line,
+  `backend/scadbuddy/workflows/flow_models.py` `RESULT_VALUE_MAX` caps it in bytes of JSON; over the cap, a value that does
+  not encode, or one that holds a NUL character (which `jsonb` refuses), it is null. `ProjectWorkflow` reads it from the harness's last `result: ` line,
   and `GET /api/v1/workflow-runs/{id}` returns it. A Reset clears it.
 - Only the API has SQL on these tables. The projects worker writes a task through its CRUD
   area `tasks`. A `tasks` row holds the question's schema as `json` and the answer as `jsonb`.
