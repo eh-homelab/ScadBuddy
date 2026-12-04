@@ -91,7 +91,6 @@ import type {
   BatchChoice,
   PrintBatch,
   ModelFacets,
-  ModelDiagnostics,
   ModelSummary,
   ReadmeImage,
   ModelVersion,
@@ -1970,9 +1969,6 @@ export const api = {
   },
 
   getJob: (jobId: string) => request<Job>(`/jobs/${seg(jobId)}`),
-
-  /** #8186 — OpenSCAD's warnings and errors from the model's latest settled render; a 404 with none on record. */
-  getModelDiagnostics: (slug: string) => request<ModelDiagnostics>(`/models/${seg(slug)}/diagnostics`),
 
   /**
    * #4968 — withdraw this page's claim on a render: the last claim withdrawn cancels it.
