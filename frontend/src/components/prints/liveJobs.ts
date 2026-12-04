@@ -136,17 +136,32 @@ export interface HistoryRow {
 
 /**
  * #8297 — the print a working job is, by its archive's key, else, for a job that names
- * no archive (`printer:<id>`), the listed print still printing on its Bambuddy printer.
- * A card from the printer's own LAN report names no archive, and a reprint started on
- * the printer itself is not ScadBuddy's job, so Bambuddy's run on the archive it
- * reprints ties them only by printer. A printer prints one thing at a time.
+ * no archive (`printer:<id>`), the listed print on its Bambuddy printer that is in
+ * progress (`printing`, `running` or `paused`) and started last. A card from the
+ * printer's own LAN report names no archive, and a reprint started on the printer
+ * itself is not ScadBuddy's job, so Bambuddy's run on the archive it reprints ties them
+ * only by printer. A printer prints one thing at a time, so an older print still marked
+ * in progress (Bambuddy missed its end) is stale and is not taken (#9643).
  */
 function printOf(job: LiveJob, byArchive: ReadonlyMap<string, PrintSummary>, prints: readonly PrintSummary[]) {
   const print = byArchive.get(job.key)
   if (print || job.kind !== 'working' || !job.key.startsWith('printer:')) return print ?? null
   const printerId = job.card.printer.printer_id
   if (printerId == null) return null
-  return prints.find((p) => p.printer_id === printerId && (p.status === 'printing' || p.status === 'paused')) ?? null
+  let newest: PrintSummary | null = null
+  for (const p of prints) {
+    if (p.printer_id !== printerId || !IN_PROGRESS.has(p.status)) continue
+    if (newest === null || startedMs(p) > startedMs(newest)) newest = p
+  }
+  return newest
+}
+
+/** The statuses of a print that has started and not ended: `status.ts` `isUnfinished`'s, less those not started. */
+const IN_PROGRESS = new Set(['printing', 'running', 'paused'])
+
+function startedMs(print: PrintSummary): number {
+  const ms = print.started_at == null ? NaN : Date.parse(print.started_at)
+  return Number.isNaN(ms) ? -Infinity : ms
 }
 
 /**
