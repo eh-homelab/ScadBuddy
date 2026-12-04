@@ -122,6 +122,7 @@ from scadbuddy.orders.store import (
     Conn,
     OrderNotFoundError,
     OrderStore,
+    QuoteBasis,
     UnsetType,
     fulfilment_subject,
     item_subject,
@@ -4719,7 +4720,7 @@ class Lifecycle:
                     return recorded
             self._not_ended(order)
             item = self._item_of(conn, order, item_id)
-            self._open_for_slice_quote(conn, order, item)
+            settings = self._open_for_slice_quote(conn, order, item)
             if item.status in SETTLED:
                 raise LifecycleError("item_not_open", f"item {item_id} is {item.status}")
             if revision_id != item.current_revision_id:
@@ -4728,6 +4729,11 @@ class Lifecycle:
                     f"item {item_id} has a newer revision than the one sliced",
                     items=[item.id],
                 )
+            agreed = next((q.id for q in self.store.quotes(item.id, conn=conn) if q.accepted), None)
+            basis = QuoteBasis(
+                requotes_quote_id=agreed if settings else None,
+                library_file_id=item.library_file.id if item.library_file else None,
+            )
             quote = self.store.insert_quote(
                 conn,
                 item.id,
@@ -4747,6 +4753,7 @@ class Lifecycle:
                 machine_rate_breakdown=machine_rate_breakdown,
                 choices=choices,
                 filament_plan=filament_plan,
+                basis=basis,
             )
             self._hold(conn, [quote])
             change = self._recorded(conn, order, item, quote, by)
@@ -4785,8 +4792,9 @@ class Lifecycle:
         (`customer_accepts`, storefront spec §6.1), and the accept that leaves every open
         item `approved` accepts the order (§6.2). A settings re-quote (#9091,
         :func:`settings_requote_open`) is accepted in place of the item's agreed quote
-        while no print of the item is in flight (`print_in_flight`). ``within`` runs it in
-        the caller's transaction."""
+        while no print of the item is in flight (`print_in_flight`), by the shop only and
+        only as :meth:`_settings_requote` allows. ``within`` runs it in the caller's
+        transaction."""
         return self._accept_quote_of(
             order_id, item_id, quote_id, by, for_customer=None, within=within
         )
@@ -4805,17 +4813,23 @@ class Lifecycle:
         a storefront customer (`accept_for_customer`)."""
         outer = within.conn if within else None
         self._not_a_cart(order_id, outer)
-        self._customers_accept(order_id, by, for_customer, conn=outer)
+        # A settings re-quote is the shop's to accept on any order (`_settings_requote`),
+        # so the storefront's rule that only the customer accepts is not asked of it.
+        basis = self.store.quote_basis(quote_id, conn=outer)
+        requote = basis is not None and basis.requotes_quote_id is not None
+        self._customers_accept(order_id, by, for_customer, accepting=not requote, conn=outer)
         self.ensure_revision(order_id, item_id, by, within=within)
         with self.store.transaction(within.conn if within else None) as conn:
             order = self._lock(conn, order_id)
             check_submitted(order)
-            self._accepts(order, by, for_customer)
+            self._accepts(order, by, for_customer, accepting=not requote)
             self._not_ended(order)
             item = self._item_of(conn, order, item_id)
             quote = self.store.quote(quote_id, conn=conn)
             if quote is not None and quote.order_item_id == item.id and quote.source == "slice":
-                if self._open_for_slice_quote(conn, order, item):
+                settings = self._open_for_slice_quote(conn, order, item)
+                if settings or requote:
+                    self._settings_requote(conn, order, item, quote, basis, by, for_customer)
                     # #9091: a settings re-quote is not accepted while a print of the item runs.
                     self._none_in_flight(conn, item)
             else:
@@ -4830,6 +4844,61 @@ class Lifecycle:
             order = self._accepted_by_the_last(conn, order, by)
         self._tell(_Change(order, [(item, None)], released), within)
         return item
+
+    def _settings_requote(
+        self,
+        conn: Conn,
+        order: Order,
+        item: OrderItem,
+        quote: Quote,
+        basis: QuoteBasis | None,
+        by: Actor,
+        for_customer: str | None,
+    ) -> None:
+        """The checks of a settings re-quote's acceptance (#9091), for a slice quote of an
+        item that takes one (:func:`settings_requote_open`) or a quote recorded as one.
+        Only the shop accepts it: a customer's accept is `quote_not_found` (their page
+        never shows it), and the shop's accept for the customer `requote_shop_accepts`.
+        It must be recorded as a re-quote of the item's accepted quote, still the item's
+        current revision or library file and while a re-quote is open (`quote_stale`)."""
+        if by.kind == "customer":
+            raise LifecycleError(
+                "quote_not_found", f"no quote {quote.id} of item {item.id}", not_found=True
+            )
+        if for_customer is not None:
+            raise LifecycleError(
+                "requote_shop_accepts",
+                f"quote {quote.id} re-prices accepted item {item.id} with other slicer"
+                " settings: the shop accepts it as the shop, never for the customer",
+                items=[item.id],
+            )
+        if by.kind not in ("browser", "agent"):
+            raise LifecycleError(
+                "requote_shop_accepts",
+                f"only the shop accepts quote {quote.id}, a re-price of accepted item {item.id}",
+                items=[item.id],
+            )
+        quotes = self.store.quotes(item.id, conn=conn)
+        agreed = next((q.id for q in quotes if q.accepted), None)
+        library_file_id = item.library_file.id if item.library_file else None
+        stale = (
+            basis is None
+            or basis.requotes_quote_id is None
+            or basis.requotes_quote_id != agreed
+            or quote.revision_id != item.current_revision_id
+            or basis.library_file_id != library_file_id
+            or requote_open(order, item, quotes)
+            or not settings_requote_open(
+                order, item, quotes, self.store.fulfilments(item.id, conn=conn)
+            )
+        )
+        if stale:
+            raise LifecycleError(
+                "quote_stale",
+                f"quote {quote.id} is not a re-quote of item {item.id}'s agreed price, its"
+                " current design and its file: quote the item again",
+                items=[item.id],
+            )
 
     # -- the storefront's accepts (storefront spec §6.1, §6.2) ----------------------------
 

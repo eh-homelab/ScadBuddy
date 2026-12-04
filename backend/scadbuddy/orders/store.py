@@ -220,6 +220,15 @@ _NO_ENTRIES = (
 )
 
 
+class QuoteBasis(NamedTuple):
+    """What a slice quote was recorded against, kept off the API's `Quote`: the quote that
+    was accepted when a settings re-quote (#9091) was recorded, None for any other quote,
+    and a library file item's file when the quote was recorded, None for other items."""
+
+    requotes_quote_id: str | None
+    library_file_id: int | None
+
+
 class ArchiveOrigin(NamedTuple):
     """What printed a Bambuddy archive (#4777): an output, or a library file."""
 
@@ -2016,20 +2025,24 @@ class OrderStore:
         machine_rate_breakdown: MachineRateBreakdown | None = None,
         choices: dict[str, Any] | None = None,
         filament_plan: dict[str, Any] | None = None,
+        basis: QuoteBasis | None = None,
     ) -> Quote:
         """``quote_id`` when the caller made it first: a slice quote's ref is taken
         under it before the row exists (#4250 Ruling 3). ``part_settings`` are a slice
         quote's settings per slot (#5571), as ``part_settings.dumped`` gives them;
         ``choices`` and ``filament_plan`` its print setup (#4673, ``quote.print_setup``).
         ``printer`` and ``machine_rate_breakdown`` are the registry printer a slice
-        quote was priced for and its machine rate's parts (#4625)."""
+        quote was priced for and its machine rate's parts (#4625). ``basis`` is what a
+        slice quote re-quotes and the library file it priced (:meth:`quote_basis`)."""
+        basis = basis or QuoteBasis(None, None)
         row = conn.execute(
             "INSERT INTO order_item_quotes (id, order_item_id, source, sliced_sha256,"
             " sliced_blob_key, plates, lines, unit_cost_minor, unit_price_minor, quantity,"
             " total_minor, created_by, revision_id, part_settings, printer,"
-            " machine_rate_breakdown, choices, filament_plan)"
+            " machine_rate_breakdown, choices, filament_plan, requotes_quote_id,"
+            " library_file_id)"
             " VALUES (COALESCE(%s, gen_random_uuid()::text),"
-            " %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            " %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
             f" RETURNING {_QUOTE}",
             (
                 quote_id,
@@ -2052,10 +2065,22 @@ class OrderStore:
                 else Jsonb(machine_rate_breakdown.model_dump(mode="json")),
                 None if choices is None else Jsonb(choices),
                 None if filament_plan is None else Jsonb(filament_plan),
+                basis.requotes_quote_id,
+                basis.library_file_id,
             ),
         ).fetchone()
         assert row is not None
         return Quote.model_validate(row)
+
+    def quote_basis(self, quote_id: str, *, conn: Conn | None = None) -> QuoteBasis | None:
+        """What a slice quote was recorded against (:class:`QuoteBasis`); None for no
+        quote ``quote_id``."""
+        with self._read(conn) as c:
+            row = c.execute(
+                "SELECT requotes_quote_id, library_file_id FROM order_item_quotes WHERE id = %s",
+                (quote_id,),
+            ).fetchone()
+        return None if row is None else QuoteBasis(row["requotes_quote_id"], row["library_file_id"])
 
     def quote(self, quote_id: str, *, conn: Conn | None = None) -> Quote | None:
         with self._read(conn) as c:
