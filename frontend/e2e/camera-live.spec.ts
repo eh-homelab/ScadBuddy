@@ -4,12 +4,13 @@ import { expect, test } from '@playwright/test'
  * #7330 — the camera dialog's live view against the msw mocks (`src/mocks/features/camera.ts`):
  * the mocked edge refuses the WHEP offer, as a network that blocks WebRTC's UDP leaves the
  * player, so it plays LL-HLS from the mocked playlist; the playlist never gets a segment, so
- * the player says "Camera unavailable" after its 10 s wait instead of spinning.
+ * the player says "Camera unavailable" after its `HLS_WAIT_MS` wait (`LivePlayer.tsx`) instead of spinning.
  */
 test.describe('the live camera (#7330)', () => {
   test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack has no camera')
 
   test('falls back to HLS, shows the feed states, and Reconnect posts once', async ({ page }) => {
+    test.setTimeout(90_000)
     const offers: string[] = []
     const playlists: string[] = []
     const reconnects: string[] = []
@@ -53,7 +54,7 @@ test.describe('the live camera (#7330)', () => {
     await expect(feeds.getByTestId('camera-feed-relay')).toContainText('Receiving')
     await expect.poll(() => offers.length).toBe(2)
 
-    await expect(player.getByText('Camera unavailable')).toBeVisible({ timeout: 15_000 })
+    await expect(player.getByText('Camera unavailable')).toBeVisible({ timeout: 40_000 })
     await expect(dialog.getByRole('button', { name: 'Reconnect' })).toBeVisible()
     expect(reconnects).toHaveLength(1)
   })
