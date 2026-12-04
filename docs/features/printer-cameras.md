@@ -220,8 +220,10 @@ Otherwise the dialog keeps the MJPEG view.
   the player starts again), `camera-not-recorded` (409 on reconnect; 404 on the live routes).
 - **The player** (`LivePlayer.tsx`). It tries WebRTC first. It falls back to LL-HLS (hls.js,
   loaded on demand) after 6 s without a connected ICE state, after 6 s of ICE `disconnected`, or
-  at once when the offer is refused or ICE fails. After 10 s of HLS with no frame it shows
-  "Camera unavailable" with "Try again". A fatal HLS error before the first frame is retried
+  at once when the offer is refused or ICE fails. After `HLS_WAIT_MS` of HLS with no frame it
+  shows "Camera unavailable" with "Try again". The wait covers a cold edge muxer, which
+  answers its first playlist only after a whole segment: up to two key-frame intervals of the
+  camera (#9674; the measurements are at `HLS_WAIT_MS`). A fatal HLS error before the first frame is retried
   after 1 s inside that wait. Close and a change of printer end the WHEP session and destroy
   hls.js. A WHEP answer that comes after the fallback is ended at once.
 - **An HLS session** (MediaMTX v1.21.4, measured 2026-11-25, edge e2e and curl). A request for

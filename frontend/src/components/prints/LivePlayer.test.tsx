@@ -254,7 +254,7 @@ describe('LivePlayer (#7330)', () => {
     expect(seen.offers).toEqual([])
   })
 
-  it('is failed when HLS shows no frame in 10 s, and offers to try again', async () => {
+  it('is failed when HLS shows no frame within its wait, and offers to try again', async () => {
     edge('down')
     const { states } = renderPlayer()
     await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
@@ -268,6 +268,18 @@ describe('LivePlayer (#7330)', () => {
     expect(states.slice(states.lastIndexOf('failed'))).toContain('connecting')
   })
 
+  it('waits out a cold edge muxer for the first HLS frame (#9674)', async () => {
+    // The edge's first playlist waited for two key frames: 5 to 10 s with a 5 s key-frame
+    // interval (MediaMTX v1.21.4, measured 2026-12-03), before the on-demand pull and hls.js.
+    edge('down')
+    const { states, view } = renderPlayer()
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    expect(states.at(-1)).toBe('hls')
+    fireEvent.loadedData(view.container.querySelector('video')!)
+    expect(screen.queryByText('Connecting')).not.toBeInTheDocument()
+  })
+
   it('keeps playing HLS once a frame arrives', async () => {
     edge('down')
     const { states, view } = renderPlayer()
@@ -277,7 +289,7 @@ describe('LivePlayer (#7330)', () => {
     expect(states.at(-1)).toBe('hls')
   })
 
-  it('retries HLS after a fatal error before any frame, within the same 10 s wait', async () => {
+  it('retries HLS after a fatal error before any frame, within the same wait', async () => {
     edge('down')
     const { states } = renderPlayer()
     await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
