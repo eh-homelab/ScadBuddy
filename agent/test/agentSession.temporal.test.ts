@@ -26,7 +26,7 @@ import { queuedText } from '../src/temporal/session/workflow.js'
 import { type TagScanRef, withScanNote } from '../src/sessions/tagScans.js'
 import type { BeginOutcome, BeginTurnInput, FinishTurnInput, Message, OpenInputArgs, QueueAnswer, QueueChangedInput, QueuedMessage, QueueState, SessionStart, SessionTurnInput, SessionTurnResult } from '../src/temporal/session/models.js'
 import { QUEUE_MAX } from '../src/temporal/session/models.js'
-import { ACQUIRE_WORKER_ACTIVITY, BACKEND_UNREACHABLE, EDIT_QUEUED_UPDATE, NO_CAPACITY, QUEUE_MESSAGE_UPDATE, QUEUE_QUERY, REMOVE_QUEUED_UPDATE, SESSION_BEGIN_TURN_ACTIVITY, SESSION_QUEUE_CHANGED_ACTIVITY, OPEN_INPUT_UPDATE, TAB_RECONNECTED_UPDATE, OWNER_CHANGED_SIGNAL, PLACEMENT_MOVED, SESSION_GATE_ACTIVITIES as GATE, SESSION_GONE, RELEASE_WORKER_ACTIVITY, SEND_MESSAGE_UPDATE, SESSION_FINISH_ACTIVITY, SESSION_QUEUE, SESSION_SETTINGS_ACTIVITY, SESSION_TURN_ACTIVITY, SESSION_WORKFLOW, sessionHostQueue, TURN_QUERY } from '../src/temporal/session/names.js'
+import { ACQUIRE_WORKER_ACTIVITY, BACKEND_UNREACHABLE, EDIT_QUEUED_UPDATE, NO_CAPACITY, QUEUE_MESSAGE_UPDATE, QUEUE_QUERY, REMOVE_QUEUED_UPDATE, SESSION_BEGIN_TURN_ACTIVITY, SESSION_QUEUE_CHANGED_ACTIVITY, OPEN_INPUT_UPDATE, TAB_RECONNECTED_UPDATE, OWNER_CHANGED_SIGNAL, PLACEMENT_MOVED, SESSION_GATE_ACTIVITIES as GATE, SESSION_GONE, RELEASE_WORKER_ACTIVITY, SEND_MESSAGE_UPDATE, SESSION_FINISH_ACTIVITY, SESSION_QUEUE, SESSION_SETTINGS_ACTIVITY, SESSION_TURN_ACTIVITY, SESSION_WORKFLOW, sessionHostQueue, SHUTTING_DOWN_FAILURE, TURN_QUERY, WITHDRAW_INPUT_UPDATE } from '../src/temporal/session/names.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './support/postgres.js'
 import { browser, manager, scriptedRunner, tempPaths } from './support/sessions.js'
 import { localTemporal, TEMPORAL_CLI, TEMPORAL_SKIP, polledHosts } from './support/temporal.js'
@@ -1099,6 +1099,84 @@ describe.skipIf(!TEMPORAL_CLI)(`AgentSession${TEMPORAL_SKIP}`, { timeout: 90_000
     })
   })
 
+  it('keeps a withdraw that lands while its call is described: the call never parks, and a later open_input for it is refused', async () => {
+    const id = randomUUID()
+    const describing = held()
+    describeHold = describing.promise
+    const turnHold = held()
+    let opening: Promise<{ request_id: string; resolution?: unknown }> | undefined
+    runTurn = async (input) => {
+      const handle = env.client.workflow.getHandle(sessionWorkflowId(input.sessionId))
+      const update = await handle.startUpdate<{ request_id: string; resolution?: unknown }, [OpenInputArgs]>(OPEN_INPUT_UPDATE, {
+        args: [{ turn_id: input.turnId, call: { id: 'toolu_w', name: 'print_output', input: { output_id: 'o1' } } }],
+        waitForStage: WorkflowUpdateStage.ACCEPTED,
+      })
+      opening = update.result()
+      await turnHold.promise
+      return { status: 'done', hostQueue: '' }
+    }
+    await send(env.client, id, message('t1'))
+    const turnRun = await runIdOf(id)
+    await poll(() => described, 1)
+    // TurnHost gave up on the call (its open failed) while the workflow still describes it: nothing is parked yet.
+    expect(await handleOf(id).executeUpdate(WITHDRAW_INPUT_UPDATE, { args: [{ turn_id: 't1', tool_use_id: 'toolu_w', reason: 'the call could not wait for its answer' }] })).toBe(false)
+    describing.release()
+    expect(await opening).toEqual({ request_id: expect.any(String), resolution: { kind: 'approval', outcome: 'cancelled' } })
+    expect(opened).toEqual([])
+    expect(await handleOf(id).query(PENDING_INPUT_QUERY)).toEqual([])
+    const again = await handleOf(id)
+      .executeUpdate(OPEN_INPUT_UPDATE, { args: [{ turn_id: 't1', call: { id: 'toolu_w', name: 'print_output', input: { output_id: 'o1' } } } satisfies OpenInputArgs] })
+      .catch((err: unknown) => err)
+    expect(again).toBeInstanceOf(WorkflowUpdateFailedError)
+    expect(((again as WorkflowUpdateFailedError).cause as ApplicationFailure).type).toBe('withdrawn')
+    turnHold.release()
+    await poll(() => finished.map((f) => f.turnId), ['t1'])
+    expect(opened).toEqual([])
+    expect(resolved).toEqual([])
+    await record('withdraw_before_open', id, turnRun)
+    await handleOf(id).signal('end')
+    await handleOf(id).result()
+  })
+
+  it('cancels the entries of a placement lost to another worker before placing the turn again, and refuses that placement`s later opens', async () => {
+    const id = randomUUID()
+    const second = held()
+    let rid: string | undefined
+    let resolvedAtSecond: string[] | undefined
+    runTurn = async (input) => {
+      const handle = env.client.workflow.getHandle(sessionWorkflowId(input.sessionId))
+      if (turns.length === 1) {
+        rid = (
+          await handle.executeUpdate<{ request_id: string }, [OpenInputArgs]>(OPEN_INPUT_UPDATE, {
+            args: [{ turn_id: input.turnId, attempt: input.attempt, call: { id: 'toolu_m', name: 'print_output', input: { output_id: 'o1' } } }],
+          })
+        ).request_id
+        // The replica is going away: the workflow places the turn elsewhere, and this placement's entry is nobody's.
+        throw ApplicationFailure.retryable('the replica is shutting down', SHUTTING_DOWN_FAILURE)
+      }
+      resolvedAtSecond = resolved.map((r) => `${r.requestId} ${r.outcome}`)
+      await second.promise
+      return { status: 'done', hostQueue: '' }
+    }
+    await send(env.client, id, message('t1'))
+    const turnRun = await runIdOf(id)
+    await poll(() => turns.length, 2)
+    expect(resolvedAtSecond).toEqual([`${rid} cancelled`])
+    expect(await handleOf(id).query(PENDING_INPUT_QUERY)).toEqual([])
+    // The lost placement, still running somewhere, asks again: refused, nothing described.
+    const late = await handleOf(id)
+      .executeUpdate(OPEN_INPUT_UPDATE, { args: [{ turn_id: 't1', attempt: turns[0]!.attempt, call: { id: 'toolu_z', name: 'print_output', input: {} } } satisfies OpenInputArgs] })
+      .catch((err: unknown) => err)
+    expect(late).toBeInstanceOf(WorkflowUpdateFailedError)
+    expect(((late as WorkflowUpdateFailedError).cause as ApplicationFailure).type).toBe('stale')
+    expect(described).toBe(1)
+    second.release()
+    await poll(() => finished.map((f) => f.turnId), ['t1'])
+    await record('move_cancels', id, turnRun)
+    await handleOf(id).signal('end')
+    await handleOf(id).result()
+  })
+
   it('replays its recorded histories', async () => {
     const id = randomUUID()
     const hold = held()
@@ -1122,7 +1200,7 @@ describe.skipIf(!TEMPORAL_CLI)(`AgentSession${TEMPORAL_SKIP}`, { timeout: 90_000
       for (const [name, history] of Object.entries(recorded)) await writeFile(new URL(`${name}.json`, FIXTURES), `${historyToJSON(history)}\n`)
     }
     const names = (await readdir(FIXTURES)).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -'.json'.length))
-    expect(names).toEqual(expect.arrayContaining(['turn', 'ended', 'park_respond', 'end_while_finishing', 'full_home', 'attention_tab', 'park_record', 'placement_moved', 'queue', 'queue_publish', 'backend_unreachable']))
+    expect(names).toEqual(expect.arrayContaining(['turn', 'ended', 'park_respond', 'end_while_finishing', 'full_home', 'attention_tab', 'park_record', 'placement_moved', 'queue', 'queue_publish', 'backend_unreachable', 'withdraw_before_open', 'move_cancels']))
     const fixtures = await Promise.all(
       names.map(async (name) => ({
         workflowId: `fixture-${name}`,
