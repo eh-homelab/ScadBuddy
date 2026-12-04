@@ -94,7 +94,11 @@ func (s *Reads) withColourCode(r *http.Request, d *draft, tag bambutag.Tag) {
 	rec := &recorder{header: http.Header{}}
 	s.Upstream.ServeHTTP(rec, out)
 	ctx := r.Context()
-	if lookupCtx.Err() != nil {
+	if ctx.Err() != nil {
+		slog.DebugContext(ctx, "the tag read ended before the Bambu colour code lookup answered; the draft has none", "error", ctx.Err())
+		return
+	}
+	if errors.Is(lookupCtx.Err(), context.DeadlineExceeded) {
 		slog.WarnContext(ctx, "the Bambu colour code lookup did not answer in time; the draft has none", "budget", colourCodeBudget)
 		return
 	}
