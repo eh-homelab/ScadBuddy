@@ -403,11 +403,11 @@ async def _remember(deps: QueueDeps, batch_id: str, item: BatchItem) -> None:
     """#9520 — what a print remembers once it has started, for a file Queue all started:
     the choices its step saved (``BatchItem.remember``, the dialog's ``PUT
     /print/library/{file_id}/choices`` body) and its printer's plate (``PUT
-    /print/printers/{id}/bed-type``). Files start in order, so a printer keeps the plate
-    of the last file started on it. Each is written only over a value remembered before
-    the step's choices were saved (``chosen_at``), so a print of the file, or on the
-    printer, made since keeps its own (#9762). Best effort, as the dialog's saves are: a
-    failure is logged, and the file's run stands."""
+    /print/printers/{id}/bed-type``). Each is written only over a value remembered before
+    the step's choices were saved (``chosen_at``), and is dated ``chosen_at``: a print of
+    the file, or on the printer, made since keeps its own, and a printer keeps the plate of
+    the batch step saved last (#9762). Best effort, as the dialog's saves are: a failure is
+    logged, and the file's run stands."""
     try:
         chosen_at = await deps.batches.chosen_at(batch_id, item.position)
         if item.remember is not None:

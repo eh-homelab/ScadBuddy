@@ -265,8 +265,9 @@ def test_a_refused_file_never_stops_the_files_after_it(client: TestClient) -> No
 @respx.mock
 def test_queue_all_remembers_each_started_files_choices_and_plate(client: TestClient) -> None:
     """#9520: a started file's step choices (`remember`) are remembered for the file, and its
-    printer keeps the plate of the last file started on it, as a print remembers them. A
-    refused file, and a file chosen with nothing to remember, remember nothing."""
+    printer keeps the plate of the step saved last, as a print remembers them: an earlier
+    step's remembered plate does not keep a later step's out (#9762). A refused file, and a
+    file chosen with nothing to remember, remember nothing."""
     configure(client)
     sliced_file(104)
     sliced_file(105)

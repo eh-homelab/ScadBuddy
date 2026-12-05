@@ -27,7 +27,8 @@ delete either finds no batch or keeps it (#9737). A start that Temporal did not 
 stays unsure for `api/print_batches.py` `QUEUE_UNSURE`, and the delete refuses (409)
 until then. Neither holds a pool connection while Temporal answers (#9754). Queue all
 remembers a started file's step choices, and its printer's plate, only over values
-remembered before the step was saved (#9762).
+remembered before the step was saved, and dates them by the step, so a later step's plate
+replaces an earlier step's (#9762).
 
 ## Code
 

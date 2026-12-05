@@ -1830,8 +1830,9 @@ class SettingsStore:
         """Remember one options scope's choices (#1754); an empty ``choices`` forgets.
         Only the registry printer is stored (#5167): a ``printer_id`` sent with no
         ``printer`` is kept as the registry printer that links it, and as no printer
-        when none does. With ``older_than``, only over a row last written before it
-        (#9762); whether anything was written."""
+        when none does. With ``older_than``, only over a row last written before it, and
+        the row is dated ``older_than`` (#9762): later batch steps' choices then still
+        write over an earlier step's. Whether anything was written."""
         if choices.printer is None and choices.printer_id is not None:
             try:
                 printer: str | None = self._linked_printer(choices.printer_id)
@@ -1848,13 +1849,15 @@ class SettingsStore:
                 ).rowcount
                 return older_than is None or deleted > 0
             written = conn.execute(
-                "INSERT INTO model_print_choices (model_id, choices) VALUES (%s, %s)"
+                "INSERT INTO model_print_choices (model_id, choices, updated_at)"
+                " VALUES (%s, %s, COALESCE(%s::timestamptz, now()))"
                 " ON CONFLICT (model_id) DO UPDATE"
-                " SET choices = EXCLUDED.choices, updated_at = now()"
+                " SET choices = EXCLUDED.choices, updated_at = EXCLUDED.updated_at"
                 " WHERE %s::timestamptz IS NULL OR model_print_choices.updated_at < %s",
                 (
                     scope,
                     Jsonb(stored.model_dump(mode="json", exclude={"printer_id"})),
+                    older_than,
                     older_than,
                     older_than,
                 ),
@@ -1870,7 +1873,8 @@ class SettingsStore:
         self, printer: str, bed_type: str | None, *, older_than: datetime | None = None
     ) -> StoredSettings:
         """Remember the plate on one registry printer (#4971, #5153); ``None`` forgets
-        it. With ``older_than``, only over a plate remembered before it (#9762)."""
+        it. With ``older_than``, only over a plate remembered before it, and the plate is
+        dated ``older_than`` (#9762), as in ``_put_choices``."""
         with self._pool.connection() as conn:
             if bed_type is None:
                 written = conn.execute(
@@ -1880,11 +1884,12 @@ class SettingsStore:
                 ).rowcount
             else:
                 written = conn.execute(
-                    "INSERT INTO printer_bed_types (printer, bed_type) VALUES (%s, %s)"
+                    "INSERT INTO printer_bed_types (printer, bed_type, updated_at)"
+                    " VALUES (%s, %s, COALESCE(%s::timestamptz, now()))"
                     " ON CONFLICT (printer) DO UPDATE"
-                    " SET bed_type = EXCLUDED.bed_type, updated_at = now()"
+                    " SET bed_type = EXCLUDED.bed_type, updated_at = EXCLUDED.updated_at"
                     " WHERE %s::timestamptz IS NULL OR printer_bed_types.updated_at < %s",
-                    (printer, bed_type, older_than, older_than),
+                    (printer, bed_type, older_than, older_than, older_than),
                 ).rowcount
         if older_than is not None and not written:
             return self.load()
