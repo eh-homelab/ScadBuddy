@@ -1177,6 +1177,35 @@ describe.skipIf(!TEMPORAL_CLI)(`AgentSession${TEMPORAL_SKIP}`, { timeout: 90_000
     await handleOf(id).result()
   })
 
+  it('takes an open_input with no attempt after the turn moved, as a TurnHost of an older build sends it, and still refuses the lost placement`s', async () => {
+    const id = randomUUID()
+    const second = held()
+    runTurn = async () => {
+      // The first placement's replica goes away: the workflow places the turn elsewhere.
+      if (turns.length === 1) throw ApplicationFailure.retryable('the replica is shutting down', SHUTTING_DOWN_FAILURE)
+      await second.promise
+      return { status: 'done', hostQueue: '' }
+    }
+    await send(env.client, id, message('t1'))
+    await poll(() => turns.length, 2)
+    // During a rolling deploy an older TurnHost names no attempt: it is the turn's, wherever it runs now.
+    const taken = await handleOf(id).executeUpdate<{ request_id: string; resolution?: unknown }, [OpenInputArgs]>(OPEN_INPUT_UPDATE, {
+      args: [{ turn_id: 't1', call: { id: 'toolu_old', name: 'print_output', input: { output_id: 'o1' } } }],
+    })
+    expect(taken).toEqual({ request_id: expect.any(String) })
+    expect((await handleOf(id).query<{ id: string }[]>(PENDING_INPUT_QUERY)).map((e) => e.id)).toEqual([taken.request_id])
+    // The lost placement's attempt is still refused.
+    const late = await handleOf(id)
+      .executeUpdate(OPEN_INPUT_UPDATE, { args: [{ turn_id: 't1', attempt: turns[0]!.attempt, call: { id: 'toolu_z', name: 'print_output', input: {} } } satisfies OpenInputArgs] })
+      .catch((err: unknown) => err)
+    expect(late).toBeInstanceOf(WorkflowUpdateFailedError)
+    expect(((late as WorkflowUpdateFailedError).cause as ApplicationFailure).type).toBe('stale')
+    second.release()
+    await poll(() => finished.map((f) => f.turnId), ['t1'])
+    await handleOf(id).signal('end')
+    await handleOf(id).result()
+  })
+
   it('replays its recorded histories', async () => {
     const id = randomUUID()
     const hold = held()

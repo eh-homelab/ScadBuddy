@@ -9,6 +9,7 @@ import { codeLabel, codeTarget } from '../../lib/resolvedCode'
 import { isScadBuddyCode } from '../../lib/scanSearch'
 import { useAsync } from '../../lib/useAsync'
 import { entityApi, entityParts } from '../entities/api'
+import { reasonOf, withDetail } from '../filament/identify/reason'
 import { Checkbox } from '@/components/ui/checkbox'
 import { INSET } from './pendingParts'
 
@@ -91,7 +92,7 @@ function EntityImage({ entity, attachmentId }: { entity: string; attachmentId: s
     const unknown = found.error instanceof ApiError && found.error.status === 404
     const text = unknown
       ? `No ${kind} has the code ${ref}.`
-      : `ScadBuddy could not look up ${ref}: ${found.error?.message ?? 'no answer'}. Try again.`
+      : `${withDetail(`ScadBuddy could not look up ${ref}`, reasonOf(found.error, 'no answer'))} Try again.`
     return <span className="text-[13px] break-words">{text}</span>
   }
   return (

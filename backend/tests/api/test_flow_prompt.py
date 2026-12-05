@@ -430,3 +430,36 @@ def test_a_run_page_lists_a_question_before_its_callback_is_parked(
     with psycopg.connect(pg_conninfo, autocommit=True) as conn:
         conn.execute("UPDATE tasks SET state = 'cancelled' WHERE id = %s", (entry["call_id"],))
     assert client.get(f"/api/v1/workflow-runs/{run_id}").json()["pending"] == []
+
+
+def test_a_run_page_does_not_list_again_a_question_answered_meanwhile(
+    client: TestClient, pg_conninfo: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9820: an answer is on record and its Update landed (the callback is gone) before the
+    task is marked and the row's step ends. A read in that gap lists no question; an answer
+    of another execution does not hide this one's."""
+    run_id, entry = parked(client, ASK)
+    current = client.get(f"/api/v1/workflow-runs/{run_id}").json()["run"]["workflow_run_id"]
+    original = AgentClient.get_status
+
+    async def answered(self: AgentClient) -> Any:
+        return dataclasses.replace(await original(self), pending_callbacks=[])
+
+    monkeypatch.setattr(AgentClient, "get_status", answered)
+
+    def decide(request_id: str, workflow_run_id: str) -> None:
+        with psycopg.connect(pg_conninfo, autocommit=True) as conn:
+            conn.execute(
+                "INSERT INTO workflow_run_decisions (request_id, run_id, workflow_run_id,"
+                " call_id, kind, outcome, response, responder)"
+                " VALUES (%s, %s, %s, %s, 'answer', 'answered', '{}', 'browser')",
+                (request_id, run_id, workflow_run_id, entry["call_id"]),
+            )
+
+    decide("flow:earlier", "an-earlier-execution")
+    [early] = client.get(f"/api/v1/workflow-runs/{run_id}").json()["pending"]
+    assert early["call_id"] == entry["call_id"]
+    decide("flow:this", current)
+    view = client.get(f"/api/v1/workflow-runs/{run_id}").json()
+    assert view["pending"] == []
+    assert entry["call_id"] in {a["call_id"] for a in view["answers"]}
