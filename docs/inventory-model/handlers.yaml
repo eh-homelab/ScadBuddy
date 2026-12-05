@@ -33,7 +33,7 @@ handlers:
     applies: {nature: physical, counting: lot}
     does: >-
       Writes one lot of `received` quantity (packs × pack size, in the kind's uom) and one
-      `receive` move. The line's price is spread over everything received.
+      `receive` move. The line's price is spread over everything received or owed.
   - id: receive.units
     steps: [receive]
     applies: {nature: physical, counting: unit}

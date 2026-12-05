@@ -644,7 +644,7 @@ async def amend_inventory_invoice(
         "receive again."
     ),
     responses=write_codes(
-        (404, "`invoice_not_found` or `line_not_found`"),
+        (404, "`invoice_not_found` or `invoice_line_not_found`"),
         (
             409,
             "`invoice_not_confirmed`, `more_than_owed` (with `owed_units`), "

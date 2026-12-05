@@ -211,10 +211,12 @@ the `/api/v1/filament/*` contract for one release (R-K3-8; #9011 removes it).
 **One line model** (ruling 6 of #7068). Every line has the same fields: `kind` (`stock`,
 `expense` or `asset`), an `item_id` of any kind or a `proposed_item`, an `offer_id`,
 `quantity` (the packs billed), `pack_size` (the offer's, else 1), `received_units` (by
-default `quantity × pack_size`), `adopt_ids`, `colour_code` and `received_at`. No field is for
-filament only. The price paid stays fixed and is spread over the units received (ruling 4):
-10 billed and 11 received gives each unit `allocated_cost / 11`, and the line shows one free
-unit. Tax and shipping are spread over the lines by value, at four places, by the largest
+default `quantity × pack_size`), `owed_units` (a back-order, 0 by default), `adopt_ids`,
+`colour_code` and `received_at`. No field is for filament only. The price paid stays fixed and
+is spread over the units received plus the units owed (ruling 4, #8778): 10 billed and 11
+received gives each unit `allocated_cost / 11`, and the line shows one free unit; 3 billed, 1
+received and 2 owed gives each unit `allocated_cost / 3`, and the owed units are received
+later at that cost (`POST …/invoices/{invoice_id}/lines/{line_id}/receive-owed`). Tax and shipping are spread over the lines by value, at four places, by the largest
 remainder (`internal/inventory/money`).
 
 **Candidates.** `GET /inventory/invoices/{id}/candidates` lists, per line, the items it could

@@ -1,11 +1,13 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"math/big"
 	"testing"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
 
 // The rules of owed units that need no database (#8778 Ruling D7): the activities' tests
@@ -70,5 +72,29 @@ func TestTheUnitCostCountsTheOwedUnits(t *testing.T) {
 	short := wire.InvoiceLine{Quantity: 3, PackSize: "1", ReceivedUnits: &two, OwedUnits: "0", AllocatedCost: "30.0000"}
 	if got := unitCostOf(short, "USD"); got.Cmp(big.NewRat(1500, 1)) != 0 {
 		t.Errorf("short: %s", got.FloatString(6))
+	}
+}
+
+// A receive of owed units refuses a line whose item is gone or archived as the confirm does
+// (itemReceivable, review M6): 409 invoice_line_refused with the line's position, not a 500.
+// A line's item_id has a foreign key, so the missing item here is an id no item has.
+func TestAGoneOrArchivedItemRefusesTheLine(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	archived := stockItem(t, pool, "Bolt")
+	if _, err := pool.Exec(ctx, `UPDATE items SET archived_at = now() WHERE id = $1::uuid`, archived.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, itemID := range []string{"00000000-0000-4000-8000-000000000000", archived.ID} {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = itemReceivable(ctx, tx, 2, itemID)
+		_ = tx.Rollback(ctx)
+		var r *Refused
+		if !errors.As(err, &r) || r.Status != 409 || r.Code != "invoice_line_refused" || r.Fields["position"] != 2 {
+			t.Fatalf("item %s: %v", itemID, err)
+		}
 	}
 }

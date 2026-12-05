@@ -14,6 +14,6 @@ _UNIT = Decimal("0.0001")
 
 
 def unit_cost(allocated_cost: Decimal, quantity: Decimal | int) -> Decimal:
-    """What one unit of a line cost: its ``allocated_cost`` over the ``quantity`` of units
-    received."""
+    """What one unit of a line cost: its ``allocated_cost`` over ``quantity``, the units
+    received plus the units owed (K3 ruling 4, #8778)."""
     return (allocated_cost / quantity).quantize(_UNIT, rounding=ROUND_HALF_UP)

@@ -126,7 +126,7 @@ func TestAReceiveOfMoreThanOwedIsRefused(t *testing.T) {
 	if got["owed_units"] != "2" {
 		t.Fatalf("%v", got)
 	}
-	f.refused("inventory.InvoiceReceiveOwed", 404, "line_not_found", p("invoice_id", id(invoice), "line_id", noID),
+	f.refused("inventory.InvoiceReceiveOwed", 404, "invoice_line_not_found", p("invoice_id", id(invoice), "line_id", noID),
 		map[string]any{"units": "1"})
 	f.refused("inventory.InvoiceReceiveOwed", 404, "invoice_not_found", p("invoice_id", noID, "line_id", id(l)),
 		map[string]any{"units": "1"})

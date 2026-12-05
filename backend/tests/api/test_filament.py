@@ -418,9 +418,17 @@ def test_a_spool_with_prints_is_not_deleted(client: TestClient, pg_conninfo: str
     assert client.get(fresh).status_code == 404
 
 
-def _bought_spool(client: TestClient, pg_conninfo: str) -> str:
-    """A typed spool whose unit an invoice line bought (#9006, K3 layer 2)."""
+def _bought_spool(
+    client: TestClient,
+    pg_conninfo: str,
+    quantity: int = 1,
+    received: int | None = None,
+    owed: int = 0,
+) -> str:
+    """A typed spool whose unit an invoice line bought (#9006, K3 layer 2): `quantity` at
+    20 each, with `received` units (None: as billed) and `owed` units (#8778)."""
     made = _spool(client, type_id=_type(client)["id"])
+    total = 20 * quantity
     with psycopg.connect(pg_conninfo, autocommit=True) as conn:
         supplier = conn.execute(
             "INSERT INTO suppliers (name) VALUES ('Shop') RETURNING id"
@@ -428,15 +436,15 @@ def _bought_spool(client: TestClient, pg_conninfo: str) -> str:
         assert supplier is not None
         invoice = conn.execute(
             "INSERT INTO invoices (supplier_id, invoice_date, currency, subtotal, total)"
-            " VALUES (%s, '2026-11-02', 'USD', 20, 20) RETURNING id",
-            (supplier[0],),
+            " VALUES (%s, '2026-11-02', 'USD', %s, %s) RETURNING id",
+            (supplier[0], total, total),
         ).fetchone()
         assert invoice is not None
         line = conn.execute(
             "INSERT INTO invoice_lines (invoice_id, position, description, quantity, unit_price,"
-            " line_subtotal, line_tax, line_total, allocated_cost)"
-            " VALUES (%s, 1, 'Red PLA', 1, 20, 20, 0, 20, 20) RETURNING id",
-            (invoice[0],),
+            " line_subtotal, line_tax, line_total, allocated_cost, received_units, owed_units)"
+            " VALUES (%s, 1, 'Red PLA', %s, 20, %s, 0, %s, %s, %s, %s) RETURNING id",
+            (invoice[0], quantity, total, total, total, received, owed),
         ).fetchone()
         assert line is not None
         conn.execute(
@@ -445,6 +453,19 @@ def _bought_spool(client: TestClient, pg_conninfo: str) -> str:
             (line[0], made["id"]),
         )
     return str(made["id"])
+
+
+def test_a_spool_on_a_line_that_owes_costs_over_received_and_owed(
+    client: TestClient, pg_conninfo: str
+) -> None:
+    """#8778 Ruling D7: 3 billed at 20, 1 came and 2 are owed: the spool's line shows each
+    unit at 60 over 3, not over the 1 that came."""
+    spool = _bought_spool(client, pg_conninfo, quantity=3, received=1, owed=2)
+
+    shown = client.get(f"{SPOOLS}/{spool}")
+
+    assert shown.status_code == 200, shown.text
+    assert Decimal(shown.json()["invoice"]["unit_cost"]) == Decimal(20)
 
 
 def test_clearing_a_bought_spools_type_is_a_409(client: TestClient, pg_conninfo: str) -> None:

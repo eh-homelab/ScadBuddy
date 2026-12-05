@@ -1806,11 +1806,14 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   answers 204. `SupplierLinkBambuddy` answers 409 `supplier_exists` where `link_bb_on` gave
   `None`.
 - Inventory invoices (#9006, K3 layer 4): a line is the one line model of every kind (`kind`,
-  `item_id`, `offer_id`, `pack_size`, `received_units`, `proposed_item`, `adopt_ids`,
-  `received_at`), not `filament_invoice_lines`' filament columns. It also answers
-  `billed_units`, `free_units`, `short_units`, `made` (each lot and unit of the line, with a
-  unit's spool) and `links`. `unit_cost` is `allocated_cost` over the units received, not over
-  `quantity`; the two are the same for a line of packs of 1 received as billed.
+  `item_id`, `offer_id`, `pack_size`, `received_units`, `owed_units`, `proposed_item`,
+  `adopt_ids`, `received_at`), not `filament_invoice_lines`' filament columns. It also answers
+  `billed_units`, `free_units`, `short_units` (billed less received less owed), `made` (each
+  lot and unit of the line, with a unit's spool) and `links`. `unit_cost` is `allocated_cost`
+  over the units received plus the units owed, not over `quantity`; the two are the same for
+  a line of packs of 1 received as billed. `inventory.InvoiceReceiveOwed` (#8778, POST
+  `…/invoices/{invoice_id}/lines/{line_id}/receive-owed`) receives owed units later at that
+  unit cost.
 - Inventory invoices: each refusal has a code. Python's 422 `InvoiceRefError` is
   `bad_invoice_ref` (a missing or archived supplier, a missing item or offer, an offer of
   another supplier or item) or `invoice_out_of_range` (a column check); a mixed line tax is
@@ -1862,7 +1865,8 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   confirmed invoice answers it with no `new_type_ids`. A line's offer is found per item: a SKU
   that another item's offer has gets an offer of the line's item, where Python refused the
   line. A SKU from a line's description has at most 100 characters (the offers' bound), not
-  128. Each unit costs `allocated_cost` over the units received (ruling 4), and a spool costs
+  128. Each unit costs `allocated_cost` over the units received plus the units owed (ruling 4,
+  #8778), and a spool costs
   that over its label kilograms. A line's price point is `line_total` over the units billed,
   times the offer's pack size: the price of one pack. A line of units receives at most 100
   units (the units' bound). A line whose `line_total` is 0 (#9301, `store/zero_cost.go`)

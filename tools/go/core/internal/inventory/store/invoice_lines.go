@@ -582,8 +582,16 @@ func invoiceLines(ctx context.Context, q Querier, invoiceID string) ([]wire.Invo
 // what it made and its links.
 func invoicesLines(ctx context.Context, q Querier, invoiceIDs []string) ([]wire.InvoiceLine, error) {
 	lines, err := collect(ctx, q, scanLine, lineSelect+` WHERE invoice_id = ANY($1::uuid[]) ORDER BY invoice_id, position`, invoiceIDs)
-	if err != nil || len(lines) == 0 {
-		return lines, err
+	if err != nil {
+		return nil, err
+	}
+	return lines, withMadeAndLinks(ctx, q, lines)
+}
+
+// withMadeAndLinks fills each line's made (its lots and units) and links.
+func withMadeAndLinks(ctx context.Context, q Querier, lines []wire.InvoiceLine) error {
+	if len(lines) == 0 {
+		return nil
 	}
 	ids := make([]string, len(lines))
 	by := map[string]*wire.InvoiceLine{}
@@ -599,38 +607,38 @@ func invoicesLines(ctx context.Context, q Querier, invoiceIDs []string) ([]wire.
 		FROM stock_units u LEFT JOIN filament_spools s ON s.unit_id = u.id WHERE u.invoice_line_id = ANY($1::uuid[])
 	) m ORDER BY at, id`, ids)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for rows.Next() {
 		var line string
 		var m wire.Made
 		if err := rows.Scan(&line, &m.Kind, &m.ID, &m.SpoolID); err != nil {
 			rows.Close()
-			return nil, err
+			return err
 		}
 		by[line].Made = append(by[line].Made, m)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	rows, err = q.Query(ctx, `SELECT k.line_id::text, k.id::text, k.entity_id::text, e.kind || ':' || e.ref,
 		trim_scale(k.share)::text, k.maintenance_event_id::text, k.cost_entry_id, k.created_at
 		FROM invoice_line_links k JOIN entities e ON e.id = k.entity_id
 		WHERE k.line_id = ANY($1::uuid[]) ORDER BY k.created_at, k.id`, ids)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var line string
 		var k wire.LineLink
 		if err := rows.Scan(&line, &k.ID, &k.EntityID, &k.Entity, &k.Share, &k.MaintenanceEventID, &k.CostEntryID, &k.CreatedAt); err != nil {
-			return nil, err
+			return err
 		}
 		by[line].Links = append(by[line].Links, k)
 	}
-	return lines, rows.Err()
+	return rows.Err()
 }
 
 // typePropertiesProblem is why a proposed spool type's properties are refused, or "": they

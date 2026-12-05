@@ -40,16 +40,16 @@ func owedReady(ctx context.Context, q Querier) error {
 }
 
 func owedLineNotFound(id string) error {
-	return &Refused{Status: 404, Code: "line_not_found", Detail: fmt.Sprintf("the invoice has no line %s", id)}
+	return &Refused{Status: 404, Code: "invoice_line_not_found", Detail: fmt.Sprintf("the invoice has no line %s", id)}
 }
 
 // ReceiveOwed is POST /inventory/invoices/{invoice_id}/lines/{line_id}/receive-owed: in.Units
 // of the line's owed units came. In order: the body's checks (bad_input); the invoice FOR
-// UPDATE (invoice_not_found, invoice_not_confirmed); the line FOR UPDATE (line_not_found);
-// more_than_owed (with owed_units); the confirm's refusals for the supplier, the currency
-// and the item; then, as the confirm's line, the adopted rows locked and adopted
-// (Confirmer.adopt) and the rest received (Confirmer.receive) at the line's unit cost, on
-// in.ReceivedAt, else today (UTC); then the line owes in.Units less and has received
+// UPDATE (invoice_not_found, invoice_not_confirmed); the line FOR UPDATE
+// (invoice_line_not_found); more_than_owed (with owed_units); the confirm's refusals for
+// the supplier, the currency and the item (itemReceivable); then, as the confirm's line,
+// the adopted rows locked and adopted (Confirmer.adopt) and the rest received
+// (Confirmer.receive) at the line's unit cost, on in.ReceivedAt, else today (UTC); then the line owes in.Units less and has received
 // in.Units more, and its adopt_ids name the adopted rows too. It answers the line, whose
 // made holds only what this receive made or adopted. The caller's savepoint (Write) rolls
 // back a refusal, and its key makes a repeat answer the first.
@@ -113,15 +113,10 @@ func (c Confirmer) ReceiveOwed(ctx context.Context, tx pgx.Tx, invoiceID, lineID
 	if l.ItemID == nil {
 		return wire.InvoiceLine{}, lineRefused(l.Position, "it names no item")
 	}
-	var archived bool
-	if err := tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM items WHERE id = $1::uuid FOR SHARE`, *l.ItemID).
-		Scan(&archived); err != nil {
+	if err := itemReceivable(ctx, tx, l.Position, *l.ItemID); err != nil {
 		return wire.InvoiceLine{}, err
 	}
-	if archived {
-		return wire.InvoiceLine{}, lineRefused(l.Position, "its item is archived: restore it first")
-	}
-	before, err := madeIDs(ctx, tx, invoiceID, lineID)
+	before, err := madeIDs(ctx, tx, lineID)
 	if err != nil {
 		return wire.InvoiceLine{}, err
 	}
@@ -149,30 +144,32 @@ func (c Confirmer) ReceiveOwed(ctx context.Context, tx pgx.Tx, invoiceID, lineID
 		lineID, arg(units), adopt); err != nil {
 		return wire.InvoiceLine{}, lineRangeErr(err, lineID)
 	}
-	lines, err := invoiceLines(ctx, tx, invoiceID)
+	lines, err := collect(ctx, tx, scanLine, lineSelect+` WHERE id = $1::uuid`, lineID)
 	if err != nil {
 		return wire.InvoiceLine{}, err
 	}
-	i := slices.IndexFunc(lines, func(x wire.InvoiceLine) bool { return x.ID == lineID })
-	out := lines[i]
+	if err := withMadeAndLinks(ctx, tx, lines); err != nil {
+		return wire.InvoiceLine{}, err
+	}
+	out := lines[0]
 	out.Made = slices.DeleteFunc(out.Made, func(m wire.Made) bool { return before[m.ID] })
 	return out, nil
 }
 
 // madeIDs is the ids of what the line made or adopted so far (its lots and units).
-func madeIDs(ctx context.Context, tx pgx.Tx, invoiceID, lineID string) (map[string]bool, error) {
-	lines, err := invoiceLines(ctx, tx, invoiceID)
+func madeIDs(ctx context.Context, tx pgx.Tx, lineID string) (map[string]bool, error) {
+	rows, err := tx.Query(ctx, `SELECT id::text FROM stock_lots WHERE invoice_line_id = $1::uuid
+		UNION ALL SELECT id::text FROM stock_units WHERE invoice_line_id = $1::uuid`, lineID)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]bool{}
-	for _, l := range lines {
-		if l.ID != lineID {
-			continue
-		}
-		for _, m := range l.Made {
-			out[m.ID] = true
-		}
+	for _, id := range ids {
+		out[id] = true
 	}
 	return out, nil
 }
