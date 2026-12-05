@@ -234,6 +234,8 @@ class S3ContentBackend:
         self._clients = _Clients()
         #: Clients a `rekey` replaced while a request still held them.
         self._retired: set[_Clients] = set()
+        #: Closes of replaced clients still running (`_close_whole`); `aclose` waits for them.
+        self._closing: set[asyncio.Task[None]] = set()
         self._session: AioSession | None = None
         self._opening = asyncio.Lock()
 
@@ -256,8 +258,17 @@ class S3ContentBackend:
                     self._retired.add(replaced)
                     replaced = None
         if replaced is not None:
-            await _close(replaced)
+            await self._close_whole(replaced)
         return True
+
+    async def _close_whole(self, clients: _Clients) -> None:
+        """Close ``clients`` in a task of its own, which a cancel of the caller does not
+        stop: a close cut short leaves its connections open, and ``clients`` is in neither
+        `_clients` nor `_retired` by then, so nothing would close them (#9804)."""
+        closing = asyncio.create_task(_close(clients))
+        self._closing.add(closing)
+        closing.add_done_callback(self._closing.discard)
+        await asyncio.shield(closing)
 
     async def _loaded_session(self) -> AioSession:
         """One session for both clients, its data files read in a thread (#7359).
@@ -309,7 +320,9 @@ class S3ContentBackend:
     async def _lease(self, *, signing: bool = False) -> AsyncIterator[S3Client]:
         """The current settings' client (with ``signing``, its signer) for one request,
         held open until the block ends. Clients a `rekey` replaced close when their last
-        lease ends (#9668)."""
+        lease ends (#9668), even when that request is cancelled (`_close_whole`). A
+        generator that holds a lease across its ``yield`` (`download`, `staged_objects`)
+        holds it until it ends or is closed."""
         async with self._opening:
             clients = self._clients
             opened = await self._opened(clients, signing=signing)
@@ -320,7 +333,7 @@ class S3ContentBackend:
             clients.leases -= 1
             if clients.leases == 0 and clients in self._retired:
                 self._retired.discard(clients)
-                await _close(clients)
+                await self._close_whole(clients)
 
     async def client(self) -> S3Client:
         """The backend's client, opened on first use. It is not leased: a `rekey` may
@@ -356,6 +369,7 @@ class S3ContentBackend:
             self._retired.clear()
         for clients in every:
             await _close(clients)
+        await asyncio.gather(*self._closing)
 
     async def upload(
         self,
@@ -461,6 +475,9 @@ class S3ContentBackend:
             raise
 
     async def download(self, backend_id: str) -> AsyncGenerator[bytes]:
+        """The object's bytes. The generator holds its client until it ends or is closed;
+        a caller that may stop early closes it (``contextlib.aclosing``), or the client a
+        `rekey` replaced stays open until the event loop finalises the generator."""
         key = self._key(backend_id)
         async with self._lease() as client:
             # The request up to its headers only: a span held across this generator's
@@ -688,7 +705,8 @@ class S3ContentBackend:
                         await self._delete(client, item["Key"], "staging")
 
     async def staged_objects(self) -> AsyncGenerator[tuple[str, datetime]]:
-        """Every staging object's key and its last write."""
+        """Every staging object's key and its last write. The generator holds its client
+        until it ends or is closed, as `download` does."""
         prefix = f"{self.settings.prefix}/staging/"
         async with self._lease() as client:
             async for items in self._listed(client, prefix, "staging"):
