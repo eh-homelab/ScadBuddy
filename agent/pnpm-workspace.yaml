@@ -18,3 +18,7 @@ allowBuilds:
 # upstream fixed begin's scope, then port the patch or drop it.
 patchedDependencies:
   postgres@3.4.9: patches/postgres@3.4.9.patch
+# eslint (@eslint/config-array) and typescript-estree resolve minimatch 11.0.6 to 11.0.9, which
+# have an open advisory (#9873), fixed in 11.0.10. Drop this once they resolve it unaided.
+overrides:
+  minimatch@>=11.0.6 <11.0.10: 11.0.10
