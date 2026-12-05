@@ -457,13 +457,17 @@ def test_a_bambuddy_path_card_offers_no_clear_the_route_would_refuse(
 
 
 @respx.mock
-@pytest.mark.parametrize(("state", "idle"), [("IDLE", True), ("FINISH", False)])
+@pytest.mark.parametrize(
+    ("state", "idle", "queued_for_print"),
+    [("IDLE", True, False), ("FINISH", False, False), ("RUNNING", False, True)],
+)
 def test_a_queued_runs_flags_read_the_card_when_no_lan_report_says(
     client: TestClient,
     workflow_reaper: WorkflowReaper,
     sequences: list[Any],
     state: str,
     idle: bool,
+    queued_for_print: bool,
 ) -> None:
     """#9912: a Bambuddy-path card with no stored LAN report takes the idle and queued
     flags from Bambuddy's state, so a queued run's text turns to the plate once the print
@@ -476,6 +480,8 @@ def test_a_queued_runs_flags_read_the_card_when_no_lan_report_says(
     respx.get(f"{API}/printers/1/status").mock(
         return_value=httpx.Response(200, json=status(1, state=state))
     )
+    # A RUNNING card makes the page read Bambuddy's printing queue.
+    respx.get(f"{API}/queue/").mock(return_value=httpx.Response(200, json=[]))
     (first,) = client.get(NOW).json()["printers"]
     queued = PrintRunResult(
         library_file_id=41,
@@ -493,7 +499,7 @@ def test_a_queued_runs_flags_read_the_card_when_no_lan_report_says(
     lan_run = card["lan_run"]
     assert lan_run["queued"]
     # Without the card's state the run's recorded job would keep it waiting for a print.
-    assert (lan_run["printer_idle"], lan_run["queued_for_print"]) == (idle, False)
+    assert (lan_run["printer_idle"], lan_run["queued_for_print"]) == (idle, queued_for_print)
     assert lan_run["awaiting_clear"] is True
     response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
     assert response.status_code == 202, response.text
