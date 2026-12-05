@@ -192,8 +192,8 @@ func TestContinueRoute(t *testing.T) {
 	}
 	assertNoSecrets(t, body)
 
-	// A sender, an empty text or a query never reach core.
-	for _, bad := range []string{`{"all":true,"text":""}`, `{"session_id":"x","sender":"github"}`} {
+	// Text, a sender or a query never reach core: a person's own text goes through core.
+	for _, bad := range []string{`{"all":true,"text":"free text"}`, `{"session_id":"x","sender":"github"}`} {
 		res, err := http.Post(srv.URL+"/api/continue", "application/json", strings.NewReader(bad))
 		if err != nil || res.StatusCode/100 != 4 {
 			t.Errorf("POST %s: %v %v; want a 4xx", bad, res, err)
