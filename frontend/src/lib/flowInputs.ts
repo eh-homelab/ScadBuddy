@@ -108,6 +108,17 @@ export function weightExpected(context: unknown): { weight_g: number; tolerance_
 export const expectedText = ({ weight_g, tolerance_g }: { weight_g: number; tolerance_g?: number }) =>
   `Expect ${weight_g} g${tolerance_g === undefined ? '' : ` ± ${tolerance_g} g`}`
 
+/**
+ * An array's `items.enum` as options a person can tick: strings and numbers, each drawn once.
+ * An enum that holds any other value, or no value, gives none, and the array is typed.
+ */
+function itemEnumOf(options: unknown): { itemEnum?: (string | number)[] } {
+  if (!Array.isArray(options) || !options.every((one) => typeof one === 'string' || typeof one === 'number')) return {}
+  const texts = options.map(String)
+  const itemEnum = (options as (string | number)[]).filter((one, i) => texts.indexOf(String(one)) === i)
+  return itemEnum.length > 0 ? { itemEnum } : {}
+}
+
 /** The schema's inputs, in its order; none for a flow without one. */
 export function inputFields(schema: unknown): InputField[] {
   if (!isObject(schema) || !isObject(schema['properties'])) return []
@@ -126,9 +137,7 @@ export function inputFields(schema: unknown): InputField[] {
         name,
         type: type as InputType,
         ...(type === 'array' ? { itemType: itemType ?? 'string' } : {}),
-        ...(type === 'array' && isObject(items) && Array.isArray(items['enum'])
-          ? { itemEnum: items['enum'] as (string | number)[] }
-          : {}),
+        ...(type === 'array' && isObject(items) ? itemEnumOf(items['enum']) : {}),
         label: typeof prop['title'] === 'string' && prop['title'] ? prop['title'] : name,
         ...(typeof prop['description'] === 'string' ? { description: prop['description'] } : {}),
         required: required.has(name),
@@ -201,13 +210,13 @@ export function defaultText(field: InputField): string {
 
 /**
  * #8523 — the options of an array drawn as checkboxes, as text; none for an array typed one
- * item per line. The form holds the ticked options one per line, so an array with an option
- * that holds a line break is typed one per line.
+ * item per line. The form holds the ticked options one per line, and `itemLines` drops a blank
+ * line, so an array with an option that holds a line break, or is blank, is typed one per line.
  */
 export function itemChoices(field: InputField): string[] | undefined {
   if (field.type !== 'array' || !field.itemEnum) return undefined
   const options = field.itemEnum.map(String)
-  return options.some((option) => option.includes('\n')) ? undefined : options
+  return options.some((option) => option.includes('\n') || option.trim() === '') ? undefined : options
 }
 
 /** An array's items as typed, one per line, with the line of each: a blank line is no item. */

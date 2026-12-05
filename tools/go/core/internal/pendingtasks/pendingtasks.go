@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,6 +64,35 @@ func TaskID(requestID string) string {
 	b[8] = b[8]&0x3f | 0x80
 	h := hex.EncodeToString(b)
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+// holdsNUL is whether a JSON text holds a NUL in a string or a key: the \u0000 escape.
+func holdsNUL(text string) bool {
+	var value any
+	if json.Unmarshal([]byte(text), &value) != nil {
+		return false
+	}
+	stack := []any{value}
+	for len(stack) > 0 {
+		one := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		switch v := one.(type) {
+		case string:
+			if strings.ContainsRune(v, 0) {
+				return true
+			}
+		case map[string]any:
+			for key, item := range v {
+				if strings.ContainsRune(key, 0) {
+					return true
+				}
+				stack = append(stack, item)
+			}
+		case []any:
+			stack = append(stack, v...)
+		}
+	}
+	return false
 }
 
 // Tasks is the area's routes.
@@ -138,6 +168,10 @@ func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
 		}
 		if len(o.schema) > jsonMax {
 			n.Fail([]string{"schema"}, "the schema is more than 16384 bytes of JSON")
+		} else if holdsNUL(o.schema) {
+			// The column is json, which stores a \u0000 escape that jsonb does not; Python's
+			// TaskOpen refuses one too (tasks/schema.py prompt_schema_problems).
+			n.Fail([]string{"schema"}, "the schema holds a character that cannot be stored")
 		}
 		if len(o.context) > jsonMax {
 			n.Fail([]string{"context"}, "the context is more than 16384 bytes of JSON")

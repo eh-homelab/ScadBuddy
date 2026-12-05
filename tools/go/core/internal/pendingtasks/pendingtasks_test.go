@@ -324,10 +324,33 @@ func TestABadSyncIsRefused(t *testing.T) {
 	if got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{bad}, "complete": true, "read_after": a.fence()}); got.status != 422 {
 		t.Fatalf("%d", got.status)
 	}
+	// #9810: a NUL escape in the schema, which the json column would store, as Python refuses it.
+	for _, schema := range []string{`{"type":"object","title":"a\u0000b"}`, `{"type":"object","properties":{"a\u0000":{}}}`} {
+		bad["input_hash"] = approval["input_hash"]
+		bad["schema"] = json.RawMessage(schema)
+		got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{bad}, "complete": true, "read_after": a.fence()})
+		if got.status != 422 {
+			t.Fatalf("%s: %d", schema, got.status)
+		}
+	}
 	if got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}}); got.status != 422 {
 		t.Fatalf("%d", got.status)
 	}
 	if a.one(`SELECT count(*)::text FROM tasks`) != "0" {
 		t.Fatal("a refused sync wrote")
+	}
+}
+
+func TestHoldsNULReadsTheDecodedText(t *testing.T) {
+	for text, want := range map[string]bool{
+		`{"a":"x\u0000"}`:        true,
+		`{"a\u0000":1}`:          true,
+		`{"a":[{"b":"\u0000"}]}`: true,
+		`{"a":"\\u0000"}`:        false,
+		`{"a":"x"}`:              false,
+	} {
+		if got := holdsNUL(text); got != want {
+			t.Errorf("%s: %v", text, got)
+		}
 	}
 }
