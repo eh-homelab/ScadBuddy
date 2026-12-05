@@ -152,6 +152,18 @@ class TriggerFires:
             return "skipped", reason
         if flows.client is None:
             return "failed", "flows are unavailable"
+        if await execution_status(flows.client, run_id) is not None:
+            # A retry after its start: only an admitted fire starts its run, and no
+            # request can name a run id in the trigger namespace.
+            return "started", None
+        if (
+            event is not None
+            and event.get("kind") == "print.blocked"
+            and await self.store.block_ended(str(event.get("run_id")), str(event.get("block_id")))
+        ):
+            # Nothing to act on (#9889): skipped before the script's check and `admit`, so
+            # it settles "block ended" whatever the script, and uses none of the cap.
+            return "skipped", "block ended"
         if problems := await check_script(definition.script, definition.inputs_schema, stored=True):
             return "failed", "the flow no longer type-checks: " + problems[0].message
         try:
@@ -162,17 +174,6 @@ class TriggerFires:
         # trigger edited meanwhile starts nothing on its old settings.
         checked = state_hash(trigger, None)
         cap = MAX_EVENT_FIRES_PER_HOUR if trigger.kind == "event" else None
-        if await execution_status(flows.client, run_id) is not None:
-            # A retry after its start: only an admitted fire starts its run, and no
-            # request can name a run id in the trigger namespace.
-            return "started", None
-        if (
-            event is not None
-            and event.get("kind") == "print.blocked"
-            and await self.store.block_ended(str(event.get("run_id")), str(event.get("block_id")))
-        ):
-            # Nothing to act on (#9889): skipped before `admit`, so it uses none of the cap.
-            return "skipped", "block ended"
         # As the agent will enforce them now (#2704). Unanswered, the fire is retried,
         # admitting nothing yet: there is no file or copy to start it with.
         tool_tiers = await flows.agent_tools.tool_tiers()

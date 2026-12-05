@@ -448,6 +448,8 @@ function NewTrigger({
   const [subjectKind, setSubjectKind] = useState<'order' | 'order_item'>('order')
   const [statuses, setStatuses] = useState<string[]>([])
   const [printer, setPrinter] = useState(ANY_PRINTER)
+  // What a block event is narrowed to (#9889): one printer, or one model's prints.
+  const [blockBy, setBlockBy] = useState<'printer' | 'template'>('printer')
   const [reasons, setReasons] = useState<string[]>([])
   const blockEvent = isBlockEvent(event)
   const printers = useAsync(async () => (blockEvent ? await api.listPrinters() : []), [blockEvent])
@@ -457,9 +459,14 @@ function NewTrigger({
 
   function eventTiming(): EventTiming {
     if (blockEvent) {
+      const model = slug.trim()
+      const subject =
+        blockBy === 'printer'
+          ? printer !== ANY_PRINTER && { kind: 'printer' as const, id: printer }
+          : model !== '' && { kind: 'template' as const, id: model }
       return {
         kind: event as EventKind,
-        ...(printer !== ANY_PRINTER ? { subject: { kind: 'printer', id: printer } } : {}),
+        ...(subject ? { subject } : {}),
         ...(reasons.length ? { match: { reason: reasons } } : {}),
       }
     }
@@ -605,43 +612,41 @@ function NewTrigger({
               {blockEvent && (
                 <>
                   <div className="flex flex-col gap-1.5">
-                    <Label htmlFor={id('printer')}>Printer</Label>
-                    <Select value={printer} onValueChange={setPrinter}>
-                      <SelectTrigger id={id('printer')} className="w-full">
+                    <Label htmlFor={id('block-subject')}>Narrow by</Label>
+                    <Select value={blockBy} onValueChange={(next) => setBlockBy(next as 'printer' | 'template')}>
+                      <SelectTrigger id={id('block-subject')} className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value={ANY_PRINTER}>Any printer</SelectItem>
-                        {(printers.data ?? []).map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {p.name}
-                          </SelectItem>
-                        ))}
+                        <SelectItem value="printer">A printer</SelectItem>
+                        <SelectItem value="template">A model</SelectItem>
                       </SelectContent>
                     </Select>
-                    {printers.error && (
-                      <p role="alert" className="text-[12.5px] text-destructive">
-                        The printers could not be read: {printers.error.message}
-                      </p>
+                  </div>
+                  {blockBy === 'printer' && (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor={id('printer')}>Printer</Label>
+                      <Select value={printer} onValueChange={setPrinter}>
+                        <SelectTrigger id={id('printer')} className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={ANY_PRINTER}>Any printer</SelectItem>
+                          {(printers.data ?? []).map((p) => (
+                            <SelectItem key={p.id} value={p.id}>
+                              {p.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      {printers.error && (
+                        <p role="alert" className="text-[12.5px] text-destructive">
+                          The printers could not be read: {printers.error.message}
+                        </p>
                     )}
                   </div>
-                  <fieldset className="flex flex-col gap-1.5">
-                    <legend className="mb-1.5 text-[13px] font-medium">Only when the print waits for (optional)</legend>
-                    <div className="flex flex-wrap gap-x-4 gap-y-2">
-                      {BLOCK_REASONS.map(({ reason, choice }) => (
-                        <div key={reason} className="flex items-center gap-2">
-                          <Checkbox
-                            id={id(`reason-${reason}`)}
-                            checked={reasons.includes(reason)}
-                            onCheckedChange={(next) =>
-                              setReasons((now) => (next === true ? [...now, reason] : now.filter((r) => r !== reason)))
-                            }
-                          />
-                          <Label htmlFor={id(`reason-${reason}`)}>{choice}</Label>
-                        </div>
-                      ))}
-                    </div>
-                  </fieldset>
+                  )}
+
                 </>
               )}
               {event === 'order_item.changed' && (
@@ -658,7 +663,7 @@ function NewTrigger({
                   </Select>
                 </div>
               )}
-              {!blockEvent && (
+              {(!blockEvent || blockBy === 'template') && (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={id('slug')}>
                     {!isOrderEvent(event)
@@ -669,6 +674,25 @@ function NewTrigger({
                   </Label>
                   <Input id={id('slug')} value={slug} onChange={(e) => setSlug(e.target.value)} />
                 </div>
+              )}
+              {blockEvent && (
+                <fieldset className="flex flex-col gap-1.5">
+                  <legend className="mb-1.5 text-[13px] font-medium">Only when the print waits for (optional)</legend>
+                  <div className="flex flex-wrap gap-x-4 gap-y-2">
+                    {BLOCK_REASONS.map(({ reason, choice }) => (
+                      <div key={reason} className="flex items-center gap-2">
+                        <Checkbox
+                          id={id(`reason-${reason}`)}
+                          checked={reasons.includes(reason)}
+                          onCheckedChange={(next) =>
+                            setReasons((now) => (next === true ? [...now, reason] : now.filter((r) => r !== reason)))
+                          }
+                        />
+                        <Label htmlFor={id(`reason-${reason}`)}>{choice}</Label>
+                      </div>
+                    ))}
+                  </div>
+                </fieldset>
               )}
               {isOrderEvent(event) && (
                 <fieldset className="flex flex-col gap-1.5">

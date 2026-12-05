@@ -678,8 +678,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   Print blocks (#9889, spec `docs/superpowers/specs/2026-12-05-queue-blocked-flows-design.md`):
   `print.blocked` and `print.unblocked` fire once per block (key `block:<block id>`,
   `events.py` `_block_fires`), their facts read from the run's record of the block
-  (`TriggerStore.print_block`: `PrintRunStore.block`, the run's printer and its name, the
-  template slug as a print event of the run carries it); subjects `printer` and `template`,
+  (`TriggerStore.print_block`: `PrintRunStore.block`, the run's printer and its name, and
+  the run's own `print_runs.slug`); subjects `printer` and `template`,
   `match` on `reason`. A `print.blocked` fire whose block has ended is skipped "block ended"
   in `fire.py` `_decide`, before `admit`, so it takes none of the hourly cap. `trigger()`
   returns `PrintBlocked` / `PrintUnblocked`.

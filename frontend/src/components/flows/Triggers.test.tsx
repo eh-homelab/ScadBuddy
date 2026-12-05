@@ -250,6 +250,33 @@ describe('FlowTriggers', () => {
     expect(await row(/When a print is blocked \(Garage\): plate to clear, spools to load/)).toBeInTheDocument()
   })
 
+  it('saves a blocked trigger narrowed to a model', async () => {
+    // #9889: a block event takes a template subject too, one subject at a time.
+    const { user } = render()
+    await user.click(await screen.findByRole('button', { name: 'New trigger…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'New trigger' })
+    await user.click(within(dialog).getByLabelText('On an event'))
+    await choose(user, within(dialog).getByRole('combobox', { name: 'Event' }), 'A print is blocked')
+    await choose(user, within(dialog).getByRole('combobox', { name: 'Printer' }), 'Garage')
+    await choose(user, within(dialog).getByRole('combobox', { name: 'Narrow by' }), 'A model')
+    expect(within(dialog).queryByRole('combobox', { name: 'Printer' })).not.toBeInTheDocument()
+    await user.type(within(dialog).getByLabelText('Only for model (optional)'), 'coaster')
+    await user.click(within(dialog).getByLabelText('The plate to be cleared'))
+    await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(flowTriggerRequests()).toEqual([
+      {
+        path: '/flow-triggers',
+        body: {
+          definition_id: 'def-swap',
+          overlap: 'skip',
+          event: { kind: 'print.blocked', subject: { kind: 'template', id: 'coaster' }, match: { reason: ['plate_clear'] } },
+        },
+      },
+    ])
+    expect(await row(/When a print is blocked \(coaster\): plate to clear/)).toBeInTheDocument()
+  })
+
   it('forgets an item id once the subject is an order (review of #5644)', async () => {
     const { user } = render()
     await user.click(await screen.findByRole('button', { name: 'New trigger…' }))

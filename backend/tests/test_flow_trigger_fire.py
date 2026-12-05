@@ -122,7 +122,11 @@ async def test_a_checker_that_did_not_answer_raises_so_the_fire_is_tried_again(
     async def get_definition(definition_id: str) -> Any:
         return SimpleNamespace(script="", inputs_schema={}, deleted_at=None, archived_at=None)
 
+    async def not_running(*args: Any) -> None:
+        return None
+
     monkeypatch.setattr(fire_module, "check_script", unavailable)
+    monkeypatch.setattr(fire_module, "execution_status", not_running)
     flows = SimpleNamespace(definitions=SimpleNamespace(get=get_definition), client=object())
     found = trigger()
     fires = TriggerFires(
@@ -184,12 +188,20 @@ async def test_a_trigger_for_an_ended_block_is_skipped_and_not_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#9889: a `print.blocked` fire whose block has ended by the time it would start is
-    skipped "block ended" before `admit`, so it takes none of the hourly cap and starts
-    nothing; the same fire while the block is open goes on to `admit`."""
+    skipped "block ended" before the script's check, its inputs and `admit`: it settles so
+    whatever the script, takes none of the hourly cap and starts nothing. The same fire
+    while the block is open goes on to the check and `admit`."""
     started: list[str] = []
+    checked: list[str] = []
+    resolved: list[str] = []
 
     async def no_problems(*args: Any, **kwargs: Any) -> list[Any]:
+        checked.append("script")
         return []
+
+    def no_inputs(schema: Any, inputs: Any) -> dict[str, Any]:
+        resolved.append("inputs")
+        return {}
 
     async def not_running(*args: Any) -> None:
         return None
@@ -204,7 +216,7 @@ async def test_a_trigger_for_an_ended_block_is_skipped_and_not_counted(
         return {}
 
     monkeypatch.setattr(fire_module, "check_script", no_problems)
-    monkeypatch.setattr(fire_module, "resolve_inputs", lambda schema, inputs: {})
+    monkeypatch.setattr(fire_module, "resolve_inputs", no_inputs)
     monkeypatch.setattr(fire_module, "execution_status", not_running)
     monkeypatch.setattr(fire_module, "start_execution", start)
     flows = SimpleNamespace(
@@ -230,6 +242,7 @@ async def test_a_trigger_for_an_ended_block_is_skipped_and_not_counted(
     )
     assert await fires._decide(found.id, "fire-1", "run-1", event) == ("skipped", "block ended")
     assert ended.admitted == []
+    assert checked == [] and resolved == []
     assert not ended.seeded and started == []
 
     # Open, the same fire reaches the cap's count (refused its start here, to end there).
@@ -242,3 +255,4 @@ async def test_a_trigger_for_an_ended_block_is_skipped_and_not_counted(
     )
     assert await fires._decide(found.id, "fire-1", "run-1", event) == ("skipped", "expired")
     assert len(still_open.admitted) == 1
+    assert checked == ["script"] and resolved == ["inputs"]

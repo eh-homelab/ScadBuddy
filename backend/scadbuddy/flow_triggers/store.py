@@ -28,7 +28,6 @@ from psycopg_pool import ConnectionPool
 from pydantic import ValidationError
 
 from scadbuddy.bambuddy.runs import PrintRunStore
-from scadbuddy.bambuddy.subject import PrintSubject, library_slug
 from scadbuddy.flow_triggers.models import (
     EventKind,
     EventTiming,
@@ -61,8 +60,8 @@ class StatusChange(NamedTuple):
 
 class PrintBlockFacts(NamedTuple):
     """A run's block as a `print.blocked` or `print.unblocked` trigger reads it (#9889):
-    the block, the run's registry printer and its name now, and the template slug a
-    `print.finished` of the run would carry."""
+    the block, the run's registry printer and its name now, and the slug the run's events
+    are announced under."""
 
     block: Block
     printer: str | None
@@ -556,26 +555,17 @@ class TriggerStore:
 
     def _run_facts(self, run_id: str) -> tuple[str | None, str | None, str | None] | None:
         with self._pool.connection() as conn:
+            # The slug the run's own events are announced under (`print_runs.slug`), which
+            # outlives the output it printed.
             row = conn.execute(
-                "SELECT r.printer::text AS printer, r.output_id AS subject, p.name AS printer_name,"
-                " o.slug FROM print_runs r"
-                " LEFT JOIN printers p ON p.id = r.printer"
-                " LEFT JOIN outputs o ON o.output_id = r.output_id"
-                " WHERE r.id = %s",
+                "SELECT r.printer::text AS printer, p.name AS printer_name,"
+                " NULLIF(r.slug, '') AS slug FROM print_runs r"
+                " LEFT JOIN printers p ON p.id = r.printer WHERE r.id = %s",
                 (run_id,),
             ).fetchone()
         if row is None:
             return None
-        # The slug a print event of the run carries (`bambuddy/follow.py` `_read`): an
-        # output's model's, a library file's `library-<id>`, an imported print's model.
-        subject = PrintSubject.from_run_subject(row["subject"])
-        if subject.kind == "library":
-            slug: str | None = library_slug(subject)
-        elif subject.kind == "model":
-            slug = subject.id
-        else:
-            slug = row["slug"]
-        return row["printer"], row["printer_name"], slug
+        return row["printer"], row["printer_name"], row["slug"]
 
     def _item_exists(self, order_id: str, item_id: str) -> bool:
         with self._pool.connection() as conn:

@@ -487,9 +487,17 @@ def _block(reason: str = "spools", *, ended: bool = False) -> Block:
     )
 
 
-async def blocked_run(jobs: JobProjection, block: Block) -> str:
-    """A native run on a registry printer named "Bench" whose result holds ``block``; the
-    printer's id."""
+LIBRARY_7 = PrintSubject.library(7)
+
+
+async def blocked_run(
+    jobs: JobProjection,
+    block: Block,
+    subject: PrintSubject = LIBRARY_7,
+    slug: str = "library-7",
+) -> str:
+    """A native run of ``subject`` on a registry printer named "Bench" whose result holds
+    ``block``; the printer's id."""
     printer = (
         PrinterStore(jobs.pool, KEK)
         .create(PrinterCreate(serial="01P00A000000001", name="Bench"))
@@ -498,16 +506,16 @@ async def blocked_run(jobs: JobProjection, block: Block) -> str:
     runs = PrintRunStore(jobs.pool)
     await runs.insert_accepted(
         "r1",
-        subject=PrintSubject.library(7),
+        subject=subject,
         key="k",
-        slug="library-7",
+        slug=slug,
         workflow_id="print-k",
         workflow_run_id="w",
         retention=None,
         printer=printer,
     )
     result = PrintRunResult(library_file_id=7, copies=2, path="native", lan_waiting=[1, 2])
-    await runs.succeed("r1", "library-7", result.model_copy(update={"blocks": [block]}))
+    await runs.succeed("r1", slug, result.model_copy(update={"blocks": [block]}))
     return printer
 
 
@@ -581,3 +589,24 @@ async def test_an_unblocked_trigger_reads_how_the_block_ended(
     assert await fire_event(client, "library", triggers, gone) == []  # type: ignore[arg-type]
     assert await triggers.block_ended("r1", "r1:1")
     assert await triggers.block_ended("r1", "r1:9")
+
+
+@pg
+async def test_a_block_keeps_its_slug_once_its_output_is_gone(
+    triggers: TriggerStore, jobs: JobProjection
+) -> None:
+    """The slug is the run's own (`print_runs.slug`): a run of an output that no `outputs`
+    row holds any more still fires a trigger narrowed to its template, with that slug."""
+    await blocked_run(jobs, _block(), PrintSubject.output("a" * 32), "coaster")
+    with jobs.pool.connection() as conn:
+        held = conn.execute("SELECT 1 FROM outputs WHERE output_id = %s", ("a" * 32,)).fetchone()
+    assert held is None
+    coaster = await on(
+        triggers, {"kind": "print.blocked", "subject": {"kind": "template", "id": "coaster"}}
+    )
+    client = _Client()
+    event = PrintBlocked(run_id="r1", block_id="r1:1")
+    assert len(await fire_event(client, "library", triggers, event)) == 1  # type: ignore[arg-type]
+    (_, args) = client.started[0]
+    assert args[0] == coaster
+    assert args[1]["slug"] == "coaster"
