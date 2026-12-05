@@ -997,3 +997,62 @@ describe('QuoteEditor · a slice request is used once (#4673)', () => {
     expect(groupName({ key: null, revision: null, current: false, quotes })).toBe('No revision')
   })
 })
+
+// #9091 — an accepted item takes a slice quote of other slicer settings: Quote from a slice…
+// on its own design, and Accept on a slice quote only. No typed price, no inputs.
+describe('QuoteEditor · a settings re-quote of an accepted item (#9091)', () => {
+  beforeEach(() => resetMockState())
+
+  function quote(id: string, source: Quote['source'], accepted: boolean): Quote {
+    return {
+      id,
+      order_item_id: ITEM_DRAFT,
+      created_at: accepted ? '2026-11-05T13:00:00Z' : '2026-11-06T14:00:00Z',
+      source,
+      accepted,
+      sliced_sha256: null,
+      sliced_blob_key: null,
+      plates: [],
+      lines: [],
+      unit_cost_minor: 900,
+      unit_price_minor: 900,
+      quantity: 1,
+      total_minor: 900,
+      created_by: { kind: 'browser', principal: null, session: null },
+    }
+  }
+
+  function editor(settingsRequote: boolean) {
+    return renderPage(
+      <QuoteEditor
+        orderId={ORDER_DRAFT}
+        itemId={ITEM_DRAFT}
+        currency="USD"
+        exponent={2}
+        quotes={[quote('q-agreed', 'manual', true), quote('q-hand', 'manual', false), quote('q-slice', 'slice', false)]}
+        editable={false}
+        settingsRequote={settingsRequote}
+        onChanged={vi.fn()}
+        item={item(ITEM_DRAFT, ORDER_DRAFT, 'approved')}
+        slice={{ start: vi.fn(), dismiss: vi.fn() }}
+      />,
+    )
+  }
+
+  it('offers a slice quote and its Accept, and no typed price or other Accept', async () => {
+    const { user } = editor(true)
+    expect(within(screen.getByTestId('quote-q-slice')).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+    expect(within(screen.getByTestId('quote-q-hand')).queryByRole('button', { name: 'Accept' })).toBeNull()
+    expect(screen.queryByLabelText('Price per unit (USD)')).toBeNull()
+    expect(screen.getByText('The accepted price stands until you accept the new quote.')).toBeInTheDocument()
+    await user.click(screen.getByTestId('quote-from-slice'))
+    const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
+    expect(within(dialog).queryByTestId('design-inputs')).toBeNull()
+  })
+
+  it('offers neither without the re-quote', () => {
+    editor(false)
+    expect(within(screen.getByTestId('quote-q-slice')).queryByRole('button', { name: 'Accept' })).toBeNull()
+    expect(screen.queryByTestId('quote-from-slice')).toBeNull()
+  })
+})

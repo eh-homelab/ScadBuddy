@@ -36,6 +36,7 @@ from scadbuddy.orders.models import (
 from scadbuddy.orders.operations import preview_request
 from scadbuddy.orders.problems import PROBLEMS
 from scadbuddy.orders.quote import (
+    ArchiveQuoteRequest,
     ItemSliceQuoteRequest,
     QuoteError,
     QuoteRun,
@@ -386,10 +387,13 @@ def test_the_check_refuses_an_order_that_is_not_open(shop: Shop) -> None:
     )
     shop.lifecycle.accept_quote(shop.order.id, shop.item.id, quote.id, BY)
     shop.lifecycle.accept_order(shop.order.id, BY)
+    # #9091: the accepted item takes a slice quote of other slicer settings.
+    assert quote_check(
+        shop.rows, POLICY, shop.order.id, shop.item.id, shop.request(s0=shop.pla, s1=shop.pla)
+    ) == {0: shop.pla, 1: shop.pla}
+    # An archive quote of it is refused (`test_settings_requote.py` has the rest).
     with pytest.raises(ApiError) as refused:
-        quote_check(
-            shop.rows, POLICY, shop.order.id, shop.item.id, shop.request(s0=shop.pla, s1=shop.pla)
-        )
+        quote_check(shop.rows, POLICY, shop.order.id, shop.item.id, ArchiveQuoteRequest())
     assert (refused.value.status, refused.value.type.rsplit("/", 1)[-1]) == (409, "order_not_open")
     # #5350: revised after acceptance, the item takes a slice quote of its new design, and a
     # filament changed for it keeps the old accepted quote.
@@ -769,6 +773,7 @@ async def test_the_quote_records_its_whole_print_setup(shop: Shop, tmp_path: Pat
             "process_overrides": None,
             "filament_settings": None,
             "accepted_fixes": [FIX_ID],
+            "filament_profiles": [],
         }
         assert recorded.filament_plan == request.filament_plan.model_dump(mode="json")
 

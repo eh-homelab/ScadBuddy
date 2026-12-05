@@ -2962,7 +2962,11 @@ async def _slice_revision(
     summary="Accept a quote",
     description=(
         "On a `storefront` order only the customer accepts a quote: the shop's accept is "
-        "409 `customer_accepts` (use `POST …/accept-for-customer`)."
+        "409 `customer_accepts` (use `POST …/accept-for-customer`). A settings re-quote of an "
+        "accepted item (#9091) is the shop's to accept, on any order: only one recorded while "
+        "the item's current accepted quote stood, of its current revision or library file, is "
+        "taken (409 `quote_stale` otherwise); the customer's accept never finds one (404 "
+        "`quote_not_found`) and `…/accept-for-customer` refuses it (409 `requote_shop_accepts`)."
     ),
 )
 async def accept_quote(

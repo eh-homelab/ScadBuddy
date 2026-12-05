@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { OrderStatus } from '../../api/types'
-import { addMode, afterAcceptanceWarning, chargesWarning, itemOpen, OPEN_FOR_EDITS, partlyFulfilled, priceOpen, reviseMode, reviseWarning, TAKES_ITEMS } from './afterAcceptance'
+import { addMode, afterAcceptanceWarning, chargesWarning, itemOpen, OPEN_FOR_EDITS, partlyFulfilled, priceOpen, reviseMode, reviseWarning, settingsRequoteOpen, TAKES_ITEMS } from './afterAcceptance'
 import { readSpec } from '../../test/spec'
 
 type Extension = 'x-open-for-edits' | 'x-takes-items'
@@ -84,6 +84,20 @@ describe('afterAcceptance', () => {
     // An attempt not accepted, or a test print, does not stop it.
     expect(reviseMode(order, item, accepted, [{ ...made, accepted_at: null }])).toBe('after_acceptance')
     expect(reviseMode(order, item, accepted, [{ ...made, purpose: 'test' as const }])).toBe('after_acceptance')
+  })
+
+  it('takes a slice quote of other settings while no attempt is accepted (#9091)', () => {
+    const accepted = [{ accepted: true }]
+    const order = { status: 'in_production' as const, on_hold: false }
+    const item = { status: 'approved' as const }
+    const made = { purpose: 'production' as const, accepted_at: '2026-11-07T10:00:00Z' }
+    expect(settingsRequoteOpen(order, item, accepted, [])).toBe(true)
+    expect(settingsRequoteOpen(order, { status: 'failed' }, accepted, [{ ...made, accepted_at: null }])).toBe(true)
+    expect(settingsRequoteOpen(order, item, accepted, [made])).toBe(false)
+    expect(settingsRequoteOpen(order, { status: 'printing' }, accepted, [])).toBe(false)
+    expect(settingsRequoteOpen(order, item, [{ accepted: false }], [])).toBe(false)
+    expect(settingsRequoteOpen({ ...order, on_hold: true }, item, accepted, [])).toBe(false)
+    expect(settingsRequoteOpen({ status: 'shipped', on_hold: false }, item, accepted, [])).toBe(false)
   })
 
   it('takes a quote of a revised accepted item until it is accepted (#5350)', () => {
