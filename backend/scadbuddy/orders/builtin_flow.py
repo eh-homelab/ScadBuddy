@@ -142,10 +142,13 @@ async def print_request(item):
     otherwise. Its spools are filled from the item's filaments. A
     library file's choices come from the library that serves, Bambuddy's or ScadBuddy's
     own (`api/library_print.py` `get_library_choices`). An accepted quote that records its
-    print setup (#4673) prints with it, so nothing is sent or read: other choices than the
-    quote's are `requote_needed`."""
+    print setup (#4673) prints with it, so no choices are sent: other choices than the
+    quote's are `requote_needed`. One that records its setup and no spools (a storefront
+    quote, #9086) sends the plan alone; one that records both sends nothing and reads
+    nothing."""
     accepted = [quote for quote in item.get("quotes") or [] if quote.get("accepted")]
-    if accepted and accepted[0].get("choices") is not None:
+    quoted = bool(accepted) and accepted[0].get("choices") is not None
+    if quoted and accepted[0].get("filament_plan") is not None:
         return {}
     if item.get("library_file") is not None:
         source = {"library_file_id": item["library_file"]["id"]}
@@ -153,6 +156,13 @@ async def print_request(item):
         source = {"output_id": item["output_id"]}
     view = data(await tool("get_print_choices", source))
     remembered = view.get("model_choices") or {}
+    plan = {"slots": []}
+    if remembered.get("force_colour_match") is not None:
+        # "Wait for the right colour" as the model or file remembers it (#6304). With
+        # nothing remembered, the plan's default applies: on.
+        plan["force_colour_match"] = remembered["force_colour_match"]
+    if quoted:
+        return {"filament_plan": plan}
     choices = {
         "nozzles": remembered.get("nozzles") or view["default_nozzles"],
         "bed_type": view["bed_type"],
@@ -161,12 +171,7 @@ async def print_request(item):
         choices["tier"] = remembered["tier"]
     if remembered.get("process_name"):
         choices["process_name"] = remembered["process_name"]
-    plan = {"slots": []}
-    if remembered.get("force_colour_match") is not None:
-        # "Wait for the right colour" as the model or file remembers it (#6304). With
-        # nothing remembered, the plan's default applies: on.
-        plan["force_colour_match"] = remembered["force_colour_match"]
-    request = {"filament_plan": plan, "choices": choices}
+    request ={"filament_plan": plan, "choices": choices}
     if view.get("printer_id") is not None:
         request["printer_id"] = view["printer_id"]
     elif remembered.get("printer"):

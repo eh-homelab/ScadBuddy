@@ -784,6 +784,9 @@ class Quote(BaseModel):
     choices: dict[str, Any] | None = None
     #: The spool per slot a slice quote sliced with (`PrintRunRequest.filament_plan`).
     filament_plan: dict[str, Any] | None = None
+    #: A settings re-quote's (#9091) agreed quote, the one it may replace: only such a
+    #: quote is accepted on an accepted item. Null for every other quote.
+    requotes_quote_id: str | None = None
 
 
 # -- fulfilment (§6.1 by hand) and shipments (§6.3) ------------------------------------

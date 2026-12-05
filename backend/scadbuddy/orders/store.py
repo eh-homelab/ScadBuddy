@@ -250,7 +250,7 @@ _REVISION = (
 _QUOTE = (
     "id, order_item_id, created_at, source, accepted, sliced_sha256, sliced_blob_key, plates,"
     " lines, unit_cost_minor, unit_price_minor, quantity, total_minor, created_by, revision_id,"
-    " part_settings, printer, machine_rate_breakdown, choices, filament_plan"
+    " part_settings, printer, machine_rate_breakdown, choices, filament_plan, requotes_quote_id"
 )
 _FULFILMENT = (
     "id, order_item_id, attempt, quantity, outcome, failure_reason, started_at, finished_at,"

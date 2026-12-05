@@ -227,12 +227,12 @@ export function QuoteEditor({
   const current = price.trim() ? parseUnitPrice(price, exponent) : (pending?.unit_price_minor ?? null)
   // #5554 — the newest quote is marked when there are several to tell apart.
   const newest = quotes.length > 1 ? [...quotes].sort(byCreated).at(-1)?.id : undefined
-  // #9091 — a settings re-quote's Accept is offered on the newest quote only, a slice quote
-  // made after the agreed one: the API refuses an older one `quote_stale`.
+  // #9091 — a settings re-quote's Accept is offered on the newest quote only, and only when
+  // it re-quotes the agreed one: the API refuses any other `quote_stale`.
   const agreed = quotes.find((q) => q.accepted)
   const newestQuote = [...quotes].sort(byCreated).at(-1)
   const requoteId =
-    settingsRequote && agreed && newestQuote && !newestQuote.accepted && newestQuote.source === 'slice' && byCreated(agreed, newestQuote) < 0 ? newestQuote.id : undefined
+    settingsRequote && agreed && newestQuote && !newestQuote.accepted && newestQuote.requotes_quote_id === agreed.id ? newestQuote.id : undefined
   // #5627 — a new slice quote opens on the newest one's settings per colour, so a quote
   // made again keeps them; with none, on the model's remembered ones.
   const lastSlice = quotes.filter((q) => q.source === 'slice').sort(byCreated).at(-1)

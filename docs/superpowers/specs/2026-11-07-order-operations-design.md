@@ -221,7 +221,9 @@ main (#5315, #5337, #5347), and #5280 is closed. scadify reviewed §5 against th
   that records no setup (manual, archive, or made before PR 1) prints with the
   request's, which must then send `choices` and `filament_plan` (422
   `print_setup_missing`). The built-in `order-fulfilment` flow sends `{}` for an item
-  whose accepted quote records a setup. The agent's `order_item_print` takes every field
+  whose accepted quote records a setup and its spools, and only `filament_plan` (no
+  slots, the remembered colour match) for one that records a setup and no spools (a
+  storefront quote, #9086). The agent's `order_item_print` takes every field
   optional. The page's print dialog opens on the accepted quote's setup (`PrintItem.tsx`
   `quotedSeed`, `PrintPicker`'s `itemPrint.seed`, applied as a batch step's own seed),
   so its Print sends what was quoted.

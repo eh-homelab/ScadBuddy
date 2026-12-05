@@ -103,6 +103,9 @@ def test_a_library_item_in_production_is_quoted_again_with_new_settings(shop: Sh
         {"1": {"layer_height": "0.16"}},
     )
     assert new.choices is not None and new.choices["filament_profiles"] == ["silk-pla"]
+    # It names the quote it re-prices, which the page reads to offer its Accept.
+    assert new.requotes_quote_id == old.id
+    assert old.requotes_quote_id is None
     # The agreed price stands until the new quote is accepted.
     assert accepted_quote(shop, item) == old
 

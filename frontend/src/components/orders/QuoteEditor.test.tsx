@@ -5,7 +5,6 @@ import type { OrderItem, Quote, SliceQuoteRequest } from '../../api/types'
 import { verifiedFixDiagnostic } from '../../mocks/analyzers'
 import { setMockAnalyzerDiagnostics } from '../../mocks/features/analyzers'
 import { reset, seedUnitCost } from '../../mocks/features/orders/history'
-import { requotes } from '../../mocks/features/orders/orders'
 import { printersState } from '../../mocks/features/printers'
 import { mockSettings, resetMockState, setMockSettings } from '../../mocks/handlers'
 import { FILAMENT_PETG, FILAMENT_PLA, ITEM_DRAFT, ORDER_ACCEPTED, ORDER_DRAFT, item, state } from '../../mocks/features/orders/state'
@@ -1023,6 +1022,11 @@ describe('QuoteEditor · a settings re-quote of an accepted item (#9091)', () =>
     }
   }
 
+  /** A slice quote recorded as a settings re-quote of `agreed` (`record_slice_quote`). */
+  function requote(id: string, agreed = 'q-agreed'): Quote {
+    return { ...quote(id, 'slice', false), requotes_quote_id: agreed }
+  }
+
   function editor(settingsRequote: boolean) {
     return renderPage(
       <QuoteEditor
@@ -1030,7 +1034,7 @@ describe('QuoteEditor · a settings re-quote of an accepted item (#9091)', () =>
         itemId={ITEM_DRAFT}
         currency="USD"
         exponent={2}
-        quotes={[quote('q-agreed', 'manual', true), quote('q-hand', 'manual', false), quote('q-slice', 'slice', false)]}
+        quotes={[quote('q-agreed', 'manual', true), quote('q-hand', 'manual', false), requote('q-slice')]}
         editable={false}
         settingsRequote={settingsRequote}
         onChanged={vi.fn()}
@@ -1055,9 +1059,9 @@ describe('QuoteEditor · a settings re-quote of an accepted item (#9091)', () =>
     const order = state.orders.find((o) => o.id === ORDER_ACCEPTED)!
     order.source = 'storefront'
     const approved = state.items.find((i) => i.order_id === ORDER_ACCEPTED && i.status === 'approved')!
-    state.quotes.push({ ...quote('q-settings', 'slice', false), order_item_id: approved.id, revision_id: approved.current_revision_id, quantity: approved.quantity, total_minor: 900 * approved.quantity })
     // As the mock's slice quote route records a settings re-quote: it names the agreed quote.
-    requotes.set('q-settings', state.quotes.find((q) => q.order_item_id === approved.id && q.accepted)!.id)
+    const agreed = state.quotes.find((q) => q.order_item_id === approved.id && q.accepted)!.id
+    state.quotes.push({ ...requote('q-settings', agreed), order_item_id: approved.id, revision_id: approved.current_revision_id, quantity: approved.quantity, total_minor: 900 * approved.quantity })
     const changed = vi.fn()
     const { user } = renderPage(
       <QuoteEditor
@@ -1088,7 +1092,7 @@ describe('QuoteEditor · a settings re-quote of an accepted item (#9091)', () =>
         itemId={ITEM_DRAFT}
         currency="USD"
         exponent={2}
-        quotes={[{ ...quote('q-before', 'slice', false), created_at: '2026-11-05T09:00:00Z' }, { ...quote('q-agreed', 'manual', true), created_at: '2026-11-05T15:00:00Z' }, quote('q-old', 'slice', false), { ...quote('q-new', 'slice', false), created_at: '2026-11-07T09:00:00Z' }]}
+        quotes={[{ ...quote('q-before', 'slice', false), created_at: '2026-11-05T09:00:00Z' }, { ...quote('q-agreed', 'manual', true), created_at: '2026-11-05T15:00:00Z' }, requote('q-old'), { ...requote('q-new'), created_at: '2026-11-07T09:00:00Z' }]}
         editable={false}
         settingsRequote
         onChanged={vi.fn()}
@@ -1098,6 +1102,24 @@ describe('QuoteEditor · a settings re-quote of an accepted item (#9091)', () =>
     )
     expect(within(screen.getByTestId('quote-q-new')).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
     for (const id of ['q-before', 'q-old']) expect(within(screen.getByTestId(`quote-${id}`)).queryByRole('button', { name: 'Accept' })).toBeNull()
+  })
+
+  it('offers no Accept on a newest slice quote that re-quotes nothing, which the API calls stale', () => {
+    renderPage(
+      <QuoteEditor
+        orderId={ORDER_DRAFT}
+        itemId={ITEM_DRAFT}
+        currency="USD"
+        exponent={2}
+        quotes={[quote('q-agreed', 'manual', true), quote('q-unlinked', 'slice', false)]}
+        editable={false}
+        settingsRequote
+        onChanged={vi.fn()}
+        item={item(ITEM_DRAFT, ORDER_DRAFT, 'approved')}
+        slice={{ start: vi.fn(), dismiss: vi.fn() }}
+      />,
+    )
+    expect(within(screen.getByTestId('quote-q-unlinked')).queryByRole('button', { name: 'Accept' })).toBeNull()
   })
 
   it('offers neither without the re-quote', () => {

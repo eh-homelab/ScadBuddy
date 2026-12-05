@@ -621,7 +621,8 @@ def settings_requote_open(
     production attempt: an accepted attempt's units are goods of the agreed setup, as
     `item_partly_fulfilled` holds for a design (#5592). A recorded attempt that is not
     accepted locks nothing. The accepted quote keeps the order's total until the new one
-    is accepted."""
+    is accepted. That acceptance makes the item `approved`, as every accept does
+    (`_accept_quote`), so a `failed` item's next print is its first on the new quote."""
     return (
         order.status in TAKES_ITEMS
         and item.status in FULFILLABLE

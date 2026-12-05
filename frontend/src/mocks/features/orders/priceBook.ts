@@ -4,7 +4,7 @@ import { mockSettings, setMockSettings } from '../../handlers'
 // A module cycle (`filament/index.ts` imports `typeFilament` from here): use them only inside functions.
 import { bookTypes, inventoryRows, linkBookType, type BookType } from '../filament'
 import { acceptOperation } from '../operations'
-import { DERIVED, FilamentsRefused, FULFILLABLE, event, itemOf, lock, notEnded, quotesOf, rederive, requoteOpen, requotes, refused, settingsRequoteOpen, SETTLED, TAKES_ITEMS, withFilaments } from './orders'
+import { DERIVED, FilamentsRefused, FULFILLABLE, event, itemOf, lock, notEnded, quotesOf, rederive, requoteOpen, refused, settingsRequoteOpen, SETTLED, TAKES_ITEMS, withFilaments } from './orders'
 import { machineRateFor } from './machineRates'
 import { pushRevision } from './revisions'
 import { pastPrint } from './pastPrints'
@@ -589,12 +589,13 @@ export const handlers = [
           process_overrides: body.process_overrides ?? null,
         },
         filament_plan: body.filament_plan as Quote['filament_plan'],
+        requotes_quote_id: null,
         total_minor: 0,
       }
       made.total_minor = made.unit_price_minor * made.quantity
       // `record_slice_quote` (#9091): a settings re-quote names the quote it re-prices.
       const agreed = quotesOf(found.id).find((q) => q.accepted)
-      if (agreed && !requoteOpen(order, found) && settingsRequoteOpen(order, found)) requotes.set(made.id, agreed.id)
+      if (agreed && !requoteOpen(order, found) && settingsRequoteOpen(order, found)) made.requotes_quote_id = agreed.id
       state.quotes.push(made)
       if (found.status === 'draft') found.status = 'quoted'
       found.updated_at = now()
