@@ -257,3 +257,54 @@ func TestAnOrderMadeDuringTheMergeIsMoved(t *testing.T) {
 		t.Fatalf("the order stayed on %s", got)
 	}
 }
+
+// A storefront cart (no submitted_at) moved by a merge is told as a cart, as
+// lifecycle.py _told tells it from the order's unsubmitted.
+func TestMergeTellsAMovedCartAsACart(t *testing.T) {
+	a := newApp(t)
+	kept := a.customer("Kept", "cart@example.com")
+	made := a.customer("Made", "cart@example.com")
+	order := a.order(made)
+	cart := a.one(`INSERT INTO orders (customer_id, currency, created_by, source)
+		VALUES ($1, 'USD', '{"kind":"browser"}', 'storefront') RETURNING id`, made)
+
+	if status, out := a.merge(kept, made); status != 200 || out["orders_moved"] != float64(2) {
+		t.Fatalf("merge %d %v", status, out)
+	}
+	for id, want := range map[string]string{order: "false", cart: "true"} {
+		if got := a.one(`SELECT string_agg(payload->>'cart', ',') FROM events
+			WHERE kind = 'order.changed' AND payload->>'order_id' = $1`, id); got != want {
+			t.Fatalf("order %s told cart=%s, want %s", id, got, want)
+		}
+	}
+}
+
+// Each customer has a primary email, a primary phone and a default shipping address:
+// the kept customer's stay primary and default, and the moved ones lose the flags.
+func TestMergeKeepsTheKeptCustomersPrimariesAndDefaults(t *testing.T) {
+	a := newApp(t)
+	kept := a.customer("Kept", "kept@example.com")
+	a.exec(`INSERT INTO customer_contacts (customer_id, kind, value, "primary", position)
+		VALUES ($1, 'phone', '555-0100', true, 1)`, kept)
+	a.exec(`INSERT INTO customer_addresses (customer_id, recipient, default_shipping, position)
+		VALUES ($1, 'Kept', true, 0)`, kept)
+	made := a.customer("Made", "made@example.com")
+	a.exec(`INSERT INTO customer_contacts (customer_id, kind, value, "primary", position)
+		VALUES ($1, 'phone', '555-0199', true, 1)`, made)
+	a.exec(`INSERT INTO customer_addresses (customer_id, recipient, default_shipping, position)
+		VALUES ($1, 'Made', true, 0)`, made)
+
+	status, out := a.merge(kept, made)
+	if status != 200 || out["contacts_moved"] != float64(2) || out["contacts_dropped"] != float64(0) ||
+		out["addresses_moved"] != float64(1) {
+		t.Fatalf("merge %d %v", status, out)
+	}
+	if got := a.one(`SELECT string_agg(kind || ':' || value || ':' || "primary", ',' ORDER BY position)
+		FROM customer_contacts WHERE customer_id = $1`, kept); got != "email:kept@example.com:true,phone:555-0100:true,email:made@example.com:false,phone:555-0199:false" {
+		t.Fatalf("contacts %s", got)
+	}
+	if got := a.one(`SELECT string_agg(recipient || ':' || default_shipping, ',' ORDER BY position)
+		FROM customer_addresses WHERE customer_id = $1`, kept); got != "Kept:true,Made:false" {
+		t.Fatalf("addresses %s", got)
+	}
+}
