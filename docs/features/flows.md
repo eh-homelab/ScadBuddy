@@ -49,6 +49,9 @@ with another script adds a new version. After a person edits the flow, no build 
   ([Import with the flow](inventory.md#import-with-the-flow)). With the input `receive` it
   receives a delivery by its Bambu tags
   ([Receive by RFID](inventory.md#receive-by-rfid), #8778).
+- `plate-clear` (`backend/scadbuddy/printers/plate_clear_flow.py`, #9889), switched by
+  `SCADBUDDY_PLATE_CLEAR_FLOW`. It asks a person to
+  clear a printer's plate ([Blocked prints](#blocked-prints-9889)).
 
 **The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
 `invoice_confirm` and `invoice_receive_owed` for its invoice. Flow names are unique per version only, so another author could register a
@@ -63,7 +66,7 @@ grant a run inherits, are not covered by this check: #9866.
 
 A script asks with a host function (`backend/scadbuddy/workflows/flow_tools.py`):
 
-| | `wait_for_human(question, timeout_s=None, people_only=False)` | `prompt(title, schema, context=None, place=None, ui=None, timeout_s=None, people_only=False, assignee=None)` |
+| | `wait_for_human(question, timeout_s=None, people_only=False, block=None, notify=False)` | `prompt(title, schema, context=None, place=None, ui=None, timeout_s=None, people_only=False, assignee=None, block=None, notify=False)` |
 |---|---|---|
 | The question | a text, the task's title | a title and a form |
 | The answer | `{answer}`, a text | a dict by field name |
@@ -95,6 +98,32 @@ years (`OPEN_WAIT`): a longer `timeout_s` is ten years. The callbacks declare th
 years to the harness, which ends a call with no `timeout_s` then. The script does not get
 `TimeoutError` for that. It gets the harness's `CallbackToolError`, which a script sees as a
 plain `Exception`, and the prompt's task is `cancelled`.
+
+**Tied to a print block (#9889).** With `block` (a `print.blocked` trigger's `block_id`,
+`<print run id>:<n>`), the task names the block. When the block ends, the API marks the task
+`ended`, with `ended_reason` "The plate was said clear" (a `plate_clear` block someone
+answered), "The print was stopped" or "The print is no longer blocked", and the call raises
+`BlockEnded` (`backend/scadbuddy/tasks/block_end.py`). A block that has ended, or whose run
+is gone, raises `BlockEnded` at once and opens no task. An answer that reached the run first
+stands. A script cannot import `BlockEnded`: it sees an `Exception` whose message starts with
+`BlockEnded:` (`flow_tools.BLOCK_ENDED_PREFIX`), and catches it so:
+
+```python
+try:
+    answer = await prompt("Clear the plate?", schema, block=block_id, notify=True)
+except Exception as e:
+    if str(e).startswith("BlockEnded"):
+        return "block ended"
+    raise
+```
+With `notify=True` the task is a notice: `GET /api/v1/tasks?notify=true&state=open` lists the
+open ones. With every tab closed, the agent also pushes it (`agent/src/notify/waiting.ts`, notice
+id `task:<id>`, to a person's subscriptions as grants are). When the task's schema has exactly
+one boolean property with `x-sb-widget: confirm`, the push has that field's title as an action
+button, which answers the task from the service worker (`frontend/public/push-sw.js`) as the
+signed-in person. An answer lost to a network error or a 5xx is sent once more under the same
+`Idempotency-Key`; if it is refused, redirected or fails again, the task's run page opens, as it
+does for any other click. A push carries no image yet, not even the camera still. Both are behind `PROMPT_BLOCK_PATCH`, a patch id per call.
 
 **Old runs keep their timer.** A `wait_for_human` that a run called before this change
 replays with the old callback, its default of an hour and its range of 10 to 86400 seconds
@@ -222,8 +251,15 @@ spool only shows the reason.
 drawn as that block (`context_problems`, `frontend/src/components/flows/ContextBlocks.tsx`):
 `entity` (`<kind>:<ref>`, a link), `text` (Markdown), `image` (`{entity, attachment_id}`),
 `table` (`{columns, rows}`), `checklist` (a list of texts, ticked on the screen and not
-kept) and `expect` (`{weight_g, tolerance_g}`, which a `weight` field checks the weighing
-against). Any other item is stored and drawn as before.
+kept), `expect` (`{weight_g, tolerance_g}`, which a `weight` field checks the weighing
+against) and `camera` (`{printer: <registry id>, start: "still" | "live"}`, #9889;
+`start` is `still` when absent). A `camera` block shows the printer's latest still from
+Bambuddy's camera with its time, Refresh and, where the relay records the printer, Watch live
+and Back to still (`frontend/src/components/flows/CameraBlock.tsx`); a printer with no
+Bambuddy link has no still. The live feed ends when the tab is
+hidden and when the block leaves the screen. A printer with no camera says so. Opening a
+task whose `camera` block names a printer that is not in the registry is refused with 422
+(`TaskStore.open`, `UnknownPrinterError`). Any other item is stored and drawn as before.
 
 **Codes and ids** (#8530). The API's spool and location routes, and the entities routes
 (`/api/v1/entities/spool:<id>/…`), take ids only. A client that holds a code (`S-36`, `L-29`,
@@ -417,6 +453,40 @@ opens again at the next list read after the refusal that still names the entry. 
 answers 409 for an entry that had already ended (such as an answer in the panel at the same
 time) sends `ended`: the task is cancelled with no answer and never opens again, so the phone
 is not notified once more. A respond that answers 503 is tried again on the next pass.
+
+## Blocked prints (#9889)
+
+Design: [queue-blocked flows](../superpowers/specs/2026-12-05-queue-blocked-flows-design.md).
+A native print run that waits (for a cleared plate, spools, trays or a busy printer) records a
+block. A flow can start on it with an event trigger.
+
+**Events.** `print.blocked` fires once per block and `print.unblocked` once when it ends
+(`backend/scadbuddy/flow_triggers/events.py`). A trigger's subject is a `printer` or a
+`template`, and its `match` may name `reason`. `trigger()` returns `PrintBlocked` or
+`PrintUnblocked` (`backend/scadbuddy/workflows/flow_tools.py`). `PrintBlocked` has `block_id`
+(`<print run id>:<n>`), `run_id`, `slug`, `printer`, `printer_name`, `reason` (`plate_clear`,
+`spools`, `trays`, `printer_busy` or `other`), `detail`, `waiting` (prints still to start),
+`spools` (for `spools`: each with its `label`) and `since`. `PrintUnblocked` has `block_id`,
+`run_id`, `slug`, `printer`, `reason` and `how` (`answered`, `printer`, `stopped` or `other`).
+A `print.blocked` fire whose block has ended before it ran is skipped.
+
+**Questions.** `prompt` takes `block` and `notify` ([Tied to a print block](#questions-to-a-person)),
+and a `camera` context block shows the printer's still, with Watch live and Back to still
+([Context blocks](#questions-to-a-person)).
+
+**The `plate-clear` flow.** The build registers it with no trigger. On a `print.blocked` event it
+asks "Clear the plate of <printer>" as a notice with a confirm button. The question shows the
+printer's camera still (when the block names a printer), the block's detail and the prints
+waiting. An answer with `cleared: true` calls `confirm_plate_clear`, and the call carries
+the run's id and the block's id; any other answer confirms nothing. A block that ends first ends
+the run with no call, and so does a block that ends as the person answers (the confirm is
+refused 409 `block_ended`): both end with the outcome `ended`. A clear said elsewhere (the Prints
+page, the assistant, another flow) ends the block at once, so the question closes. Any other
+failure ends the run as a failure. To use it:
+
+1. Add an event trigger on `plate-clear` for `print.blocked` with `match: {reason: [plate_clear]}`.
+   Narrow its subject to one printer if the flow should serve only that printer.
+2. List `confirm_plate_clear` in the trigger's standing grant, and approve it.
 
 ## A scan offers flows
 

@@ -122,7 +122,11 @@ from temporalio.worker import (
 )
 
 from scadbuddy.workflows.follow import FollowPrint, follow_queue
-from scadbuddy.workflows.print_models import FailInput
+from scadbuddy.workflows.print_models import (
+    PRINT_LAN_UPDATE_ACTIVITY,
+    FailInput,
+    LanUpdateInput,
+)
 from scadbuddy.workflows.printing import (
     CANCELLED_QUEUEING,
     LanSequenceWorkflow,
@@ -235,6 +239,23 @@ async def replay_until(name: str, last_event_id: int) -> Scheduled:
     )
     await replayer.replay_workflow(WorkflowHistory.from_json(f"print-{name}", recorded))
     return scheduled
+
+
+async def test_an_unpatched_history_records_no_blocks() -> None:
+    """#9889: a sequence recorded before ``BLOCKS_PATCH`` writes no block on replay, so
+    its ``print_lan_update`` inputs are the ones it recorded."""
+    text = (SEQUENCE_HISTORIES / "lan_plate_clear.json").read_text()
+    scheduled = Scheduled()
+    replayer = Replayer(
+        workflows=[LanSequenceWorkflow],
+        data_converter=pydantic_data_converter,
+        interceptors=[scheduled],
+    )
+    await replayer.replay_workflow(WorkflowHistory.from_json("print-lan-plate-clear", text))
+    activities = scheduled.activities
+    updates = [args[0] for name, _, args in activities if name == PRINT_LAN_UPDATE_ACTIVITY]
+    assert updates and all(isinstance(update, LanUpdateInput) for update in updates)
+    assert all(update.result.blocks == [] for update in updates)
 
 
 async def test_a_1061_cancel_left_unhandled_takes_the_patched_branch() -> None:

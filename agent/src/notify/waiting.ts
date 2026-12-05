@@ -4,17 +4,29 @@ import type { AttentionNotice } from './dispatcher.js'
 
 // #6399: the requests that wait on a person outside the agent's pending input, for Web Push
 // and the channels (dispatcher.ts `waiting`). The flow grants are the API's: read through its
-// CRUD route (backend api/crud_agent_notify.py `push_waiting`, area `notify`), by id only. The
-// pairing requests are this service's own (bridge/pairings.ts). Each notice's id is the one the
+// CRUD route (backend api/crud_agent_notify.py `push_waiting`, area `notify`), by id only, and
+// the open tasks a flow opened with `notify` (#9889) with them, each with its task id, its run id
+// and its confirm field. The pairing requests are this service's own (bridge/pairings.ts). Each notice's id is the one the
 // page's "Needs you" gives it (frontend `lib/needsYou.ts`), so a push and the page's own
 // notification share a tag.
 
-/** The flow grants waiting for a person, as the API lists them. */
+type WaitingRow = { id: string; reason: string; since: string; task_id?: string; run_id?: string; confirm_field?: string; confirm_label?: string }
+
+/** The flow grants and the open notify tasks waiting for a person, as the API lists them. */
 export function crudGrantRequests(target: CrudTarget): () => Promise<AttentionNotice[]> {
   const call = crudOf(target)
   return async () => {
-    const { requests } = await call<{ requests: { id: string; reason: string; since: string }[] }>('the flow grants waiting', '/push/waiting')
-    return requests.map((r) => ({ id: r.id, sessionId: null, reason: r.reason, since: Date.parse(r.since) }))
+    const { requests } = await call<{ requests: WaitingRow[] }>('the flow grants and notify tasks waiting', '/push/waiting')
+    return requests.map((r) => ({
+      id: r.id,
+      sessionId: null,
+      reason: r.reason,
+      since: Date.parse(r.since),
+      // #9889: an open flow task that notifies.
+      ...(r.task_id && r.run_id
+        ? { task: { id: r.task_id, runId: r.run_id, ...(r.confirm_field && r.confirm_label ? { confirm: { field: r.confirm_field, label: r.confirm_label } } : {}) } }
+        : {}),
+    }))
   }
 }
 

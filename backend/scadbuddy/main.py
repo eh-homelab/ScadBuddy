@@ -225,6 +225,8 @@ from scadbuddy.store.geometry import GeometryIndex
 from scadbuddy.store.index import STAGE_LOCK_SLOTS, BlobIndex, StageLocks
 from scadbuddy.store.local import LocalContentBackend
 from scadbuddy.store.migrate import migrate_activity
+from scadbuddy.tasks.block_end import listen_for_block_ends, sweep_block_tasks
+from scadbuddy.tasks.component import TASKS
 from scadbuddy.worker import (
     MAKE_CURRENT_BACKOFF,
     MAKE_CURRENT_ERROR_AFTER,
@@ -261,6 +263,7 @@ from scadbuddy.workflows.housekeeping import (
     AUTO_IMPORT_SWEEP,
     BACKFILL_SWEEP,
     BANK_DEPOSITS_SWEEP,
+    BLOCK_TASKS_SWEEP,
     ENTITY_ORPHANS_SWEEP,
     FLOWS_SWEEP,
     GIT_REMOTE_SWEEP,
@@ -1079,6 +1082,10 @@ def _housekeeping_activities(state: AppState) -> list[Callable[..., Any]]:
     async def warm_listings() -> None:
         await _heartbeating(_warm_listings_logged(state))
 
+    @activity.defn(name=BLOCK_TASKS_SWEEP)
+    async def end_block_tasks() -> None:
+        await _heartbeating(_end_block_tasks_logged(state))
+
     return [
         prune_jobs,
         sweep_assets,
@@ -1115,6 +1122,7 @@ def _housekeeping_activities(state: AppState) -> list[Callable[..., Any]]:
         reap_print_run_holds,
         import_attempt_media,
         warm_listings,
+        end_block_tasks,
     ]
 
 
@@ -1919,6 +1927,20 @@ async def _warm_listings_logged(state: AppState) -> None:
         logger.info("started default price runs", extra={"count": started})
 
 
+async def _end_block_tasks_logged(state: AppState) -> None:
+    """#9889: the flow tasks of ended print blocks, and the calls an earlier end could not
+    resolve (`tasks/block_end.py` `sweep_block_tasks`), with the activity's own client."""
+    try:
+        marked = await sweep_block_tasks(
+            activity.client(), state.components.get(TASKS).store, state.print_runs.store
+        )
+    except Exception:
+        logger.exception("could not sweep the tasks of ended print blocks")
+        raise
+    if marked:
+        logger.info("ended the tasks of ended print blocks", extra={"count": marked})
+
+
 async def _reap_run_holds_logged(state: AppState) -> None:
     """#6122: the LAN runs' holds on their sliced files that a run's end left. First
     (#6871) the LAN runs whose sequence is gone are recorded stopped, which drops their
@@ -2605,16 +2627,22 @@ def _flow_triggers(
 ) -> tuple[list[Callable[..., Any]], Callable[[], Coroutine[Any, Any, None]]]:
     """Flow triggers (#2484) on the library worker: their fires run here, beside the data
     volume; their Schedules are put right now and every `RECONCILE_INTERVAL`; their events
-    are heard by every replica. The fire activities, and what stops the rest."""
+    are heard by every replica, as is each print block's end (`tasks/block_end.py`). The
+    fire activities, and what stops the rest."""
     triggers = state.components.get(FLOW_TRIGGERS)
     schedules = asyncio.create_task(
         reconcile_trigger_schedules(client, queue, triggers.store, stop)
     )
     unlisten = listen_for_triggers(state.events, client, queue, triggers.store)
+    # #9889: a task tied to a print block ends with the block, heard by every replica.
+    unlisten_blocks = listen_for_block_ends(
+        state.events, client, state.components.get(TASKS).store, state.print_runs.store
+    )
 
     async def stop_all() -> None:
         schedules.cancel()
         await unlisten()
+        await unlisten_blocks()
 
     return TriggerFires(triggers.store, lambda: triggers.flows, client, queue).all(), stop_all
 

@@ -149,7 +149,7 @@ public static partial class DeviceProtocol
 	public static bool CatchUpAfterBeat(TimeSpan? sinceLastFront, bool foreground, int status) =>
 		status is >= 200 and < 300 && foreground && (sinceLastFront is not { } since || since >= FrontStaleAfter);
 
-	static readonly string[] TaskStates = ["open", "answered", "cancelled", "expired"];
+	static readonly string[] TaskStates = ["open", "answered", "cancelled", "expired", "ended"];
 
 	/// <summary>
 	/// What a socket frame means to the device: a call for it, a ping, the end of a call (core

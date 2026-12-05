@@ -56,6 +56,9 @@ export function noticeTitle(reason: string): string {
     // #8683 — a native print run waits for a spool to be loaded into its printer.
     case 'spool_wait':
       return 'A print waits for a spool'
+    // #9889 — a flow opened a task with `notify`.
+    case 'task':
+      return 'A flow asks you'
     default:
       return 'The assistant needs you'
   }

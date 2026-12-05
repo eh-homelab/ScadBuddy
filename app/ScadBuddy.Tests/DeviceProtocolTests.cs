@@ -503,6 +503,14 @@ public class DeviceProtocolTests
 		Assert.Equal(new TaskChange(TaskId, "answered"), frame);
 	}
 
+	[Fact]
+	public void ATaskItsPrintBlockEndedIsATaskChange()
+	{
+		// #9889: an ended task leaves the inbox as any closed one does (TaskInbox.Change).
+		var frame = DeviceProtocol.Parse($$$"""{"type":"event","id":"8","kind":"task.changed","topics":["tasks","task:{{{TaskId}}}"],"data":{"task_id":"{{{TaskId}}}","run_id":"r1","state":"ended","place":null}}""", Device);
+		Assert.Equal(new TaskChange(TaskId, "ended"), frame);
+	}
+
 	[Theory]
 	[InlineData("""{"type":"event","kind":"task.updated","data":{"task_id":"8181a2a2-0000-4000-8000-000000000001","state":"open"}}""")]
 	[InlineData("""{"type":"event","kind":"task.changed","data":{"task_id":"8181a2a2-0000-4000-8000-000000000001","state":"gone"}}""")]

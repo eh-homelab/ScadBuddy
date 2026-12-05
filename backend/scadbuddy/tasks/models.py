@@ -25,7 +25,8 @@ from scadbuddy.tasks.widgets import context_problems
 #: The prefix of a location's code.
 LOCATION_PREFIX = next(prefix for prefix, one in PREFIXES.items() if one.kind == "location")
 
-TaskState = Literal["open", "answered", "cancelled", "expired"]
+#: `ended`: the print block the task was tied to ended first (#9889); never open.
+TaskState = Literal["open", "answered", "cancelled", "expired", "ended"]
 #: Where a task comes from: a flow's question, or an entry the assistant parked on a person
 #: (#9275), which has no run.
 TaskSource = Literal["flow", "pending_input"]
@@ -75,6 +76,11 @@ def json_fits(value: Any) -> bool:
 
 #: The longest task title.
 TASK_TITLE_MAX = 500
+#: The longest print block id a task names (`<print run id>:<n>`), as the column's CHECK.
+BLOCK_ID_MAX = 200
+#: The error a task's call is resolved with when its print block ended (#9889): the run's
+#: `prompt` raises `flow_tools.BlockEnded` for it.
+BLOCK_ENDED_ERROR = "block_ended"
 
 
 class TaskFields(BaseModel):
@@ -101,6 +107,12 @@ class TaskFields(BaseModel):
     assignee: str | None = Field(
         default=None, min_length=1, max_length=MAX_BY_CHARS, pattern=rf"^{TASK_PLACE_CHAR}+$"
     )
+    #: The print block whose end ends the task as `ended` (#9889).
+    block_id: str | None = Field(
+        default=None, min_length=1, max_length=BLOCK_ID_MAX, pattern=r"^[^:\s]+:[0-9]+$"
+    )
+    #: A notice: "Needs you", the bell, toasts and pushes list it while it is open (#9889).
+    notify: bool = False
 
 
 class TaskOpen(TaskFields):
@@ -174,6 +186,8 @@ class TaskQuestion(TaskFields):
     #: A `pending_input` task's request id (`GET /api/v1/ai/pending-input`'s entry id).
     source_id: str | None = None
     state: TaskState
+    #: Why an `ended` task ended, as its card says it (#9889).
+    ended_reason: str | None = None
     created_at: datetime
     updated_at: datetime
 

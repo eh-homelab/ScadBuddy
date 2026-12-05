@@ -21,7 +21,7 @@ from uuid import UUID
 
 import httpx
 import psycopg
-from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, Field
@@ -1370,6 +1370,10 @@ NOTHING_WAITING = (
     "This run has no prints still to start: it started every one, or they were stopped."
 )
 NOT_AWAITING_CLEAR = "This run is not waiting for the plate to be cleared."
+#: The `code` of the 409 for a plate-clear naming a block that is not open or not a
+#: plate-clear wait (#9889).
+BLOCK_ENDED = "block_ended"
+BLOCK_ENDED_DETAIL = "That wait has ended, so nothing was sent."
 PRINTER_PRINTING = (
     "The printer is printing, so its plate is in use: say it is clear once that print ends."
 )
@@ -1542,6 +1546,13 @@ async def _printing(printers: Printers, printer: str | None) -> bool | None:
     return printing_now(_report_state(report, datetime.now(UTC)))
 
 
+class PlateClearedIn(BaseModel):
+    """What a plate-clear says about its wait (#9889): ``block_id`` the block it clears
+    (``PrintRunResult.blocks``); ``null`` clears whichever wait the run is in."""
+
+    block_id: str | None = None
+
+
 @router.post(
     "/runs/{run_id}/plate-cleared",
     status_code=status.HTTP_202_ACCEPTED,
@@ -1550,7 +1561,10 @@ async def _printing(printers: Printers, printer: str | None) -> bool | None:
     summary="Say the plate is clear, so a native run starts its next print",
 )
 async def post_plate_cleared(
-    run_id: RunIdPath, runs: PrintRunsDep, printers: PrintersDep
+    run_id: RunIdPath,
+    runs: PrintRunsDep,
+    printers: PrintersDep,
+    body: Annotated[PlateClearedIn | None, Body()] = None,
 ) -> PrintRun:
     """With ``lan_require_plate_clear`` on (#4939), a native run of several prints waits,
     once the printer has ended each, for someone to say the plate is clear, as Bambuddy's
@@ -1566,9 +1580,24 @@ async def post_plate_cleared(
     its prints still to start as stopped). A clear the sequence took is a 202 even when
     the record of it fails (#9648): the run is then answered as read, still awaiting the
     clear, until the sequence's next record. A run queued on a busy printer has its place
-    read now, as ``GET /print/runs/{run_id}`` reads it (#8995)."""
+    read now, as ``GET /print/runs/{run_id}`` reads it (#8995).
+
+    With ``block_id`` (#9889) the clear is for that wait only: 409 with ``code``
+    ``block_ended``, and no signal, unless the run's stored open block has that id and
+    waits for a plate clear. The stored run can lag the sequence, which counts a named
+    signal only while that block is open, so its check is the last guard."""
     run = await _waiting_run(runs, run_id)
     assert run.result is not None  # `_waiting_run` answers a run with a result
+    block_id = body.block_id if body is not None else None
+    if block_id is not None:
+        block = run.result.open_block()
+        if (
+            block is None
+            or block.block_id != block_id
+            or block.reason != "plate_clear"
+            or not run.result.lan_awaiting_clear
+        ):
+            raise ApiError(status.HTTP_409_CONFLICT, BLOCK_ENDED_DETAIL, code=BLOCK_ENDED)
     if not run.result.lan_awaiting_clear:
         raise ApiError(status.HTTP_409_CONFLICT, NOT_AWAITING_CLEAR)
     if await _printing(printers, run.printer) is True:
@@ -1578,7 +1607,11 @@ async def post_plate_cleared(
     gone = await _to_sequence(
         runs,
         run_id,
-        lambda handle: handle.signal(PLATE_CLEARED_SIGNAL, starts),
+        lambda handle: (
+            handle.signal(PLATE_CLEARED_SIGNAL, starts)
+            if block_id is None
+            else handle.signal(PLATE_CLEARED_SIGNAL, args=[starts, block_id])
+        ),
         ask_first=False,
     )
     if gone is not None:

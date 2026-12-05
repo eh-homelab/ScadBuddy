@@ -108,6 +108,27 @@ describe('flow trigger tools (#2484)', () => {
     ).toThrow()
   })
 
+  it('sends a print.blocked trigger with a printer subject and a reason match', async () => {
+    let sent: unknown
+    server.use(
+      http.post(`${BACKEND}/api/v1/flow-triggers`, async ({ request }) => {
+        sent = await request.json()
+        return HttpResponse.json({ id: TRIGGER }, { status: 201 })
+      }),
+    )
+    const printer = '3c2f8e1b-7d90-4e8a-9a51-6f1c2a7e0d4b'
+    const event = { kind: 'print.blocked', subject: { kind: 'printer', id: printer }, match: { reason: ['plate_clear'] } }
+    await tool('create_flow_trigger').execute({ definition_id: DEFINITION, event }, ctx())
+    expect(sent).toEqual({ definition_id: DEFINITION, event, overlap: 'skip' })
+    // A block's end is a kind of its own, and `reason` takes only a block's reasons.
+    expect(() =>
+      tool('create_flow_trigger').parse({ definition_id: DEFINITION, event: { kind: 'print.unblocked', match: { reason: ['spools'] } } }),
+    ).not.toThrow()
+    expect(() =>
+      tool('create_flow_trigger').parse({ definition_id: DEFINITION, event: { kind: 'print.blocked', match: { reason: ['jammed'] } } }),
+    ).toThrow()
+  })
+
   it('refuses fields the routes do not take', () => {
     // An author the model makes up is dropped: the backend names the author from the request.
     const parsed = tool('create_flow_trigger').parse({

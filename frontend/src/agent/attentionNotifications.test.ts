@@ -179,3 +179,22 @@ describe('permission', () => {
     expect(noticeTitle('something-new')).toBe('The assistant needs you')
   })
 })
+
+// #9889 — a flow task opened with notify raises an OS notice that opens its run page.
+describe('useAttentionNotifications: a flow task', () => {
+  it('notifies a task under its task id, and a click opens its run page', () => {
+    const task: AttentionNotice = { id: 'task:t1', sessionId: null, reason: 'task', message: 'Clear the plate of H2C', href: '/workflows/runs/run-1' }
+    const { rerender, onOpen } = setup()
+    rerender({ notices: [], on: true })
+    rerender({ notices: [task], on: true })
+    expect(FakeNotification.made).toHaveLength(1)
+    const n = FakeNotification.made[0]!
+    expect(n.title).toBe('A flow asks you')
+    expect(n.options).toEqual({ body: 'Clear the plate of H2C', tag: 'task:t1' })
+    vi.spyOn(window, 'focus').mockImplementation(() => {})
+    n.onclick?.()
+    expect(onOpen).toHaveBeenCalledWith(null, '/workflows/runs/run-1')
+    rerender({ notices: [], on: true })
+    expect(n.closed).toBe(true)
+  })
+})

@@ -45,8 +45,16 @@ def lan_sequence_id(run_id: str) -> str:
 
 #: The signal that says a LAN run's plate is clear (#4939). Its argument is how many
 #: prints the run had started (``len(result.lan)``) when the person said so, so a
-#: confirmation sent for an earlier wait never starts a later print.
+#: confirmation sent for an earlier wait never starts a later print. A second, optional
+#: argument names the block it answers (#9889, `BLOCKS_PATCH`).
 PLATE_CLEARED_SIGNAL = "plate_cleared"
+#: ``workflow.patched`` id of a LAN sequence that records each wait as a block of its run
+#: (#9889, `PrintRunResult.blocks`), opened and ended through ``print_lan_update``, and
+#: that takes a plate-cleared signal naming a block only while that block is open. A
+#: sequence recorded before it writes no block.
+BLOCKS_PATCH = "print-lan-blocks"
+#: The query of how many plate-cleared signals a LAN sequence counted (#9889).
+PLATE_CLEARS_QUERY = "plate_clears"
 
 
 #: The Update the route waits on: the record, or the refusal (§5.1).

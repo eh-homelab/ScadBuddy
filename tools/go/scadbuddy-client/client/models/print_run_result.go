@@ -13,6 +13,8 @@ type PrintRunResult struct {
 	additionalData map[string]any
 	// The bambuddy_url property
 	bambuddy_url PrintRunResult_PrintRunResult_bambuddy_urlable
+	// The blocks property
+	blocks []Blockable
 	// The copies property
 	copies *int32
 	// The filament_settings property
@@ -662,6 +664,12 @@ func (m *PrintRunResult) GetBambuddyUrl() PrintRunResult_PrintRunResult_bambuddy
 	return m.bambuddy_url
 }
 
+// GetBlocks gets the blocks property value. The blocks property
+// returns a []Blockable when successful
+func (m *PrintRunResult) GetBlocks() []Blockable {
+	return m.blocks
+}
+
 // GetCopies gets the copies property value. The copies property
 // returns a *int32 when successful
 func (m *PrintRunResult) GetCopies() *int32 {
@@ -679,6 +687,22 @@ func (m *PrintRunResult) GetFieldDeserializers() map[string]func(i878a80d2330e89
 		}
 		if val != nil {
 			m.SetBambuddyUrl(val.(PrintRunResult_PrintRunResult_bambuddy_urlable))
+		}
+		return nil
+	}
+	res["blocks"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfObjectValues(CreateBlockFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]Blockable, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = v.(Blockable)
+				}
+			}
+			m.SetBlocks(res)
 		}
 		return nil
 	}
@@ -1135,6 +1159,18 @@ func (m *PrintRunResult) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a
 			return err
 		}
 	}
+	if m.GetBlocks() != nil {
+		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetBlocks()))
+		for i, v := range m.GetBlocks() {
+			if v != nil {
+				cast[i] = v.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable)
+			}
+		}
+		err := writer.WriteCollectionOfObjectValues("blocks", cast)
+		if err != nil {
+			return err
+		}
+	}
 	{
 		err := writer.WriteInt32Value("copies", m.GetCopies())
 		if err != nil {
@@ -1335,6 +1371,11 @@ func (m *PrintRunResult) SetBambuddyUrl(value PrintRunResult_PrintRunResult_bamb
 	m.bambuddy_url = value
 }
 
+// SetBlocks sets the blocks property value. The blocks property
+func (m *PrintRunResult) SetBlocks(value []Blockable) {
+	m.blocks = value
+}
+
 // SetCopies sets the copies property value. The copies property
 func (m *PrintRunResult) SetCopies(value *int32) {
 	m.copies = value
@@ -1464,6 +1505,7 @@ type PrintRunResultable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetBambuddyUrl() PrintRunResult_PrintRunResult_bambuddy_urlable
+	GetBlocks() []Blockable
 	GetCopies() *int32
 	GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetFolderId() PrintRunResult_PrintRunResult_folder_idable
@@ -1490,6 +1532,7 @@ type PrintRunResultable interface {
 	GetSliceJobId() PrintRunResult_PrintRunResult_slice_job_idable
 	GetWarnings() []FilamentWarningable
 	SetBambuddyUrl(value PrintRunResult_PrintRunResult_bambuddy_urlable)
+	SetBlocks(value []Blockable)
 	SetCopies(value *int32)
 	SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetFolderId(value PrintRunResult_PrintRunResult_folder_idable)

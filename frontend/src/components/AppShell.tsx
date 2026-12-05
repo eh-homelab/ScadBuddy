@@ -50,6 +50,7 @@ import {
   notListed,
   useGrantRequests,
   useNeedsYouToasts,
+  useNotifyTasks,
   type NeedsYouSource,
   type NeedsYou,
 } from '../lib/needsYou'
@@ -237,6 +238,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   // #8683 — the spools a native print run waits for, to be loaded, and (#8841) the tray colours
   // one waits for: two sources, each known once its own read answered (#8995).
   const { spools: awaited, trays: awaitedTrays, refresh: refreshAwaited } = useAwaitedSpools()
+  // #9889 — the open tasks a flow opened with `notify`.
+  const { tasks: notifyTasks, refresh: refreshTasks } = useNotifyTasks()
   const waitingEntries = attention.counts?.waiting ?? NO_WAITING
   // Built from whichever reads have answered, so a failing one hides none of the others; null
   // until one has (unknown is not "nothing waits"). The toasts skip what waited at a source's
@@ -247,6 +250,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   const homesKnown = homes !== null
   const awaitedKnown = awaited !== null
   const awaitedTraysKnown = awaitedTrays !== null
+  const tasksKnown = notifyTasks !== null
   const needsSources = useMemo(
     () =>
       new Set<NeedsYouSource>([
@@ -257,13 +261,14 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
         ...(homesKnown ? (['homes'] as const) : []),
         ...(awaitedKnown ? (['awaited'] as const) : []),
         ...(awaitedTraysKnown ? (['awaited-trays'] as const) : []),
+        ...(tasksKnown ? (['tasks'] as const) : []),
       ]),
-    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, awaitedTraysKnown],
+    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, awaitedTraysKnown, tasksKnown],
   )
   const needsItems = useMemo(
     () =>
-      agentKnown || grantsKnown || filamentKnown || homesKnown || awaitedKnown || awaitedTraysKnown
-        ? needsYouItems(waitingEntries, grants, pairings, unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays ?? [])
+      agentKnown || grantsKnown || filamentKnown || homesKnown || awaitedKnown || awaitedTraysKnown || tasksKnown
+        ? needsYouItems(waitingEntries, grants, pairings, unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays ?? [], notifyTasks ?? [])
         : null,
     [
       agentKnown,
@@ -272,6 +277,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       homesKnown,
       awaitedKnown,
       awaitedTraysKnown,
+      tasksKnown,
       waitingEntries,
       grants,
       pairings,
@@ -279,6 +285,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       homes,
       awaited,
       awaitedTrays,
+      notifyTasks,
     ],
   )
   const refreshNeeds = useCallback(() => {
@@ -287,7 +294,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     refreshUnknown()
     refreshHomes()
     refreshAwaited()
-  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited])
+    refreshTasks()
+  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited, refreshTasks])
   useNeedsYouToasts(needsItems, needsSources)
   const mainElement = useRef<HTMLElement>(null)
   useAttentionTitle(needsItems === null ? attention.waiting : needsItems.length, !embedded, usePageTitle(mainElement))
@@ -346,6 +354,10 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     () => (awaitedTrays !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], [], awaitedTrays)) : null),
     [awaitedTrays],
   )
+  const taskNotices = useMemo(
+    () => (notifyTasks !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], [], [], notifyTasks)) : null),
+    [notifyTasks],
+  )
   const pairingNotices = useMemo(() => needsYouNotices(needsYouItems(NO_WAITING, null, pairings)), [pairings])
   const navigate = useNavigate()
   const openNotice = useCallback(
@@ -364,6 +376,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   useAttentionNotifications(homeNotices, !embedded, openNotice)
   useAttentionNotifications(awaitedNotices, !embedded, openNotice)
   useAttentionNotifications(awaitedTrayNotices, !embedded, openNotice)
+  useAttentionNotifications(taskNotices, !embedded, openNotice)
   // #815 — and with every tab closed, through Web Push; its click opens the session here.
   useWebPush(shown && !embedded, openNotice)
   const opener = useMemo<AssistantOpener | null>(

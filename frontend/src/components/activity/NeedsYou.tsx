@@ -9,7 +9,7 @@ import { actorText, flowRunPath } from '../../lib/flows'
 import { timeAgo } from '../../lib/format'
 import { awaitedSpoolTitle, trayWaitPlace } from '../../lib/awaitedSpools'
 import { homeReturnTitle, spoolCode } from '../../lib/homeReturns'
-import { NEEDS_YOU_ID, NeedsYouContext, REVIEW_PARAM, reviewPath, runName, type NeedsYouItem } from '../../lib/needsYou'
+import { NEEDS_YOU_ID, NeedsYouContext, REVIEW_PARAM, reviewPath, runName, taskPath, type NeedsYouItem } from '../../lib/needsYou'
 import { traceAction } from '../../lib/traceAction'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -45,6 +45,8 @@ function kindLabel(item: NeedsYouItem): string {
       return 'Dry box'
     case 'spool-wait':
       return 'Spool to load'
+    case 'task':
+      return 'Flow task'
     case 'agent': {
       const { entry } = item
       if (entry.run) return entry.kind === 'approval' ? 'Flow run approval' : 'Flow run question'
@@ -72,6 +74,8 @@ function sourceText(item: NeedsYouItem): string {
       return `${spoolCode(item.spool)}${item.spool.effective?.colour_name ? `, ${item.spool.effective.colour_name}` : ''}`
     case 'home-return':
       return `${spoolCode(item.spool)}${item.spool.effective?.colour_name ? `, ${item.spool.effective.colour_name}` : ''}`
+    case 'task':
+      return item.task.title
     case 'agent': {
       const { entry } = item
       if (entry.run) return `Flow run ${entry.run.name}${entry.tool ? `, ${entry.tool}` : ''}`
@@ -100,6 +104,8 @@ function askText(item: NeedsYouItem): string {
         return `The tray chosen for this print no longer holds ${what}. Load ${what} into a tray of ${trayWaitPlace(item.tray)} and the print starts.`
       }
       return `${awaitedSpoolTitle(item.spool)}${item.spool.names?.location ? `. It is stored in ${item.spool.names.location}` : ''}. Load it into a tray of the printer and the print starts.`
+    case 'task':
+      return "A flow run waits for your answer. Open the task to answer it on the run's page."
     case 'pairing':
       return 'It could see this tab and change it as you can. Type the code it gave you in the pairing prompt on this page.'
   }
@@ -275,6 +281,15 @@ export function NeedsYouRow({
         <Button asChild size="sm" variant="outline">
           <Link to="/prints" onClick={onLeave}>
             Show the print
+          </Link>
+        </Button>
+      )
+    }
+    if (item.kind === 'task') {
+      return (
+        <Button asChild size="sm">
+          <Link to={taskPath(item.task)} onClick={onLeave}>
+            Open task
           </Link>
         </Button>
       )

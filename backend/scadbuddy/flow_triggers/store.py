@@ -27,6 +27,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import ValidationError
 
+from scadbuddy.bambuddy.runs import PrintRunStore
 from scadbuddy.flow_triggers.models import (
     EventKind,
     EventTiming,
@@ -39,6 +40,7 @@ from scadbuddy.flow_triggers.models import (
 )
 from scadbuddy.flows.grants import MAX_EXPIRY, GrantSpec, GrantStatus, narrowed_to_order
 from scadbuddy.flows.models import TERMINAL
+from scadbuddy.printers.lan_models import Block
 from scadbuddy.workflows.flow_triggers import FIRE_TIMEOUT
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,17 @@ class StatusChange(NamedTuple):
     id: int
     status: str
     at: datetime
+
+
+class PrintBlockFacts(NamedTuple):
+    """A run's block as a `print.blocked` or `print.unblocked` trigger reads it (#9889):
+    the block, the run's registry printer and its name now, and the slug the run's events
+    are announced under."""
+
+    block: Block
+    printer: str | None
+    printer_name: str | None
+    slug: str | None
 
 
 _TRIGGER = (
@@ -119,6 +132,8 @@ def _json(value: Any) -> Jsonb | None:
 class TriggerStore:
     def __init__(self, pool: ConnectionPool[Connection[DictRow]]) -> None:
         self._pool = pool
+        #: Read only: a block's record (#9889). It publishes nothing.
+        self._runs = PrintRunStore(pool)
 
     async def _call[T](self, fn: Callable[..., T], *args: Any) -> T:
         return await asyncio.to_thread(fn, *args)
@@ -188,6 +203,22 @@ class TriggerStore:
         """What an order event's facts take from the order's row at fire time (orders
         spec §7.1): its customer. None when the order is gone."""
         return await self._call(self._order_facts, order_id)
+
+    async def print_block(self, run_id: str, block_id: str) -> PrintBlockFacts | None:
+        """A block's facts at fire time (#9889): its record on the run, the run's printer
+        and that printer's name, and its template. None when the run or the block is gone."""
+        block = await self._runs.block(run_id, block_id)
+        if block is None:
+            return None
+        run = await self._call(self._run_facts, run_id)
+        if run is None:
+            return None
+        return PrintBlockFacts(block, *run)
+
+    async def block_ended(self, run_id: str, block_id: str) -> bool:
+        """Whether a block has ended, or its run or the block is gone (#9889)."""
+        block = await self._runs.block(run_id, block_id)
+        return block is None or block.ended_at is not None
 
     async def item_exists(self, order_id: str, item_id: str) -> bool:
         """Whether the order still has line item `item_id` (§7.1: facts from the row)."""
@@ -521,6 +552,20 @@ class TriggerStore:
                 "SELECT customer_id FROM orders WHERE id = %s", (order_id,)
             ).fetchone()
         return None if row is None else {"customer_id": row["customer_id"]}
+
+    def _run_facts(self, run_id: str) -> tuple[str | None, str | None, str | None] | None:
+        with self._pool.connection() as conn:
+            # The slug the run's own events are announced under (`print_runs.slug`), which
+            # outlives the output it printed.
+            row = conn.execute(
+                "SELECT r.printer::text AS printer, p.name AS printer_name,"
+                " NULLIF(r.slug, '') AS slug FROM print_runs r"
+                " LEFT JOIN printers p ON p.id = r.printer WHERE r.id = %s",
+                (run_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return row["printer"], row["printer_name"], row["slug"]
 
     def _item_exists(self, order_id: str, item_id: str) -> bool:
         with self._pool.connection() as conn:

@@ -83,3 +83,41 @@ def test_a_match_admits_only_the_values_it_lists() -> None:
 def test_no_match_admits_every_event_of_the_kind() -> None:
     timing = EventTiming.model_validate({"kind": "order.changed"})
     assert matches(timing, {"status": "draft"})
+
+
+PRINTER = "6f1c2a7e-0d4b-4e8a-9a51-3c2f8e1b7d90"
+
+
+def test_a_blocked_trigger_matches_on_reason_and_printer() -> None:
+    """#9889: a block's trigger is narrowed to a registry printer or a template, and may
+    match on the block's `reason`."""
+    timing = EventTiming.model_validate(
+        {
+            "kind": "print.blocked",
+            "subject": {"kind": "printer", "id": PRINTER.upper()},
+            "match": {"reason": ["plate_clear", "spools"]},
+        }
+    )
+    assert timing.subject == Subject(kind="printer", id=PRINTER)
+    assert matches(timing, {"reason": "plate_clear"})
+    assert not matches(timing, {"reason": "printer_busy"})
+    unblocked = EventTiming.model_validate(
+        {"kind": "print.unblocked", "subject": {"kind": "template", "id": "box"}}
+    )
+    assert unblocked.subject == Subject(kind="template", id="box")
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"kind": "print.blocked", "subject": {"kind": "printer", "id": "not-a-uuid"}},
+        {"kind": "print.blocked", "subject": {"kind": "order", "id": "o1"}},
+        {"kind": "print.finished", "subject": {"kind": "printer", "id": PRINTER}},
+        {"kind": "print.blocked", "match": {"reason": ["jammed"]}},
+        {"kind": "print.unblocked", "match": {"how": ["answered"]}},
+        {"kind": "print.finished", "match": {"reason": ["plate_clear"]}},
+    ],
+)
+def test_a_block_trigger_refuses_what_a_block_cannot_be(event: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        EventTiming.model_validate(event)

@@ -503,3 +503,19 @@ def test_the_grant_requests_leave_out_a_run_that_ended(client: TestClient) -> No
     assert answered.status_code == 200, answered.text
     until(client, asked, lambda v: v["status"] == "succeeded")
     assert client.get("/api/v1/flow-grant-requests").json()["runs"] == []
+
+
+def test_a_notify_tasks_confirm_is_its_one_confirm_button() -> None:
+    """#9889: a push shows a confirm action only for a schema of one boolean confirm field."""
+    from scadbuddy.api.crud_agent_notify import confirm_of
+
+    confirm = {"type": "boolean", "x-sb-widget": "confirm"}
+    assert confirm_of({"properties": {"ok": {**confirm, "title": "Plate is clear"}}}) == (
+        "ok",
+        "Plate is clear",
+    )
+    assert confirm_of({"properties": {"ok": confirm}}) == ("ok", "ok")
+    assert confirm_of({"properties": {"ok": confirm, "b": {"type": "string"}}}) is None
+    assert confirm_of({"properties": {"ok": {"type": "boolean"}}}) is None
+    assert confirm_of({"properties": {"ok": {**confirm, "type": "string"}}}) is None
+    assert confirm_of({}) is None

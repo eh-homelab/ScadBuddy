@@ -37,6 +37,9 @@ import { errorName } from '../telemetry/scrub.js'
 
 const nullable = <T extends z.ZodType>(schema: T) => schema.nullable().optional()
 
+/** The plate-clear route's `code` for a wait that has ended (backend `api/printing.py` `BLOCK_ENDED`). */
+const BLOCK_ENDED = 'block_ended'
+
 /** Print run ids are 32 lowercase hex digits (`run_id` in backend/openapi.json). */
 const runId = z
   .string()
@@ -1093,19 +1096,29 @@ export const printTools: Tool[] = [
       '(`lan_awaiting_clear`, and get_print_progress `lan_run.awaiting_clear`). A run queued on a busy printer ' +
       '(`lan_queued`, even of one print) waits so before its first print, whatever the setting says. Only call it once the user has ' +
       'said the plate is clear: the next print starts on whatever is on the bed. 409 when the run is not waiting, or while the printer prints.',
-    input: z.object({ run_id: runId }),
+    input: z.object({
+      run_id: runId,
+      block_id: z
+        .string()
+        .optional()
+        .describe('The wait this clears, from the run\'s blocks (`block_id`). Name it, so a clear for a wait that ended is refused (409 `block_ended`) and starts nothing.'),
+    }),
     risk: 'outward',
     routes: ['POST /api/v1/print/runs/{run_id}/plate-cleared'],
     summarize: ({ run_id }) => `Say the plate is clear, so print run ${run_id} starts its next print`,
-    handler: async ({ run_id }, { backend }) =>
-      json(
-        followed(
-          await ok(
-            backend.POST('/api/v1/print/runs/{run_id}/plate-cleared', { params: { path: { run_id } } }),
-            `confirm the plate is clear for print run ${run_id}`,
-          ),
-        ),
-      ),
+    handler: async ({ run_id, block_id }, { backend }) => {
+      const what = `confirm the plate is clear for print run ${run_id}`
+      const answer = await backend.POST('/api/v1/print/runs/{run_id}/plate-cleared', {
+        params: { path: { run_id } },
+        ...(block_id === undefined ? {} : { body: { block_id } }),
+      })
+      if (answer.response.status === 409 && (answer.error as { code?: unknown } | undefined)?.code === BLOCK_ENDED) {
+        // Written `(HTTP 409, block_ended)`, so a flow's script can tell a wait that ended
+        // (the built-in plate-clear flow ends quietly on it) from any other refusal.
+        throw new ToolError(`${what} failed (HTTP 409, ${BLOCK_ENDED}): that wait has ended, so nothing was sent`, 409, undefined, BLOCK_ENDED)
+      }
+      return json(followed(await ok(Promise.resolve(answer), what)))
+    },
   }),
 
   defineTool({

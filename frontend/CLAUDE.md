@@ -408,6 +408,13 @@ same way, `vite.config.ts`).
   A queued run's place (#8908): `QueuedPanel` shows the progress's `lan_run.queue_place`,
   counted at each read, and only before the first progress read the run's
   `lan_queued.place`, which `GET /print/runs/{id}` also counts at the read.
+- Flow tasks that notify (#9889): `needsYou.ts` `useNotifyTasks` reads
+  `GET /tasks?notify=true&state=open` on the realtime topic `tasks`, and each task is the kind
+  `task` (source `tasks`, key `task:<id>`, since `created_at`); its row opens the task's run
+  (`taskPath`). The bell counts it, the page toasts it and a hidden tab notifies the OS, as for
+  the other kinds. A task that ends, is answered or is cancelled leaves with the next read.
+  Mocks: `mocks/features/tasks.ts` `NOTIFY_TASK`, `BLOCK_TASK` (added with `addTask`) and an
+  ended task in the defaults.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in the place editor, `components/filament/LocationEditor.tsx`, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads
@@ -743,16 +750,16 @@ same way, `vite.config.ts`).
 - "Needs you" (#6399): `lib/needsYou.ts` is every request that waits on the person in one list
   (the agent's pending input, `attention.ts` `WaitingEntry`; the flow grants of
   `GET /api/v1/flow-grant-requests`; the tab's pairing requests, from `AgentLink`'s
-  `onPairings`), which `AppShell` provides as `NeedsYouContext`. The bell
+  `onPairings`; the open tasks a flow opened with `notify`, #9889, among the other kinds), which `AppShell` provides as `NeedsYouContext`. The bell
   (`components/activity/ActivityBell.tsx`) lists it first, counts it until it is answered
   (opening the bell clears only the finished rows) and turns `bg-needs` (the `--sb-needs`
   tokens, AA in `theme.contrast.test.ts`) while anything waits; the Activity page's
   `#needs-you` (`components/activity/NeedsYou.tsx`) lists it in full. Each new item is
   toasted and, while the page is hidden, notified (`needsYouNotices`). With every tab closed
-  the agent pushes the grants and pairing requests too (`agent/src/notify/waiting.ts`, read
+  the agent pushes the grants, the pairing requests and the open notify tasks too (`agent/src/notify/waiting.ts`, read
   every 30 s, and pushed only in its first 24 h, so a swept claim never pushes it again), under the same notice ids (`run-grant:<grant id>`, `trigger-grant:<grant id>:<requested_at, epoch s>`,
-  `pairing:<id>`), so a push and the page's notification share one tag; a click opens
-  `#needs-you` (`public/push-sw.js`). Tests build the same
+  `pairing:<id>`, and a notify task's `task:<id>`, #9889), so a push and the page's notification share one tag; a click opens
+  `#needs-you`, or a task's run page for a `task:<id>` (`public/push-sw.js` `hrefOf`). Tests build the same
   context with `src/test/needsYou.tsx` `NeedsYouHarness`; a Playwright test parks agent
   requests with the `sessionStorage` key `scadbuddy.mock.pending-input`
   (`mocks/features/pendingInput.ts`). The sources other than the agent's read on realtime topics,
@@ -760,7 +767,7 @@ same way, `vite.config.ts`).
   `print-runs` (each `print.run`); the home returns, the unknown trays and the grants on
   `needs-you:<list>`, the event `needs_you.changed` that database triggers publish at commit for
   the writes that change the list (migrations `*_needs_you_*.sql`); the grants on
-  `flows` too. A hidden tab reads on a signal only while OS notifications are granted (so the
+  `flows` too; the notify tasks on `tasks`. A hidden tab reads on a signal only while OS notifications are granted (so the
   new item is still notified), and otherwise once when it is shown again; a shown tab reads each
   `FALLBACK_MS`, or each `UNAVAILABLE_POLL_MS` while the socket is unavailable. The mocks announce
   a list as the triggers do (`mocks/realtime.ts` `announceNeedsYou`). The mocks hold two requested grants by default

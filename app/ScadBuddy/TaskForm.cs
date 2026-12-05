@@ -19,7 +19,7 @@ public static class TaskForm
 	/// <summary>The string formats a text entry draws: none, email, date and date-time.</summary>
 	static readonly string?[] Formats = [null, "email", "date", "date-time"];
 	static readonly string[] Scalars = ["string", "number", "integer", "boolean"];
-	static readonly string[] States = ["open", "answered", "cancelled", "expired"];
+	static readonly string[] States = ["open", "answered", "cancelled", "expired", "ended"];
 
 	/// <summary>A task from core's JSON, or null when the object is not one.</summary>
 	public static DeviceTask? TaskOf(JsonObject o)

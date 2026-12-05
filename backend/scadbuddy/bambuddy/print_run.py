@@ -204,6 +204,7 @@ from scadbuddy.print_library.reads import LibraryReads, NativeCopies
 from scadbuddy.printers.hot_path import NATIVE_STORES, hot_path_native, native_backends
 from scadbuddy.printers.lan_models import (
     AwaitedSpool,
+    Block,
     HandedOver,
     LanQueued,
     LanReport,
@@ -753,6 +754,16 @@ class PrintRunResult(BaseModel):
     #: The request's other choices (#9480), which Print again opens the dialog on;
     #: ``None`` for a run recorded before them.
     request: RecordedChoices | None = None
+    #: Each wait the run has had (#9889), oldest first; the last without ``ended_at``
+    #: is the one it holds in now.
+    blocks: list[Block] = Field(default_factory=list)
+
+    def open_block(self) -> Block | None:
+        """The last block that has not ended, or ``None``."""
+        for block in reversed(self.blocks):
+            if block.ended_at is None:
+                return block
+        return None
 
     _parts_set_only = model_serializer(mode="wrap")(
         lambda self, handler: parts_set_only(handler(self), maps=("part_settings",))

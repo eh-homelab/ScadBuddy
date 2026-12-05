@@ -15,7 +15,12 @@ from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.crud.wire import PATTERN_TIMEOUT
 from scadbuddy.flows.store import FlowStore
 from scadbuddy.tasks.models import Task, TaskOpen, open_problems
-from scadbuddy.tasks.store import RunEndedError, RunNotFoundError
+from scadbuddy.tasks.store import (
+    BlockEndedError,
+    RunEndedError,
+    RunNotFoundError,
+    UnknownPrinterError,
+)
 from scadbuddy.workflows.flow_models import FlowRecord, ProjectionWrite
 from scadbuddy.workflows.flow_steps import FLOW_PROJECT
 
@@ -31,6 +36,8 @@ FLOW_TASK_CLOSE = "flow_task_close"
 TASK_REFUSED = "TaskRefused"
 #: A prompt's run takes no task: it ended, or it is gone.
 TASK_RUN_OVER = "TaskRunOver"
+#: A prompt's print block has ended, so it opens no task (#9889).
+TASK_BLOCK_ENDED = "TaskBlockEnded"
 #: The attempt at which a default's pattern that ran out of time is refused, not tried
 #: again (#7437, #7688). With Temporal's default backoff the attempts before it span about
 #: five minutes, long enough for a busy pod; a pattern that times out on every pod is the
@@ -121,13 +128,13 @@ class FlowTaskActivities:
     async def open(self, task: dict[str, Any]) -> None:
         """Open the task, a `TaskOpen`'s JSON. A retry finds it there.
 
-        Final: a task the model or the route refuses (422), a run that has ended, and a run
-        that is not there. Every other refusal is tried again without limit (but see the
-        pattern timeout below): a credential refused (401, 403), any other 4xx, a 5xx, a
-        route that is missing during a roll, an API that is away. Those are ScadBuddy's to
-        mend and not the script's, so they must not fail a run that may have worked for
-        weeks. Nothing is lost while it waits: the
-        question is not asked yet, and a cancel still ends the run.
+        Final: a task the model or the route refuses (422), a run that has ended, a run
+        that is not there, and a print block that has ended. Every other refusal is tried
+        again without limit (but see the pattern timeout below): a credential refused (401,
+        403), any other 4xx, a 5xx, a route that is missing during a roll, an API that is
+        away. Those are ScadBuddy's to mend and not the script's, so they must not fail a run
+        that may have worked for weeks. Nothing is lost while it waits: the question is not
+        asked yet, and a cancel still ends the run.
 
         A default's pattern that ran out of time, here (`PatternsTimedOutError`) or in the
         API (its 503 ``pattern-timeout``), is tried again up to `PATTERN_TIMEOUT_ATTEMPTS`,
@@ -147,6 +154,10 @@ class FlowTaskActivities:
             raise _refused(TASK_RUN_OVER, "the run has ended") from None
         except RunNotFoundError:
             raise _refused(TASK_RUN_OVER, "no such run") from None
+        except BlockEndedError:
+            raise _refused(TASK_BLOCK_ENDED, "the print block has ended") from None
+        except UnknownPrinterError as error:
+            raise _refused(TASK_REFUSED, str(error)) from None
         except CrudRefusedError as error:
             if error.status != 422:
                 raise

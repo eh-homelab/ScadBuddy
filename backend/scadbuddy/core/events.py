@@ -177,6 +177,26 @@ class PrintRunEvent(BaseEvent):
     run_id: str
 
 
+class PrintBlocked(BaseEvent):
+    """A native run began to wait (#9889): a block new in its result's ``blocks``,
+    published in the transaction that wrote it (`bambuddy/runs.py` `PrintRunStore`). Ids
+    only: read the block with ``PrintRunStore.block(run_id, block_id)``. Published on
+    ``print-runs`` and ``print-run:<run_id>``."""
+
+    kind: Literal["print.blocked"] = "print.blocked"
+    run_id: str
+    block_id: str
+
+
+class PrintUnblocked(BaseEvent):
+    """A native run's block ended (#9889): its ``ended_at`` became set, in the transaction
+    that wrote it. Topics as ``print.blocked``'s."""
+
+    kind: Literal["print.unblocked"] = "print.unblocked"
+    run_id: str
+    block_id: str
+
+
 PrintOutcomeKind = Literal["finished", "failed", "cancelled", "unknown"]
 
 
@@ -268,7 +288,8 @@ class TaskChanged(BaseEvent):
     task_id: str
     #: None for an entry the assistant parked on a person (#9275), which has no run.
     run_id: str | None
-    state: Literal["open", "answered", "cancelled", "expired"]
+    #: `ended`: the print block the task was tied to ended (#9889).
+    state: Literal["open", "answered", "cancelled", "expired", "ended"]
     place: str | None = None
 
 
@@ -497,6 +518,8 @@ Event = Annotated[
     | OutputEvent
     | PrintEvent
     | PrintRunEvent
+    | PrintBlocked
+    | PrintUnblocked
     | PrintOutcome
     | PrinterEvent
     | CameraFeedEvent

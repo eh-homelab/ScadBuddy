@@ -11,6 +11,7 @@ import { useAsync } from '../../lib/useAsync'
 import { entityApi, entityParts } from '../entities/api'
 import { reasonOf, withDetail } from '../filament/identify/reason'
 import { Checkbox } from '@/components/ui/checkbox'
+import { CameraBlock } from './CameraBlock'
 import { INSET } from './pendingParts'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -126,6 +127,13 @@ function block(item: Record<string, unknown>) {
   if (key === 'image' && isObject(value) && typeof value['entity'] === 'string' && typeof value['attachment_id'] === 'string') {
     return <EntityImage entity={value['entity']} attachmentId={value['attachment_id']} />
   }
+  if (key === 'camera' && isObject(value) && typeof value['printer'] === 'string' && value['printer'] !== '') {
+    const start = value['start']
+    if (start === undefined || start === 'still' || start === 'live') {
+      return <CameraBlock printer={value['printer']} start={start ?? 'still'} />
+    }
+    return null
+  }
   if (key === 'table' && isObject(value)) {
     const { columns, rows } = value
     const ok =
@@ -177,7 +185,7 @@ function block(item: Record<string, unknown>) {
 
 /**
  * #8062 (R8) — what the flow gave with a task. An item with one key of `text`, `entity`,
- * `image`, `table`, `checklist` or `expect` is drawn as that block; any other dict is a
+ * `image`, `table`, `checklist`, `expect` or `camera` is drawn as that block; any other dict is a
  * definition list, as A1 drew every item. All of it is text and elements, never markup.
  */
 export function ContextBlocks({ items }: { items: TaskQuestion['context'] }) {

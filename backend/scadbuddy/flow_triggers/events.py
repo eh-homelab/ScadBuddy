@@ -2,7 +2,8 @@
 
 Every replica hears each event and starts ``FlowTriggerFire`` for each matching trigger
 under one workflow id per trigger and event (an order event: one per trigger and status
-change, `_change_fires`), with ``REJECT_DUPLICATE``, so one fire runs;
+change, `_change_fires`; a print block's: one per trigger and block, `_block_fires`), with
+``REJECT_DUPLICATE``, so one fire runs;
 the fire's own row holds it to one beyond Temporal's retention. A template or print event
 lost while the bus was disconnected (``bus.resync``) fires nothing. An order or item status
 change heard late fires on the next event for its order or item, while it is still among
@@ -28,7 +29,9 @@ from scadbuddy.core.events import (
     JobEvent,
     OrderChanged,
     OrderItemChanged,
+    PrintBlocked,
     PrintOutcome,
+    PrintUnblocked,
     VersionCommitted,
 )
 from scadbuddy.flow_triggers.models import EventKind
@@ -74,6 +77,14 @@ def trigger_event(event: Event) -> TriggerEvent | None:
             "printer": event.printer,
         }
         return TriggerEvent(kind, {"template": event.slug}, f"print:{event.run_id}", print_facts)
+    if isinstance(event, PrintBlocked | PrintUnblocked):
+        # Ids only: `_block_fires` reads the block's facts and subjects from its run.
+        block_facts: dict[str, Any] = {
+            "kind": event.kind,
+            "run_id": event.run_id,
+            "block_id": event.block_id,
+        }
+        return TriggerEvent(event.kind, {}, f"block:{event.block_id}", block_facts)
     if isinstance(event, OrderChanged | OrderItemChanged) and event.cart:
         # A storefront visitor's cart (#5282): a visitor never starts the owner's flows.
         return None
@@ -163,6 +174,49 @@ async def _change_fires(
     return [(trigger_id, fire_key, change_facts) for trigger_id, fire_key, change_facts, _ in kept]
 
 
+async def _block_fires(
+    store: TriggerStore, found: TriggerEvent
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """A print block's fires (#9889): its facts read from the run's record of the block
+    now, so the facts and the `reason` match hold however far the run has moved on. One
+    per trigger and block: the key is the block's. None when the run or the block is gone.
+    A `print.blocked` fire whose block has ended by then is skipped by the fire itself
+    (`fire.py` `_decide`)."""
+    kind, _, key, facts = found
+    read = await store.print_block(facts["run_id"], facts["block_id"])
+    if read is None:
+        return []
+    block = read.block
+    shown = block.model_dump(mode="json")
+    if kind == "print.blocked":
+        facts = {
+            **facts,
+            "slug": read.slug,
+            "printer": read.printer,
+            "printer_name": read.printer_name,
+            "reason": block.reason,
+            "detail": block.detail,
+            "waiting": block.waiting,
+            "spools": shown["spools"],
+            "since": shown["since"],
+        }
+    else:
+        facts = {
+            **facts,
+            "slug": read.slug,
+            "printer": read.printer,
+            "reason": block.reason,
+            "how": block.how,
+        }
+    subjects = {
+        name: value
+        for name, value in (("printer", read.printer), ("template", read.slug))
+        if value is not None
+    }
+    ids = await store.event_triggers(kind, subjects, facts)
+    return [(t, fire_workflow_id(t, key), facts) for t in ids]
+
+
 def fire_workflow_id(trigger_id: str, key: str) -> str:
     return f"{schedule_id(trigger_id)}-ev-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
 
@@ -177,6 +231,8 @@ async def fire_event(
     kind, subjects, key, facts = found
     if kind in ("order.changed", "order_item.changed"):
         fires = await _change_fires(store, found)
+    elif kind in ("print.blocked", "print.unblocked"):
+        fires = await _block_fires(store, found)
     else:
         ids = await store.event_triggers(kind, subjects, facts)
         fires = [(t, fire_workflow_id(t, key), facts) for t in ids]

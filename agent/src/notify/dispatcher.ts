@@ -16,8 +16,9 @@ import { encryptPayload, vapidAuthorization } from './webPush.js'
 // pending-input change (gate/changes.ts) and at start; `ai_notifications_sent` makes each
 // (request, subscription) one send across replicas and restarts.
 //
-// What is pushed is the request's id, its session's id and its reason, never its message:
-// enough to name the notification and open the request, and nothing a push service could
+// What is pushed is the request's id, its session's id and its reason, never its message (a
+// notify task's push adds its task id, its run id and its confirm button's field and label,
+// `pushPayload`): enough to name the notification and open the request, and nothing a push service could
 // read of the conversation even if it could open the payload. Each push is checked by
 // pushEgress.ts (https, an allowlisted push service, public addresses only) and connects to
 // the address it checked, following no redirect. A pass has at most PUSH_CONCURRENCY pushes
@@ -25,7 +26,8 @@ import { encryptPayload, vapidAuthorization } from './webPush.js'
 // what a pass did not reach is the next pass's.
 //
 // #6399: the requests outside the agent's pending input that wait on a person (a flow run's
-// grant, a trigger's standing grant, an agent's pairing request) are pushed the same way, to
+// grant, a trigger's standing grant, an agent's pairing request, and the open tasks a flow
+// opened with `notify`, #9889) are pushed the same way, to
 // a person's subscriptions (`PERSON_KINDS`) and to the channels. Nothing in this process
 // hears them change, so a pass also runs every WAITING_POLL_MS, reading only them, on the one
 // replica that holds the poll's lease (`pollLease`). Their notice
@@ -43,8 +45,10 @@ export type AttentionNotice = {
   id: string
   sessionId: string | null
   reason: string
-  /** #6399: when a grant or pairing request started to wait (ms since the epoch); past WAITING_PUSH_WINDOW_MS it is not pushed. */
+  /** #6399: when a grant, a pairing request or a notify task started to wait (ms since the epoch); past WAITING_PUSH_WINDOW_MS it is not pushed. */
   since?: number
+  /** #9889: a flow task's id and run, and the one confirm button of its schema, when it has one. */
+  task?: { id: string; runId: string; confirm?: { field: string; label: string } }
 }
 
 /**
@@ -62,17 +66,17 @@ export function pendingNotices(page: PendingInputPage): AttentionNotice[] {
   })
 }
 
-/** The owners a flow grant or a pairing request is pushed to: only a person decides one. */
+/** The owners a flow grant, a pairing request or a notify task is pushed to: only a person decides one. */
 export const PERSON_KINDS: ReadonlySet<Owner['kind']> = new Set(['browser', 'oidc'])
 
-/** How often a pass runs with no pending-input change, so a grant or pairing request is pushed. */
+/** How often a pass runs with no pending-input change, so a grant, a pairing request or a notify task is pushed. */
 export const WAITING_POLL_MS = 30_000
 /** The lease that makes one replica a timer window's poller: one row, taken again once it is this old. */
 export const WAITING_POLL_LEASE = 'waiting-poll'
 export const WAITING_POLL_LEASE_S = WAITING_POLL_MS / 1000 - 5
 
 /**
- * How long after it started a grant or pairing request may be pushed: shorter than the claims'
+ * How long after it started a grant, a pairing request or a notify task may be pushed: shorter than the claims'
  * SENT_KEEP_DAYS (pushStore.ts, backend `crud_agent_notify.py`), so a swept claim is never
  * claimed again.
  */
@@ -97,7 +101,7 @@ export type NotificationDispatcherDeps = {
   store: PushRepo
   /** The requests waiting on `owner` now (`pendingNotices` of `pendingInput`). */
   notices: (owner: Owner) => Promise<AttentionNotice[]>
-  /** #6399: the flow grants and pairing requests waiting on a person now, told to `PERSON_KINDS` and the channels. */
+  /** #6399: the flow grants, the pairing requests and the open notify tasks (#9889) waiting on a person now, told to `PERSON_KINDS` and the channels. */
   waiting?: () => Promise<AttentionNotice[]>
   /**
    * #6399: takes the named poll's lease for `seconds` (backend `push_poll_lease`), true when
@@ -122,7 +126,7 @@ export type NotificationDispatcherDeps = {
 
 type Vapid = Awaited<ReturnType<PushRepo['vapidKeys']>>
 
-/** What a pass reads: everything, or (a timer's wake) only the grant and pairing requests. */
+/** What a pass reads: everything, or (a timer's wake) only the grants, the pairing requests and the notify tasks. */
 export type PassScope = 'all' | 'waiting'
 
 export class NotificationDispatcher {
@@ -136,7 +140,7 @@ export class NotificationDispatcher {
 
   /**
    * A pass now, or one more after the pass under way; never two at once in this process.
-   * `waiting` reads only the grant and pairing requests (the timer's wake): nothing else changed.
+   * `waiting` reads only the grants, the pairing requests and the notify tasks (the timer's wake): nothing else changed.
    */
   wake(scope: PassScope = 'all'): void {
     if (this.#running) {
@@ -219,7 +223,7 @@ export class NotificationDispatcher {
   }
 
   /**
-   * The grants and pairing requests now that are young enough to push (WAITING_PUSH_WINDOW_MS);
+   * The grants, the pairing requests and the notify tasks now that are young enough to push (WAITING_PUSH_WINDOW_MS);
    * none when the read fails, so the agent's own still go.
    */
   async #waiting(): Promise<AttentionNotice[]> {
@@ -228,7 +232,7 @@ export class NotificationDispatcher {
       const oldest = Date.now() - WAITING_PUSH_WINDOW_MS
       return (await this.#deps.waiting()).filter((n) => n.since !== undefined && n.since >= oldest)
     } catch (err) {
-      this.#log(`notifications: the flow grants and pairing requests could not be read (${(err as Error).message})`)
+      this.#log(`notifications: the flow grants, pairing requests and notify tasks could not be read (${(err as Error).message})`)
       return []
     }
   }
@@ -246,7 +250,7 @@ export class NotificationDispatcher {
   }
 
   async #send(sub: PushSubscriptionRow, notice: AttentionNotice, vapid: Vapid, hosts: readonly string[], deadline: AbortSignal): Promise<void> {
-    const payload = Buffer.from(JSON.stringify({ request_id: notice.id, session_id: notice.sessionId, reason: notice.reason }))
+    const payload = Buffer.from(JSON.stringify(pushPayload(notice)))
     try {
       const pinned = this.#deps.pinEndpoint
         ? await this.#deps.pinEndpoint(sub.endpoint)
@@ -282,6 +286,18 @@ export class NotificationDispatcher {
   }
 }
 
+/**
+ * What a push carries: the notice's id, session and reason; for a flow task also its id, its
+ * run and its confirm button (`confirm_field`, `confirm_label`). Never the task's title or
+ * context, and no image: no camera still is stored as a blob per printer.
+ */
+export function pushPayload(notice: AttentionNotice): Record<string, string | null> {
+  const base = { request_id: notice.id, session_id: notice.sessionId, reason: notice.reason }
+  if (!notice.task) return base
+  const { id, runId, confirm } = notice.task
+  return { ...base, task_id: id, run_id: runId, ...(confirm ? { confirm_field: confirm.field, confirm_label: confirm.label } : {}) }
+}
+
 /** A notification's title by reason (frontend `attentionNotifications.ts` `noticeTitle`, `public/push-sw.js`). */
 export function noticeTitle(reason: string): string {
   switch (reason) {
@@ -297,6 +313,8 @@ export function noticeTitle(reason: string): string {
       return 'A flow asks for a grant'
     case 'pairing':
       return 'An agent asks to use ScadBuddy'
+    case 'task':
+      return 'A flow asks you'
     default:
       return 'The assistant needs you'
   }
@@ -310,8 +328,10 @@ export function sessionLink(publicUrl: string | undefined, sessionId: string | n
   return url.href
 }
 
-/** The page a notice's click opens: "Needs you" for a grant or pairing request, else its session. */
+/** The page a notice's click opens: a task's run, "Needs you" for a grant or pairing request, else its session. */
 export function noticeLink(publicUrl: string | undefined, notice: AttentionNotice): string | undefined {
+  // A flow task opens its run's page (frontend `lib/flows.ts` `flowRunPath`).
+  if (notice.task) return publicUrl ? new URL(`/workflows/runs/${encodeURIComponent(notice.task.runId)}`, publicUrl).href : undefined
   if (!NEEDS_YOU_REASONS.has(notice.reason)) return sessionLink(publicUrl, notice.sessionId)
   return publicUrl ? new URL(NEEDS_YOU_PATH, publicUrl).href : undefined
 }

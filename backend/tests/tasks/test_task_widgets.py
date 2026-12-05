@@ -11,6 +11,7 @@ from scadbuddy.tasks.models import BEFORE_ATTACH, BEFORE_WIDGETS, UNCHECKED_DEFA
 from scadbuddy.tasks.schema import prompt_schema_problems
 from scadbuddy.tasks.widgets import (
     WIDGETS,
+    camera_printers,
     context_problems,
     expects_entries,
     scan_fields,
@@ -139,6 +140,26 @@ def test_context_blocks() -> None:
     assert context_problems([{"table": {"columns": ["a"], "rows": [["x", "y"]]}}])
     assert context_problems([{"text": "x" * 4001}])
     assert context_problems([{"image": {"entity": "order:1"}}])
+
+
+def test_a_camera_block_needs_a_printer_and_a_known_start() -> None:
+    assert context_problems([{"camera": {"printer": "p1"}}]) == []
+    assert context_problems([{"camera": {"printer": "p1", "start": "still"}}]) == []
+    assert context_problems([{"camera": {"printer": "p1", "start": "live"}}]) == []
+    assert context_problems([{"camera": {"start": "live"}}])
+    assert context_problems([{"camera": {"printer": ""}}])
+    assert context_problems([{"camera": {"printer": 3}}])
+    assert context_problems([{"camera": {"printer": "p1", "start": "video"}}])
+    assert context_problems([{"camera": {"printer": "p1", "extra": 1}}])
+    assert context_problems([{"camera": "p1"}])
+    assert camera_printers(
+        [
+            {"camera": {"printer": "p1"}},
+            {"text": "x"},
+            {"camera": {"printer": "p1"}},
+            {"camera": {}},
+        ]
+    ) == ["p1"]
 
 
 def test_other_context_shapes_are_stored() -> None:

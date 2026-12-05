@@ -286,6 +286,13 @@ describe('PendingCard, a prompt (#7364)', () => {
     expect(screen.getByRole('region', { name: 'Where do we send the pickup note?' })).toBeInTheDocument()
   })
 
+  it('says why a task its print block ended is closed (#9889)', async () => {
+    setTask(PROMPT_TASK_ID, { state: 'ended', ended_reason: 'The plate was said clear' })
+    draw(question())
+    expect(await screen.findByText('The plate was said clear')).toBeInTheDocument()
+    noForm()
+  })
+
   it('reads the task when it opens, so a page that is behind draws no form', async () => {
     const behind = question()
     setTask(PROMPT_TASK_ID, { state: 'answered' })

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from datetime import datetime, timedelta
 from typing import Any, Literal, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -18,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from scadbuddy.core.settings import check_approval_timeout
 from scadbuddy.flows.grants import GrantSpec, GrantStatus, RuleUse, own_expiry_passed
 from scadbuddy.orders.models import ItemStatus, OrderStatus
+from scadbuddy.printers.lan_models import BlockReason
 
 EventKind = Literal[
     "render.finished",
@@ -26,8 +28,10 @@ EventKind = Literal[
     "print.failed",
     "order.changed",
     "order_item.changed",
+    "print.blocked",
+    "print.unblocked",
 ]
-SubjectKind = Literal["template", "order", "order_item"]
+SubjectKind = Literal["template", "order", "order_item", "printer"]
 Overlap = Literal["skip", "allow_all"]
 TriggerKind = Literal["schedule", "event"]
 #: `admitted`: past the overlap and the rate cap, its run not yet started.
@@ -105,7 +109,8 @@ class ScheduleTiming(BaseModel):
 
 class Subject(BaseModel):
     """What an event trigger is narrowed to (orders spec §7.1): a template by its slug, an
-    order or a line item by its id. Without an id, any of that kind."""
+    order or a line item by its id, a registry printer by its uuid (#9889). Without an id,
+    any of that kind."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -116,6 +121,12 @@ class Subject(BaseModel):
     def _slug(self) -> Subject:
         if self.kind == "template" and self.id is not None and not re.match(_SLUG, self.id):
             raise ValueError(f"not a template slug: {self.id!r}")
+        if self.kind == "printer" and self.id is not None:
+            try:
+                # The registry's ids are lower-case uuids (`printers.id`).
+                self.id = str(uuid.UUID(self.id))
+            except ValueError:
+                raise ValueError(f"not a printer id: {self.id!r}") from None
         return self
 
 
@@ -127,11 +138,15 @@ SUBJECTS: dict[str, frozenset[str]] = {
     "print.failed": frozenset({"template"}),
     "order.changed": frozenset({"order"}),
     "order_item.changed": frozenset({"order", "order_item"}),
+    "print.blocked": frozenset({"printer", "template"}),
+    "print.unblocked": frozenset({"printer", "template"}),
 }
 #: The event fields a `match` may name, and the values each may take (Ruling 13).
 MATCHABLE: dict[str, dict[str, frozenset[str]]] = {
     "order.changed": {"status": frozenset(get_args(OrderStatus))},
     "order_item.changed": {"status": frozenset(get_args(ItemStatus))},
+    "print.blocked": {"reason": frozenset(get_args(BlockReason))},
+    "print.unblocked": {"reason": frozenset(get_args(BlockReason))},
 }
 MAX_MATCH_VALUES = 32
 

@@ -325,6 +325,16 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void ATaskItsPrintBlockEndedReadsAsClosed()
+	{
+		// #9889: a task its print block ended parses, and is not open.
+		var task = TaskForm.TaskOf(JsonNode.Parse("""{"id":"x","run_id":"r","title":"Clear?","schema":{"type":"object","properties":{}},"state":"ended","block_id":"p:1","notify":true,"ended_reason":"The plate was said clear"}""")!.AsObject());
+		Assert.NotNull(task);
+		Assert.Equal("ended", task!.State);
+		Assert.Null(TaskForm.TaskOf(JsonNode.Parse("""{"id":"x","run_id":"r","title":"t","schema":{},"state":"gone"}""")!.AsObject()));
+	}
+
+	[Fact]
 	public void ATaskOfAnotherShapeIsNone()
 	{
 		Assert.Null(TaskForm.TaskOf(JsonNode.Parse("""{"id":"x","title":"t"}""")!.AsObject()));

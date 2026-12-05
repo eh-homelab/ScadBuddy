@@ -30,6 +30,7 @@ with workflow.unsafe.imports_passed_through():
     from scadbuddy.tasks.models import (
         BEFORE_ATTACH,
         BEFORE_WIDGETS,
+        BLOCK_ENDED_ERROR,
         HUMAN_ANSWER_SCHEMA,
         TASK_TITLE_MAX,
         UNCHECKED_DEFAULTS,
@@ -40,6 +41,7 @@ with workflow.unsafe.imports_passed_through():
         FLOW_TASK_ANSWERED,
         FLOW_TASK_CLOSE,
         FLOW_TASK_OPEN,
+        TASK_BLOCK_ENDED,
         TASK_REFUSED,
         TASK_RUN_OVER,
     )
@@ -97,6 +99,9 @@ PROMPT_WIDGETS_PATCH = "flow-prompt-widgets-8062"
 #: as `PROMPT_WIDGETS_PATCH`: a call from before replays with the rules it was checked by
 #: (`tasks/models.BEFORE_ATTACH`).
 PROMPT_ATTACH_PATCH = "flow-prompt-attach-9003"
+#: `prompt()` and `wait_for_human` take `block` and `notify` (#9889). One id per call, as
+#: `PROMPT_ATTACH_PATCH`: a call from before opens its task with the input it had.
+PROMPT_BLOCK_PATCH = "flow-prompt-block-9889"
 #: `agent()` refuses a `result_schema` that holds a pattern (#9049). One id per run: a run
 #: from before replays every call by the old rule.
 RESULT_PATTERNS_PATCH = "flow-result-patterns-9049"
@@ -104,6 +109,19 @@ RESULT_PATTERNS_PATCH = "flow-result-patterns-9049"
 #: (`crud/client.UNAVAILABLE_BUDGET`). Tried again without limit: the task and the run
 #: must agree.
 _TASK_WRITE = timedelta(seconds=60)
+
+
+#: How a script tells `BlockEnded` (#9889): the harness hands a script a host function's
+#: exception as `Exception("<class name>: <message>")`, so the message starts with this.
+#: A script catches it with `except Exception as e:` and `str(e).startswith("BlockEnded")`.
+#: `tests/flows/test_prompt.py` holds it equal to the class's name.
+BLOCK_ENDED_PREFIX = "BlockEnded:"
+
+
+class BlockEnded(Exception):  # noqa: N818 - the name a script sees
+    """The print block a `prompt` or `wait_for_human` was tied to (`block`) has ended, so
+    the question is no longer asked (#9889). A script sees it as an `Exception` whose
+    message starts with `BLOCK_ENDED_PREFIX`. Never rename it: scripts match that text."""
 
 
 class HumanAnswer(BaseModel):
@@ -155,7 +173,11 @@ def _human_question(question: str) -> tuple[str, list[dict[str, Any]]]:
 
 @agent.tool_defn(inherently_safe=True)
 async def wait_for_human(
-    question: str, timeout_s: int | None = None, people_only: bool = False
+    question: str,
+    timeout_s: int | None = None,
+    people_only: bool = False,
+    block: str | None = None,
+    notify: bool = False,
 ) -> HumanAnswer:
     """Ask a person `question` and wait for the answer, with no limit unless `timeout_s`
     (at least 10 seconds) sets one. The question is a task with one text field, as a
@@ -163,7 +185,8 @@ async def wait_for_human(
     and shown whole in the task's context, up to 4000 characters. Raises ValueError for a
     question or timeout_s it does not take, and TimeoutError if nobody answers in that
     time. With `people_only`, only a person may answer; otherwise the setting
-    `flow_answerers` or the run's grant may also let an assistant answer."""
+    `flow_answerers` or the run's grant may also let an assistant answer. `block` and
+    `notify` are as `prompt`'s."""
     people_only = _people_only(people_only)
     timeout_s = _wait_s(timeout_s)
     owner: StepOwner = workflow.instance()
@@ -171,6 +194,7 @@ async def wait_for_human(
     call_id = str(workflow.uuid4())
     if workflow.patched(f"{HUMAN_PROMPT_PATCH}:{call_id}"):
         title, context = _human_question(question)
+        tied = _tied(call_id, block, notify)
         asked = await _task_wait(
             owner,
             call_id,
@@ -182,6 +206,7 @@ async def wait_for_human(
             # The task path is new with #8062: it has the rules of #8062 from its first call.
             widgets=True,
             context=context,
+            **tied,
         )
         return HumanAnswer(answer=asked["answer"])
     # Replaying a call from before #8062: the callback path, as it was.
@@ -222,6 +247,18 @@ async def task_answer(  # type: ignore[empty-body]
     ...
 
 
+def _tied(call_id: str, block: str | None, notify: bool) -> dict[str, Any]:
+    """The task fields of `block` and `notify` (#9889), for a call under `PROMPT_BLOCK_PATCH`;
+    none for a call from before it, whose script passed neither."""
+    if not workflow.patched(f"{PROMPT_BLOCK_PATCH}:{call_id}"):
+        return {}
+    return {"block_id": block, "notify": notify}
+
+
+#: The fields a call from before `PROMPT_BLOCK_PATCH` leaves out of its task's input.
+_BLOCK_FIELDS = {"block_id", "notify"}
+
+
 def _prompt_task(
     call_id: str, run_id: str, *, widgets: bool, attach: bool = True, **fields: Any
 ) -> dict[str, Any]:
@@ -239,7 +276,10 @@ def _prompt_task(
                 BEFORE_WIDGETS if not widgets else UNCHECKED_DEFAULTS if attach else BEFORE_ATTACH
             ),
         )
-        dumped = task.model_dump(mode="json", by_alias=True)
+        # A call from before #9889 names no block: its activity's input is as it was.
+        dumped = task.model_dump(
+            mode="json", by_alias=True, exclude=None if "block_id" in fields else _BLOCK_FIELDS
+        )
         # The open activity and the route check it by the same rules. A call from before
         # #8062 adds no key, so its activity's input is as it was.
         return dumped | {"widgets": True} if widgets else dumped
@@ -264,6 +304,8 @@ async def _open_task(task: dict[str, Any]) -> None:
             raise ValueError(cause.message) from None
         if isinstance(cause, ApplicationError) and cause.type == TASK_RUN_OVER:
             raise RouteRefusedError(cause.message) from None
+        if isinstance(cause, ApplicationError) and cause.type == TASK_BLOCK_ENDED:
+            raise BlockEnded(f"the print block {task.get('block_id')} has ended") from None
         raise
 
 
@@ -277,6 +319,8 @@ async def prompt(
     timeout_s: int | None = None,
     people_only: bool = False,
     assignee: str | None = None,
+    block: str | None = None,
+    notify: bool = False,
 ) -> dict[str, Any]:
     """Ask a person the question `title` and wait for a typed answer, with no limit unless
     `timeout_s` (at least 10 seconds) sets one. `schema` declares the answer's fields as a
@@ -293,7 +337,12 @@ async def prompt(
     `people_only`, only a person may answer; otherwise the setting `flow_answerers` or
     the run's grant may also let an assistant answer. `assignee` names who the task is for:
     the task card shows it and `GET /tasks?assignee=me` lists it. It does not limit who
-    may answer.
+    may answer. `block` ties the question to a print block (a `print.blocked` trigger's
+    `block_id`): when the block ends, the task ends and the call raises `BlockEnded`, and a
+    block that has ended already raises it at once, with no task. With `notify`, the open
+    task is a notice: "Needs you", the bell and pushes list it. A script does not import
+    `BlockEnded`: it sees an `Exception` whose message starts with "BlockEnded:", and
+    catches it with `except Exception as e:` and `if str(e).startswith("BlockEnded"):`.
 
     A property may add `x-sb-widget` to draw a control for its type: `scan` (a string, a
     code; `expects` `{"kinds": ["spool"], "codes": ["S-3"]}` limits it), `photo` or `file`
@@ -319,6 +368,7 @@ async def prompt(
     # so its replay is refused by the same rules. A call from before has none.
     widgets = workflow.patched(f"{PROMPT_WIDGETS_PATCH}:{call_id}")
     attach = workflow.patched(f"{PROMPT_ATTACH_PATCH}:{call_id}")
+    tied = _tied(call_id, block, notify)
     answer = await _task_wait(
         owner,
         call_id,
@@ -333,6 +383,7 @@ async def prompt(
         place=place,
         ui=ui,
         assignee=assignee,
+        **tied,
     )
     try:
         return filled(schema, answer)
@@ -392,7 +443,10 @@ async def _task_wait(
     except TimeoutError:
         await _task_write(FLOW_TASK_CLOSE, call_id, "expired")
         raise
-    except agent.CallbackToolError:
+    except agent.CallbackToolError as err:
+        if fields.get("block_id") is not None and err.reason == BLOCK_ENDED_ERROR:
+            # Its block ended (`tasks/block_end.py`), which ended the task.
+            raise BlockEnded(f"the print block {fields['block_id']} has ended") from None
         # Ended with no answer, through the harness's own `error` or `close`.
         await _task_write(FLOW_TASK_CLOSE, call_id, "cancelled")
         raise
@@ -1905,6 +1959,63 @@ class PrintFailed(BaseModel):
     printer: str | None = None
 
 
+class BlockedSpool(BaseModel):
+    """A spool a `spools` block waits for (#9889)."""
+
+    slot_id: int
+    #: The SB spool chosen for the slot, or None for a planned tray's colour.
+    sb_number: int | None = None
+    #: What to load: "S-12 Bambu Lab PLA Basic Red", or the planned tray's "PLA red".
+    label: str
+    #: Where the spool is stored, when it is on a shelf.
+    storage_location: str | None = None
+    #: The other printer whose tray holds it, when one does.
+    loaded_in: str | None = None
+    #: The nozzle side (`L` or `R`) whose AMS it must go into, when only one can feed it.
+    side: str | None = None
+    #: When the run first waited for it (ISO 8601).
+    since: str | None = None
+    #: The trays could not be read, so whether they hold it is not known.
+    unread: bool = False
+
+
+class PrintBlocked(BaseModel):
+    """A native print run began to wait (#9889), with the facts of the moment it began."""
+
+    kind: Literal["print.blocked"]
+    #: The wait: `<run_id>:<n>`. A confirm of a plate clear names it.
+    block_id: str
+    run_id: str
+    #: The template, as a print's events name it; None when the run's output is gone.
+    slug: str | None = None
+    #: The registry printer, when the run named one, and its name when the trigger fired.
+    printer: str | None = None
+    printer_name: str | None = None
+    #: `plate_clear`, `spools`, `trays`, `printer_busy` or `other`.
+    reason: str
+    #: The run's own text for the wait.
+    detail: str
+    #: Prints still to start.
+    waiting: int
+    #: For `spools`: the spools it waits for.
+    spools: list[BlockedSpool] = Field(default_factory=list)
+    #: When the wait began (ISO 8601).
+    since: str
+
+
+class PrintUnblocked(BaseModel):
+    """A native print run's wait ended (#9889)."""
+
+    kind: Literal["print.unblocked"]
+    block_id: str
+    run_id: str
+    slug: str | None = None
+    printer: str | None = None
+    reason: str
+    #: `answered`, `printer`, `stopped` or `other`.
+    how: str | None = None
+
+
 class OrderChanged(BaseModel):
     """An order's status changed (#4252, orders spec §7.1); re-read it with
     `tool("order_get", {"order_id": ...})`."""
@@ -1939,14 +2050,19 @@ async def trigger() -> (
     | PrintFailed
     | OrderChanged
     | OrderItemChanged
+    | PrintBlocked
+    | PrintUnblocked
     | None
 ):
     """The event that started this run, told apart by `kind`: a template changed
     (`commit`), a render finished (`job_id`), or a print finished or failed
     (`run_id`, `output_id`, `printer`), each with its template's `slug`; or an
     order's status changed (`order_id`, `status`, `customer_id`), or a line item's
-    (`order_id`, `item_id`, `status`, `attempt`). None for a run started by hand or
-    on a schedule."""
+    (`order_id`, `item_id`, `status`, `attempt`); or a print run began to wait
+    (`print.blocked`: `block_id`, `run_id`, `slug`, `printer`, `printer_name`, `reason`,
+    `detail`, `waiting`, `spools`, `since`) or stopped waiting (`print.unblocked`:
+    `block_id`, `run_id`, `slug`, `printer`, `reason`, `how`). None for a run started by
+    hand or on a schedule."""
     owner: StepOwner = workflow.instance()
     event = owner.trigger_event
     if event is None:
@@ -1964,6 +2080,10 @@ async def trigger() -> (
             return OrderItemChanged.model_validate(event)
         case "render.finished":
             return RenderFinished.model_validate(event)
+        case "print.blocked":
+            return PrintBlocked.model_validate(event)
+        case "print.unblocked":
+            return PrintUnblocked.model_validate(event)
         case _:
             return None
 

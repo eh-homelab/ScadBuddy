@@ -18,11 +18,11 @@ from scadbuddy.core.events import TaskChanged
 from scadbuddy.flows.models import TERMINAL
 from scadbuddy.tasks.answer_check import attach_matches, scan_and_file_problems
 from scadbuddy.tasks.models import AnswerProblem, Task, TaskOpen, TaskQuestion, TaskState
-from scadbuddy.tasks.widgets import expects_entries
+from scadbuddy.tasks.widgets import camera_printers, expects_entries
 
 _QUESTION = (
     "id, run_id, source, source_id, title, schema, context, place, ui, expires_at, assignee,"
-    " state, created_at, updated_at"
+    " block_id, notify, state, ended_reason, created_at, updated_at"
 )
 _COLUMNS = f"{_QUESTION}, answer, answered_by"
 _MOVED = "id, run_id, state, place"
@@ -54,6 +54,50 @@ class RunEndedError(Exception):
     """The task's run has ended, so it opens no task."""
 
 
+class BlockEndedError(Exception):
+    """The print block the task names has ended, or its run or the block is gone, so it
+    opens no task (#9889)."""
+
+
+def _block_ended_in(conn: Connection[DictRow], block_id: str) -> bool:
+    """Whether the block ``block_id`` (`<print run id>:<n>`) has ended, or its run or the
+    block is gone. The run's row is read ``FOR SHARE``, so a write that ends the block
+    meanwhile waits for the caller's transaction, and its ``print.unblocked`` comes after
+    the caller's commit."""
+    run_id = block_id.rpartition(":")[0]
+    row = conn.execute(
+        "SELECT result FROM print_runs WHERE id = %s FOR SHARE", (run_id,)
+    ).fetchone()
+    result = row["result"] if row is not None else None
+    blocks = result.get("blocks") if isinstance(result, dict) else None
+    for block in blocks if isinstance(blocks, list) else []:
+        if isinstance(block, dict) and block.get("block_id") == block_id:
+            return block.get("ended_at") is not None
+    return True
+
+
+class UnknownPrinterError(ValueError):
+    """A `camera` block of the task's context names a printer that is not in the registry,
+    so no task is opened (#9889)."""
+
+
+def _check_camera_printers(conn: Connection[DictRow], context: list[dict[str, Any]]) -> None:
+    named = camera_printers(context)
+    if not named:
+        return
+    known = {
+        row["id"]
+        for row in conn.execute(
+            "SELECT id::text AS id FROM printers WHERE id::text = ANY(%s)", (named,)
+        ).fetchall()
+    }
+    for printer in named:
+        if printer not in known:
+            raise UnknownPrinterError(
+                f"context camera: no printer has the id {printer}; use an id from list_printers"
+            )
+
+
 class RunBehindError(Exception):
     """The row of an open run does not know the caller's execution yet: a Reset made in
     Temporal, which the sweep has not followed. The same write again is taken once it has.
@@ -75,8 +119,11 @@ class TaskStore:
         state. A new task needs a run that has not ended: the run's row is read ``FOR
         SHARE`` in the transaction, so a run that ends meanwhile waits for the insert (and
         cancels the task), or ends first and refuses it. An execution ``workflow_run_id``
-        that a Reset replaced opens none: its run goes on without it. Raises
-        `RunNotFoundError` and `RunEndedError`."""
+        that a Reset replaced opens none: its run goes on without it. A task that names a
+        block opens only while the block is open: its run's row is read ``FOR SHARE`` in
+        the transaction, as the flow run's is (`_block_ended_in`). Raises
+        `RunNotFoundError`, `RunEndedError`, `BlockEndedError` and, for a `camera` block of a
+        printer that is not in the registry, `UnknownPrinterError`."""
         with self._pool.connection() as conn, conn.transaction():
             row = conn.execute(f"SELECT {_COLUMNS} FROM tasks WHERE id = %s", (task.id,)).fetchone()
             if row is None:
@@ -95,10 +142,13 @@ class TaskStore:
                     if held is None:
                         raise RunEndedError(task.run_id)
                     return Task.model_validate(held)
+                if task.block_id is not None and _block_ended_in(conn, task.block_id):
+                    raise BlockEndedError(task.block_id)
+                _check_camera_printers(conn, task.context)
                 row = conn.execute(
                     "INSERT INTO tasks (id, run_id, title, schema, context, place, ui, expires_at,"
-                    " assignee, expects)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " assignee, expects, block_id, notify)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                     " ON CONFLICT (id) DO NOTHING"
                     f" RETURNING {_COLUMNS}",
                     (
@@ -112,6 +162,8 @@ class TaskStore:
                         task.expires_at,
                         task.assignee,
                         expects_entries(task.schema_),
+                        task.block_id,
+                        task.notify,
                     ),
                 ).fetchone()
                 if row is None:
@@ -164,10 +216,12 @@ class TaskStore:
         assignee: str | None = None,
         limit: int = 100,
         flows_only: bool = False,
+        notify: bool | None = None,
     ) -> list[TaskQuestion]:
         """Tasks without their answers, oldest first. ``places``: the tasks at any of them.
         ``code`` is a parsed code: only open tasks that expect its kind or the code itself.
-        ``flows_only`` leaves out the assistant's entries (`source` `pending_input`)."""
+        ``flows_only`` leaves out the assistant's entries (`source` `pending_input`).
+        ``notify``: only the notices (True) or only the other tasks (False)."""
         with self._pool.connection() as conn:
             rows = conn.execute(
                 f"SELECT {_QUESTION} FROM tasks"
@@ -176,6 +230,7 @@ class TaskStore:
                 " AND (%(assignee)s::text IS NULL OR assignee = %(assignee)s)"
                 " AND (%(code)s::text[] IS NULL OR (state = 'open' AND expects && %(code)s))"
                 " AND (NOT %(flows_only)s OR source = 'flow')"
+                " AND (%(notify)s::boolean IS NULL OR notify = %(notify)s)"
                 " ORDER BY created_at, id LIMIT %(limit)s",
                 {
                     "state": state,
@@ -184,6 +239,7 @@ class TaskStore:
                     "code": _code_entries(code),
                     "limit": limit,
                     "flows_only": flows_only,
+                    "notify": notify,
                 },
             ).fetchall()
         return [TaskQuestion.model_validate(row) for row in rows]
@@ -198,7 +254,8 @@ class TaskStore:
         final: bool = False,
     ) -> Task:
         """Record the answer the run's execution ``workflow_run_id`` took. An open task, and
-        one its run's end cancelled before this mark, is answered. The same answer again
+        one its run's end cancelled or its block's end ended before this mark, is answered:
+        the answer reached the run first. The same answer again
         changes nothing but a missing ``by``, which it fills in. A task with another answer
         and an expired one raise `TaskNotOpenError`. A missing task raises `KeyError`.
 
@@ -235,7 +292,7 @@ class TaskStore:
             if not same or (row["answered_by"] is None and by is not None):
                 row = conn.execute(
                     "UPDATE tasks SET state = 'answered', answer = %s, answered_by = %s,"
-                    f" updated_at = now() WHERE id = %s RETURNING {_COLUMNS}",
+                    f" ended_reason = NULL, updated_at = now() WHERE id = %s RETURNING {_COLUMNS}",
                     (Jsonb(answer), by, task_id),
                 ).fetchone()
                 assert row is not None
@@ -282,8 +339,9 @@ class TaskStore:
         missing task.
 
         With ``workflow_run_id`` it is that execution's own close of a question it took no
-        answer to, so it replaces an answer too. The executions are as `mark_answered`'s
-        with ``final``, and so is the order of the locks."""
+        answer to, so it replaces an answer, or the `ended` of a block's end, too. The
+        executions are as `mark_answered`'s with ``final``, and so is the order of the
+        locks."""
         with self._pool.connection() as conn, conn.transaction():
             closes: tuple[TaskState, ...] = ("open",)
             if workflow_run_id is not None:
@@ -292,18 +350,67 @@ class TaskStore:
                     return None
                 if run["behind"]:
                     raise RunBehindError(task_id)
-                closes = ("open", "answered") if run["current"] else ()
+                closes = ("open", "answered", "ended") if run["current"] else ()
             row = conn.execute(
                 f"SELECT {_COLUMNS} FROM tasks WHERE id = %s FOR UPDATE", (task_id,)
             ).fetchone()
             if row is not None and row["state"] in closes:
                 row = conn.execute(
                     "UPDATE tasks SET state = %s, answer = NULL, answered_by = NULL,"
+                    " ended_reason = NULL,"
                     f" updated_at = now() WHERE id = %s RETURNING {_COLUMNS}",
                     (state, task_id),
                 ).fetchone()
                 assert row is not None
                 self._announce(conn, row)
+        return Task.model_validate(row) if row else None
+
+    #: A task its block's end still has to finish (#9889): open, or ended while its run
+    #: still runs, whose call may not be resolved yet.
+    _TO_END = (
+        "t.block_id IS NOT NULL AND (t.state = 'open'"
+        " OR (t.state = 'ended' AND NOT r.status = ANY(%(ended)s)))"
+    )
+
+    def block_tasks(self, block_id: str) -> Sequence[tuple[str, str, TaskState]]:
+        """The tasks tied to the print block ``block_id`` (#9889) that its end still has to
+        finish: each open one, and each ended one whose run has not ended. Each is
+        ``(task id, its run's workflow id, state)``, oldest first."""
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT t.id, r.workflow_id, t.state FROM tasks t"
+                " JOIN workflow_runs r ON r.id = t.run_id"
+                f" WHERE t.block_id = %(block)s AND {self._TO_END}"
+                " ORDER BY t.created_at, t.id",
+                {"block": block_id, "ended": sorted(TERMINAL)},
+            ).fetchall()
+        return [(row["id"], row["workflow_id"], row["state"]) for row in rows]
+
+    def blocks_to_end(self) -> Sequence[str]:
+        """The print blocks of the tasks `block_tasks` would give (#9889)."""
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT t.block_id FROM tasks t JOIN workflow_runs r ON r.id = t.run_id"
+                f" WHERE {self._TO_END} ORDER BY t.block_id",
+                {"ended": sorted(TERMINAL)},
+            ).fetchall()
+        return [row["block_id"] for row in rows]
+
+    def mark_ended(self, task_id: str, reason: str) -> Task | None:
+        """End an open task whose print block ended (#9889), with ``reason`` for its card.
+        A task that is not open is returned as it stands; ``None`` for a missing task."""
+        with self._pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                "UPDATE tasks SET state = 'ended', ended_reason = %s, updated_at = now()"
+                f" WHERE id = %s AND state = 'open' RETURNING {_COLUMNS}",
+                (reason, task_id),
+            ).fetchone()
+            if row is not None:
+                self._announce(conn, row)
+            else:
+                row = conn.execute(
+                    f"SELECT {_COLUMNS} FROM tasks WHERE id = %s", (task_id,)
+                ).fetchone()
         return Task.model_validate(row) if row else None
 
     def reopen_in(self, conn: Connection[DictRow], run_id: str, task_id: str) -> None:
@@ -312,7 +419,8 @@ class TaskStore:
         with conn.transaction():
             row = conn.execute(
                 "UPDATE tasks SET state = 'open', answer = NULL, answered_by = NULL,"
-                " updated_at = now() WHERE id = %s AND run_id = %s AND state <> 'open'"
+                " ended_reason = NULL, updated_at = now()"
+                " WHERE id = %s AND run_id = %s AND state <> 'open'"
                 f" RETURNING {_MOVED}",
                 (task_id, run_id),
             ).fetchone()
@@ -371,7 +479,7 @@ class TaskStore:
             ).fetchall()
             reopened = conn.execute(
                 "UPDATE tasks SET state = 'open', answer = NULL, answered_by = NULL,"
-                " updated_at = now() WHERE run_id = %s AND state <> 'open'"
+                " ended_reason = NULL, updated_at = now() WHERE run_id = %s AND state <> 'open'"
                 " AND id = ANY(%s::text[]) AND id <> ALL(%s::text[])"
                 f" RETURNING {_MOVED}",
                 (run_id, waiting, done),

@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -21,15 +22,45 @@ const (
 // terminal is flows/models.py TERMINAL, sorted as the query sends it.
 var terminal = []string{"failed", "succeeded", "terminated"}
 
+// waitingRequest is one request. A task's has its own id, its run's and, for a task whose
+// schema is one confirm button, that field and its label (confirmOf).
 type waitingRequest struct {
-	ID     string    `json:"id"`
-	Reason string    `json:"reason"`
-	Since  crud.Time `json:"since"`
+	ID           string    `json:"id"`
+	Reason       string    `json:"reason"`
+	Since        crud.Time `json:"since"`
+	TaskID       string    `json:"task_id,omitempty"`
+	RunID        string    `json:"run_id,omitempty"`
+	ConfirmField string    `json:"confirm_field,omitempty"`
+	ConfirmLabel string    `json:"confirm_label,omitempty"`
+}
+
+// confirmOf is the one boolean property with `x-sb-widget: confirm` of a task's schema, and
+// its label (its title, else its name): empty when the schema has none or has any other
+// property (backend api/crud_agent_notify.py `confirm_of`).
+func confirmOf(schema []byte) (field, label string) {
+	var s struct {
+		Properties map[string]map[string]any `json:"properties"`
+	}
+	if json.Unmarshal(schema, &s) != nil || len(s.Properties) != 1 {
+		return "", ""
+	}
+	for name, prop := range s.Properties {
+		if prop["type"] != "boolean" || prop["x-sb-widget"] != "confirm" {
+			return "", ""
+		}
+		label, _ = prop["title"].(string)
+		if label == "" {
+			label = name
+		}
+		return name, label
+	}
+	return "", ""
 }
 
 // waiting is #6399: the flow grants waiting for a person (a run's and a trigger's standing
 // grant) requested within pushWindow, by id only, newest first, at most grantRequestsMax of
-// each (flows/store.py _requested_grants, flow_triggers/store.py _requested_grant_ids). A
+// each (flows/store.py _requested_grants, flow_triggers/store.py _requested_grant_ids), and
+// the open tasks opened with notify in the same window (#9889). A
 // standing grant's id carries its requested_at in whole epoch seconds, as the page's does.
 func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 	ctx := r.Context()
@@ -44,7 +75,7 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 		return nil, err
 	}
 	err = collect(runs, func(id string, at time.Time) {
-		requests = append(requests, waitingRequest{"run-grant:" + id, "grant", crud.Time(at)})
+		requests = append(requests, waitingRequest{ID: "run-grant:" + id, Reason: "grant", Since: crud.Time(at)})
 	})
 	if err != nil {
 		return nil, err
@@ -58,8 +89,34 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 	err = collect(standing, func(id string, at time.Time) {
 		epoch := at.Unix() // floored, as Math.floor(Date.parse(at) / 1000)
 		requests = append(requests, waitingRequest{
-			"trigger-grant:" + id + ":" + strconv.FormatInt(epoch, 10), "grant", crud.Time(at)})
+			ID: "trigger-grant:" + id + ":" + strconv.FormatInt(epoch, 10), Reason: "grant", Since: crud.Time(at)})
 	})
+	if err != nil {
+		return nil, err
+	}
+	// #9889: the open tasks a flow opened with notify, under the id the page's Needs you gives them.
+	// A flow's task has a run_id (the table's CHECK); another source's has none, so it is left out.
+	tasks, err := s.Pool.Query(ctx, `SELECT id, run_id, schema, created_at FROM tasks
+		WHERE state = 'open' AND notify AND source = 'flow' AND created_at > $1
+		ORDER BY created_at DESC, id DESC LIMIT $2`, newerThan, grantRequestsMax)
+	if err != nil {
+		return nil, err
+	}
+	err = func() error {
+		defer tasks.Close()
+		for tasks.Next() {
+			var id, run string
+			var schema []byte
+			var at time.Time
+			if err := tasks.Scan(&id, &run, &schema, &at); err != nil {
+				return err
+			}
+			field, label := confirmOf(schema)
+			requests = append(requests, waitingRequest{ID: "task:" + id, Reason: "task", Since: crud.Time(at),
+				TaskID: id, RunID: run, ConfirmField: field, ConfirmLabel: label})
+		}
+		return tasks.Err()
+	}()
 	if err != nil {
 		return nil, err
 	}

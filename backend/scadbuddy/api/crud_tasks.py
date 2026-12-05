@@ -33,16 +33,19 @@ from scadbuddy.tasks.models import (
     json_fits,
 )
 from scadbuddy.tasks.store import (
+    BlockEndedError,
     RunBehindError,
     RunEndedError,
     RunNotFoundError,
     TaskNotOpenError,
+    UnknownPrinterError,
 )
 
 #: `crud/tasks.py` repeats these.
 RUN_NOT_FOUND = "run-not-found"
 RUN_ENDED = "run-ended"
 RUN_BEHIND = "run-behind"
+BLOCK_ENDED = "block-ended"
 TASK_NOT_FOUND = "task-not-found"
 NOT_OPEN = "task-not-open"
 #: Matched whole (`fullmatch`: a trailing newline fails).
@@ -147,6 +150,14 @@ def open_task(body: OpenWrite, tasks: TasksDep) -> Task:
         raise ApiError(status.HTTP_404_NOT_FOUND, "No such run.", reason=RUN_NOT_FOUND) from None
     except RunEndedError:
         raise ApiError(status.HTTP_409_CONFLICT, "The run has ended.", reason=RUN_ENDED) from None
+    except BlockEndedError:
+        raise ApiError(
+            status.HTTP_409_CONFLICT, "The print block has ended.", reason=BLOCK_ENDED
+        ) from None
+    except UnknownPrinterError as error:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, str(error), reason="unknown-printer"
+        ) from None
 
 
 @router.post("/tasks/{task_id}/close", name="crud_projects_close_task")

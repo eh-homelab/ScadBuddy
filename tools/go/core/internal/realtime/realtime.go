@@ -992,6 +992,7 @@ var topicPattern = regexp.MustCompile(`^(?:` + strings.Join([]string{
 	`model:(builtin:)?[a-z0-9][a-z0-9-]{0,99}`,
 	`print:[0-9a-f]{32}`,
 	`print:library:[1-9][0-9]{0,17}`,
+	`print-run:[0-9a-f]{32}`,
 	`preview-slice:(?:bambuddy|native):[1-9][0-9]{0,17}`,
 	`workflow-run:` + uuidText,
 	`printer:` + uuidText,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { REQUEST_TTL_MS } from '../src/bridge/pairings.js'
-import { type AttentionNotice, attentionMessage, NotificationDispatcher, noticeTitle, WAITING_POLL_LEASE, WAITING_POLL_LEASE_S, WAITING_PUSH_WINDOW_MS } from '../src/notify/dispatcher.js'
+import { type AttentionNotice, attentionMessage, NotificationDispatcher, noticeTitle, pushPayload, WAITING_POLL_LEASE, WAITING_POLL_LEASE_S, WAITING_PUSH_WINDOW_MS } from '../src/notify/dispatcher.js'
 import { type PushRepo, type PushSubscriptionRow, SENT_KEEP_DAYS } from '../src/notify/pushStore.js'
 import { crudGrantRequests, crudPollLease, pairingRequests, waitingNotices } from '../src/notify/waiting.js'
 import type { Owner } from '../src/sessions/protocol.js'
@@ -176,5 +176,37 @@ describe('waiting requests by Web Push (#6399)', () => {
       body: 'Open ScadBuddy to decide it.',
       click: 'https://sb.example/activity#needs-you',
     })
+  })
+
+  it('pushes a notify task with its confirm action', async () => {
+    const fetch = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            requests: [
+              { id: 'task:k1', reason: 'task', since: new Date().toISOString(), task_id: 'k1', run_id: 'r 1', confirm_field: 'cleared', confirm_label: 'Plate is clear' },
+              { id: 'task:k2', reason: 'task', since: new Date().toISOString(), task_id: 'k2', run_id: 'r2' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json', 'x-scadbuddy-crud': '1' } },
+        ),
+      )
+    const read = crudGrantRequests({ baseUrl: 'http://api.test', fetch: fetch as typeof globalThis.fetch })
+    const [withConfirm, plain] = await read()
+    expect(pushPayload(withConfirm!)).toEqual({
+      request_id: 'task:k1',
+      session_id: null,
+      reason: 'task',
+      task_id: 'k1',
+      run_id: 'r 1',
+      confirm_field: 'cleared',
+      confirm_label: 'Plate is clear',
+    })
+    expect(pushPayload(plain!)).toEqual({ request_id: 'task:k2', session_id: null, reason: 'task', task_id: 'k2', run_id: 'r2' })
+    expect(attentionMessage(withConfirm!, 'https://sb.example')).toMatchObject({ title: 'A flow asks you', click: 'https://sb.example/workflows/runs/r%201' })
+    // A person's subscriptions get it, an agent's never.
+    const { store, claims } = recordingStore([sub('b1', owner('browser', 'browser')), sub('t1', owner('bearer', 'token:p1'))])
+    await dispatcher(store, [], read).pass()
+    expect(claims.sort()).toEqual(['task:k1 -> push:b1', 'task:k2 -> push:b1'])
   })
 })

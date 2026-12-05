@@ -15,7 +15,8 @@ import { listUnknownTrays } from '../../api/unknownTrays'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { setMockAwaitedTrays } from '../../mocks/features/filament'
 import { NeedsYouSection } from './NeedsYou'
-import { announceNeedsYou } from '../../mocks/realtime'
+import { announceNeedsYou, emitRealtime } from '../../mocks/realtime'
+import { addTask, BLOCK_TASK, NOTIFY_TASK, setTask } from '../../mocks/features/tasks'
 
 const items = () => screen.queryAllByTestId('needs-you-item')
 const item = (label: string) => {
@@ -39,6 +40,27 @@ describe('NeedsYouSection (#6399)', () => {
     await waitFor(() => expect(items()).toHaveLength(2))
     expect(screen.queryByRole('heading', { name: 'Unknown spool' })).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  // #9889 — a flow task opened with notify is a request; the others, and an ended one, are not.
+  it('lists an open notify task with a link that opens it, and drops it when its block ends', async () => {
+    addTask(NOTIFY_TASK)
+    addTask(BLOCK_TASK)
+    renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(4))
+    // The mocks' default ended task (`ENDED_TASK_ID`, "Clear the plate of Prusa") is never listed.
+    expect(screen.queryByText('Clear the plate of Prusa')).not.toBeInTheDocument()
+    const row = items().find((el) => el.textContent?.includes('Clear the plate of H2C'))!
+    expect(within(row).getByRole('heading', { name: 'Flow task' })).toBeInTheDocument()
+    expect(within(row).getByRole('link', { name: 'Open task' })).toHaveAttribute('href', '/workflows/runs/run-block')
+    setTask(BLOCK_TASK.id, { state: 'ended', ended_reason: 'block_ended' })
+    emitRealtime('task.changed', ['tasks'], { task_id: BLOCK_TASK.id })
+    await waitFor(() => expect(items()).toHaveLength(3))
+    expect(screen.queryByText('Clear the plate of H2C')).not.toBeInTheDocument()
   })
 
   it('shows an unknown spool and opens its dialog', async () => {

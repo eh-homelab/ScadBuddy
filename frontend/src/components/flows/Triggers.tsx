@@ -50,6 +50,8 @@ const EVENT_TEXT: Record<string, string> = {
   'print.failed': 'When a print fails',
   'order.changed': "When an order's status changes",
   'order_item.changed': "When a line item's status changes",
+  'print.blocked': 'When a print is blocked',
+  'print.unblocked': 'When a print is unblocked',
 }
 
 /** The statuses an order event's `match` may list (#4252, orders spec §7.1). */
@@ -75,19 +77,45 @@ const ITEM_STATUSES = [
   'cancelled',
 ] as const satisfies readonly OrderItem['status'][]
 const isOrderEvent = (kind: string) => kind === 'order.changed' || kind === 'order_item.changed'
+const isBlockEvent = (kind: string) => kind === 'print.blocked' || kind === 'print.unblocked'
 const statusText = (status: string) => status.replace('_', ' ')
 
-function subjectText(subject: EventTiming['subject']): string {
+/** Why a print waits (#9889, backend `BlockReason`): the editor's choice, and a row's short form. */
+const BLOCK_REASONS = [
+  { reason: 'plate_clear', choice: 'The plate to be cleared', short: 'plate to clear' },
+  { reason: 'spools', choice: 'Spools to be loaded', short: 'spools to load' },
+  { reason: 'trays', choice: 'The trays to be read', short: 'trays to read' },
+  { reason: 'printer_busy', choice: 'The printer to be free', short: 'printer busy' },
+  { reason: 'other', choice: 'Something else', short: 'something else' },
+] as const
+const reasonText = (reason: string) => BLOCK_REASONS.find((r) => r.reason === reason)?.short ?? reason
+/** The editor's "any printer": a Select item needs a value that is not empty. */
+const ANY_PRINTER = 'any'
+
+/** Registry printers' names by id, for the rows of triggers narrowed to one. */
+type PrinterNames = ReadonlyMap<string, string>
+
+function subjectText(subject: EventTiming['subject'], printers: PrinterNames): string {
   if (!subject?.id) return ''
-  return subject.kind === 'template' ? ` (${subject.id})` : ` (${subject.kind.replace('_', ' ')} ${subject.id})`
+  if (subject.kind === 'template') return ` (${subject.id})`
+  if (subject.kind === 'printer') return ` (${printers.get(subject.id) ?? 'one printer'})`
+  return ` (${subject.kind.replace('_', ' ')} ${subject.id})`
 }
 
 /** A trigger's timing, as one phrase. */
-function triggerText(trigger: Pick<FlowTrigger, 'kind' | 'schedule' | 'event'>): string {
+function triggerText(
+  trigger: Pick<FlowTrigger, 'kind' | 'schedule' | 'event'>,
+  printers: PrinterNames = new Map(),
+): string {
   if (trigger.kind === 'event' && trigger.event) {
     const statuses = trigger.event.match?.status
-    const match = statuses?.length ? `: ${statuses.map(statusText).join(', ')}` : ''
-    return `${EVENT_TEXT[trigger.event.kind] ?? trigger.event.kind}${subjectText(trigger.event.subject)}${match}`
+    const reasons = trigger.event.match?.reason
+    const match = statuses?.length
+      ? `: ${statuses.map(statusText).join(', ')}`
+      : reasons?.length
+        ? `: ${reasons.map(reasonText).join(', ')}`
+        : ''
+    return `${EVENT_TEXT[trigger.event.kind] ?? trigger.event.kind}${subjectText(trigger.event.subject, printers)}${match}`
   }
   const schedule = trigger.schedule
   if (!schedule) return 'Schedule'
@@ -122,11 +150,15 @@ export function TriggerList({
   onChanged: () => void
   compact?: boolean
 }) {
+  // Printers' names only when a row names a printer (#9889); unread, the row says "one printer".
+  const named = triggers.some((t) => t.event?.subject?.kind === 'printer' && t.event.subject.id)
+  const printers = useAsync(async () => (named ? await api.listPrinters() : []), [named])
+  const names: PrinterNames = new Map((printers.data ?? []).map((p) => [p.id, p.name]))
   if (triggers.length === 0) return compact ? null : <p className="text-[12.5px] text-muted-foreground">No triggers.</p>
   return (
     <ul aria-label="Triggers" className="flex flex-col gap-2">
       {triggers.map((trigger) => (
-        <TriggerRow key={trigger.id} trigger={trigger} onChanged={onChanged} compact={compact} />
+        <TriggerRow key={trigger.id} trigger={trigger} onChanged={onChanged} compact={compact} printers={names} />
       ))}
     </ul>
   )
@@ -134,7 +166,17 @@ export function TriggerList({
 
 type Dialogs = 'attach' | 'approve' | 'delete' | 'revoke' | null
 
-function TriggerRow({ trigger, onChanged, compact }: { trigger: FlowTrigger; onChanged: () => void; compact: boolean }) {
+function TriggerRow({
+  trigger,
+  onChanged,
+  compact,
+  printers,
+}: {
+  trigger: FlowTrigger
+  onChanged: () => void
+  compact: boolean
+  printers: PrinterNames
+}) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [open, setOpen] = useState<Dialogs>(null)
@@ -171,10 +213,10 @@ function TriggerRow({ trigger, onChanged, compact }: { trigger: FlowTrigger; onC
   }
 
   return (
-    <li data-trigger={trigger.id} aria-label={`Trigger ${triggerText(trigger)}`}>
+    <li data-trigger={trigger.id} aria-label={`Trigger ${triggerText(trigger, printers)}`}>
       <Card size="sm" className="gap-1 px-3 text-[12.5px]">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-[13px] font-medium">{triggerText(trigger)}</span>
+          <span className="text-[13px] font-medium">{triggerText(trigger, printers)}</span>
           {trigger.version != null && <span className="text-muted-foreground">runs v{trigger.version}</span>}
           {trigger.paused && (
             <Badge variant="secondary">Paused{trigger.paused_reason ? `: ${trigger.paused_reason}` : ''}</Badge>
@@ -304,7 +346,7 @@ function TriggerRow({ trigger, onChanged, compact }: { trigger: FlowTrigger; onC
             <DialogHeader>
               <DialogTitle>{open === 'attach' ? 'Attach a standing grant' : 'Review the standing grant'}</DialogTitle>
               <DialogDescription>
-                What each run of “{triggerText(trigger)}” may do without asking you, spent across all its runs. At most 30
+                What each run of “{triggerText(trigger, printers)}” may do without asking you, spent across all its runs. At most 30
                 days.
               </DialogDescription>
             </DialogHeader>
@@ -405,11 +447,29 @@ function NewTrigger({
   const [slug, setSlug] = useState('')
   const [subjectKind, setSubjectKind] = useState<'order' | 'order_item'>('order')
   const [statuses, setStatuses] = useState<string[]>([])
+  const [printer, setPrinter] = useState(ANY_PRINTER)
+  // What a block event is narrowed to (#9889): one printer, or one model's prints.
+  const [blockBy, setBlockBy] = useState<'printer' | 'template'>('printer')
+  const [reasons, setReasons] = useState<string[]>([])
+  const blockEvent = isBlockEvent(event)
+  const printers = useAsync(async () => (blockEvent ? await api.listPrinters() : []), [blockEvent])
   const [skip, setSkip] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
 
   function eventTiming(): EventTiming {
+    if (blockEvent) {
+      const model = slug.trim()
+      const subject =
+        blockBy === 'printer'
+          ? printer !== ANY_PRINTER && { kind: 'printer' as const, id: printer }
+          : model !== '' && { kind: 'template' as const, id: model }
+      return {
+        kind: event as EventKind,
+        ...(subject ? { subject } : {}),
+        ...(reasons.length ? { match: { reason: reasons } } : {}),
+      }
+    }
     const subjectId = slug.trim()
     const kindOf = !isOrderEvent(event) ? 'template' : event === 'order.changed' ? 'order' : subjectKind
     return {
@@ -428,6 +488,7 @@ function NewTrigger({
     if (subjectOf(next, subjectKind) !== subjectOf(event, subjectKind)) setSlug('')
     setEvent(next)
     setStatuses([])
+    setReasons([])
   }
 
   function chooseSubjectKind(next: 'order' | 'order_item') {
@@ -543,9 +604,51 @@ function NewTrigger({
                     <SelectItem value="print.failed">A print fails</SelectItem>
                     <SelectItem value="order.changed">An order's status changes</SelectItem>
                     <SelectItem value="order_item.changed">A line item's status changes</SelectItem>
+                    <SelectItem value="print.blocked">A print is blocked</SelectItem>
+                    <SelectItem value="print.unblocked">A print is unblocked</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
+              {blockEvent && (
+                <>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor={id('block-subject')}>Narrow by</Label>
+                    <Select value={blockBy} onValueChange={(next) => setBlockBy(next as 'printer' | 'template')}>
+                      <SelectTrigger id={id('block-subject')} className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="printer">A printer</SelectItem>
+                        <SelectItem value="template">A model</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {blockBy === 'printer' && (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor={id('printer')}>Printer</Label>
+                      <Select value={printer} onValueChange={setPrinter}>
+                        <SelectTrigger id={id('printer')} className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={ANY_PRINTER}>Any printer</SelectItem>
+                          {(printers.data ?? []).map((p) => (
+                            <SelectItem key={p.id} value={p.id}>
+                              {p.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      {printers.error && (
+                        <p role="alert" className="text-[12.5px] text-destructive">
+                          The printers could not be read: {printers.error.message}
+                        </p>
+                    )}
+                  </div>
+                  )}
+
+                </>
+              )}
               {event === 'order_item.changed' && (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={id('subject-kind')}>Narrow by</Label>
@@ -560,16 +663,37 @@ function NewTrigger({
                   </Select>
                 </div>
               )}
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor={id('slug')}>
-                  {!isOrderEvent(event)
-                    ? 'Only for model (optional)'
-                    : event === 'order.changed' || subjectKind === 'order'
-                      ? 'Only for order id (optional)'
-                      : 'Only for item id (optional)'}
-                </Label>
-                <Input id={id('slug')} value={slug} onChange={(e) => setSlug(e.target.value)} />
-              </div>
+              {(!blockEvent || blockBy === 'template') && (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={id('slug')}>
+                    {!isOrderEvent(event)
+                      ? 'Only for model (optional)'
+                      : event === 'order.changed' || subjectKind === 'order'
+                        ? 'Only for order id (optional)'
+                        : 'Only for item id (optional)'}
+                  </Label>
+                  <Input id={id('slug')} value={slug} onChange={(e) => setSlug(e.target.value)} />
+                </div>
+              )}
+              {blockEvent && (
+                <fieldset className="flex flex-col gap-1.5">
+                  <legend className="mb-1.5 text-[13px] font-medium">Only when the print waits for (optional)</legend>
+                  <div className="flex flex-wrap gap-x-4 gap-y-2">
+                    {BLOCK_REASONS.map(({ reason, choice }) => (
+                      <div key={reason} className="flex items-center gap-2">
+                        <Checkbox
+                          id={id(`reason-${reason}`)}
+                          checked={reasons.includes(reason)}
+                          onCheckedChange={(next) =>
+                            setReasons((now) => (next === true ? [...now, reason] : now.filter((r) => r !== reason)))
+                          }
+                        />
+                        <Label htmlFor={id(`reason-${reason}`)}>{choice}</Label>
+                      </div>
+                    ))}
+                  </div>
+                </fieldset>
+              )}
               {isOrderEvent(event) && (
                 <fieldset className="flex flex-col gap-1.5">
                   <legend className="mb-1.5 text-[13px] font-medium">Only when the status becomes (optional)</legend>

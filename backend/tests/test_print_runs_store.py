@@ -24,11 +24,11 @@ from scadbuddy.bambuddy.runs import (
     PrintRunStore,
 )
 from scadbuddy.bambuddy.subject import PrintSubject
-from scadbuddy.core.events import Event, PrintRunEvent
+from scadbuddy.core.events import Event, PrintBlocked, PrintRunEvent, PrintUnblocked
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.models import Material, SpoolCreate
 from scadbuddy.filament.spools import FilamentSpoolStore
-from scadbuddy.printers.lan_models import AwaitedSpool, LanQueued, LanStarted, LanStopped
+from scadbuddy.printers.lan_models import AwaitedSpool, Block, LanQueued, LanStarted, LanStopped
 from scadbuddy.printers.models import PrinterCreate
 from scadbuddy.printers.progress import live_place, with_live_place
 from scadbuddy.printers.store import PrinterStore
@@ -142,6 +142,186 @@ async def test_update_result_rewrites_only_a_succeeded_run(
     assert (await store.update_result(failed.id, "demo", later)).result is None
     with pytest.raises(LookupError):
         await store.update_result("nope", "demo", later)
+
+
+WAITING = RESULT.model_copy(update={"path": "native", "lan_waiting": [1]})
+
+
+def _block(n: int, *, ended: bool = False, how: str | None = None) -> Block:
+    return Block(
+        block_id=f"r1:{n}",
+        reason="plate_clear",
+        detail="Clear the plate.",
+        waiting=1,
+        since=_AT,
+        ended_at=_AT + timedelta(minutes=n) if ended else None,
+        how=cast(Any, how or ("answered" if ended else None)),
+    )
+
+
+def _block_events(events: Events) -> list[tuple[str, str, str]]:
+    return [
+        (e.kind, e.run_id, e.block_id)
+        for e in events.published
+        if isinstance(e, PrintBlocked | PrintUnblocked)
+    ]
+
+
+async def _waiting_run(store: PrintRunStore) -> PrintRun:
+    run = await accept(store)
+    await store.succeed(run.id, "demo", WAITING)
+    return run
+
+
+async def test_a_new_block_publishes_print_blocked(store: PrintRunStore, events: Events) -> None:
+    """#9889: a block new in the result is announced in the write that records it, beside
+    its ``print.run``."""
+    run = await _waiting_run(store)
+    await store.update_result(run.id, "demo", WAITING.model_copy(update={"blocks": [_block(1)]}))
+    assert _block_events(events) == [("print.blocked", "r1", "r1:1")]
+    assert isinstance(events.published[-1], PrintRunEvent)
+    assert await store.block("r1", "r1:1") == _block(1)
+    assert await store.block("r1", "r1:2") is None
+    assert await store.block("nope", "r1:1") is None
+
+
+async def test_an_ended_block_publishes_print_unblocked(
+    store: PrintRunStore, events: Events
+) -> None:
+    """A block whose ``ended_at`` became set is ``print.unblocked``; a block new and ended in
+    one write is both, blocked first."""
+    run = await _waiting_run(store)
+    await store.update_result(run.id, "demo", WAITING.model_copy(update={"blocks": [_block(1)]}))
+    ended = [_block(1, ended=True), _block(2, ended=True)]
+    await store.update_result(run.id, "demo", WAITING.model_copy(update={"blocks": ended}))
+    assert _block_events(events) == [
+        ("print.blocked", "r1", "r1:1"),
+        ("print.unblocked", "r1", "r1:1"),
+        ("print.blocked", "r1", "r1:2"),
+        ("print.unblocked", "r1", "r1:2"),
+    ]
+
+
+async def test_an_unchanged_result_publishes_no_block_event(
+    store: PrintRunStore, events: Events
+) -> None:
+    """The same blocks written again (a retried activity), or a write that changes another
+    field and leaves the blocks as they were, announces no block."""
+    run = await _waiting_run(store)
+    blocked = WAITING.model_copy(update={"blocks": [_block(1)]})
+    await store.update_result(run.id, "demo", blocked)
+    await store.update_result(run.id, "demo", blocked)
+    await store.update_result(run.id, "demo", blocked.model_copy(update={"lan_waiting": [1, 2]}))
+    assert _block_events(events) == [("print.blocked", "r1", "r1:1")]
+
+
+async def test_a_swept_run_ends_its_open_block(store: PrintRunStore, events: Events) -> None:
+    """A stop recorded outside the sequence (`record_lan_stopped`) ends the open block
+    ``stopped`` and announces it; an ended block stays as it was."""
+    run = await _waiting_run(store)
+    blocks = [_block(1, ended=True), _block(2)]
+    await store.update_result(run.id, "demo", WAITING.model_copy(update={"blocks": blocks}))
+    events.published.clear()
+
+    stopped = await store.record_lan_stopped(
+        run.id, LanStopped(stage="cancelled", message="Stopped.")
+    )
+
+    assert stopped is not None and stopped.result is not None
+    first, second = stopped.result.blocks
+    assert first == _block(1, ended=True)
+    assert second.how == "stopped" and second.ended_at is not None
+    assert _block_events(events) == [("print.unblocked", "r1", "r1:2")]
+    assert isinstance(events.published[-1], PrintRunEvent)
+
+    # The sequence's own late write ends the same block another way: it ended already.
+    late = stopped.result.model_copy(update={"blocks": [first, _block(2, ended=True, how="other")]})
+    events.published.clear()
+    await store.update_result(run.id, "demo", late)
+    assert _block_events(events) == []
+
+
+async def test_a_stop_ends_an_open_block_with_nothing_left_to_start(
+    store: PrintRunStore, events: Events
+) -> None:
+    """A run whose prints all started but whose block is still open has it ended
+    ``stopped`` by a stop; nothing waits, so no stop is recorded on the run."""
+    run = await accept(store)
+    await store.succeed(run.id, "demo", RESULT.model_copy(update={"path": "native"}))
+    open_block = RESULT.model_copy(update={"path": "native", "blocks": [_block(1)]})
+    await store.update_result(run.id, "demo", open_block)
+    events.published.clear()
+
+    stopped = await store.record_lan_stopped(
+        run.id, LanStopped(stage="cancelled", message="Stopped.")
+    )
+
+    assert stopped is not None and stopped.result is not None
+    (block,) = stopped.result.blocks
+    assert block.how == "stopped" and block.ended_at is not None
+    assert stopped.result.lan_stopped is None
+    assert _block_events(events) == [("print.unblocked", "r1", "r1:1")]
+
+
+async def test_a_clear_said_ends_the_open_plate_clear_block_at_once(
+    store: PrintRunStore, events: Events
+) -> None:
+    """#9889 (I1): a clear said from the Prints page, the assistant or another flow ends
+    the open ``plate_clear`` block ``answered`` and publishes ``print.unblocked`` in its
+    own write, before any next start. The sequence's later record of that block, ended at
+    its own time, keeps the first end and publishes nothing; a resend of the record from
+    before the clear does not open it again."""
+    run = await _waiting_run(store)
+    awaiting = WAITING.model_copy(update={"lan_awaiting_clear": True, "blocks": [_block(1)]})
+    await store.update_result(run.id, "demo", awaiting)
+    events.published.clear()
+
+    said = await store.record_clear_said(run.id, 0)
+
+    assert said is not None and said.result is not None
+    (block,) = said.result.blocks
+    assert block.how == "answered" and block.ended_at is not None
+    assert said.result.open_block() is None
+    assert _block_events(events) == [("print.unblocked", "r1", "r1:1")]
+    assert isinstance(events.published[-1], PrintRunEvent)
+
+    events.published.clear()
+    later = said.result.model_copy(
+        update={"lan_clear_said": False, "blocks": [_block(1, ended=True)]}
+    )
+    recorded = await store.update_result(run.id, "demo", later)
+    assert recorded.result is not None and recorded.result.blocks == [block]
+    resent = await store.update_result(run.id, "demo", awaiting)
+    assert resent.result is not None and resent.result.blocks == [block]
+    assert _block_events(events) == []
+
+
+async def test_a_clear_said_leaves_a_block_of_another_reason_open(
+    store: PrintRunStore, events: Events
+) -> None:
+    """Only a ``plate_clear`` block ends with a clear."""
+    run = await _waiting_run(store)
+    busy = _block(1).model_copy(update={"reason": "printer_busy"})
+    awaiting = WAITING.model_copy(update={"lan_awaiting_clear": True, "blocks": [busy]})
+    await store.update_result(run.id, "demo", awaiting)
+    events.published.clear()
+
+    said = await store.record_clear_said(run.id, 0)
+
+    assert said is not None and said.result is not None
+    assert said.result.blocks == [busy]
+    assert _block_events(events) == []
+
+
+async def test_a_first_write_that_holds_a_block_publishes_print_blocked(
+    store: PrintRunStore, events: Events
+) -> None:
+    """Every writer of a result announces its blocks: a run that succeeds already
+    holding an open block publishes ``print.blocked`` with its ``print.run``."""
+    run = await accept(store)
+    await store.succeed(run.id, "demo", WAITING.model_copy(update={"blocks": [_block(1)]}))
+    assert _block_events(events) == [("print.blocked", "r1", "r1:1")]
+    assert isinstance(events.published[-1], PrintRunEvent)
 
 
 async def test_lan_waiting_reads_each_printers_oldest_run_with_prints_to_start(

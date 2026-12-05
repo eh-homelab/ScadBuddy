@@ -396,7 +396,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `expects_entries`; no I/O, a workflow imports it), `answer_check.py` (the scan, photo, file
   and library file fields of an answer, which need the database), `store.py`
   (`TaskStore`, the table `tasks`), `component.py` (`TASKS`, `TasksDep`). Routes
-  `api/tasks.py`: `GET /tasks` (`TaskQuestion`s, by `state`, `place`, `code` and `assignee=me`; a task keeps its
+  `api/tasks.py`: `GET /tasks` (`TaskQuestion`s, by `state`, `place`, `code`, `assignee=me` and `notify`; a task keeps its
   scan fields' `expects` and its `assignee`), `GET /tasks/{id}` and `POST /tasks/{id}/answer`
   (a person, or an agent that `flow_answerers` or the run's grant admits, `api/flows.py` `answerer` and `admit`;
   the answer sealed into the operation). The projects
@@ -411,6 +411,15 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   it for the agent, and `api/tasks.py` `_answer_pending` keeps a person's answer on it
   (`TaskStore.answer_pending`) for the agent's respond path; `docs/features/flows.md`, "The
   assistant's entries".
+  A task may name a print block (`block_id`, #9889) and be a notice (`notify`), behind
+  `flow_tools.PROMPT_BLOCK_PATCH`. `tasks/block_end.py` ends it as `ended` (with
+  `ended_reason`) when the block ends: the API hears `print.unblocked` beside the trigger
+  listener (`main._flow_triggers`), marks the task, then resolves its call with
+  `BLOCK_ENDED_ERROR`, which `prompt` raises as `BlockEnded` (a script sees an `Exception`
+  whose message starts with `flow_tools.BLOCK_ENDED_PREFIX`); the listener's start and each
+  `bus.resync` sweep the ends it missed, and so does the housekeeping sweep
+  `BLOCK_TASKS_SWEEP` on both Schedules, which also resolves a call an end could not. `TaskStore.open` refuses a block that has ended (`BlockEndedError`), reading
+  the print run's row `FOR SHARE`.
 - `backend/scadbuddy/agent_data/` — the agent's settings, Claude credentials and payload data
   keys behind the CRUD service (#5299 step 4, D5; #5342), for `api/crud_agent_secrets.py`
   (class `crud.agent`, areas `settings`, `credentials`, `payload-keys`): `credentials.py` is
@@ -668,13 +677,21 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   a hold or a release fires nothing, a return to a status fires again, and a change before
   the trigger's `live_since` (made, its event last edited, or last resumed) or already fired is
   skipped. An item
-  attempt recorded with no status change fires nothing. `EventTiming.subject` `{kind: template|order|order_item, id?}` (a stored
-  or sent `slug` reads as a template subject; no migration) and `match` (`status` only,
-  values checked against `OrderStatus`/`ItemStatus`), both applied in
+  attempt recorded with no status change fires nothing. `EventTiming.subject` `{kind: template|order|order_item|printer, id?}` (a stored
+  or sent `slug` reads as a template subject; no migration) and `match` (the fields and
+  values `models.py` `MATCHABLE` lists per kind), both applied in
   `TriggerStore.event_triggers` before a fire starts; an order fire's `customer_id` is
   read from the order's row (`order_facts`), and an item event for an item gone since
   fires nothing. `trigger()` returns `OrderChanged` /
   `OrderItemChanged`.
+  Print blocks (#9889, spec `docs/superpowers/specs/2026-12-05-queue-blocked-flows-design.md`):
+  `print.blocked` and `print.unblocked` fire once per block (key `block:<block id>`,
+  `events.py` `_block_fires`), their facts read from the run's record of the block
+  (`TriggerStore.print_block`: `PrintRunStore.block`, the run's printer and its name, and
+  the run's own `print_runs.slug`); subjects `printer` and `template`,
+  `match` on `reason`. A `print.blocked` fire whose block has ended is skipped "block ended"
+  in `fire.py` `_decide`, before `admit`, so it takes none of the hourly cap. `trigger()`
+  returns `PrintBlocked` / `PrintUnblocked`.
 - `backend/scadbuddy/operations/` — the `operations` record (`store.py`, the table
   `operations`), `kinds.py` (`OperationKind`: a kind's check, its effect, its
   attempts, and its queue) and `component.py` (`OPERATIONS`, `OperationsDep`). A

@@ -5,15 +5,17 @@ reads neither."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import cast
 
 import pytest
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.bambuddy.options import PrintOptions
-from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan
+from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan, PrintRunResult
 from scadbuddy.bambuddy.runs import PrintRunError
 from scadbuddy.library.settings_store import PrintSettings, SettingsReader, StoredSettings
+from scadbuddy.printers.lan_models import Block
 from scadbuddy.workflows.print_activities import plate_clear_of
 from scadbuddy.workflows.print_models import LAN_REFUSED, NOTHING_SENT
 from scadbuddy.workflows.printing import _ClearTimeoutError, _lan_failed
@@ -117,3 +119,27 @@ def test_the_print_workers_loaded_settings_answer_without_a_second_read() -> Non
 def test_the_print_worker_queues_when_busy_by_default() -> None:
     """#6871 ruling 5: on by default."""
     assert PrintSettings().lan_queue_when_busy
+
+
+def test_a_result_without_blocks_reads_as_none_open() -> None:
+    assert PrintRunResult(library_file_id=1, copies=1).open_block() is None
+    stored = PrintRunResult.model_validate_json('{"library_file_id": 1, "copies": 1}')
+    assert stored.blocks == []
+
+
+def test_the_open_block_is_the_last_unended_one() -> None:
+    first = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+    ended = Block(
+        block_id="r:1",
+        reason="plate_clear",
+        detail="plate",
+        waiting=1,
+        since=first,
+        ended_at=first,
+        how="answered",
+    )
+    open_ = Block(block_id="r:2", reason="spools", detail="spools", waiting=1, since=first)
+    result = PrintRunResult(library_file_id=1, copies=1, blocks=[ended, open_])
+    block = result.open_block()
+    assert block is not None
+    assert block.block_id == "r:2"

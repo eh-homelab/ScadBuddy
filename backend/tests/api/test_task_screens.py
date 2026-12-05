@@ -89,6 +89,28 @@ def test_list_by_assignee(client: TestClient, rows: Rows) -> None:
     assert client.get(f"/api/v1/tasks/{mine}").json()["assignee"] == "browser"
 
 
+def test_list_by_notify(client: TestClient, rows: Rows) -> None:
+    """#9889: a flow's notices, the tasks it opened with `notify`."""
+    run_id, _ = parked(client)
+    notice = add(rows, run_id, box_schema())
+    other = add(rows, run_id, box_schema())
+    rows.conn.execute("UPDATE tasks SET notify = true WHERE id = %s", (notice,))
+    assert listed(client, "notify=true&state=open") == [notice]
+    assert listed(client, "notify=false") == [other]
+    rows.conn.execute(
+        "UPDATE tasks SET state = 'ended', ended_reason = 'The print was stopped' WHERE id = %s",
+        (notice,),
+    )
+    assert listed(client, "notify=true&state=open") == []
+    assert listed(client, "state=ended") == [notice]
+    shown = client.get(f"/api/v1/tasks/{notice}").json()
+    assert (shown["state"], shown["notify"], shown["ended_reason"]) == (
+        "ended",
+        True,
+        "The print was stopped",
+    )
+
+
 def test_scan_answer_checked(client: TestClient, rows: Rows, harness: Harness) -> None:
     run_id, call_id = parked(client)
     add(rows, run_id, box_schema(kinds=["location"]), task_id=call_id)

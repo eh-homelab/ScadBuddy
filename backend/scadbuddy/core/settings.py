@@ -172,6 +172,9 @@ class Settings(BaseSettings):
     # SCADBUDDY_INVOICE_IMPORT_FLOW: register the built-in `invoice-import` flow at start,
     # as `orders_builtin_flow` does for its flow (#8774).
     invoice_import_flow: bool = True
+    # SCADBUDDY_PLATE_CLEAR_FLOW: register the built-in `plate-clear` flow at start, as
+    # `orders_builtin_flow` does for its flow (#9889).
+    plate_clear_flow: bool = True
     # SCADBUDDY_STOREFRONT_WARM_PRICES: publish renders a listing's default variant and
     # starts its storefront slice price, and Prepare colours starts each prepared
     # variant's, before a visitor asks (#6922).
@@ -1164,6 +1167,11 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
         "invoice_import_flow": (
             "Whether the API registers the built-in invoice-import flow at its start"
             " (#8774); the deployment's choice, read once, and nothing a running server"
+            " can undo."
+        ),
+        "plate_clear_flow": (
+            "Whether the API registers the built-in plate-clear flow at its start"
+            " (#9889); the deployment's choice, read once, and nothing a running server"
             " can undo."
         ),
         "storefront_warm_prices": (
