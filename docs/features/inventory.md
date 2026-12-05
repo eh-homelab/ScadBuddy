@@ -367,20 +367,22 @@ units received plus the units owed, and receives `received_units` only. Later, `
 …/invoices/{invoice_id}/lines/{line_id}/receive-owed` (agent tool `invoice_receive_owed`) or the
 flow's owed mode receives units at that cost. It refuses more than the line owes (409
 `more_than_owed`). The lines editor has a "Units owed" field. An expense line owes none.
-Owed units with no tag, such as a back-ordered part, have no action on the page: the
-assistant tool `invoice_receive_owed` receives them, with the person's approval.
+The page's "Receive by RFID" does not receive owed units that have no tag, such as a
+back-ordered part: the assistant tool `invoice_receive_owed` receives them, with the
+person's approval.
 
 **The end.** In a receive run, the run's `result_value` carries `bound`, `unbound`,
 `label_spool_ids`, `owed`, `scan` and `counted` (null in draft mode). In owed mode,
 `counted` is the run's own `{matched, expected}` over the reads it used. `scan` is core's
-tally, which counts every read of the invoice, an earlier delivery's too. The page shows `counted` when it has it. The
-outcomes are `confirmed`, `received` and `left_as_draft`, each with an optional `reason`,
+tally, which counts every read of the invoice, an earlier delivery's too. The page shows
+`counted` when it has it. The outcomes are `confirmed`, `received` and `left_as_draft`, each with an optional `reason`,
 and `assistant` (reason `no_item_kind`). The page states these reasons: `nothing_came`,
 `not_confirmed`, `no_device`, `scan_stopped`, `scan_held`, `lines_unread`,
 `line_not_received` and `no_item_kind`. Core refuses a start while another run's scan is
 open on the invoice (409 `scan_held`), so two runs do not share a scan (core test
 `TestAnotherRunsStartIsScanHeld`). On a confirmed invoice, the page reads the run that
-`import_run_id` names and shows the stored end of a receive with its date. The lines table, not the stored end, says what is still owed.
+`import_run_id` names and shows the stored end of a receive with its date. The lines
+table, not the stored end, says what is still owed.
 
 **Labels.** The flow prints no label. The end links the spools it made to the Labels page,
 which keeps its remembered choices.
