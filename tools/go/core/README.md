@@ -309,7 +309,8 @@ a 404 `unknown-machine`, a session with no registry row a 404 `unknown-session`;
 that is not live is told nothing. Each target is continued at most once a minute: a workflow
 that told a session sleeps until a minute after its start, and a start while it runs (the id
 conflict policy is FAIL) is a 429 `continue-too-soon` that tells no one, with `retry_at` (the
-run's start plus a minute) and `Retry-After`. When that run closed before core read its start,
+run's start plus a minute, or the time of the answer when that is later: a run held open past
+its minute, or one that closed again before core's second read) and `Retry-After`. When that run closed before core read its start,
 or the read failed, core tries the start once more before it answers. A continue that told no session ends at once,
 so it holds the target for no time. Without Temporal the route answers 503
 `continue-unavailable`. Each continue writes the `ai_audit` row `fleet.continue-person`

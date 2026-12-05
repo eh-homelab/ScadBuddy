@@ -415,7 +415,7 @@ it('says when a target continued less than a minute ago can be sent again', asyn
   const { user } = renderPage(<FleetPage />)
   const list = await sessionList()
   const button = within(list).getByRole('button', { name: 'Continue session c8b24e1d' })
-  for (const expected of ['Sent to 1 session.', /^This session was sent the message less than a minute ago\. You can send it again at \d/]) {
+  for (const expected of ['Sent to 1 session.', /^This session was sent the message less than a minute ago, or that send is still going out\. You can send it again at \d/]) {
     await user.click(button)
     const dialog = await screen.findByRole('alertdialog')
     await user.click(within(dialog).getByRole('button', { name: 'Send' }))
@@ -444,13 +444,18 @@ it('offers Try again after a failed send, and sends again on it', async () => {
   expect(bodies).toHaveLength(2)
 })
 
+/** Makes the next continue time out at once. */
+function timeOutNextContinue() {
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementationOnce(() => AbortSignal.abort(new DOMException('timed out', 'TimeoutError')))
+  onTestFinished(() => timeout.mockRestore())
+}
+
 /**
  * Opens a session's continue, whose first try times out at once while the fleet refuses every
  * try as too soon (as it does while the first try's send runs), and sends the first try.
  */
 async function timedOutContinue() {
-  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementationOnce(() => AbortSignal.abort(new DOMException('timed out', 'TimeoutError')))
-  onTestFinished(() => timeout.mockRestore())
+  timeOutNextContinue()
   server.use(
     http.post('/fleet/api/continue', () =>
       HttpResponse.json({ status: 429, detail: 'too soon', retry_at: '2030-01-02T03:04:05.000Z' }, { status: 429, headers: { 'Content-Type': 'application/problem+json' } }),
@@ -470,22 +475,46 @@ it('says a send is already going out when a try after a timeout is refused as to
   await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
   // The 429 may be another tab's or person's send, so the text does not claim the person's own.
   expect((await within(dialog).findByRole('status', { name: 'Continue result' })).textContent).toMatch(
-    /^A send to this target is already going out, so this try was not sent\. It may be the try that timed out, or a send from another tab or person\. You can send another at \d/,
+    /^A send to this target is already going out, so this try was not sent\. It may be a try that timed out, or a send from another tab or person\. You can send another at \d/,
   )
   expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
   expect(within(dialog).getByRole('button', { name: 'Close' })).toBeInTheDocument()
 })
 
-it('says the changed message was not sent when the person edits it after a timeout', async () => {
+const OTHER_MESSAGE = 'A try that timed out had a different message, so the send that goes out may not have this one.'
+
+it('says the send may not have this message when the person edits it after a timeout', async () => {
   const { user, dialog } = await timedOutContinue()
   const message = within(dialog).getByRole('textbox', { name: 'Message' })
   await user.clear(message)
   await user.type(message, 'Check the build first.')
   await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
   const result = await within(dialog).findByRole('status', { name: 'Continue result' })
-  expect(result).toHaveTextContent(
-    'Your changed message was not sent. If the try that timed out goes out, it has the message from before your change.',
-  )
+  expect(result).toHaveTextContent(OTHER_MESSAGE)
+})
+
+it('compares the message with every try that timed out, not only the last', async () => {
+  const { user, dialog } = await timedOutContinue()
+  const message = within(dialog).getByRole('textbox', { name: 'Message' })
+  await user.clear(message)
+  await user.type(message, 'Check the build first.')
+  timeOutNextContinue()
+  await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('The fleet did not answer in time. The message may still go out.'))
+  await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+  // The last timed-out try had this message, but the first had the default, and either may go out.
+  const result = await within(dialog).findByRole('status', { name: 'Continue result' })
+  expect(result).toHaveTextContent(OTHER_MESSAGE)
+})
+
+it('says nothing about the message when every timed-out try had this one', async () => {
+  const { user, dialog } = await timedOutContinue()
+  timeOutNextContinue()
+  await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('The fleet did not answer in time. The message may still go out.'))
+  await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+  const result = await within(dialog).findByRole('status', { name: 'Continue result' })
+  expect(result).not.toHaveTextContent(OTHER_MESSAGE)
 })
 
 it('says when the fleet no longer knows the target', async () => {

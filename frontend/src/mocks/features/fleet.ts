@@ -365,7 +365,7 @@ export const handlers = [
     if (last !== undefined && Date.now() - last < CONTINUE_EVERY_MS) {
       const retryAt = last + CONTINUE_EVERY_MS
       return HttpResponse.json(
-        { status: 429, detail: 'this target was continued less than a minute ago', reason: 'continue-too-soon', retry_at: new Date(retryAt).toISOString() },
+        { status: 429, detail: "this target's last continue is still running or was less than a minute ago", reason: 'continue-too-soon', retry_at: new Date(retryAt).toISOString() },
         { status: 429, headers: { 'Content-Type': 'application/problem+json', 'Retry-After': String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))) } },
       )
     }
