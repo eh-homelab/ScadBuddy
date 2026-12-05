@@ -1,7 +1,17 @@
 import { z } from 'zod'
 import { ok } from './call.js'
 import { outputId, params, slug } from './common.js'
-import { nozzles, presetRef, primeTowerChoice, printOptions, sbPlanIds, slotChoice, tier } from './print.js'
+import {
+  nozzles,
+  presetRef,
+  primeTowerChoice,
+  printOptions,
+  processOverrides,
+  sbPlanIds,
+  slotChoice,
+  supportsChoice,
+  tier,
+} from './print.js'
 import { page, PAGED, pageInput } from './pagination.js'
 import { defineTool, json, type Tool } from './registry.js'
 
@@ -54,6 +64,14 @@ const request = {
     "The print's prime tower (#6721), as print_output takes it. Plate fit (SB4001) keeps room for a tower on a " +
       'file that states the tower off (an arrange with `prime_tower: {enabled: false}`) only when this turns it ' +
       'on, as the send does. Omit to leave the tower to the file.',
+  ),
+  supports: supportsChoice.describe(
+    "The print's supports (#1899), as print_output takes them. Overhangs (SB1003) are not reported when the " +
+      'print turns supports on. Omit to leave them to the template and the process preset.',
+  ),
+  process_overrides: processOverrides.describe(
+    "The print's Bambu Studio process settings (#2998), as print_output takes them. An `enable_support` here " +
+      'wins over `supports`, as the send does; plate fit (SB4001) also reads the tower keys.',
   ),
 }
 

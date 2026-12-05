@@ -30,7 +30,11 @@ from scadbuddy.bambuddy.filaments import (
 from scadbuddy.bambuddy.models import Printer, ProcessValue
 from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.prime_tower_choice import PrimeTowerChoice
-from scadbuddy.bambuddy.process_overrides import ProcessOverrides, normalised_overrides
+from scadbuddy.bambuddy.process_overrides import (
+    ProcessOverrides,
+    joined_text,
+    normalised_overrides,
+)
 from scadbuddy.bambuddy.resolver import TIERS, PrintChoices, printer_preset_name
 from scadbuddy.bambuddy.supports import SupportsChoice
 from scadbuddy.library.catalogue import PrintSequence
@@ -117,8 +121,8 @@ class AnalysisRequest(BaseModel):
         (``bambuddy/process_overrides.py``). ``None`` leaves it to the template and the
         process preset."""
         value = self.overrides().get("enable_support")
-        if isinstance(value, str):
-            return value.strip().lower() in {"1", "true"}
+        if value is not None:
+            return joined_text(value).strip().lower() in {"1", "true"}
         return None if self.supports is None else self.supports.enabled
 
     @model_validator(mode="after")
