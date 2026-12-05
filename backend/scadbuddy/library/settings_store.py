@@ -36,6 +36,7 @@ import json
 import logging
 import time
 import types
+import uuid
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -1825,15 +1826,21 @@ class SettingsStore:
         return str(row["id"])
 
     def _put_choices(
-        self, scope: str, choices: ModelPrintChoices, older_than: datetime | None = None
+        self,
+        scope: str,
+        choices: ModelPrintChoices,
+        older_than: datetime | None = None,
+        *,
+        held_printer: bool = False,
     ) -> bool:
         """Remember one options scope's choices (#1754); an empty ``choices`` forgets.
         Only the registry printer is stored (#5167): a ``printer_id`` sent with no
         ``printer`` is kept as the registry printer that links it, and as no printer
         when none does. With ``older_than``, only over a row last written no later than
         it, and the row is dated ``older_than`` (#9762): later batch steps' choices then
-        still write over an earlier step's, one saved at the same instant too. Whether
-        anything was written."""
+        still write over an earlier step's, one saved at the same instant too. With
+        ``held_printer``, the printer is kept only while its registry row exists
+        (:func:`_held_printer`). Whether anything was written."""
         if choices.printer is None and choices.printer_id is not None:
             try:
                 printer: str | None = self._linked_printer(choices.printer_id)
@@ -1841,7 +1848,13 @@ class SettingsStore:
                 printer = None
             choices = choices.model_copy(update={"printer": printer})
         stored = choices.model_copy(update={"printer_id": None})
-        with self._pool.connection() as conn:
+        with self._pool.connection() as conn, conn.transaction():
+            if (
+                held_printer
+                and stored.printer is not None
+                and not _held_printer(conn, stored.printer)
+            ):
+                stored = stored.model_copy(update={"printer": None})
             if stored == ModelPrintChoices():
                 deleted = conn.execute(
                     "DELETE FROM model_print_choices WHERE model_id = %s"
@@ -1969,11 +1982,19 @@ class SettingsStore:
             return ModelPrintChoices()
 
     def set_library_choices(
-        self, file_id: int, choices: ModelPrintChoices, *, older_than: datetime | None = None
+        self,
+        file_id: int,
+        choices: ModelPrintChoices,
+        *,
+        older_than: datetime | None = None,
+        held_printer: bool = False,
     ) -> ModelPrintChoices:
         """Remember one library file's choices; an empty ``choices`` forgets them. With
-        ``older_than``, only over choices remembered no later than it (#9762)."""
-        if self._put_choices(library_options_scope(file_id), choices, older_than):
+        ``older_than``, only over choices remembered no later than it (#9762). With
+        ``held_printer``, the printer only while the registry holds it (#9940)."""
+        if self._put_choices(
+            library_options_scope(file_id), choices, older_than, held_printer=held_printer
+        ):
             # The dialog's remembered choices, as for a model: no new section is needed.
             self._changed("model_choices")
         return self.library_choices(file_id)
@@ -2162,6 +2183,21 @@ def _put(conn: Connection[DictRow], name: str, value: object) -> None:
         " ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
         (name, Jsonb(value)),
     )
+
+
+def _held_printer(conn: Connection[DictRow], printer: str) -> bool:
+    """Whether the registry holds ``printer``, its row then locked ``FOR KEY SHARE`` to the
+    end of ``conn``'s transaction (#9940). A printer's removal (`PrinterStore.delete`)
+    deletes that row and, in the same transaction, drops the printer from every remembered
+    choice (`_forget_settings`). A removal that deleted the row first is waited for, and
+    the row is then gone; one that comes later waits for this transaction, and then drops
+    the printer this transaction wrote. Either way, the removed printer is not kept."""
+    try:
+        key = uuid.UUID(printer)
+    except ValueError:
+        return False
+    row = conn.execute("SELECT 1 FROM printers WHERE id = %s FOR KEY SHARE", (key,)).fetchone()
+    return row is not None
 
 
 def _put_entry(conn: Connection[DictRow], name: str, key: str, value: object) -> None:

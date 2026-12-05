@@ -7,7 +7,9 @@ rewrites the Bambuddy keys that the builds before it wrote."""
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,11 +31,13 @@ from scadbuddy.library.settings_store import (
     StoredSettings,
     UnknownPrinterError,
 )
+from scadbuddy.printers import store as printer_store
 from scadbuddy.printers.models import PrinterCreate
 from scadbuddy.printers.store import PrinterStore
 from scadbuddy.rack.usage import RackUsageStore
 from scadbuddy.render.pg_store import MIGRATIONS, MIGRATIONS_DIR, migrate
 from tests.conftest import UNUSED_TEMPORAL_ADDRESS, PgPool
+from tests.support.pg_waits import wait_for_blocked
 from tests.support.printers import MERGED_BY
 
 pytestmark = pytest.mark.requires_postgres
@@ -670,6 +674,84 @@ def test_a_printer_removal_keeps_the_choice_date_and_a_merge_moves_it(
     assert store.library_choices(104).tier == "draft"
     kept = store.library_choices(105)
     assert (kept.tier, kept.printer) == ("fine", mine.id)
+
+
+def test_a_queue_all_write_waits_for_a_printer_removal_and_keeps_no_printer(
+    printers: PrinterStore,
+    store: SettingsStore,
+    pg_pool: PgPool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9940: the removal has deleted the printer's row and not committed when Queue all
+    writes a step's choices naming it (`held_printer`). The write waits for the removal,
+    then keeps the step's other choices and no printer."""
+    gone = printers.create(PrinterCreate(serial="0938AB000000041", name="Gone"))
+    deleted, go = threading.Event(), threading.Event()
+    forget = printer_store._forget_settings
+
+    def paused(conn: psycopg.Connection[Any], printer_id: str) -> None:
+        deleted.set()
+        assert go.wait(60)
+        forget(conn, printer_id)
+
+    monkeypatch.setattr(printer_store, "_forget_settings", paused)
+    step = ModelPrintChoices(tier="fine", printer=gone.id)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            removal = pool.submit(printers.delete, gone.id)
+            assert deleted.wait(60)
+            write = pool.submit(
+                store.set_library_choices,
+                106,
+                step,
+                older_than=datetime(2026, 1, 2, tzinfo=UTC),
+                held_printer=True,
+            )
+            wait_for_blocked(pg_pool)
+        finally:
+            go.set()
+        removal.result(60)
+        write.result(60)
+
+    kept = store.library_choices(106)
+    assert (kept.tier, kept.printer) == ("fine", None)
+
+
+def test_a_printer_removal_waits_for_a_queue_all_write_and_drops_its_printer(
+    printers: PrinterStore, store: SettingsStore, pg_pool: PgPool
+) -> None:
+    """#9940: Queue all's write (`held_printer`) has checked the printer and not committed
+    when the printer is removed. The removal waits for the write, then drops the printer
+    it wrote; the step's other choices stay."""
+    gone = printers.create(PrinterCreate(serial="0938AB000000042", name="Gone"))
+    scope = library_options_scope(107)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO model_print_choices (model_id, choices, updated_at) VALUES (%s, %s, %s)",
+            (scope, Jsonb({"tier": "draft"}), datetime(2026, 1, 1, tzinfo=UTC)),
+        )
+    step = ModelPrintChoices(tier="fine", printer=gone.id)
+    with ThreadPoolExecutor(2) as pool:
+        # The choices row held, so the write stops after its check of the printer.
+        with pg_pool.connection() as holder, holder.transaction():
+            holder.execute(
+                "SELECT 1 FROM model_print_choices WHERE model_id = %s FOR UPDATE", (scope,)
+            )
+            write = pool.submit(
+                store.set_library_choices,
+                107,
+                step,
+                older_than=datetime(2026, 1, 2, tzinfo=UTC),
+                held_printer=True,
+            )
+            wait_for_blocked(pg_pool)
+            removal = pool.submit(printers.delete, gone.id)
+            wait_for_blocked(pg_pool, 2)
+        write.result(60)
+        removal.result(60)
+
+    kept = store.library_choices(107)
+    assert (kept.tier, kept.printer) == ("fine", None)
 
 
 def test_the_watchers_skip_list_follows_a_merge_and_forgets_a_delete(
