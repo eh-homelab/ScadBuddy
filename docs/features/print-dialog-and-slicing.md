@@ -75,9 +75,11 @@ the target's own LAN report to name the copy (`lan_handed_start`), and records i
 LAN start in `PrintRunResult.lan`. When the target's report already named the copy at
 its hand-over (an earlier print of a file of that name, `HandedWait.named_before`,
 #9834), that print is not this copy's start: the copy starts at a report that shows it
-running after one that showed the earlier print ended. The report's time cannot tell
-them apart, since the watch moves it while the printer stays connected. From there it is
-followed as a `lan_print` start is:
+running after one that showed the earlier print ended, or at a report that names it
+with another `task_id` than the earlier print's (`HandedWait.task_before`, #9878), in
+any state, so a copy that starts and ends between two reads is still matched. The
+report's time cannot tell them apart, since the watch moves it while the printer stays
+connected. From there it is followed as a `lan_print` start is:
 its progress, its `print_started` estimate on the SB spools in its trays (booked at the
 report that named it), the end that the report books, and the settle. The name is the
 `subtask_name` that Bambuddy starts a queued file with

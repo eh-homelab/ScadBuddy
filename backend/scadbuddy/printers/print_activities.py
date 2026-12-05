@@ -102,6 +102,7 @@ from scadbuddy.printers.lan_models import (
     LanStarted,
     ProjectFile,
     busy_with,
+    task_id,
 )
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.nozzle_mapping import choose_nozzles, read_rack_plan
@@ -150,6 +151,7 @@ from scadbuddy.workflows.print_models import (
     LAN_UPLOAD_ACTIVITY,
     LAN_WAIT_ACTIVITY,
     LAN_WAIT_POLL,
+    HandedWait,
     LanCheck,
     LanCheckInput,
     LanHandedStartInput,
@@ -248,6 +250,14 @@ def _left_to_printer(why: str) -> FilamentWarning:
     return FilamentWarning(
         kind="rack-left-to-bambuddy", message=f"Rack pick left to the printer: {why}"
     )
+
+
+def _another_task(wait: HandedWait, report: tuple[dict[str, Any], datetime]) -> bool:
+    """Whether ``report`` names another print than the one ``wait``'s target showed under
+    its name before the hand-over (``HandedWait.task_before``, #9878): both ids known and
+    unequal."""
+    now = task_id(report[0])
+    return wait.task_before is not None and now is not None and now != wait.task_before
 
 
 def _int(value: Any) -> int:
@@ -544,6 +554,7 @@ class LanActivities:
         # file for a person, so nothing is followed (`virtual_dispatch`).
         subtask = queued_subtask_name(input.remote_name) if vp.mode == "queue" else None
         named_before = subtask is not None and report[0].get("subtask_name") == subtask
+        task_before = task_id(report[0]) if named_before else None
         await heartbeating(self._refuse_unknown(target))
         with (
             tempfile.SpooledTemporaryFile(max_size=SPOOL_IN_MEMORY) as downloaded,
@@ -650,6 +661,7 @@ class LanActivities:
             warnings=warnings,
             subtask_name=subtask,
             named_before=named_before,
+            task_before=task_before,
             grams_by_slot=uses.grams_by_slot,
             length_by_slot=uses.length_by_slot,
         )
@@ -1005,8 +1017,12 @@ class LanActivities:
         print ends first, as Bambuddy starts a queued file only on an idle printer. The
         report's time cannot tell them apart, since the watch moves it while the printer
         stays connected. Each such copy whose earlier print was seen ended goes in every
-        heartbeat, so a retried attempt keeps it. Heartbeats every read; the workflow
-        bounds the whole wait."""
+        heartbeat, so a retried attempt keeps it. A report that names the copy with
+        another ``task_id`` than the earlier print's (``HandedWait.task_before``, #9878) is
+        the copy's start in any state, so a copy that starts and ends between two reads
+        is still matched. A printer that reports no ``task_id`` (`task_id`) leaves such a
+        copy unmatched, and the workflow's bound ends the wait. Heartbeats every read; the
+        workflow bounds the whole wait."""
         reports = self.d.reports
         if reports is None:
             raise _failed(
@@ -1026,6 +1042,7 @@ class LanActivities:
                 named is not None
                 and named.named_before
                 and not (named.subtask_name in ended and state in RUNNING)
+                and not (report is not None and _another_task(named, report))
             ):
                 named = None
             if name and state is not None:
