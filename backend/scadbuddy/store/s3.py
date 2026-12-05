@@ -193,6 +193,11 @@ class _Clients:
     leases: int = 0
 
 
+#: The name of a close task (`S3ContentBackend._start_close`): ``which`` is ``replaced`` (a
+#: `rekey`'s, or a retired client's last lease), ``current`` or ``retired`` (`aclose`'s).
+CLOSE_TASK = "s3-close:{which}"
+
+
 async def _close(clients: _Clients) -> None:
     """Close ``clients`` and their connection pools. A failure is logged, not raised: the
     request that ended or the settings change goes on."""
@@ -234,7 +239,8 @@ class S3ContentBackend:
         self._clients = _Clients()
         #: Clients a `rekey` replaced while a request still held them.
         self._retired: set[_Clients] = set()
-        #: Closes of replaced clients still running (`_close_whole`); `aclose` waits for them.
+        #: Closes still running (`_start_close`): replaced clients' (`_close_whole`) and
+        #: `aclose`'s own; `aclose` waits for them.
         self._closing: set[asyncio.Task[None]] = set()
         self._session: AioSession | None = None
         self._opening = asyncio.Lock()
@@ -265,11 +271,12 @@ class S3ContentBackend:
         """Close ``clients`` in a task of its own, which a cancel of the caller does not
         stop: a close cut short leaves its connections open, and ``clients`` is in neither
         `_clients` nor `_retired` by then, so nothing would close them (#9804)."""
-        await asyncio.shield(self._start_close(clients))
+        await asyncio.shield(self._start_close(clients, "replaced"))
 
-    def _start_close(self, clients: _Clients) -> asyncio.Task[None]:
-        """A task that closes ``clients``, kept in `_closing` until it ends."""
-        closing = asyncio.create_task(_close(clients))
+    def _start_close(self, clients: _Clients, which: str) -> asyncio.Task[None]:
+        """A task that closes ``clients``, kept in `_closing` until it ends. ``which`` names
+        the clients in its task's name (`CLOSE_TASK`), which `aclose` logs when it fails."""
+        closing = asyncio.create_task(_close(clients), name=CLOSE_TASK.format(which=which))
         self._closing.add(closing)
         closing.add_done_callback(self._closing.discard)
         return closing
@@ -368,16 +375,26 @@ class S3ContentBackend:
 
     async def aclose(self) -> None:
         """Close every client, and wait for every close in `_closing`, one started while it
-        waits included. Each close runs in a task of its own, so a cancel of ``aclose`` (a
-        shutdown with a deadline) ends the wait, not the closes (#9907)."""
+        waits included, whatever another one ended with (a close task that was itself
+        cancelled included, #9931). Each close runs in a task of its own, so a cancel of
+        ``aclose`` (a shutdown with a deadline) ends the wait, not the closes (#9907)."""
         async with self._opening:
-            every = [self._clients, *self._retired]
+            current, retired = self._clients, list(self._retired)
             self._clients = _Clients()
             self._retired.clear()
-        for clients in every:
-            self._start_close(clients)
+        self._start_close(current, "current")
+        for clients in retired:
+            self._start_close(clients, "retired")
         while self._closing:
-            await asyncio.shield(asyncio.gather(*self._closing))
+            waited = list(self._closing)
+            ended = await asyncio.shield(asyncio.gather(*waited, return_exceptions=True))
+            for task, result in zip(waited, ended, strict=True):
+                if isinstance(result, BaseException):
+                    logger.warning(
+                        "an S3 client close did not finish; its connections may stay open",
+                        extra={"close": task.get_name()},
+                        exc_info=result,
+                    )
 
     async def upload(
         self,

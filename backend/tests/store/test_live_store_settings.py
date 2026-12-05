@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
 from datetime import UTC, datetime
@@ -271,6 +272,41 @@ async def test_aclose_waits_for_a_close_started_while_it_waits() -> None:
     assert session.open == 0
     assert await first is True
     assert await second is True
+
+
+async def test_a_cancelled_close_task_does_not_end_the_wait_for_the_others(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#9931: a close task cancelled on its own (the loop cancelling every task at
+    shutdown) made `aclose` return with a `CancelledError` before the other closes
+    ended. `aclose` logs that close, which may have left its connections open."""
+    caplog.set_level(logging.WARNING, logger="scadbuddy.store.s3")
+    backend = S3ContentBackend(S3)
+    session = GatedCloseSession()
+    backend._session = cast(Any, session)
+    closing = backend._closing = ReadClosing()
+    first = await _retire(backend, "k2")
+    (first_close,) = closing
+    second = await _retire(backend, "k3")
+    closing.read.clear()
+    stopping = asyncio.create_task(backend.aclose())
+    await closing.read.wait()
+    first_close.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first_close
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    # The second close is still held by its gate, so `aclose` is still waiting.
+    assert not stopping.done()
+    session.gates[1].set()
+    await stopping
+    # The cancelled close left its client open; the second one closed.
+    assert session.open == 1
+    assert await second is True
+    logged = [r for r in caplog.records if r.name == "scadbuddy.store.s3"]
+    assert [getattr(r, "close", None) for r in logged] == ["s3-close:replaced"]
+    assert logged[0].exc_info is not None
+    assert logged[0].exc_info[0] is asyncio.CancelledError
 
 
 class Body:
