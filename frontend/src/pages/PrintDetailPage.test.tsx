@@ -584,6 +584,17 @@ describe('PrintDetailPage (#311)', () => {
     expect(await within(design).findByTestId('preview')).toHaveAttribute('data-url', `/api/v1/outputs/${REAGAN}/preview.glb`)
     expect(design).toHaveTextContent('ScadBuddy could not read the output, so it cannot show the colours it printed in.')
     expect(design).not.toHaveTextContent('are not known')
+    expect(design).not.toHaveTextContent('was deleted')
+    expect(screen.queryByTestId('plate-scene')).not.toBeInTheDocument()
+  })
+
+  it('says a deleted output was deleted, not that it could not be read (#9793)', async () => {
+    server.use(http.get('/api/v1/outputs/:id', () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
+    render(35)
+    const design = await section('Design render')
+    expect(await within(design).findByTestId('preview')).toHaveAttribute('data-url', `/api/v1/outputs/${REAGAN}/preview.glb`)
+    expect(design).toHaveTextContent('the output was deleted, so ScadBuddy cannot show the colours it printed in.')
+    expect(design).not.toHaveTextContent('could not read the output')
     expect(screen.queryByTestId('plate-scene')).not.toBeInTheDocument()
   })
 

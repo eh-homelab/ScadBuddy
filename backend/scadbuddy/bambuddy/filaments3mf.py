@@ -107,6 +107,11 @@ _SUPPORT_FILAMENTS = ("support_filament", "support_interface_filament")
 #: lookup and adds nothing (``ModelVolume::get_extruders`` and
 #: ``GlobalFeatureFilaments::from_config``, ``src/libslic3r/Model.cpp`` at v02.09.02.62,
 #: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Model.cpp).
+#: ``get_extruders`` takes a part's or object's value unbounded, but the region the slice
+#: prints clamps a slot past the file's filaments to slot 1
+#: (``region_config_from_model_volume``, ``src/libslic3r/PrintObject.cpp`` at
+#: v02.09.02.62), so slot 1 is what counts here (#9789). Bambu Studio's default for each
+#: key is ``0`` (``PrintConfig.cpp`` and BBL ``fdm_process_common.json`` at v02.09.02.62).
 _FEATURE_FILAMENTS = ("wall_filament", "sparse_infill_filament", "solid_infill_filament")
 _PAINT = PAINT_ATTRIBUTE.encode()
 _CHUNK = 1024 * 1024
@@ -386,12 +391,18 @@ def _painted(archive: zipfile.ZipFile, budget: ReadBudget) -> bool | None:
     return False
 
 
+def _filament_count(settings: dict[str, Any]) -> int | None:
+    """How many filaments the file has, as Bambu Studio counts them to bound a feature's
+    slot (``filament_diameter``'s length); ``None`` when the file states no diameters."""
+    diameters = settings.get("filament_diameter")
+    return len(diameters) if isinstance(diameters, list) and diameters else None
+
+
 def _project_features(settings: dict[str, Any]) -> dict[str, int | None]:
     """The project's ``_FEATURE_FILAMENTS``, each ``None`` unless it names one of the
-    file's filaments (``filament_diameter``'s length, as Bambu Studio bounds it; any
-    positive slot when the file states no diameters)."""
-    diameters = settings.get("filament_diameter")
-    count = len(diameters) if isinstance(diameters, list) and diameters else None
+    file's filaments (:func:`_filament_count`, as Bambu Studio bounds it; any positive
+    slot when the file states no diameters)."""
+    count = _filament_count(settings)
     found: dict[str, int | None] = {}
     for key in _FEATURE_FILAMENTS:
         slot = _number(_first(settings.get(key)))
@@ -410,6 +421,7 @@ def _plate_slots(
     if _painted(archive, budget) is not False:
         return None
     project = _project_features(settings)
+    count = _filament_count(settings)
     objects: dict[str, set[int]] = {}
     for obj in config.findall("object"):
         meta = _metadata(obj)
@@ -425,8 +437,10 @@ def _plate_slots(
             for key in _FEATURE_FILAMENTS:
                 stated = part.get(key, meta.get(key))
                 slot = project[key] if stated is None else _number(stated)
-                if slot is not None and slot > 0:
-                    slots.add(slot)
+                if slot is None or slot <= 0:
+                    continue
+                # A slot past the file's filaments prints with slot 1 (_FEATURE_FILAMENTS).
+                slots.add(1 if count is not None and slot > count else slot)
         objects[obj.get("id", "")] = slots
     support: set[int] = set()
     for key in _SUPPORT_FILAMENTS:

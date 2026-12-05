@@ -46,6 +46,7 @@ from scadbuddy.bambuddy.send import (
     _tower_value,
     file_tower,
     plate_filaments,
+    written_spot,
 )
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import span
@@ -61,7 +62,6 @@ from scadbuddy.render.plate import (
     SIDE_SCRAPE_WALL_GAP,
     PlateGeometry,
     Rect,
-    TowerFootprint,
     TowerSettings,
     tower_beside,
     tower_footprint,
@@ -286,23 +286,17 @@ def _message(
 
 
 def _free_spot(
-    objects: Rect,
-    plate: PlateGeometry,
-    height: float,
-    tower: TowerSettings,
-    footprint: TowerFootprint,
+    objects: Rect, plate: PlateGeometry, height: float, tower: TowerSettings
 ) -> tuple[float, float] | None:
-    """:func:`~scadbuddy.render.plate.tower_beside`'s spot as the fix writes it (rounded
-    by ``send._tower_value``), or ``None`` when that rounded spot fails a test that
-    :func:`judge_towers` judges a tower by. The fix sent back is judged again, so a spot
-    that failed would be offered for ever (2026-12-01: x 31.032445072, sent as 31.032)."""
+    """:func:`~scadbuddy.render.plate.tower_beside`'s spot as the fix writes it
+    (:func:`~scadbuddy.bambuddy.send.written_spot`), or ``None`` when no rounding of it
+    passes the tests :func:`judge_towers` judges a tower by. The fix sent back is judged
+    again, so a spot that failed would be offered for ever (2026-12-01: x 31.032445072,
+    sent as 31.032)."""
     spot = tower_beside(objects, plate, height, tower)
     if spot is None:
         return None
-    written = (float(_tower_value(spot[0])), float(_tower_value(spot[1])))
-    if not tower_reaches(written, plate, height, tower) or _tower_on(written, footprint, objects):
-        return None
-    return written
+    return written_spot(spot, plate, height, tower, objects)
 
 
 def judge_towers(
@@ -371,7 +365,7 @@ def judge_towers(
         scrape_only = reason == "on-objects" and not _tower_on(
             place, dataclasses.replace(no_band, keep_out=0.0, side_scrape=0.0), objects
         )
-        spot = _free_spot(objects, plate, height, tower, footprint)
+        spot = _free_spot(objects, plate, height, tower)
         if spot is not None:
             moved[index - 1] = spot
         conflicts.append(

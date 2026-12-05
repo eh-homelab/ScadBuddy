@@ -18,7 +18,16 @@ from scadbuddy.bambuddy.print_run import PrintRunRequest, check_tower
 from scadbuddy.bambuddy.print_source import PrintSource
 from scadbuddy.bambuddy.tower_check import chosen_tower, judge_towers, tower_check
 from scadbuddy.render.bambu3mf import PROJECT_SETTINGS_NAME, PlateParts, rezipped, write_plates_3mf
-from scadbuddy.render.plate import DEFAULT_PLATE, TowerSettings, plate_for
+from scadbuddy.render.plate import (
+    DEFAULT_PLATE,
+    EDGE_MARGIN,
+    Rect,
+    TowerSettings,
+    plate_for,
+    tower_beside,
+    tower_footprint,
+    tower_reaches,
+)
 from scadbuddy.render.split import ColourPart
 
 H2C = plate_for("H2C")
@@ -107,6 +116,51 @@ def test_a_free_spot_sent_back_is_never_judged_unreachable(tmp_path: Path) -> No
         payload, H2C, choice=None, overrides=dict(check.fix), template={}, plates=None
     )
     assert fixed is not None and fixed.conflicts == [] and fixed.fix is None
+
+
+def test_a_flush_free_spot_is_written_clear_of_the_keep_out() -> None:
+    """#9441: objects exactly the "No sparse layers" keep-out from the front strip (where
+    `plate.place_on_plate` puts them) get a tower flush with that keep-out. With a
+    4.0326 mm auto brim its y is 6.0326; rounded to the nearest, 6.033 is 0.0004 mm into
+    the keep-out, so the free spot is written as 6.032, away from the objects."""
+    height = 50.4075
+    tower = TowerSettings(filaments=2, no_sparse_layers=True)
+    footprint = tower_footprint(H2C, height, tower)
+    gap = max(footprint.clearance, footprint.rod_gap + footprint.side_scrape)
+    low_y = H2C.usable.min_y + EDGE_MARGIN + footprint.size[1] + gap
+    objects = Rect(100.0, low_y, 250.0, low_y + 100)
+    spot = tower_beside(objects, H2C, height, tower)
+    assert spot is not None
+    nearest = (float(send._tower_value(spot[0])), float(send._tower_value(spot[1])))
+    assert nearest[1] == 6.033
+    assert send._tower_on(nearest, footprint, objects)
+
+    written = tower_check_module._free_spot(objects, H2C, height, tower)
+
+    assert written == (nearest[0], 6.032)
+    assert tower_reaches(written, H2C, height, tower)
+    assert not send._tower_on(written, footprint, objects)
+
+
+def test_a_conflict_with_no_free_spot_says_so_and_offers_no_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9441: when every rounding of the free spot fails (here a spot no extruder
+    reaches), the conflict names no move, the check offers no fix, and the dialog says
+    there is no free spot."""
+    payload = _author_file(tmp_path, ("200", "150"))
+    monkeypatch.setattr(tower_check_module, "tower_beside", lambda *_args: (0.0, 0.0))
+    near = {"wipe_tower_x": "200", "wipe_tower_y": "150"}
+
+    check = tower_check(payload, H2C, choice=NO_SPARSE, overrides=near, template={}, plates=None)
+
+    assert check is not None and check.fix is None
+    [conflict] = check.conflicts
+    assert (conflict.reason, conflict.move_x, conflict.move_y) == ("keep-out", None, None)
+    assert conflict.message.endswith(
+        'No free spot on this plate fits the tower. Turn off "No sparse layers", or move'
+        " the objects."
+    )
 
 
 def test_each_plates_tower_is_judged_for_the_filaments_that_plate_prints(

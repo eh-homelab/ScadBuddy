@@ -662,6 +662,37 @@ def _tower_value(value: float) -> str:
     return "0" if text in ("", "-0") else text
 
 
+def written_spot(
+    spot: tuple[float, float],
+    plate: PlateGeometry,
+    height: float,
+    tower: TowerSettings,
+    objects: Rect,
+) -> tuple[float, float] | None:
+    """``spot`` (a :func:`tower_beside` corner for ``tower``) as :func:`_tower_value`
+    writes it: the nearest thousandths on each axis that still reach
+    (:func:`tower_reaches`) and stay clear of ``objects`` (:func:`_tower_on`), nearest
+    first; ``None`` when none does. Rounding to the nearest alone can move a tower that
+    :func:`tower_beside` put flush with the "No sparse layers" keep-out up to 0.0005 mm
+    into it (#9441)."""
+    footprint = tower_footprint(plate, height, tower)
+
+    def near(value: float) -> list[float]:
+        nearest = float(_tower_value(value))
+        return [float(_tower_value(nearest + step)) for step in (0.0, -0.001, 0.001)]
+
+    spots = sorted(
+        ((x, y) for x in near(spot[0]) for y in near(spot[1])),
+        key=lambda c: math.hypot(c[0] - spot[0], c[1] - spot[1]),
+    )
+    for candidate in spots:
+        if tower_reaches(candidate, plate, height, tower) and not _tower_on(
+            candidate, footprint, objects
+        ):
+            return candidate
+    return None
+
+
 def _tower_on(corner: tuple[float, float], tower: TowerFootprint, objects: Rect) -> bool:
     """Whether ``tower`` (:func:`tower_footprint`, brim included) at ``wipe_tower_x``/``_y``
     ``corner`` overlaps ``objects`` (#3770), or stands inside its "No sparse layers"
@@ -910,7 +941,8 @@ def towers_within_reach(
         footprint = tower_footprint(plate, height, asked)
         if reaches and not _tower_on(tower, footprint, objects):
             continue
-        corner = tower_beside(objects, plate, height, asked)
+        placed = asked
+        corner = tower_beside(objects, plate, height, placed)
         bare = dataclasses.replace(footprint, keep_out=0.0, rod_gap=0.0)
         if (
             corner is None
@@ -920,10 +952,10 @@ def towers_within_reach(
             # No spot keeps the "No sparse layers" keep-out the print asks for, and this
             # tower fails whatever that option says. A spot clear of the objects leaves
             # only the option's refusal, which the print check names.
-            unasked = dataclasses.replace(asked, no_sparse_layers=False)
-            corner = tower_beside(objects, plate, height, unasked)
+            placed = dataclasses.replace(asked, no_sparse_layers=False)
+            corner = tower_beside(objects, plate, height, placed)
         if corner is not None:
-            moved[index - 1] = corner
+            moved[index - 1] = written_spot(corner, plate, height, placed, objects) or corner
     if moved == towers:
         return payload
     settings["wipe_tower_x"] = [_tower_value(x) for x, _ in moved]
