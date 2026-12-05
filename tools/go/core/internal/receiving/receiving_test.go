@@ -732,6 +732,56 @@ func TestAPersonCannotNameARun(t *testing.T) {
 	expect(t, started.body["mode"], any("draft"))
 }
 
+// A service with no on_behalf_of names no person, so devices' CallerOf refuses it (422 on the
+// field) before start's run_id gate: it starts no call, holds no scan, and a run_id does not
+// get it past.
+func TestABareServiceCannotNameARun(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("draft", run, pla)
+	got := h.do("POST", "/api/v1/inventory/invoices/"+inv+"/receive-scans", h.runner(),
+		`{"device_id":"`+d.id+`","run_id":"`+run+`"}`)
+	expectStatus(t, got, 422)
+	expect(t, h.count(`SELECT count(*) FROM device_calls`), 0)
+	expect(t, h.count(`SELECT count(*) FROM receive_scans`), 0)
+}
+
+// Plan Ruling T1-4 under a concurrent retry of a read that keeps no row (#9881): two posts of
+// one not_bambu blob, released together, move the counter once and are answered alike.
+func TestConcurrentRetriesOfACountedReadCountOnce(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("draft", run, pla)
+	scan, call := h.mustStart(me, inv, d, run)
+	up := h.do("POST", "/api/v1/devices/uploads?call="+call+"&kind=tag_dump", d.token,
+		`{"uid":"04A1B2C3D4E5F6","tech":"nfca","blocks":[],"records":[]}`)
+	expectStatus(t, up, 200)
+	key := up.body["key"].(string)
+	const posts = 2
+	answers := make([]answer, posts)
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range posts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-release
+			answers[i] = h.post(d, call, key, "04A1B2C3D4E5F6")
+		}()
+	}
+	close(release)
+	wg.Wait()
+	for _, a := range answers {
+		expectStatus(t, a, 200)
+		expect(t, say(a), "Not a Bambu tag")
+		expect(t, a.body["read_id"], answers[0].body["read_id"])
+	}
+	s := h.scan(me, scan).body["scan"].(map[string]any)
+	expect(t, s["not_bambu"], any(float64(1)))
+}
+
 // spoolOn is a spool on a line of another invoice, bound to the tag of the UID.
 func (h *harness) spoolOn(uid string) string {
 	h.t.Helper()
