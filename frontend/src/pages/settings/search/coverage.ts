@@ -35,6 +35,7 @@ const BOOTSTRAP = [
   'openscad_lsp',
   'orders_builtin_flow',
   'payments_fake_provider',
+  'plate_clear_flow',
   'render_blob_uploads',
   'secret_key_file',
   'secret_key_previous_file',
