@@ -14,19 +14,13 @@ import (
 )
 
 // Line is an invoice line as a scan matches it: its position, its variant ("" when its SKU
-// names none), whether its SKU is a refill's, and its room: the quantity in a draft, the
-// owed units in an owed scan.
+// names none), whether its SKU is a refill's, and its room: the whole units the delivery
+// brings (linesFor).
 type Line struct {
 	Position  int
 	VariantID string
 	Refill    bool
 	Room      int
-}
-
-// Holder is the spool a read's tag is bound to, read when the scan is read.
-type Holder struct {
-	SpoolID, ItemID            string
-	Costed, Archived, Received bool
 }
 
 // Outcome is what one read of a scan came to.

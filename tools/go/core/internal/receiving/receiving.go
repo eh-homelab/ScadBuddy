@@ -5,14 +5,15 @@
 // recorded through tagreads, kept as one receive_reads row per invoice and tray UID, matched
 // to the invoice's lines by its variant (match.go), and answered to the phone with the tally.
 //
-// Two public routes, class api, for a person or a delegate service that names the person in
-// on_behalf_of (as the devices call route):
+// The area's public routes, class api, for a person or a delegate service that names the
+// person in on_behalf_of (as the devices call route):
 //
 //   - POST /api/v1/inventory/invoices/{invoice_id}/receive-scans starts a scan;
 //   - GET /api/v1/inventory/receive-scans/{scan_id}?wait_s= reads it and every read of its
 //     invoice, holding while it scans when wait_s is above 0.
 //
-// Every refusal carries `code`; one that devices.Store.Start answers keeps its `reason` too.
+// Every refusal carries `code` (coded): one that devices.Store.Start answers keeps its
+// `reason` too, and a request that does not match a route's shape is receive_scan_invalid.
 // Until the API has applied Migration, both routes answer 503 receive_scans_unavailable and
 // the consumer owns no call.
 package receiving
@@ -79,11 +80,11 @@ func (s *Store) Public() []auth.Public {
 	return []auth.Public{{
 		Pattern: "POST " + StartPath,
 		Route:   auth.Route{Class: "api", Template: StartPath},
-		Handler: crud.Serve(s.start, bodyMax),
+		Handler: crud.Serve(coded(s.start), bodyMax),
 	}, {
 		Pattern: "GET " + ScanPath,
 		Route:   auth.Route{Class: "api", Template: ScanPath},
-		Handler: crud.Serve(s.get, 0),
+		Handler: crud.Serve(coded(s.get), 0),
 	}}
 }
 
@@ -118,27 +119,43 @@ func refused(status int, code, detail string, extra ...httpx.Field) *httpx.Probl
 		Extensions: append([]httpx.Field{{Key: "code", Value: code}}, extra...)}
 }
 
-// withCode is err with a `code` equal to its `reason`, so a refusal the devices store answers
-// carries the area's key too.
+// invalidCode is the code of a 4xx refusal with no code and no reason: a body, a field or a
+// query value that does not match the route's shape.
+const invalidCode = "receive_scan_invalid"
+
+// coded is the route with a `code` on each of its refusals (withCode).
+func coded(route func(*http.Request) (any, error)) func(*http.Request) (any, error) {
+	return func(r *http.Request) (any, error) {
+		out, err := route(r)
+		return out, withCode(err)
+	}
+}
+
+// withCode is err with a `code`: its `reason` when it has one (a refusal the devices store
+// answers), else invalidCode for a 4xx. A refusal that has a code, and a 5xx, are kept as
+// they are.
 func withCode(err error) error {
 	var p *httpx.Problem
 	if !errors.As(err, &p) {
 		return err
 	}
-	reason := ""
+	code := ""
 	for _, f := range p.Extensions {
 		if f.Key == "code" {
 			return err
 		}
 		if s, ok := f.Value.(string); ok && f.Key == "reason" {
-			reason = s
+			code = s
 		}
 	}
-	if reason == "" {
+	if code == "" && p.Status >= 400 && p.Status < 500 {
+		code = invalidCode
+	}
+	if code == "" {
 		return err
 	}
 	out := *p
-	out.Extensions = append(append([]httpx.Field{}, p.Extensions...), httpx.Field{Key: "code", Value: reason})
+	out.Extensions = append(append([]httpx.Field{}, p.Extensions...), httpx.Field{Key: "code", Value: code})
 	return &out
 }
 
@@ -160,24 +177,30 @@ func invoiceOf(ctx context.Context, q store.Querier, id string) (wire.InvoiceDet
 	return d, err
 }
 
-// linesFor are the invoice's lines as a scan of mode matches them: every line but an
-// expense's, each with its quantity as its room, in a draft; the lines that owe units, each
-// with its whole owed units, in an owed scan.
+// linesFor are the invoice's lines as a scan of mode matches them: each line but an
+// expense's, with the whole units this delivery brings as its room. In a draft that is what
+// the line receives (received_units, else its billed units, quantity × pack_size); in an owed
+// scan, its owed units. A line with no room is left out, so a tag of its variant is no_line.
 func linesFor(d wire.InvoiceDetail, mode string) []Line {
 	out := []Line{}
 	for _, l := range d.Lines {
 		if l.Kind == "expense" {
 			continue
 		}
-		line := Line{Position: l.Position, Room: l.Quantity}
+		room := l.BilledUnits
+		if l.ReceivedUnits != nil {
+			room = *l.ReceivedUnits
+		}
+		if mode == "owed" {
+			room = l.OwedUnits
+		}
+		line := Line{Position: l.Position, Room: units(room)}
+		if line.Room <= 0 {
+			continue
+		}
 		if l.SKU != nil {
 			if variant, refill, ok := invoiceparse.VariantID(*l.SKU); ok {
 				line.VariantID, line.Refill = variant, refill
-			}
-		}
-		if mode == "owed" {
-			if line.Room = units(l.OwedUnits); line.Room <= 0 {
-				continue
 			}
 		}
 		out = append(out, line)
@@ -238,6 +261,11 @@ type started struct {
 // the run that holds its import claim (import_run_id is run_id, else 409 not_claimed); a
 // confirmed invoice that owes units in mode owed; any other, or one with no line to scan for,
 // is 409 nothing_to_receive. An open scan of the invoice is 409 scan_open with its scan_id.
+//
+// The invoice is read twice: once to refuse before any call is made, and again under the
+// invoice's lock in the transaction that inserts the call (devices.StartIn.Created), which
+// writes the scan's row. So the row commits with its call, before the call reaches the phone,
+// and the phone's first read finds the scan (plan Ruling T3-14).
 func (s *Store) start(r *http.Request) (any, error) {
 	ctx := r.Context()
 	invoiceID := strings.ToLower(r.PathValue("invoice_id"))
@@ -253,7 +281,7 @@ func (s *Store) start(r *http.Request) (any, error) {
 	}
 	kind, who, err := s.Devices.CallerOf(r, b)
 	if err != nil {
-		return nil, withCode(err)
+		return nil, err
 	}
 	deviceID := b.UUID("device_id")
 	runID := b.OptUUID("run_id")
@@ -265,29 +293,24 @@ func (s *Store) start(r *http.Request) (any, error) {
 		lower := strings.ToLower(*runID)
 		runID, kind = &lower, "flow"
 	}
+	d, _, _, err := s.receivable(ctx, s.Pool, invoiceID, runID)
+	if err != nil {
+		return nil, err
+	}
+	args, err := httpx.Marshal(map[string]any{"stream": true, "title": titleFor(d.Number)})
+	if err != nil {
+		return nil, err
+	}
 	var out started
-	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	created := func(ctx context.Context, tx pgx.Tx, callID string) error {
 		// One start of an invoice at a time, so its one open scan is checked and made together.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('receive_scans:' || $1, 0))`,
 			invoiceID); err != nil {
 			return err
 		}
-		d, err := invoiceOf(ctx, tx, invoiceID)
+		_, mode, lines, err := s.receivable(ctx, tx, invoiceID, runID)
 		if err != nil {
 			return err
-		}
-		mode := "owed"
-		if d.Status == "draft" {
-			mode = "draft"
-			if runID == nil || d.ImportRunID == nil || strings.ToLower(*d.ImportRunID) != *runID {
-				return refused(http.StatusConflict, "not_claimed",
-					"A draft is scanned by the import run that holds its claim.")
-			}
-		}
-		lines := linesFor(d, mode)
-		if !scanned(lines) {
-			return refused(http.StatusConflict, "nothing_to_receive",
-				"That invoice has no line a Bambu tag can be matched to that is still to come.")
 		}
 		var open string
 		var call *string
@@ -305,25 +328,43 @@ func (s *Store) start(r *http.Request) (any, error) {
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		args, err := httpx.Marshal(map[string]any{"stream": true, "title": titleFor(d.Number)})
-		if err != nil {
-			return err
-		}
-		callID, _, err := s.Devices.Start(ctx, devices.StartIn{DeviceID: deviceID, CallerKind: kind, Caller: who,
-			Method: "nfc.read", Args: args, TimeoutS: int(timeout)})
-		if err != nil {
-			return withCode(err)
-		}
 		_, expected := Tally(lines, nil)
 		out = started{CallID: callID, Mode: mode, Expected: expected}
-		return tx.QueryRow(ctx, `INSERT INTO receive_scans (invoice_id, mode, run_id, device_id, call_id, started_by)
-			VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, $6) RETURNING id::text`,
-			invoiceID, mode, runID, deviceID, callID, who).Scan(&out.ScanID)
-	})
-	if err != nil {
+		return tx.QueryRow(ctx, `INSERT INTO receive_scans (invoice_id, mode, run_id, device_id, call_id, started_by,
+				caller_kind)
+			VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, $6, $7) RETURNING id::text`,
+			invoiceID, mode, runID, deviceID, callID, who, kind).Scan(&out.ScanID)
+	}
+	if _, _, err := s.Devices.Start(ctx, devices.StartIn{DeviceID: deviceID, CallerKind: kind, Caller: who,
+		Method: "nfc.read", Args: args, TimeoutS: int(timeout), Created: created}); err != nil {
 		return nil, err
 	}
 	return &crud.Reply{Status: http.StatusCreated, Value: out}, nil
+}
+
+// receivable is the invoice, the mode a scan of it by runID takes and its lines as that mode
+// matches them, or the refusal: 404 invoice_not_found, 409 not_claimed (a draft whose import
+// claim is not runID's) or 409 nothing_to_receive (no line a tag can match).
+func (s *Store) receivable(ctx context.Context, q store.Querier, invoiceID string, runID *string) (
+	wire.InvoiceDetail, string, []Line, error) {
+	d, err := invoiceOf(ctx, q, invoiceID)
+	if err != nil {
+		return d, "", nil, err
+	}
+	mode := "owed"
+	if d.Status == "draft" {
+		mode = "draft"
+		if runID == nil || d.ImportRunID == nil || strings.ToLower(*d.ImportRunID) != *runID {
+			return d, "", nil, refused(http.StatusConflict, "not_claimed",
+				"A draft is scanned by the import run that holds its claim.")
+		}
+	}
+	lines := linesFor(d, mode)
+	if !scanned(lines) {
+		return d, "", nil, refused(http.StatusConflict, "nothing_to_receive",
+			"That invoice has no line a Bambu tag can be matched to that is still to come.")
+	}
+	return d, mode, lines, nil
 }
 
 // querier is a pool or a transaction.
@@ -333,11 +374,13 @@ type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// settle ends the scan once its call has ended: ended_at and outcome are the call's, or
-// "gone" when the call's retention deleted it first. It ends the call first when its
-// deadline has passed. It says whether the scan has ended.
+// settle ends the scan once its call has ended: ended_at and outcome are the call's. When the
+// call's retention deleted it first, the scan ends as its reads say (plan Ruling T3-19): done
+// when it has a read (kept or counted), as a stream with a read ends done at its deadline,
+// else gone. It ends the call first when its deadline has passed. It says whether the scan
+// has ended.
 func (s *Store) settle(ctx context.Context, q querier, scanID string, callID *string) (bool, error) {
-	outcome, at := "gone", time.Now().UTC()
+	outcome, at := "", time.Now().UTC()
 	if callID != nil {
 		if _, err := s.Devices.Expire(ctx, *callID); err != nil {
 			return false, err
@@ -355,6 +398,14 @@ func (s *Store) settle(ctx context.Context, q querier, scanID string, callID *st
 			outcome, at = *o, *ended
 		}
 	}
+	if outcome == "" {
+		err := q.QueryRow(ctx, `SELECT CASE WHEN sc.repeats + sc.partials + sc.not_bambu > 0
+				OR EXISTS (SELECT 1 FROM receive_reads r WHERE r.scan_id = sc.id) THEN 'done' ELSE 'gone' END
+			FROM receive_scans sc WHERE sc.id = $1::uuid`, scanID).Scan(&outcome)
+		if err != nil {
+			return false, err
+		}
+	}
 	_, err := q.Exec(ctx, `UPDATE receive_scans SET ended_at = $2, outcome = $3 WHERE id = $1::uuid AND ended_at IS NULL`,
 		scanID, at, outcome)
 	return err == nil, err
@@ -362,27 +413,34 @@ func (s *Store) settle(ctx context.Context, q querier, scanID string, callID *st
 
 // scanRow is a receive_scans row.
 type scanRow struct {
-	id, invoiceID, mode, startedBy string
-	callID, outcome                *string
-	createdAt                      time.Time
-	endedAt                        *time.Time
-	repeats, partials, notBambu    int
+	id, invoiceID, mode, startedBy, callerKind string
+	callID, outcome                            *string
+	createdAt                                  time.Time
+	endedAt                                    *time.Time
+	repeats, partials, notBambu                int
 }
 
-const scanSelect = `SELECT id::text, invoice_id::text, mode, started_by, call_id::text, outcome, created_at, ended_at,
-	repeats, partials, not_bambu FROM receive_scans`
+const scanSelect = `SELECT id::text, invoice_id::text, mode, started_by, caller_kind, call_id::text, outcome, created_at,
+	ended_at, repeats, partials, not_bambu FROM receive_scans`
 
 func scanScan(row pgx.Row) (scanRow, error) {
 	var sc scanRow
-	err := row.Scan(&sc.id, &sc.invoiceID, &sc.mode, &sc.startedBy, &sc.callID, &sc.outcome, &sc.createdAt, &sc.endedAt,
-		&sc.repeats, &sc.partials, &sc.notBambu)
+	err := row.Scan(&sc.id, &sc.invoiceID, &sc.mode, &sc.startedBy, &sc.callerKind, &sc.callID, &sc.outcome,
+		&sc.createdAt, &sc.endedAt, &sc.repeats, &sc.partials, &sc.notBambu)
 	return sc, err
+}
+
+// visible says whether the viewer (devices.Store.ViewerOf: kind "" for a person) may read the
+// scan, by the devices read rule (plan Ruling T3-20): the person it was started for, or a
+// delegate that started it as that kind for that person.
+func visible(sc scanRow, kind, who string) bool {
+	return who != "" && sc.startedBy == who && (kind == "" || sc.callerKind == kind)
 }
 
 // get is GET …/receive-scans/{scan_id}?wait_s=0..100: the scan, its tally and every read of
 // its invoice, oldest first, each with its holder read now. With wait_s it holds while the scan
-// is scanning, until its call ends or wait_s passes. A scan another person started is 404
-// scan_not_found.
+// is scanning, until its call ends or wait_s passes. A scan the viewer may not read (visible)
+// is 404 scan_not_found.
 func (s *Store) get(r *http.Request) (any, error) {
 	ctx := r.Context()
 	scanID := strings.ToLower(r.PathValue("scan_id"))
@@ -392,9 +450,9 @@ func (s *Store) get(r *http.Request) (any, error) {
 	if err := s.readyRoute(ctx); err != nil {
 		return nil, err
 	}
-	_, who, err := s.Devices.ViewerOf(r)
+	kind, who, err := s.Devices.ViewerOf(r)
 	if err != nil {
-		return nil, withCode(err)
+		return nil, err
 	}
 	waitS, _, err := crud.QueryInt(r, "wait_s", 0, WaitMax)
 	if err != nil {
@@ -407,7 +465,7 @@ func (s *Store) get(r *http.Request) (any, error) {
 	until := time.Now().Add(time.Duration(waitS) * time.Second)
 	for {
 		sc, err := scanScan(s.Pool.QueryRow(ctx, scanSelect+` WHERE id = $1::uuid`, scanID))
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (who == "" || sc.startedBy != who)) {
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !visible(sc, kind, who)) {
 			return nil, scanNotFound()
 		}
 		if err != nil {
@@ -480,8 +538,9 @@ type (
 	}
 )
 
-// state is a scan's state: scanning while its call runs, ended when the call ended done (by
-// the person's Done or, with a read, its deadline), else failed.
+// state is a scan's state: scanning while its call runs, ended when it ended done (the
+// person's Done or, with a read, its deadline; or, with a read, a call retention deleted),
+// else failed.
 func state(sc scanRow) string {
 	switch {
 	case sc.endedAt == nil:

@@ -42,8 +42,8 @@ func (s *Store) scanOfCall(ctx context.Context, callID string) (scanRow, error) 
 // keep no row. A tray UID the invoice has a read of is a repeat, counted, with no new row.
 // Any other read is a receive_reads row with its lines: received_before when its spool is on
 // an invoice line already, no_line when no line has its variant, else matched, with the ask
-// AskFor gives. A read the scan kept already (the phone's retry, plan Ruling T1-4) is answered
-// as it was kept.
+// AskFor gives. A read the scan kept already (the phone's retry, plan Ruling T1-4), also by a
+// post that ran beside this one, is answered as it was kept.
 func (s *Store) Read(ctx context.Context, call devices.Call, read devices.Read) (devices.Reply, error) {
 	sc, err := s.scanOfCall(ctx, call.ID)
 	if err != nil {
@@ -158,31 +158,38 @@ func holderOf(ctx context.Context, tx pgx.Tx, uid string) (*holderView, error) {
 // kept is the reply to a read the scan kept already, ok false when it kept none.
 func (s *Store) kept(ctx context.Context, sc scanRow, readID string) (reply devices.Reply, ok bool, err error) {
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		var positions []int
-		var choice *int
-		var uid string
-		err := tx.QueryRow(ctx, `SELECT lines, choice, tag_uid FROM receive_reads WHERE device_read_id = $1::uuid
-			AND scan_id = $2::uuid`, readID, sc.id).Scan(&positions, &choice, &uid)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		ok = true
-		lines, err := s.linesOf(ctx, tx, sc)
-		if err != nil {
-			return err
-		}
-		holder, err := holderOf(ctx, tx, uid)
-		if err != nil {
-			return err
-		}
-		matched, expected, err := tally(ctx, tx, sc.invoiceID, lines)
-		reply = replyFor(keptOutcome(holder, positions), readID, lines, positions, choice, matched, expected)
+		reply, ok, err = s.keptIn(ctx, tx, sc, readID)
 		return err
 	})
 	return reply, ok, err
+}
+
+// keptIn is kept in tx.
+func (s *Store) keptIn(ctx context.Context, tx pgx.Tx, sc scanRow, readID string) (devices.Reply, bool, error) {
+	var positions []int
+	var choice *int
+	var uid string
+	err := tx.QueryRow(ctx, `SELECT lines, choice, tag_uid FROM receive_reads WHERE device_read_id = $1::uuid
+		AND scan_id = $2::uuid`, readID, sc.id).Scan(&positions, &choice, &uid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return devices.Reply{}, false, nil
+	}
+	if err != nil {
+		return devices.Reply{}, false, err
+	}
+	lines, err := s.linesOf(ctx, tx, sc)
+	if err != nil {
+		return devices.Reply{}, false, err
+	}
+	holder, err := holderOf(ctx, tx, uid)
+	if err != nil {
+		return devices.Reply{}, false, err
+	}
+	matched, expected, err := tally(ctx, tx, sc.invoiceID, lines)
+	if err != nil {
+		return devices.Reply{}, false, err
+	}
+	return replyFor(keptOutcome(holder, positions), readID, lines, positions, choice, matched, expected), true, nil
 }
 
 // keep writes the read's row, or counts a repeat of its tray UID, and answers it.
@@ -193,6 +200,12 @@ func (s *Store) keep(ctx context.Context, sc scanRow, read devices.Read, rec tag
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		// The scan's row first: the reads of an invoice take their seq one at a time.
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM receive_scans WHERE id = $1::uuid FOR UPDATE`, sc.id); err != nil {
+			return err
+		}
+		// Under the lock, a post of this read that ran meanwhile (the phone's retry while its
+		// first post still ran) has kept it: it is answered as kept, never as a repeat (T1-4).
+		if again, ok, err := s.keptIn(ctx, tx, sc, read.ID); err != nil || ok {
+			reply = again
 			return err
 		}
 		lines, err := s.linesOf(ctx, tx, sc)

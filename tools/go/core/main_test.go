@@ -544,6 +544,17 @@ func TestASealedAreaNeedsTheKEKAndTheOthersDoNot(t *testing.T) {
 	if _, err := newRouter(pool, nil, keys, every+", credentials, payload-keys, keys, notify, transcripts, blobs, filament-tag-reads, invoice-files, invoice-proposals, receive-scans, devices", "", callerPackages, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	// Plan Ruling T3-13: receive scans without the devices area, whose store consumes their
+	// reads, are refused at start; with it, named before or after them, they start.
+	for _, areas := range []string{"receive-scans", "receive-scans, settings"} {
+		_, err := newRouter(pool, nil, keys, areas, "", callerPackages, nil, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), `without "devices"`) {
+			t.Errorf("%s: %v", areas, err)
+		}
+	}
+	if _, err := newRouter(pool, nil, keys, "devices, receive-scans", "", callerPackages, nil, nil, nil); err != nil {
+		t.Errorf("devices before receive-scans: %v", err)
+	}
 }
 
 // python is an upstream on a Unix socket, as the Python API is in the pod.

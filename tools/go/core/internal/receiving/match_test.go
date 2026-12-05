@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bambutag"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/invoiceparse"
 )
 
@@ -214,5 +215,56 @@ func TestSayIsShortEnoughForTheCallScreen(t *testing.T) {
 	}
 	if say := SayFor(Partial, nil, 1, 2); say.Text != "Tap it again" {
 		t.Errorf("%+v", say)
+	}
+}
+
+// Plan Ruling T3-17: a line's room is the whole units the delivery brings: a draft's received
+// units, else its billed units (quantity × pack_size); an owed scan's owed units. A line with
+// no room, and an expense, are left out.
+func TestALinesRoomIsTheUnitsTheDeliveryBrings(t *testing.T) {
+	sku := func(s string) *string { return &s }
+	one := "1"
+	d := wire.InvoiceDetail{Lines: []wire.InvoiceLine{
+		{Position: 0, SKU: sku(pla), Quantity: 2, PackSize: "4", BilledUnits: "8", OwedUnits: "0", Kind: "stock"},
+		{Position: 1, SKU: sku(pla), Quantity: 3, PackSize: "1", BilledUnits: "3", ReceivedUnits: &one, OwedUnits: "2",
+			Kind: "stock"},
+		{Position: 2, SKU: sku(pla), Quantity: 1, PackSize: "1", BilledUnits: "1", OwedUnits: "0", Kind: "expense"},
+	}}
+	room := func(lines []Line) map[int]int {
+		out := map[int]int{}
+		for _, l := range lines {
+			out[l.Position] = l.Room
+		}
+		return out
+	}
+	if got := room(linesFor(d, "draft")); len(got) != 2 || got[0] != 8 || got[1] != 1 {
+		t.Errorf("draft %v", got)
+	}
+	if got := room(linesFor(d, "owed")); len(got) != 1 || got[1] != 2 {
+		t.Errorf("owed %v", got)
+	}
+	if _, expected := Tally(linesFor(d, "draft"), nil); expected != 9 {
+		t.Errorf("draft expects %d", expected)
+	}
+}
+
+// Plan Ruling T3-20: a scan is read by the person it was started for, or by a delegate that
+// started it as its own kind for that person, as the devices read rule.
+func TestAScanIsVisibleAsItsCallIs(t *testing.T) {
+	sc := scanRow{startedBy: "user:i#me", callerKind: "flow"}
+	for _, c := range []struct {
+		kind, who string
+		want      bool
+	}{
+		{"", "user:i#me", true},
+		{"flow", "user:i#me", true},
+		{"assistant", "user:i#me", false},
+		{"", "user:i#bob", false},
+		{"flow", "user:i#bob", false},
+		{"", "", false},
+	} {
+		if got := visible(sc, c.kind, c.who); got != c.want {
+			t.Errorf("%q %q: %v", c.kind, c.who, got)
+		}
 	}
 }

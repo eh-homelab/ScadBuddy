@@ -407,6 +407,8 @@ func TestASecondOpenScanIsScanOpen(t *testing.T) {
 	expectStatus(t, got, 409)
 	expect(t, got.body["code"], any("scan_open"))
 	expect(t, got.body["scan_id"], any(first))
+	// The refusal comes in the call's own transaction (plan Ruling T3-14): it rolls the call back.
+	expect(t, h.count(`SELECT count(*) FROM device_calls`), 1)
 	// Once its call has ended, a new scan starts.
 	h.done(d, call)
 	h.mustStart(me, inv, d, run)
@@ -452,6 +454,103 @@ func TestARetriedReadIsAnsweredAsItWasKept(t *testing.T) {
 	expect(t, say(retry), "Matched: line 1")
 	expect(t, h.count(`SELECT count(*) FROM receive_reads`), 1)
 	expect(t, h.count(`SELECT repeats FROM receive_scans`), 0)
+}
+
+// Plan Ruling T1-4 under a concurrent retry: the phone's retry overlaps its first post, so both
+// reach the consumer with one read. Each is answered as the read was kept, and no repeat is
+// counted.
+func TestConcurrentPostsOfOneReadAreAnsweredAsItWasKept(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("draft", run, pla)
+	_, call := h.mustStart(me, inv, d, run)
+	up := h.do("POST", "/api/v1/devices/uploads?call="+call+"&kind=tag_dump", d.token,
+		dumpOf(t, "A1B2C3D4", trayA, "A00-N0"))
+	expectStatus(t, up, 200)
+	body := `{"read":{"blob_key":"` + up.body["key"].(string) +
+		`","uid":"A1B2C3D4","tech":"mifare_classic","complete":true,"missing_blocks":[]}}`
+	const posts = 4
+	texts := make([]string, posts)
+	failures := make([]string, posts)
+	var wg sync.WaitGroup
+	for i := range posts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, err := http.NewRequest("POST", h.url+"/api/v1/devices/call-read?call="+call, strings.NewReader(body))
+			if err != nil {
+				failures[i] = err.Error()
+				return
+			}
+			req.Header.Set(auth.RequestHeader, "1")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+d.token)
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				failures[i] = err.Error()
+				return
+			}
+			defer res.Body.Close()
+			raw, _ := io.ReadAll(res.Body)
+			var got map[string]any
+			_ = json.Unmarshal(raw, &got)
+			if res.StatusCode != 200 {
+				failures[i] = strconv.Itoa(res.StatusCode) + " " + string(raw)
+			}
+			texts[i] = say(answer{body: got})
+		}()
+	}
+	wg.Wait()
+	for i := range posts {
+		if failures[i] != "" {
+			t.Fatalf("post %d: %s", i, failures[i])
+		}
+		expect(t, texts[i], "Matched: line 1")
+	}
+	expect(t, h.count(`SELECT count(*) FROM receive_reads`), 1)
+	expect(t, h.count(`SELECT repeats FROM receive_scans`), 0)
+}
+
+// Plan Ruling T3-6: an owed scan matches only the lines that owe units, so a tag of a line that
+// owes nothing is on no line.
+func TestAnOwedScanReadsALineThatOwesNothingAsNoLine(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("confirmed", "", pla, "A00-K0-1.75-1000-SPL")
+	h.sql(`UPDATE invoice_lines SET quantity = 3, received_units = 1, owed_units = 2 WHERE invoice_id = $1::uuid
+		AND position = 0 RETURNING id::text`, inv)
+	got := h.startScan(me, inv, d, "")
+	expectStatus(t, got, 201)
+	expect(t, got.body["mode"], any("owed"))
+	call := got.body["call_id"].(string)
+	none := h.tap(d, call, "A1B2C3D4", dumpOf(t, "A1B2C3D4", trayA, "A00-K0"))
+	expectStatus(t, none, 200)
+	expect(t, say(none), "Not on this invoice")
+	owed := h.tap(d, call, "AABBCCDD", dumpOf(t, "AABBCCDD", trayB, "A00-N0"))
+	expect(t, say(owed), "Matched: line 1")
+	expect(t, h.count(`SELECT cardinality(lines) FROM receive_reads WHERE tray_uid = $1`, trayA), 0)
+}
+
+// Plan Ruling T3-19: a scan whose call retention deleted ends as its reads say: done with a
+// read, gone (state failed) with none.
+func TestAScanWhoseCallIsGoneEndsAsItsReadsSay(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("draft", run, pla)
+	scan, call := h.mustStart(me, inv, d, run)
+	h.tap(d, call, "A1B2C3D4", dumpOf(t, "A1B2C3D4", trayA, "A00-N0"))
+	h.sql(`DELETE FROM device_calls WHERE id = $1::uuid RETURNING id::text`, call)
+	s := h.scan(me, scan).body["scan"].(map[string]any)
+	expect(t, s["state"], any("ended"))
+	expect(t, s["call_outcome"], any("done"))
+	empty, call := h.mustStart(me, inv, d, run)
+	h.sql(`DELETE FROM device_calls WHERE id = $1::uuid RETURNING id::text`, call)
+	s = h.scan(me, empty).body["scan"].(map[string]any)
+	expect(t, s["state"], any("failed"))
+	expect(t, s["call_outcome"], any("gone"))
 }
 
 func TestTheOtherSideOfASpoolIsARepeat(t *testing.T) {
@@ -606,7 +705,24 @@ func TestWaitHoldsUntilTheCallEnds(t *testing.T) {
 	if s["ended_at"] == nil {
 		t.Fatalf("%v", s)
 	}
-	expectStatus(t, h.do("GET", single+scan+"?wait_s=101", me, ""), 422)
+	tooLong := h.do("GET", single+scan+"?wait_s=101", me, "")
+	expectStatus(t, tooLong, 422)
+	expect(t, tooLong.body["code"], any("receive_scan_invalid"))
+}
+
+// Plan Ruling T3-1: a request that does not match a route's shape carries a code too.
+func TestABadRequestCarriesTheInvalidCode(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("draft", run, pla)
+	for _, body := range []string{`{"device_id":"` + d.id + `","run_id":"` + run + `","timeout_s":0}`,
+		`{"device_id":"` + d.id + `","run_id":"` + run + `","on_behalf_of":"user:i#bob"}`, `{"run_id":"` + run + `"}`} {
+		got := h.do("POST", "/api/v1/inventory/invoices/"+inv+"/receive-scans", me, body)
+		expectStatus(t, got, 422)
+		expect(t, got.body["code"], any("receive_scan_invalid"))
+	}
+	expect(t, h.count(`SELECT count(*) FROM device_calls`), 0)
 }
 
 func TestAnotherPersonCannotReadTheScan(t *testing.T) {

@@ -1558,7 +1558,9 @@ ends it on the phone: the device uploads each tag's dump, posts its read to `cal
 the call with `{reads: n}`. At its deadline a stream call with a read ends `done` with
 `{reads: n}`, whether or not the device is still there; one with none ends as any other call. A
 Go caller starts a call through `Store.Start`, with the call route's checks and refusals; it
-answers the call's id and, for an assistant's or a flow's `nfc.write`, its pending action. The
+answers the call's id and, for an assistant's or a flow's `nfc.write`, its pending action. Its
+`StartIn.Created` runs in the transaction that inserts the call, before the call is sent, so what
+it writes commits with the call. The
 consumer `Store.Stream` (`Owns`, `Read`, `Answer`) gives the phone its reply to each read and
 takes the person's choices; with none, each read answers "Read". When the KEK is set, the
 devices area's store has the receive scan as its consumer (area `receive-scans`, below), which
@@ -1679,7 +1681,7 @@ reply. The tables are `receive_scans` and `receive_reads` (migration
 
 | What the read is | Row | The phone says |
 |---|---|---|
-| A read the scan kept already (the phone's retry of the same `blob_key`) | the one it kept | as it was kept |
+| A read the scan kept already (the phone's retry of the same `blob_key`, also one that overlaps the first post) | the one it kept | as it was kept |
 | Not a MIFARE Classic 1K read, or its block 1 or block 9 is blank | none; `not_bambu` counted | "Not a Bambu tag" |
 | A Bambu read without block 1 or block 9, or blocks that do not decode | none; `partials` counted | "Tap it again" |
 | A tray UID the invoice has a read of (the same tag, or the spool's other side) | none; `repeats` counted | "Already read: line N" |
@@ -1690,22 +1692,30 @@ reply. The tables are `receive_scans` and `receive_reads` (migration
 The join is `SameVariant` (plan Ruling 21): the material parts equal, and the colour parts equal
 as a letter and a number with no leading zero (a tag's `A00-B01` is a SKU's `A00-B1`). A tag's
 variant outside `invoiceparse.IsVariant` joins no line. The tally counts each line at most its
-room (its quantity, or its owed units in an owed scan), a read on several lines toward their
-sum, and no read whose spool an invoice line received before.
+room, a read on several lines toward their
+sum, and no read whose spool an invoice line received before. A line's room is the whole units
+the delivery brings: in a draft, its `received_units`, else its billed units (`quantity` ×
+`pack_size`); in an owed scan, its `owed_units`. A line with no room matches no tag.
 
 | Route | Body | Answer |
 |---|---|---|
 | `POST /api/v1/inventory/invoices/{invoice_id}/receive-scans` | `{device_id, run_id?, timeout_s?, on_behalf_of?}`; `timeout_s` 1 to `devices.StreamMaxTimeout`, which is also its default | 201 `{scan_id, call_id, mode, expected}`. A draft is mode `draft` and needs `import_run_id` equal to `run_id` (409 `not_claimed`); a confirmed invoice that owes units is mode `owed`; else, or with no line whose SKU names a variant still to come, 409 `nothing_to_receive`. An open scan of the invoice is 409 `scan_open` with its `scan_id`, unless its call has ended. The call's caller kind is `flow` when `run_id` is set. The devices call route's refusals come through with their `reason` |
-| `GET /api/v1/inventory/receive-scans/{scan_id}?wait_s=0..100` | | `{scan: {id, invoice_id, mode, state, call_outcome, call_error, created_at, ended_at, repeats, partials, not_bambu}, tally: {matched, expected}, reads: [...]}`. `state` is `scanning`, `ended` (the call ended `done`) or `failed`. `reads` are every read of the invoice, oldest first, each `{id, seq, at, tray_uid, tag_uid, tag_id, variant_id, colour, lines, choice, holder}`, `holder` the spool its tag is bound to now (`{spool_id, item_id, costed, archived, received}`) or null. With `wait_s` it holds while the scan is scanning. A scan another person started is 404 `scan_not_found` |
+| `GET /api/v1/inventory/receive-scans/{scan_id}?wait_s=0..100` | | `{scan: {id, invoice_id, mode, state, call_outcome, call_error, created_at, ended_at, repeats, partials, not_bambu}, tally: {matched, expected}, reads: [...]}`. `state` is `scanning`, `ended` (the call ended `done`) or `failed`. `reads` are every read of the invoice, oldest first, each `{id, seq, at, tray_uid, tag_uid, tag_id, variant_id, colour, lines, choice, holder}`, `holder` the spool its tag is bound to now (`{spool_id, item_id, costed, archived, received}`) or null. With `wait_s` it holds while the scan is scanning. A scan the caller may not read is 404 `scan_not_found` |
 
-Each refusal carries `code`; one from the devices store keeps its `reason`, with a `code` equal
-to it. Both routes are the person's, or a delegate's that names the person in `on_behalf_of`
-(the body's, or the query's for the read), as the devices call route takes it. A read of a scan
-ends it once its call has ended: `ended_at` and `outcome` are the call's, or `gone` when the
-call's retention deleted it first. Until the API has applied `20261205T0152Z_receive_scans`
+Each refusal carries `code`: one from the devices store keeps its `reason`, with a `code` equal
+to it, and a body, field or query value that does not match the route is
+`receive_scan_invalid`. Both routes are the person's, or a delegate's that names the person in
+`on_behalf_of` (the body's, or the query's for the read), as the devices call route takes it; a
+delegate reads only a scan it started as its own caller kind, as the devices read rule. The
+scan's row is written in the transaction that inserts its call (`devices.StartIn.Created`), so
+it commits before the call reaches the phone. A read of a scan ends it once its call has ended:
+`ended_at` and `outcome` are the call's; when the call's retention deleted it first, `done` if
+the scan has a read, else `gone`. Until the API has applied `20261205T0152Z_receive_scans`
 (`receiving.Migration`), both routes answer 503 `receive_scans_unavailable` and the consumer
 owns no call, so every other stream call is served. The area needs the KEK, as the consumer
-reads each dump from the blob store, and the area `devices`, which serves the phone's posts.
+reads each dump from the blob store. Core refuses to start when `SCADBUDDY_CORE_AREAS` names
+`receive-scans` without `devices`, whose store consumes the phone's stream reads (`main_test.go`
+`TestASealedAreaNeedsTheKEKAndTheOthersDoNot`).
 
 ## Telemetry
 

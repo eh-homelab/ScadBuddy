@@ -10,10 +10,12 @@ CREATE TABLE receive_scans (
     device_id   uuid NOT NULL REFERENCES devices (id) ON DELETE CASCADE,
     call_id     uuid REFERENCES device_calls (id) ON DELETE SET NULL,
     started_by  text NOT NULL,
+    -- The call's caller kind: who may read the scan follows the devices read rule.
+    caller_kind text NOT NULL CHECK (caller_kind IN ('person', 'assistant', 'flow')),
     created_at  timestamptz NOT NULL DEFAULT now(),
     ended_at    timestamptz,
-    -- The device call's outcome once it has ended, or `gone` when the call's retention
-    -- deleted it first.
+    -- The device call's outcome once it has ended. When the call's retention deleted it
+    -- first: `done` if the scan has a read, else `gone`.
     outcome     text,
     repeats     integer NOT NULL DEFAULT 0 CHECK (repeats >= 0),
     partials    integer NOT NULL DEFAULT 0 CHECK (partials >= 0),

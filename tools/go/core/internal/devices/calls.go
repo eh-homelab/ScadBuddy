@@ -192,6 +192,10 @@ type StartIn struct {
 	Args json.RawMessage
 	// TimeoutS is the call's deadline in seconds; 0 is DefaultTimeout.
 	TimeoutS int
+	// Created, when set, runs in the transaction that inserts the call, before the call is
+	// sent, so what it writes commits with the call; its error rolls the call back and is
+	// Start's.
+	Created func(ctx context.Context, tx pgx.Tx, callID string) error
 }
 
 // Start starts a call as the call route does, with each of its checks: the args, the
@@ -321,9 +325,15 @@ func (s *Store) start(ctx context.Context, in StartIn) (string, *string, error) 
 			}
 			pendingID = &p
 		}
-		return tx.QueryRow(ctx, `INSERT INTO device_calls (device_id, caller, caller_kind, method, args, timeout_s,
+		if err := tx.QueryRow(ctx, `INSERT INTO device_calls (device_id, caller, caller_kind, method, args, timeout_s,
 			approval_id, created_at, deadline) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8, $9) RETURNING id::text`,
-			id, who, kind, method, args, timeout, pendingID, now, deadline).Scan(&callID)
+			id, who, kind, method, args, timeout, pendingID, now, deadline).Scan(&callID); err != nil {
+			return err
+		}
+		if in.Created != nil {
+			return in.Created(ctx, tx, callID)
+		}
+		return nil
 	})
 	if err != nil {
 		return "", nil, err
