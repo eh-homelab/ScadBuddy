@@ -14,6 +14,7 @@ import trimesh
 from opentelemetry import trace
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from scadbuddy.bambuddy import send as send_module
 from scadbuddy.bambuddy.send import (
     Target,
     _laid_out_for,
@@ -144,6 +145,17 @@ def test_a_file_whose_settings_pass_the_cap_keeps_its_towers(tmp_path: Path) -> 
     settings["padding"] = "x" * MAX_SETTINGS_BYTES
     padded = rezipped(payload, {PROJECT_SETTINGS_NAME: json.dumps(settings).encode()})
     assert towers_within_reach(padded, H2C) is padded
+
+
+def test_a_tower_with_no_free_rounding_of_its_spot_stays_where_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9911: when no rounding of the spot `tower_beside` finds passes (here a spot no
+    extruder reaches), the send keeps the tower where it was, as the print check offers no
+    move for it, never the unrounded spot."""
+    payload = _laid_out_on_an_a1_mini(tmp_path)
+    monkeypatch.setattr(send_module, "tower_beside", lambda *_args: (0.0, 0.0))
+    assert towers_within_reach(payload, H2C) is payload
 
 
 def test_a_file_whose_settings_are_not_json_keeps_its_towers(tmp_path: Path) -> None:

@@ -744,6 +744,56 @@ async def test_a_queued_copy_is_handed_over_alone_and_followed_once_its_target_s
     assert [update.lan[0].subtask_name for update in fake.updates] == [stem]
 
 
+class NamedBefore(FakeReports):
+    """The target's report names the copy ``subtask`` under the printer's ``task_id``
+    ``task`` until the copy is uploaded: an earlier print of the same name (#9834)."""
+
+    def __init__(self, fake_lan: FakeLan, subtask: str, task: str) -> None:
+        super().__init__(fake_lan)
+        self.subtask = subtask
+        self.task = task
+
+    def get(self, printer_id: str) -> tuple[dict[str, Any], datetime]:
+        report, at = super().get(printer_id)
+        if not self.fake_lan.received()["ftps"]:
+            report |= {"subtask_name": self.subtask, "task_id": self.task}
+        return report, at
+
+
+async def test_a_copy_the_target_named_before_keeps_that_reports_task_id(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9878, #9909: when the target's report already names the copy at the hand-over,
+    `HandedOver.task_before` is that report's ``task_id``, so the follow can tell the
+    copy's own start from the earlier print by its id."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host),
+    )
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    run_id = f"run-{uuid.uuid4().hex[:6]}"
+    stem = f"scadbuddy-{run_id[:8]}-p1"
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=NamedBefore(fake_lan, stem, "4242"),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+        run_id=run_id,
+    )
+    assert run.status == "succeeded", run.error
+    assert run.result is not None
+    [handed] = run.result.handed_over
+    assert handed.subtask_name == stem
+    assert handed.named_before and handed.task_before == "4242"
+
+
 async def test_a_stopped_virtual_printer_is_sent_nothing(
     client: Client,
     pg_pool: PgPool,

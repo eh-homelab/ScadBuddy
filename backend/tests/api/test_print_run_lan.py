@@ -456,6 +456,49 @@ def test_a_bambuddy_path_card_offers_no_clear_the_route_would_refuse(
     assert response.json()["detail"] == printing_api.PRINTER_PRINTING
 
 
+@respx.mock
+@pytest.mark.parametrize(("state", "idle"), [("IDLE", True), ("FINISH", False)])
+def test_a_queued_runs_flags_read_the_card_when_no_lan_report_says(
+    client: TestClient,
+    workflow_reaper: WorkflowReaper,
+    sequences: list[Any],
+    state: str,
+    idle: bool,
+) -> None:
+    """#9912: a Bambuddy-path card with no stored LAN report takes the idle and queued
+    flags from Bambuddy's state, so a queued run's text turns to the plate once the print
+    ends. The clear offer still reads the run alone, as the route does: it takes the
+    clear."""
+    configure_strip(client)
+    respx.get(f"{API}/printers/").mock(
+        return_value=httpx.Response(200, json=[{**printer(1), "serial_number": SERIAL}])
+    )
+    respx.get(f"{API}/printers/1/status").mock(
+        return_value=httpx.Response(200, json=status(1, state=state))
+    )
+    (first,) = client.get(NOW).json()["printers"]
+    queued = PrintRunResult(
+        library_file_id=41,
+        copies=1,
+        path="native",
+        lan_waiting=[1],
+        lan_queued=LanQueued(state="RUNNING", job=STARTED, place=1),
+        lan_awaiting_clear=True,
+    )
+    run_id = _run(client, workflow_reaper, queued, printer=first["id"])
+    _sequence(workflow_reaper, run_id, sequences)
+
+    (card,) = client.get(NOW).json()["printers"]
+    assert card["path"] == "bambuddy" and card["state"] == state
+    lan_run = card["lan_run"]
+    assert lan_run["queued"]
+    # Without the card's state the run's recorded job would keep it waiting for a print.
+    assert (lan_run["printer_idle"], lan_run["queued_for_print"]) == (idle, False)
+    assert lan_run["awaiting_clear"] is True
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
+    assert response.status_code == 202, response.text
+
+
 def test_a_clear_the_sequence_took_is_a_202_when_its_record_fails(
     client: TestClient,
     workflow_reaper: WorkflowReaper,
