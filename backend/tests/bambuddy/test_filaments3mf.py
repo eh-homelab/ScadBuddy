@@ -153,6 +153,21 @@ def test_a_feature_slot_past_the_files_filaments_prints_with_slot_one() -> None:
     assert read_filaments(archive(_featured("0", past))).plate_slots == {1: [1], 2: [2]}
 
 
+def test_a_support_slot_past_the_files_filaments_prints_with_slot_one() -> None:
+    """#9789: Bambu Studio maps a ``support_filament`` or ``support_interface_filament``
+    past the file's filaments to slot 1 (``Print::support_material_extruders``,
+    ``src/libslic3r/Print.cpp`` at v02.09.02.62), so no plate's slots name it."""
+    settings = {
+        **SETTINGS,
+        "filament_diameter": ["1.75", "1.75", "1.75"],
+        "support_filament": "9",
+        "support_interface_filament": "3",
+    }
+    entries = project(**{"Metadata/project_settings.config": settings})
+    assert read_filaments(archive(entries)).plate_slots == {1: [1, 3], 2: [1, 2, 3]}
+    assert used(entries, 2) == [1, 2, 3]
+
+
 def test_painting_makes_every_slot_count_as_used() -> None:
     """Which colours a painted part prints is the slicer's to work out: every slot is
     offered, as Bambuddy offers them when its preview slice says nothing."""

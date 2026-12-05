@@ -99,7 +99,9 @@ FILAMENTS_VERSION = 2
 #: Parts that never print in their extruder's filament.
 _NO_FILAMENT = {"negative_part", "support_blocker", "support_enforcer"}
 #: Project settings naming a filament for supports: a slot they name may print on any
-#: plate. ``0`` is "the object's own".
+#: plate. ``0`` is "the object's own". A slot past the file's filaments
+#: (``filament_diameter``'s length) prints with slot 1 (``Print::support_material_extruders``,
+#: ``src/libslic3r/Print.cpp`` at v02.09.02.62, #9789).
 _SUPPORT_FILAMENTS = ("support_filament", "support_interface_filament")
 #: Settings naming a filament for one feature of a part (#9680). Bambu Studio adds each
 #: to the part's filaments: the part's own value, else its object's, else the project's
@@ -447,7 +449,7 @@ def _plate_slots(
         named = settings.get(key)
         for value in named if isinstance(named, list) else [named]:
             if isinstance(value, str) and (number := _number(value)):
-                support.add(number)
+                support.add(1 if count is not None and number > count else number)
     plates: dict[int, list[int]] = {}
     for plate in config.findall("plate"):
         index = _number(_metadata(plate).get("plater_id"))
