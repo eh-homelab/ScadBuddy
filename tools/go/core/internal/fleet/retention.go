@@ -13,8 +13,15 @@ package fleet
 //     still has the session on its machine; it reads its machine's swept sessions
 //     (SweptRoutes) and sends no file of an ended one again.
 //  2. each of its blobs, by its readable key under fleet/sessions/<session>/: the object, then
-//     its store_blobs row (blobstore.DeleteNamed).
-//  3. its fleet_session_files rows, and with them their chunks (ON DELETE CASCADE).
+//     its store_blobs row (blobstore.DeleteNamed), each only while no machine reports the
+//     session live. The activity heartbeats after each blob, so a session of many chunks
+//     outlives no heartbeat timeout.
+//  3. its fleet_session_files rows, and with them their chunks (ON DELETE CASCADE), in one
+//     statement that deletes them only while no machine reports the session live.
+//
+// A session that turns live during steps 2 and 3 stops there: what is left of it stays, with its
+// upload states, so an upload that commits meanwhile keeps its row. The row of
+// fleet_swept_sessions adds the bytes each sweep deleted of the session.
 //
 // A session swept before and with no upload since is swept again at the next run while
 // anything of it is left (a commit that was running at step 1), whatever its age. A session
@@ -150,6 +157,9 @@ type Retention struct {
 	Now func() time.Time
 	// Budget is how long one sweep deletes; 0 is retentionBudget.
 	Budget time.Duration
+	// Heartbeat records the sweep's progress after each blob and each session; nil records
+	// it as the activity's heartbeat when the sweep runs as one.
+	Heartbeat func(ctx context.Context, progress Swept)
 
 	metrics atomic.Pointer[retentionMetrics]
 }
@@ -216,6 +226,14 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 		budget = retentionBudget
 	}
 	stop := now().Add(budget)
+	heartbeat := r.Heartbeat
+	if heartbeat == nil {
+		heartbeat = func(ctx context.Context, progress Swept) {
+			if activity.IsActivity(ctx) {
+				activity.RecordHeartbeat(ctx, progress)
+			}
+		}
+	}
 	ready, err := SweptTableReady(ctx, r.Pool)
 	if err != nil || !ready {
 		if err == nil {
@@ -279,7 +297,14 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 			if err := ctx.Err(); err != nil {
 				return out, err
 			}
-			bytes, blobs, deleted, err := r.deleteSession(ctx, s.id, keys[s.id])
+			beat := func(bytes, blobs int64) {
+				so := out
+				so.Bytes += bytes
+				so.Blobs += blobs
+				so.FleetBytes -= bytes
+				heartbeat(ctx, so)
+			}
+			bytes, blobs, deleted, err := r.deleteSession(ctx, s.id, keys[s.id], beat)
 			if err != nil {
 				return out, fmt.Errorf("sweeping the fleet session %s: %w", s.id, err)
 			}
@@ -289,9 +314,7 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 			if deleted {
 				out.Sessions++
 			}
-			if activity.IsActivity(ctx) {
-				activity.RecordHeartbeat(ctx, out)
-			}
+			heartbeat(ctx, out)
 		}
 	}
 	return out, nil
@@ -321,33 +344,49 @@ func (r *Retention) keysOf(ctx context.Context, batch []sweptSession) (map[strin
 	return keys, rows.Err()
 }
 
-// deleteSession deletes one session's uploads, in the order the package comment gives. deleted
-// is false when a machine reports it live again: then nothing is deleted.
-func (r *Retention) deleteSession(ctx context.Context, id string, keys []string) (bytes, blobs int64, deleted bool, err error) {
+// deleteSession deletes one session's uploads, in the order the package comment gives, and
+// calls beat after each blob with what it deleted so far. deleted is false when a machine
+// reports the session live, at the start or between two steps: what is left then stays.
+func (r *Retention) deleteSession(ctx context.Context, id string, keys []string,
+	beat func(bytes, blobs int64)) (bytes, blobs int64, deleted bool, err error) {
 	tag, err := r.Pool.Exec(ctx, `INSERT INTO fleet_swept_sessions (session_id)
 		SELECT $1::uuid WHERE NOT EXISTS (SELECT 1 FROM fleet_session_hosts WHERE session_id = $1::uuid AND live)
 		ON CONFLICT (session_id) DO UPDATE SET swept_at = now()`, id)
 	if err != nil || tag.RowsAffected() == 0 {
 		return 0, 0, false, err
 	}
+	live := false
 	for _, key := range keys {
-		size, found, err := r.Blobs.DeleteNamed(ctx, key)
-		if err != nil {
-			return bytes, blobs, false, err
+		if err = r.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_session_hosts
+			WHERE session_id = $1::uuid AND live)`, id).Scan(&live); err != nil || live {
+			break
+		}
+		size, found, derr := r.Blobs.DeleteNamed(ctx, key)
+		if derr != nil {
+			err = derr
+			break
 		}
 		if found {
 			bytes += size
 			blobs++
 		}
+		beat(bytes, blobs)
 	}
-	if _, err := r.Pool.Exec(ctx, `DELETE FROM fleet_session_files WHERE session_id = $1::uuid`, id); err != nil {
-		return bytes, blobs, false, err
+	if err == nil && !live {
+		err = r.Pool.QueryRow(ctx, `WITH l AS (SELECT EXISTS (SELECT 1 FROM fleet_session_hosts
+			WHERE session_id = $1::uuid AND live) AS live),
+		d AS (DELETE FROM fleet_session_files WHERE session_id = $1::uuid AND NOT (SELECT live FROM l))
+		SELECT live FROM l`, id).Scan(&live)
 	}
-	if _, err := r.Pool.Exec(ctx, `UPDATE fleet_swept_sessions SET bytes = bytes + $2 WHERE session_id = $1::uuid`,
-		id, bytes); err != nil {
-		return bytes, blobs, false, err
+	// fleet_swept_sessions.bytes is the bytes of the session's blobs that sweeps deleted,
+	// summed over every sweep of it: this adds this sweep's, also when it stopped early.
+	if bytes > 0 {
+		if _, uerr := r.Pool.Exec(ctx, `UPDATE fleet_swept_sessions SET bytes = bytes + $2 WHERE session_id = $1::uuid`,
+			id, bytes); uerr != nil && err == nil {
+			err = uerr
+		}
 	}
-	return bytes, blobs, true, nil
+	return bytes, blobs, err == nil && !live, err
 }
 
 // Activity is the sweep as the Temporal activity RetentionActivity.

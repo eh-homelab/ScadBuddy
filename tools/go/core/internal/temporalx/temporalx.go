@@ -39,7 +39,8 @@ const (
 	// retention (#8251).
 	DefaultDevicesQueue = "devices"
 	// DefaultFleetQueue is the task queue of core's fleet worker: the clearing of expired
-	// tmux sends' texts (#9527).
+	// tmux sends' texts (#9527), a person's continue (#9633) and the retention of fleet
+	// uploads (#9617).
 	DefaultFleetQueue = "fleet"
 	// DefaultCustomerFilesQueue is core/settings.py temporal_task_queue_customer_files: the
 	// intake worker's queue, which the invoice text read runs on (#8774).
