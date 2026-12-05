@@ -274,3 +274,63 @@ def test_a_key_rotation_rewraps_the_push_keys_and_channel_tokens(
     assert open_secret(KEK, _envelope(row), "push-vapid:1") == "p" * 43
     row = db.execute("SELECT secret_sealed, dek_sealed, kek_id FROM ai_notify_channels").fetchone()
     assert open_secret(KEK, _envelope(row), f"notify-channel:{channel_id}:ntfy:{url}") == "tk"
+
+
+def test_open_notify_tasks_are_listed(client: TestClient, agent: dict[str, str], db: Any) -> None:
+    """#9889: `push/waiting` lists a flow's open tasks opened with `notify` in the push
+    window, newest first, with the confirm field of a one-confirm schema, as Go's
+    `TestOpenNotifyTasksAreListed` does. A quiet, answered, ended or old task is left out, and
+    so is a `pending_input` task, which has no run."""
+    db.execute(
+        "INSERT INTO workflow_definitions (id, name, version, created_by)"
+        " VALUES ('d1', 'f', 1, '{}')"
+    )
+    db.execute(
+        "INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,"
+        " workflow_run_id, started_by) VALUES ('r1', 'd1', 1, 'f', 'running', 'r1', 'r1', '{}')"
+    )
+    confirm = json.dumps(
+        {
+            "type": "object",
+            "properties": {
+                "cleared": {"type": "boolean", "title": "Plate is clear", "x-sb-widget": "confirm"}
+            },
+        }
+    )
+    two = json.dumps(
+        {
+            "type": "object",
+            "properties": {
+                "a": {"type": "boolean", "x-sb-widget": "confirm"},
+                "b": {"type": "string"},
+            },
+        }
+    )
+
+    def task(task_id: str, schema: str, state: str, notify: bool, age: str) -> None:
+        db.execute(
+            "INSERT INTO tasks (id, run_id, title, schema, state, notify, created_at)"
+            " VALUES (%s, 'r1', 't', %s::jsonb, %s, %s, now() - %s::interval)",
+            (task_id, schema, state, notify, age),
+        )
+
+    task("k-confirm", confirm, "open", True, "1 minute")
+    task("k-two", two, "open", True, "2 minutes")
+    task("k-quiet", confirm, "open", False, "1 minute")
+    task("k-done", confirm, "answered", True, "1 minute")
+    task("k-ended", confirm, "ended", True, "1 minute")
+    task("k-old", confirm, "open", True, "25 hours")
+    db.execute(
+        "INSERT INTO tasks (id, run_id, source, source_id, title, schema, state, notify)"
+        " VALUES ('k-pending', NULL, 'pending_input', 'approval:x', 't', %s::jsonb, 'open', true)",
+        (confirm,),
+    )
+
+    got = client.get(f"{BASE}/push/waiting", headers=agent).json()["requests"]
+
+    assert [r["id"] for r in got] == ["task:k-confirm", "task:k-two"]
+    first, second = got
+    assert first["reason"] == "task" and first["task_id"] == "k-confirm"
+    assert first["run_id"] == "r1"
+    assert (first["confirm_field"], first["confirm_label"]) == ("cleared", "Plate is clear")
+    assert "confirm_field" not in second

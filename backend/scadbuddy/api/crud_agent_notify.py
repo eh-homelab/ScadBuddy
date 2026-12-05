@@ -457,7 +457,8 @@ async def push_waiting(triggers: TriggersDep, state: StateDep) -> WaitingRequest
     def read_tasks(conn: psycopg.Connection[Any]) -> list[WaitingRequest]:
         rows = conn.execute(
             "SELECT id, run_id, schema, created_at FROM tasks"
-            " WHERE state = 'open' AND notify AND created_at > %s"
+            # A flow's task has a run_id (the table's CHECK); another source's has none.
+            " WHERE state = 'open' AND notify AND source = 'flow' AND created_at > %s"
             " ORDER BY created_at DESC, id DESC LIMIT %s",
             (newer_than, GRANT_REQUESTS_MAX),
         ).fetchall()

@@ -95,8 +95,9 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 		return nil, err
 	}
 	// #9889: the open tasks a flow opened with notify, under the id the page's Needs you gives them.
+	// A flow's task has a run_id (the table's CHECK); another source's has none, so it is left out.
 	tasks, err := s.Pool.Query(ctx, `SELECT id, run_id, schema, created_at FROM tasks
-		WHERE state = 'open' AND notify AND created_at > $1
+		WHERE state = 'open' AND notify AND source = 'flow' AND created_at > $1
 		ORDER BY created_at DESC, id DESC LIMIT $2`, newerThan, grantRequestsMax)
 	if err != nil {
 		return nil, err

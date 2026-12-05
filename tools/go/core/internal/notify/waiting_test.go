@@ -63,6 +63,9 @@ func TestOpenNotifyTasksAreListed(t *testing.T) {
 	task("k-done", confirm, "answered", true, "1 minute")
 	task("k-ended", confirm, "ended", true, "1 minute")
 	task("k-old", confirm, "open", true, "25 hours")
+	// A pending_input task has no run: left out, so its NULL run_id cannot fail the read.
+	a.sql(`INSERT INTO tasks (id, run_id, source, source_id, title, schema, state, notify)
+		VALUES ('k-pending', NULL, 'pending_input', 'approval:x', 't', $1::jsonb, 'open', true)`, confirm)
 	got := a.ok("GET", "/push/waiting", nil)["requests"].([]any)
 	if len(got) != 2 {
 		t.Fatalf("requests %v", got)
