@@ -507,8 +507,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "person_routes_also_allow": SettingDoc(
             "Who else may do what a signed-in person does",
             "These fleet actions take a person signed in themselves: adding a fleet login,"
-            " forgetting or rescanning a fleet machine, archiving a fleet session, and"
-            " transcript grants. Check `delegated` to let the browser the assistant drives for"
+            " forgetting or rescanning a fleet machine, archiving a fleet session, transcript"
+            " grants, and starting or typing into a fleet machine's tmux sessions, which runs"
+            " code on that machine. Check `delegated` to let the browser the assistant drives for"
             " a person do them too, and `write_token` to let a person's write access token do"
             " them. Each acts as its person, and the fleet's audit rows name which one acted."
             " Check `anonymous` to let a browser that is not signed in do them, and also read"
@@ -529,7 +530,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " rows are that person's, and each audit row says an anonymous caller acted."
             " Anyone who reaches ScadBuddy past the front door gets this person's fleet powers:"
             " adding fleet logins, forgetting and rescanning their machines, archiving"
-            " sessions, transcript grants, and reading their sessions' transcripts and files."
+            " sessions, transcript grants, starting and typing into tmux sessions on their"
+            " machines (which runs code there), and reading their sessions' transcripts and"
+            " files."
             " Every other action for a person only still takes a person signed in themselves.",
         ),
         "fleet_remote_control_after_rotation": SettingDoc(

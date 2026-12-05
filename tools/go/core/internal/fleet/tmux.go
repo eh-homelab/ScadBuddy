@@ -128,14 +128,15 @@ func TmuxRoutes(pool *pgxpool.Pool) []crud.Route {
 const rotationBodyMax = 128 << 10
 
 // TmuxPublic are a person's routes (class person): spawn, send, and the Fleet page's read. They
-// do not set auth.Route.PersonAlso: a send is remote code execution on the machine, so the
-// setting auth.PersonAlsoSetting never lets a delegated session, a write token or an
-// anonymous caller give one.
+// set auth.Route.PersonAlso like the other fleet routes, so the callers the setting
+// auth.PersonAlsoSetting names (a delegated session, a write token, an anonymous caller) give
+// them too. Empty by default: then only a person signed in themselves does. A send is remote
+// code execution on the machine; naming a caller in the setting is the owner's choice.
 func TmuxPublic(pool *pgxpool.Pool) []auth.Public {
 	s := &tmuxCommands{Pool: pool}
 	person := func(method, path string, handle func(*http.Request) (any, error), body int64) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, body),
-			Route: auth.Route{Class: "person", Template: path}}
+			Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
 	}
 	return []auth.Public{
 		person("POST", "/api/v1/fleet/machines/{machine_id}/tmux-sessions", s.spawn, smallBodyMax*4+pathMax),
@@ -228,10 +229,13 @@ func enqueue(ctx context.Context, tx pgx.Tx, machine string, insert string, args
 	return scanCommand(tx.QueryRow(ctx, `WITH c AS (`+insert+` RETURNING *) SELECT `+commandSelect+` FROM c`, args...))
 }
 
+// audit records a tmux command for principal, naming the caller that acted (auth.PersonLabel):
+// a delegated session, write token or anonymous caller the setting let through says so.
 func audit(ctx context.Context, tx pgx.Tx, principal, action, detail string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 		principal_label, outcome, detail, started_at, finished_at)
-		VALUES ('credential', $2, 'http', 'person', $1, $1, 'ok', $3, now(), now())`, principal, action, detail)
+		VALUES ('credential', $2, 'http', 'person', $1, $4, 'ok', $3, now(), now())`,
+		principal, action, detail, auth.PersonLabel(auth.CallerOf(ctx)))
 	return err
 }
 

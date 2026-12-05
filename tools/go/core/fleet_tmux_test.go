@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -209,30 +210,30 @@ func TestOnlyTheMachinesPersonGivesTmuxCommandsUnlessTheSettingIsOn(t *testing.T
 	expect(t, l.sendText(other, s, "hi").status, 200)
 }
 
-func TestOnlyAPersonSignedInThemselvesGivesTmuxCommands(t *testing.T) {
+func TestOnlyAPersonSignedInThemselvesGivesTmuxCommandsByDefault(t *testing.T) {
 	l := newLogins(t)
 	l.settingOn("fleet_tmux_send")
 	l.settingOn("fleet_tmux_spawn")
 	l.settingOn("fleet_tmux_any_person")
 	s := uuid()
 	l.inTmux(s)
-	// The tmux routes do not set auth.Route.PersonAlso: the setting #9412 lets nobody else in,
-	// nor does the anonymous allowance (#9453).
-	l.personAlso(`["delegated", "write_token", "anonymous"]`)
 	anonymousAs(l.api, `"`+alice+`"`)
 	write, _ := accessToken(l.api, "write")
-	for name, with := range map[string]func(*http.Request){
+	callers := map[string]func(*http.Request){
 		"a write token":       bearer(write),
 		"a delegated session": personCookie(l.delegated(alice)),
 		"the machine's token": bearer(l.token),
 		"the agent service":   bearer(l.api.token),
 		"an anonymous caller": signedOut,
-	} {
-		for _, call := range [][3]string{
-			{"POST", sendPath(s), object("machine_id", machineID, "text", "hi")},
-			{"POST", spawnPath(machineID), object("dir", knownDir)},
-			{"GET", tmuxRead, ""},
-		} {
+	}
+	calls := [][3]string{
+		{"POST", sendPath(s), object("machine_id", machineID, "text", "hi")},
+		{"POST", spawnPath(machineID), object("dir", knownDir)},
+		{"GET", tmuxRead, ""},
+	}
+	// person_routes_also_allow empty (the default): nobody but a person signed in themselves.
+	for name, with := range callers {
+		for _, call := range calls {
 			got := l.do(call[0], call[1], call[2], with)
 			if got.status != 401 && got.status != 403 {
 				t.Errorf("%s %s %s: %d %s", name, call[0], call[1], got.status, got.raw)
@@ -240,6 +241,57 @@ func TestOnlyAPersonSignedInThemselvesGivesTmuxCommands(t *testing.T) {
 		}
 	}
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
+}
+
+func TestTheSettingLetsTheCallersItNamesGiveTmuxCommands(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	l.settingOn("fleet_tmux_spawn")
+	l.settingOn("fleet_tmux_any_person")
+	l.inTmux(uuid())
+	l.personAlso(`["delegated", "write_token", "anonymous"]`)
+	anonymousAs(l.api, `"`+alice+`"`)
+	write, _ := accessToken(l.api, "write")
+	for name, with := range map[string]func(*http.Request){
+		"a write token":       bearer(write),
+		"a delegated session": personCookie(l.delegated(alice)),
+		"an anonymous caller": signedOut,
+	} {
+		if got := l.do("GET", tmuxRead, "", with); got.status != 200 {
+			t.Errorf("%s reads tmux: %d %s", name, got.status, got.raw)
+		}
+	}
+	if got := l.do("POST", spawnPath(machineID), object("dir", knownDir), signedOut); got.status != 200 {
+		t.Fatalf("anonymous spawn: %d %s", got.status, got.raw)
+	}
+	// The audit row acts for the principal and names the anonymous caller that acted.
+	var row string
+	if err := l.pool.QueryRow(context.Background(), `SELECT principal_id || ' | ' || principal_label FROM ai_audit
+		WHERE action = 'fleet.tmux-spawn'`).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, row, alice+" | anonymous caller acting as "+alice)
+	// A send by a write token the setting names types the text, audited as that token.
+	s := uuid()
+	l.inTmux(s)
+	write2, id := accessToken(l.api, "write")
+	if got := l.do("POST", sendPath(s), object("machine_id", machineID, "text", "hi"), bearer(write2)); got.status != 200 {
+		t.Fatalf("write token send: %d %s", got.status, got.raw)
+	}
+	if err := l.pool.QueryRow(context.Background(), `SELECT principal_label FROM ai_audit
+		WHERE action = 'fleet.tmux-send'`).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, strings.HasPrefix(row, "write token "+id+" of "), true)
+	// A machine's token and a service are never a person.
+	for name, with := range map[string]func(*http.Request){
+		"the machine's token": bearer(l.token),
+		"the agent service":   bearer(l.api.token),
+	} {
+		if got := l.do("GET", tmuxRead, "", with); got.status != 401 && got.status != 403 {
+			t.Errorf("%s reads tmux: %d %s", name, got.status, got.raw)
+		}
+	}
 }
 
 func TestAnotherMachineNeitherListsNorClaimsTheCommand(t *testing.T) {
