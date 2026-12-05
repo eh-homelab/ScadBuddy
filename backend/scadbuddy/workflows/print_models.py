@@ -475,7 +475,8 @@ class HandedWait(BaseModel):
     length_by_slot: dict[int, float] = Field(default_factory=dict)
     sliced_library_file_id: int | None = None
     #: `HandedOver.named_before` (#9834): the target named this copy before its
-    #: hand-over, so only a report of it running after one of it not running is its start.
+    #: hand-over, so its start is a report of it running after one of it not running,
+    #: or one that names another ``task_id`` (`task_before`).
     named_before: bool = False
     #: `HandedOver.task_before` (#9878): the earlier print's ``task_id``, so a report of
     #: this copy that names another is its start in any state.
