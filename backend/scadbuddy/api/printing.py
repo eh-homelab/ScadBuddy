@@ -1562,10 +1562,10 @@ async def post_plate_cleared(
     assert run.result is not None  # `_waiting_run` answers a run with a result
     block_id = body.block_id if body is not None else None
     if block_id is not None:
-        block = await runs.store.block(run_id, block_id)
+        block = run.result.open_block()
         if (
             block is None
-            or block.ended_at is not None
+            or block.block_id != block_id
             or block.reason != "plate_clear"
             or not run.result.lan_awaiting_clear
         ):

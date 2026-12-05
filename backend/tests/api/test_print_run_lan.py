@@ -331,6 +331,29 @@ def test_plate_cleared_for_a_block_that_is_not_open_is_a_409_with_no_signal(
     assert _signals(workflow_reaper, handle) == []
 
 
+def test_plate_cleared_with_a_block_for_an_unknown_run_is_a_404(client: TestClient) -> None:
+    response = client.post(
+        f"/api/v1/print/runs/{uuid.uuid4().hex}/plate-cleared", json={"block_id": "r:1"}
+    )
+    assert response.status_code == 404, response.text
+
+
+def test_plate_cleared_with_a_block_for_a_run_with_nothing_waiting_is_the_usual_409(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    result = PrintRunResult(
+        library_file_id=41, copies=1, path="native", lan=[STARTED], blocks=[_clear_block("r:1")]
+    )
+    run_id = _run(client, workflow_reaper, result)
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared", json={"block_id": "r:1"})
+
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == printing_api.NOTHING_WAITING
+    assert _signals(workflow_reaper, handle) == []
+
+
 def test_plate_cleared_without_a_block_behaves_as_before(
     client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
 ) -> None:
