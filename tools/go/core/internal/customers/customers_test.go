@@ -267,11 +267,13 @@ func TestMergeTellsAMovedCartAsACart(t *testing.T) {
 	order := a.order(made)
 	cart := a.one(`INSERT INTO orders (customer_id, currency, created_by, source)
 		VALUES ($1, 'USD', '{"kind":"browser"}', 'storefront') RETURNING id`, made)
+	submitted := a.one(`INSERT INTO orders (number, customer_id, currency, created_by, source, submitted_at)
+		VALUES ('ORD-T-SUBMITTED', $1, 'USD', '{"kind":"browser"}', 'storefront', now()) RETURNING id`, made)
 
-	if status, out := a.merge(kept, made); status != 200 || out["orders_moved"] != float64(2) {
+	if status, out := a.merge(kept, made); status != 200 || out["orders_moved"] != float64(3) {
 		t.Fatalf("merge %d %v", status, out)
 	}
-	for id, want := range map[string]string{order: "false", cart: "true"} {
+	for id, want := range map[string]string{order: "false", cart: "true", submitted: "false"} {
 		if got := a.one(`SELECT string_agg(payload->>'cart', ',') FROM events
 			WHERE kind = 'order.changed' AND payload->>'order_id' = $1`, id); got != want {
 			t.Fatalf("order %s told cart=%s, want %s", id, got, want)
