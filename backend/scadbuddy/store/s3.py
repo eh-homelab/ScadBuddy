@@ -234,7 +234,8 @@ class S3ContentBackend:
         self._clients = _Clients()
         #: Clients a `rekey` replaced while a request still held them.
         self._retired: set[_Clients] = set()
-        #: Closes of replaced clients still running (`_close_whole`); `aclose` waits for them.
+        #: Closes still running (`_start_close`): replaced clients' (`_close_whole`) and
+        #: `aclose`'s own; `aclose` waits for them.
         self._closing: set[asyncio.Task[None]] = set()
         self._session: AioSession | None = None
         self._opening = asyncio.Lock()
