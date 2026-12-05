@@ -388,6 +388,13 @@ func TestTheTextExpiryActivityClearsWhenTheContinueSweepFails(t *testing.T) {
 	expect(t, cleared, int64(1))
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE id = $1::uuid AND text IS NULL`, old), 1)
 	expect(t, l.text(`SELECT status FROM ai_operations WHERE id = 'stuck-1'`), "running")
+
+	// The control: with the trigger gone, the same run closes the record, so the sweep did take it.
+	l.sql(`DROP TRIGGER refuse_sweep ON ai_operations`)
+	if _, err := (&fleet.TextExpiry{Pool: l.pool}).Activity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, l.text(`SELECT status FROM ai_operations WHERE id = 'stuck-1'`), "failed")
 }
 
 func TestAMachineHoldsABoundedQueue(t *testing.T) {
