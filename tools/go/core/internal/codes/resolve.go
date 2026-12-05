@@ -25,6 +25,9 @@ type Resolved struct {
 	Code     string  `json:"code"`
 	Name     *string `json:"name"`
 	Archived bool    `json:"archived"`
+	// ItemID is a spool type's item (filament_spool_types.item_id), from its typed code; left
+	// out for every other thing and for a type with no item.
+	ItemID *string `json:"item_id,omitempty"`
 }
 
 // lookup is one typed code's prefix: its table and kind (codes/resolve.py PREFIXES). A new
@@ -110,10 +113,14 @@ func Resolve(ctx context.Context, q Querier, text string) (*Resolved, error) {
 		name = l.name
 	}
 	r := Resolved{Kind: l.kind, Code: prefix + "-" + strconv.Itoa(number)}
+	item := "NULL::text"
+	if l.kind == "spool_type" {
+		item = "item_id::text"
+	}
 	var archived *time.Time
-	// The table and column come from prefixes, never from the text.
-	err := q.QueryRow(ctx, "SELECT id::text, "+name+", archived_at FROM "+l.table+" WHERE number = $1",
-		number).Scan(&r.ID, &r.Name, &archived)
+	// The table and columns come from prefixes, never from the text.
+	err := q.QueryRow(ctx, "SELECT id::text, "+name+", archived_at, "+item+" FROM "+l.table+" WHERE number = $1",
+		number).Scan(&r.ID, &r.Name, &archived, &r.ItemID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

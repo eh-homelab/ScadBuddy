@@ -20,4 +20,5 @@ def test_a_type_resolves_by_a_lower_case_t_code(client: TestClient) -> None:
         "code": f"T-{made['number']}",
         "name": "PLA-RED",
         "archived": False,
+        "item_id": made["id"],
     }

@@ -203,6 +203,25 @@ func (s *Store) Start(ctx context.Context, in StartIn) (callID string, pendingAc
 	return s.start(ctx, in)
 }
 
+// CallerOf is who a Go route that starts a call acts for, as the call route reads it
+// (callerOf): a person, the assistant, or a flow, and the person. A service names the person
+// in the body's on_behalf_of and needs the delegation grant; anyone else may not name one.
+func (s *Store) CallerOf(r *http.Request, b *crud.Body) (kind, who string, err error) {
+	return s.callerOf(r, b)
+}
+
+// ViewerOf is who a Go route that reads a call's work acts for (viewer): a person (kind ""),
+// or a delegate service as its caller kind for the person it names in ?on_behalf_of=.
+func (s *Store) ViewerOf(r *http.Request) (kind, who string, err error) {
+	return s.viewer(r)
+}
+
+// Expire ends the call when its deadline has passed, as a read of the call does (expire): a
+// Go consumer that reads the call's row calls it first. It says whether it ended the call.
+func (s *Store) Expire(ctx context.Context, call string) (bool, error) {
+	return s.expire(ctx, call)
+}
+
 func (s *Store) start(ctx context.Context, in StartIn) (string, *string, error) {
 	id, kind, who, method, args, timeout := in.DeviceID, in.CallerKind, in.Caller, in.Method, in.Args, in.TimeoutS
 	if !crud.IsUUID(id) {

@@ -79,7 +79,24 @@ def test_a_type_resolves_by_its_number(pg_pool: PgPool) -> None:
         "code": f"T-{number}",
         "name": "10101 Charcoal",
         "archived": False,
+        "item_id": type_id,
     }
+
+
+def test_a_spool_type_resolves_with_its_item(pg_pool: PgPool) -> None:
+    """#8778 Ruling 14: a scanned `T-` label gives a line its item; no other kind names one."""
+    with pg_pool.connection() as conn:
+        type_id, number = _type(conn, None)
+        row = conn.execute(
+            "SELECT item_id FROM filament_spool_types WHERE id = %s", (type_id,)
+        ).fetchone()
+        assert row is not None
+        got = resolve(conn, Code("T", number))
+        _, item_number = _item(conn)
+        item = resolve(conn, Code("I", item_number))
+    assert got is not None and got.item_id == row["item_id"]
+    assert got.model_dump()["item_id"] == row["item_id"]
+    assert item is not None and "item_id" not in item.model_dump()
 
 
 def test_a_type_with_no_colour_name_is_its_code(pg_pool: PgPool) -> None:

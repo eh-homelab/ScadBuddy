@@ -76,6 +76,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/publish"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/questions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/receiving"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/scan"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/secrets"
@@ -863,6 +864,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	// Naming label-printing twice mounts it once.
 	labelsMounted := false
 	devicesNamed := false
+	// Naming receive-scans twice mounts it once.
+	receiveScansMounted := false
 	// Naming fleet-files twice mounts it once.
 	transcriptsMounted := false
 	for name := range strings.SplitSeq(areas, ",") {
@@ -1047,10 +1050,37 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			if env == nil {
 				env = os.LookupEnv
 			}
-			store := devices.New(pool, keys, blobstore.New(pool, keys, env, tel), env)
+			blobs := blobstore.New(pool, keys, env, tel)
+			store := devices.New(pool, keys, blobs, env)
 			store.Upstream = next
 			store.Decode = scanCodes
+			if keys != nil {
+				// A receive scan's reads (#8778, plan Ruling 19): the consumer records each through
+				// the blob store, whose secret is sealed, and owns a call only once a scan names it.
+				store.Stream = &receiving.Store{Pool: pool,
+					Reads: &tagreads.Reads{Pool: pool, Blobs: blobs, Devices: store, Upstream: next}}
+			}
 			for _, p := range store.Public() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
+		case receiving.Area:
+			// A receive scan (#8778): its two public routes. Its reads are consumed by the
+			// devices area's store, which records them through the sealed blob store, so the
+			// area needs the KEK as that consumer does.
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			if receiveScansMounted {
+				break
+			}
+			receiveScansMounted = true
+			env := lookupEnv
+			if env == nil {
+				env = os.LookupEnv
+			}
+			scans := &receiving.Store{Pool: pool, Devices: devices.New(pool, keys, blobstore.New(pool, keys, env, tel), env)}
+			for _, p := range scans.Public() {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
 			}

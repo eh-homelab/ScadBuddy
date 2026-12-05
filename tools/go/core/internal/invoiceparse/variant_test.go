@@ -22,3 +22,14 @@ func TestVariantID(t *testing.T) {
 		}
 	}
 }
+
+func TestIsVariant(t *testing.T) {
+	for s, want := range map[string]bool{
+		"A00-N0": true, "G03-G01": true, "A00-B01": true,
+		"": false, "A00": false, "a00-n0": false, "A00-N0-1.75-1000-SPL": false, "A00-CMYK": false, " A00-N0": false,
+	} {
+		if got := IsVariant(s); got != want {
+			t.Errorf("IsVariant(%q) = %v, want %v", s, got, want)
+		}
+	}
+}

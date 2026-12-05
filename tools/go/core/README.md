@@ -97,6 +97,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `relay-lease` | Caller `camera-relay` (`callerPackages`): `POST /api/v1/internal/crud/camera-relay/lease` `{holder, address, action}` (`internal/camerarelay`, #8717): the camera relays' one lease, table `camera_relay_leases`, 20 s from the database's clock. `acquire` takes it when it is free, expired or the holder's (so it also renews); `release` deletes the holder's. The answer is `{held, holder, address, expires_at}`. Python has no handler for it |
 | `invoice-files` † | Caller `intake`: `POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read` `{sha256}` (`internal/invoicefiles`, #8774): a presigned GET of the invoice's file for 5 minutes, `{url, size, sha256, media_type}` (`test-fixtures/inventory/invoice-text-wire.json` `file_read`), over the blob store in process. The size and SHA-256 are the blob row's (`blobstore.Blobs.Ref`). Refusals, each code in the problem's `reason`: 404 `invoice_not_found`, 404 `invoice_file_not_found` (no file, or no blob row), 409 `file_changed` (the file is not that SHA-256), 409 `store_not_s3` (a store or a row that is not S3, or S3 settings not fully set; the detail says which). The URL is in the answer's body only; the route logs nothing. The intake worker's other routes are Python's (`api/crud_intake.py`); Python has no handler for this one |
 | `invoice-proposals` † | Public, class `api`: `POST /api/v1/inventory/invoices/{invoice_id}/proposal` `{colours?: {"<code>": {name, rgba}}}` (`internal/invoiceproposal`, #8774): what an invoice's PDF says, as lines a draft takes, with nothing written. It reads the file's blob row (`blobstore.Blobs.Ref`) and runs the intake worker's activity `invoice_text_read` through the library run's workflow, one attempt with a 90 s timeout, on `SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES`, run id `invoice-text:<sha256>`, so two proposals of one file share a run. It parses the text (`internal/invoiceparse`) and looks up each Bambu colour code once through Python's `GET /api/v1/filament/bambu-colour-codes?code=`; a colour the body gives for a code is used instead, its colours written `#RRGGBBAA` in upper case. A filament line with a colour proposes a spool type (`spooltype.go`), with `properties` `{colour_code}`, which the confirm writes on the type's item. The answer is 200 `{outcome, reason, detail, parser, supplier_name, header, lines}`: `outcome` `read`, or `unread` with a `reason` of the text read's failure (`test-fixtures/inventory/invoice-text-wire.json` `reasons`, any other type `unreadable`), `invoice_file_not_found`, `not_a_pdf`, or the parser's `no_parser`, `does_not_add_up` or `unsupported`. Each line carries `variant_id`, `refill`, `colour` and `line`, an `InvoiceLineInput` for `PUT …/lines`. Refusals, each with its `code`: 404 `invoice_not_found`, 409 `invoice_confirmed`, 422 `bad_input`, 503 `proposal_pending` (the read did not answer in time and may still run; a repeat joins it), 503 `proposal_not_configured` (no `SCADBUDDY_TEMPORAL_ADDRESS`), 503 `colour_table_missing`. Python has no handler for it |
+| `receive-scans` † | Public, class `api`: `POST /api/v1/inventory/invoices/{invoice_id}/receive-scans` and `GET /api/v1/inventory/receive-scans/{scan_id}` (`internal/receiving`, #8778): a scan of an invoice's Bambu tags on the starter's phone ("Receive scans"). Python has no handler for them |
 
 The `unknown-trays` public routes use `internal/auth` (see "Public routes"). Their CRUD route is caller `print`'s, so it has its own `case` in `newRouter` (areaPackages mounts on caller `agent`).
 
@@ -1559,7 +1560,9 @@ the call with `{reads: n}`. At its deadline a stream call with a read ends `done
 Go caller starts a call through `Store.Start`, with the call route's checks and refusals; it
 answers the call's id and, for an assistant's or a flow's `nfc.write`, its pending action. The
 consumer `Store.Stream` (`Owns`, `Read`, `Answer`) gives the phone its reply to each read and
-takes the person's choices; with none, each read answers "Read". Only a stream call uses
+takes the person's choices; with none, each read answers "Read". When the KEK is set, the
+devices area's store has the receive scan as its consumer (area `receive-scans`, below), which
+owns a call only once a scan names it. Only a stream call uses
 `device_reads.seq`: until the API has applied `20261205T0038Z_device_call_streams`
 (`StreamsMigration`), a stream call is 503 `streams_unavailable` and every other call is served.
 
@@ -1661,6 +1664,48 @@ each resync. The handshake moves the expiry, as every device request does; the k
 `{"type": "event", "id", "kind", "topics", "data"}` with the event's own fields as `data` (all but
 `id`, `at`, `kind`, `topics` and `retention_seconds`): the device needs a call's method and args.
 Python's socket follows no `device:` topic, so a device needs core's `ws` area.
+
+## Receive scans (#8778)
+
+Area `receive-scans` † (`internal/receiving`, design
+`docs/superpowers/specs/2026-12-05-receive-by-rfid-design.md`) receives a box of Bambu spools by
+their tags. A scan is one stream call (`nfc.read` `{stream: true, title: "Receive invoice
+<number>"}`) on the starter's phone. Its consumer, the devices area's `Store.Stream`, records each
+read through `tagreads` (`Reads.RecordDeviceRead`: the history row, the tag and its UIDs, source
+`app`, the scan's starter as its actor), keeps one `receive_reads` row per invoice and tray UID
+(block 9), matches the tag's variant id to the invoice's lines, and answers the phone in the same
+reply. The tables are `receive_scans` and `receive_reads` (migration
+`20261205T0152Z_receive_scans`). The phone's reply to a read:
+
+| What the read is | Row | The phone says |
+|---|---|---|
+| A read the scan kept already (the phone's retry of the same `blob_key`) | the one it kept | as it was kept |
+| Not a MIFARE Classic 1K read, or its block 1 or block 9 is blank | none; `not_bambu` counted | "Not a Bambu tag" |
+| A Bambu read without block 1 or block 9, or blocks that do not decode | none; `partials` counted | "Tap it again" |
+| A tray UID the invoice has a read of (the same tag, or the spool's other side) | none; `repeats` counted | "Already read: line N" |
+| A tag bound to a spool that an invoice line received | kept | "Received before" |
+| A variant on no line (a bundle's SKU names none) | kept, `lines` empty | "Not on this invoice" |
+| Any other | kept, with its `lines` | "Matched: line N", and, when its lines hold a spool's and a refill's SKU, an ask with one option per line; the person's answer is its `choice` |
+
+The join is `SameVariant` (plan Ruling 21): the material parts equal, and the colour parts equal
+as a letter and a number with no leading zero (a tag's `A00-B01` is a SKU's `A00-B1`). A tag's
+variant outside `invoiceparse.IsVariant` joins no line. The tally counts each line at most its
+room (its quantity, or its owed units in an owed scan), a read on several lines toward their
+sum, and no read whose spool an invoice line received before.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/v1/inventory/invoices/{invoice_id}/receive-scans` | `{device_id, run_id?, timeout_s?, on_behalf_of?}`; `timeout_s` 1 to `devices.StreamMaxTimeout`, which is also its default | 201 `{scan_id, call_id, mode, expected}`. A draft is mode `draft` and needs `import_run_id` equal to `run_id` (409 `not_claimed`); a confirmed invoice that owes units is mode `owed`; else, or with no line whose SKU names a variant still to come, 409 `nothing_to_receive`. An open scan of the invoice is 409 `scan_open` with its `scan_id`, unless its call has ended. The call's caller kind is `flow` when `run_id` is set. The devices call route's refusals come through with their `reason` |
+| `GET /api/v1/inventory/receive-scans/{scan_id}?wait_s=0..100` | | `{scan: {id, invoice_id, mode, state, call_outcome, call_error, created_at, ended_at, repeats, partials, not_bambu}, tally: {matched, expected}, reads: [...]}`. `state` is `scanning`, `ended` (the call ended `done`) or `failed`. `reads` are every read of the invoice, oldest first, each `{id, seq, at, tray_uid, tag_uid, tag_id, variant_id, colour, lines, choice, holder}`, `holder` the spool its tag is bound to now (`{spool_id, item_id, costed, archived, received}`) or null. With `wait_s` it holds while the scan is scanning. A scan another person started is 404 `scan_not_found` |
+
+Each refusal carries `code`; one from the devices store keeps its `reason`, with a `code` equal
+to it. Both routes are the person's, or a delegate's that names the person in `on_behalf_of`
+(the body's, or the query's for the read), as the devices call route takes it. A read of a scan
+ends it once its call has ended: `ended_at` and `outcome` are the call's, or `gone` when the
+call's retention deleted it first. Until the API has applied `20261205T0152Z_receive_scans`
+(`receiving.Migration`), both routes answer 503 `receive_scans_unavailable` and the consumer
+owns no call, so every other stream call is served. The area needs the KEK, as the consumer
+reads each dump from the blob store, and the area `devices`, which serves the phone's posts.
 
 ## Telemetry
 
