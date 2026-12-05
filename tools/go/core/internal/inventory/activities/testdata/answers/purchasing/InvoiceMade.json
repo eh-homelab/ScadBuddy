@@ -48,6 +48,7 @@
         }
       ],
       "offer_id": null,
+      "owed_units": "0",
       "pack_size": "1",
       "position": 1,
       "proposed_item": null,

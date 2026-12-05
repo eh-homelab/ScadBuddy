@@ -168,6 +168,7 @@ function stored(row: SeedInvoice): Stored {
       offer_id: line.offer_id,
       pack_size: '1',
       received_units: null,
+      owed_units: '0',
       proposed_item: line.proposed_item ?? null,
       adopt_ids: [],
       received_at: null,
@@ -243,11 +244,13 @@ const difference = (invoice: Stored) =>
 
 const billedOf = (line: Line) => plain(mulDecimal(line.pack_size, line.quantity))
 const receivedOf = (line: Line) => line.received_units ?? billedOf(line)
-const unitCost = (line: Line) => (cmpDecimals(receivedOf(line), '0') > 0 ? money(divDecimal(line.allocated_cost, receivedOf(line), UNIT)) : null)
+/** What the line's cost is spread over: the units received and the units owed (#8778 Ruling D7). */
+const costedOf = (line: Line) => addDecimals(receivedOf(line), line.owed_units)
+const unitCost = (line: Line) => (cmpDecimals(costedOf(line), '0') > 0 ? money(divDecimal(line.allocated_cost, costedOf(line), UNIT)) : null)
 /** `money.PricePerPack`: the line total over the units billed, times the offer's pack. */
 const pricePerPack = (line: Line, offerPack: string) => money(divDecimal(mulDecimals(line.line_total, offerPack), billedOf(line), UNIT))
 /** The line's unit cost in minor units of `currency`, to the millionth (Go's `six`). */
-const unitCostMinor = (line: Line, currency: string) => roundDecimal(divDecimal(mulDecimal(line.allocated_cost, 10 ** minorExponent(currency)), receivedOf(line), 6), 6)
+const unitCostMinor = (line: Line, currency: string) => roundDecimal(divDecimal(mulDecimal(line.allocated_cost, 10 ** minorExponent(currency)), costedOf(line), 6), 6)
 
 // -- reads ------------------------------------------------------------------------------------
 
@@ -279,7 +282,7 @@ function lineView(line: Line): S['InventoryInvoiceLine'] {
     variant_id: variantId(line.sku),
     billed_units: billed,
     free_units: plain(max0(subDecimals(received, billed))),
-    short_units: plain(max0(subDecimals(billed, received))),
+    short_units: plain(max0(subDecimals(billed, costedOf(line)))),
     unit_cost: unitCost(line),
     made,
   }
@@ -400,7 +403,7 @@ function purchasingMetrics(since: string, until: string): S['InventoryPurchasing
 const FIELDS = {
   supplier: ['name', 'website', 'customer_number', 'note'],
   invoice: ['supplier_id', 'number', 'invoice_date', 'currency', 'subtotal', 'shipping', 'tax', 'total', 'note', 'import_run_id', 'lines'],
-  line: ['description', 'sku', 'quantity', 'unit_price', 'line_subtotal', 'line_tax', 'colour_code', 'kind', 'item_id', 'offer_id', 'pack_size', 'received_units', 'proposed_item', 'adopt_ids', 'received_at'],
+  line: ['description', 'sku', 'quantity', 'unit_price', 'line_subtotal', 'line_tax', 'colour_code', 'kind', 'item_id', 'offer_id', 'pack_size', 'received_units', 'owed_units', 'proposed_item', 'adopt_ids', 'received_at'],
   shopping: ['item_id', 'offer_id', 'text', 'subtype', 'brand', 'colour_name', 'quantity_packs', 'note'],
   amend: ['subtotal', 'tax', 'shipping', 'total', 'lines', 'respread', 'zero_cost'],
 } as const
@@ -447,9 +450,20 @@ function lineRefusal(line: unknown): Response | null {
     if (bad) return fieldProblem(bad)
   }
   if (body.kind != null && !['stock', 'expense', 'asset'].includes(String(body.kind))) return fieldProblem("kind: Input should be 'stock', 'expense' or 'asset'")
+  const owed = typeof body.owed_units === 'string' && /^\d+(\.\d{1,6})?$/.test(body.owed_units) ? body.owed_units : null
+  if (body.owed_units != null && owed === null) return fieldProblem('owed_units: Input should be greater than or equal to 0')
+  const owes = owed !== null && cmpDecimals(owed, '0') > 0
   for (const field of ['pack_size', 'received_units'] as const) {
+    // received_units 0 is taken only beside owed units (Go's checkReceived).
+    if (field === 'received_units' && owes && body[field] === '0') continue
     const bad = body[field] == null ? null : badCount(field, body[field])
     if (bad) return fieldProblem(bad)
+  }
+  if (owes) {
+    if (body.kind === 'expense') return problem(422, 'bad_input', 'an expense line owes no units')
+    if (typeof body.received_units !== 'string') return problem(422, 'bad_input', 'a line with owed_units gives its received_units')
+    const billed = mulDecimal(typeof body.pack_size === 'string' ? body.pack_size : '1', body.quantity as number)
+    if (cmpDecimals(addDecimals(body.received_units, owed), billed) > 0) return problem(422, 'bad_input', 'received_units and owed_units together are at most the billed units')
   }
   if (body.item_id != null && body.proposed_item != null) return problem(422, 'bad_proposed_item', 'a line names an item or proposes one, not both')
   if (body.item_id != null && !purchasingItem(String(body.item_id))) return problem(422, 'bad_invoice_ref', 'no such supplier, item or offer')
@@ -489,6 +503,7 @@ function newLine(invoiceId: string, body: Record<string, unknown>, position: num
     // The offer's pack when the body gives none, else 1 (ruling 4).
     pack_size: plain(typeof body.pack_size === 'string' ? body.pack_size : (offer?.pack_size ?? '1')),
     received_units: typeof body.received_units === 'string' ? plain(body.received_units) : null,
+    owed_units: typeof body.owed_units === 'string' ? plain(body.owed_units) : '0',
     proposed_item: (body.proposed_item as Line['proposed_item'] | null | undefined) ?? null,
     adopt_ids: (body.adopt_ids as string[] | undefined) ?? [],
     received_at: (body.received_at as string | null | undefined) ?? null,

@@ -33,13 +33,17 @@ import (
 // bad_invoice_ref, bad_proposed_item, mixed_line_tax, invoice_math and
 // invoice_out_of_range (422). K3's spool codes: spool_refused and spool_type_refused (409).
 // K3's shopping list codes (plan Task 12): shopping_item_not_found (404) and
-// bad_shopping_ref (422); cost per unit's cost_too_high (422, plan Task 13).
+// bad_shopping_ref (422); cost per unit's cost_too_high (422, plan Task 13). A receive of
+// owed units (#8778 Ruling D7): line_not_found (404), more_than_owed (409, with
+// owed_units), and owed_units_unavailable (503) for a line that owes units before the API's
+// migration.
 var Codes = map[string]int{
 	// 404
 	"kind_not_found": 404, "item_not_found": 404, "lot_not_found": 404, "unit_not_found": 404,
 	"location_not_found": 404, "entity_not_found": 404, "operation_not_found": 404,
 	"supplier_not_found": 404, "offer_not_found": 404, "price_not_found": 404,
 	"invoice_not_found": 404, "invoice_file_not_found": 404, "invoice_line_not_found": 404, "shopping_item_not_found": 404,
+	"line_not_found": 404,
 	// 409
 	"kind_exists": 409, "kind_in_use": 409, "kind_archived": 409, "item_exists": 409,
 	"lot_empty": 409, "unit_installed": 409, "serial_exists": 409,
@@ -49,7 +53,7 @@ var Codes = map[string]int{
 	"invoice_exists": 409, "invoice_confirmed": 409, "import_run_changed": 409,
 	"invoice_no_lines": 409, "invoice_supplier_archived": 409, "invoice_currency": 409, "invoice_not_reconciled": 409,
 	"invoice_line_refused": 409, "invoice_line_over_adopted": 409, "invoice_not_confirmed": 409, "link_currency": 409, "link_order_not_submitted": 409,
-	"spool_refused": 409, "spool_type_refused": 409, "zero_cost_line_needs_value": 409,
+	"spool_refused": 409, "spool_type_refused": 409, "zero_cost_line_needs_value": 409, "more_than_owed": 409,
 	// 422
 	"kind_cycle": 422, "bad_quantity": 422, "bad_property_schema": 422, "bad_entity_ref": 422,
 	"unknown_entity_kind": 422, "steps_invalid": 422, "class_changed": 422, "class_open": 422,
@@ -62,6 +66,8 @@ var Codes = map[string]int{
 	// 503: a read of an operation with no row that could not ask Temporal
 	// (store.ErrTemporalUnavailable), as core_client.py unavailable writes it.
 	"inventory_unavailable": 503,
+	// 503: a line that owes units before the API's migration (store.OwedMigration).
+	"owed_units_unavailable": 503,
 }
 
 // problemOf is a read's error as the route answers it: a refusal as its problem document,

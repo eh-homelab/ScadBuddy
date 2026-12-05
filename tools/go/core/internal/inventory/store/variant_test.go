@@ -31,8 +31,8 @@ func TestAnInvoiceLineReadCarriesItsVariantID(t *testing.T) {
 		{sku("FAT003"), nil},
 		{nil, nil},
 	} {
-		// 6 is sku, 7 quantity, 12 allocated_cost and 18 pack_size in lineSelect.
-		l, err := scanLine(lineRowOf{6: c.sku, 7: 1, 12: "0.0000", 18: "1"})
+		// 6 is sku, 7 quantity, 12 allocated_cost, 18 pack_size and 20 owed_units in lineSelect.
+		l, err := scanLine(lineRowOf{6: c.sku, 7: 1, 12: "0.0000", 18: "1", 20: "0"})
 		if err != nil {
 			t.Fatal(err)
 		}

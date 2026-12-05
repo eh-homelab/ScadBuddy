@@ -48,6 +48,7 @@ type lineRow struct {
 	itemID, offerID      *string
 	pack                 *big.Rat
 	received             *big.Rat
+	owed                 *big.Rat // nil for none
 	proposed             []byte
 	adopt                []string
 	receivedAt           *string
@@ -166,10 +167,8 @@ func checkLine(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 	if r.pack == nil {
 		r.pack = big.NewRat(1, 1)
 	}
-	if l.ReceivedUnits != nil {
-		if r.received, err = decimal(*l.ReceivedUnits); err != nil || r.received.Sign() <= 0 || r.received.Cmp(six(r.received)) != 0 {
-			return r, badInput("received_units is above 0 with at most six places: %s", *l.ReceivedUnits)
-		}
+	if err := checkReceived(&r, l); err != nil {
+		return r, err
 	}
 	// A line adopts at most what it received (ruling 4), as the CHECK invoice_lines_adopt_ids.
 	received := new(big.Rat).Mul(big.NewRat(int64(r.quantity), 1), r.pack)
@@ -190,6 +189,46 @@ func checkLine(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 		return r, err
 	}
 	return r, nil
+}
+
+// checkReceived checks the line's received_units and owed_units (#8778 Ruling D7) into r,
+// whose quantity, pack and kind are set: each is 0 or more with at most six places;
+// received_units is 0 only when owed_units is above 0; a line that owes units is no expense
+// line, gives its received_units, and receives and owes at most its billed units.
+func checkReceived(r *lineRow, l wire.InvoiceLineInput) error {
+	if l.OwedUnits != nil {
+		owed, err := decimal(*l.OwedUnits)
+		if err != nil || owed.Sign() < 0 || owed.Cmp(six(owed)) != 0 {
+			return badInput("owed_units is 0 or more with at most six places: %s", *l.OwedUnits)
+		}
+		if owed.Sign() > 0 {
+			r.owed = owed
+		}
+	}
+	if l.ReceivedUnits != nil {
+		received, err := decimal(*l.ReceivedUnits)
+		if err != nil || received.Sign() < 0 || received.Cmp(six(received)) != 0 {
+			return badInput("received_units is 0 or more with at most six places: %s", *l.ReceivedUnits)
+		}
+		if received.Sign() == 0 && r.owed == nil {
+			return badInput("received_units is 0 only when owed_units is above 0")
+		}
+		r.received = received
+	}
+	if r.owed == nil {
+		return nil
+	}
+	if r.kind == "expense" {
+		return badInput("an expense line owes no units")
+	}
+	if r.received == nil {
+		return badInput("a line with owed_units gives its received_units")
+	}
+	billed := new(big.Rat).Mul(big.NewRat(int64(r.quantity), 1), r.pack)
+	if new(big.Rat).Add(r.received, r.owed).Cmp(billed) > 0 {
+		return badInput("received_units and owed_units together are at most the billed units, %s", text(billed))
+	}
+	return nil
 }
 
 // adoptRowsSQL is each id of $1 that names a lot, a unit or a spool, with that row's
@@ -340,8 +379,18 @@ func writeLines(ctx context.Context, tx pgx.Tx, invoiceID string, lines []lineRo
 }
 
 // insertLines inserts the lines at positions from first on, with placeholder money that a
-// recompute (or the amend's spread) settles, and gives their ids in order.
+// recompute (or the amend's spread) settles, and gives their ids in order. Only a line that
+// owes units names owed_units, so a core that starts before the API's OwedMigration writes
+// every other line, and refuses one that owes (owedReady).
 func insertLines(ctx context.Context, tx pgx.Tx, invoiceID string, first int, lines []lineRow) ([]string, error) {
+	for _, l := range lines {
+		if l.owed != nil {
+			if err := owedReady(ctx, tx); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
 	ids := make([]string, 0, len(lines))
 	for i, l := range lines {
 		tax, basis := new(big.Rat), "none"
@@ -357,14 +406,20 @@ func insertLines(ctx context.Context, tx pgx.Tx, invoiceID string, first int, li
 		if l.proposed != nil {
 			proposed = string(l.proposed)
 		}
+		args := []any{invoiceID, first + i, l.description, l.sku, l.quantity, money4(l.price), money4(l.subtotal), money4(tax), basis,
+			l.colour, l.kind, l.itemID, l.offerID, arg(l.pack), received, proposed, l.adopt, l.receivedAt}
+		owedColumn, owedValue := "", ""
+		if l.owed != nil {
+			owedColumn, owedValue = ", owed_units", ", $19::numeric"
+			args = append(args, arg(l.owed))
+		}
 		var id string
 		if err := tx.QueryRow(ctx, `INSERT INTO invoice_lines (invoice_id, position, description, sku, quantity, unit_price,
 			line_subtotal, line_tax, line_total, allocated_cost, tax_basis, colour_code, kind, item_id, offer_id, pack_size,
-			received_units, proposed_item, adopt_ids, received_at)
+			received_units, proposed_item, adopt_ids, received_at`+owedColumn+`)
 			VALUES ($1::uuid, $2, $3, $4, $5, $6::numeric, $7::numeric, $8::numeric, 0, 0, $9, $10, $11, $12::uuid, $13::uuid,
-			$14::numeric, $15::numeric, $16::jsonb, $17::uuid[], $18::date) RETURNING id::text`,
-			invoiceID, first+i, l.description, l.sku, l.quantity, money4(l.price), money4(l.subtotal), money4(tax), basis,
-			l.colour, l.kind, l.itemID, l.offerID, arg(l.pack), received, proposed, l.adopt, l.receivedAt).Scan(&id); err != nil {
+			$14::numeric, $15::numeric, $16::jsonb, $17::uuid[], $18::date`+owedValue+`) RETURNING id::text`,
+			args...).Scan(&id); err != nil {
 			return nil, rangeErr(err)
 		}
 		ids = append(ids, id)
@@ -442,19 +497,22 @@ func moneyRefusal(err error) error {
 
 // -- reads -------------------------------------------------------------------------------
 
+// lineSelect reads owed_units through to_jsonb, so a core that starts before the API's
+// OwedMigration (no owed_units column) reads 0.
 const lineSelect = `SELECT id::text, created_at, updated_at, invoice_id::text, position, description, sku, quantity,
     unit_price::text, line_subtotal::text, line_tax::text, line_total::text, allocated_cost::text, tax_basis,
-    colour_code, kind, item_id::text, offer_id::text, pack_size::text, received_units::text, proposed_item,
+    colour_code, kind, item_id::text, offer_id::text, pack_size::text, received_units::text,
+    coalesce((to_jsonb(invoice_lines) ->> 'owed_units')::numeric, 0)::text, proposed_item,
     adopt_ids::text[], received_at::text
 FROM invoice_lines`
 
 func scanLine(row pgx.Row) (wire.InvoiceLine, error) {
 	var l wire.InvoiceLine
-	var pack string
+	var pack, owed string
 	var proposed []byte
 	err := row.Scan(&l.ID, &l.CreatedAt, &l.UpdatedAt, &l.InvoiceID, &l.Position, &l.Description, &l.SKU, &l.Quantity,
 		&l.UnitPrice, &l.LineSubtotal, &l.LineTax, &l.LineTotal, &l.AllocatedCost, &l.TaxBasis, &l.ColourCode, &l.Kind,
-		&l.ItemID, &l.OfferID, &pack, &l.ReceivedUnits, &proposed, &l.AdoptIDs, &l.ReceivedAt)
+		&l.ItemID, &l.OfferID, &pack, &l.ReceivedUnits, &owed, &proposed, &l.AdoptIDs, &l.ReceivedAt)
 	if err != nil {
 		return l, err
 	}
@@ -472,27 +530,47 @@ func scanLine(row pgx.Row) (wire.InvoiceLine, error) {
 	if l.AdoptIDs == nil {
 		l.AdoptIDs = []string{}
 	}
-	packR := numeric(pack)
-	l.PackSize = text(packR)
-	billed := new(big.Rat).Mul(big.NewRat(int64(l.Quantity), 1), packR)
-	received := billed
+	l.PackSize = text(numeric(pack))
+	l.OwedUnits = text(numeric(owed))
+	billed, received, owedR := lineUnits(l)
 	if l.ReceivedUnits != nil {
-		received = numeric(*l.ReceivedUnits)
 		s := text(received)
 		l.ReceivedUnits = &s
 	}
 	l.BilledUnits = text(billed)
-	l.FreeUnits, l.ShortUnits = "0", "0"
-	switch d := new(big.Rat).Sub(received, billed); d.Sign() {
-	case 1:
-		l.FreeUnits = text(d)
-	case -1:
-		l.ShortUnits = text(d.Neg(d))
-	}
-	cost := money.String(new(big.Rat).Quo(numeric(l.AllocatedCost), received))
+	l.FreeUnits, l.ShortUnits = freeAndShort(billed, received, owedR)
+	cost := money.String(new(big.Rat).Quo(numeric(l.AllocatedCost), new(big.Rat).Add(received, owedR)))
 	l.UnitCost = &cost
 	l.Made, l.Links = []wire.Made{}, []wire.LineLink{}
 	return l, nil
+}
+
+// lineUnits is a read line's billed units (quantity × pack_size), what it received
+// (received_units, else the billed units) and what it owes.
+func lineUnits(l wire.InvoiceLine) (billed, received, owed *big.Rat) {
+	billed = new(big.Rat).Mul(big.NewRat(int64(l.Quantity), 1), numeric(l.PackSize))
+	received = billed
+	if l.ReceivedUnits != nil {
+		received = numeric(*l.ReceivedUnits)
+	}
+	owed = new(big.Rat)
+	if l.OwedUnits != "" {
+		owed = numeric(l.OwedUnits)
+	}
+	return billed, received, owed
+}
+
+// freeAndShort is a line's free units (received above billed) and short units (billed less
+// received and owed), each "0" when not above 0.
+func freeAndShort(billed, received, owed *big.Rat) (free, short string) {
+	free, short = "0", "0"
+	if d := new(big.Rat).Sub(received, billed); d.Sign() > 0 {
+		free = text(d)
+	}
+	if d := new(big.Rat).Sub(billed, new(big.Rat).Add(received, owed)); d.Sign() > 0 {
+		short = text(d)
+	}
+	return free, short
 }
 
 // invoiceLines is the invoice's lines by position, each with what it made and its links.

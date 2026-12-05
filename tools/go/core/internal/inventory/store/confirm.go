@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/assistantcost"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/handlers"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
@@ -222,14 +221,10 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 	if err != nil {
 		return err
 	}
-	billed := new(big.Rat).Mul(big.NewRat(int64(l.Quantity), 1), numeric(l.PackSize))
-	received := billed
-	if l.ReceivedUnits != nil {
-		received = numeric(*l.ReceivedUnits)
-	}
-	// Ruling 4: the price paid, spread over everything received, in minor units.
-	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(assistantcost.MinorExponent(run.head.currency))), nil)
-	unitCost := six(new(big.Rat).Quo(new(big.Rat).Mul(numeric(l.AllocatedCost), new(big.Rat).SetInt(scale)), received))
+	// Ruling 4 and #8778 Ruling D7: the price paid, spread over everything received or owed;
+	// only what was received is received now.
+	billed, received, _ := lineUnits(l)
+	unitCost := unitCostOf(l, run.head.currency)
 	if l.Kind == "expense" {
 		if err := WriteConsumers(ctx, tx, l, run.by); err != nil {
 			return err

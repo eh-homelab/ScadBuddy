@@ -264,16 +264,14 @@ func reconciles(total, shipping *big.Rat, lines []wire.InvoiceLine) error {
 	return nil
 }
 
-// unitCostOf is a line's unit cost in minor units: its allocated cost over what it
-// received (ruling 4), at six places, as the confirm writes it.
+// unitCostOf is a line's unit cost in minor units: its allocated cost over what it received
+// and what it owes (ruling 4, #8778 Ruling D7), at six places. The confirm, the amend's
+// re-cost and a receive of owed units each take it.
 func unitCostOf(l wire.InvoiceLine, currency string) *big.Rat {
-	billed := new(big.Rat).Mul(big.NewRat(int64(l.Quantity), 1), numeric(l.PackSize))
-	received := billed
-	if l.ReceivedUnits != nil {
-		received = numeric(*l.ReceivedUnits)
-	}
+	_, received, owed := lineUnits(l)
 	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(assistantcost.MinorExponent(currency))), nil)
-	return six(new(big.Rat).Quo(new(big.Rat).Mul(numeric(l.AllocatedCost), new(big.Rat).SetInt(scale)), received))
+	return six(new(big.Rat).Quo(new(big.Rat).Mul(numeric(l.AllocatedCost), new(big.Rat).SetInt(scale)),
+		new(big.Rat).Add(received, owed)))
 }
 
 // linesCost reports whether a spool's stored cost per kg is the one a unit cost of

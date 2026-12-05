@@ -839,8 +839,10 @@ class FilamentSpoolStore:
                 "SELECT i.id AS invoice_id, i.number, i.invoice_date, i.supplier_id,"
                 " sup.name AS supplier_name, l.id AS line_id, l.position AS line_position,"
                 " l.allocated_cost,"
-                # K3 (ruling 4): the price paid is spread over every unit received.
-                " coalesce(l.received_units, l.quantity * l.pack_size) AS quantity"
+                # K3 (ruling 4) and #8778: the price paid is spread over every unit
+                # received and every unit owed.
+                " coalesce(l.received_units, l.quantity * l.pack_size) + l.owed_units"
+                " AS quantity"
                 " FROM filament_spools s JOIN invoice_lines l ON l.id = s.invoice_line_id"
                 " JOIN invoices i ON i.id = l.invoice_id"
                 " JOIN suppliers sup ON sup.id = i.supplier_id WHERE s.id = %s",

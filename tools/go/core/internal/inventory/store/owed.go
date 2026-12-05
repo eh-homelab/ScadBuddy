@@ -1,0 +1,178 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/big"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
+)
+
+// Owed units (#8778 Ruling D7, design §4.3 C): a line's back-order. The line's unit cost
+// is its allocated cost over what it received and what it owes (unitCostOf), so the units
+// that came do not carry the owed units' cost. ReceiveOwed receives owed units later at
+// that cost.
+
+// OwedMigration is the API's migration that adds invoice_lines.owed_units. Until the API
+// has applied it, core reads every line's owed units as 0 (lineSelect) and refuses a line
+// that owes units (owedReady).
+const OwedMigration = "20261205T0118Z_invoice_lines_owed_units"
+
+// owedReady is nil once the API's ledger lists OwedMigration, else 503
+// owed_units_unavailable.
+func owedReady(ctx context.Context, q Querier) error {
+	var applied bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scadbuddy_migrations WHERE id = $1)`, OwedMigration).
+		Scan(&applied); err != nil {
+		return err
+	}
+	if !applied {
+		return &Refused{Status: 503, Code: "owed_units_unavailable",
+			Detail: "owed units wait for the API's database migration"}
+	}
+	return nil
+}
+
+func owedLineNotFound(id string) error {
+	return &Refused{Status: 404, Code: "line_not_found", Detail: fmt.Sprintf("the invoice has no line %s", id)}
+}
+
+// ReceiveOwed is POST /inventory/invoices/{invoice_id}/lines/{line_id}/receive-owed: in.Units
+// of the line's owed units came. In order: the body's checks (bad_input); the invoice FOR
+// UPDATE (invoice_not_found, invoice_not_confirmed); the line FOR UPDATE (line_not_found);
+// more_than_owed (with owed_units); the confirm's refusals for the supplier, the currency
+// and the item; then, as the confirm's line, the adopted rows locked and adopted
+// (Confirmer.adopt) and the rest received (Confirmer.receive) at the line's unit cost, on
+// in.ReceivedAt, else today (UTC); then the line owes in.Units less and has received
+// in.Units more, and its adopt_ids name the adopted rows too. It answers the line, whose
+// made holds only what this receive made or adopted. The caller's savepoint (Write) rolls
+// back a refusal, and its key makes a repeat answer the first.
+func (c Confirmer) ReceiveOwed(ctx context.Context, tx pgx.Tx, invoiceID, lineID, shop string, in wire.ReceiveOwedIn, by Actor) (wire.InvoiceLine, error) {
+	if !uuidText.MatchString(invoiceID) {
+		return wire.InvoiceLine{}, invoiceNotFound(invoiceID)
+	}
+	if !uuidText.MatchString(lineID) {
+		return wire.InvoiceLine{}, owedLineNotFound(lineID)
+	}
+	units, err := decimal(in.Units)
+	if err != nil || units.Sign() <= 0 || units.Cmp(six(units)) != 0 {
+		return wire.InvoiceLine{}, badInput("units is above 0 with at most six places: %s", in.Units)
+	}
+	if in.ReceivedAt != nil {
+		if err := dateOf("received_at", *in.ReceivedAt); err != nil {
+			return wire.InvoiceLine{}, err
+		}
+	}
+	if len(in.AdoptIDs) > adoptMax {
+		return wire.InvoiceLine{}, badInput("adopt_ids names at most %d rows", adoptMax)
+	}
+	adopt := make([]string, 0, len(in.AdoptIDs))
+	for _, id := range in.AdoptIDs {
+		if !uuidText.MatchString(id) {
+			return wire.InvoiceLine{}, badInput("an adopt_ids entry is not a UUID: %q", id)
+		}
+		adopt = append(adopt, strings.ToLower(id))
+	}
+	var h confirmHead
+	err = tx.QueryRow(ctx, `SELECT id::text, supplier_id::text, status, currency, invoice_date::text, shipping::text,
+		total::text FROM invoices WHERE id = $1::uuid FOR UPDATE`, invoiceID).
+		Scan(&h.id, &h.supplierID, &h.status, &h.currency, &h.date, &h.shipping, &h.total)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return wire.InvoiceLine{}, invoiceNotFound(invoiceID)
+	}
+	if err != nil {
+		return wire.InvoiceLine{}, err
+	}
+	if h.status != "confirmed" {
+		return wire.InvoiceLine{}, &Refused{Status: 409, Code: "invoice_not_confirmed",
+			Detail: "owed units are received on a confirmed invoice: a draft's line says what came"}
+	}
+	found, err := collect(ctx, tx, scanLine, lineSelect+` WHERE id = $1::uuid AND invoice_id = $2::uuid FOR UPDATE`,
+		lineID, invoiceID)
+	if err != nil {
+		return wire.InvoiceLine{}, err
+	}
+	if len(found) == 0 {
+		return wire.InvoiceLine{}, owedLineNotFound(lineID)
+	}
+	l := found[0]
+	if _, _, owed := lineUnits(l); units.Cmp(owed) > 0 {
+		return wire.InvoiceLine{}, &Refused{Status: 409, Code: "more_than_owed",
+			Detail: fmt.Sprintf("line %d owes %s units, fewer than %s", l.Position, l.OwedUnits, text(units)),
+			Fields: map[string]any{"owed_units": l.OwedUnits}}
+	}
+	if err := c.receivable(ctx, tx, h, shop); err != nil {
+		return wire.InvoiceLine{}, err
+	}
+	if l.ItemID == nil {
+		return wire.InvoiceLine{}, lineRefused(l.Position, "it names no item")
+	}
+	var archived bool
+	if err := tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM items WHERE id = $1::uuid FOR SHARE`, *l.ItemID).
+		Scan(&archived); err != nil {
+		return wire.InvoiceLine{}, err
+	}
+	if archived {
+		return wire.InvoiceLine{}, lineRefused(l.Position, "its item is archived: restore it first")
+	}
+	before, err := madeIDs(ctx, tx, invoiceID, lineID)
+	if err != nil {
+		return wire.InvoiceLine{}, err
+	}
+	unitCost := unitCostOf(l, h.currency)
+	if in.ReceivedAt == nil {
+		// A term the receive makes starts on the day it came (Confirmer.receive).
+		h.date = time.Now().UTC().Format(time.DateOnly)
+	}
+	part := l
+	part.AdoptIDs, part.ReceivedAt = adopt, in.ReceivedAt
+	run := &confirmRun{head: h, shop: shop, by: by, made: map[string]string{}, newTypes: []string{}}
+	if err := lockAdopted(ctx, tx, []wire.InvoiceLine{part}); err != nil {
+		return wire.InvoiceLine{}, err
+	}
+	adopted, err := c.adopt(ctx, tx, run, part, *l.ItemID, units, unitCost)
+	if err != nil {
+		return wire.InvoiceLine{}, atLine(l.Position, err)
+	}
+	if err := c.receive(ctx, tx, run, part, *l.ItemID, new(big.Rat).Sub(units, adopted), unitCost); err != nil {
+		return wire.InvoiceLine{}, atLine(l.Position, err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE invoice_lines SET owed_units = owed_units - $2::numeric,
+		received_units = coalesce(received_units, quantity * pack_size) + $2::numeric,
+		adopt_ids = adopt_ids || $3::uuid[], updated_at = now() WHERE id = $1::uuid`,
+		lineID, arg(units), adopt); err != nil {
+		return wire.InvoiceLine{}, lineRangeErr(err, lineID)
+	}
+	lines, err := invoiceLines(ctx, tx, invoiceID)
+	if err != nil {
+		return wire.InvoiceLine{}, err
+	}
+	i := slices.IndexFunc(lines, func(x wire.InvoiceLine) bool { return x.ID == lineID })
+	out := lines[i]
+	out.Made = slices.DeleteFunc(out.Made, func(m wire.Made) bool { return before[m.ID] })
+	return out, nil
+}
+
+// madeIDs is the ids of what the line made or adopted so far (its lots and units).
+func madeIDs(ctx context.Context, tx pgx.Tx, invoiceID, lineID string) (map[string]bool, error) {
+	lines, err := invoiceLines(ctx, tx, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, l := range lines {
+		if l.ID != lineID {
+			continue
+		}
+		for _, m := range l.Made {
+			out[m.ID] = true
+		}
+	}
+	return out, nil
+}
