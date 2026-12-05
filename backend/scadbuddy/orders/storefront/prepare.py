@@ -44,7 +44,6 @@ start that failed, a run that ended with no price) is started by the housekeepin
 from __future__ import annotations
 
 import asyncio
-import functools
 import itertools
 import logging
 import math
@@ -84,7 +83,6 @@ from scadbuddy.orders.storefront.slice_price import (
     book_filaments,
     planned_estimate,
     planned_variant,
-    setup_key,
 )
 from scadbuddy.orders.storefront.wire import ChoiceBound, Listing
 from scadbuddy.render.job_models import Job, JobNotFoundError, QueueFullError
@@ -638,8 +636,8 @@ async def _default_priced(
     a ``done`` row at today's key of the variant a visitor's page opens on, which the
     instant read answers from (`renders.py` `instant_variant`), or of a file listing's
     opening colours. A variant that cannot be planned now has none to find. With none,
-    ``stale_since`` is when the variant's newest ``done`` row (a file listing's last
-    price, `SlicePrices.listing_last`) was written."""
+    ``stale_since`` is when the variant's newest ``done`` row (a file listing's newest of
+    its opening colours, `SlicePrices.choice_last`, #9436) was written."""
 
     def read() -> tuple[FileChoice | None, Combination | None, PriceRow | None]:
         filaments = {f.id: f for f in orders.store.filaments()}
@@ -675,15 +673,13 @@ async def _default_priced(
     if found is not None and found.status == "done":
         return DefaultPrice(priced=True)
     if choice is not None:
-        # A file listing's newest row at another key: its last price (`listing_price`).
+        # The default colours' own newest row at another key (#9436), never a visitor's
+        # slice of other colours, so such a slice does not warm the default again.
         row = await asyncio.to_thread(
-            functools.partial(
-                orders.slice_prices.listing_last,
-                listing.id,
-                choice.snapshot.sha256,
-                filaments=choice.alike,
-                setup_key=setup_key(planned.variant),
-            )
+            orders.slice_prices.choice_last,
+            listing.id,
+            choice.snapshot.sha256,
+            planned.variant.slot_filaments,
         )
     return DefaultPrice(priced=False, stale_since=None if row is None else row.finished_at)
 

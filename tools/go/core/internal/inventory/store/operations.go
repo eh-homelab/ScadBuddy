@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/activity"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
@@ -161,15 +162,26 @@ func NoteError(ctx context.Context, pool *pgxpool.Pool, op Operation, cause erro
 	})
 }
 
+// RefusalError is the refusal r raised as an error that Temporal does not retry, for a step
+// that refuses after its Write rolled back. Its details hold r's problem, which
+// FailOperation records as the row's problem (#8498).
+func RefusalError(r *problem.Refused) error {
+	return temporal.NewNonRetryableApplicationError(r.Error(), r.Code, nil, r.Body())
+}
+
 // FailOperation ends the operation op as failed: its attempt failed with an error that
 // Temporal does not retry, so no later attempt ends the row (#8256). The row keeps the
-// error and the attempt, and its problem is the one ReadOperation answers for an activity
-// that Temporal closed without a result: 500 inventory_activity_failed. As NoteError, it
-// changes nothing for an older attempt or another workflow's run (#8575).
+// error and the attempt. Its problem is the refusal's own when cause is a RefusalError
+// (#8498), else the one ReadOperation answers for an activity that Temporal closed without
+// a result: 500 inventory_activity_failed. As NoteError, it changes nothing for an older
+// attempt or another workflow's run (#8575).
 func FailOperation(ctx context.Context, pool *pgxpool.Pool, op Operation, cause error) error {
 	text := lastError(cause)
-	failed := &problem.Refused{Status: 500, Code: "inventory_activity_failed", Detail: text}
-	body, err := httpx.Marshal(failed.Body())
+	answer := refusalOf(cause)
+	if answer == nil {
+		answer = (&problem.Refused{Status: 500, Code: "inventory_activity_failed", Detail: text}).Body()
+	}
+	body, err := httpx.Marshal(answer)
 	if err != nil {
 		return err
 	}
@@ -182,6 +194,22 @@ func FailOperation(ctx context.Context, pool *pgxpool.Pool, op Operation, cause 
 		}
 		return notifyOperation(ctx, tx, op.ID)
 	})
+}
+
+// refusalOf is the problem a RefusalError carries in cause, or nil when cause is not one.
+func refusalOf(cause error) map[string]any {
+	var app *temporal.ApplicationError
+	if !errors.As(cause, &app) || !app.HasDetails() {
+		return nil
+	}
+	var body map[string]any
+	if app.Details(&body) != nil {
+		return nil
+	}
+	if code, _ := body["code"].(string); code == "" || code != app.Type() {
+		return nil
+	}
+	return body
 }
 
 // runOf limits an end or a note to the row's own run: the row's attempt is this one or an

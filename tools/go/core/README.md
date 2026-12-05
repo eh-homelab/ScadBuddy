@@ -244,12 +244,15 @@ worker runs.
 `internal/pricebook` (#9301, design
 `docs/superpowers/specs/2026-12-01-costing-plumbing-design.md` §4) runs where that worker
 runs. It reads the event log from its cursor, the `event_subscribers` row `price_book`.
-When a batch holds a `spool.changed` or `spool_type.changed` event, or a `settings.changed`
-of section `connection` (or of no section), it runs Python's activity `price_book_import`
+When a batch holds a `spool.changed`, `spool_type.changed` or `price_settings.changed`
+event (a trigger on `settings` publishes the last for a write of a price setting, in the
+writer's transaction, #9433), or a `settings.changed` of section `connection` (or of no
+section), it runs Python's activity `price_book_import`
 as one `LibraryRun`, with the id `price-book-import:<the batch's last seq>`, and moves its
 cursor only after the import succeeded. A failed import is logged once per batch and runs
 again after a wait that doubles with each failure in a row, up to `pricebook.MaxBackoff`.
-The cursor's row lock lets one replica apply at a time.
+A session advisory lock (`pricebook.LockKey`) lets one replica apply at a time; the import
+runs with no transaction open (#9433).
 
 - `price_book_auto_update` off moves the cursor and runs nothing. With no settings row,
   `SCADBUDDY_PRICE_BOOK_AUTO_UPDATE` decides (a bool, spelled as pydantic reads one), else
@@ -1943,7 +1946,7 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   confirm is 409 `zero_cost_line_needs_value` (with `positions` and `type_cost_positions`);
   an entry that fits no $0 line, or two $0 lines of one type with different type costs, is
   422 `bad_input` (with `positions`). The amend takes the same `zero_cost` for each $0 line it
-  adds or whose `line_total` its respread changes, with the same refusals.
+  adds, or that has an offer and whose `line_total` its respread changes, with the same refusals.
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

@@ -10,7 +10,8 @@ the groups are still priced, and the types are linked and not priced. Any other 
 the type call is raised. The route
 ``POST /orders/price-book/import-spools`` and the activity both call it. Core's
 ``price_book`` subscriber starts the activity on the ``library`` queue through its
-workflow ``LibraryRun`` when spools, types or settings change; the API process serves it,
+workflow ``LibraryRun`` when spools or spool types change, or settings of section
+``connection`` or the price settings are written; the API process serves it,
 because only the API holds a database secret (#5295). The activity runs as
 ``system:price-book``. It takes an empty JSON object, checked in its body, so a bad input
 is a non-retryable ``invalid_input``, never a decode failure that Temporal retries.

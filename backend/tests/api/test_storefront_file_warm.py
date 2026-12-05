@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from psycopg.types.json import Jsonb
 
 import scadbuddy.main as main_module
 from scadbuddy.core.settings import Settings
@@ -203,6 +204,64 @@ def test_the_sweep_warms_a_file_listing_whose_price_is_at_an_old_key(
     assert started == [listing["id"]]
     run = prepare.DefaultRun(running=False, started_at=version + timedelta(hours=2))
     assert portal.call(prepare.warm_unpriced, state, orders) == 0
+
+
+def test_a_visitors_slice_of_other_colours_does_not_warm_the_default_again(
+    crud: CrudCaller,
+    sliced: type[FakeSlicer],
+    keychain: NativeFile,
+    pla_red: str,
+    pla_blue: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9436: a default whose last price is at an old key is warmed again only for a newer
+    row of its own colours, never for a visitor's slice of other colours of the listing."""
+    monkeypatch.setattr(FakeSlicer, "file", TWO_SLOTS)
+    state = _state(crud.api)
+    portal = crud.api.portal
+    assert portal is not None
+    listing = publish(crud.api, create(crud.api, body(keychain, [pla_red, pla_blue]))["id"])
+    [row] = wait_for(
+        crud,
+        "SELECT price_key, slot_filaments FROM storefront_slice_prices WHERE status = 'done'",
+    )
+    started: list[str] = []
+
+    async def start_default(
+        _self: prepare.TemporalPreparer, listing_id: str, *, restart: bool = True
+    ) -> None:
+        started.append(listing_id)
+
+    version = datetime.fromisoformat(listing["updated_at"])
+    run = prepare.DefaultRun(running=False, started_at=version + timedelta(hours=2))
+
+    async def last_default(_self: prepare.TemporalPreparer, _listing_id: str) -> prepare.DefaultRun:
+        return run
+
+    monkeypatch.setattr(prepare.TemporalPreparer, "start_default", start_default)
+    monkeypatch.setattr(prepare.TemporalPreparer, "last_default", last_default)
+    other = list(reversed(row["slot_filaments"]))
+    assert other != row["slot_filaments"]
+    with state.projection.pool.connection() as conn:
+        conn.execute(
+            "UPDATE storefront_slice_prices SET price_key = %s,"
+            " finished_at = %s::timestamptz + interval '1 hour'",
+            ("e" * 64, version),
+        )
+        # A visitor's slice of the other colours, written after the default's run.
+        conn.execute(
+            "INSERT INTO storefront_slice_prices (price_key, model_sha256, status, currency,"
+            " unit_price_minor, total_minor, unit_cost_minor, lines, plates, grams,"
+            " print_seconds, listing_id, slot_filaments, setup_key, finished_at)"
+            " SELECT %s, model_sha256, status, currency, unit_price_minor, total_minor,"
+            " unit_cost_minor, lines, plates, grams, print_seconds, listing_id, %s, setup_key,"
+            " %s::timestamptz + interval '3 hours' FROM storefront_slice_prices"
+            " WHERE price_key = %s",
+            ("f" * 64, Jsonb(other), version, "e" * 64),
+        )
+    orders = state.components.get(ORDERS)
+    assert portal.call(prepare.warm_unpriced, state, orders) == 0
+    assert started == []
 
 
 def test_the_shop_can_turn_it_off(

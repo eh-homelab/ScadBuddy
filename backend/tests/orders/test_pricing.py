@@ -224,6 +224,21 @@ def test_a_line_stored_without_the_filament_facts_still_parses() -> None:
     assert (line.filament_id, line.grams, line.cost_per_kg) == (None, None, None)
 
 
+def test_a_line_a_newer_build_stored_parses_without_its_unknown_key() -> None:
+    """#9436: a rolling deploy or a rollback reads lines a newer build wrote."""
+    stored = {
+        "kind": "filament",
+        "label": "PLA, 3 g at 20 per kg",
+        "quantity": 1,
+        "unit_minor": 6,
+        "amount_minor": 6,
+        "spool_ids": [3],
+    }
+    line = QuoteLine.model_validate(stored)
+    assert line.amount_minor == 6
+    assert "spool_ids" not in line.model_dump()
+
+
 def test_a_rate_of_zero_adds_no_line() -> None:
     priced = price(plates(), USD_BOOK, PricingPolicy(), currency="USD", quantity=1)
     assert [line.kind for line in priced.lines] == ["filament", "filament"]

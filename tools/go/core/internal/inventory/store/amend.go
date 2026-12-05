@@ -32,7 +32,8 @@ const amendRefKind = "invoice_amend"
 // the money: without respread the new lines take the tax and shipping that
 // no confirmed line holds (TaxPerLine, Allocate), with respread every line is recomputed
 // (recompute). Then the reconcile (invoice_not_reconciled, with difference), the values of
-// the $0 lines it adds or changes (zeroCostValues, as the confirm's), the new lines'
+// the $0 lines it adds, or changes and that have an offer (zeroCostValues, as the
+// confirm's), the new lines'
 // confirm (Confirmer.line), and with respread each changed line's stock re-costed
 // (recostLine) and its consumer rows written again (WriteConsumers). A refusal rolls back
 // everything (the caller's savepoint, Write).
@@ -126,14 +127,16 @@ func (c Confirmer) Amend(ctx context.Context, tx pgx.Tx, invoiceID, shop, key st
 	for _, l := range old {
 		was[l.ID] = l
 	}
-	// touched is each line the amend adds or whose line total it changes.
+	// touched is each line the amend adds, and each line with an offer whose line total it
+	// changes: recostLine writes a price point, and so uses a $0 line's values, only for
+	// such a line (#9435).
 	var added, touched []wire.InvoiceLine
 	for _, l := range lines {
 		before, ok := was[l.ID]
 		if !ok {
 			added = append(added, l)
 		}
-		if !ok || before.LineTotal != l.LineTotal {
+		if !ok || (before.LineTotal != l.LineTotal && l.OfferID != nil) {
 			touched = append(touched, l)
 		}
 	}

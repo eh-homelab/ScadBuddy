@@ -449,3 +449,33 @@ func TestABackDatedReceiveBooksTheSpoolsCreatedEventOnThatDay(t *testing.T) {
 		t.Fatalf("created event at %v, want %v", at, day)
 	}
 }
+
+// #9900: a received_at later than the insert books the created event at the insert's
+// time, never in the future (store/spools.go, the created event's least(..., clock_timestamp())).
+func TestAFutureReceiveBooksTheSpoolsCreatedEventNoLaterThanNow(t *testing.T) {
+	f := newFixture(t)
+	typeID := spoolType(f, "PLA-BLK", "Black", 1000)
+	invoice := draft(f, invoiceBody(supplier(f, "Shop"), "subtotal", "20", "shipping", "0", "tax", "0", "total", "20",
+		"lines", []any{map[string]any{"description": "PLA black", "quantity": 1, "unit_price": "20", "item_id": typeID}}))
+	l := linesOf(invoice)[0]
+	future := time.Now().UTC().Add(48 * time.Hour)
+	cost := wire.Decimal("2000")
+	var unit wire.Unit
+	within(f, func(ctx context.Context, tx pgx.Tx) error {
+		out, err := flow.New(f.pool).Receive(ctx, tx, typeID, handlers.ReceiveIn{By: json.RawMessage(browser), Shop: "USD",
+			Units: &wire.ReceiveUnits{Count: 1, CostMinor: &cost, ReceivedAt: &future,
+				Line: &wire.LineRef{InvoiceID: id(invoice), LineID: id(l)}}})
+		if err == nil {
+			unit = out.Units[0]
+		}
+		return err
+	})
+	var at, now time.Time
+	if err := f.pool.QueryRow(context.Background(), `SELECT e.at, now() FROM filament_spool_events e
+		JOIN filament_spools s ON s.id = e.spool_id WHERE s.unit_id = $1::uuid AND e.kind = 'created'`, unit.ID).Scan(&at, &now); err != nil {
+		t.Fatal(err)
+	}
+	if at.After(now) || at.Equal(future) {
+		t.Fatalf("created event at %v, want no later than %v (received_at %v)", at, now, future)
+	}
+}
