@@ -303,7 +303,7 @@ Top to bottom, the dialog is:
   you can close (Nozzles; Quality and plate; Supports, prime tower and print sequence;
   Filing and copies; Slicer settings), and your browser remembers which are open. It adds
   the side and rack choices, supports, the prime tower, the print sequence, the print
-  options, the project, copies, a filament preset override per slot and any slicer
+  options, the project, copies and any slicer
   setting. Switching back to Simple sets the flow on both sides to the left side's and
   the process to the tier's, and drops the preset overrides, the sides, the print
   sequence and the slicer settings, so nothing chosen in Advanced is sent unseen.
@@ -319,7 +319,7 @@ Top to bottom, the dialog is:
   printing on any other model is refused before anything is sliced.
 - **Filament** — a spool-inventory picker. Loaded spools are
   marked with printer and AMS slot and listed first; an unloaded spool is still allowed,
-  with a warning to load it first. Advanced adds a preset dropdown per slot, listing the
+  with a warning to load it first. Each slot's panel has a preset dropdown, in both modes, listing the
   presets Bambuddy has for the chosen nozzle size. The first option always keeps the
   spool's own preset and names the preset the slicer takes: the spool's preset for that
   nozzle size ("Spool's preset: …", set on the spool or from its filament type), else
