@@ -596,6 +596,7 @@ The design's rulings D1 to D12 hold. These add the plan's decisions.
 - Ruling T7-8: a confirmed invoice's stored end (from `import_run_id`) shows with its run's date, and its owed and "Still to come" text shows only for an end this page saw live — the lines table is the truth for owed units — cost if wrong: none known.
 - **Ruling F-1** (final M4): no page action for owed units without a tag; a back-ordered part with no tag is received by the assistant tool `invoice_receive_owed` with the person's approval, and the docs say so — no feature beyond the plan — cost if wrong: such a part is received through chat, not a button.
 - **Ruling F-2** (final M8): the stored flow script's headroom (63,378 of 65,536 B) is recorded in `backend/CLAUDE.md` beside the flow; no change now — cost if wrong: the next flow change must strip more or move code.
+- Ruling F-3 (#9879): `receive-scans` `start` refuses `run_id` from a person caller (400 `run_id_not_allowed`); only a service delegate acting for a flow run may name one — a person cannot claim a run's scan or block it — cost if wrong: a person-started scan cannot name a run, which no page does.
 
 ## Blockers to check before the build
 

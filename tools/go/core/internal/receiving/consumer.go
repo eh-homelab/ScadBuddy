@@ -43,7 +43,8 @@ func (s *Store) scanOfCall(ctx context.Context, callID string) (scanRow, error) 
 // Any other read is a receive_reads row with its lines: received_before when its spool is on
 // an invoice line already, no_line when no line has its variant, else matched, with the ask
 // AskFor gives. A read the scan kept already (the phone's retry, plan Ruling T1-4), also by a
-// post that ran beside this one, is answered as it was kept.
+// post that ran beside this one, is answered as it was kept. A retry of a read that keeps no
+// row counts nothing again (countOnce), and tagreads records one tag read per device read.
 func (s *Store) Read(ctx context.Context, call devices.Call, read devices.Read) (devices.Reply, error) {
 	sc, err := s.scanOfCall(ctx, call.ID)
 	if err != nil {
@@ -56,16 +57,16 @@ func (s *Store) Read(ctx context.Context, call devices.Call, read devices.Read) 
 	var p *httpx.Problem
 	switch {
 	case errors.Is(err, tagreads.ErrNotMifare):
-		return s.counted(ctx, sc, NotBambu)
+		return s.counted(ctx, sc, read.ID, NotBambu)
 	case errors.As(err, &p) && p.Status == http.StatusUnprocessableEntity:
 		// The dump's blocks do not make a whole read (a block cut short, block 0 of another UID).
-		return s.counted(ctx, sc, Partial)
+		return s.counted(ctx, sc, read.ID, Partial)
 	case err != nil:
 		return devices.Reply{}, err
 	}
 	tag := rec.Bambu
 	if slices.Contains(tag.MissingBlocks, 1) || slices.Contains(tag.MissingBlocks, 9) {
-		return s.counted(ctx, sc, Partial)
+		return s.counted(ctx, sc, read.ID, Partial)
 	}
 	tray, variant := "", ""
 	if tag.TrayUID != nil {
@@ -75,7 +76,7 @@ func (s *Store) Read(ctx context.Context, call devices.Call, read devices.Read) 
 		variant = *tag.VariantID
 	}
 	if tray == "" || variant == "" {
-		return s.counted(ctx, sc, NotBambu)
+		return s.counted(ctx, sc, read.ID, NotBambu)
 	}
 	return s.keep(ctx, sc, read, rec, tray)
 }
@@ -83,13 +84,32 @@ func (s *Store) Read(ctx context.Context, call devices.Call, read devices.Read) 
 // counters are the scan's counts of the reads that keep no row.
 var counters = map[Outcome]string{Repeat: "repeats", Partial: "partials", NotBambu: "not_bambu"}
 
-// counted counts a read that keeps no row, and answers it with the tally.
-func (s *Store) counted(ctx context.Context, sc scanRow, o Outcome) (devices.Reply, error) {
+// countCaller is the caller of countOnce's crud_requests rows, whose key is a device read's id.
+const countCaller = "receive-scans"
+
+// countOnce counts the device read readID on the scan's counter for o, once: its first post
+// writes the read's crud_requests row (caller countCaller) and counts it, and a retry of the
+// read finds that row and counts nothing (plan Ruling T1-4, #9879). A concurrent retry waits
+// on the row's key until the first post's transaction ends. The API prunes the row after
+// backend/scadbuddy/crud/idempotency.py RETENTION, past the end of the read's call
+// (devices.StreamMaxTimeout), after which no post of the read reaches the consumer.
+func countOnce(ctx context.Context, tx pgx.Tx, scanID, readID string, o Outcome) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO crud_requests (caller, key, route, body_sha256, status, body)
+		VALUES ($1, $2, $3, '', 200, jsonb_build_object('scan_id', $4::text, 'outcome', $5::text))
+		ON CONFLICT (caller, key) DO NOTHING`, countCaller, readID, "receive-scans/read", scanID, string(o))
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	// The column comes from counters, never from a request.
+	_, err = tx.Exec(ctx, `UPDATE receive_scans SET `+counters[o]+` = `+counters[o]+` + 1 WHERE id = $1::uuid`, scanID)
+	return err
+}
+
+// counted counts a read that keeps no row (countOnce), and answers it with the tally.
+func (s *Store) counted(ctx context.Context, sc scanRow, readID string, o Outcome) (devices.Reply, error) {
 	var reply devices.Reply
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		// The column comes from counters, never from a request.
-		if _, err := tx.Exec(ctx, `UPDATE receive_scans SET `+counters[o]+` = `+counters[o]+` + 1 WHERE id = $1::uuid`,
-			sc.id); err != nil {
+		if err := countOnce(ctx, tx, sc.id, readID, o); err != nil {
 			return err
 		}
 		lines, err := s.linesOf(ctx, tx, sc)
@@ -238,7 +258,7 @@ func (s *Store) keep(ctx context.Context, sc scanRow, read devices.Read, rec tag
 				sc.invoiceID, tray).Scan(&positions); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE receive_scans SET repeats = repeats + 1 WHERE id = $1::uuid`, sc.id); err != nil {
+			if err := countOnce(ctx, tx, sc.id, read.ID, Repeat); err != nil {
 				return err
 			}
 		case err != nil:
