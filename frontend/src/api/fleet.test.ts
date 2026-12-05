@@ -10,6 +10,7 @@ import {
   FleetContinueTimeoutError,
   FleetContinueTooSoonError,
   FleetReadError,
+  FleetSignInError,
   FleetUnknownTargetError,
 } from './fleet'
 
@@ -136,6 +137,30 @@ describe('the request header', () => {
     await readSessions(5)
     await continueFleet({ all: true })
     expect(seen).toEqual(['1', '1'])
+  })
+})
+
+describe('a read refused because of who asks (#9430)', () => {
+  const refuse = (status: number, reason: string) =>
+    server.use(http.get('/fleet/api/sessions', () => HttpResponse.json({ status, detail: 'refused', reason }, { status, headers: PROBLEM })))
+
+  it('is a sign-in error for core’s problem+json 403 not_a_person and the gate’s 401 signed_out', async () => {
+    for (const [status, reason] of [
+      [403, 'not_a_person'],
+      [401, 'signed_out'],
+    ] as const) {
+      refuse(status, reason)
+      const error = await readSessions(5).catch((cause: unknown) => cause)
+      expect(error).toBeInstanceOf(FleetSignInError)
+      expect((error as FleetSignInError).reason).toBe(reason)
+    }
+  })
+
+  it('stays a read error with its detail for any other 403', async () => {
+    refuse(403, 'no_request_header')
+    const error = await readSessions(5).catch((cause: unknown) => cause)
+    expect(error).toBeInstanceOf(FleetReadError)
+    expect((error as FleetReadError).message).toBe('refused')
   })
 })
 

@@ -106,7 +106,7 @@ function queued(over: Partial<TmuxCommand> & Pick<TmuxCommand, 'machine_id' | 'k
   return command
 }
 
-const notPerson = () => problem(403, 'only a person signed in themselves may do this', 'not_a_person')
+const notPerson = () => problem(403, 'Only a person signed in themselves may do this.', 'not_a_person')
 
 export const handlers = [
   http.get('/api/v1/fleet/tmux', () => {

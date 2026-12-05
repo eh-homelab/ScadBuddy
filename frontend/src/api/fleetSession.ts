@@ -180,10 +180,28 @@ export const sessionFileUrl = (sessionId: string, path: string) => `${API_BASE}/
 /** The most bytes of a file the page shows as text. */
 export const TEXT_SHOWN_MAX = 512 * 1024
 
-/** A text file's text, at most `TEXT_SHOWN_MAX` bytes of it, and whether it was cut. */
+/**
+ * A text file's text, at most `TEXT_SHOWN_MAX` bytes of it, and whether it was cut. The body is
+ * read as a stream and cancelled once past the cap, so the rest of a large file is not downloaded.
+ */
 export async function readSessionFileText(sessionId: string, path: string, signal?: AbortSignal): Promise<{ text: string; cut: boolean }> {
   const response = await requestRaw(`/fleet/sessions/${encodeURIComponent(sessionId)}/files/content?path=${encodeURIComponent(path)}`, { signal })
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  const cut = bytes.length > TEXT_SHOWN_MAX
-  return { text: new TextDecoder().decode(cut ? bytes.subarray(0, TEXT_SHOWN_MAX) : bytes), cut }
+  const chunks: Uint8Array[] = []
+  let size = 0
+  const reader = response.body?.getReader()
+  while (reader && size <= TEXT_SHOWN_MAX) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+    size += value.length
+  }
+  const cut = size > TEXT_SHOWN_MAX
+  if (cut) await reader?.cancel()
+  const bytes = new Uint8Array(size)
+  let at = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, at)
+    at += chunk.length
+  }
+  return { text: new TextDecoder().decode(bytes.subarray(0, TEXT_SHOWN_MAX)), cut }
 }

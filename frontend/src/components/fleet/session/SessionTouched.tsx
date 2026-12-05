@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { readSessionEdits, type EditsPage, type TouchesPage } from '../../../api/fleetSession'
 import { formatFullTime, timeAgo } from '../../../lib/format'
 import { Spinner } from '../../ui/spinner'
 import { Button } from '@/components/ui/button'
 import { EditDiff } from './SessionMessages'
-import { groupTouches, type TouchGroup } from './sessionView'
+import { EDIT_TOOLS, groupTouches, type TouchGroup } from './sessionView'
 
 /**
  * #9414 — what the session touched: each path its tools named, with how often and when, the
@@ -34,28 +34,42 @@ export function SessionTouched({ sessionId, touches }: { sessionId: string; touc
   )
 }
 
+/**
+ * One touched path. An open row reads the file's changes, and reads them again when its edit
+ * counts change (the page reads the touches on each `fleet:session:` signal), keeping the last
+ * answer on screen meanwhile. A failed read is tried again when the row is opened again.
+ */
 function TouchRow({ sessionId, group }: { sessionId: string; group: TouchGroup }) {
-  const [edits, setEdits] = useState<EditsPage>()
   const [open, setOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string>()
+  const [answer, setAnswer] = useState<{ version: string; edits: EditsPage }>()
+  const [failure, setFailure] = useState<{ version: string; message: string }>()
+  const version = group.tools
+    .filter((tool) => EDIT_TOOLS.has(tool.tool))
+    .map((tool) => `${tool.tool}:${tool.count}`)
+    .join(',')
+  const settled = answer?.version === version || failure?.version === version
 
-  const toggle = async () => {
-    if (open) {
-      setOpen(false)
-      return
-    }
-    setOpen(true)
-    if (edits) return
-    setBusy(true)
-    try {
-      setEdits(await readSessionEdits(sessionId, group.path))
-      setError(undefined)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
-    } finally {
-      setBusy(false)
-    }
+  useEffect(() => {
+    if (!open || settled) return
+    const controller = new AbortController()
+    readSessionEdits(sessionId, group.path, controller.signal).then(
+      (edits) => {
+        setAnswer({ version, edits })
+        setFailure(undefined)
+      },
+      (caught: unknown) => {
+        if (!controller.signal.aborted) setFailure({ version, message: caught instanceof Error ? caught.message : String(caught) })
+      },
+    )
+    return () => controller.abort()
+  }, [open, settled, sessionId, group.path, version])
+
+  const edits = answer?.edits
+  const busy = open && !settled
+  const error = failure?.message
+  const toggle = () => {
+    if (open) setFailure(undefined)
+    setOpen(!open)
   }
 
   return (
@@ -73,7 +87,7 @@ function TouchRow({ sessionId, group }: { sessionId: string; group: TouchGroup }
           {timeAgo(group.lastAt)}
         </span>
         {group.edited && (
-          <Button type="button" variant="ghost" size="sm" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} the changes to ${group.path}`} onClick={() => void toggle()}>
+          <Button type="button" variant="ghost" size="sm" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} the changes to ${group.path}`} onClick={toggle}>
             {open ? 'Hide changes' : 'Show changes'}
           </Button>
         )}

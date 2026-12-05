@@ -32,7 +32,7 @@ export function SessionMessages({ sessionId, path, signal, nested = false }: { s
         ))}
       </ol>
       {transcript.more && items.length > 0 && (
-        <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => void transcript.readMore()} disabled={transcript.busy} aria-busy={transcript.busy}>
+        <Button type="button" variant="outline" size="sm" className="self-start" onClick={transcript.readMore} disabled={transcript.busy} aria-busy={transcript.busy}>
           {transcript.busy && <Spinner />}
           Show more
         </Button>

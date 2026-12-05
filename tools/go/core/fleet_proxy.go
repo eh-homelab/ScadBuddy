@@ -82,8 +82,7 @@ func fleetProxy(raw string, tel *telemetry.Telemetry) ([]auth.Public, error) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The gate refuses others only in enforce; the forward refuses them in every mode.
 		if !auth.PassesPerson(r.Context()) {
-			httpx.WriteProblem(w, r, httpx.WithReason(http.StatusForbidden, "only a person signed in themselves, or a caller the setting "+
-				auth.PersonAlsoSetting+" names, may do this", "not_a_person"))
+			httpx.WriteProblem(w, r, auth.NotAPersonRefusal())
 			return
 		}
 		// The fleet's continue changes what sessions do: a request from another site's page,

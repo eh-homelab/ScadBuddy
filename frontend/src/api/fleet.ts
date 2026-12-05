@@ -133,6 +133,23 @@ export class FleetReadError extends Error {
   }
 }
 
+/**
+ * A read refused because of who asks (#9430): core's forward answers a caller who is not a
+ * person signed in themselves 403 `not_a_person`, and its gate in `enforce` answers a caller
+ * signed out 401 `signed_out`. The Fleet page asks the person to sign in.
+ */
+export class FleetSignInError extends Error {
+  readonly reason: string
+
+  constructor(reason: string) {
+    super('Sign in to ScadBuddy yourself to see the fleet.')
+    this.name = 'FleetSignInError'
+    this.reason = reason
+  }
+}
+
+const SIGN_IN_REASONS: ReadonlySet<string> = new Set(['not_a_person', 'signed_out'])
+
 /** A continue the fleet refused because the target was continued less than a minute ago. */
 export class FleetContinueTooSoonError extends Error {
   readonly retryAt: Date
@@ -165,6 +182,8 @@ async function readFleet<T>(path: string, signal?: AbortSignal): Promise<T> {
   if (response.type === 'opaqueredirect' || ((response.ok || response.status === 404) && !isJson(response))) throw new FleetAbsentError()
   if (!isJson(response)) throw new FleetReadError(response.status, `HTTP ${response.status}`)
   const body: unknown = await response.json()
+  const reason = field(body, 'reason')
+  if ((response.status === 401 || response.status === 403) && reason !== undefined && SIGN_IN_REASONS.has(reason)) throw new FleetSignInError(reason)
   if (!response.ok) throw new FleetReadError(response.status, field(body, 'detail') ?? `HTTP ${response.status}`)
   return body as T
 }
