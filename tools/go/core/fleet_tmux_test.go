@@ -271,6 +271,18 @@ func TestTheSettingLetsTheCallersItNamesGiveTmuxCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, row, alice+" | anonymous caller acting as "+alice)
+	// A send by a write token the setting names types the text, audited as that token.
+	s := uuid()
+	l.inTmux(s)
+	write2, id := accessToken(l.api, "write")
+	if got := l.do("POST", sendPath(s), object("machine_id", machineID, "text", "hi"), bearer(write2)); got.status != 200 {
+		t.Fatalf("write token send: %d %s", got.status, got.raw)
+	}
+	if err := l.pool.QueryRow(context.Background(), `SELECT principal_label FROM ai_audit
+		WHERE action = 'fleet.tmux-send'`).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, strings.HasPrefix(row, "write token "+id+" of "), true)
 	// A machine's token and a service are never a person.
 	for name, with := range map[string]func(*http.Request){
 		"the machine's token": bearer(l.token),
