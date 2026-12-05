@@ -167,13 +167,22 @@ type answer struct {
 
 func (h *harness) do(method, path, who, body string) answer {
 	h.t.Helper()
+	out, err := h.try(method, path, who, body)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return out
+}
+
+// try is do for a goroutine: testing forbids Fatal off the test goroutine, so it returns the error.
+func (h *harness) try(method, path, who, body string) (answer, error) {
 	var reader io.Reader
 	if body != "" {
 		reader = strings.NewReader(body)
 	}
 	req, err := http.NewRequest(method, h.url+path, reader)
 	if err != nil {
-		h.t.Fatal(err)
+		return answer{}, err
 	}
 	req.Header.Set(auth.RequestHeader, "1")
 	if body != "" {
@@ -187,13 +196,13 @@ func (h *harness) do(method, path, who, body string) answer {
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		h.t.Fatal(err)
+		return answer{}, err
 	}
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(res.Body)
 	out := answer{status: res.StatusCode, raw: string(raw)}
 	_ = json.Unmarshal(raw, &out.body)
-	return out
+	return out, nil
 }
 
 func expect[T comparable](t *testing.T, got, want T) {
@@ -321,7 +330,16 @@ func (h *harness) tap(d paired, call, uid, dump string) answer {
 
 func (h *harness) post(d paired, call, key, uid string) answer {
 	h.t.Helper()
-	return h.do("POST", "/api/v1/devices/call-read?call="+call, d.token,
+	out, err := h.tryPost(d, call, key, uid)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return out
+}
+
+// tryPost is post for a goroutine; see try.
+func (h *harness) tryPost(d paired, call, key, uid string) (answer, error) {
+	return h.try("POST", "/api/v1/devices/call-read?call="+call, d.token,
 		`{"read":{"blob_key":"`+key+`","uid":"`+uid+`","tech":"mifare_classic","complete":true,"missing_blocks":[]}}`)
 }
 
@@ -761,6 +779,7 @@ func TestConcurrentRetriesOfACountedReadCountOnce(t *testing.T) {
 	key := up.body["key"].(string)
 	const posts = 2
 	answers := make([]answer, posts)
+	errs := make([]error, posts)
 	release := make(chan struct{})
 	var wg sync.WaitGroup
 	for i := range posts {
@@ -768,11 +787,16 @@ func TestConcurrentRetriesOfACountedReadCountOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-release
-			answers[i] = h.post(d, call, key, "04A1B2C3D4E5F6")
+			answers[i], errs[i] = h.tryPost(d, call, key, "04A1B2C3D4E5F6")
 		}()
 	}
 	close(release)
 	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, a := range answers {
 		expectStatus(t, a, 200)
 		expect(t, say(a), "Not a Bambu tag")
@@ -865,12 +889,17 @@ func TestWaitHoldsUntilTheCallEnds(t *testing.T) {
 	d := h.pair(me)
 	inv := h.invoice("draft", run, pla)
 	scan, call := h.mustStart(me, inv, d, run)
+	ended := make(chan error, 1)
 	go func() {
 		time.Sleep(time.Second)
-		_ = h.do("POST", "/api/v1/devices/calls/"+call+"/result", d.token, `{"outcome":"done","result":{"reads":0}}`)
+		_, err := h.try("POST", "/api/v1/devices/calls/"+call+"/result", d.token, `{"outcome":"done","result":{"reads":0}}`)
+		ended <- err
 	}()
 	began := time.Now()
 	got := h.do("GET", single+scan+"?wait_s=5", me, "")
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
 	expectStatus(t, got, 200)
 	if took := time.Since(began); took >= 5*time.Second {
 		t.Fatalf("the wait took %s", took)
