@@ -1054,8 +1054,64 @@ def test_an_old_app_says_update_the_app() -> None:
     offline = _failure("start a receive scan failed (HTTP 409, offline). The phone is not online")
     refused = _Receive([{"next": "Stop"}], receive_scan_start=[offline])
     refused.run()
-    assert refused.prompts[0][0] == "The scan failed."
+    assert refused.prompts[0][0] == "The scan failed. Open the ScadBuddy app on the phone."
     assert "offline" in (refused.prompts[0][2] or [{}])[0]["text"]
+
+
+def test_a_rescan_refused_offline_finds_the_phone_again() -> None:
+    offline = _failure("start a receive scan failed (HTTP 409, offline). The phone is not online")
+    host = _Receive([{"next": "Scan again"}, *ANSWERS], receive_scan_start=[offline, None])
+    assert host.run()["outcome"] == "confirmed"
+    assert host.names().count("device_list") == 2
+    assert len(host.args("receive_scan_start")) == 2
+
+
+def test_the_scan_waits_at_most_scan_waits_times_then_asks() -> None:
+    """A scan still open after SCAN_WAITS waits is asked about, not taken as ended."""
+    host = _Receive([{"next": "Stop"}], receive_scan_get=[_view("scanning")] * 20)
+    out = host.run()
+    assert len(host.args("receive_scan_get")) == 20
+    assert host.prompts[0][0] == "The scan did not end."
+    assert out["outcome"] == "left_as_draft" and out["reason"] == "scan_stopped"
+
+
+def test_the_last_scan_offers_no_scan_again() -> None:
+    """Ruling T5-10: after SCAN_TRIES scans the empty-scan question offers no scan again."""
+    again = {"next": "Scan again"}
+    host = _Receive([again] * 4 + [{"next": "Stop"}], receive_scan_get=[_view(reads=[])] * 5)
+    out = host.run()
+    assert len(host.args("receive_scan_start")) == 5
+    enums = [schema["properties"]["next"]["enum"] for _, schema, _ in host.prompts]
+    assert enums[3] == ["Scan again", "Go on without the scan", "Stop"]
+    assert enums[4] == ["Go on without the scan", "Stop"]
+    assert out["outcome"] == "left_as_draft" and out["reason"] == "scan_stopped"
+
+
+def test_scan_again_on_the_walk_scans_and_assigns_every_read_again() -> None:
+    """Ruling T5-10: "Scan again" on the walk's question starts a new scan, and the run
+    assigns the invoice's reads from the start; line 3 is full on the second scan."""
+    second = _view()
+    more = {
+        **second["reads"][3],
+        "id": "e-more",
+        "seq": 8,
+        "tray_uid": "AA00000000000000000000000000000D",
+        "tag_uid": "A000000D",
+    }
+    second["reads"].append(more)
+    scan_again = {"next": "Scan again"}
+    host = _Receive(
+        [NO_LINE, ONE_REFILL, scan_again, NO_LINE, ONE_REFILL, CAME_ALL, YES],
+        receive_scan_get=[_view(), second],
+    )
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    assert len(host.args("receive_scan_start")) == 2
+    titles = [title for title, _, _ in host.prompts]
+    assert titles.count("Some lines have fewer tags read than they expect") == 1
+    assert "Line 3: how many came?" not in titles
+    written = host.args("invoice_upsert")[0]["lines"]
+    assert written[2]["received_units"] == "3" and written[2]["adopt_ids"] == [HELD]
 
 
 def test_every_receive_question_but_the_device_one_is_people_only() -> None:
@@ -1207,6 +1263,95 @@ def test_owed_mode_receives_each_line_and_binds() -> None:
     assert host.prompts[-1][0] == "Receive the owed units of invoice BBLUS0000FIXTURE4"
     assert host.people_only == [True] * 4
     assert out["owed"] == [{"position": 1, "owed_units": "1"}]
+
+
+def _owed_host(answers: list[dict[str, Any]], reads: list[Any], **replies: Any) -> _Receive:
+    owed = _fixture("receive_owed.json")
+    replies.setdefault("receive_scan_get", [_view(reads=reads)])
+    host = _Receive(answers, **replies)
+    host.invoice = owed
+    return host
+
+
+def _new_read() -> dict[str, Any]:
+    """A tag of line 1 read in the scan, after its `created_at`."""
+    read: dict[str, Any] = {**_fixture("receive_scan.json")["reads"][1], "lines": [1]}
+    return read
+
+
+def test_owed_mode_goes_on_past_a_line_where_nothing_came() -> None:
+    """Ruling T5-16: nothing came of line 2 (the default answer), so it receives nothing,
+    and line 1 is still received; the question asks no `back`."""
+    host = _owed_host([GO_ON, {"came": 0}, {"came": 0}, YES], [_new_read()])
+    out = host.run()
+    assert out["outcome"] == "received"
+    owed = _fixture("receive_owed.json")
+    assert host.args("invoice_receive_owed") == [
+        {"invoice_id": INVOICE, "line_id": owed["lines"][0]["id"], "units": "1"}
+    ]
+    came = [schema for title, schema, _ in host.prompts if title.endswith("how many came?")]
+    assert [list(schema["properties"]) for schema in came] == [["came"], ["came"]]
+
+
+def test_an_owed_scan_counts_no_read_of_an_earlier_delivery() -> None:
+    """Ruling T5-15: reads before the scan's `created_at` are an earlier delivery's: one whose
+    bind failed is not counted again, and one received before is not listed as left out."""
+    unbound = {
+        **_new_read(),
+        "id": "e-old",
+        "at": "2026-12-05T09:00:00Z",
+        "tray_uid": "AA0000000000000000000000000000E1",
+        "tag_uid": "A00000E1",
+    }
+    received = {**_fixture("receive_scan.json")["reads"][6], "at": "2026-12-05T09:00:01Z"}
+    host = _owed_host([GO_ON, {"came": 0}, {"came": 0}, YES], [unbound, received, _new_read()])
+    out = host.run()
+    assert out["outcome"] == "received"
+    assert [args["units"] for args in host.args("invoice_receive_owed")] == ["1"]
+    assert [args["tray_uuid"] for args in host.args("filament_spool_bind_tag")] == [
+        _new_read()["tray_uid"]
+    ]
+    text = (host.prompts[-1][2] or [{}])[0]["text"]
+    assert "Left out" not in text
+    # A scan that read only an earlier delivery's tags is an empty scan.
+    empty = _owed_host([{"next": "Stop"}], [unbound, received])
+    stopped = empty.run()
+    assert empty.prompts[0][0] == "The scan read no tag of this invoice."
+    assert stopped["outcome"] == "confirmed" and stopped["reason"] == "scan_stopped"
+
+
+def test_an_owed_run_that_stops_leaves_the_invoice_as_it_was() -> None:
+    """Ruling T5-7: each end before a receive is `confirmed` with its reason."""
+    none = _owed_host([{"confirm": False}], [], device_list=[{"devices": []}])
+    out = none.run()
+    assert out["outcome"] == "confirmed" and out["reason"] == "no_device"
+    no = _owed_host([GO_ON, {"came": 0}, {"came": 0}, {"confirm": False}], [_new_read()])
+    out = no.run()
+    assert out["outcome"] == "confirmed" and out["reason"] == "not_confirmed"
+    for host in (none, no):
+        assert "invoice_receive_owed" not in host.names()
+
+
+def test_a_refused_owed_receive_stops_the_receives() -> None:
+    refused = _failure("receive owed units failed (HTTP 409, over_owed)")
+    host = _owed_host(
+        [GO_ON, {"came": 0}, {"came": 1}, YES], [_new_read()], invoice_receive_owed=[refused]
+    )
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    assert out["reason"].startswith("line_not_received:1: ")
+    assert len(host.args("invoice_receive_owed")) == 1
+    assert "filament_spool_bind_tag" not in host.names()
+
+
+def test_the_binds_use_the_confirms_own_lines() -> None:
+    """A read that fails after the confirm loses no bind: the confirm answered the lines."""
+    host = _Receive(list(ANSWERS))
+    host.replies["invoice_get"] = [host.invoice, _failure("read failed (HTTP 503)")]
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    assert len(host.args("filament_spool_bind_tag")) == 4
+    assert len(host.args("invoice_get")) == 1
 
 
 def test_import_mode_is_unchanged() -> None:

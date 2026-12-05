@@ -210,7 +210,8 @@ func (h *harness) pair(who string) paired {
 	return paired{id: claimed.body["device_id"].(string), token: claimed.body["token"].(string)}
 }
 
-// invoice is a supplier's invoice of the SKUs, one line each at position i, quantity 1 each
+// invoice is a supplier's invoice of the SKUs, one line each at position i+1 (positions count
+// from 1, as store/invoice_lines.go writeLines writes them), quantity 1 each
 // unless quantities says otherwise; status draft with the import claim run, or confirmed.
 func (h *harness) invoice(status, run string, skus ...string) string {
 	h.t.Helper()
@@ -224,7 +225,7 @@ func (h *harness) invoice(status, run string, skus ...string) string {
 	for i, sku := range skus {
 		h.sql(`INSERT INTO invoice_lines (invoice_id, position, description, sku, quantity, unit_price, line_subtotal,
 			line_tax, line_total, allocated_cost) VALUES ($1::uuid, $2, 'Filament', $3, 1, 10, 10, 0, 10, 10)
-			RETURNING id::text`, id, i, sku)
+			RETURNING id::text`, id, i+1, sku)
 	}
 	return id
 }
@@ -520,7 +521,7 @@ func TestAnOwedScanReadsALineThatOwesNothingAsNoLine(t *testing.T) {
 	d := h.pair(me)
 	inv := h.invoice("confirmed", "", pla, "A00-K0-1.75-1000-SPL")
 	h.sql(`UPDATE invoice_lines SET quantity = 3, received_units = 1, owed_units = 2 WHERE invoice_id = $1::uuid
-		AND position = 0 RETURNING id::text`, inv)
+		AND position = 1 RETURNING id::text`, inv)
 	got := h.startScan(me, inv, d, "")
 	expectStatus(t, got, 201)
 	expect(t, got.body["mode"], any("owed"))
@@ -658,7 +659,7 @@ func TestAnAnswerSetsTheChoice(t *testing.T) {
 	answered := h.do("POST", "/api/v1/devices/call-answer?call="+call, d.token,
 		`{"read_id":"`+readID+`","ask_id":"`+ask["id"].(string)+`","option":1}`)
 	expectStatus(t, answered, 204)
-	expect(t, h.count(`SELECT choice FROM receive_reads WHERE device_read_id = $1::uuid`, readID), 1)
+	expect(t, h.count(`SELECT choice FROM receive_reads WHERE device_read_id = $1::uuid`, readID), 2)
 }
 
 func TestTheViewListsEveryReadOfTheInvoice(t *testing.T) {

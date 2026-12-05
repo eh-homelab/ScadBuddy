@@ -14,7 +14,8 @@ the person's phone (`device_list`), scans the box
 leave a choice, walks the lines the tags did not fill (how many came, how many are still to
 come), writes the lines once, confirms once, and binds each new tag to a spool its line made
 (`filament_spool_bind_tag`). On a confirmed invoice that owes units it scans and walks those
-units and receives them with `invoice_receive_owed` (outcome `received`).
+units, counting only the reads since its first scan began, and receives what came with
+`invoice_receive_owed` (outcome `received`); what did not come stays owed.
 
 The script's pure functions (no host call) are top-level, so the tests run each one in
 Monty, the sandbox a flow runs in (`tests/flows/test_invoice_import_flow_sandbox.py`).
@@ -765,6 +766,25 @@ def rfid_positions(lines, mode):
     ]
 
 
+def instant(text):
+    """A core time (`crud.Time`: UTC, `...05Z` or `...05.000000Z`) as text that sorts as the
+    time does."""
+    at = str(text or "")
+    if at.endswith("Z"):
+        at = at[:-1]
+    if "." not in at:
+        at += ".000000"
+    return at
+
+
+def reads_since(reads, since):
+    """The reads at or after `since` (an `instant`), oldest first (Ruling T5-15); none when
+    `since` is None."""
+    if since is None:
+        return []
+    return [read for read in reads if instant(read.get("at")) >= since]
+
+
 def line_input(line):
     """`line` with only the fields `invoice_upsert` takes."""
     out = {}
@@ -1022,21 +1042,22 @@ def walk(lines, assigned, mode):
 
 def apply_came(line, assigned, answer, mode):
     """What came of `line`: its reads, plus `came`; `back` is still owed; the rest is short.
-    In a draft it sets `received_units`, `owed_units` and `adopt_ids`; in mode `owed` the units
-    to receive now (`receive_units`) and their adoptions (`receive_adopt`). None when nothing
-    came and nothing is owed."""
+    In a draft it sets `received_units`, `owed_units` and `adopt_ids`, and is None when nothing
+    came and nothing is owed. In mode `owed` it sets the units to receive now
+    (`receive_units`, 0 when nothing came: Ruling T5-16) and their adoptions
+    (`receive_adopt`); what did not come stays owed."""
     entry = entry_of(assigned, line["position"])
     read = count(assigned, line["position"])
     left = max(room(line, mode) - read, 0)
     came = min(max(int(answer.get("came") or 0), 0), left)
-    back = min(max(int(answer.get("back") or 0), 0), left - came)
     got = read + came
-    if got == 0 and back == 0:
-        return None
     if mode == "owed":
         line["receive_units"] = got
-        line["receive_adopt"] = list(entry["adopt"])
+        line["receive_adopt"] = list(entry["adopt"])[:got]
         return line
+    back = min(max(int(answer.get("back") or 0), 0), left - came)
+    if got == 0 and back == 0:
+        return None
     adopted = list(line.get("adopt_ids") or [])
     for ident in entry["adopt"]:
         if ident not in adopted:
@@ -1055,9 +1076,12 @@ def line_names(lines):
 
 
 def no_line_question(ask, lines, mode):
+    """Where tags that match no line go: a line a tag can go on (`rfid_positions`) with room,
+    or none."""
+    rfid = rfid_positions(lines, mode)
     options = [LEAVE_OUT]
     for line in lines:
-        if room(line, mode) > 0:
+        if line["position"] in rfid and room(line, mode) > 0:
             options.append("Line " + str(line["position"]))
     schema = {
         "type": "object",
@@ -1070,7 +1094,9 @@ def no_line_question(ask, lines, mode):
     }
     title = (str(len(ask["reads"])) + " tag(s) of variant " + str(ask.get("variant_id"))[:40]
              + " match no line")
-    return title, schema, [{"text": "The lines: " + line_names(lines)}]
+    text = ("A tag counted on a line goes on a new spool of that line. The lines: "
+            + line_names([line for line in lines if "Line " + str(line["position"]) in options]))
+    return title, schema, [{"text": text}]
 
 
 def refill_question(ask, lines):
@@ -1110,8 +1136,8 @@ def take_question(title, text, entity=None):
 
 def over_question(ask, line, extra):
     text = (str(line.get("description") or "")[:3000] + ". It can take " + str(ask["room"])
-            + ". Take: the " + str(extra) + " more come free (free units). Else they are left"
-            " out, the last taps first.")
+            + ". Take: the " + str(extra) + " extra units come free. Else they are left out,"
+            " the last taps first.")
     return take_question("Line " + str(ask["position"]) + ": " + str(extra)
                          + " more tag(s) than it can take", text)
 
@@ -1148,25 +1174,30 @@ def type_item(found):
     return None
 
 
-def came_question(ask, line):
+def came_question(ask, line, mode):
+    """How many came of a line. In mode `owed` there is no `back`: what did not come stays
+    owed (Ruling T5-16)."""
     left = ask["room"] - ask["read"]
     came = {"type": "integer", "title": "Came", "minimum": 0, "maximum": left,
             "default": 0 if ask["rfid"] else left}
     if ask["read"]:
         came["title"] = "Came with no tag read"
+    properties = {"came": came}
+    required = ["came"]
+    rest = " What did not come stays owed."
+    if mode != "owed":
+        properties["back"] = {"type": "integer", "title": "Still to come", "minimum": 0,
+                              "maximum": left, "default": 0}
+        required.append("back")
+        rest = " What did not come and is not still to come is short."
     schema = {
         "type": "object",
-        "properties": {
-            "came": came,
-            "back": {"type": "integer", "title": "Back-ordered: still to come", "minimum": 0,
-                     "maximum": left, "default": 0},
-        },
-        "required": ["came", "back"],
+        "properties": properties,
+        "required": required,
         "additionalProperties": False,
     }
     text = (str(line.get("description") or "")[:3000] + ". It expects " + str(ask["room"])
-            + "; tags read: " + str(ask["read"]) + ". What did not come and is not still to"
-            " come is short.")
+            + "; tags read: " + str(ask["read"]) + "." + rest)
     return "Line " + str(ask["position"]) + ": how many came?", schema, [{"text": text}]
 
 
@@ -1182,19 +1213,29 @@ def choice_question(title, options, text):
     return title, schema, [{"text": text}]
 
 
-def empty_scan_question(view):
-    """The question after a failed scan, or one that ended with no read (Review Focus 3)."""
+def empty_scan_question(view, last=False):
+    """The question after a failed scan, one that ended with no read (Review Focus 3), or one
+    still open after the run's waits. With `last` (the run's `SCAN_TRIES` used) it offers no
+    scan again."""
     scan = view.get("scan") or {}
     error = str(scan.get("call_error") or "")
     title = "The scan read no tag of this invoice."
     if scan.get("state") == "failed":
         title = "The scan failed."
+    elif scan.get("state") == "scanning":
+        title = "The scan did not end."
     if error.startswith("bad_args"):
         title += " Update the ScadBuddy app on the phone."
+    elif error == "offline":
+        title += " Open the ScadBuddy app on the phone."
     text = "Stop leaves the invoice as it is."
     if error:
         text = "The phone said: " + error[:300] + ". " + text
-    return choice_question(title, [SCAN_AGAIN, GO_ON_EMPTY, STOP], text)
+    options = [SCAN_AGAIN, GO_ON_EMPTY, STOP]
+    if last:
+        options = [GO_ON_EMPTY, STOP]
+        text = "The run scanned " + str(SCAN_TRIES) + " times. " + text
+    return choice_question(title, options, text)
 
 
 def receive_summary(number, lines, assigned, zero, mode):
@@ -1423,9 +1464,10 @@ async def zero_values(invoice, lines):
     return zero
 
 
-async def confirm_once(invoice_id, zero, written):
+async def confirm_once(invoice_id, zero, written, stored=None):
     """The one confirm the run's grant admits (Ruling R14), and the run's end, `confirmed` or
-    `left_as_draft`: a refused confirm is never sent again."""
+    `left_as_draft`: a refused confirm is never sent again. A confirmed invoice's stored lines,
+    when the run has them, go into `stored`."""
     try:
         args = {"invoice_id": invoice_id, "zero_cost": zero}
         done, failed_confirm = await settled(data(await tool("invoice_confirm", args)))
@@ -1439,6 +1481,8 @@ async def confirm_once(invoice_id, zero, written):
         except Exception:
             return result("left_as_draft", invoice_id, reason=str(err), lines=written)
         if again.get("status") == "confirmed":
+            if stored is not None:
+                stored.extend(again.get("lines") or [])
             return result("confirmed", invoice_id, lines=invoice_lines(again.get("lines") or []))
         return result("left_as_draft", invoice_id, reason=str(err), lines=written)
     if failed_confirm is not None:
@@ -1448,6 +1492,8 @@ async def confirm_once(invoice_id, zero, written):
         return result("left_as_draft", invoice_id, reason=reason, lines=written)
     confirmed = (done or {}).get("lines")
     if confirmed:
+        if stored is not None:
+            stored.extend(confirmed)
         return result("confirmed", invoice_id, lines=invoice_lines(confirmed))
     return result("confirmed", invoice_id, lines=written)
 
@@ -1534,25 +1580,38 @@ async def receive_scan(invoice_id, lines, mode):
     if device is None:
         return {"end": "no_device"}
     rounds = 0
+    since = None
     by_position = {}
     for line in lines:
         by_position[line["position"]] = line
     while True:
         view = {}
+        reads = []
         went_on = False
         while True:
             rounds += 1
             view = await scan_once(invoice_id, device)
-            if (view.get("scan") or {}).get("state") == "ended" and view.get("reads"):
+            scan = view.get("scan") or {}
+            reads = view.get("reads") or []
+            if mode == "owed":
+                # Core keeps every read of the invoice; an earlier delivery's are not this
+                # one's (Ruling T5-15). A rescan's reads are, so `since` is the first scan's.
+                if scan.get("created_at") and since is None:
+                    since = instant(scan["created_at"])
+                reads = reads_since(reads, since)
+            if scan.get("state") == "ended" and reads:
                 break
-            title, schema, context = empty_scan_question(view)
+            title, schema, context = empty_scan_question(view, rounds >= SCAN_TRIES)
             answer = await prompt(title, schema, context=context, people_only=True)
             went_on = answer.get("next") == GO_ON_EMPTY
             if went_on:
                 break
             if answer.get("next") != SCAN_AGAIN or rounds >= SCAN_TRIES:
                 return {"end": "scan_stopped"}
-        reads = view.get("reads") or []
+            if scan.get("call_error") == "offline":
+                device = await pick_device()
+                if device is None:
+                    return {"end": "no_device"}
         assigned, asks = assign(lines, reads, mode)
         for ask in asks:
             if ask["kind"] == "no_line":
@@ -1602,7 +1661,7 @@ async def receive_scan(invoice_id, lines, mode):
             continue
         if line.get("kind") == "expense":
             continue
-        title, schema, context = came_question(ask, line)
+        title, schema, context = came_question(ask, line, mode)
         answer = await prompt(title, schema, context=context, people_only=True)
         asked.append(ask["position"])
         if apply_came(line, assigned, answer, mode) is None:
@@ -1672,15 +1731,22 @@ async def receive_draft(invoice, lines, proposed, number):
                           people_only=True)
     if not answer.get("confirm"):
         return result("left_as_draft", invoice_id, lines=written, received=scanned)
-    out = await confirm_once(invoice_id, zero, written)
+    stored = []
+    out = await confirm_once(invoice_id, zero, written, stored)
     if out["outcome"] != "confirmed":
         return result(out["outcome"], invoice_id, reason=out["reason"], lines=out["lines"],
                       received=scanned)
-    # The confirm is never sent again: a bind that fails is listed (Ruling D8).
-    stored = data(await tool("invoice_get", {"invoice_id": invoice_id})).get("lines") or []
+    # The confirm is never sent again: a bind that fails is listed (Ruling D8). The confirm's
+    # own lines come first; a read that fails leaves each tag unbound, not the run failed.
+    if not stored:
+        try:
+            got_back = data(await tool("invoice_get", {"invoice_id": invoice_id}))
+            stored = got_back.get("lines") or []
+        except Exception:
+            stored = []
     received = await tagged(stored, got)
     received["owed"] = owed_list(stored)
-    return result("confirmed", invoice_id, lines=invoice_lines(stored), received=received)
+    return result("confirmed", invoice_id, lines=out["lines"], received=received)
 
 
 async def receive_owed(invoice):
@@ -1699,7 +1765,8 @@ async def receive_owed(invoice):
     answer = await prompt("Receive the owed units of invoice " + str(number), schema,
                           context=context, people_only=True)
     if not answer.get("confirm"):
-        return result("confirmed", invoice_id, lines=invoice_lines(stored),
+        return result("confirmed", invoice_id, reason="not_confirmed",
+                      lines=invoice_lines(stored),
                       received={"owed": owed_list(stored), "scan": got["scan"]})
     done = []
     reason = None

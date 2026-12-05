@@ -638,20 +638,20 @@ def test_a_variant_on_no_line_is_asked_once_per_variant() -> None:
         "no_line_question(ask, lines, 'draft')", ask=asks[0], lines=_draft_lines()
     )
     assert title == "2 tag(s) of variant A09-Z09 match no line"
+    # Only the lines a tag can go on: line 4 has no variant, line 5 is an expense.
     assert schema["properties"]["line"]["enum"] == [
         "Leave them out",
         "Line 1",
         "Line 2",
         "Line 3",
-        "Line 4",
     ]
     # A line picked takes the reads; "Leave them out" leaves them out.
     picked, _, _ = _assign(
         _draft_lines(),
         [*_reads(6), other],
-        then="apply_no_line(assigned, asks[0], {'line': 'Line 4'})",
+        then="apply_no_line(assigned, asks[0], {'line': 'Line 3'})",
     )
-    assert picked["lines"]["4"]["new"] == [E + "6", E + "8"]
+    assert picked["lines"]["3"]["new"] == [E + "6", E + "8"]
     left, _, _ = _assign(
         _draft_lines(),
         _reads(6),
@@ -832,10 +832,13 @@ def test_came_and_back_ordered_set_received_and_owed() -> None:
     )
     assert (line["received_units"], line["owed_units"]) == ("2", "1")
     _, schema, _ = _in_monty(
-        "came_question({'position': 3, 'room': 3, 'read': 1, 'rfid': True}, line)", line=line
+        "came_question({'position': 3, 'room': 3, 'read': 1, 'rfid': True}, line, 'draft')",
+        line=line,
     )
     assert schema["properties"]["came"]["maximum"] == 2
     assert schema["properties"]["came"]["title"] == "Came with no tag read"
+    assert schema["properties"]["back"]["title"] == "Still to come"
+    assert schema["required"] == ["came", "back"]
     # An answer past the room is cut to it.
     capped = _in_monty(
         came.replace("{}", "{'came': 9, 'back': 9}"), lines=_draft_lines(), reads=_reads(4)
@@ -958,3 +961,93 @@ def test_the_stored_script_drops_only_docstrings_and_comments() -> None:
 
     assert names(SCRIPT) == names(SOURCE)
     assert stored_script(SCRIPT) == SCRIPT
+
+    # The property itself: SOURCE without its docstrings is SCRIPT, node for node (an AST
+    # holds no comment).
+    def bare(script: str) -> str:
+        tree = ast.parse(script)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef):
+                first = node.body[0] if node.body else None
+                if (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    node.body = node.body[1:]
+        return ast.dump(tree)
+
+    assert bare(SOURCE) == ast.dump(ast.parse(SCRIPT))
+
+
+OWED = "assigned, asks = assign(lines, reads, 'owed')\n"
+
+
+def _owed_lines() -> list[dict[str, Any]]:
+    lines: list[dict[str, Any]] = _fixture("receive_owed.json")["lines"]
+    return lines
+
+
+def test_owed_mode_receives_nothing_of_a_line_where_nothing_came() -> None:
+    """Ruling T5-16: a partial delivery is the normal case, so a line where nothing came
+    receives 0 and the walk goes on; its owed units stay owed. The question has no `back`."""
+    line = _in_monty(
+        OWED + "apply_came(lines[0], assigned, {'came': 0}, 'owed')",
+        lines=_owed_lines(),
+        reads=[],
+    )
+    assert line is not None and line["receive_units"] == 0 and line["receive_adopt"] == []
+    assert line["owed_units"] == "2"
+    # A `back` in the answer changes nothing in mode owed.
+    some = _in_monty(
+        OWED + "apply_came(lines[0], assigned, {'came': 1, 'back': 1}, 'owed')",
+        lines=_owed_lines(),
+        reads=[],
+    )
+    assert some["receive_units"] == 1
+    _, schema, context = _in_monty(
+        "came_question({'position': 1, 'room': 2, 'read': 0, 'rfid': True}, line, 'owed')",
+        line=_owed_lines()[0],
+    )
+    assert list(schema["properties"]) == ["came"] and schema["required"] == ["came"]
+    assert context[0]["text"].endswith("What did not come stays owed.")
+
+
+def test_owed_mode_counts_only_the_reads_since_its_scan() -> None:
+    """Ruling T5-15: core keeps every read of the invoice; an earlier delivery's are not
+    counted, at the same second either side of a fraction or none."""
+    reads = [
+        {"id": "old", "at": "2026-12-05T09:59:59.999999Z"},
+        {"id": "same", "at": "2026-12-05T10:00:00Z"},
+        {"id": "later", "at": "2026-12-05T10:00:00.000001Z"},
+        {"id": "next", "at": "2026-12-05T10:00:01Z"},
+    ]
+    kept = _in_monty(
+        "[read['id'] for read in reads_since(reads, instant('2026-12-05T10:00:00Z'))]",
+        reads=reads,
+    )
+    assert kept == ["same", "later", "next"]
+    assert _in_monty("reads_since(reads, None)", reads=reads) == []
+    assert _in_monty("instant('2026-12-05T10:00:00Z') < instant('2026-12-05T10:00:00.5Z')")
+
+
+def test_the_empty_scan_question_names_the_limit_an_open_scan_and_an_offline_phone() -> None:
+    title, schema, context = _in_monty(
+        "empty_scan_question(view, True)", view={"scan": {"state": "ended"}, "reads": []}
+    )
+    assert title == "The scan read no tag of this invoice."
+    assert schema["properties"]["next"]["enum"] == ["Go on without the scan", "Stop"]
+    assert context[0]["text"].startswith("The run scanned 5 times.")
+    title, _, _ = _in_monty("empty_scan_question(view)", view={"scan": {"state": "scanning"}})
+    assert title == "The scan did not end."
+    title, _, _ = _in_monty(
+        "empty_scan_question(view)", view={"scan": {"state": "failed", "call_error": "offline"}}
+    )
+    assert title == "The scan failed. Open the ScadBuddy app on the phone."
+
+
+def test_the_over_question_says_the_extra_units_come_free() -> None:
+    _, _, context = _in_monty(
+        "over_question({'position': 1, 'room': 2}, line, 1)", line=_draft_lines()[0]
+    )
+    assert "Take: the 1 extra units come free." in context[0]["text"]

@@ -5,13 +5,16 @@ import { ApiError } from './client'
 import { invoiceImportEnd, invoiceImportGrant, isBuiltinImportFlow, LINE_INVOICES_PER_READ, readLineInvoices, runningImportRun } from './purchasing'
 
 describe('invoiceImportGrant', () => {
-  it('admits one invoice_confirm of the invoice, for a minute under 7 days (flows/grants.py MAX_EXPIRY)', () => {
+  it("admits one invoice_confirm and the owed units' receives of the invoice, for a minute under 7 days (flows/grants.py MAX_EXPIRY)", () => {
     const now = new Date('2026-12-04T10:00:00Z')
     expect(invoiceImportGrant('inv-1', now)).toEqual({
       expires_at: '2026-12-11T09:59:00.000Z',
       sessions: false,
       ask_starter_session: false,
-      rules: [{ fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: ['inv-1'] }], max_calls: 1 }],
+      rules: [
+        { fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: ['inv-1'] }], max_calls: 1 },
+        { fn: 'tool', tool: 'invoice_receive_owed', args: [{ path: '/invoice_id', in: ['inv-1'] }] },
+      ],
     })
   })
 })

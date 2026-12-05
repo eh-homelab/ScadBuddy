@@ -49,7 +49,7 @@ with another script adds a new version. After a person edits the flow, no build 
   ([Import with the flow](inventory.md#import-with-the-flow)).
 
 **The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
-`invoice_confirm`. Flow names are unique per version only, so another author could register a
+`invoice_confirm` and `invoice_receive_owed` for its invoice. Flow names are unique per version only, so another author could register a
 newer `invoice-import`. `backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS` lists the tools
 that a grant may name only for a version the build wrote (`backend/tests/test_builtin_grant_tools.py` checks it): `invoice_confirm` and its alias
 `filament_invoice_confirm`, and `invoice_receive_owed` (#8778). The API refuses such a grant, at a start and at an approval, for a

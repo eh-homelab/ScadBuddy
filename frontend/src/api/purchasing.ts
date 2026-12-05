@@ -239,15 +239,20 @@ const GRANT_MS = 7 * 24 * 3_600_000 - 60_000
 
 /**
  * #8774 — the grant an import run starts with: one `invoice_confirm` of this invoice, which the
- * flow sends after a person says yes on its confirm task. No call goes to a session first, and
- * the sessions the run starts get nothing.
+ * flow sends after a person says yes on its confirm task, and (#8778, plan Rulings T4-6, T5-14)
+ * `invoice_receive_owed` of this invoice, which its receive mode sends per line after a person
+ * says yes on its summary task; core refuses a receive of more than a line owes. No call goes to
+ * a session first, and the sessions the run starts get nothing.
  */
 export function invoiceImportGrant(invoiceId: string, now: Date): FlowGrantSpec {
   return {
     expires_at: new Date(now.getTime() + GRANT_MS).toISOString(),
     sessions: false,
     ask_starter_session: false,
-    rules: [{ fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [invoiceId] }], max_calls: 1 }],
+    rules: [
+      { fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [invoiceId] }], max_calls: 1 },
+      { fn: 'tool', tool: 'invoice_receive_owed', args: [{ path: '/invoice_id', in: [invoiceId] }] },
+    ],
   }
 }
 

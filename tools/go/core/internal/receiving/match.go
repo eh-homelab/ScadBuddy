@@ -143,7 +143,7 @@ func Tally(lines []Line, reads []Assigned) (matched, expected int) {
 }
 
 // lineNames is how the phone names the lines at positions: "line 2", "line 2 or 3", "lines 2,
-// 3 or 4". A person counts the lines from 1; positions count from 0.
+// 3 or 4". Positions count from 1, as a person counts the lines.
 func lineNames(positions []int) string {
 	const shown = 4
 	names := make([]string, 0, shown)
@@ -151,7 +151,7 @@ func lineNames(positions []int) string {
 		if i == shown {
 			break
 		}
-		names = append(names, strconv.Itoa(p+1))
+		names = append(names, strconv.Itoa(p))
 	}
 	switch {
 	case len(positions) == 1:
@@ -225,10 +225,10 @@ func AskFor(read string, lines []Line, positions []int) *devices.Ask {
 		}
 		if l.Refill {
 			refills++
-			options = append(options, fmt.Sprintf("Refill (line %d)", p+1))
+			options = append(options, fmt.Sprintf("Refill (line %d)", p))
 		} else {
 			spools++
-			options = append(options, fmt.Sprintf("With spool (line %d)", p+1))
+			options = append(options, fmt.Sprintf("With spool (line %d)", p))
 		}
 	}
 	if refills == 0 || spools == 0 {

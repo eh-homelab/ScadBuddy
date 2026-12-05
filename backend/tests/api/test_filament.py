@@ -452,6 +452,12 @@ def _bought_spool(
             " WHERE id = (SELECT unit_id FROM filament_spools WHERE id = %s)",
             (line[0], made["id"]),
         )
+        # The spool names its line too, as core's confirm and receive write it
+        # (`inventory/store/spools.go`); the spool page reads the line from there.
+        conn.execute(
+            "UPDATE filament_spools SET invoice_line_id = %s WHERE id = %s",
+            (line[0], made["id"]),
+        )
     return str(made["id"])
 
 

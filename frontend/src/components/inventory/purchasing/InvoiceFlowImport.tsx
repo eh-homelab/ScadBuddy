@@ -105,8 +105,8 @@ function useRunEnd(
 /**
  * #8774 — "Import" on a draft invoice whose file is a PDF: it starts the built-in flow
  * `invoice-import` (`api/purchasing.ts` `INVOICE_IMPORT_FLOW`) with the invoice as its input and
- * a grant for one `invoice_confirm` of it (`invoiceImportGrant`), then follows the run on its
- * realtime topic and on window focus. While the run is live it shows the run's questions and a
+ * a grant for one `invoice_confirm` of it and its owed units' receives (`invoiceImportGrant`),
+ * then follows the run on its realtime topic and on window focus. While the run is live it shows the run's questions and a
  * link to its page, where they are answered (as on the station and the phone).
  *
  * Only the build's own version gets that grant (Ruling T8-4): the newest version under the name

@@ -272,7 +272,8 @@ second one.
 An invoice draft with a PDF has an "Import" button (#8774,
 `frontend/src/components/inventory/purchasing/InvoiceFlowImport.tsx`). It starts the built-in
 flow `invoice-import` (`backend/scadbuddy/inventory/invoice_import_flow.py`) with a grant of
-`invoice_confirm` for this invoice, one call. "Import with the assistant" stays beside it as
+`invoice_confirm` for this invoice, one call, and of `invoice_receive_owed` for this invoice
+(the receive of owed units, #8778). "Import with the assistant" stays beside it as
 the fallback. Both are hidden while a flow run or a session holds the import. "Import" is
 off while the page holds line or header edits it has not saved yet (`InvoiceFlowImport`
 `unsaved`), so the run reads the lines on screen and a late save of the page cannot write

@@ -149,10 +149,12 @@ func TestAVariantOnNoLineIsNoLine(t *testing.T) {
 }
 
 func TestAVariantOnASpoolAndARefillLineAsksWhich(t *testing.T) {
-	lines := []Line{lineOf(t, 0, "A00-K0-1.75-1000-SPL"), lineOf(t, 1, "A00-W1-1.75-1000-SPL"),
-		lineOf(t, 2, "A00-W1-1.75-1000-SPLFREE")}
+	// Positions count from 1, as store/invoice_lines.go writeLines writes them, and the phone
+	// names a line by its position.
+	lines := []Line{lineOf(t, 1, "A00-K0-1.75-1000-SPL"), lineOf(t, 2, "A00-W1-1.75-1000-SPL"),
+		lineOf(t, 3, "A00-W1-1.75-1000-SPLFREE")}
 	positions := Lines(tagOf("A00-W1"), lines)
-	if !slices.Equal(positions, []int{1, 2}) {
+	if !slices.Equal(positions, []int{2, 3}) {
 		t.Fatalf("Lines = %v", positions)
 	}
 	ask := AskFor("read-1", lines, positions)
@@ -165,7 +167,7 @@ func TestAVariantOnASpoolAndARefillLineAsksWhich(t *testing.T) {
 	if ask := AskFor("read-1", two, []int{0, 1}); ask != nil {
 		t.Fatalf("%+v", ask)
 	}
-	if ask := AskFor("read-1", lines, []int{1}); ask != nil {
+	if ask := AskFor("read-1", lines, []int{2}); ask != nil {
 		t.Fatalf("one line: %+v", ask)
 	}
 }
@@ -210,7 +212,7 @@ func TestSayIsShortEnoughForTheCallScreen(t *testing.T) {
 			}
 		}
 	}
-	if say := SayFor(Repeat, []int{1}, 1, 2); say.Text != "Already read: line 2" {
+	if say := SayFor(Repeat, []int{1}, 1, 2); say.Text != "Already read: line 1" {
 		t.Errorf("%+v", say)
 	}
 	if say := SayFor(Partial, nil, 1, 2); say.Text != "Tap it again" {

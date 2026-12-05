@@ -146,7 +146,10 @@ describe('InvoiceFlowImport', () => {
       expires_at: expect.any(String),
       sessions: false,
       ask_starter_session: false,
-      rules: [{ fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [draft.id] }], max_calls: 1 }],
+      rules: [
+        { fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [draft.id] }], max_calls: 1 },
+        { fn: 'tool', tool: 'invoice_receive_owed', args: [{ path: '/invoice_id', in: [draft.id] }] },
+      ],
     })
     // A minute under the API's seven days, so a browser clock a little ahead still gets it (Ruling T8-2).
     const expires = Date.parse(grant['expires_at'] as string)
