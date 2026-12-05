@@ -20,9 +20,14 @@ runs as core's `PrintBatch` workflow (#9479), which starts each kept file's libr
 turn with the step's saved request, its accepted analyzer fixes included; the dialog reads
 the batch again while its `queueing` is true. When Temporal does not answer, `queueing` is
 true, and `DELETE /print/batches/{id}` refuses (409) while the workflow runs or Temporal
-cannot tell, so the workflow never loses its batch mid-run (#9573). The delete holds the
-batch's row across that check, and Queue all starts the workflow only while it holds the
-row too, so a Queue all sent during a delete starts nothing (#9737).
+cannot tell, so the workflow never loses its batch mid-run (#9573). Queue all claims the
+batch's row (`print_batches.queue_claims`) before it calls Temporal, and the delete goes
+ahead only while no claim has landed since it read the batch, so a Queue all sent during a
+delete either finds no batch or keeps it (#9737). A start that Temporal did not answer
+stays unsure for `api/print_batches.py` `QUEUE_UNSURE`, and the delete refuses (409)
+until then. Neither holds a pool connection while Temporal answers (#9754). Queue all
+remembers a started file's step choices, and its printer's plate, only over values
+remembered before the step was saved (#9762).
 
 ## Code
 

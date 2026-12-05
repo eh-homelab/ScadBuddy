@@ -38,6 +38,7 @@ import time
 import types
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import (
@@ -1823,11 +1824,14 @@ class SettingsStore:
             raise UnknownPrinterError(f"no printer links Bambuddy printer {bambuddy_id}")
         return str(row["id"])
 
-    def _put_choices(self, scope: str, choices: ModelPrintChoices) -> None:
+    def _put_choices(
+        self, scope: str, choices: ModelPrintChoices, older_than: datetime | None = None
+    ) -> bool:
         """Remember one options scope's choices (#1754); an empty ``choices`` forgets.
         Only the registry printer is stored (#5167): a ``printer_id`` sent with no
         ``printer`` is kept as the registry printer that links it, and as no printer
-        when none does."""
+        when none does. With ``older_than``, only over a row last written before it
+        (#9762); whether anything was written."""
         if choices.printer is None and choices.printer_id is not None:
             try:
                 printer: str | None = self._linked_printer(choices.printer_id)
@@ -1837,33 +1841,53 @@ class SettingsStore:
         stored = choices.model_copy(update={"printer_id": None})
         with self._pool.connection() as conn:
             if stored == ModelPrintChoices():
-                conn.execute("DELETE FROM model_print_choices WHERE model_id = %s", (scope,))
-            else:
-                conn.execute(
-                    "INSERT INTO model_print_choices (model_id, choices) VALUES (%s, %s)"
-                    " ON CONFLICT (model_id) DO UPDATE"
-                    " SET choices = EXCLUDED.choices, updated_at = now()",
-                    (scope, Jsonb(stored.model_dump(mode="json", exclude={"printer_id"}))),
-                )
+                deleted = conn.execute(
+                    "DELETE FROM model_print_choices WHERE model_id = %s"
+                    " AND (%s::timestamptz IS NULL OR updated_at < %s)",
+                    (scope, older_than, older_than),
+                ).rowcount
+                return older_than is None or deleted > 0
+            written = conn.execute(
+                "INSERT INTO model_print_choices (model_id, choices) VALUES (%s, %s)"
+                " ON CONFLICT (model_id) DO UPDATE"
+                " SET choices = EXCLUDED.choices, updated_at = now()"
+                " WHERE %s::timestamptz IS NULL OR model_print_choices.updated_at < %s",
+                (
+                    scope,
+                    Jsonb(stored.model_dump(mode="json", exclude={"printer_id"})),
+                    older_than,
+                    older_than,
+                ),
+            ).rowcount
+        return written > 0
 
     def set_model_choices(self, slug: str, choices: ModelPrintChoices) -> StoredSettings:
         """Remember one model's printer and spools; an empty ``choices`` forgets them."""
         self._put_choices(slug, choices)
         return self._written("model_choices")
 
-    def set_printer_bed_type(self, printer: str, bed_type: str | None) -> StoredSettings:
+    def set_printer_bed_type(
+        self, printer: str, bed_type: str | None, *, older_than: datetime | None = None
+    ) -> StoredSettings:
         """Remember the plate on one registry printer (#4971, #5153); ``None`` forgets
-        it."""
+        it. With ``older_than``, only over a plate remembered before it (#9762)."""
         with self._pool.connection() as conn:
             if bed_type is None:
-                conn.execute("DELETE FROM printer_bed_types WHERE printer = %s", (printer,))
+                written = conn.execute(
+                    "DELETE FROM printer_bed_types WHERE printer = %s"
+                    " AND (%s::timestamptz IS NULL OR updated_at < %s)",
+                    (printer, older_than, older_than),
+                ).rowcount
             else:
-                conn.execute(
+                written = conn.execute(
                     "INSERT INTO printer_bed_types (printer, bed_type) VALUES (%s, %s)"
                     " ON CONFLICT (printer) DO UPDATE"
-                    " SET bed_type = EXCLUDED.bed_type, updated_at = now()",
-                    (printer, bed_type),
-                )
+                    " SET bed_type = EXCLUDED.bed_type, updated_at = now()"
+                    " WHERE %s::timestamptz IS NULL OR printer_bed_types.updated_at < %s",
+                    (printer, bed_type, older_than, older_than),
+                ).rowcount
+        if older_than is not None and not written:
+            return self.load()
         return self._written("printer_bed_type")
 
     def set_printer_rack_algorithm(
@@ -1938,11 +1962,14 @@ class SettingsStore:
             logger.warning("unreadable library print choices", extra={"file_id": file_id})
             return ModelPrintChoices()
 
-    def set_library_choices(self, file_id: int, choices: ModelPrintChoices) -> ModelPrintChoices:
-        """Remember one library file's choices; an empty ``choices`` forgets them."""
-        self._put_choices(library_options_scope(file_id), choices)
-        # The dialog's remembered choices, as for a model: no new section is needed.
-        self._changed("model_choices")
+    def set_library_choices(
+        self, file_id: int, choices: ModelPrintChoices, *, older_than: datetime | None = None
+    ) -> ModelPrintChoices:
+        """Remember one library file's choices; an empty ``choices`` forgets them. With
+        ``older_than``, only over choices remembered before it (#9762)."""
+        if self._put_choices(library_options_scope(file_id), choices, older_than):
+            # The dialog's remembered choices, as for a model: no new section is needed.
+            self._changed("model_choices")
         return self.library_choices(file_id)
 
     def copy_library_choices(self, from_id: int, to_id: int) -> bool:

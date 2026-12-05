@@ -16,6 +16,7 @@ import pytest
 import respx
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from psycopg.errors import LockNotAvailable
 from psycopg.types.json import Jsonb
 from temporalio.client import WorkflowHandle
 from temporalio.exceptions import ApplicationError
@@ -65,6 +66,7 @@ from tests.api.test_print_run_choices import follow_run, run_routes
 from tests.api.test_send import BASE, configure
 from tests.api.test_settings_runtime import _state
 from tests.conftest import PgPool
+from tests.support.printers import linked_printer
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -292,6 +294,39 @@ def test_queue_all_remembers_each_started_files_choices_and_plate(client: TestCl
     assert store.library_choices(109).tier is None
     assert store.library_choices(105).tier is None
     assert store.load().bed_type_of(bambuddy_printer_id=1) == "Engineering Plate"
+
+
+@respx.mock
+def test_queue_all_keeps_choices_and_a_plate_remembered_after_the_step(
+    client: TestClient,
+) -> None:
+    """#9762: a file printed on its own after its batch step was saved keeps that print's
+    remembered choices, and its printer that print's plate: Queue all writes the step's
+    older ones only over values remembered before the step."""
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104)
+    choices = cast(dict[str, Any], SLICED_RUN["choices"])
+    request = {**SLICED_RUN, "choices": {**choices, "bed_type": "Cool Plate"}}
+    choose(client, batch["id"], 0, request=request, remember={"tier": "fine"})
+    # The single print's remembered choices and plate, saved after the step.
+    single = client.put("/api/v1/print/library/104/choices", json={"tier": "draft"})
+    assert single.status_code == 200, single.text
+    printer = linked_printer(client, 1)
+    plate = client.put(
+        f"/api/v1/print/printers/{printer}/bed-type", json={"bed_type": "Textured PEI Plate"}
+    )
+    assert plate.status_code == 200, plate.text
+
+    done = queue_all(client, batch["id"])
+
+    assert done["items"][0]["outcome"]["status"] == "started", done["items"][0]
+    store = _state(client).settings_store
+    assert store.library_choices(104).tier == "draft"
+    assert store.load().bed_type_of(bambuddy_printer_id=1) == "Textured PEI Plate"
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
 
 
 def _gated_starts(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, list[int]]:
@@ -829,22 +864,19 @@ def test_a_batch_whose_queue_all_temporal_cannot_describe_is_kept(
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
 
 
-def test_a_queue_all_sent_during_a_deletes_check_starts_nothing(
+@respx.mock
+def test_a_queue_all_sent_during_a_deletes_check_keeps_the_batch(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#9737: a Queue all that lands after the delete has read Temporal, and before it
-    deletes, waits for the delete, then finds no batch: no workflow starts on a batch
-    that is gone."""
+    deletes, keeps the batch: the delete sees its claim and refuses, so the workflow it
+    starts never finds the batch gone (#9754: the delete holds no row while it reads)."""
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queue_route()
     batch = new_batch(client, 104)
     choose(client, batch["id"], 0, request=SLICED_RUN)
-    starts: list[str] = []
-    real_start = start_queue
-
-    async def counted(_client: Any, batch_id: str, **rest: Any) -> None:
-        starts.append(batch_id)
-        await real_start(_client, batch_id, **rest)
-
-    monkeypatch.setattr(print_batches, "start_queue", counted)
     answers: list[httpx.Response] = []
     sender = threading.Thread(
         target=lambda: answers.append(client.post(f"{BATCHES}/{batch['id']}/queue"))
@@ -853,16 +885,137 @@ def test_a_queue_all_sent_during_a_deletes_check_starts_nothing(
     async def then_queue_all(*args: Any) -> bool | None:
         state = await queue_state(*args)
         sender.start()
-        # Long enough for the Queue all to start, were it not held back.
-        await asyncio.to_thread(sender.join, 2.0)
+        await asyncio.to_thread(sender.join, QUEUE_WAIT_S)
         return state
 
     monkeypatch.setattr(print_batches, "queue_state", then_queue_all)
 
+    refused = client.delete(f"{BATCHES}/{batch['id']}")
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["type"] == print_batches.QUEUE_STARTING_PROBLEM
+    assert [answer.status_code for answer in answers] == [202], [a.text for a in answers]
+    monkeypatch.setattr(print_batches, "queue_state", queue_state)
+    done = settled(client, batch["id"])
+    assert done["items"][0]["outcome"]["status"] == "started", done["items"][0]
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
-    sender.join(QUEUE_WAIT_S)
-    assert [answer.status_code for answer in answers] == [404], [a.text for a in answers]
-    assert starts == []
+
+
+@respx.mock
+def test_a_queue_all_start_that_times_out_keeps_the_batch_until_it_is_sure(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9754: a start that times out may still be taken by Temporal. A delete in the
+    meantime is refused, so the start that lands after it finds its batch and sends its
+    files. Once ``QUEUE_UNSURE`` has passed, the delete goes ahead."""
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    accept = threading.Event()
+    late: list[asyncio.Task[None]] = []
+
+    async def times_out(temporal: Any, batch_id: str, **rest: Any) -> None:
+        async def lands_later() -> None:
+            await asyncio.to_thread(accept.wait, QUEUE_WAIT_S)
+            await start_queue(temporal, batch_id, **rest)
+
+        late.append(asyncio.get_running_loop().create_task(lands_later()))
+        raise TimeoutError
+
+    monkeypatch.setattr(print_batches, "start_queue", times_out)
+    response = client.post(f"{BATCHES}/{batch['id']}/queue")
+    assert response.status_code == 503, response.text
+
+    refused = client.delete(f"{BATCHES}/{batch['id']}")
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["type"] == print_batches.QUEUE_STARTING_PROBLEM
+    accept.set()
+    for _ in range(int(QUEUE_WAIT_S / 0.1)):
+        if late[0].done():
+            break
+        time.sleep(0.1)
+    late[0].result()
+    done = settled(client, batch["id"])
+    assert done["items"][0]["outcome"]["status"] == "started", done["items"][0]
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 409
+    store = _state(client).components.get(PRINT_BATCHES)
+    _sql(
+        store,
+        "UPDATE print_batches SET queue_unsure_until = now() - interval '1 second' WHERE id = %s",
+        (batch["id"],),
+    )
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+
+
+def _row_free(store: PrintBatchStore, batch_id: str) -> bool:
+    """Whether another transaction can lock the batch's row at once: no transaction of
+    the store holds it."""
+    with store._pool.connection() as conn, conn.transaction():
+        try:
+            conn.execute("SELECT 1 FROM print_batches WHERE id = %s FOR UPDATE NOWAIT", (batch_id,))
+        except LockNotAvailable:
+            return False
+    return True
+
+
+@respx.mock
+def test_queue_all_and_a_delete_hold_no_row_while_temporal_answers(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9754: a slow Temporal held a pool connection, in a transaction on the batch's row,
+    for each Queue all start and each delete's describe."""
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    store = _state(client).components.get(PRINT_BATCHES)
+    free: list[bool] = []
+
+    async def start_checked(*args: Any, **rest: Any) -> None:
+        free.append(await asyncio.to_thread(_row_free, store, batch["id"]))
+        await start_queue(*args, **rest)
+
+    async def read_checked(*args: Any) -> bool | None:
+        free.append(await asyncio.to_thread(_row_free, store, batch["id"]))
+        return await queue_state(*args)
+
+    monkeypatch.setattr(print_batches, "start_queue", start_checked)
+    done = queue_all(client, batch["id"])
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
+    # Only once Queue all has ended: its steps' own writes lock the row while it runs.
+    monkeypatch.setattr(print_batches, "queue_state", read_checked)
+
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+    assert free == [True, True]
+
+
+async def test_a_claim_waits_for_a_delete_then_finds_no_batch(pg_pool: PgPool) -> None:
+    """#9737: a Queue all claim that lands while a delete holds the batch's row waits for
+    it, then finds no batch, so no workflow starts on a batch that is gone."""
+    store = PrintBatchStore(pg_pool)
+    batch = await store.create([NewBatchFile(library_file_id=104, filename="a.gcode.3mf")])
+    with pg_pool.connection() as delete, delete.transaction():
+        delete.execute("SET LOCAL lock_timeout = '20s'")
+        pid = delete.execute("SELECT pg_backend_pid() AS pid").fetchone()
+        assert pid is not None
+        delete.execute("SELECT 1 FROM print_batches WHERE id = %s FOR UPDATE", (batch.id,))
+        claiming = asyncio.create_task(store.claim_queue(batch.id, print_batches.QUEUE_UNSURE))
+        for _ in range(200):
+            if await asyncio.to_thread(_blocked_by, pg_pool, pid["pid"]):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            pytest.fail("the claim never waited on the delete's lock")
+        delete.execute("DELETE FROM print_batches WHERE id = %s", (batch.id,))
+    assert await claiming is None
 
 
 async def test_the_pending_batches_are_read_together(
