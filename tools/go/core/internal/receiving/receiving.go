@@ -363,7 +363,7 @@ func openRefusal(scanID string, holder, runID *string) *httpx.Problem {
 		return refused(http.StatusConflict, "scan_open", "That invoice has a scan open.",
 			httpx.Field{Key: "scan_id", Value: scanID})
 	}
-	return refused(http.StatusConflict, "scan_held", "Another run is receiving that invoice.")
+	return refused(http.StatusConflict, "scan_held", "Another scan is open on that invoice.")
 }
 
 // abandon ends a scan whose call was not sent: as its call ended (settle), else error. A scan

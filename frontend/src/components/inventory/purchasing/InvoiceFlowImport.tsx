@@ -160,7 +160,8 @@ function useRunEnd(
  * stays on screen after its confirm. On a confirmed invoice the run its `import_run_id` names is
  * read too, and its end shows when that run received by RFID, so the tags not bound and the
  * spools to label stay on the page after a reload. Such a stored end says the date its run ended,
- * and leaves out what is still owed: the lines table shows that (Ruling T7-8).
+ * and leaves out what is still owed: the lines table shows that (Ruling T7-8). A stored end that
+ * left the invoice as a draft is not shown, as the invoice was confirmed after it.
  *
  * The assistant's import (`InvoiceImport`) shows alone for a draft with no PDF and no lines, and
  * beside these buttons on any other draft, except while a run is live. While a session of it
@@ -272,10 +273,12 @@ export function InvoiceFlowImport({ invoice, onChanged, unsaved = false }: { inv
   const live = isLive(view)
   // On a confirmed invoice, the end of a run this page did not start or see live shows only when
   // it is a receive's: an import's end there would describe the draft (Ruling T7-3).
-  const endedView = view && FLOW_TERMINAL.has(view.status) && (draft || opened !== null || end?.receive != null) ? view : null
   // An end this mount did not start or see live, on a confirmed invoice: its owed units may be
-  // received since, so it shows with its date and no owed line (Ruling T7-8).
+  // received since, so it shows with its date and no owed line (Ruling T7-8). One that left the
+  // invoice as a draft is not shown: someone confirmed the invoice since.
   const stored = !draft && opened === null
+  const shownStored = end?.receive != null && end.outcome !== 'left_as_draft'
+  const endedView = view && FLOW_TERMINAL.has(view.status) && (draft || opened !== null || shownStored) ? view : null
   // Until the reloaded invoice names the session, which the assistant's import then shows.
   const heldBySession = held?.sessionId != null && invoice.import_run_id !== held.sessionId
   const free = flow !== null && !live && !run.loading && (draft ? !heldBySession && assistantHolds === false : !openRuns.loading && openRun === null)
@@ -427,7 +430,7 @@ function receiveReason(outcome: InvoiceImportEnd['outcome'], reason: string): st
   if (reason === 'not_confirmed') return 'You did not confirm the receive, so nothing is received.'
   if (reason === 'no_device') return 'No phone was ready to read the tags. Open the ScadBuddy app on your phone first.'
   if (reason === 'scan_stopped') return 'The scan stopped before it read the tags.'
-  if (reason === 'scan_held') return 'Another run is receiving this invoice, so this run received nothing.'
+  if (reason === 'scan_held') return 'Another scan is open on this invoice, so this run received nothing.'
   if (reason === 'no_item_kind') return 'No item kind takes the parts of a line, so nothing is received. Add an item kind for them first.'
   const unread = /^lines_unread:\s*(.*)$/s.exec(reason)
   if (unread) {

@@ -623,7 +623,7 @@ describe('InvoiceFlowImport: Receive by RFID (#8778)', () => {
       'Receive by RFID left this invoice as a draft. No phone was ready to read the tags. Open the ScadBuddy app on your phone first. Check the lines, then confirm the invoice here, or press Receive by RFID to scan again.',
     ],
     // Ruling T7-7: core refused the start, as another run's scan is open.
-    ['confirmed', 'scan_held', 'Another run is receiving this invoice, so this run received nothing.'],
+    ['confirmed', 'scan_held', 'Another scan is open on this invoice, so this run received nothing.'],
     [
       'left_as_draft',
       'no_item_kind',
@@ -695,6 +695,21 @@ describe('InvoiceFlowImport: Receive by RFID (#8778)', () => {
     expect(note).toHaveTextContent('1 new spool has no tag.')
     // The lines table says what is owed now: the stored end's list may be received since.
     expect(note).not.toHaveTextContent(/owes/)
+  })
+
+  it('does not show a stored receive end that left the invoice as a draft once the invoice is confirmed', async () => {
+    let reads = 0
+    server.use(
+      http.get('/api/v1/workflow-runs/run-left', () => {
+        reads += 1
+        return HttpResponse.json(runView('run-left', 'succeeded', receiveEnded('left_as_draft', { owed: null, label_spool_ids: ['spool-a'] }, 'scan_stopped')))
+      }),
+    )
+    const { container } = render({ ...OWED, import_run_id: 'run-left', lines: [{ owed_units: '0' }] })
+    await waitFor(() => expect(reads).toBeGreaterThan(0))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole('status', { name: 'What Receive by RFID did' })).not.toBeInTheDocument()
+    expect(container).not.toHaveTextContent('left this invoice as a draft')
   })
 
   it('keeps the owed units and gives no date for an end the page saw live (Ruling T7-8)', async () => {

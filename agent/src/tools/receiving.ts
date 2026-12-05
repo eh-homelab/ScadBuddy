@@ -47,7 +47,7 @@ const HINTS: Record<string, string> = {
   not_claimed: " The invoice's import is not held by this run: call invoice_import_claim first.",
   nothing_to_receive: ' No line of the invoice has units to scan for.',
   scan_open: ' The invoice has a scan open: read it with receive_scan_get, with the scan id named below.',
-  scan_held: ' Another run is receiving this invoice: wait for it to end, or ask the person to stop it, then start again.',
+  scan_held: ' Another scan is open on this invoice: wait for it to end, or ask the person to stop it, then start again.',
   streams_unavailable: ' The API has not applied the migration that streams need: try again shortly.',
   call_closed: ' The scan ended before the phone was sent it: start it again.',
   offline: ' The phone is not online, or its app is not in front: ask the person to open the ScadBuddy app, then call again.',

@@ -993,8 +993,8 @@ def test_another_runs_scan_ends_the_run_with_scan_held() -> None:
     """Ruling T7-7: core refuses a start while another run's scan is open (`scan_held`, no
     scan id); the run ends with that reason and receives nothing."""
     held = _failure(
-        f"start a receive scan of invoice {INVOICE} failed (HTTP 409, scan_held). Another run"
-        " is receiving this invoice: wait for it to end, or ask the person to stop it, then"
+        f"start a receive scan of invoice {INVOICE} failed (HTTP 409, scan_held). Another scan"
+        " is open on this invoice: wait for it to end, or ask the person to stop it, then"
         " start again."
     )
     owed = _owed_host([], [], receive_scan_start=[held])

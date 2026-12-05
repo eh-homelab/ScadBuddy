@@ -89,7 +89,7 @@ describe('receive_scan_start', () => {
     const err = await caught(tool('receive_scan_start').execute({ invoice_id: INVOICE, device_id: DEVICE }, ctx()))
     expect(err).toBeInstanceOf(ToolError)
     expect(err.message).toContain('(HTTP 409, scan_held)')
-    expect(err.message).toContain('Another run is receiving this invoice')
+    expect(err.message).toContain('Another scan is open on this invoice')
     expect(err.message).not.toContain('The open scan is')
     expect(err.problem).toBe('scan_held')
   })
