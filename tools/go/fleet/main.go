@@ -300,7 +300,7 @@ func githubWriter(c config, wrap func(http.RoundTripper) http.RoundTripper) (*gh
 // newMux serves /mcp, /api/sessions, /api/rotations, /api/continue, /api/channels,
 // /api/messages and /healthz, and /github/webhook when webhook is not nil. The /api routes have /mcp's auth, which is none
 // (README, "Binary"), so they show only what is safe on the LAN: no secret, token or email.
-// /api/continue takes a target only; core writes the text.
+// /api/continue takes a target and an optional seen_since, never text; core writes the text.
 func newMux(ctx context.Context, svc *fleetchat.Service, webhook http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", fleetchat.NewHandler(ctx, svc, serverName, buildVersion()))

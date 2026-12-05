@@ -267,7 +267,8 @@ otherwise), so no cross-site web page can send one. The reads take no body; `/ap
 (`tools/go/fleet/api_test.go` fails if a response holds a field named like a secret, token,
 login, refresh token or email, or a token-shaped value). `POST /api/continue` (spec §6.8)
 takes a JSON body with exactly one target, `{"all": true}`, `{"machine_id"}` or
-`{"session_id"}`, and no other field (422), and no query parameter (400). It never takes
+`{"session_id"}`, an optional `seen_since` (RFC 3339), and no other field (422), and no query
+parameter (400). It never takes
 text: core sends its own fixed text from one Temporal workflow per target, which allows each
 target once a minute across every replica (429 with `Retry-After` and `retry_at`); a continue
 that told no session does not count. An unknown machine or session is a 404. It answers as

@@ -149,8 +149,9 @@ MCP tool reads it.
   `ErrBadContinueTarget` and `*TooSoonError` (with `RetryAt`). `WithContinue` gives the
   Service one; `ContinueSessions` without one is `ErrNoContinue`.
 - `NewContinueHandler(svc)` serves it for `POST` only (405 otherwise): a JSON body with
-  exactly one of `"all": true`, `"machine_id"` or `"session_id"` and no other field (422),
-  no query parameter (400), at most 1 KiB. It answers `{"workflow_id", "sessions"}`; an
+  exactly one of `"all": true`, `"machine_id"` or `"session_id"`, an optional `"seen_since"`
+  (RFC 3339), and no other field (422), sent as `application/json` (415 otherwise), no query
+  parameter (400), at most `continueBodyMax` bytes. It answers `{"workflow_id", "sessions"}`; an
   unknown target is 404, `ErrBadContinueTarget` 422, a `TooSoonError` 429 with
   `Retry-After` and `retry_at` (reason `continue-too-soon`), no source 503, and any other
   source error a 502 with no detail (the error is logged).
