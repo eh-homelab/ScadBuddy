@@ -260,7 +260,9 @@ type started struct {
 }
 
 // start is POST …/invoices/{invoice_id}/receive-scans {device_id, run_id?, timeout_s?,
-// on_behalf_of?}: 201 {scan_id, call_id, mode, expected}. A draft is scanned in mode draft by
+// on_behalf_of?}: 201 {scan_id, call_id, mode, expected}. Only a service delegate names a
+// run_id; any other caller that does is 400 run_id_not_allowed, so a person cannot claim a
+// run's scan or hold it from the run (plan Ruling F-3). A draft is scanned in mode draft by
 // the run that holds its import claim (import_run_id is run_id, else 409 not_claimed); a
 // confirmed invoice that owes units in mode owed; any other, or one with no line to scan for,
 // is 409 nothing_to_receive. An open scan of the invoice is 409 scan_open with its scan_id when
@@ -292,6 +294,10 @@ func (s *Store) start(r *http.Request) (any, error) {
 	timeout := b.IntOr("timeout_s", devices.StreamMaxTimeout, 1, devices.StreamMaxTimeout)
 	if err := b.Err(); err != nil {
 		return nil, err
+	}
+	if runID != nil && auth.CallerOf(ctx).Kind != auth.KindService {
+		return nil, refused(http.StatusBadRequest, "run_id_not_allowed",
+			"Only a flow run's service names a run_id.")
 	}
 	// The scan keeps the starter's own kind, as a read of it names its viewer (visible, plan
 	// Ruling T3-21); the call is a flow's when the scan is a run's.

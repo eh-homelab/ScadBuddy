@@ -1,6 +1,7 @@
 package activities
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -156,6 +157,34 @@ func TestReceiveOwedAdoptsAnUncostedSpool(t *testing.T) {
 	}
 	if n := len(spoolRows(f, id(d))); n != 2 {
 		t.Fatalf("%d spools on the invoice", n)
+	}
+}
+
+// #9879: a line stored with received_units 0 adopts a spool of its owed units. The CHECK
+// invoice_lines_adopt_ids (cardinality(adopt_ids) <= received_units) holds because the adopt
+// and the increase of received_units are one UPDATE: the row holds both.
+func TestReceiveOwedAdoptsOnALineThatReceivedNothing(t *testing.T) {
+	f := newFixture(t)
+	typeID := spoolType(f, "PLA-WHT", "White", 1000)
+	d := untaxed(f, supplier(f, "Acme"), map[string]any{"description": "PLA white", "quantity": 2, "unit_price": "10",
+		"item_id": typeID, "received_units": "0", "owed_units": "2"})
+	l := linesOf(confirmInvoice(f, id(d)))[0]
+	if l["received_units"] != "0" || l["owed_units"] != "2" {
+		t.Fatalf("%v", l)
+	}
+	spool := unitSpool(f, typeID, "", false)
+	got := receiveOwed(f, id(d), id(l), 200, map[string]any{"units": "1", "adopt_ids": []any{spool}})
+	if got["received_units"] != "1" || got["owed_units"] != "1" || fmt.Sprint(got["adopt_ids"]) != fmt.Sprintf("[%s]", spool) {
+		t.Fatalf("%v", got)
+	}
+	var one bool
+	var adopted []string
+	if err := f.pool.QueryRow(context.Background(), `SELECT received_units = 1, adopt_ids::text[] FROM invoice_lines
+		WHERE id = $1::uuid`, id(l)).Scan(&one, &adopted); err != nil {
+		t.Fatal(err)
+	}
+	if !one || len(adopted) != 1 || adopted[0] != spool {
+		t.Fatalf("received_units is 1: %v, adopt_ids %v", one, adopted)
 	}
 }
 

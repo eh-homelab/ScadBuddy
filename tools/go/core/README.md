@@ -1691,6 +1691,12 @@ reply. The tables are `receive_scans` and `receive_reads` (migration
 | A variant on no line (a bundle's SKU names none) | kept, `lines` empty | "Not on this invoice" |
 | Any other | kept, with its `lines` | "Matched: line N", and, when its lines hold a spool's and a refill's SKU, an ask with one option per line; the person's answer is its `choice` |
 
+A read that keeps no row is counted once per device read: its first post writes a
+`crud_requests` row (caller `receive-scans`, key the device read's id) in the counter's
+transaction, and a retried post of it finds that row and counts nothing (plan Ruling T1-4,
+#9879; test `TestARetriedCountedReadIsCountedOnce`). `tagreads` records one tag read per device
+read (`filament_tag_reads.device_read_id`).
+
 The join is `SameVariant` (plan Ruling 21): the material parts equal, and the colour parts equal
 as a letter and a number with no leading zero (a tag's `A00-B01` is a SKU's `A00-B1`). A tag's
 variant outside `invoiceparse.IsVariant` joins no line. The tally counts each line at most its
@@ -1701,7 +1707,7 @@ the delivery brings: in a draft, its `received_units`, else its billed units (`q
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /api/v1/inventory/invoices/{invoice_id}/receive-scans` | `{device_id, run_id?, timeout_s?, on_behalf_of?}`; `timeout_s` 1 to `devices.StreamMaxTimeout`, which is also its default | 201 `{scan_id, call_id, mode, expected}`. A draft is mode `draft` and needs `import_run_id` equal to `run_id` (409 `not_claimed`); a confirmed invoice that owes units is mode `owed`; else, or with no line whose SKU names a variant still to come, 409 `nothing_to_receive`. An open scan of the invoice, unless its call has ended, is 409 `scan_open` with its `scan_id` when the scan's `run_id` is the caller's `run_id`, else 409 `scan_held` with no `scan_id`, so two runs never share a scan (plan Ruling T7-7; test `TestAnotherRunsStartIsScanHeld`). The call's caller kind is `flow` when `run_id` is set. The devices call route's refusals come through with their `reason` |
+| `POST /api/v1/inventory/invoices/{invoice_id}/receive-scans` | `{device_id, run_id?, timeout_s?, on_behalf_of?}`; `timeout_s` 1 to `devices.StreamMaxTimeout`, which is also its default; `run_id` only from a service delegate (the agent's flow tool) | 201 `{scan_id, call_id, mode, expected}`. A caller that is not a service (a person's session or token) and names a `run_id` is 400 `run_id_not_allowed`, so a person cannot claim a run's scan or hold it from the run (plan Ruling F-3; test `TestAPersonCannotNameARun`). A draft is mode `draft` and needs `import_run_id` equal to `run_id` (409 `not_claimed`); a confirmed invoice that owes units is mode `owed`; else, or with no line whose SKU names a variant still to come, 409 `nothing_to_receive`. An open scan of the invoice, unless its call has ended, is 409 `scan_open` with its `scan_id` when the scan's `run_id` is the caller's `run_id`, else 409 `scan_held` with no `scan_id`, so two runs never share a scan (plan Ruling T7-7; test `TestAnotherRunsStartIsScanHeld`). The call's caller kind is `flow` when `run_id` is set. The devices call route's refusals come through with their `reason` |
 | `GET /api/v1/inventory/receive-scans/{scan_id}?wait_s=0..100` | | `{scan: {id, invoice_id, mode, state, call_outcome, call_error, created_at, ended_at, repeats, partials, not_bambu}, tally: {matched, expected}, reads: [...]}`. `state` is `scanning`, `ended` (it ended `done`) or `failed`. `reads` are every read of the invoice, oldest first, each `{id, seq, at, tray_uid, tag_uid, tag_id, variant_id, colour, lines, choice, holder}`, `holder` the spool its tag is bound to now (`{spool_id, item_id, costed, archived, received}`) or null. With `wait_s` it holds while the scan is scanning. A scan the caller may not read is 404 `scan_not_found` |
 
 Each refusal the area's routes answer carries `code`: one from the devices store keeps its

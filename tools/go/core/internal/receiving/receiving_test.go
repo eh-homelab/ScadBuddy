@@ -66,6 +66,10 @@ type harness struct {
 	pool *pgxpool.Pool
 	url  string
 	dev  *devices.Store
+	// people is each session cookie's principal (person), and agent the agent service's
+	// credential (runner), which startScan uses for a run's start.
+	people map[string]string
+	agent  string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -91,7 +95,7 @@ func newHarnessOn(t *testing.T, pool *pgxpool.Pool) *harness {
 	}
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	return &harness{t: t, pool: pool, url: server.URL, dev: dev}
+	return &harness{t: t, pool: pool, url: server.URL, dev: dev, people: map[string]string{}}
 }
 
 func testKeys(t *testing.T) *seal.Keys {
@@ -141,7 +145,18 @@ func (h *harness) person(principal string) string {
 	h.sql(`INSERT INTO auth_sessions (id_hash, principal, issuer, subject, kind, created_at, last_seen_at,
 		idle_expires_at, absolute_expires_at) VALUES (sha256($1::bytea), $2, 'i', $2, 'login', now(), now(),
 		now() + interval '1 day', now() + interval '2 days') RETURNING principal`, []byte(token), principal)
-	return "__Host-scadbuddy_session=" + token
+	cookie := "__Host-scadbuddy_session=" + token
+	h.people[cookie] = principal
+	return cookie
+}
+
+// runner is the agent service's credential, which a flow run's start sends (plan Ruling F-3).
+func (h *harness) runner() string {
+	h.t.Helper()
+	if h.agent == "" {
+		h.agent = h.service("agent", "api")
+	}
+	return h.agent
 }
 
 type answer struct {
@@ -239,14 +254,14 @@ const (
 	single = "/api/v1/inventory/receive-scans/"
 )
 
-// startScan starts a scan of the invoice on the device, by the run, and answers its body.
+// startScan starts a scan of the invoice on the device and answers its body: by the run, as the
+// agent service for the person who (runner, plan Ruling F-3), else as who.
 func (h *harness) startScan(who, invoice string, d paired, runID string) answer {
 	h.t.Helper()
-	body := `{"device_id":"` + d.id + `"`
 	if runID != "" {
-		body += `,"run_id":"` + runID + `"`
+		return h.startFor(h.runner(), h.people[who], invoice, d, runID)
 	}
-	return h.do("POST", "/api/v1/inventory/invoices/"+invoice+"/receive-scans", who, body+"}")
+	return h.do("POST", "/api/v1/inventory/invoices/"+invoice+"/receive-scans", who, `{"device_id":"`+d.id+`"}`)
 }
 
 func (h *harness) mustStart(who, invoice string, d paired, runID string) (scan, call string) {
@@ -661,6 +676,60 @@ func TestANonBambuTagIsNotBambu(t *testing.T) {
 	expect(t, say(blank), "Not a Bambu tag")
 	expect(t, h.count(`SELECT not_bambu FROM receive_scans WHERE id = $1::uuid`, scan), 2)
 	expect(t, h.count(`SELECT count(*) FROM receive_reads`), 0)
+}
+
+// Plan Ruling T1-4 for the reads that keep no row (#9879): the phone's retry of a not_bambu, a
+// partial or a repeat read posts the same blob again, and each counter moves once. The partial's
+// tag read is recorded once.
+func TestARetriedCountedReadIsCountedOnce(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("draft", run, pla)
+	scan, call := h.mustStart(me, inv, d, run)
+	upload := func(dump string) string {
+		up := h.do("POST", "/api/v1/devices/uploads?call="+call+"&kind=tag_dump", d.token, dump)
+		expectStatus(t, up, 200)
+		return up.body["key"].(string)
+	}
+	twice := func(key, uid, want string) {
+		t.Helper()
+		first, retry := h.post(d, call, key, uid), h.post(d, call, key, uid)
+		expectStatus(t, first, 200)
+		expectStatus(t, retry, 200)
+		expect(t, retry.body["read_id"], first.body["read_id"])
+		expect(t, say(first), want)
+		expect(t, say(retry), want)
+	}
+	twice(upload(`{"uid":"04A1B2C3D4E5F6","tech":"nfca","blocks":[],"records":[]}`), "04A1B2C3D4E5F6", "Not a Bambu tag")
+	cut := upload(dumpOf(t, "A1B2C3D4", trayA, "A00-N0", 9))
+	twice(cut, "A1B2C3D4", "Tap it again")
+	expect(t, h.count(`SELECT count(*) FROM filament_tag_reads r JOIN device_reads d ON d.id = r.device_read_id
+		WHERE d.blob_key = $1`, cut), 1)
+	expect(t, say(h.tap(d, call, "A1B2C3D4", dumpOf(t, "A1B2C3D4", trayA, "A00-N0"))), "Matched: line 1")
+	twice(upload(dumpOf(t, "AABBCCDD", trayA, "A00-N0")), "AABBCCDD", "Already read: line 1")
+	s := h.scan(me, scan).body["scan"].(map[string]any)
+	expect(t, s["not_bambu"], any(float64(1)))
+	expect(t, s["partials"], any(float64(1)))
+	expect(t, s["repeats"], any(float64(1)))
+}
+
+// Plan Ruling F-3 (#9879): a person who names a run is 400 run_id_not_allowed, starts no call
+// and holds no scan; the agent service, for that person and that run, still starts it.
+func TestAPersonCannotNameARun(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("draft", run, pla)
+	got := h.do("POST", "/api/v1/inventory/invoices/"+inv+"/receive-scans", me,
+		`{"device_id":"`+d.id+`","run_id":"`+run+`"}`)
+	expectStatus(t, got, 400)
+	expect(t, got.body["code"], any("run_id_not_allowed"))
+	expect(t, h.count(`SELECT count(*) FROM device_calls`), 0)
+	expect(t, h.count(`SELECT count(*) FROM receive_scans`), 0)
+	started := h.startFor(h.runner(), "user:i#me", inv, d, run)
+	expectStatus(t, started, 201)
+	expect(t, started.body["mode"], any("draft"))
 }
 
 // spoolOn is a spool on a line of another invoice, bound to the tag of the UID.
