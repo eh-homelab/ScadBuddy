@@ -1785,6 +1785,7 @@ export const filamentOptions: FilamentOptions = {
       brand: 'Bambu Lab',
       color_name: 'Blue',
       colour: '#0047BB',
+      rgba: '#0047BBFF',
       slicer_filament: 'GFA05',
       slicer_filament_name: 'Bambu PLA Silk @BBL H2C 0.4 nozzle',
       remaining_g: 812,
