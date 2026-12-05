@@ -9,6 +9,7 @@ start. ``probe`` is replaced by tests on the built component."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -23,6 +24,9 @@ from scadbuddy.api.components import component_dep
 from scadbuddy.core.components import Component, Components, Core, Key
 from scadbuddy.core.events import PrinterEvent, emit
 from scadbuddy.core.secrets import Kek
+from scadbuddy.flows.builtin import ensure_builtin
+from scadbuddy.flows.component import FLOWS
+from scadbuddy.flows.definitions import FlowDefinitions
 from scadbuddy.library.settings_store import settings_kek
 from scadbuddy.orders import stock_start
 from scadbuddy.printers.address import lan_address
@@ -30,6 +34,7 @@ from scadbuddy.printers.command_data import PrinterCommandData
 from scadbuddy.printers.lan import LanPrinter, fetch_cert_sha256
 from scadbuddy.printers.lan_models import LanReport
 from scadbuddy.printers.native import LanCommands
+from scadbuddy.printers.plate_clear_flow import plate_clear_flow
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.printers.store import PrinterStore
 from scadbuddy.rows.component import ROWS
@@ -112,6 +117,9 @@ class Printers:
         self._opened = False
         self.probe: Probe = lan_probe
         self.watches = Watches(core)
+        #: Where `_run` registers the built-in `plate-clear` flow; None leaves it
+        #: unregistered.
+        self.flows: FlowDefinitions | None = None
 
     @property
     def store(self) -> PrinterStore:
@@ -157,6 +165,7 @@ def _build(core: Core, components: Components) -> Printers:
     printers = Printers(core, components.get(ROWS).pool)
     # #6949 K1 Task 16: a merge whose gone printer stock rows name is `MergePrinter`.
     printers._store.merges = stock_start.make_starter(core, components)
+    printers.flows = components.get(FLOWS).definitions
     return printers
 
 
@@ -166,7 +175,20 @@ async def _run(printers: Printers) -> AsyncIterator[None]:
     if merges is not None:
         # The merges start on this loop, from the routes' threads.
         merges.bind(asyncio.get_running_loop())
-    yield
+    # Beside the start, so a slow flows repository delays nothing.
+    registering: asyncio.Task[bool] | None = None
+    if printers.flows is not None:
+        registering = asyncio.create_task(
+            ensure_builtin(printers.flows, plate_clear_flow()),
+            name="register built-in plate-clear flow",
+        )
+    try:
+        yield
+    finally:
+        if registering is not None:
+            registering.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await registering
 
 
 COMPONENT = Component(PRINTERS, build=_build, run=_run)

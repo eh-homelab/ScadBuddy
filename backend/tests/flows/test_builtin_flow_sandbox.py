@@ -9,7 +9,9 @@ from typing import Any
 
 import pydantic_monty
 
+from scadbuddy.flows.typecheck import MAX_SCRIPT_BYTES, check_script
 from scadbuddy.orders.builtin_flow import SCRIPT
+from scadbuddy.printers import plate_clear_flow
 
 
 def _send_refusal_source() -> str:
@@ -60,3 +62,13 @@ def test_send_refusal_runs_in_the_real_sandbox() -> None:
         + ":\n    out.append(send_refusal(Exception(text)))\nout\n"
     )
     assert _in_monty(code) == list(cases.values())
+
+
+async def test_the_plate_clear_flow_checks_in_the_sandbox() -> None:
+    """The built-in `plate-clear` script type-checks, as written and as stored, within the cap."""
+    assert await check_script(plate_clear_flow.SOURCE, plate_clear_flow.INPUTS_SCHEMA) == []
+    assert (
+        await check_script(plate_clear_flow.SCRIPT, plate_clear_flow.INPUTS_SCHEMA, stored=True)
+        == []
+    )
+    assert len(plate_clear_flow.SCRIPT.encode()) <= MAX_SCRIPT_BYTES

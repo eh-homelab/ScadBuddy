@@ -49,6 +49,8 @@ with another script adds a new version. After a person edits the flow, no build 
   ([Import with the flow](inventory.md#import-with-the-flow)). With the input `receive` it
   receives a delivery by its Bambu tags
   ([Receive by RFID](inventory.md#receive-by-rfid), #8778).
+- `plate-clear` (`backend/scadbuddy/printers/plate_clear_flow.py`, #9889). It asks a person to
+  clear a printer's plate ([Blocked prints](#blocked-prints-9889)).
 
 **The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
 `invoice_confirm` and `invoice_receive_owed` for its invoice. Flow names are unique per version only, so another author could register a
@@ -448,6 +450,37 @@ opens again at the next list read after the refusal that still names the entry. 
 answers 409 for an entry that had already ended (such as an answer in the panel at the same
 time) sends `ended`: the task is cancelled with no answer and never opens again, so the phone
 is not notified once more. A respond that answers 503 is tried again on the next pass.
+
+## Blocked prints (#9889)
+
+Design: [queue-blocked flows](../superpowers/specs/2026-12-05-queue-blocked-flows-design.md).
+A native print run that waits (for a cleared plate, spools, trays or a busy printer) records a
+block. A flow can start on it with an event trigger.
+
+**Events.** `print.blocked` fires once per block and `print.unblocked` once when it ends
+(`backend/scadbuddy/flow_triggers/events.py`). A trigger's subject is a `printer` or a
+`template`, and its `match` may name `reason`. `trigger()` returns `PrintBlocked` or
+`PrintUnblocked` (`backend/scadbuddy/workflows/flow_tools.py`). `PrintBlocked` has `block_id`
+(`<print run id>:<n>`), `run_id`, `slug`, `printer`, `printer_name`, `reason` (`plate_clear`,
+`spools`, `trays`, `printer_busy` or `other`), `detail`, `waiting` (prints still to start),
+`spools` (for `spools`: each with its `label`) and `since`. `PrintUnblocked` has `block_id`,
+`run_id`, `slug`, `printer`, `reason` and `how` (`answered`, `printer`, `stopped` or `other`).
+A `print.blocked` fire whose block has ended before it ran is skipped.
+
+**Questions.** `prompt` takes `block` and `notify` ([Tied to a print block](#questions-to-a-person)),
+and a `camera` context block shows the printer's still, with Watch live and Back to still
+([Context blocks](#questions-to-a-person)).
+
+**The `plate-clear` flow.** The build registers it with no trigger. On a `print.blocked` event it
+asks "Clear the plate of <printer>" with the printer's camera still and the block's detail,
+as a notice with a confirm button. Only an answer with `cleared: true` calls
+`confirm_plate_clear`, and the call carries the run's id and the block's id. Any other answer
+confirms nothing. A block that ends first ends the run with no call. Any other failure ends
+the run as a failure. To use it:
+
+1. Add an event trigger on `plate-clear` for `print.blocked` with `match: {reason: [plate_clear]}`.
+   Narrow its subject to one printer if the flow should serve only that printer.
+2. List `confirm_plate_clear` in the trigger's standing grant, and approve it.
 
 ## A scan offers flows
 

@@ -1,0 +1,88 @@
+"""The built-in `plate-clear` flow (#9889): a person is asked to clear a printer's plate.
+
+The printers component registers it at start through `flows/builtin.py` `ensure_builtin`.
+It ships with no trigger. A person adds an event trigger on `print.blocked` with
+`match: {reason: [plate_clear]}`, and its standing grant lists `confirm_plate_clear`.
+Its script asks one question about the block's printer (a still of its camera and the
+block's detail), with the block's id and a push. Only an answer `cleared: true` calls
+`confirm_plate_clear`, and the call carries the block's id. A block that ended before or
+while the person answered ends the run quietly: the script sees
+`workflows/flow_tools.py` `BLOCK_ENDED_PREFIX` in the message of an `Exception`.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from scadbuddy.flows.builtin import BuiltinFlow
+from scadbuddy.inventory.invoice_import_flow import stored_script
+
+logger = logging.getLogger(__name__)
+
+NAME = "plate-clear"
+DISPLAY_NAME = "Plate clear"
+DESCRIPTION = (
+    "Asks a person to clear a printer's plate and confirms it once they say it is clear. "
+    "It has no trigger. Add an event trigger on print.blocked with match "
+    "{reason: [plate_clear]}, optionally narrowed to one printer, and list "
+    "confirm_plate_clear in its standing grant. The question shows the printer's camera "
+    "and ends by itself when the block ends."
+)
+INPUTS_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}, "additionalProperties": False}
+
+SOURCE = """\
+import asyncio
+
+
+async def main():
+    event = await trigger()
+    if event is None or event["kind"] != "print.blocked":
+        return {"outcome": "no_block"}
+    block_id = event["block_id"]
+    try:
+        answer = await prompt(
+            "Clear the plate of " + str(event["printer_name"]),
+            {
+                "type": "object",
+                "properties": {
+                    "cleared": {
+                        "type": "boolean",
+                        "title": "Plate is clear",
+                        "x-sb-widget": "confirm",
+                    },
+                },
+            },
+            context=[
+                {"camera": {"printer": event["printer"], "start": "still"}},
+                {"text": event["detail"]},
+            ],
+            block=block_id,
+            notify=True,
+        )
+    except Exception as err:
+        if str(err).startswith("BlockEnded:"):
+            return {"outcome": "ended"}
+        raise
+    if not answer.get("cleared"):
+        return {"outcome": "not_cleared"}
+    await tool("confirm_plate_clear", {"run_id": event["run_id"], "block_id": block_id})
+    return {"outcome": "confirmed"}
+
+
+asyncio.run(main())
+"""
+
+SCRIPT = stored_script(SOURCE)
+
+
+def plate_clear_flow() -> BuiltinFlow:
+    return BuiltinFlow(
+        name=NAME,
+        display_name=DISPLAY_NAME,
+        description=DESCRIPTION,
+        script=SCRIPT,
+        inputs_schema=INPUTS_SCHEMA,
+        author={"kind": "builtin", "name": NAME},
+        log=logger,
+    )
