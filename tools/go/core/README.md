@@ -988,7 +988,7 @@ uploads' bytes, read by each sweep). The store's usage by kind is Python's
 A `person` route takes a person signed in themselves (`auth.Caller.SignedIn`: a `login` or
 `break_glass` session cookie, or a front-door caller, #9444, with `X-ScadBuddy-Request: 1`). On a route whose `auth.Route` sets `PersonAlso` (the fleet
 routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, `fleet`
-`RescanPublic` and `Files.Public`, and the Fleet page's forward `fleetProxy`), the stored setting
+`RescanPublic`, `TmuxPublic` and `Files.Public`, and the Fleet page's forward `fleetProxy`), the stored setting
 `person_routes_also_allow` (#9412, Settings › System › Administration; empty by default) may also name
 `delegated` (a delegated session: the browser the assistant drives for its person),
 `write_token` (a person's access token of scope `write`) and `anonymous` (#9453: a caller with
