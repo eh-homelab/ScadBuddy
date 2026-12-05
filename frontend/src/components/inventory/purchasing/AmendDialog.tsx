@@ -236,6 +236,8 @@ export function AmendDialog({
               spools={spools}
               money={money}
               onChange={(next) => {
+                // A removed row shifts the rows below it up: the candidates, by position, are no longer theirs.
+                if (next.length < latestRows.current.length) setCandidates(new Map())
                 latestRows.current = next
                 unask()
                 setRows(next)
