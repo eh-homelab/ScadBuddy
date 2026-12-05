@@ -295,6 +295,9 @@ func TestAPersonsOwnTextIsToldAndRecorded(t *testing.T) {
 		FROM activity WHERE kind = 'agent.fleet_continue'`), "agent.fleet_continue succeeded "+alice+" Pull main, then go on.")
 	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.continue-person'
 		AND detail LIKE '%own text%' AND detail NOT LIKE '%Pull main%'`), 1)
+	// The audit row names the person who sent it, as the Activity row does, not the fleet server.
+	expect(t, l.text(`SELECT principal_kind || ' | ' || principal_id || ' | ' || principal_label FROM ai_audit
+		WHERE action = 'fleet.continue-person'`), "person | "+alice+" | "+alice)
 
 	// Text that is empty, only space or too long is a 422 and records nothing.
 	for _, bad := range []string{"", " \n ", strings.Repeat("x", fleet.ContinueTextMax+1)} {
@@ -316,6 +319,8 @@ func TestEveryContinueIsRecorded(t *testing.T) {
 	expect(t, l.text(`SELECT principal || ' ' || (request->>'text') FROM ai_operations WHERE kind = 'fleet_continue'`),
 		"service:fleet The Claude login may have changed. Continue the task you were doing.")
 	expect(t, l.count(`SELECT count(*) FROM activity WHERE kind = 'agent.fleet_continue'`), 1)
+	expect(t, l.text(`SELECT principal_kind || ' | ' || principal_id || ' | ' || principal_label FROM ai_audit
+		WHERE action = 'fleet.continue-person'`), "service | fleet | fleet chat server")
 
 	if got := l.do("POST", personContinuePath, object("all", true, "text", "x"), bearer(l.fleetCaller())); got.status == 200 {
 		t.Fatalf("caller fleet reached the person's route: %s", got.raw)

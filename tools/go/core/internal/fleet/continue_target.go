@@ -68,12 +68,15 @@ func ContinueWorkflowID(target string) string { return "fleet-continue-" + targe
 // ContinueInput is the workflow's and the activity's input. SeenSince, when set, keeps only
 // the sessions whose host was last seen at or after it. Text, when set, is told in place of
 // PersonContinueText. OperationID, when set, is the continue's ai_operations row, which the
-// run finishes.
+// run finishes. Person and PersonLabel, when set, are the signed-in person who sent it and the
+// audit row's label of them (auth.PersonLabel); empty, the fleet chat server sent it.
 type ContinueInput struct {
 	Target      string     `json:"target"`
 	SeenSince   *time.Time `json:"seen_since,omitempty"`
 	Text        string     `json:"text,omitempty"`
 	OperationID string     `json:"operation_id,omitempty"`
+	Person      string     `json:"person,omitempty"`
+	PersonLabel string     `json:"person_label,omitempty"`
 }
 
 // ContinueRunning says that target's continue runs: it started less than continueTargetEvery
@@ -182,7 +185,7 @@ func (c *continueRoute) fromFleet(r *http.Request, _ crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.start(r.Context(), in, fleetPrincipal)
+	return c.start(r.Context(), in)
 }
 
 // fromPerson is a signed-in person's continue: a target, seen_since and text.
@@ -195,7 +198,8 @@ func (c *continueRoute) fromPerson(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.start(r.Context(), in, principal)
+	in.Person, in.PersonLabel = principal, auth.PersonLabel(auth.CallerOf(r.Context()))
+	return c.start(r.Context(), in)
 }
 
 // read reads a continue's body: exactly one of {"all": true}, {"machine_id": …} or
@@ -276,11 +280,16 @@ func (c *continueRoute) read(r *http.Request, withText bool) (ContinueInput, err
 // start starts in's continue and answers {workflow_id, sessions}: the workflow's id and how
 // many live sessions with a fleet agent the target has now, which the workflow tells. It records
 // the continue as an ai_operations row of kind ContinueOperationKind, so it shows in Activity
-// with principal, the target, seen_since and the text; the workflow finishes the row. A target
+// with its sender (in.Person, else fleetPrincipal), the target, seen_since and the text; the
+// workflow finishes the row. A target
 // whose continue runs (one that told a session, started less than a minute ago or held open by
 // its activity's tries) is a 429 continue-too-soon with retry_at and Retry-After, tells no one
 // and records nothing.
-func (c *continueRoute) start(ctx context.Context, in ContinueInput, principal string) (any, error) {
+func (c *continueRoute) start(ctx context.Context, in ContinueInput) (any, error) {
+	principal := in.Person
+	if principal == "" {
+		principal = fleetPrincipal
+	}
 	filter, args := targetFilter(in)
 	var sessions int
 	if err := c.pool.QueryRow(ctx, `SELECT count(DISTINCT a.session_id) FROM fleet_agents a
@@ -432,8 +441,9 @@ func (c *Continues) Activity(ctx context.Context, in ContinueInput) (int, error)
 }
 
 // Tell tells in's target's live sessions that have a fleet agent (last seen at or after
-// in.SeenSince, when set) in.Text, or PersonContinueText when it is empty, in one transaction that holds sendLock only for the batched write, writes the audit row
-// fleet.continue-person, and announces the messages on the bus. Each message carries run
+// in.SeenSince, when set) in.Text, or PersonContinueText when it is empty, in one transaction
+// that holds sendLock only for the batched write, writes the audit row fleet.continue-person
+// (principal in.Person when set, else the fleet chat server), and announces the messages on the bus. Each message carries run
 // (continue_run): a try of a run that already told its sessions tells no one again and
 // announces the messages it finds. It answers how many sessions the run told.
 func (c *Continues) Tell(ctx context.Context, in ContinueInput, run string) (int, error) {
@@ -471,10 +481,14 @@ func (c *Continues) Tell(ctx context.Context, in ContinueInput, run string) (int
 		if err := c.finished(ctx, tx, in, len(told)); err != nil {
 			return err
 		}
+		kind, id, label := "service", Caller, "fleet chat server"
+		if in.Person != "" {
+			kind, id, label = "person", in.Person, in.PersonLabel
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 			principal_label, outcome, detail, started_at, finished_at)
-			VALUES ('credential', 'fleet.continue-person', 'http', 'service', $1, 'fleet chat server', 'ok', $2, now(), now())`,
-			Caller, fmt.Sprintf("target %s: %d session(s) told%s", shortTarget(in.Target), len(told), ownText(in.Text)))
+			VALUES ('credential', 'fleet.continue-person', 'http', $1, $2, $3, 'ok', $4, now(), now())`,
+			kind, id, label, fmt.Sprintf("target %s: %d session(s) told%s", shortTarget(in.Target), len(told), ownText(in.Text)))
 		return err
 	})
 	if err != nil {

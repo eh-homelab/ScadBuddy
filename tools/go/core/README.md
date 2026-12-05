@@ -319,7 +319,10 @@ its minute, or one that closed again before core's second read) and `Retry-After
 or the read failed, core tries the start once more before it answers. A continue that told no session ends at once,
 so it holds the target for no time. Without Temporal the route answers 503
 `continue-unavailable`. Each continue writes the `ai_audit` row `fleet.continue-person`
-naming the target and the count told. Core neither reads nor writes `fleet_continue_limits`.
+naming the target and the count told. Its principal is the one in the `ai_operations` row: a
+person's continue is `principal_kind` `person` with the person's principal and
+`auth.PersonLabel`, as the other person routes write; the fleet chat server's is `service`
+`fleet`, labelled `fleet chat server`. Core neither reads nor writes `fleet_continue_limits`.
 The machine's fleet token gets none of it (the route takes no token).
 
 ## The event stream (#7768)
