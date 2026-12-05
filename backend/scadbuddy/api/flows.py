@@ -1579,7 +1579,8 @@ async def agent_tool_names(flows: Flows) -> set[str]:
 
 #: The tools a run grant may name for a built-in flow's own versions, with the author the
 #: build registers those versions with (#8774). A person still approves such a call by hand
-#: in any other flow; only the grant is refused. It lists `invoice_confirm` and the old name
+#: in any other flow; only the run grant is refused, at a start or an approval (a trigger's
+#: grant is not checked: #9866). It lists `invoice_confirm` and the old name
 #: the agent keeps for it (`agent/src/tools/filamentPurchasing.ts` `ALIASES`); a new name for
 #: that tool is added here too. A rule names its tool exactly (`flows/grants.py` `admits`).
 BUILTIN_GRANT_TOOLS: dict[str, dict[str, Any]] = {

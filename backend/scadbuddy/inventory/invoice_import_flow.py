@@ -711,9 +711,15 @@ async def propose(invoice_id, colours):
 
 async def claim(invoice_id):
     """The claim's answer: claimed, or the live import's holder. A claim whose write
-    answered 202 is made again once its operation ended (Ruling I11)."""
-    for _ in range(CLAIM_TRIES):
-        answer = data(await tool("invoice_import_claim", {"invoice_id": invoice_id}))
+    answered 202 is made again once its operation ended (Ruling I11), and so is one that
+    failed `import_run_changed` (the holder ended after the claim's write)."""
+    for attempt in range(CLAIM_TRIES):
+        try:
+            answer = data(await tool("invoice_import_claim", {"invoice_id": invoice_id}))
+        except Exception as err:
+            if failure_code(err) != "import_run_changed" or attempt + 1 == CLAIM_TRIES:
+                raise
+            continue
         if not answer.get("still_running"):
             return answer
         await settled(answer)
