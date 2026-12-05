@@ -358,7 +358,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `workflow_runs`, the latter written only by the run's workflow, with `result_value`, the
   run's JSON end capped at `workflows/flow_models.py` `RESULT_VALUE_MAX`, #8774), `builtin.py` (`ensure_builtin`,
   the registration of each built-in flow; the invoice import's script is
-  `inventory/invoice_import_flow.py`), `agent_reads.py` (the
+  `inventory/invoice_import_flow.py`; with its input `receive` the same flow
+  receives a delivery by RFID, #8778: `SOURCE` is the script, `SCRIPT = stored_script(SOURCE)` is
+  what the flow registers (the same lines less docstrings and comment-only lines, to stay under
+  `flows/typecheck.py` `MAX_SCRIPT_BYTES`), and its pure functions run in Monty in
+  `tests/flows/test_invoice_import_flow_sandbox.py`; `docs/features/inventory.md` "Receive by RFID"
+  says what it does), `agent_reads.py` (the
   agent's questions about the flow tables, read only, for `api/crud_agent.py` area `flows`,
   #5299 D7: the queries the agent ran over SQL, of which the agent's tests keep a copy,
   `agent/test/support/sqlFlowRunReads.ts`; the API revokes the agent's grants on

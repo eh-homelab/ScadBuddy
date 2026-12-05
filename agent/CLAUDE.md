@@ -443,6 +443,15 @@ opens every one and seals it again byte for byte).
     in the NFC job's shape with `via: "device"`, and queue a job only when there is no such
     phone, the caller acts for no person, core serves no devices area, or the call is 409
     `offline`. Tests: `test/nfc.test.ts`.
+  - Receive by RFID (#8778): `receive_scan_start` (`write`; a flow run only, with the run id from
+    the call, never the input; `timeout_s` at most core's `devices.StreamMaxTimeout`) and
+    `receive_scan_get` (`read`, with `wait_s` up to 100) are in `src/tools/receiving.ts`, over Go
+    core's area `receive-scans` (`tools/go/core/internal/receiving`) through `src/api/receiving.ts`,
+    whose types are written by hand. Each request names the person in `on_behalf_of`, as the device
+    tools do, and core lets only the starter's caller kind read the scan back. A refusal's `reason`
+    or `code` is named only when it is in the file's `NAMED` set. `invoice_receive_owed`
+    (`src/tools/purchasing.ts`, `outward`) receives owed units. Tests: `test/receiving.test.ts`,
+    `test/purchasing.test.ts`.
     A recorded tag read, a phone's included, goes with a chat message as a tag scan ref: the
     panel's composer attaches it as `tagScans` (the chat route above, #7905).
   - Data: the agent has no database ("Database access" above); the API owns the `ai_*`

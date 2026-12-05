@@ -46,7 +46,9 @@ with another script adds a new version. After a person edits the flow, no build 
   `orders_builtin_flow`.
 - `invoice-import` (`backend/scadbuddy/inventory/invoice_import_flow.py`, #8774), switched by
   `SCADBUDDY_INVOICE_IMPORT_FLOW`. It fills a draft invoice from its PDF
-  ([Import with the flow](inventory.md#import-with-the-flow)).
+  ([Import with the flow](inventory.md#import-with-the-flow)). With the input `receive` it
+  receives a delivery by its Bambu tags
+  ([Receive by RFID](inventory.md#receive-by-rfid), #8778).
 
 **The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
 `invoice_confirm` and `invoice_receive_owed` for its invoice. Flow names are unique per version only, so another author could register a

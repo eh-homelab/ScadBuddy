@@ -319,6 +319,74 @@ store the proposal is `unread` with the reason `store_not_s3`, and the invoice g
 that returns a spool type with a Bambu filament id gets the image's presets after the
 confirm (the `library` activity `invoice_fila_presets`).
 
+### Receive by RFID
+
+A Bambu spool in a box carries a tag. The phone reads each tag through the box (the owner,
+2026-12-04, #8778), so nobody opens a spool to count it. "Receive by RFID" is a button of
+`InvoiceFlowImport.tsx` beside "Import". It starts the same built-in flow with the input
+`receive` (`backend/scadbuddy/inventory/invoice_import_flow.py`; design:
+`docs/superpowers/specs/2026-12-05-receive-by-rfid-design.md`) and the same run grant. The
+grant admits `invoice_confirm` and `invoice_receive_owed` for this invoice only
+(`frontend/src/api/purchasing.ts` `invoiceImportGrant`). A draft shows the button when it has
+a PDF or lines. A confirmed invoice shows it when a line owes units. The button is hidden
+while a run of the flow is open on the invoice.
+
+1. **The phone.** The run lists the person's phones (`device_list`). One callable phone is
+   used with no question. Several phones are an enum. With none, the run asks the person to
+   open the ScadBuddy app, and lists again.
+2. **The scan.** `receive_scan_start` starts one streaming `nfc.read` call on that phone
+   (`tools/go/core/README.md` "Receive scans"). The person taps each spool and presses Done.
+   The phone sends each read to core. Core answers the phone at once: "Matched: line N",
+   "Already read", "Tap it again", "Not a Bambu tag", "Received before" or "Not on this
+   invoice". The tally is on the phone only. The run waits with `receive_scan_get` and reads
+   every read once at the end. A tag joins a line by its variant id (`SameVariant`, which
+   ignores a zero pad in the colour part). Nothing else of the tag is compared.
+3. **The questions.** The run asks a person only where the tags leave a choice. Each question
+   is `people_only`. A tag on no line asks which line it belongs to, or to leave it out. A tag
+   beyond its line's room asks which line takes the extra unit. A tag whose variant is on a
+   spool's line and on a refill's line asks which it is (at the tap on the phone, else a count
+   per variant after the scan, in tap order). A tag bound to a costed or archived spool asks
+   what to do with that spool. A spool of another item than its line's is left out, and the
+   summary names it. A line's room is the units the delivery brings: a draft line's
+   `received_units`, else its billed units; an owed line's `owed_units`.
+4. **The walk.** The run walks the lines the tags did not fill, one at a time: how many came,
+   how many are back-ordered, the rest short. When a line is under, it offers "Scan again"
+   first (a run scans at most `SCAN_TRIES` times). It does not walk expense lines.
+5. **The writes.** On a draft, the run writes the lines once, asks one summary task, and
+   calls `invoice_confirm` once. Then it binds each new tag to a spool its line made
+   (`filament_spool_bind_tag`; a failed bind is tried once more and listed). On a confirmed
+   invoice, the run counts only the reads at or after its first scan began, so a tag of an
+   earlier delivery is not received twice. It receives each line's count with
+   `invoice_receive_owed`. A line with no read receives 0 and the run goes on.
+
+**Owed units.** A back-order is a line's `owed_units`. The confirm costs each unit over the
+units received plus the units owed, and receives `received_units` only. Later, `POST
+…/invoices/{invoice_id}/lines/{line_id}/receive-owed` (agent tool `invoice_receive_owed`) or the
+flow's owed mode receives units at that cost. It refuses more than the line owes (409
+`more_than_owed`). The lines editor has a "Units owed" field. An expense line owes none.
+
+**The end.** In a receive run only, the run's `result_value` carries `bound`, `unbound`,
+`label_spool_ids`, `owed`, `scan` and `counted`. In owed mode, `counted` is the run's own
+`{matched, expected}` over the reads it used. `scan` is core's tally, which counts every read
+of the invoice, an earlier delivery's too. The page shows `counted` when it has it. The
+outcomes are `confirmed`, `received` and `left_as_draft`, each with an optional `reason`. The
+page states these reasons: `nothing_came`, `not_confirmed`, `no_device`, `scan_stopped`,
+`scan_held`, `lines_unread` and `line_not_received`. Core refuses a start while another
+run's scan is open on the invoice (409 `scan_held`), so two runs never share a scan. On a
+confirmed invoice, the page reads the run that `import_run_id` names and shows the stored end
+of a receive with its date. The lines table, not the stored end, says what is still owed.
+
+**Labels.** The flow prints no label. The end links the spools it made to the Labels page,
+which keeps its remembered choices.
+
+**An old app.** An app from before the stream fails the call with `bad_args`. The run then
+asks the person to update the app. The app has no capability flag for this, because its
+`Methods` list is closed.
+
+**The tools.** `receive_scan_start` and `receive_scan_get` (`agent/src/tools/receiving.ts`).
+`receive_scan_start` works in a flow run only and takes the run id from the call.
+`receive_scan_get` reads a scan that the same caller kind started.
+
 ### The shopping list
 
 Since K3 (#9006, plan Task 12) there is one shopping list for every item
