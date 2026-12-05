@@ -42,8 +42,9 @@ export interface ContinueAsk {
  * `failed` with `retry` is an error the person may send again after; without it (a refusal
  * that sending again cannot change at once) the dialog offers only Close. `going` is a try
  * after a timeout that the fleet refused as too soon: a send to the target is already going
- * out, which may be the timed-out try or a send from another tab or person. `edited` is true
- * when this try's message is not the timed-out try's.
+ * out, which may be a timed-out try or a send from another tab or person. `edited` is true
+ * when this try's message differs from the message of any try that timed out since the last
+ * send that the fleet started.
  */
 type Phase =
   | { at: 'ask' }
@@ -81,7 +82,7 @@ const clock = (at: Date) => at.toLocaleTimeString([], { hour: '2-digit', minute:
 function failure(ask: ContinueAsk, cause: unknown): { message: string; retry: boolean } {
   if (cause instanceof FleetContinueTooSoonError) {
     const were = ask.kind === 'session' ? 'was' : 'were'
-    return { message: `${ask.subject} ${were} sent the message less than a minute ago. You can send it again at ${clock(cause.retryAt)}.`, retry: false }
+    return { message: `${ask.subject} ${were} sent the message less than a minute ago, or that send is still going out. You can send it again at ${clock(cause.retryAt)}.`, retry: false }
   }
   if (cause instanceof FleetUnknownTargetError) return { message: `The fleet no longer knows this ${ask.kind ?? 'target'}. Refresh to see the fleet as it is now.`, retry: false }
   if (cause instanceof FleetAbsentError) return { message: 'The fleet is not served on this host, so nothing was sent.', retry: false }
@@ -97,8 +98,8 @@ const sentText = (sessions: number) =>
  * send has started (#9633), so the answer counts the sessions it tells. An error that sending
  * again may fix offers "Try again". A try after a timeout that the fleet refuses as too soon
  * says a send to the target is already going out, not that it failed, and does not claim it is
- * the person's own; when the person changed the message after the timeout, it says the changed
- * message was not sent. Closing the dialog while it sends drops the answer, not the
+ * the person's own; when a try that timed out had a different message, it says the send that
+ * goes out may not have this one. Closing the dialog while it sends drops the answer, not the
  * send. A continue of every session or of a machine's tells only the sessions last seen at or
  * after the "Seen since" time (`SEEN_SINCE_DEFAULT_MS` back when the dialog opens), so an old
  * session the fleet still counts as live is left alone. The message starts as `CONTINUE_TEXT`
@@ -110,16 +111,14 @@ export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onCl
   const [text, setText] = useState(CONTINUE_TEXT)
   const textId = useId()
   const sendSeq = useRef(0)
-  /** Whether the last try ended in a timeout, so its send may have started. */
-  const timedOut = useRef(false)
-  /** The message of the last try that ended in a timeout. */
-  const timedOutText = useRef('')
+  /** The messages of the tries that ended in a timeout since the last started send; any of their sends may have started. */
+  const timedOutTexts = useRef(new Set<string>())
   const sinceId = useId()
   const sinceHintId = useId()
 
   useEffect(() => {
     sendSeq.current += 1
-    timedOut.current = false
+    timedOutTexts.current = new Set()
     setPhase({ at: 'ask' })
     setSince(toLocalInput(new Date(Date.now() - SEEN_SINCE_DEFAULT_MS)))
     setText(CONTINUE_TEXT)
@@ -139,15 +138,15 @@ export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onCl
     continueFleet(ask.target, { seenSince: seenSince ?? undefined, text: message === CONTINUE_TEXT ? undefined : message })
       .then((started) => {
         if (mine !== sendSeq.current) return
-        timedOut.current = false
+        timedOutTexts.current = new Set()
         setPhase({ at: 'sent', sessions: started.sessions })
       })
       .catch((cause: unknown) => {
         if (mine !== sendSeq.current) return
-        const after = timedOut.current
-        const edited = message !== timedOutText.current
-        timedOut.current = cause instanceof FleetContinueTimeoutError
-        if (timedOut.current) timedOutText.current = message
+        const earlier = [...timedOutTexts.current]
+        const after = earlier.length > 0
+        const edited = earlier.some((sent) => sent !== message)
+        if (cause instanceof FleetContinueTimeoutError) timedOutTexts.current.add(message)
         setPhase(after && cause instanceof FleetContinueTooSoonError ? { at: 'going', retryAt: cause.retryAt, edited } : { at: 'failed', ...failure(ask, cause) })
       })
   }
@@ -234,8 +233,8 @@ export function ContinueDialog({ ask, onClose }: { ask: ContinueAsk | null; onCl
         )}
         {phase.at === 'going' && (
           <p role="status" aria-label="Continue result" className="text-sm">
-            A send to this target is already going out, so this try was not sent. It may be the try that timed out, or a send from another tab or person.
-            {phase.edited && ' Your changed message was not sent. If the try that timed out goes out, it has the message from before your change.'} You can send another at{' '}
+            A send to this target is already going out, so this try was not sent. It may be a try that timed out, or a send from another tab or person.
+            {phase.edited && ' A try that timed out had a different message, so the send that goes out may not have this one.'} You can send another at{' '}
             {clock(phase.retryAt)}.
           </p>
         )}

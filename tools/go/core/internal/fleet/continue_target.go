@@ -64,13 +64,17 @@ type ContinueInput struct {
 	Text      string     `json:"text,omitempty"`
 }
 
-// ContinueRunning says that target's continue runs: it was continued less than
-// continueTargetEvery ago. RetryAt is its run's start plus continueTargetEvery, or the time of
-// the answer when that is later (a run held open past the minute by its activity's tries, or a
-// run that closed again before the second describe).
+// ContinueRunning says that target's continue runs: it started less than continueTargetEvery
+// ago, or its activity's tries hold it open past that. RetryAt is its run's start plus
+// continueTargetEvery, or the time of the answer when that is later (a run held open past the
+// minute by its activity's tries, or a run that closed again before the second describe).
 type ContinueRunning struct{ RetryAt time.Time }
 
-func (e *ContinueRunning) Error() string { return "this target was continued less than a minute ago" }
+// ContinueTooSoonDetail is the text of a ContinueRunning and the detail of the route's 429
+// continue-too-soon.
+const ContinueTooSoonDetail = "this target's last continue is still running or was less than a minute ago"
+
+func (e *ContinueRunning) Error() string { return ContinueTooSoonDetail }
 
 // ContinueStarter starts a target's continue workflow and answers its id, or a
 // *ContinueRunning when one runs.
@@ -147,8 +151,8 @@ type continueRoute struct {
 // {"session_id": …}, with an optional "seen_since" (a date and time: only sessions last seen
 // at or after it count and are told) and an optional "text" (1 to ContinueTextMax characters,
 // not all space: told in place of PersonContinueText); any other field is a 422. An unknown machine or session is a 404; a target
-// whose continue runs (continued less than a minute ago by a continue that told a session) is a
-// 429 continue-too-soon with retry_at and Retry-After, and tells no one.
+// whose continue runs (one that told a session, started less than a minute ago or held open by
+// its activity's tries) is a 429 continue-too-soon with retry_at and Retry-After, and tells no one.
 func (c *continueRoute) continueTarget(r *http.Request, _ crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "all", "machine_id", "session_id", "seen_since", "text")
 	if err != nil {
@@ -224,7 +228,7 @@ func (c *continueRoute) continueTarget(r *http.Request, _ crud.Params) (any, err
 	var running *ContinueRunning
 	if errors.As(err, &running) {
 		p := httpx.WithReason(http.StatusTooManyRequests,
-			"this target was continued less than a minute ago", "continue-too-soon")
+			ContinueTooSoonDetail, "continue-too-soon")
 		p.Extensions = append(p.Extensions, httpx.Field{Key: "retry_at", Value: running.RetryAt.UTC().Format(time.RFC3339Nano)})
 		p.Headers = map[string]string{"Retry-After": strconv.Itoa(max(1, int(time.Until(running.RetryAt).Seconds()+0.999)))}
 		return nil, p

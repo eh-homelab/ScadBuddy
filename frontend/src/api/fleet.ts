@@ -150,12 +150,12 @@ export class FleetSignInError extends Error {
 
 const SIGN_IN_REASONS: ReadonlySet<string> = new Set(['not_a_person', 'signed_out'])
 
-/** A continue the fleet refused because the target was continued less than a minute ago. */
+/** A continue the fleet refused because the target's last continue still runs or was less than a minute ago. */
 export class FleetContinueTooSoonError extends Error {
   readonly retryAt: Date
 
   constructor(retryAt: Date) {
-    super('This target was continued less than a minute ago.')
+    super("This target's last continue is still running or was less than a minute ago.")
     this.name = 'FleetContinueTooSoonError'
     this.retryAt = retryAt
   }

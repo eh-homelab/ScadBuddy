@@ -354,7 +354,7 @@ same way, `vite.config.ts`).
   `POST /fleet/api/continue` with the target only): on the header for all live sessions, under each
   machine with a live host and on each live session's row (none where nothing is live), through `components/fleet/ContinueDialog.tsx`, which asks,
   sends, then says how many sessions the started send tells or why not (429 `continue-too-soon` gives the time it
-  can be sent again, and after a timeout says a send to the target is already going out, and whether the person changed the message since; any other failure offers "Try again"). Core answers once the send is started (#9633), and
+  can be sent again, and after a timeout says a send to the target is already going out, and whether a try that timed out had a different message; any other failure offers "Try again"). Core answers once the send is started (#9633), and
   `continueFleet` gives up after `CONTINUE_TIMEOUT_MS`. No continue shows where the fleet is absent. Each row shows the session's
   summary as text (#8613, `components/fleet/SessionSummary.tsx`), which the person edits or clears
   through core's `PUT /api/v1/fleet/sessions/{id}/summary` (`api/fleet.ts` `setSessionSummary`, on

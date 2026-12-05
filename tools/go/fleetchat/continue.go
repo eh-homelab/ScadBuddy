@@ -36,12 +36,15 @@ var (
 	ErrBadContinueTarget = errors.New("the target must be exactly one of all, machine_id or session_id, with at most seen_since and a text that is not empty")
 )
 
-// TooSoonError says that the target was continued too recently; RetryAt is when it may be
-// continued again.
+// TooSoonError says that the target's last continue is still running or was too recent;
+// RetryAt is when it may be continued again.
 type TooSoonError struct{ RetryAt time.Time }
 
+// tooSoonDetail is the text of a TooSoonError and the detail of the handler's 429.
+const tooSoonDetail = "this target's last continue is still running or was less than a minute ago"
+
 func (e *TooSoonError) Error() string {
-	return "this target was continued less than a minute ago; try again at " + e.RetryAt.UTC().Format(time.RFC3339)
+	return tooSoonDetail + "; try again at " + e.RetryAt.UTC().Format(time.RFC3339)
 }
 
 // Continuer sends the continue message.
@@ -92,7 +95,8 @@ func (s *Service) ContinueSessions(ctx context.Context, t ContinueTarget) (Conti
 // than application/json a 415 (so no cross-site page can send one). It takes no query
 // (400), and any other method is a 405. The answer is {"workflow_id", "sessions"}: the send
 // is started, and it tells that many sessions. An unknown
-// machine or session is a 404, a target continued less than a minute ago a 429 with
+// machine or session is a 404, a target whose last continue still runs or was less than a
+// minute ago a 429 with
 // Retry-After and retry_at, and a source error a 502 that names no detail (it is logged).
 func NewContinueHandler(svc *Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +138,7 @@ func NewContinueHandler(svc *Service) http.Handler {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": http.StatusTooManyRequests,
-				"detail": "this target was continued less than a minute ago", "reason": "continue-too-soon",
+				"detail": tooSoonDetail, "reason": "continue-too-soon",
 				"retry_at": soon.RetryAt.UTC().Format(time.RFC3339Nano)})
 			return
 		case err != nil:
