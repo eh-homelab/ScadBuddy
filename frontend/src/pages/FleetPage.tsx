@@ -93,8 +93,9 @@ export function FleetPage() {
                 {fleet.refreshing ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
                 Refresh
               </Button>
-              {/* The loaded page only: live sessions are the most recently seen, so they come first. */}
-              {fleet.sessions?.sessions.some(isLive) && (
+              {/* The loaded page only: live sessions are the most recently seen, so they come first.
+                  None beside the sign-in view: the page kept from an earlier read is not shown, and the fleet would refuse the continue. */}
+              {!fleet.signIn && fleet.sessions?.sessions.some(isLive) && (
                 <Button
                   type="button"
                   variant="outline"
@@ -666,9 +667,11 @@ function useFleet() {
       if (mine !== sessionsSeq.current) return 'superseded'
       // A failed read puts the limit back, so the poll and the next click agree with `limit`.
       limitRef.current = readLimitRef.current
+      // Only a sign-in refusal shows the sign-in view: any other failure ends it, so its own
+      // error shows (#9913).
+      setSignInNeeded(cause instanceof FleetSignInError)
       if (cause instanceof FleetAbsentError) setAbsent(true)
-      else if (cause instanceof FleetSignInError) setSignInNeeded(true)
-      else setSessionsError(cause instanceof Error ? cause : new Error(String(cause)))
+      else if (!(cause instanceof FleetSignInError)) setSessionsError(cause instanceof Error ? cause : new Error(String(cause)))
       return 'failed'
     }
   }, [])
