@@ -203,4 +203,31 @@ describe('AmendDialog (#9006 K3)', () => {
     expect(await screen.findByRole('heading', { name: 'Invoice amended' })).toBeInTheDocument()
     expect((body!.lines as Record<string, unknown>[])[0]).toMatchObject({ item_id: HOOK.id, adopt_ids: ['lot-0000aa'] })
   })
+
+  it('does not offer a removed row\'s stock to the row that took its place while the read is in flight (#9824)', async () => {
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.post('*/api/v1/inventory/invoices/:id/candidates', async ({ request }) => {
+        const { lines } = (await request.json()) as { lines: unknown[] }
+        if (lines.length < 2) await gate
+        const adopt = [{ unit_id: null, lot_id: 'lot-0000aa', item_id: HOOK.id, spool_id: null, costed: false, archived: false, invoice_line_id: null }]
+        return HttpResponse.json({ candidates: lines.map((_, at) => ({ position: at + 1, items: [], adopt })) })
+      }),
+    )
+    const user = open()
+    for (const n of [1, 2]) {
+      await user.click(screen.getByRole('button', { name: 'Add line' }))
+      await user.type(screen.getByLabelText(`Description, line ${n}`), `Hooks ${n}`)
+      await user.type(screen.getByLabelText(`Unit price, line ${n}`), '4')
+      await user.click(screen.getByRole('combobox', { name: `Item, line ${n}` }))
+      await user.type(screen.getByPlaceholderText('Search items'), 'hook')
+      await user.click(await screen.findByRole('option', { name: /Silver keychain hook/ }))
+    }
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Adopts existing stock, line 1' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Remove line 1' }))
+    expect(screen.getByRole('button', { name: 'Adopts existing stock, line 1' })).toBeDisabled()
+    release()
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Adopts existing stock, line 1' })).toBeEnabled())
+  })
 })
