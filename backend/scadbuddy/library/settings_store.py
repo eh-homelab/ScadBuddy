@@ -74,7 +74,12 @@ from pydantic import (
 )
 
 from scadbuddy.auth.front_door import FrontDoorSettings, ascii_lower
-from scadbuddy.auth.routes import AllowAnonymous, PersonAlso
+from scadbuddy.auth.routes import (
+    ALLOW_ANONYMOUS_ENTRIES,
+    PERSON_ALSO,
+    AllowAnonymous,
+    PersonAlso,
+)
 from scadbuddy.bambuddy.models import (
     DEFAULT_ALGORITHM,
     NozzleChoice,
@@ -787,6 +792,26 @@ class StoredSettings(BambuddyIds):
             return {}
         known = get_args(RackAlgorithm)
         return {key: algorithm for key, algorithm in value.items() if algorithm in known}
+
+    @field_validator("person_routes_also_allow", "allow_anonymous", mode="before")
+    @classmethod
+    def _known_entries(cls, value: Any, info: ValidationInfo) -> Any:
+        """An entry this version does not know (an older or newer one wrote it) is
+        dropped, and a value that is not a list is none, so it cannot stop the settings
+        loading."""
+        if value is None:
+            return None
+        name = info.field_name or ""
+        if not isinstance(value, list):
+            logger.warning("unreadable access setting", extra={"setting": name})
+            return None
+        known: tuple[str, ...] = (
+            PERSON_ALSO if name == "person_routes_also_allow" else ALLOW_ANONYMOUS_ENTRIES
+        )
+        kept = [entry for entry in value if entry in known]
+        if len(kept) != len(value):
+            logger.warning("dropped unknown access setting entries", extra={"setting": name})
+        return kept
 
     @field_validator("model_projects", mode="before")
     @classmethod
