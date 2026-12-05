@@ -1,0 +1,63 @@
+{
+  "id": "5e0a1c2d-0000-4000-8000-0000000000a1",
+  "supplier_id": "5e0a1c2d-0000-4000-8000-0000000000b1",
+  "status": "confirmed",
+  "number": "BBLUS0000FIXTURE4",
+  "currency": "USD",
+  "minor_exponent": 2,
+  "import_run_id": "flow-run-0",
+  "line_count": 3,
+  "lines": [
+    {
+      "id": "5e0a1c2d-0000-4000-8000-0000000000c1",
+      "position": 1,
+      "description": "PLA Basic / Jade White (10100) / Filament with spool / 1 kg",
+      "sku": "A00-W1-1.75-1000-SPL",
+      "variant_id": "A00-W1",
+      "quantity": 3,
+      "kind": "stock",
+      "item_id": "5e0a1c2d-0000-4000-8000-0000000000f1",
+      "pack_size": "1",
+      "received_units": "1",
+      "owed_units": "2",
+      "adopt_ids": [],
+      "made": [
+        {"kind": "unit", "id": "5e0a1c2d-0000-4000-8000-000000000301", "spool_id": "5e0a1c2d-0000-4000-8000-000000000401"}
+      ]
+    },
+    {
+      "id": "5e0a1c2d-0000-4000-8000-0000000000c2",
+      "position": 2,
+      "description": "AMS Hub",
+      "sku": "FAH001",
+      "variant_id": null,
+      "quantity": 2,
+      "kind": "stock",
+      "item_id": "5e0a1c2d-0000-4000-8000-0000000000f4",
+      "pack_size": "1",
+      "received_units": "1",
+      "owed_units": "1",
+      "adopt_ids": [],
+      "made": [
+        {"kind": "unit", "id": "5e0a1c2d-0000-4000-8000-000000000302", "spool_id": null}
+      ]
+    },
+    {
+      "id": "5e0a1c2d-0000-4000-8000-0000000000c3",
+      "position": 3,
+      "description": "PLA Matte / Scarlet Red (11200) / Filament with spool / 1 kg",
+      "sku": "A01-R1-1.75-1000-SPL",
+      "variant_id": "A01-R1",
+      "quantity": 1,
+      "kind": "stock",
+      "item_id": "5e0a1c2d-0000-4000-8000-0000000000f3",
+      "pack_size": "1",
+      "received_units": null,
+      "owed_units": "0",
+      "adopt_ids": [],
+      "made": [
+        {"kind": "unit", "id": "5e0a1c2d-0000-4000-8000-000000000303", "spool_id": "5e0a1c2d-0000-4000-8000-000000000403"}
+      ]
+    }
+  ]
+}

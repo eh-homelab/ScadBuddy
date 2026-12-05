@@ -834,3 +834,400 @@ def test_a_supplier_mismatch_answered_no_ends_for_the_assistant() -> None:
     out = host.run()
     assert out["outcome"] == "assistant" and out["reason"] == "supplier_mismatch"
     assert "invoice_upsert" not in host.names()
+
+
+# Receive mode (#8778). The draft is `receive_draft.json` (line 1 a spool and line 2 a refill
+# of one variant, line 3 another variant, line 4 a part, line 5 an expense) and the scan's
+# reads are `receive_scan.json`'s: line 1 is chosen at the tap once, two reads are on lines 1
+# and 2 with no choice, line 3 has a new tag and an uncosted held spool's, one variant is on
+# no line, and one spool came on an invoice line before.
+PHONE = {
+    "id": "5e0a1c2d-0000-4000-8000-0000000000aa",
+    "name": "Phone",
+    "callable": True,
+    "capabilities": ["nfc.read", "code.scan"],
+}
+SCAN = "5e0a1c2d-0000-4000-8000-0000000000d1"
+HELD = "5e0a1c2d-0000-4000-8000-000000000201"
+NO_LINE: dict[str, Any] = {"line": "Leave them out"}
+ONE_REFILL: dict[str, Any] = {"refills": 1}
+GO_ON: dict[str, Any] = {"next": "Go on"}
+CAME_ALL: dict[str, Any] = {"came": 1, "back": 0}
+YES: dict[str, Any] = {"confirm": True}
+#: The receive questions of the fixtures in order: the variant on no line, the refill count,
+#: "Scan again" (line 3 has 2 of 3), how many came of line 3 and of line 4, the confirm task.
+ANSWERS: list[dict[str, Any]] = [NO_LINE, ONE_REFILL, GO_ON, CAME_ALL, CAME_ALL, YES]
+
+
+class _Receive(_Host):
+    """The host of a run with `receive` on; the tools of the receive steps answer from the
+    fixtures, and a confirm makes a spool per received unit of a filament line."""
+
+    def __init__(self, answers: list[dict[str, Any]] | None = None, **replies: Any) -> None:
+        replies.setdefault("invoice_candidates", [{"candidates": []}])
+        super().__init__(answers, **replies)
+        self.invoice = _fixture("receive_draft.json")
+        self.confirmed: dict[str, Any] | None = None
+
+    async def inputs(self) -> dict[str, Any]:
+        return {"invoice_id": INVOICE, "receive": True}
+
+    def _default(self, name: str, args: dict[str, Any]) -> Any:
+        if name == "invoice_get":
+            return self.confirmed or self.invoice
+        if name == "device_list":
+            return {"devices": [PHONE]}
+        if name == "receive_scan_start":
+            return {"scan_id": SCAN, "call_id": "c-1", "mode": "draft", "expected": 6}
+        if name == "receive_scan_get":
+            return _fixture("receive_scan.json")
+        if name == "filament_spool_bind_tag":
+            return {"spool_id": args["spool_id"]}
+        if name == "invoice_confirm":
+            self.confirmed = self._confirmed()
+            return self.confirmed
+        if name == "invoice_receive_owed":
+            line = next(line for line in self.invoice["lines"] if line["id"] == args["line_id"])
+            made = [{"kind": "unit", "id": "u-owed", "spool_id": "s-owed-" + args["line_id"][-2:]}]
+            return {**line, "made": made}
+        return super()._default(name, args)
+
+    def _confirmed(self) -> dict[str, Any]:
+        written = self.args("invoice_upsert")[-1]["lines"]
+        lines = []
+        for at, line in enumerate(written, 1):
+            adopted = list(line.get("adopt_ids") or [])
+            units = int(line.get("received_units") or line["quantity"])
+            filament = str(line.get("sku") or "").startswith("A0")
+            made = [
+                {"kind": "unit", "id": f"u-{at}-a{n}", "spool_id": s} for n, s in enumerate(adopted)
+            ]
+            made += [
+                {
+                    "kind": "unit",
+                    "id": f"u-{at}-{n}",
+                    "spool_id": f"s-{at}-{n}" if filament else None,
+                }
+                for n in range(units - len(adopted))
+            ]
+            lines.append({**line, "position": at, "variant_id": None, "made": made})
+        return {**self.invoice, "status": "confirmed", "lines": lines, "new_type_ids": []}
+
+
+def _view(state: str = "ended", reads: list[Any] | None = None, error: str | None = None) -> Any:
+    view = _fixture("receive_scan.json")
+    view["scan"].update(state=state, call_error=error)
+    if reads is not None:
+        view["reads"] = reads
+    return view
+
+
+def test_receive_mode_on_a_draft_with_lines_keeps_them() -> None:
+    """Ruling 17: no proposal, no supplier read and no header write; the lines write is the
+    draft's lines with what came."""
+    host = _Receive(list(ANSWERS))
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    names = host.names()
+    assert "invoice_proposal" not in names and "supplier_list" not in names
+    [write] = host.args("invoice_upsert")
+    assert "fields" not in write
+    written = write["lines"]
+    assert [line["description"] for line in written] == [
+        line["description"] for line in _fixture("receive_draft.json")["lines"]
+    ]
+    assert [(line["received_units"], line["owed_units"]) for line in written[:4]] == [
+        ("2", "0"),
+        ("1", "0"),
+        ("3", "0"),
+        ("1", "0"),
+    ]
+    assert written[2]["adopt_ids"] == [HELD]
+    assert "position" not in written[0] and "variant_id" not in written[0]
+    # The expense line is written as it was.
+    assert written[4]["received_units"] is None
+    assert out["scan"] == {"matched": 5, "expected": 6}
+    assert out["owed"] == []
+
+
+def test_receive_mode_on_an_empty_draft_fills_it_from_the_pdf_first() -> None:
+    """A draft with no line takes the import's path to its lines, then the scan."""
+    host = _Receive(
+        [
+            COLOUR,
+            {"next": "Go on without the scan"},
+            *[CAME_ALL] * 4,
+            {"came": 3, "back": 0},
+            CAME_ALL,
+            GIFT,
+            YES,
+        ],
+        receive_scan_get=[_view(reads=[])],
+    )
+    host.invoice = {**host.invoice, "line_count": 0, "lines": [], "number": None}
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    names = host.names()
+    assert names.index("invoice_proposal") < names.index("device_list")
+    header, proposed, decided = host.args("invoice_upsert")
+    assert "fields" in header and len(proposed["lines"]) == len(decided["lines"]) == 6
+    # The second line bills 2 refills and one came: the walk's answer is what was written.
+    assert decided["lines"][1]["received_units"] == "1"
+    assert host.prompts[-1][0] == "Confirm invoice BBLUS0000FIXTURE1"
+
+
+def test_a_start_that_finds_its_scan_open_waits_on_that_scan() -> None:
+    """Ruling T4-7: a retried start is 409 `scan_open` with the open scan's id."""
+    other = "5e0a1c2d-0000-4000-8000-0000000000d2"
+    open_scan = _failure(
+        f"start a receive scan of invoice {INVOICE} failed (HTTP 409, scan_open). The invoice"
+        f" has a scan open: read it with receive_scan_get, with the scan id named below. The"
+        f" open scan is {other}."
+    )
+    host = _Receive(list(ANSWERS), receive_scan_start=[open_scan])
+    assert host.run()["outcome"] == "confirmed"
+    assert host.args("receive_scan_get") == [{"scan_id": other, "wait_s": 100}]
+
+
+def test_one_callable_device_is_used_with_no_question() -> None:
+    behind = {**PHONE, "id": "5e0a1c2d-0000-4000-8000-0000000000ab", "callable": False}
+    camera = {**PHONE, "id": "5e0a1c2d-0000-4000-8000-0000000000ac", "capabilities": ["code.scan"]}
+    host = _Receive(list(ANSWERS), device_list=[{"devices": [behind, camera, PHONE]}])
+    host.run()
+    assert host.args("receive_scan_start") == [{"invoice_id": INVOICE, "device_id": PHONE["id"]}]
+    assert not [title for title, _, _ in host.prompts if "phone" in title.lower()]
+
+
+def test_no_callable_device_asks_then_lists_again() -> None:
+    """Ruling 18: "Open the ScadBuddy app", then the list again; after DEVICE_TRIES the run
+    leaves the draft."""
+    host = _Receive([YES, *ANSWERS], device_list=[{"devices": []}, {"devices": [PHONE]}])
+    assert host.run()["outcome"] == "confirmed"
+    assert host.prompts[0][0] == "Open the ScadBuddy app on your phone"
+    assert host.people_only[0] is False
+    assert host.names().count("device_list") == 2
+    none = _Receive([YES] * 3, device_list=[{"devices": []}] * 4)
+    out = none.run()
+    assert out["outcome"] == "left_as_draft" and out["reason"] == "no_device"
+    assert none.names().count("device_list") == 4
+    assert "receive_scan_start" not in none.names() and "invoice_upsert" not in none.names()
+
+
+def test_the_scan_waits_with_receive_scan_get_until_it_ends() -> None:
+    host = _Receive(list(ANSWERS), receive_scan_get=[_view("scanning"), _view("scanning"), _view()])
+    host.run()
+    assert host.args("receive_scan_get") == [{"scan_id": SCAN, "wait_s": 100}] * 3
+
+
+def test_an_empty_scan_asks_before_the_walk() -> None:
+    """Review Focus 3: the run never goes on silently."""
+    host = _Receive([{"next": "Scan again"}, *ANSWERS], receive_scan_get=[_view(reads=[]), _view()])
+    assert host.run()["outcome"] == "confirmed"
+    title, schema, _ = host.prompts[0]
+    assert title == "The scan read no tag of this invoice."
+    assert schema["properties"]["next"]["enum"] == ["Scan again", "Go on without the scan", "Stop"]
+    assert len(host.args("receive_scan_start")) == 2
+    stop = _Receive([{"next": "Stop"}], receive_scan_get=[_view(reads=[])])
+    out = stop.run()
+    assert out["outcome"] == "left_as_draft" and out["reason"] == "scan_stopped"
+    assert "invoice_upsert" not in stop.names()
+    # Go on without the scan: each line is walked.
+    walked = _Receive(
+        [{"next": "Go on without the scan"}, CAME_ALL, CAME_ALL, CAME_ALL, CAME_ALL, YES],
+        receive_scan_get=[_view(state="failed", reads=[])],
+    )
+    assert walked.run()["outcome"] == "confirmed"
+    assert [title for title, _, _ in walked.prompts[1:5]] == [
+        f"Line {n}: how many came?" for n in (1, 2, 3, 4)
+    ]
+
+
+def test_an_old_app_says_update_the_app() -> None:
+    """Ruling 16: an app that predates the stream answers `bad_args`."""
+    failed = _view(state="failed", reads=[], error="bad_args: nfc.read takes no args")
+    host = _Receive([{"next": "Stop"}], receive_scan_get=[failed])
+    host.run()
+    title, _, context = host.prompts[0]
+    assert title == "The scan failed. Update the ScadBuddy app on the phone."
+    assert context is not None and "bad_args" in context[0]["text"]
+    # A refused start is a failed scan too, named by its code.
+    offline = _failure("start a receive scan failed (HTTP 409, offline). The phone is not online")
+    refused = _Receive([{"next": "Stop"}], receive_scan_start=[offline])
+    refused.run()
+    assert refused.prompts[0][0] == "The scan failed."
+    assert "offline" in (refused.prompts[0][2] or [{}])[0]["text"]
+
+
+def test_every_receive_question_but_the_device_one_is_people_only() -> None:
+    held = _fixture("receive_scan.json")
+    held["reads"][4]["holder"]["costed"] = True
+    over = {**held["reads"][0], "id": "e-over", "tray_uid": "AA00000000000000000000000000000C"}
+    held["reads"].append(over)
+    draft = _fixture("receive_draft.json")
+    draft["lines"][3]["item_id"] = None
+    two = {**PHONE, "id": "5e0a1c2d-0000-4000-8000-0000000000ab", "name": "Tablet"}
+    host = _Receive(
+        [
+            YES,
+            {"next": "Phone"},
+            {"next": "Scan again"},
+            NO_LINE,
+            ONE_REFILL,
+            {"take": False},
+            {"take": True},
+            GO_ON,
+            CAME_ALL,
+            {"code": "T-4"},
+            CAME_ALL,
+            YES,
+        ],
+        device_list=[{"devices": []}, {"devices": [PHONE, two]}],
+        receive_scan_get=[_view(reads=[]), held],
+        filament_code_resolve=[{"kind": "spool_type", "id": "t-4", "item_id": "i-4"}],
+    )
+    host.invoice = draft
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    titles = [title for title, _, _ in host.prompts]
+    assert titles == [
+        "Open the ScadBuddy app on your phone",
+        "Which phone scans the box?",
+        "The scan read no tag of this invoice.",
+        "1 tag(s) of variant A09-Z09 match no line",
+        "2 tag(s) of variant A00-W01: how many are refills?",
+        "Line 1: 1 more tag(s) than it can take",
+        "Line 3: take a spool you have?",
+        "Some lines have fewer tags read than they expect",
+        "Line 3: how many came?",
+        "Line 4 has no item: scan its label code",
+        "Line 4: how many came?",
+        "Confirm invoice BBLUS0000FIXTURE3",
+    ]
+    assert host.people_only == [title != "Open the ScadBuddy app on your phone" for title in titles]
+    assert host.args("invoice_upsert")[0]["lines"][3]["item_id"] == "i-4"
+
+
+def test_one_confirm_then_one_bind_per_new_tag() -> None:
+    """Ruling D8: each new tag goes on a spool its line made; an adopted spool keeps its tag."""
+    host = _Receive(list(ANSWERS))
+    out = host.run()
+    assert len(host.args("invoice_confirm")) == 1
+    binds = host.args("filament_spool_bind_tag")
+    assert binds == [
+        {
+            "spool_id": "s-1-0",
+            "tray_uuid": "AA000000000000000000000000000001",
+            "kind": "bambu_mifare",
+            "tag_uid": "A0000001",
+        },
+        {
+            "spool_id": "s-1-1",
+            "tray_uuid": "AA000000000000000000000000000003",
+            "kind": "bambu_mifare",
+            "tag_uid": "A0000003",
+        },
+        {
+            "spool_id": "s-2-0",
+            "tray_uuid": "AA000000000000000000000000000002",
+            "kind": "bambu_mifare",
+            "tag_uid": "A0000002",
+        },
+        {
+            "spool_id": "s-3-0",
+            "tray_uuid": "AA000000000000000000000000000004",
+            "kind": "bambu_mifare",
+            "tag_uid": "A0000004",
+        },
+    ]
+    assert host.names().index("invoice_confirm") < host.names().index("filament_spool_bind_tag")
+    assert [entry["spool_id"] for entry in out["bound"]] == ["s-1-0", "s-1-1", "s-2-0", "s-3-0"]
+    assert out["unbound"] == []
+    # Line 3's third spool came with no tag read: its label marks it.
+    assert out["label_spool_ids"] == ["s-3-1"]
+    # The confirm task names the tags left out.
+    text = host.prompts[-1][2][0]["text"]  # type: ignore[index]
+    assert (
+        "Left out: tag AA000000 (its spool came on an invoice line before); tag AA000000 (it is"
+        " on no line)." in text
+    )
+
+
+def test_a_failed_bind_is_listed_and_the_confirm_is_not_sent_again() -> None:
+    """Review Focus 4: a bind is tried twice, then listed; the confirm is sent once."""
+    refused = _failure("put a tag on spool s-1-0 failed (HTTP 409): {}")
+    host = _Receive(list(ANSWERS), filament_spool_bind_tag=[refused, refused, None, None, None])
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    assert len(host.args("invoice_confirm")) == 1
+    assert len(host.args("filament_spool_bind_tag")) == 5
+    [unbound] = out["unbound"]
+    assert unbound["spool_id"] == "s-1-0"
+    assert unbound["tray_uuid"] == "AA000000000000000000000000000001"
+    assert "HTTP 409" in unbound["reason"]
+    assert len(out["bound"]) == 3
+
+
+def test_nothing_came_and_nothing_owed_leaves_the_draft() -> None:
+    nothing = {"came": 0, "back": 0}
+    host = _Receive([NO_LINE, ONE_REFILL, GO_ON, CAME_ALL, nothing])
+    out = host.run()
+    assert out["outcome"] == "left_as_draft" and out["reason"] == "line_not_received:4"
+    assert "invoice_upsert" not in host.names() and "invoice_confirm" not in host.names()
+
+
+def test_owed_mode_receives_each_line_and_binds() -> None:
+    """Step 9: a confirmed invoice that owes units takes no claim; each line with units that
+    came is received at its unit cost, and its new tag goes on the spool the receive made."""
+    owed = _fixture("receive_owed.json")
+    read = {**_fixture("receive_scan.json")["reads"][1], "lines": [1], "choice": None}
+    final = copy.deepcopy(owed)
+    final["lines"][0]["owed_units"] = "1"
+    final["lines"][1]["owed_units"] = "0"
+    host = _Receive(
+        [GO_ON, {"came": 0, "back": 1}, CAME_ALL, YES],
+        receive_scan_get=[_view(reads=[read])],
+        invoice_get=[owed, final],
+    )
+    host.invoice = owed
+    out = host.run()
+    assert out["outcome"] == "received"
+    assert "invoice_import_claim" not in host.names() and "invoice_confirm" not in host.names()
+    assert host.args("invoice_receive_owed") == [
+        {"invoice_id": INVOICE, "line_id": owed["lines"][0]["id"], "units": "1"},
+        {"invoice_id": INVOICE, "line_id": owed["lines"][1]["id"], "units": "1"},
+    ]
+    assert host.args("filament_spool_bind_tag") == [
+        {
+            "spool_id": "s-owed-c1",
+            "tray_uuid": read["tray_uid"],
+            "kind": "bambu_mifare",
+            "tag_uid": read["tag_uid"],
+        }
+    ]
+    assert host.prompts[-1][0] == "Receive the owed units of invoice BBLUS0000FIXTURE4"
+    assert host.people_only == [True] * 4
+    assert out["owed"] == [{"position": 1, "owed_units": "1"}]
+
+
+def test_import_mode_is_unchanged() -> None:
+    """With `receive` off the run is the import: no phone, scan or bind, and its result has
+    no receive field."""
+    host = _Host([COLOUR, TAKE, GIFT, {"confirm": True}])
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    for name in (
+        "device_list",
+        "receive_scan_start",
+        "receive_scan_get",
+        "filament_spool_bind_tag",
+    ):
+        assert name not in host.names()
+    assert set(out) == {
+        "outcome",
+        "invoice_id",
+        "reason",
+        "existing_invoice_id",
+        "run_id",
+        "session_id",
+        "lines",
+    }
