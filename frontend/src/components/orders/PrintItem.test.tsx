@@ -50,6 +50,25 @@ function setQuotedFixes(fixes: string[] | null) {
   }
 }
 
+/** The accepted quote of `ITEM_APPROVED`, its print setup recorded with `by object`. */
+function setQuotedSequence() {
+  for (const quote of state.quotes) {
+    if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+      Object.assign(quote, {
+        choices: {
+          printer_id: null,
+          printer: null,
+          path: null,
+          choices: { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null },
+          prime_tower: null,
+          supports: null,
+          print_sequence: 'by object',
+        },
+      })
+    }
+  }
+}
+
 // #4719 — an approved item of an accepted order prints from its accepted quote: the print
 // dialog in its item mode posts the item's print, and the item is queued.
 describe('PrintItem', () => {
@@ -400,12 +419,41 @@ describe('PrintItem', () => {
     await within(dialog).findByTestId('filament-slot-1')
     await new Promise((resolve) => setTimeout(resolve, 500))
     expect(run).toBeDisabled()
+    // #9762: and says why.
+    expect(within(dialog).getByTestId('print-footer-status')).toHaveTextContent("Loading the accepted quote's setup…")
 
     answer()
     await waitFor(() => expect(run).toBeEnabled())
+    expect(within(dialog).queryByText("Loading the accepted quote's setup…")).toBeNull()
     await user.click(run)
     await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
     expect(printed.mock.calls[0]![2]).toMatchObject({ print_sequence: 'by object', prime_tower: { enabled: true } })
+  })
+
+  // #9762 — a failed read the seed waits for never leaves Print held with no reason.
+  it("seeds the quote's setup when the project list cannot be read", async () => {
+    setQuotedSequence()
+    vi.spyOn(api, 'getProjects').mockRejectedValue(new ApiError(503, 'Projects are down.'))
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    const run = within(dialog).getByTestId('run-item-print')
+    await waitFor(() => expect(run).toBeEnabled())
+    await user.click(run)
+    await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
+    expect(printed.mock.calls[0]![2]).toMatchObject({ print_sequence: 'by object' })
+  })
+
+  it("says the dialog's read failed, not that the quote's setup is loading", async () => {
+    setQuotedSequence()
+    vi.spyOn(api, 'getChoices').mockRejectedValue(new ApiError(503, 'Bambuddy is down.'))
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Bambuddy is down.')
+    expect(within(dialog).getByTestId('run-item-print')).toBeDisabled()
+    expect(within(dialog).queryByText("Loading the accepted quote's setup…")).toBeNull()
   })
 
   // #5761 review — a quote with a setup but no spools seeds no plan: the dialog's own picks
