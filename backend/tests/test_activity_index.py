@@ -183,6 +183,38 @@ async def test_a_row_keeps_the_trace_of_its_first_write(
 
 
 @pytest.mark.requires_postgres
+async def test_the_first_write_keeps_its_trace_even_when_it_is_not_the_submit(
+    pg_pool: PgPool, spans: InMemorySpanExporter
+) -> None:
+    """#9661: the first writer's trace wins, whoever it is. A background pass that writes
+    the row before the submit does keeps its trace; the submit's later write and a
+    restore leave it."""
+    index = ActivityIndex(pg_pool, events=None)
+    with span("background pass"), pg_pool.connection() as conn:
+        first = current_traceparent()
+        assert first is not None
+        index.upsert_in(conn, row(id="operation:o4", source="operations", source_id="o4"))
+    with span("submit"), pg_pool.connection() as conn:
+        submitted = current_traceparent()
+        assert submitted is not None and submitted != first
+        index.upsert_in(conn, row(id="operation:o4", source="operations", source_id="o4"))
+    with span("sweep"), pg_pool.connection() as conn:
+        index.upsert_in(
+            conn,
+            row(
+                id="operation:o4",
+                source="operations",
+                source_id="o4",
+                created_at=datetime.now(UTC),
+            ),
+            restore=True,
+        )
+
+    got = await index.get("operation:o4")
+    assert got is not None and got.traceparent == first
+
+
+@pytest.mark.requires_postgres
 async def test_a_row_without_a_span_or_a_source_trace_has_none(pg_pool: PgPool) -> None:
     index = ActivityIndex(pg_pool, events=None)
     with pg_pool.connection() as conn:

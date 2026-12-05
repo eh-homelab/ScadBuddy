@@ -131,6 +131,11 @@ describe('shiftRange and zoomOut', () => {
     expect(shiftRange(r, 1, now)).toEqual({ from: at(10).toISOString(), to: 'now' })
   })
 
+  it('moves a range in the future earlier by its width, with no cap at now (#9801)', () => {
+    const future = { from: at(14).toISOString(), to: at(15).toISOString() }
+    expect(shiftRange(future, -1, now)).toEqual({ from: at(13).toISOString(), to: at(14).toISOString() })
+  })
+
   it('leaves an unresolved range alone', () => {
     const bad = { from: 'x', to: 'now' }
     expect(shiftRange(bad, -1, now)).toEqual(bad)
