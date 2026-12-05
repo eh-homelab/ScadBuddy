@@ -85,7 +85,7 @@ async function answerTask(taskId, field) {
       method: 'POST',
       credentials: 'include',
       redirect: 'error',
-      headers: { 'content-type': 'application/json', 'idempotency-key': key },
+      headers: { 'content-type': 'application/json', 'idempotency-key': key, 'x-scadbuddy-request': '1' },
       body: JSON.stringify({ answer: { [field]: true } }),
     })
   for (let attempt = 0; attempt < 2; attempt++) {

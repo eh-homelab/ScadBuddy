@@ -72,7 +72,7 @@ describe('the push service worker and a flow task', () => {
       method: 'POST',
       credentials: 'include',
       redirect: 'error',
-      headers: { 'content-type': 'application/json', 'idempotency-key': 'uuid-1' },
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'uuid-1', 'x-scadbuddy-request': '1' },
       body: JSON.stringify({ answer: { cleared: true } }),
     })
     expect(sw.opened).toEqual([])
