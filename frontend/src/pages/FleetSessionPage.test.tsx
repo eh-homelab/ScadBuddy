@@ -1,12 +1,12 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { resetRealtime } from '../lib/realtime'
 import { FLEET_SESSION_ID, addFleetSessionEdit, appendFleetSessionEvents, growFleetSessionFile, setPendingChunks } from '../mocks/features/fleetSession'
 import { notAPerson, putInTmux, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
-import { FleetSessionPage } from './FleetSessionPage'
+import { FleetSessionPage, TOUCHES_RECOUNT_MS } from './FleetSessionPage'
 
 afterEach(() => resetRealtime())
 
@@ -78,13 +78,53 @@ it('lists what the session touched, the references it named and where it ran, an
   expect(screen.getByLabelText('On newoldboy')).toHaveTextContent('feat/9414-fleet-session-page')
 })
 
+/**
+ * The page on a fake clock for its timeouts, so a test moves past `TOUCHES_RECOUNT_MS` itself
+ * (`recountUntil`) and never waits it out. The clock also moves with real time
+ * (`shouldAdvanceTime`), because Testing Library's waits and user-event's delays run on it too;
+ * a recount that real time fires first leads to the same answer.
+ */
+function openOnFakeClock() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  return renderPage(<FleetSessionPage />, {
+    route: `/fleet/sessions/${FLEET_SESSION_ID}`,
+    path: '/fleet/sessions/:id',
+    userEventOptions: {
+      advanceTimers: (ms) => {
+        vi.advanceTimersByTime(ms)
+      },
+    },
+  })
+}
+
+/**
+ * Moves the fake clock past `TOUCHES_RECOUNT_MS`, again and again, until `check` passes: each move
+ * fires the recount the page set after its last answer. `vi.waitFor` waits on real timers, and its
+ * tries stay under the realtime client's idle close (`IDLE_MS`), so no reconnect reads for the page.
+ */
+const recountUntil = (check: () => void) =>
+  vi.waitFor(
+    async () => {
+      await act(() => vi.advanceTimersByTimeAsync(TOUCHES_RECOUNT_MS))
+      check()
+    },
+    { timeout: 5_000, interval: 200 },
+  )
+
+const touchedRows = () => within(screen.getByRole('list', { name: 'Touched files' })).getAllByRole('listitem')
+
 it('reads the touches again while core still counts the stored chunks', async () => {
   setPendingChunks(3)
-  const { user } = open()
+  const { user } = openOnFakeClock()
   await user.click(await screen.findByRole('tab', { name: 'Touched' }))
   expect(await screen.findByText(/Still counting/)).toBeInTheDocument()
-  await waitFor(() => expect(within(screen.getByRole('list', { name: 'Touched files' })).getAllByRole('listitem')).toHaveLength(3), { timeout: 6000 })
-  expect(screen.queryByText(/Still counting/)).not.toBeInTheDocument()
+  await recountUntil(() => {
+    expect(touchedRows()).toHaveLength(3)
+    expect(screen.queryByText(/Still counting/)).not.toBeInTheDocument()
+  })
 })
 
 it('lists the side files and shows a text file as text and a picture as a picture', async () => {
@@ -234,7 +274,7 @@ it('reads an open row’s changes again when the session edits the file again (#
 
 it('reads the touches again after a failed re-read while core still counts (#9451)', async () => {
   // The first read and the subscription's resync answer chunks still to count; the third read, the
-  // recount timer's, fails; only a timer set by that failure reads the full list.
+  // recount's, fails; only a recount set by that failure reads the full list.
   setPendingChunks(2)
   let reads = 0
   server.use(
@@ -243,11 +283,12 @@ it('reads the touches again after a failed re-read while core still counts (#945
       return reads === 3 ? HttpResponse.json({ status: 503, detail: 'busy' }, { status: 503, headers: { 'Content-Type': 'application/problem+json' } }) : undefined
     }),
   )
-  const { user } = open()
+  const { user } = openOnFakeClock()
   await user.click(await screen.findByRole('tab', { name: 'Touched' }))
   expect(await screen.findByText(/Still counting/)).toBeInTheDocument()
-  await waitFor(() => expect(within(screen.getByRole('list', { name: 'Touched files' })).getAllByRole('listitem')).toHaveLength(3), { timeout: 8000 })
-  expect(reads).toBeGreaterThanOrEqual(3)
+  await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(2))
+  await recountUntil(() => expect(touchedRows()).toHaveLength(3))
+  expect(reads).toBeGreaterThanOrEqual(4)
 })
 
 it('keeps the Messages tab’s state while another tab is shown (#9451)', async () => {
