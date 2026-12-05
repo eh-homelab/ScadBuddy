@@ -305,11 +305,13 @@ func (c *continueRoute) start(ctx context.Context, in ContinueInput) (any, error
 		request["text"] = in.Text
 	} else {
 		request["text"] = PersonContinueText
+		request["default_text"] = true
 	}
 	requestJSON, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
+	c.closeStale(ctx)
 	// The row's run id is a placeholder until the start answers the real one: the workflow may
 	// finish the row first, by its id.
 	if err := c.pool.QueryRow(ctx, `INSERT INTO ai_operations (id, kind, subject, operation_key,
@@ -359,23 +361,58 @@ func (c *continueRoute) unstarted(ctx context.Context, op string, cause error) {
 			_, err := tx.Exec(bg, `DELETE FROM ai_operations WHERE id = $1`, op)
 			return err
 		}
-		return finishOperation(bg, tx, op, nil, "the continue could not be started")
+		return finishOperation(bg, tx, op, nil, continueUnstarted)
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "a continue's record was not closed", "operation", op, "error", err)
 	}
 }
 
+// continueUnstarted is the failure of a continue whose start failed. A start that failed late
+// (a deadline on ExecuteWorkflow) may still have started the run, so the run's own finish
+// replaces it.
+const continueUnstarted = "the continue could not be started"
+
+// closeStale finishes failed every continue record that still waits for its start's run id
+// after continueRunTimeout: core stopped between the record and the start, so no run finishes
+// it. A failure is logged; the continue goes on.
+func (c *continueRoute) closeStale(ctx context.Context) {
+	bg := context.WithoutCancel(ctx)
+	err := pgx.BeginFunc(bg, c.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(bg, `SELECT id FROM ai_operations WHERE kind = $1 AND status = 'running'
+			AND workflow_run_id LIKE 'pending:%' AND created_at < now() - $2::interval
+			ORDER BY created_at FOR UPDATE SKIP LOCKED`, ContinueOperationKind, continueRunTimeout)
+		if err != nil {
+			return err
+		}
+		stale, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, op := range stale {
+			if err := finishOperation(bg, tx, op, nil, continueUnstarted); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "stale continue records were not closed", "error", err)
+	}
+}
+
 // finishOperation finishes the running ai_operations row op: succeeded with {"told": told}, or
-// failed with {"message": failure} when failure is set, and mirrors it into Activity.
+// failed with {"message": failure} when failure is set, and mirrors it into Activity. A success
+// also replaces a continueUnstarted failure: that run started after all.
 func finishOperation(ctx context.Context, tx pgx.Tx, op string, told *int, failure string) error {
 	var err error
 	if failure != "" {
 		_, err = tx.Exec(ctx, `UPDATE ai_operations SET status = 'failed', finished_at = now(),
 			error = jsonb_build_object('message', $2::text) WHERE id = $1 AND status = 'running'`, op, failure)
 	} else {
-		_, err = tx.Exec(ctx, `UPDATE ai_operations SET status = 'succeeded', finished_at = now(),
-			result = jsonb_build_object('told', $2::int) WHERE id = $1 AND status = 'running'`, op, *told)
+		_, err = tx.Exec(ctx, `UPDATE ai_operations SET status = 'succeeded', finished_at = now(), error = NULL,
+			result = jsonb_build_object('told', $2::int) WHERE id = $1
+			AND (status = 'running' OR (status = 'failed' AND error->>'message' = $3))`, op, *told, continueUnstarted)
 	}
 	if err != nil {
 		return err
@@ -415,7 +452,10 @@ func ContinueRun(ctx workflow.Context, in ContinueInput) (int, error) {
 		// A run started with a record finishes it failed; a run started before records has none,
 		// so its history gains no command.
 		if in.OperationID != "" {
-			_ = workflow.ExecuteActivity(actx, ContinueFailedActivity, in).Get(ctx, nil)
+			if ferr := workflow.ExecuteActivity(actx, ContinueFailedActivity, in).Get(ctx, nil); ferr != nil {
+				workflow.GetLogger(ctx).Error("a failed continue's record was not finished",
+					"operation", in.OperationID, "error", ferr)
+			}
 		}
 		return 0, err
 	}

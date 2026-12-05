@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -21,18 +23,34 @@ import (
 const continueTargetPath = fleetBase + "/continue"
 
 // fakeContinues is the route's starter: Tell at once, with a fresh run id, and a target that
-// told a session held for a minute.
+// told a session held for a minute. With fail set, a start keeps its input in unanswered and
+// answers fail, as a start whose run began but whose answer was lost; with entered set, a start
+// closes it and waits until its request is cancelled.
 type fakeContinues struct {
-	mu      sync.Mutex
-	c       *fleet.Continues
-	held    map[string]time.Time
-	started []string
+	mu         sync.Mutex
+	c          *fleet.Continues
+	held       map[string]time.Time
+	started    []string
+	fail       error
+	unanswered []fleet.ContinueInput
+	entered    chan struct{}
 }
 
 func (f *fakeContinues) Start(ctx context.Context, in fleet.ContinueInput) (string, string, error) {
 	target := in.Target
 	f.mu.Lock()
+	if f.entered != nil {
+		close(f.entered)
+		f.entered = nil
+		f.mu.Unlock()
+		<-ctx.Done()
+		return "", "", ctx.Err()
+	}
 	defer f.mu.Unlock()
+	if f.fail != nil {
+		f.unanswered = append(f.unanswered, in)
+		return "", "", f.fail
+	}
 	if until, ok := f.held[target]; ok && time.Now().Before(until) {
 		return "", "", &fleet.ContinueRunning{RetryAt: until}
 	}
@@ -289,7 +307,7 @@ func TestAPersonsOwnTextIsToldAndRecorded(t *testing.T) {
 	expect(t, msgs[0]["text"], "Pull main, then go on.")
 
 	expect(t, l.text(`SELECT principal || ' ' || status || ' ' || subject || ' ' || (request->>'text') || ' ' ||
-		(request ? 'seen_since')::text || ' ' || (result->>'told') || ' ' || (workflow_run_id NOT LIKE 'pending:%')::text
+		(request ? 'seen_since' AND NOT request ? 'default_text')::text || ' ' || (result->>'told') || ' ' || (workflow_run_id NOT LIKE 'pending:%')::text
 		FROM ai_operations WHERE kind = 'fleet_continue'`), alice+" succeeded session:"+s+" Pull main, then go on. true 1 true")
 	expect(t, l.text(`SELECT kind || ' ' || status || ' ' || principal || ' ' || (detail->'request'->>'text')
 		FROM activity WHERE kind = 'agent.fleet_continue'`), "agent.fleet_continue succeeded "+alice+" Pull main, then go on.")
@@ -316,8 +334,8 @@ func TestEveryContinueIsRecorded(t *testing.T) {
 	l.continueTarget(object("all", true), 200)
 	l.continueTarget(object("all", true), 429)
 	expect(t, l.count(`SELECT count(*) FROM ai_operations WHERE kind = 'fleet_continue'`), 1)
-	expect(t, l.text(`SELECT principal || ' ' || (request->>'text') FROM ai_operations WHERE kind = 'fleet_continue'`),
-		"service:fleet The Claude login may have changed. Continue the task you were doing.")
+	expect(t, l.text(`SELECT principal || ' ' || (request->>'default_text') || ' ' || (request->>'text') FROM ai_operations
+		WHERE kind = 'fleet_continue'`), "service:fleet true The Claude login may have changed. Continue the task you were doing.")
 	expect(t, l.count(`SELECT count(*) FROM activity WHERE kind = 'agent.fleet_continue'`), 1)
 	expect(t, l.text(`SELECT principal_kind || ' | ' || principal_id || ' | ' || principal_label FROM ai_audit
 		WHERE action = 'fleet.continue-person'`), "service | fleet | fleet chat server")
@@ -335,4 +353,78 @@ func TestAPersonsContinueWithNoTemporalIs503(t *testing.T) {
 	expect(t, l.continueTarget(object("all", true), 503).body["reason"], "continue-unavailable")
 	msgs, _ := l.inboxOf(s)
 	expect(t, len(msgs), 0)
+}
+
+// A start that failed late may still have started its run: the record is failed at once, and the
+// run's own finish replaces that failure with how many it told.
+func TestARunFinishesTheRecordOfAStartThatFailedLate(t *testing.T) {
+	l, f := newContinueLogins(t)
+	s := uuid()
+	l.liveOn(s)
+	f.fail = errors.New("the start's deadline passed")
+	if got := l.do("POST", personContinuePath, object("session_id", s), personCookie(l.cookie)); got.status < 500 {
+		t.Fatalf("a failed start answered %d %s", got.status, got.raw)
+	}
+	expect(t, l.text(`SELECT status || ' ' || (error->>'message') FROM ai_operations WHERE kind = 'fleet_continue'`),
+		"failed the continue could not be started")
+
+	expect(t, len(f.unanswered), 1)
+	if _, err := f.c.Tell(context.Background(), f.unanswered[0], uuid()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, l.text(`SELECT status || ' ' || (result->>'told') || ' ' || (error IS NULL)::text
+		FROM ai_operations WHERE kind = 'fleet_continue'`), "succeeded 1 true")
+	expect(t, l.text(`SELECT status FROM activity WHERE kind = 'agent.fleet_continue'`), "succeeded")
+}
+
+// A continue whose request is cancelled while its start waits still closes its record: the
+// record's writes do not use the cancelled context.
+func TestACancelledContinueClosesItsRecord(t *testing.T) {
+	l, f := newContinueLogins(t)
+	s := uuid()
+	l.liveOn(s)
+	entered := make(chan struct{})
+	f.entered = entered
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", l.url+personContinuePath, strings.NewReader(object("all", true)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	personCookie(l.cookie)(req)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if res, err := http.DefaultClient.Do(req); err == nil {
+			res.Body.Close()
+		}
+	}()
+	<-entered
+	cancel()
+	<-done
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if l.count(`SELECT count(*) FROM ai_operations WHERE kind = 'fleet_continue' AND status = 'failed'`) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the record stayed %s", l.text(`SELECT status FROM ai_operations WHERE kind = 'fleet_continue'`))
+		}
+	}
+}
+
+// A record left waiting for its start's run id past the run's timeout (core stopped between the
+// record and the start) is finished failed by the next continue.
+func TestAContinueClosesStaleRecords(t *testing.T) {
+	l, _ := newContinueLogins(t)
+	s := uuid()
+	l.liveOn(s)
+	l.sql(`INSERT INTO ai_operations (id, kind, subject, operation_key, status, request, workflow_id,
+		workflow_run_id, principal, created_at) VALUES ('stale-1', 'fleet_continue', 'all', '', 'running', '{}',
+		'fleet-continue-all', 'pending:stale-1', 'service:fleet', now() - interval '1 hour'),
+		('fresh-1', 'fleet_continue', 'all', '', 'running', '{}', 'fleet-continue-all', 'pending:fresh-1',
+		'service:fleet', now())`)
+	l.continueTarget(object("session_id", s), 200)
+	expect(t, l.text(`SELECT string_agg(id || ' ' || status, ', ' ORDER BY id) FROM ai_operations
+		WHERE id IN ('stale-1', 'fresh-1')`), "fresh-1 running, stale-1 failed")
 }
