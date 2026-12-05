@@ -8,6 +8,7 @@ import {
   trimSummary,
   FleetAbsentError,
   FleetContinueTimeoutError,
+  FleetContinueUnservedError,
   FleetContinueTooSoonError,
   FleetReadError,
   FleetSignInError,
@@ -69,9 +70,9 @@ describe('continueFleet', () => {
     expect((error as Error).message).toBe('no fleet session has that id')
   })
 
-  it('takes a JSON 404 with no target reason (Python, when core serves no fleet area) as the fleet being absent', async () => {
+  it('takes a JSON 404 with no target reason (Python, when core serves no fleet area) as a continue this server does not send', async () => {
     answer(() => HttpResponse.json({ detail: 'Not Found' }, { status: 404 }))
-    await expect(continueFleet({ all: true })).rejects.toBeInstanceOf(FleetAbsentError)
+    await expect(continueFleet({ all: true })).rejects.toBeInstanceOf(FleetContinueUnservedError)
   })
 
   it.each([404, 405])('takes a non-JSON %i as the fleet being absent', async (status) => {

@@ -527,6 +527,16 @@ it('says when the fleet no longer knows the target', async () => {
   expect(await within(dialog).findByRole('alert')).toHaveTextContent('The fleet no longer knows this machine. Refresh to see the fleet as it is now.')
 })
 
+it('says when this server does not send continues', async () => {
+  server.use(http.post('/api/v1/fleet/continue', () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: `Continue the sessions on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('alertdialog')
+  await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('This server does not send continues yet (core serves no fleet area), so nothing was sent.')
+})
+
 it('offers no continue where the fleet is absent', async () => {
   setFleetAbsent()
   renderPage(<FleetPage />)

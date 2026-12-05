@@ -240,6 +240,14 @@ export class FleetContinueTimeoutError extends Error {
   }
 }
 
+/** A continue's JSON 404 with no target reason: Python answered, as core serves no area `fleet`. */
+export class FleetContinueUnservedError extends Error {
+  constructor() {
+    super('This server does not send continues yet (core serves no fleet area).')
+    this.name = 'FleetContinueUnservedError'
+  }
+}
+
 /**
  * Core's `POST /api/v1/fleet/continue` ({@link CONTINUE_PATH}, `tools/go/core/internal/fleet/
  * continue_target.go` `ContinuePublic`): core starts telling the target's live sessions its
@@ -248,8 +256,8 @@ export class FleetContinueTimeoutError extends Error {
  * `seen_since` and `text` only. `sessions` 0 is an answer: no session of the target was live.
  * The refusals are {@link FleetContinueTooSoonError} (once a minute per target),
  * {@link FleetUnknownTargetError} (core's JSON 404 `unknown-machine` or `unknown-session`), and
- * {@link FleetAbsentError} where the host does not route the path, as for the reads, or core
- * serves no area `fleet` (any other 404); no answer in {@link CONTINUE_TIMEOUT_MS} is a
+ * {@link FleetAbsentError} where the host does not route the path, as for the reads, and
+ * {@link FleetContinueUnservedError} where core serves no area `fleet` (any other JSON 404); no answer in {@link CONTINUE_TIMEOUT_MS} is a
  * {@link FleetContinueTimeoutError}; anything else is a {@link FleetReadError}.
  */
 export async function continueFleet(target: ContinueTarget, { seenSince, text, signal }: ContinueOptions = {}): Promise<ContinueStarted> {
@@ -275,9 +283,9 @@ export async function continueFleet(target: ContinueTarget, { seenSince, text, s
   }
   if (response.status === 404) {
     // Core's 404 names the target's reason. Any other JSON 404 is Python's: core serves no
-    // area `fleet`, so the route is absent.
+    // area `fleet`.
     const reason = field(body, 'reason')
-    if (reason === undefined || !UNKNOWN_TARGET_REASONS.has(reason)) throw new FleetAbsentError()
+    if (reason === undefined || !UNKNOWN_TARGET_REASONS.has(reason)) throw new FleetContinueUnservedError()
     throw new FleetUnknownTargetError(field(body, 'detail') ?? 'no machine or session has that id')
   }
   if (!response.ok) throw new FleetReadError(response.status, field(body, 'detail') ?? `HTTP ${response.status}`)

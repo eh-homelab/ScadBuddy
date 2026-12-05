@@ -366,6 +366,30 @@ func TestTheTextExpiryActivityClearsOnlyAnExpiredText(t *testing.T) {
 	expect(t, row(), before)
 }
 
+// A sweep of stuck continue records that fails does not hold an expired text back.
+func TestTheTextExpiryActivityClearsWhenTheContinueSweepFails(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	old := l.sendText(l.cookie, s, "old").body["id"].(string)
+	l.sql(`UPDATE fleet_machine_commands SET requested_at = now() - interval '6 minutes' WHERE id = $1::uuid`, old)
+	l.sql(`INSERT INTO ai_operations (id, kind, subject, operation_key, status, request, workflow_id,
+		workflow_run_id, principal, created_at) VALUES ('stuck-1', 'fleet_continue', 'all', '', 'running', '{}',
+		'fleet-continue-all', 'run-stuck', 'service:fleet', now() - interval '1 hour')`)
+	l.sql(`CREATE FUNCTION refuse_sweep() RETURNS trigger LANGUAGE plpgsql AS
+		$$BEGIN RAISE EXCEPTION 'the sweep is refused'; END$$`)
+	l.sql(`CREATE TRIGGER refuse_sweep BEFORE UPDATE ON ai_operations FOR EACH ROW EXECUTE FUNCTION refuse_sweep()`)
+
+	cleared, err := (&fleet.TextExpiry{Pool: l.pool}).Activity(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, cleared, int64(1))
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE id = $1::uuid AND text IS NULL`, old), 1)
+	expect(t, l.text(`SELECT status FROM ai_operations WHERE id = 'stuck-1'`), "running")
+}
+
 func TestAMachineHoldsABoundedQueue(t *testing.T) {
 	l := newLogins(t)
 	l.settingOn("fleet_tmux_send")

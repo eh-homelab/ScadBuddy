@@ -345,7 +345,7 @@ same way, `vite.config.ts`).
   pages read, `components/fleet/fleetView.ts` `mergeRotations`). The LAN host routes `/fleet/api/`
   to the fleet server (eh-homelab/clusters#4657); any other host serves it only when core has
   `SCADBUDDY_CORE_FLEET_URL` set (`tools/go/core/fleet_proxy.go`), which needs every request to
-  carry `X-ScadBuddy-Request: 1` (`api/fleet.ts` sends it). A non-JSON 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError` (a JSON 404 is the fleet server's own and shows its `detail`; a continue's JSON 404 is core's only with the reason `unknown-machine` or `unknown-session`, else Python's, which is `FleetAbsentError` too), which shows
+  carry `X-ScadBuddy-Request: 1` (`api/fleet.ts` sends it). A non-JSON 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError` (a JSON 404 is the fleet server's own and shows its `detail`; a continue's JSON 404 is core's only with the reason `unknown-machine` or `unknown-session`, else Python's, which is `FleetContinueUnservedError`: core serves no fleet area, and the dialog says this server does not send continues yet), which shows
   "The fleet is reachable on the LAN host only" with a link to the host's `internal` sibling
   (`lanFleetUrl`); a 404 on rotations alone says the server lists none yet. A 403 `not_a_person` or
   401 `signed_out` is `FleetSignInError` (#9430), which shows "Sign in to see the fleet". Machines are derived from

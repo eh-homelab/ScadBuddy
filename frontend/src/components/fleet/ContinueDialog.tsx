@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import {
   FleetAbsentError,
+  FleetContinueUnservedError,
   FleetContinueTimeoutError,
   FleetContinueTooSoonError,
   FleetUnknownTargetError,
@@ -86,6 +87,7 @@ function failure(ask: ContinueAsk, cause: unknown): { message: string; retry: bo
   }
   if (cause instanceof FleetUnknownTargetError) return { message: `The fleet no longer knows this ${ask.kind ?? 'target'}. Refresh to see the fleet as it is now.`, retry: false }
   if (cause instanceof FleetAbsentError) return { message: 'The fleet is not served on this host, so nothing was sent.', retry: false }
+  if (cause instanceof FleetContinueUnservedError) return { message: 'This server does not send continues yet (core serves no fleet area), so nothing was sent.', retry: false }
   return { message: `Could not send the message: ${cause instanceof Error ? cause.message : String(cause)}`, retry: true }
 }
 
