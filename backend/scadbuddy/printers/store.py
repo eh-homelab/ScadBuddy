@@ -429,6 +429,9 @@ def _repoint_settings(conn: Connection[DictRow], merged: str, into: str, by: Act
         " END, updated_at = now() WHERE name = ANY(%(names)s) AND value ? %(merged)s",
         {"into": into, "merged": merged, "names": list(PRINTER_KEYED_SETTINGS)},
     )
+    # A merge dates the row now (#9924): a batch step saved before it may name the merged
+    # row, and Queue all writing that step's choices over this row would put the gone id
+    # back (`_put_choices` `older_than`).
     conn.execute(
         "UPDATE model_print_choices"
         " SET choices = jsonb_set(choices, '{printer}', to_jsonb(%s::text)), updated_at = now()"
@@ -490,9 +493,10 @@ def _forget_settings(conn: Connection[DictRow], printer_id: str) -> None:
         (printer_id, [*PRINTER_KEYED_SETTINGS, *PRINTER_LISTED_SETTINGS], printer_id),
     )
     # A subject's remembered printer goes too (#6106): the dialog does not offer a gone
-    # printer.
+    # printer. `updated_at` stays: it dates a person's choice, and a removal is none, so
+    # a batch step saved before it still writes its choices at Queue all (#9924).
     conn.execute(
-        "UPDATE model_print_choices SET choices = choices - 'printer', updated_at = now()"
+        "UPDATE model_print_choices SET choices = choices - 'printer'"
         " WHERE choices ->> 'printer' = %s",
         (printer_id,),
     )

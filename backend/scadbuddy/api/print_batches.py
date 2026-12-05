@@ -321,7 +321,22 @@ async def post_batch_queue(
             exc_info=True,
         )
         raise
-    await batches.settle_queue(batch_id, claim)
+    try:
+        await batches.settle_queue(batch_id, claim)
+    except Exception:
+        # Temporal took the start, so Queue all runs. The claim stays unanswered, so a
+        # delete refuses until `QUEUE_UNSURE` has passed, and after that while Temporal
+        # says the workflow runs (`queue_state`). The batch is the one read before the
+        # claim: the database has just failed a write (#9924).
+        logger.warning(
+            "batch %s: Queue all started, but its claim %s was not settled; a delete"
+            " refuses the batch for %s",
+            batch_id,
+            claim,
+            QUEUE_UNSURE,
+            exc_info=True,
+        )
+        return batch.model_copy(update={"queueing": True})
     started = await _batch(batches, batch_id)
     return started.model_copy(update={"queueing": True})
 
@@ -423,9 +438,16 @@ async def _remember(deps: QueueDeps, batch_id: str, item: BatchItem) -> None:
     try:
         chosen_at = await deps.batches.chosen_at(batch_id, item.position)
         if item.remember is not None:
+            remember = item.remember
+            if remember.printer is not None:
+                held = await asyncio.to_thread(deps.printers.store.get, remember.printer)
+                if held is None:
+                    # A removed printer leaves every remembered choice (#6106), so a step
+                    # saved before the removal keeps its other choices only (#9924).
+                    remember = remember.model_copy(update={"printer": None, "printer_id": None})
             chosen = await choices_file(item.library_file_id, deps.uploads, deps.store)
             await asyncio.to_thread(
-                deps.store.set_library_choices, chosen, item.remember, older_than=chosen_at
+                deps.store.set_library_choices, chosen, remember, older_than=chosen_at
             )
         request = item.request
         if request is None or not request.choices.bed_type:
