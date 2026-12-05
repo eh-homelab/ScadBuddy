@@ -7,9 +7,7 @@ import (
 	"time"
 
 	"go.temporal.io/sdk/activity"
-	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
-	"go.temporal.io/sdk/workflow"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
@@ -236,8 +234,8 @@ func TestTheRetentionStopsAtASessionThatTurnsLive(t *testing.T) {
 	expect(t, len(f.swept()), 0)
 }
 
-// A sweep heartbeats after each blob, so a session of many blobs, each slow to delete, outlives
-// a heartbeat timeout shorter than the whole session's delete (#9751).
+// A sweep heartbeats after each blob, with the blobs deleted so far, and again after the
+// session, so a session of many chunks outlives no heartbeat timeout (#9751).
 func TestTheRetentionHeartbeatsEachBlob(t *testing.T) {
 	f := newFilesAPI(t)
 	old := f.sessionWith(t, false, 40*24*time.Hour, "old")
@@ -249,30 +247,16 @@ func TestTheRetentionHeartbeatsEachBlob(t *testing.T) {
 	f.session = kept
 	f.sql(`UPDATE store_blobs SET created_at = now() - interval '40 days' WHERE key LIKE 'fleet/sessions/' || $1 || '/%'`, old)
 	f.sql(`UPDATE fleet_session_files SET updated_at = now() - interval '40 days' WHERE session_id = $1`, old)
-	// 12 blobs of 300 ms each take 3.6 s; the heartbeat timeout is 2 s.
-	slow := &hookedBlobs{Blobs: f.blobs, after: func(int) { time.Sleep(300 * time.Millisecond) }}
-	r := &fleet.Retention{Pool: f.pool, Blobs: slow}
 
-	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
-	env.RegisterActivityWithOptions(r.Activity, activity.RegisterOptions{Name: fleet.RetentionActivity})
-	env.RegisterWorkflowWithOptions(func(ctx workflow.Context) (fleet.Swept, error) {
-		ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-			StartToCloseTimeout: time.Minute,
-			HeartbeatTimeout:    2 * time.Second,
-			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
-		})
-		var got fleet.Swept
-		err := workflow.ExecuteActivity(ctx, fleet.RetentionActivity).Get(ctx, &got)
-		return got, err
-	}, workflow.RegisterOptions{Name: "shortHeartbeatRetention"})
-	env.ExecuteWorkflow("shortHeartbeatRetention")
-	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
-		t.Fatal(env.GetWorkflowError())
-	}
-	var got fleet.Swept
-	if err := env.GetWorkflowResult(&got); err != nil {
+	var beats []int64
+	r := &fleet.Retention{Pool: f.pool, Blobs: f.blobs, Heartbeat: func(_ context.Context, progress fleet.Swept) {
+		beats = append(beats, progress.Blobs)
+	}}
+	got, err := r.Sweep(context.Background())
+	if err != nil {
 		t.Fatal(err)
 	}
 	expect(t, got.Sessions, int64(1))
 	expect(t, got.Blobs, int64(12))
+	expect(t, fmt.Sprint(beats), "[1 2 3 4 5 6 7 8 9 10 11 12 12]")
 }

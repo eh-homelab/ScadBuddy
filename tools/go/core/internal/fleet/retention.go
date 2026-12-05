@@ -157,6 +157,9 @@ type Retention struct {
 	Now func() time.Time
 	// Budget is how long one sweep deletes; 0 is retentionBudget.
 	Budget time.Duration
+	// Heartbeat records the sweep's progress after each blob and each session; nil records
+	// it as the activity's heartbeat when the sweep runs as one.
+	Heartbeat func(ctx context.Context, progress Swept)
 
 	metrics atomic.Pointer[retentionMetrics]
 }
@@ -223,6 +226,14 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 		budget = retentionBudget
 	}
 	stop := now().Add(budget)
+	heartbeat := r.Heartbeat
+	if heartbeat == nil {
+		heartbeat = func(ctx context.Context, progress Swept) {
+			if activity.IsActivity(ctx) {
+				activity.RecordHeartbeat(ctx, progress)
+			}
+		}
+	}
 	ready, err := SweptTableReady(ctx, r.Pool)
 	if err != nil || !ready {
 		if err == nil {
@@ -287,13 +298,11 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 				return out, err
 			}
 			beat := func(bytes, blobs int64) {
-				if activity.IsActivity(ctx) {
-					so := out
-					so.Bytes += bytes
-					so.Blobs += blobs
-					so.FleetBytes -= bytes
-					activity.RecordHeartbeat(ctx, so)
-				}
+				so := out
+				so.Bytes += bytes
+				so.Blobs += blobs
+				so.FleetBytes -= bytes
+				heartbeat(ctx, so)
 			}
 			bytes, blobs, deleted, err := r.deleteSession(ctx, s.id, keys[s.id], beat)
 			if err != nil {
@@ -305,9 +314,7 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 			if deleted {
 				out.Sessions++
 			}
-			if activity.IsActivity(ctx) {
-				activity.RecordHeartbeat(ctx, out)
-			}
+			heartbeat(ctx, out)
 		}
 	}
 	return out, nil
