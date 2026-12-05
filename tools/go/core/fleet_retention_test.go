@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
 )
 
@@ -180,4 +184,95 @@ func TestTheRetentionActivityAndTheSweptRoute(t *testing.T) {
 	// Another credential reads no machine's swept sessions.
 	expect(t, f.do("GET", rotatorBase+"/machines/"+machineID+"/swept-sessions", "", cookie(f.cookie)).status != 200, true)
 	expect(t, f.rotator("GET", "/machines/"+machineID+"/swept-sessions?after=nope", "").status, 422)
+}
+
+// hookedBlobs is the test's blob store, which calls after once each blob is deleted, with how
+// many it deleted so far.
+type hookedBlobs struct {
+	*blobstore.Blobs
+	after   func(n int)
+	deleted int
+}
+
+func (h *hookedBlobs) DeleteNamed(ctx context.Context, name string) (int64, bool, error) {
+	size, found, err := h.Blobs.DeleteNamed(ctx, name)
+	h.deleted++
+	h.after(h.deleted)
+	return size, found, err
+}
+
+// A session that turns live while its blobs are deleted, with an upload that commits then,
+// stops there (#9751): the blob not yet deleted, the new chunk and every upload state stay, and
+// the session is not on the swept list. The bytes deleted go on its swept row.
+func TestTheRetentionStopsAtASessionThatTurnsLive(t *testing.T) {
+	f := newFilesAPI(t)
+	ctx := context.Background()
+	old := f.sessionWith(t, false, 40*24*time.Hour, "old")
+	hooked := &hookedBlobs{Blobs: f.blobs, after: func(n int) {
+		if n != 1 {
+			return
+		}
+		f.sql(`UPDATE fleet_session_hosts SET live = true WHERE session_id = $1`, old)
+		kept := f.session
+		f.session = old
+		expect(t, f.upload("transcript.jsonl", 0, int64(len("old\n")), []byte("again\n"), "").status, 200)
+		f.session = kept
+	}}
+	got, err := (&fleet.Retention{Pool: f.pool, Blobs: hooked}).Sweep(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got.Sessions, int64(0))
+	expect(t, got.Blobs, int64(1))
+	// The file (its key sorts first) went; the first chunk and the new one stay, as do both
+	// upload states and the transcript's two chunk rows.
+	blobs, files, objects := f.left(old)
+	if blobs != 2 || files != 2 || objects != 2 {
+		t.Fatalf("blobs %d files %d objects %d", blobs, files, objects)
+	}
+	expect(t, f.count(`SELECT count(*) FROM fleet_session_file_chunks c JOIN fleet_session_files s ON s.id = c.file_id
+		WHERE s.session_id = $1`, old), 2)
+	expect(t, f.count(`SELECT bytes FROM fleet_swept_sessions WHERE session_id = $1`, old), len("old"))
+	expect(t, len(f.swept()), 0)
+}
+
+// A sweep heartbeats after each blob, so a session of many blobs, each slow to delete, outlives
+// a heartbeat timeout shorter than the whole session's delete (#9751).
+func TestTheRetentionHeartbeatsEachBlob(t *testing.T) {
+	f := newFilesAPI(t)
+	old := f.sessionWith(t, false, 40*24*time.Hour, "old")
+	kept := f.session
+	f.session = old
+	for i := range 10 {
+		expect(t, f.upload(fmt.Sprintf("uploads/more-%02d.txt", i), 0, 0, []byte("more"), "text/plain").status, 200)
+	}
+	f.session = kept
+	f.sql(`UPDATE store_blobs SET created_at = now() - interval '40 days' WHERE key LIKE 'fleet/sessions/' || $1 || '/%'`, old)
+	f.sql(`UPDATE fleet_session_files SET updated_at = now() - interval '40 days' WHERE session_id = $1`, old)
+	// 12 blobs of 300 ms each take 3.6 s; the heartbeat timeout is 2 s.
+	slow := &hookedBlobs{Blobs: f.blobs, after: func(int) { time.Sleep(300 * time.Millisecond) }}
+	r := &fleet.Retention{Pool: f.pool, Blobs: slow}
+
+	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
+	env.RegisterActivityWithOptions(r.Activity, activity.RegisterOptions{Name: fleet.RetentionActivity})
+	env.RegisterWorkflowWithOptions(func(ctx workflow.Context) (fleet.Swept, error) {
+		ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			StartToCloseTimeout: time.Minute,
+			HeartbeatTimeout:    2 * time.Second,
+			RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+		})
+		var got fleet.Swept
+		err := workflow.ExecuteActivity(ctx, fleet.RetentionActivity).Get(ctx, &got)
+		return got, err
+	}, workflow.RegisterOptions{Name: "shortHeartbeatRetention"})
+	env.ExecuteWorkflow("shortHeartbeatRetention")
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatal(env.GetWorkflowError())
+	}
+	var got fleet.Swept
+	if err := env.GetWorkflowResult(&got); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got.Sessions, int64(1))
+	expect(t, got.Blobs, int64(12))
 }

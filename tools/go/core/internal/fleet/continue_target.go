@@ -86,16 +86,23 @@ type TemporalContinues struct {
 // open is refused; the reuse policy is ALLOW_DUPLICATE, so a start after it closed runs again.
 func (s TemporalContinues) Start(ctx context.Context, in ContinueInput) (string, error) {
 	id := ContinueWorkflowID(in.Target)
-	_, err := s.Client.ExecuteWorkflow(ctx, startOptions(id, s.Queue), ContinueWorkflow, in)
-	var started *serviceerror.WorkflowExecutionAlreadyStarted
-	if !errors.As(err, &started) {
-		return id, err
+	for retried := false; ; retried = true {
+		_, err := s.Client.ExecuteWorkflow(ctx, startOptions(id, s.Queue), ContinueWorkflow, in)
+		var started *serviceerror.WorkflowExecutionAlreadyStarted
+		if !errors.As(err, &started) {
+			return id, err
+		}
+		// The run that refused the start may close before the describe, or the describe may
+		// fail: the start is then tried once more before the answer.
+		d, err := s.Client.DescribeWorkflowExecution(ctx, id, "")
+		info := d.GetWorkflowExecutionInfo()
+		if err == nil && info.GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING || retried {
+			if err != nil {
+				return "", err
+			}
+			return "", &ContinueRunning{RetryAt: info.GetStartTime().AsTime().Add(continueTargetEvery)}
+		}
 	}
-	d, err := s.Client.DescribeWorkflowExecution(ctx, id, "")
-	if err != nil {
-		return "", err
-	}
-	return "", &ContinueRunning{RetryAt: d.GetWorkflowExecutionInfo().GetStartTime().AsTime().Add(continueTargetEvery)}
 }
 
 func startOptions(id, queue string) client.StartWorkflowOptions {

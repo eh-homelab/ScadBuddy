@@ -192,7 +192,8 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// Temporal's address, core runs the devices worker and keeps its Schedule.
 	devicesArea := namesArea(areas, devices.Area)
 	// The clearing of expired tmux sends' texts (#9527) is a Temporal activity too: with the
-	// area fleet-logins and Temporal's address, core runs the fleet worker and keeps its Schedule.
+	// area fleet-logins and Temporal's address, core runs the fleet worker (as it does with the
+	// area fleet or fleet-files) and keeps its Schedule.
 	fleetLoginsArea := namesArea(areas, secrets.FleetLoginsArea)
 	// A person's continue (#9633) is a Temporal workflow per target on the fleet worker.
 	fleetArea := namesArea(areas, "fleet")
@@ -390,7 +391,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the device calls' retention does not run, " +
 			"so their uploads stay held")
 	}
-	// The fleet worker registers both of the queue's workflows whichever fleet area is named,
+	// The fleet worker registers every workflow of the queue whichever fleet area is named,
 	// so a workflow task never lands on a replica that lacks its type.
 	if (fleetLoginsArea || fleetArea || fleetFilesArea) && temporal != nil {
 		expiry := &fleet.TextExpiry{Pool: pool}
