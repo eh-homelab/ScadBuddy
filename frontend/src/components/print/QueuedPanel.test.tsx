@@ -284,6 +284,7 @@ describe('QueuedPanel · a print sent to a Bambuddy virtual printer (#9494)', ()
     handed_at: '2026-12-01T12:00:00Z',
     plate_id: 1,
     options_taken: true,
+    named_before: false,
     warnings: [],
   })
 
