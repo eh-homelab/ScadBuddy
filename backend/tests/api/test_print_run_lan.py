@@ -947,9 +947,9 @@ def test_two_passes_at_once_record_a_gone_run_stopped_once(
     announced: list[str] = []
     announce = store._announce
 
-    def counted(conn: Any, run: Any, slug: str, row: Any) -> None:
+    def counted(conn: Any, run: Any, slug: str, row: Any, before: list[Any]) -> None:
         announced.append(run.id)
-        announce(conn, run, slug, row)
+        announce(conn, run, slug, row, before)
 
     monkeypatch.setattr(store, "_announce", counted)
     # With the lock, the second read waits for the first write, so the first pass's

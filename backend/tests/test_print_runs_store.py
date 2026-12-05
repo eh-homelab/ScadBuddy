@@ -263,6 +263,56 @@ async def test_a_stop_ends_an_open_block_with_nothing_left_to_start(
     assert _block_events(events) == [("print.unblocked", "r1", "r1:1")]
 
 
+async def test_a_clear_said_ends_the_open_plate_clear_block_at_once(
+    store: PrintRunStore, events: Events
+) -> None:
+    """#9889 (I1): a clear said from the Prints page, the assistant or another flow ends
+    the open ``plate_clear`` block ``answered`` and publishes ``print.unblocked`` in its
+    own write, before any next start. The sequence's later record of that block, ended at
+    its own time, keeps the first end and publishes nothing; a resend of the record from
+    before the clear does not open it again."""
+    run = await _waiting_run(store)
+    awaiting = WAITING.model_copy(update={"lan_awaiting_clear": True, "blocks": [_block(1)]})
+    await store.update_result(run.id, "demo", awaiting)
+    events.published.clear()
+
+    said = await store.record_clear_said(run.id, 0)
+
+    assert said is not None and said.result is not None
+    (block,) = said.result.blocks
+    assert block.how == "answered" and block.ended_at is not None
+    assert said.result.open_block() is None
+    assert _block_events(events) == [("print.unblocked", "r1", "r1:1")]
+    assert isinstance(events.published[-1], PrintRunEvent)
+
+    events.published.clear()
+    later = said.result.model_copy(
+        update={"lan_clear_said": False, "blocks": [_block(1, ended=True)]}
+    )
+    recorded = await store.update_result(run.id, "demo", later)
+    assert recorded.result is not None and recorded.result.blocks == [block]
+    resent = await store.update_result(run.id, "demo", awaiting)
+    assert resent.result is not None and resent.result.blocks == [block]
+    assert _block_events(events) == []
+
+
+async def test_a_clear_said_leaves_a_block_of_another_reason_open(
+    store: PrintRunStore, events: Events
+) -> None:
+    """Only a ``plate_clear`` block ends with a clear."""
+    run = await _waiting_run(store)
+    busy = _block(1).model_copy(update={"reason": "printer_busy"})
+    awaiting = WAITING.model_copy(update={"lan_awaiting_clear": True, "blocks": [busy]})
+    await store.update_result(run.id, "demo", awaiting)
+    events.published.clear()
+
+    said = await store.record_clear_said(run.id, 0)
+
+    assert said is not None and said.result is not None
+    assert said.result.blocks == [busy]
+    assert _block_events(events) == []
+
+
 async def test_a_first_write_that_holds_a_block_publishes_print_blocked(
     store: PrintRunStore, events: Events
 ) -> None:

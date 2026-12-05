@@ -304,6 +304,25 @@ def _blocks_of(result: Any) -> list[Block]:
     return [Block.model_validate(block) for block in result.get("blocks") or []]
 
 
+def _keep_ended(value: dict[str, Any], before: list[Block]) -> dict[str, Any]:
+    """``value`` (a result's ``jsonb``) with each block that ``before`` records as ended
+    kept as ``before`` ended it (#9889): a block never opens again, and its first recorded
+    end stands. A clear said through ScadBuddy ends its block at once
+    (`PrintRunStore.record_clear_said`), so the sequence's later record of that block, or a
+    resend of an older record, changes neither when nor how it ended."""
+    ended = {block.block_id: block for block in before if block.ended_at is not None}
+    blocks = value.get("blocks")
+    if not ended or not isinstance(blocks, list):
+        return value
+    kept = [
+        ended[block["block_id"]].model_dump(mode="json")
+        if isinstance(block, dict) and block.get("block_id") in ended
+        else block
+        for block in blocks
+    ]
+    return {**value, "blocks": kept}
+
+
 def block_events(run_id: str, before: list[Block], after: list[Block]) -> list[Event]:
     """What a write of ``after`` over ``before`` announces (#9889): ``print.blocked`` for
     a block new in ``after``, ``print.unblocked`` for one whose ``ended_at`` became set,
@@ -425,7 +444,9 @@ class PrintRunStore:
     async def record_clear_said(self, run_id: str, starts: int) -> PrintRun | None:
         """Record that the plate of a native run waiting for a clear was said clear after
         its ``starts``-th print (#9155, ``lan_clear_said``), and announce it: every read
-        then says the next print starts, before the sequence's next record. A run that no
+        then says the next print starts, before the sequence's next record. The same write
+        ends the run's open ``plate_clear`` block ``answered`` (#9889), so
+        ``print.unblocked`` goes out with it. A run that no
         longer waits for that clear (it started more, stopped, or no longer waits) is left
         as it is. ``None`` for no such run."""
         return await asyncio.to_thread(self._record_clear_said, run_id, starts)
@@ -497,7 +518,8 @@ class PrintRunStore:
         """Rewrite a succeeded run's result: a LAN run's later starts, each made once the
         printer has finished the one before (#4541). Only a ``succeeded`` run changes, and
         only when ``result`` differs from its own: the same result sent again is answered
-        unannounced."""
+        unannounced. A block the row records as ended keeps its recorded end (`_keep_ended`,
+        #9889)."""
         return await asyncio.to_thread(
             self._update_result, run_id, slug, result.model_dump(mode="json")
         )
@@ -716,7 +738,16 @@ class PrintRunStore:
                 or len(result.lan) != starts
             ):
                 return run
-            value = result.model_copy(update={"lan_awaiting_clear": False, "lan_clear_said": True})
+            update: dict[str, Any] = {"lan_awaiting_clear": False, "lan_clear_said": True}
+            held = result.open_block()
+            if held is not None and held.reason == "plate_clear":
+                # #9889: the clear ends its wait in this write, so `print.unblocked` goes
+                # out and the wait's tasks close before the sequence's next record.
+                now = conn.execute("SELECT now() AS now").fetchone()
+                assert now is not None
+                ended = held.model_copy(update={"ended_at": now["now"], "how": "answered"})
+                update["blocks"] = [ended if b is held else b for b in result.blocks]
+            value = result.model_copy(update=update)
             updated = conn.execute(
                 f"UPDATE print_runs SET result = %s WHERE id = %s RETURNING {_COLUMNS}",
                 (Jsonb(value.model_dump(mode="json")), run_id),
@@ -872,6 +903,7 @@ class PrintRunStore:
         # #5298) changes nothing and announces nothing.
         with self._pool.connection() as conn, conn.transaction():
             before = self._locked_blocks(conn, run_id)
+            value = _keep_ended(value, before)
             row = conn.execute(
                 "UPDATE print_runs SET result = %s WHERE id = %s AND status = 'succeeded'"
                 f" AND result IS DISTINCT FROM %s::jsonb RETURNING {_COLUMNS}",

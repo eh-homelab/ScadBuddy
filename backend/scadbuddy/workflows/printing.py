@@ -1890,7 +1890,8 @@ class LanSequenceWorkflow(_PlateStarts):
             # The plate was just said clear.
             again = await self._lan_check(planned, accepted.run.id, plate_clear=False)
             if again is None:
-                # Recorded with the start, which follows at once.
+                # Recorded with the run's next record; the route that sent the signal
+                # ended the block already (`PrintRunStore.record_clear_said`).
                 return result.model_copy(update={"lan_awaiting_clear": False, "lan_queued": None})
             queued = again
             result = result.model_copy(update={"lan_awaiting_clear": False, "lan_queued": queued})
@@ -1929,7 +1930,7 @@ class LanSequenceWorkflow(_PlateStarts):
                 planned, plate, input.request.filament_plan, wait=False
             )
             if not checked.awaiting:
-                # Recorded with the start, which follows at once.
+                # Recorded with the run's next record, after the slice and the start.
                 return checked.plan, result.model_copy(update={"lan_awaiting_spools": []})
             waited = _stamped(checked.awaiting, waited, workflow.now())
             result = result.model_copy(update={"lan_awaiting_spools": waited})
@@ -2116,7 +2117,10 @@ class LanSequenceWorkflow(_PlateStarts):
                         except TimeoutError:
                             raise _ClearTimeoutError from None
                         self.plate_is_clear = True
-                        # Recorded with the next start, which follows at once.
+                        # The route that sent the signal records the clear and ends the
+                        # block (`PrintRunStore.record_clear_said`); this result carries
+                        # it into the run's next record, after the spool wait, the slice
+                        # and the start, and that record keeps the block's first end.
                         result = result.model_copy(update={"lan_awaiting_clear": False})
                         if self.blocks:
                             result = self._close_block(result, "answered")
