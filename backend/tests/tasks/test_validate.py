@@ -341,8 +341,15 @@ def _vector_text(text: str | list[Any]) -> str:
 def test_unstorable_is_the_vectors(vector: dict[str, Any]) -> None:
     # Go's copy, core's jsonv.Unstorable, which the pending-tasks sync checks a schema with,
     # reads the same vectors (#9922).
-    value = json.loads(_vector_text(vector["json"]))
     problem = vector["problem"]
+    if vector.get("loads_refuses"):
+        # json.loads refuses it before `unstorable` reads it; Go's Unstorable refuses it too,
+        # for its own reason (the vector's problem).
+        assert problem
+        with pytest.raises(ValueError, match="digits"):
+            json.loads(_vector_text(vector["json"]))
+        return
+    value = json.loads(_vector_text(vector["json"]))
     assert [bad.message for bad in unstorable(value)][:1] == ([problem] if problem else [])
     if problem:
         assert prompt_schema_problems(value) == [f"the schema {problem}"]

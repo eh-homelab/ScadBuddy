@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
 
@@ -355,19 +358,56 @@ func TestABadSyncIsRefused(t *testing.T) {
 	}
 }
 
+// TestASurrogatePairIsStored sends U+1F600 as UTF-8 and as an escaped surrogate pair, which
+// jsonv.Unstorable takes while it refuses a lone surrogate: each is stored as the character.
 func TestASurrogatePairIsStored(t *testing.T) {
 	a := newAPI(t)
-	task := map[string]any{}
-	for k, v := range approval {
-		task[k] = v
+	for i, char := range []string{"😀", `\` + `ud83d` + `\` + `ude00`} {
+		task := map[string]any{}
+		for k, v := range approval {
+			task[k] = v
+		}
+		task["request_id"] = fmt.Sprintf("%s-%d", approval["request_id"], i)
+		task["schema"] = json.RawMessage(`{"type":"object","title":"` + char + `"}`)
+		task["title"] = json.RawMessage(`"` + char + `"`)
+		got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{task}, "read_after": a.fence(), "complete": false})
+		if got.status != 200 || len(got.body["opened"].([]any)) != 1 {
+			t.Fatalf("%s: %d %v", char, got.status, got.body)
+		}
+		id := TaskID(task["request_id"].(string))
+		if a.one(`SELECT title FROM tasks WHERE id = $1`, id) != "\U0001f600" ||
+			a.one(`SELECT schema->>'title' FROM tasks WHERE id = $1`, id) != "\U0001f600" {
+			t.Fatalf("%s: the pair was not stored as its character", char)
+		}
 	}
-	task["schema"] = json.RawMessage(`{"type":"object","title":"😀"}`)
-	task["title"] = json.RawMessage(`"😀"`)
-	got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{task}, "complete": true, "read_after": a.fence()})
-	if got.status != 200 || len(got.body["opened"].([]any)) != 1 {
-		t.Fatalf("%d %v", got.status, got.body)
-	}
-	if a.one(`SELECT title FROM tasks WHERE id = $1`, TaskID(approval["request_id"].(string))) != "\U0001f600" {
-		t.Fatal("the pair was not stored as its character")
+}
+
+// TestAnAssigneeHasOneIssue holds the assignee to Python's TaskOpen, which checks its length
+// and pattern before `_can_be_stored` and stops at the first problem.
+func TestAnAssigneeHasOneIssue(t *testing.T) {
+	pattern := "String should match pattern '^[^\\x00-\\x1f\\x7f-\\x9f]+$'"
+	for _, c := range []struct{ raw, msg string }{
+		{`"\u0000"`, pattern},
+		{`"a\u0000b"`, pattern},
+		{`"a\u0085"`, pattern},
+		{`"b\ud800"`, "Value error, holds a character that cannot be stored"},
+		{`"` + strings.Repeat("x", principalMax) + `\u0000"`, "String should have at most 200 characters"},
+	} {
+		task := map[string]any{}
+		for k, v := range approval {
+			task[k] = v
+		}
+		task["assignee"] = json.RawMessage(c.raw)
+		raw, _ := json.Marshal(map[string]any{"tasks": []any{task}, "complete": false})
+		r := httptest.NewRequest("POST", "/", strings.NewReader(string(raw)))
+		_, err := (&Tasks{}).sync(r, crud.Params{})
+		var problem *httpx.Problem
+		if !errors.As(err, &problem) || problem.Status != 422 {
+			t.Fatalf("%s: %v", c.raw, err)
+		}
+		issues := problem.Extensions[0].Value.([]httpx.Issue)
+		if len(issues) != 1 || strings.Join(issues[0].Loc, ".") != "body.tasks.0.assignee" || issues[0].Msg != c.msg {
+			t.Fatalf("%s: %+v", c.raw, issues)
+		}
 	}
 }

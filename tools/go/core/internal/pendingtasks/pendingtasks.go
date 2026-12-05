@@ -51,7 +51,9 @@ const (
 
 var (
 	inputHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	control   = regexp.MustCompile(`[\x00-\x1f\x7f-\x9f]`)
+	// principal is TaskFields.assignee's pattern (core/events.py TASK_PLACE_CHAR): no control
+	// character.
+	principal = regexp.MustCompile(`^[^\x00-\x1f\x7f-\x9f]+$`)
 )
 
 // TaskID is the task id of an entry: a UUID made from the request id's SHA-256 (version 8),
@@ -127,7 +129,7 @@ func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
 			requestID: n.Text("request_id", 1, requestIDMax),
 			title:     n.Text("title", 1, titleMax),
 			schema:    string(n.RawObject("schema")),
-			assignee:  n.OptText("assignee", 1, principalMax, nil),
+			assignee:  n.OptText("assignee", 1, principalMax, principal),
 			expires:   n.Datetime("expires_at", true),
 			hash:      n.OptText("input_hash", 64, 64, inputHash),
 		}
@@ -148,7 +150,10 @@ func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
 		if raw, ok := n.Raw("title"); ok && o.title != "" && jsonv.Chars(o.title) <= titleMax {
 			unstorable("title", raw)
 		}
-		if raw, ok := n.Raw("assignee"); ok && o.assignee != nil && jsonv.Chars(*o.assignee) <= principalMax {
+		// Pydantic checks the assignee's length and pattern before `_can_be_stored`, and stops
+		// at the first problem: one issue for the field.
+		if raw, ok := n.Raw("assignee"); ok && o.assignee != nil &&
+			jsonv.Chars(*o.assignee) <= principalMax && principal.MatchString(*o.assignee) {
 			unstorable("assignee", raw)
 		}
 		if len(o.schema) > jsonMax {
@@ -161,9 +166,6 @@ func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
 		} else {
 			// The items as sent, compacted: their escapes are kept.
 			unstorable("context", []byte(o.context))
-		}
-		if o.assignee != nil && control.MatchString(*o.assignee) {
-			n.Fail([]string{"assignee"}, "the assignee holds a control character")
 		}
 		n.Done()
 		asked = append(asked, o)
