@@ -13,9 +13,11 @@ package fleet
 //     still has the session on its machine; it reads its machine's swept sessions
 //     (SweptRoutes) and sends no file of an ended one again.
 //  2. each of its blobs, by its readable key under fleet/sessions/<session>/: the object, then
-//     its store_blobs row (blobstore.DeleteNamed), each only while no machine reports the
-//     session live. The activity heartbeats after each blob, so a session of many chunks
-//     outlives no heartbeat timeout.
+//     its store_blobs row (blobstore.DeleteNamed). Before each blob a query checks that no
+//     machine reports the session live. The check is not part of the delete (the object's
+//     delete cannot join a transaction), so a session that turns live between the two loses
+//     the one blob being deleted, and the next check stops the sweep. The activity heartbeats
+//     after each blob, so a session of many chunks outlives no heartbeat timeout.
 //  3. its fleet_session_files rows, and with them their chunks (ON DELETE CASCADE), in one
 //     statement that deletes them only while no machine reports the session live.
 //

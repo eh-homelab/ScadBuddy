@@ -86,8 +86,11 @@ type startClient struct {
 	args     []any
 	running  bool
 	since    time.Time
-	// closing closes the open run as it is described; describeFails is how many describes fail.
+	// closing closes the open run as it is described; reopening, with closing, opens a new run
+	// at once, so every start is refused and every describe reports a closed run.
+	// describeFails is how many describes fail.
 	closing       bool
+	reopening     bool
 	describeFails int
 	starts        int
 }
@@ -108,7 +111,7 @@ func (c *startClient) DescribeWorkflowExecution(_ context.Context, id, _ string)
 	}
 	status := enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
 	if c.closing {
-		c.running = false
+		c.running = c.reopening
 		status = enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
 	}
 	return &workflowservice.DescribeWorkflowExecutionResponse{WorkflowExecutionInfo: &workflowpb.WorkflowExecutionInfo{
@@ -117,11 +120,14 @@ func (c *startClient) DescribeWorkflowExecution(_ context.Context, id, _ string)
 	}}, nil
 }
 
+// testNow is the clock of the start tests' refusals.
+var testNow = time.Date(2026, 12, 2, 20, 40, 30, 0, time.UTC)
+
 // The start is one workflow per target that refuses a second start while it runs and allows
 // one after it closed.
 func TestTheContinueStartIsOnePerTarget(t *testing.T) {
 	c := &startClient{}
-	id, err := TemporalContinues{Client: c, Queue: "fleet"}.Start(context.Background(), ContinueInput{Target: "session:abc"})
+	id, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "session:abc"})
 	if err != nil || id != "fleet-continue-session:abc" {
 		t.Fatalf("start: %q %v", id, err)
 	}
@@ -142,7 +148,7 @@ func TestTheContinueStartIsOnePerTarget(t *testing.T) {
 func TestAContinueStartWhileOneRunsIsRefused(t *testing.T) {
 	since := time.Date(2026, 12, 2, 20, 40, 0, 0, time.UTC)
 	c := &startClient{running: true, since: since}
-	_, err := TemporalContinues{Client: c, Queue: "fleet"}.Start(context.Background(), ContinueInput{Target: "all"})
+	_, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
 	var running *ContinueRunning
 	if !errors.As(err, &running) || !running.RetryAt.Equal(since.Add(time.Minute)) {
 		t.Fatalf("got %v; want a ContinueRunning at %v", err, since.Add(time.Minute))
@@ -156,7 +162,7 @@ func TestAContinueStartWhileOneRunsIsRefused(t *testing.T) {
 // tried once more, and it starts (#9647).
 func TestAContinueStartTriesAgainWhenTheRunClosed(t *testing.T) {
 	c := &startClient{running: true, closing: true}
-	id, err := TemporalContinues{Client: c, Queue: "fleet"}.Start(context.Background(), ContinueInput{Target: "all"})
+	id, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
 	if err != nil || id != "fleet-continue-all" || c.starts != 2 {
 		t.Fatalf("start: %q %v in %d starts", id, err, c.starts)
 	}
@@ -167,15 +173,33 @@ func TestAContinueStartTriesAgainWhenTheRunClosed(t *testing.T) {
 func TestAContinueStartTriesAgainWhenTheDescribeFails(t *testing.T) {
 	since := time.Date(2026, 12, 2, 20, 40, 0, 0, time.UTC)
 	c := &startClient{running: true, since: since, describeFails: 1}
-	_, err := TemporalContinues{Client: c, Queue: "fleet"}.Start(context.Background(), ContinueInput{Target: "all"})
+	_, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
 	var running *ContinueRunning
 	if !errors.As(err, &running) || !running.RetryAt.Equal(since.Add(time.Minute)) || c.starts != 2 {
 		t.Fatalf("got %v in %d starts; want a ContinueRunning at %v", err, c.starts, since.Add(time.Minute))
 	}
 
 	c = &startClient{running: true, describeFails: 2}
-	_, err = TemporalContinues{Client: c, Queue: "fleet"}.Start(context.Background(), ContinueInput{Target: "all"})
+	_, err = TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(context.Background(), ContinueInput{Target: "all"})
 	if err == nil || errors.As(err, &running) || c.starts != 2 {
 		t.Fatalf("got %v in %d starts; want the describe's error", err, c.starts)
+	}
+}
+
+// A start refused twice, with a closed run described both times, is a refusal whose RetryAt
+// is the answer's time, not the closed run's start plus a minute, which has passed (#9910).
+// A run held open past its minute is answered the same way.
+func TestAContinueStartRefusedTwiceAnswersNoPastRetryAt(t *testing.T) {
+	since := testNow.Add(-10 * time.Minute)
+	for _, c := range []*startClient{
+		{running: true, since: since, closing: true, reopening: true},
+		{running: true, since: since},
+	} {
+		_, err := TemporalContinues{Client: c, Queue: "fleet", now: func() time.Time { return testNow }}.Start(
+			context.Background(), ContinueInput{Target: "all"})
+		var running *ContinueRunning
+		if !errors.As(err, &running) || !running.RetryAt.Equal(testNow) {
+			t.Fatalf("closing %v: got %v; want a ContinueRunning at %v", c.closing, err, testNow)
+		}
 	}
 }

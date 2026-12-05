@@ -184,19 +184,50 @@ func TestTheRetentionActivityAndTheSweptRoute(t *testing.T) {
 	expect(t, f.rotator("GET", "/machines/"+machineID+"/swept-sessions?after=nope", "").status, 422)
 }
 
-// hookedBlobs is the test's blob store, which calls after once each blob is deleted, with how
-// many it deleted so far.
+// hookedBlobs is the test's blob store, which calls before as each blob's delete starts and
+// after once each blob is deleted, with how many it deleted so far. A nil hook is not called.
 type hookedBlobs struct {
 	*blobstore.Blobs
-	after   func(n int)
-	deleted int
+	before, after func(n int)
+	deleted       int
 }
 
 func (h *hookedBlobs) DeleteNamed(ctx context.Context, name string) (int64, bool, error) {
+	if h.before != nil {
+		h.before(h.deleted)
+	}
 	size, found, err := h.Blobs.DeleteNamed(ctx, name)
 	h.deleted++
-	h.after(h.deleted)
+	if h.after != nil {
+		h.after(h.deleted)
+	}
 	return size, found, err
+}
+
+// A session that turns live between the live check before a blob and that blob's delete loses
+// that one blob and no more (#9910): the check is its own query, and the object's delete
+// cannot join a database transaction. The sweep stops at the next blob's check.
+func TestTheRetentionLosesAtMostOneBlobOfASessionThatTurnsLive(t *testing.T) {
+	f := newFilesAPI(t)
+	old := f.sessionWith(t, false, 40*24*time.Hour, "old")
+	hooked := &hookedBlobs{Blobs: f.blobs, before: func(n int) {
+		if n == 0 {
+			f.sql(`UPDATE fleet_session_hosts SET live = true WHERE session_id = $1`, old)
+		}
+	}}
+	got, err := (&fleet.Retention{Pool: f.pool, Blobs: hooked}).Sweep(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got.Sessions, int64(0))
+	expect(t, got.Blobs, int64(1))
+	expect(t, hooked.deleted, 1)
+	// The file (its key sorts first) went; the transcript's chunk and both upload states stay.
+	blobs, files, objects := f.left(old)
+	if blobs != 1 || files != 2 || objects != 1 {
+		t.Fatalf("blobs %d files %d objects %d", blobs, files, objects)
+	}
+	expect(t, f.count(`SELECT bytes FROM fleet_swept_sessions WHERE session_id = $1`, old), len("old"))
 }
 
 // A session that turns live while its blobs are deleted, with an upload that commits then,
