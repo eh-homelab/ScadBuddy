@@ -234,7 +234,8 @@ class S3ContentBackend:
         self._clients = _Clients()
         #: Clients a `rekey` replaced while a request still held them.
         self._retired: set[_Clients] = set()
-        #: Closes of replaced clients still running (`_close_whole`); `aclose` waits for them.
+        #: Closes still running (`_start_close`): replaced clients' (`_close_whole`) and
+        #: `aclose`'s own; `aclose` waits for them.
         self._closing: set[asyncio.Task[None]] = set()
         self._session: AioSession | None = None
         self._opening = asyncio.Lock()
@@ -368,8 +369,9 @@ class S3ContentBackend:
 
     async def aclose(self) -> None:
         """Close every client, and wait for every close in `_closing`, one started while it
-        waits included. Each close runs in a task of its own, so a cancel of ``aclose`` (a
-        shutdown with a deadline) ends the wait, not the closes (#9907)."""
+        waits included, whatever another one ended with (a close task that was itself
+        cancelled included, #9931). Each close runs in a task of its own, so a cancel of
+        ``aclose`` (a shutdown with a deadline) ends the wait, not the closes (#9907)."""
         async with self._opening:
             every = [self._clients, *self._retired]
             self._clients = _Clients()
@@ -377,7 +379,7 @@ class S3ContentBackend:
         for clients in every:
             self._start_close(clients)
         while self._closing:
-            await asyncio.shield(asyncio.gather(*self._closing))
+            await asyncio.shield(asyncio.gather(*self._closing, return_exceptions=True))
 
     async def upload(
         self,

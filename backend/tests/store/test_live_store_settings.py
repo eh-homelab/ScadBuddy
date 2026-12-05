@@ -273,6 +273,34 @@ async def test_aclose_waits_for_a_close_started_while_it_waits() -> None:
     assert await second is True
 
 
+async def test_a_cancelled_close_task_does_not_end_the_wait_for_the_others() -> None:
+    """#9931: a close task cancelled on its own (the loop cancelling every task at
+    shutdown) made `aclose` return with a `CancelledError` before the other closes
+    ended."""
+    backend = S3ContentBackend(S3)
+    session = GatedCloseSession()
+    backend._session = cast(Any, session)
+    closing = backend._closing = ReadClosing()
+    first = await _retire(backend, "k2")
+    (first_close,) = closing
+    second = await _retire(backend, "k3")
+    closing.read.clear()
+    stopping = asyncio.create_task(backend.aclose())
+    await closing.read.wait()
+    first_close.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first_close
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    # The second close is still held by its gate, so `aclose` is still waiting.
+    assert not stopping.done()
+    session.gates[1].set()
+    await stopping
+    # The cancelled close left its client open; the second one closed.
+    assert session.open == 1
+    assert await second is True
+
+
 class Body:
     def __init__(self, chunks: list[bytes]) -> None:
         self.chunks = chunks
