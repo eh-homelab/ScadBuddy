@@ -43,6 +43,11 @@ describe('one line model for every item (#9006 K3)', () => {
     expect(lineErrors([zero])[zero.key]).toMatchObject({ receivedUnits: expect.any(String) })
     const bad = line({ owedUnits: 'some' })
     expect(lineErrors([bad])[bad.key]).toMatchObject({ owedUnits: expect.any(String) })
+    // A number that is not a count above 0 is not dropped silently: owedOf would send null.
+    for (const owedUnits of ['-1', '0']) {
+      const notCount = line({ quantity: '3', receivedUnits: '1', owedUnits })
+      expect(lineErrors([notCount])[notCount.key]).toMatchObject({ owedUnits: 'Enter the units still to come, a count above 0 such as 2, or leave it empty.' })
+    }
   })
 
   it('leaves owed units out of the short gap', () => {

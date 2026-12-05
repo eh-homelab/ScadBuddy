@@ -147,7 +147,7 @@ export function lineErrors(rows: LineDraft[]): LineErrors {
     if (row.lineTax.trim() !== '' && parseDecimal(row.lineTax) === null) found.lineTax = 'Enter a tax such as 1.40, or leave it empty.'
     else if (some && row.lineTax.trim() === '') found.lineTax = 'Give every line a tax, or none.'
     if (row.packSize.trim() !== '' && countOf(row.packSize) === null) found.packSize = 'Enter the units in a pack, such as 50, or leave it empty.'
-    if (row.kind !== 'expense' && row.owedUnits.trim() !== '' && parseDecimal(row.owedUnits) === null) found.owedUnits = 'Enter the units still to come, such as 2, or leave it empty.'
+    if (row.kind !== 'expense' && row.owedUnits.trim() !== '' && owedOf(row) === null) found.owedUnits = 'Enter the units still to come, a count above 0 such as 2, or leave it empty.'
     if (owedOf(row) !== null && row.receivedUnits.trim() === '') found.receivedUnits = 'Enter the units that came, 0 for none: this line has units still to come.'
     else if (row.receivedUnits.trim() !== '' && typedReceived(row) === null) found.receivedUnits = 'Enter the units that came, or leave it empty for as billed.'
     if (Object.keys(found).length) errors[row.key] = found

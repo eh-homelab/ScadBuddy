@@ -84,6 +84,16 @@ describe('receive_scan_start', () => {
     expect(bad.problem).toBe('scan_open')
   })
 
+  it("names another run's scan as scan_held, with a hint and no scan id (plan Ruling T7-7)", async () => {
+    server.use(http.post(START, () => HttpResponse.json({ detail: 'held', code: 'scan_held' }, { status: 409 })))
+    const err = await caught(tool('receive_scan_start').execute({ invoice_id: INVOICE, device_id: DEVICE }, ctx()))
+    expect(err).toBeInstanceOf(ToolError)
+    expect(err.message).toContain('(HTTP 409, scan_held)')
+    expect(err.message).toContain('Another run is receiving this invoice')
+    expect(err.message).not.toContain('The open scan is')
+    expect(err.problem).toBe('scan_held')
+  })
+
   it('names the devices store codes, and the migration wait', async () => {
     for (const [status, code] of [
       [503, 'streams_unavailable'],

@@ -234,7 +234,8 @@ test('Receive by RFID confirms the invoice, and its end says the tags bound and 
   await page.getByRole('button', { name: 'Receive by RFID' }).click()
   await expect(page.getByText('Receive by RFID waits for you')).toBeVisible()
   await expect(page.getByRole('list', { name: "The import's questions" })).toContainText('Confirm invoice AC-3002')
-  await expect(page.getByRole('button', { name: 'Import', exact: true })).toHaveCount(0)
+  // While the run is open, neither button shows.
+  await expect(page.getByRole('button', { name: 'Receive by RFID' })).toHaveCount(0)
 
   // In-app: a reload would reset the msw worker's data.
   await page.getByRole('link', { name: 'Open the run' }).click()
@@ -246,6 +247,8 @@ test('Receive by RFID confirms the invoice, and its end says the tags bound and 
   await expect(page).toHaveURL(/\/inventory\/invoices\/[0-9a-f-]+$/)
   await expect(page.getByText('Confirmed', { exact: true }).first()).toBeVisible()
   const note = page.getByRole('status', { name: 'What Receive by RFID did' })
+  // Back on a remounted page the end is the confirmed invoice's stored end, with its date (Ruling T7-8).
+  await expect(note).toContainText('Receive by RFID ended on')
   await expect(note).toContainText('1 tag is on its new spool.')
   await expect(note.getByRole('list', { name: 'Tags not on a spool' })).toContainText('its line made no spool for it')
   await expect(note.getByRole('link', { name: 'Print labels' })).toHaveAttribute('href', /^\/filament\/labels\?ids=[0-9a-f-]+$/)

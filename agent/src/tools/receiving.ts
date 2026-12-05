@@ -28,6 +28,7 @@ const NAMED = new Set([
   'not_claimed',
   'nothing_to_receive',
   'scan_open',
+  'scan_held',
   'scan_not_found',
   'offline',
   'method_not_announced',
@@ -46,6 +47,7 @@ const HINTS: Record<string, string> = {
   not_claimed: " The invoice's import is not held by this run: call invoice_import_claim first.",
   nothing_to_receive: ' No line of the invoice has units to scan for.',
   scan_open: ' The invoice has a scan open: read it with receive_scan_get, with the scan id named below.',
+  scan_held: ' Another run is receiving this invoice: wait for it to end, or ask the person to stop it, then start again.',
   streams_unavailable: ' The API has not applied the migration that streams need: try again shortly.',
   call_closed: ' The scan ended before the phone was sent it: start it again.',
   offline: ' The phone is not online, or its app is not in front: ask the person to open the ScadBuddy app, then call again.',
@@ -86,7 +88,7 @@ export const receivingTools = [
       "invoice's lines. A draft invoice needs the run's claim (invoice_import_claim); a confirmed invoice that owes units is " +
       "scanned for them. Takes the run id from the call, never from the input. `timeout_s` is how long the scan stays open " +
       `(1 to ${MAX_TIMEOUT_S}). Answers \`{scan_id, call_id, mode, expected}\`: read the scan with receive_scan_get. Refusals ` +
-      'name their reason: `not_claimed`, `nothing_to_receive`, `scan_open`, `offline`, `not_your_device`, ' +
+      'name their reason: `not_claimed`, `nothing_to_receive`, `scan_open`, `scan_held`, `offline`, `not_your_device`, ' +
       '`method_not_announced`, `no_delegation`. Writes ScadBuddy only.',
     input: z.object({
       invoice_id: z.guid().describe("An invoice's id, as invoice_list gives it"),

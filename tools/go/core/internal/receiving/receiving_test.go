@@ -416,6 +416,62 @@ func TestASecondOpenScanIsScanOpen(t *testing.T) {
 	expect(t, h.sql(`SELECT outcome FROM receive_scans WHERE id = $1::uuid`, first), "done")
 }
 
+// Plan Ruling T7-7: two runs never share a scan. Another run's start, or one with no run, is
+// scan_held with no scan id; the holding run's retried start is scan_open with the id.
+func TestAnotherRunsStartIsScanHeld(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("confirmed", "", pla)
+	h.sql(`UPDATE invoice_lines SET quantity = 3, received_units = 1, owed_units = 2 WHERE invoice_id = $1::uuid
+		RETURNING id::text`, inv)
+	first, _ := h.mustStart(me, inv, d, run)
+	for _, runID := range []string{other, ""} {
+		got := h.startScan(me, inv, d, runID)
+		expectStatus(t, got, 409)
+		expect(t, got.body["code"], any("scan_held"))
+		if _, has := got.body["scan_id"]; has {
+			t.Fatalf("scan_held names the scan: %v", got.body)
+		}
+	}
+	again := h.startScan(me, inv, d, run)
+	expectStatus(t, again, 409)
+	expect(t, again.body["code"], any("scan_open"))
+	expect(t, again.body["scan_id"], any(first))
+	expect(t, h.count(`SELECT count(*) FROM device_calls`), 1)
+}
+
+func TestOpenRefusalIsScanOpenOnlyForTheSameRun(t *testing.T) {
+	same, upper, theirs := run, strings.ToUpper(run), other
+	cases := []struct {
+		holder, caller *string
+		code           string
+	}{
+		{&same, &same, "scan_open"},
+		{&upper, &same, "scan_open"},
+		{&same, &theirs, "scan_held"},
+		{nil, &same, "scan_held"},
+		{&same, nil, "scan_held"},
+		{nil, nil, "scan_held"},
+	}
+	for _, c := range cases {
+		p := openRefusal("scan-1", c.holder, c.caller)
+		var code any
+		var id any
+		for _, f := range p.Extensions {
+			switch f.Key {
+			case "code":
+				code = f.Value
+			case "scan_id":
+				id = f.Value
+			}
+		}
+		if code != c.code || p.Status != 409 || (c.code == "scan_held") != (id == nil) {
+			t.Errorf("holder %v caller %v: %d %v %v", c.holder, c.caller, p.Status, code, id)
+		}
+	}
+}
+
 func TestTheSameTagTwiceIsARepeat(t *testing.T) {
 	h := newHarness(t)
 	me := h.person("user:i#me")

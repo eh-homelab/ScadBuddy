@@ -142,8 +142,9 @@ function useRunEnd(
  * says what the run received (`ReceiveNote`). A draft's run claims the import, so the invoice's
  * `import_run_id` names it as it names Import's. A confirmed invoice takes no claim: the page
  * finds its open run among the newest `RUNS_READ` runs of the version it starts (`openRunOf`),
- * and reads them again before a start. While a run is open on the invoice, neither button shows,
- * so two runs never share one scan.
+ * and reads them again before a start. While a run of this version that the page reads is open on
+ * the invoice, neither button shows. Core refuses a second run's scan (`scan_held`, Ruling T7-7),
+ * and that run ends with the reason, which the end note states.
  *
  * Only the build's own version gets that grant (Ruling T8-4): the newest version under the name
  * must be the built-in's (`isBuiltinImportFlow`), and the start names that version's id. When it is
@@ -158,7 +159,8 @@ function useRunEnd(
  * panel, or neither when the run could not see it (Ruling T6-1). A run seen live or started here
  * stays on screen after its confirm. On a confirmed invoice the run its `import_run_id` names is
  * read too, and its end shows when that run received by RFID, so the tags not bound and the
- * spools to label stay on the page after a reload.
+ * spools to label stay on the page after a reload. Such a stored end says the date its run ended,
+ * and leaves out what is still owed: the lines table shows that (Ruling T7-8).
  *
  * The assistant's import (`InvoiceImport`) shows alone for a draft with no PDF and no lines, and
  * beside these buttons on any other draft, except while a run is live. While a session of it
@@ -271,6 +273,9 @@ export function InvoiceFlowImport({ invoice, onChanged, unsaved = false }: { inv
   // On a confirmed invoice, the end of a run this page did not start or see live shows only when
   // it is a receive's: an import's end there would describe the draft (Ruling T7-3).
   const endedView = view && FLOW_TERMINAL.has(view.status) && (draft || opened !== null || end?.receive != null) ? view : null
+  // An end this mount did not start or see live, on a confirmed invoice: its owed units may be
+  // received since, so it shows with its date and no owed line (Ruling T7-8).
+  const stored = !draft && opened === null
   // Until the reloaded invoice names the session, which the assistant's import then shows.
   const heldBySession = held?.sessionId != null && invoice.import_run_id !== held.sessionId
   const free = flow !== null && !live && !run.loading && (draft ? !heldBySession && assistantHolds === false : !openRuns.loading && openRun === null)
@@ -298,12 +303,11 @@ export function InvoiceFlowImport({ invoice, onChanged, unsaved = false }: { inv
       {showAssistant && <InvoiceImport invoice={invoice} onChanged={onChanged} onHolding={setAssistantHolds} hidden={run.loading} />}
       {wanted && newest !== null && flow === null && (
         <p role="status" className="basis-full text-[13px] text-muted-foreground">
-          {pdf ? 'Import' : 'Receive by RFID'} is off: someone changed the invoice-import flow, and only the version ScadBuddy ships may confirm
-          invoices and receive their units. It comes back when ScadBuddy restores that version.
+          {`${pdf ? 'Import and Receive by RFID are' : 'Receive by RFID is'} off: someone changed the invoice-import flow, and only the version ScadBuddy ships may confirm invoices and receive their units. It comes back when ScadBuddy restores that version.`}
         </p>
       )}
       {held && (held.sessionId === null || heldBySession) && <HeldElsewhere sessionId={held.sessionId} />}
-      {endedView && <EndNote view={endedView} end={end} />}
+      {endedView && <EndNote view={endedView} end={end} stored={stored} />}
       {error && (
         <p role="alert" className="basis-full text-[13px] text-warn">
           {error}
@@ -354,7 +358,8 @@ function HeldElsewhere({ sessionId }: { sessionId: string | null }) {
 }
 
 /** How the run on screen ended, when the invoice page has something to say about it. */
-function EndNote({ view, end }: { view: FlowRunView; end: InvoiceImportEnd | null }) {
+function EndNote({ view, end, stored }: { view: FlowRunView; end: InvoiceImportEnd | null; stored: boolean }) {
+  const what = isReceive(view) ? 'receive' : 'import'
   const runLink = (
     <Link to={flowRunPath(view.id)} className="text-primary hover:underline">
       the run
@@ -363,14 +368,14 @@ function EndNote({ view, end }: { view: FlowRunView; end: InvoiceImportEnd | nul
   if (view.status !== 'succeeded') {
     return (
       <p role="alert" className="basis-full text-[13px] text-warn">
-        The {isReceive(view) ? 'receive' : 'import'} did not finish. See {runLink}.
+        The {what} did not finish. See {runLink}.
       </p>
     )
   }
   if (end === null) {
     return (
       <p role="status" className="flex basis-full items-center gap-2 text-[13px] text-muted-foreground">
-        The import ended. Its result shows on the run&apos;s page.
+        The {what} ended. Its result shows on the run&apos;s page.
         <Button asChild variant="outline" size="xs">
           <Link to={flowRunPath(view.id)}>Open the run</Link>
         </Button>
@@ -378,7 +383,7 @@ function EndNote({ view, end }: { view: FlowRunView; end: InvoiceImportEnd | nul
     )
   }
   if (end.receive && (end.outcome === 'confirmed' || end.outcome === 'received' || end.outcome === 'left_as_draft')) {
-    return <ReceiveNote end={end} receive={end.receive} />
+    return <ReceiveNote end={end} receive={end.receive} endedAt={stored ? (view.run?.updated_at ?? null) : null} />
   }
   switch (end.outcome) {
     case 'left_as_draft':
@@ -392,7 +397,8 @@ function EndNote({ view, end }: { view: FlowRunView; end: InvoiceImportEnd | nul
       const why = end.reason ? (ASSISTANT_REASONS[end.reason] ?? `the reason is ${end.reason}`) : null
       return (
         <p role="status" className="basis-full text-[13px] text-muted-foreground">
-          The import flow cannot read this invoice{why ? `: ${why}` : ''}. Import it with the assistant instead.
+          {isReceive(view) ? 'Receive by RFID' : 'The import flow'} cannot read this invoice{why ? `: ${why}` : ''}. Import it with the assistant
+          instead.
         </p>
       )
     }
@@ -421,6 +427,8 @@ function receiveReason(outcome: InvoiceImportEnd['outcome'], reason: string): st
   if (reason === 'not_confirmed') return 'You did not confirm the receive, so nothing is received.'
   if (reason === 'no_device') return 'No phone was ready to read the tags. Open the ScadBuddy app on your phone first.'
   if (reason === 'scan_stopped') return 'The scan stopped before it read the tags.'
+  if (reason === 'scan_held') return 'Another run is receiving this invoice, so this run received nothing.'
+  if (reason === 'no_item_kind') return 'No item kind takes the parts of a line, so nothing is received. Add an item kind for them first.'
   const unread = /^lines_unread:\s*(.*)$/s.exec(reason)
   if (unread) {
     return outcome === 'confirmed'
@@ -444,7 +452,7 @@ const LINK = 'text-primary underline-offset-4 hover:underline'
  * as core's tally also counts an earlier delivery's reads; the flow gives `scan` with no
  * `counted` in draft mode only.
  */
-function ReceiveNote({ end, receive }: { end: InvoiceImportEnd; receive: InvoiceReceiveEnd }) {
+function ReceiveNote({ end, receive, endedAt }: { end: InvoiceImportEnd; receive: InvoiceReceiveEnd; endedAt: string | null }) {
   const reason = end.reason ? receiveReason(end.outcome, end.reason) : null
   const again = end.reason !== null && (START_AGAIN.has(end.reason) || /^line_not_received:\d+:/.test(end.reason)) ? ' Press Receive by RFID to start again.' : ''
   const head =
@@ -458,10 +466,27 @@ function ReceiveNote({ end, receive }: { end: InvoiceImportEnd; receive: Invoice
   const tally = receive.counted ?? receive.scan
   const bound = receive.bound.length
   const labels = receive.label_spool_ids.length
-  const owed = receive.owed ?? []
+  // A stored end's owed units may be received since: the lines table shows what is owed (Ruling T7-8).
+  const owed = endedAt === null ? (receive.owed ?? []) : []
   return (
     <div role="status" aria-label="What Receive by RFID did" className="flex basis-full flex-col gap-1.5 border-l-2 border-primary/40 py-0.5 pl-3 text-[13px]">
-      <p>{head}</p>
+      {endedAt !== null && (
+        <p className="text-muted-foreground">
+          Receive by RFID ended on <time dateTime={endedAt}>{new Date(endedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}</time>. This is what it
+          did then.
+        </p>
+      )}
+      <p>
+        {head}
+        {end.reason === 'scan_held' && (
+          <>
+            {' '}
+            <Link to="/workflows" className={LINK}>
+              Open the workflow runs
+            </Link>
+          </>
+        )}
+      </p>
       {tally && (
         <p className="text-muted-foreground">
           Tags matched: {tally.matched} of {tally.expected} spools.
@@ -495,7 +520,11 @@ function ReceiveNote({ end, receive }: { end: InvoiceImportEnd; receive: Invoice
           </Link>
         </p>
       )}
-      {owed.length > 0 && <p>Still to come: {owed.map((one) => `line ${one.position}, ${countText(one.owed_units)}`).join('; ')}.</p>}
+      {owed.map((one) => (
+        <p key={one.position}>
+          Line {one.position} owes {countText(one.owed_units)} more {cmpDecimals(one.owed_units, '1') === 0 ? 'unit' : 'units'}.
+        </p>
+      ))}
     </div>
   )
 }

@@ -263,7 +263,8 @@ type started struct {
 // on_behalf_of?}: 201 {scan_id, call_id, mode, expected}. A draft is scanned in mode draft by
 // the run that holds its import claim (import_run_id is run_id, else 409 not_claimed); a
 // confirmed invoice that owes units in mode owed; any other, or one with no line to scan for,
-// is 409 nothing_to_receive. An open scan of the invoice is 409 scan_open with its scan_id.
+// is 409 nothing_to_receive. An open scan of the invoice is 409 scan_open with its scan_id when
+// it is the caller's own run's, else 409 scan_held (openRefusal).
 //
 // The invoice is read twice: once to refuse before any call is made, and again under the
 // invoice's lock in the transaction that inserts the call (devices.StartIn.Created), which
@@ -319,17 +320,16 @@ func (s *Store) start(r *http.Request) (any, error) {
 			return err
 		}
 		var open string
-		var call *string
-		err = tx.QueryRow(ctx, `SELECT id::text, call_id::text FROM receive_scans
-			WHERE invoice_id = $1::uuid AND ended_at IS NULL`, invoiceID).Scan(&open, &call)
+		var call, holder *string
+		err = tx.QueryRow(ctx, `SELECT id::text, call_id::text, run_id::text FROM receive_scans
+			WHERE invoice_id = $1::uuid AND ended_at IS NULL`, invoiceID).Scan(&open, &call, &holder)
 		if err == nil {
 			ended, err := s.settle(ctx, tx, open, call)
 			if err != nil {
 				return err
 			}
 			if !ended {
-				return refused(http.StatusConflict, "scan_open", "That invoice has a scan open.",
-					httpx.Field{Key: "scan_id", Value: open})
+				return openRefusal(open, holder, runID)
 			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -353,6 +353,17 @@ func (s *Store) start(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return &crud.Reply{Status: http.StatusCreated, Value: out}, nil
+}
+
+// openRefusal is the refusal of a start while the invoice has a scan open (plan Ruling T7-7):
+// 409 scan_open with its scan_id when the open scan is the caller's own run's (a retried
+// start), else 409 scan_held with no scan_id, so two runs never share a scan.
+func openRefusal(scanID string, holder, runID *string) *httpx.Problem {
+	if holder != nil && runID != nil && strings.EqualFold(*holder, *runID) {
+		return refused(http.StatusConflict, "scan_open", "That invoice has a scan open.",
+			httpx.Field{Key: "scan_id", Value: scanID})
+	}
+	return refused(http.StatusConflict, "scan_held", "Another run is receiving that invoice.")
 }
 
 // abandon ends a scan whose call was not sent: as its call ended (settle), else error. A scan

@@ -1544,13 +1544,16 @@ async def pick_device():
 
 async def scan_once(invoice_id, device_id):
     """One scan's view once it ended; a refused start as a failed scan. A start that finds
-    the invoice's scan open (a retried start) waits on that scan."""
+    this run's scan open (a retried start) waits on that scan; another run's scan (core's
+    `scan_held`, Ruling T7-7) is `{"held": True}`, and the run ends."""
     try:
         args = {"invoice_id": invoice_id, "device_id": device_id}
         scan_id = data(await tool("receive_scan_start", args))["scan_id"]
     except Exception as err:
         text = str(err)
         at = text.find("The open scan is ")
+        if failure_code(err) == "scan_held":
+            return {"held": True}
         if failure_code(err) != "scan_open" or at < 0:
             error = failure_code(err) or text[:300]
             return {"scan": {"state": "failed", "call_error": error}, "tally": None, "reads": []}
@@ -1608,6 +1611,8 @@ async def receive_scan(invoice_id, lines, mode):
         while True:
             rounds += 1
             view = await scan_once(invoice_id, device)
+            if view.get("held"):
+                return {"end": "scan_held"}
             scan = view.get("scan") or {}
             reads = view.get("reads") or []
             if mode == "owed":

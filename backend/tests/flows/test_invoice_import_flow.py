@@ -989,6 +989,26 @@ def test_a_start_that_finds_its_scan_open_waits_on_that_scan() -> None:
     assert host.args("receive_scan_get") == [{"scan_id": other, "wait_s": 100}]
 
 
+def test_another_runs_scan_ends_the_run_with_scan_held() -> None:
+    """Ruling T7-7: core refuses a start while another run's scan is open (`scan_held`, no
+    scan id); the run ends with that reason and receives nothing."""
+    held = _failure(
+        f"start a receive scan of invoice {INVOICE} failed (HTTP 409, scan_held). Another run"
+        " is receiving this invoice: wait for it to end, or ask the person to stop it, then"
+        " start again."
+    )
+    owed = _owed_host([], [], receive_scan_start=[held])
+    out = owed.run()
+    assert out["outcome"] == "confirmed" and out["reason"] == "scan_held"
+    assert "receive_scan_get" not in owed.names()
+    assert "invoice_receive_owed" not in owed.names()
+    assert owed.prompts == []
+    draft = _Receive([], receive_scan_start=[held])
+    out = draft.run()
+    assert out["outcome"] == "left_as_draft" and out["reason"] == "scan_held"
+    assert "invoice_upsert" not in draft.names()
+
+
 def test_one_callable_device_is_used_with_no_question() -> None:
     behind = {**PHONE, "id": "5e0a1c2d-0000-4000-8000-0000000000ab", "callable": False}
     camera = {**PHONE, "id": "5e0a1c2d-0000-4000-8000-0000000000ac", "capabilities": ["code.scan"]}
