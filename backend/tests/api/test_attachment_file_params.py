@@ -127,3 +127,76 @@ def test_an_order_item_keeps_the_asset_id_of_an_attachment(client: TestClient) -
     assert added.status_code == 201, added.text
     asset = _upload(client, HEART_SVG)
     assert added.json()["reference"]["inputs"]["params"]["label"] == asset["id"]
+
+
+@pytest.mark.requires_git
+def test_an_item_edit_keeps_the_asset_id_of_an_attachment(client: TestClient) -> None:
+    commit = upload_template(client, FILE_SOURCE)["version"]
+    attachment_id = _attached(client, HEART_SVG, "heart.svg")
+    order = create_order(client, create_customer(client)["id"])
+    added = client.post(
+        f"/api/v1/orders/{order['id']}/items",
+        json={"slug": SLUG, "commit": commit, "inputs": {"params": {"width": 7}}, "quantity": 1},
+    )
+    assert added.status_code == 201, added.text
+    patched = client.patch(
+        f"/api/v1/orders/{order['id']}/items/{added.json()['id']}",
+        json={
+            "reference": {
+                "slug": SLUG,
+                "commit": commit,
+                "inputs": {"params": {"label": attachment_id}},
+            }
+        },
+    )
+    assert patched.status_code == 200, patched.text
+    asset = _upload(client, HEART_SVG)
+    assert patched.json()["reference"]["inputs"]["params"]["label"] == asset["id"]
+
+
+@pytest.mark.requires_git
+def test_a_revision_keeps_the_asset_id_of_an_attachment(client: TestClient) -> None:
+    commit = upload_template(client, FILE_SOURCE)["version"]
+    attachment_id = _attached(client, HEART_SVG, "heart.svg")
+    order = create_order(client, create_customer(client)["id"])
+    item = client.post(
+        f"/api/v1/orders/{order['id']}/items",
+        json={"kind": "request", "title": "A heart", "quantity": 1},
+    )
+    assert item.status_code == 201, item.text
+    revision = client.post(
+        f"/api/v1/orders/{order['id']}/items/{item.json()['id']}/revisions",
+        json={
+            "reference": {
+                "slug": SLUG,
+                "commit": commit,
+                "inputs": {"params": {"label": attachment_id}},
+            }
+        },
+    )
+    assert revision.status_code == 201, revision.text
+    asset = _upload(client, HEART_SVG)
+    assert revision.json()["reference"]["inputs"]["params"]["label"] == asset["id"]
+
+
+def test_a_preset_update_keeps_the_asset_id_of_an_attachment(client: TestClient) -> None:
+    saved = client.post(
+        f"/api/v1/models/{MODEL_SLUG}/presets",
+        json={"name": "Heart", "params": {"width": 12}},
+        headers=press(),
+    )
+    assert saved.status_code == 201, saved.text
+    attachment_id = _attached(client, HEART_SVG, "heart.svg")
+    updated = client.patch(
+        f"/api/v1/models/{MODEL_SLUG}/presets/{saved.json()['id']}",
+        json={"params": {"label": attachment_id}},
+        headers=press(),
+    )
+    assert updated.status_code == 200, updated.text
+    asset = _upload(client, HEART_SVG)
+    assert updated.json()["params"] == {"label": asset["id"]}
+    assert updated.json()["inputs"]["params"] == {"label": asset["id"]}
+    listed = client.get(f"/api/v1/models/{MODEL_SLUG}/presets").json()
+    heart = [p for p in listed if p["name"] == "Heart"]
+    assert [p["params"] for p in heart] == [{"label": asset["id"]}]
+    assert [p["inputs"]["params"] for p in heart] == [{"label": asset["id"]}]

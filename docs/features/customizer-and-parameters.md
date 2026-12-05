@@ -19,7 +19,8 @@ in the 3MF ([preview and 3MF](preview-and-3mf.md)). A font name must exist in th
 be a Google Fonts family, which is installed on demand.
 
 A `// file` parameter takes an upload's asset id, a sample file, or the id of a file
-attached to an entity (`GET /entities/{ref}/attachments`). The API copies an attachment
+stored with an entity (one that `GET /entities/{ref}/attachments` lists with `source`
+`store`). The API copies an attachment
 into the asset store, and a render, a preset or an order item keeps that asset id in
 place of the attachment id (`backend/scadbuddy/api/attachment_files.py`).
 

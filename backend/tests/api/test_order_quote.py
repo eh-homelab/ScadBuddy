@@ -34,6 +34,8 @@ from scadbuddy.orders.quote import quote_run
 from scadbuddy.orders.reference import ResolvedReference
 from scadbuddy.store.content_models import BlobMissingError
 from tests.api.conftest import follow_operation, set_fake_env
+from tests.api.test_assets import FILE_SOURCE, HEART_SVG, _upload
+from tests.api.test_attachment_file_params import _attached
 from tests.api.test_customers import create as create_customer
 from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import add_item
@@ -47,7 +49,7 @@ from tests.api.test_print_preview_native import (
 from tests.api.test_print_run_choices import body, run_routes
 from tests.api.test_send import API, configure, make_output, upload_route
 from tests.api.test_settings_runtime import _state
-from tests.api.test_versions import SLUG, upload
+from tests.api.test_versions import SLUG, put_source, upload
 from tests.conftest import write_openscad_3mf
 from tests.support.fake_slicer import FakeSlicer, fake_slicer_worker
 from tests.support.operations import press
@@ -769,6 +771,20 @@ def test_a_slice_with_new_inputs_quotes_a_new_revision(bambuddy: TestClient) -> 
     again = _slice(shop, inputs=two["reference"]["inputs"])["result"]
     assert [r["number"] for r in shop.get_item()["revisions"]] == [1, 2]
     assert again["revision_id"] == two["id"]
+
+
+def test_a_slice_with_an_attachment_id_quotes_its_asset(bambuddy: TestClient) -> None:
+    """#9356: a slice's new inputs go through the revise path, which makes an
+    attachment id the asset id before the revision keeps it."""
+    shop = Shop(bambuddy, by_hand=True)
+    BambuddySlices({1: sliced_plate(1, 600, [1.0, 1.0])})
+    assert put_source(bambuddy, FILE_SOURCE).status_code == 200
+    commit = bambuddy.get(f"/api/v1/models/{SLUG}").json()["version"]
+    attachment_id = _attached(bambuddy, HEART_SVG, "heart.svg")
+    _slice(shop, commit=commit, inputs={"params": {"label": attachment_id}})
+    asset = _upload(bambuddy, HEART_SVG, slug=SLUG)
+    revision = shop.get_item()["revisions"][-1]
+    assert revision["reference"]["inputs"]["params"]["label"] == asset["id"]
 
 
 def test_a_resent_slice_with_new_inputs_makes_one_revision(bambuddy: TestClient) -> None:
