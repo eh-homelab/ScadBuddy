@@ -209,4 +209,37 @@ describe('waiting requests by Web Push (#6399)', () => {
     await dispatcher(store, [], read).pass()
     expect(claims.sort()).toEqual(['task:k1 -> push:b1', 'task:k2 -> push:b1'])
   })
+
+  it('carries task camera still blob metadata into pushPayload (#9925)', async () => {
+    const row = {
+      id: 'task:k3',
+      reason: 'task',
+      since: new Date(Date.now() - 5_000).toISOString(),
+      task_id: 'k3',
+      run_id: 'r3',
+      still: { printer_id: 'p1', name: 'abc.jpg', mediaType: 'image/jpeg' },
+    }
+    const read = crudGrantRequests({
+      baseUrl: 'http://api.test',
+      fetch: (() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ requests: [row] }), {
+            status: 200,
+            headers: { 'x-scadbuddy-crud': '1' },
+          }),
+        )) as typeof globalThis.fetch,
+    })
+    const [notice] = await read()
+    expect(notice?.task?.still).toEqual({ printerId: 'p1', name: 'abc.jpg', mediaType: 'image/jpeg' })
+    expect(pushPayload(notice!)).toEqual({
+      request_id: 'task:k3',
+      session_id: null,
+      reason: 'task',
+      task_id: 'k3',
+      run_id: 'r3',
+      still_printer_id: 'p1',
+      still_name: 'abc.jpg',
+      still_media_type: 'image/jpeg',
+    })
+  })
 })

@@ -24,11 +24,13 @@ from scadbuddy.camera.models import (
     CameraFeed,
     CameraSource,
     CameraSourceWithCode,
+    CameraStill,
     FeedReport,
     LeaseAnswer,
     SegmentIn,
     rtsp_url,
 )
+from scadbuddy.camera.still import StillMediaType, is_valid_still_name, still_name
 from scadbuddy.printers.store import PrinterNotFoundError, PrinterStore, printer_uuid
 
 LEASE_SECONDS = 20
@@ -232,8 +234,8 @@ class CameraStore:
         that is gone or an id that is no uuid included."""
         return bool(self._sources(printer_id))
 
-    def camera_state(self, printer_id: str) -> tuple[bool, list[CameraFeed]]:
-        """Whether the printer is recorded, and its stored feed states (relay first).
+    def camera_state(self, printer_id: str) -> tuple[bool, list[CameraFeed], CameraStill | None]:
+        """Whether the printer is recorded, its stored feed states (relay first), and latest still.
         Raises `PrinterNotFoundError` when the printer is gone."""
         if self._printers is not None:
             self._printers.require(printer_id)
@@ -247,7 +249,98 @@ class CameraStore:
                 " FROM camera_feeds WHERE printer_id = %s ORDER BY part DESC",
                 (key,),
             ).fetchall()
-        return recorded, [CameraFeed(**row) for row in rows]
+            still_row = conn.execute(
+                "SELECT name, media_type, taken_at FROM camera_stills WHERE printer_id = %s",
+                (key,),
+            ).fetchone()
+        still = (
+            CameraStill(
+                name=still_row["name"],
+                mediaType=still_row["media_type"],
+                taken_at=still_row["taken_at"],
+            )
+            if still_row is not None
+            else None
+        )
+        return recorded, [CameraFeed(**row) for row in rows], still
+
+    def put_still(
+        self,
+        printer_id: str,
+        recorder: str,
+        media_type: StillMediaType,
+        data: bytes,
+        taken_at: datetime,
+        now: datetime,
+    ) -> CameraStill:
+        """Store a captured camera still blob and point ``camera_stills`` at it while leading.
+
+        Prunes blobs for this printer that are older than 5 minutes unless referenced as the
+        latest still or by an open task. Raises ``NotLeaderError`` when *recorder* does not
+        hold the lease.
+        """
+        key = printer_uuid(printer_id)
+        if key is None:
+            raise NotLeaderError(printer_id)
+        name = still_name(media_type, data)
+        cutoff = now - timedelta(minutes=5)
+        with self._pool.connection() as conn, conn.transaction():
+            held = conn.execute(
+                "SELECT 1 FROM camera_leases WHERE printer_id = %s AND holder = %s"
+                " AND expires_at > %s FOR SHARE",
+                (key, recorder, now),
+            ).fetchone()
+            if held is None:
+                raise NotLeaderError(printer_id)
+            conn.execute(
+                "INSERT INTO camera_still_blobs (printer_id, name, media_type, bytes, created_at)"
+                " VALUES (%s, %s, %s, %s, %s)"
+                " ON CONFLICT (printer_id, name) DO UPDATE SET created_at = EXCLUDED.created_at",
+                (key, name, media_type, data, now),
+            )
+            conn.execute(
+                "INSERT INTO camera_stills (printer_id, name, media_type, taken_at, updated_at)"
+                " VALUES (%s, %s, %s, %s, %s)"
+                " ON CONFLICT (printer_id) DO UPDATE SET"
+                " name = EXCLUDED.name, media_type = EXCLUDED.media_type,"
+                " taken_at = EXCLUDED.taken_at, updated_at = EXCLUDED.updated_at",
+                (key, name, media_type, taken_at, now),
+            )
+            conn.execute(
+                "DELETE FROM camera_still_blobs b"
+                " WHERE b.printer_id = %s AND b.created_at < %s"
+                " AND NOT EXISTS ("
+                "   SELECT 1 FROM camera_stills s"
+                "   WHERE s.printer_id = b.printer_id AND s.name = b.name"
+                " )"
+                " AND NOT EXISTS ("
+                "   SELECT 1 FROM tasks t"
+                "   WHERE t.state = 'open' AND t.still_printer_id = b.printer_id"
+                "     AND t.still_name = b.name"
+                " )",
+                (key, cutoff),
+            )
+        return CameraStill(name=name, mediaType=media_type, taken_at=taken_at)
+
+    def get_still_blob(self, printer_id: str, name: str) -> tuple[StillMediaType, bytes] | None:
+        """Fetch a stored still blob for *printer_id*.
+        Raises ``PrinterNotFoundError`` when the printer is gone."""
+        if self._printers is not None:
+            self._printers.require(printer_id)
+        if not is_valid_still_name(name):
+            return None
+        key = printer_uuid(printer_id)
+        if key is None:
+            raise PrinterNotFoundError(printer_id)
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT media_type, bytes FROM camera_still_blobs"
+                " WHERE printer_id = %s AND name = %s",
+                (key, name),
+            ).fetchone()
+        if row is None:
+            return None
+        return row["media_type"], bytes(row["bytes"])
 
     def report_feed(self, printer_id: str, report: FeedReport) -> bool:
         """Store the part's feed state; true when its state changed. Raises

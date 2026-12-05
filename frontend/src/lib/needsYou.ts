@@ -133,7 +133,15 @@ export function needsYouNotices(items: readonly NeedsYouItem[]): AttentionNotice
     } else if (item.kind === 'spool-wait') {
       out.push({ id: item.key, sessionId: null, reason: 'spool_wait', message: spoolWaitTitle(item), href: NEEDS_YOU_PATH })
     } else if (item.kind === 'task') {
-      out.push({ id: item.key, sessionId: null, reason: 'task', message: item.task.title, href: taskPath(item.task) })
+      const still = item.task.still
+      out.push({
+        id: item.key,
+        sessionId: null,
+        reason: 'task',
+        message: item.task.title,
+        href: taskPath(item.task),
+        ...(still ? { image: api.cameraStillUrl(still.printer_id, still.name) } : {}),
+      })
     }
   }
   return out

@@ -334,3 +334,50 @@ def test_open_notify_tasks_are_listed(client: TestClient, agent: dict[str, str],
     assert first["run_id"] == "r1"
     assert (first["confirm_field"], first["confirm_label"]) == ("cleared", "Plate is clear")
     assert "confirm_field" not in second
+
+
+def test_waiting_lists_task_still_and_live_fallback(
+    client: TestClient, agent: dict[str, str], db: Any
+) -> None:
+    p1 = "11111111-1111-4111-8111-111111111111"
+    p2 = "22222222-2222-4222-8222-222222222222"
+    blob1 = f"{'a' * 64}.jpg"
+    blob2 = f"{'b' * 64}.jpg"
+    db.execute(
+        "INSERT INTO workflow_definitions (id, name, version, created_by)"
+        " VALUES ('d1', 'f', 1, '{}')"
+    )
+    db.execute(
+        "INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,"
+        " workflow_run_id, started_by) VALUES ('r1', 'd1', 1, 'f', 'running', 'r1', 'r1', '{}')"
+    )
+    for pid, serial in ((p1, "S1"), (p2, "S2")):
+        db.execute(
+            "INSERT INTO printers (id, serial, name, model) VALUES (%s::uuid, %s, 'P', 'X1C')",
+            (pid, serial),
+        )
+    for pid, name in ((p1, blob1), (p2, blob2)):
+        db.execute(
+            "INSERT INTO camera_still_blobs (printer_id, name, media_type, bytes)"
+            " VALUES (%s::uuid, %s, 'image/jpeg', '\\xffd8ffe0')",
+            (pid, name),
+        )
+        db.execute(
+            "INSERT INTO camera_stills (printer_id, name, media_type, taken_at)"
+            " VALUES (%s::uuid, %s, 'image/jpeg', now())",
+            (pid, name),
+        )
+    db.execute(
+        "INSERT INTO tasks (id, run_id, title, schema, state, notify,"
+        " still_printer_id, still_name, still_media_type, created_at)"
+        " VALUES ('k-pinned', 'r1', 't', '{}'::jsonb, 'open', true,"
+        " %s::uuid, %s, 'image/jpeg', now() - interval '1 minute'),"
+        " ('k-fallback', 'r1', 't', '{}'::jsonb, 'open', true,"
+        " %s::uuid, NULL, NULL, now() - interval '2 minutes')",
+        (p1, blob1, p2),
+    )
+
+    got = client.get(f"{BASE}/push/waiting", headers=agent).json()["requests"]
+    assert [r["id"] for r in got] == ["task:k-pinned", "task:k-fallback"]
+    assert got[0]["still"] == {"printer_id": p1, "name": blob1, "mediaType": "image/jpeg"}
+    assert got[1]["still"] == {"printer_id": p2, "name": blob2, "mediaType": "image/jpeg"}

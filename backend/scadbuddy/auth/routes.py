@@ -252,6 +252,7 @@ SCRIPTLESS_GETS = frozenset(
         ("scadbuddy.api.printing", "/print/printers/{printer_id}/camera/stream"),
         # hls.js and Safari's native <video> send no header (camera live view).
         ("scadbuddy.api.camera", "/camera/live/{printer_id}/hls/{name}"),
+        ("scadbuddy.api.camera", "/printers/{printer_id}/camera/stills/{name}"),
         (
             "scadbuddy.api.order_attachments",
             "/orders/{order_id}/attachments/{attachment_id}/content",

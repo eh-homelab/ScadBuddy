@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 import { Route, Routes } from 'react-router'
@@ -232,6 +232,41 @@ describe('context blocks', () => {
     it('draws a camera block of a wrong shape as a definition list', () => {
       const { container } = draw([{ camera: { printer: 'p-1', start: 'video' } }])
       expect([...container.querySelectorAll('dt')].map((term) => term.textContent)).toEqual(['camera'])
+    })
+
+    it('renders ScadBuddy camera.still without Bambuddy or live and refreshes it (#9925)', async () => {
+      let current = {
+        name: 'aaaa.jpg',
+        mediaType: 'image/jpeg',
+        taken_at: '2026-12-05T10:00:00Z',
+      }
+      server.use(
+        http.get('/api/v1/printers', () =>
+          HttpResponse.json([{ id: 'p-1', name: 'H2C', bambuddy_printer_id: null }]),
+        ),
+        http.get('/api/v1/printers/:id/camera', () =>
+          HttpResponse.json({ feeds: [], live: false, recorded: true, still: current }),
+        ),
+      )
+      draw([{ camera: { printer: 'p-1', start: 'still' } }])
+      expect(await screen.findByRole('img', { name: 'Camera still of H2C' })).toHaveAttribute(
+        'src',
+        '/api/v1/printers/p-1/camera/stills/aaaa.jpg',
+      )
+      expect(screen.getByText(/H2C, taken at /)).toBeInTheDocument()
+
+      current = {
+        name: 'bbbb.jpg',
+        mediaType: 'image/jpeg',
+        taken_at: '2026-12-05T10:05:00Z',
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      await waitFor(() =>
+        expect(screen.getByRole('img', { name: 'Camera still of H2C' })).toHaveAttribute(
+          'src',
+          '/api/v1/printers/p-1/camera/stills/bbbb.jpg',
+        ),
+      )
     })
   })
 })

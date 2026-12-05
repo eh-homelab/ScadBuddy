@@ -64,7 +64,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 import httpx
 from prometheus_client import Counter, Gauge
@@ -87,6 +87,7 @@ from scadbuddy.camera.process import (
     serve_local,
 )
 from scadbuddy.camera.settings import CameraRefusal, RecorderSettings
+from scadbuddy.camera.still import DEFAULT_STILL_INTERVAL, StillExtractor, extract_still
 from scadbuddy.camera.uploads import LocalSegment, Uploader, UploadError
 from scadbuddy.crud.client import CrudClient, CrudRefusedError, wait_for_areas
 
@@ -190,6 +191,8 @@ class _Feed:
     held: bool = False
     #: When the last held answer's request was sent (the recorder's clock).
     renewed_at: float | None = None
+    #: Monotonic clock when this recorder last attempted a still capture for this feed.
+    last_still_at: float | None = None
     #: The end of the index as this recorder last left it.
     own_end: datetime | None = None
     #: The end of the index call on its way, if one is.
@@ -239,11 +242,15 @@ class Recorder:
         retry_min: float = RETRY_MIN,
         retry_max: float = RETRY_MAX,
         hook_url: str = HOOK_URL,
+        still_extractor: StillExtractor = extract_still,
+        still_interval: float = DEFAULT_STILL_INTERVAL,
     ) -> None:
         self._crud = crud
         self._mtx = mtx
         self._uploader = uploader
         self._hook_url = hook_url
+        self._still_extractor = still_extractor
+        self._still_interval = still_interval
         self._name = settings.camera_recorder_name
         self._relay_url = settings.camera_relay_rtsp_url
         self._read_user = settings.camera_relay_read_user
@@ -359,6 +366,34 @@ class Recorder:
         error = self._clock_error()
         if error is not None:
             raise CameraRefusal([error])
+
+    async def _maybe_capture_still(self, printer_id: str, feed: _Feed, seg: LocalSegment) -> None:
+        """Best-effort extract and upload a still from *seg* when leading and due."""
+        if not feed.held or feed.stopping is not None:
+            return
+        now = self._clock()
+        if feed.last_still_at is not None and now - feed.last_still_at < self._still_interval:
+            return
+        feed.last_still_at = now
+        try:
+            extracted = await self._still_extractor(seg.path)
+            if extracted is None:
+                return
+            media_type, payload = extracted
+            query = urlencode({"recorder": self._name, "taken_at": seg.ends_at.isoformat()})
+            await self._crud.request(
+                "POST",
+                f"{BASE}/printers/{printer_id}/still?{query}",
+                content=payload,
+                headers={"Content-Type": media_type},
+                budget=self._call_budget,
+            )
+        except Exception as error:
+            logger.warning(
+                "camera recorder: still capture/upload failed for %s: %s",
+                printer_id,
+                why(error) if isinstance(error, httpx.HTTPError) else error,
+            )
 
     # MediaMTX paths
 
@@ -1053,6 +1088,8 @@ class Recorder:
             return False
         finally:
             feed.indexing = None
+        if batch:
+            await self._maybe_capture_still(printer_id, feed, batch[-1].seg)
         for item in batch:
             if item in feed.pending:
                 feed.pending.remove(item)

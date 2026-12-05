@@ -96,6 +96,8 @@ export interface AttentionNotice {
   message: string
   /** #6399 — where a click on it goes, for a request no session holds (a flow grant, a pairing). */
   href?: string
+  /** #9925 — URL of the camera still to show in the OS notification. */
+  image?: string
 }
 
 /** What waits on the user: everything but the done summaries. */

@@ -60,6 +60,7 @@ from scadbuddy.core.secrets import (
 from scadbuddy.crud.guard import crud_router
 from scadbuddy.flow_triggers.component import TriggersDep
 from scadbuddy.library.settings_store import settings_kek
+from scadbuddy.tasks.models import TaskStill
 
 router = crud_router("agent")
 
@@ -419,6 +420,7 @@ class WaitingRequest(BaseModel):
     run_id: str | None = None
     confirm_field: str | None = None
     confirm_label: str | None = None
+    still: TaskStill | None = None
 
 
 def confirm_of(schema: Any) -> tuple[str, str] | None:
@@ -456,15 +458,32 @@ async def push_waiting(triggers: TriggersDep, state: StateDep) -> WaitingRequest
 
     def read_tasks(conn: psycopg.Connection[Any]) -> list[WaitingRequest]:
         rows = conn.execute(
-            "SELECT id, run_id, schema, created_at FROM tasks"
+            "SELECT t.id, t.run_id, t.schema, t.created_at,"
+            " t.still_printer_id::text AS still_printer_id,"
+            " coalesce(t.still_name, cs.name) AS still_name,"
+            " coalesce(t.still_media_type, cs.media_type) AS still_media_type"
+            " FROM tasks t"
+            " LEFT JOIN camera_stills cs"
+            "   ON t.still_name IS NULL AND cs.printer_id = t.still_printer_id"
             # A flow's task has a run_id (the table's CHECK); another source's has none.
-            " WHERE state = 'open' AND notify AND source = 'flow' AND created_at > %s"
-            " ORDER BY created_at DESC, id DESC LIMIT %s",
+            " WHERE t.state = 'open' AND t.notify AND t.source = 'flow' AND t.created_at > %s"
+            " ORDER BY t.created_at DESC, t.id DESC LIMIT %s",
             (newer_than, GRANT_REQUESTS_MAX),
         ).fetchall()
         out = []
         for row in rows:
             confirm = confirm_of(row["schema"])
+            still = (
+                TaskStill(
+                    printer_id=row["still_printer_id"],
+                    name=row["still_name"],
+                    mediaType=row["still_media_type"],
+                )
+                if row["still_printer_id"] is not None
+                and row["still_name"] is not None
+                and row["still_media_type"] is not None
+                else None
+            )
             out.append(
                 WaitingRequest(
                     id=f"task:{row['id']}",
@@ -474,6 +493,7 @@ async def push_waiting(triggers: TriggersDep, state: StateDep) -> WaitingRequest
                     run_id=row["run_id"],
                     confirm_field=confirm[0] if confirm else None,
                     confirm_label=confirm[1] if confirm else None,
+                    still=still,
                 )
             )
         return out

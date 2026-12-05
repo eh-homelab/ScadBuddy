@@ -24,14 +24,21 @@ var terminal = []string{"failed", "succeeded", "terminated"}
 
 // waitingRequest is one request. A task's has its own id, its run's and, for a task whose
 // schema is one confirm button, that field and its label (confirmOf).
+type waitingStill struct {
+	PrinterID string `json:"printer_id"`
+	Name      string `json:"name"`
+	MediaType string `json:"mediaType"`
+}
+
 type waitingRequest struct {
-	ID           string    `json:"id"`
-	Reason       string    `json:"reason"`
-	Since        crud.Time `json:"since"`
-	TaskID       string    `json:"task_id,omitempty"`
-	RunID        string    `json:"run_id,omitempty"`
-	ConfirmField string    `json:"confirm_field,omitempty"`
-	ConfirmLabel string    `json:"confirm_label,omitempty"`
+	ID           string        `json:"id"`
+	Reason       string        `json:"reason"`
+	Since        crud.Time     `json:"since"`
+	TaskID       string        `json:"task_id,omitempty"`
+	RunID        string        `json:"run_id,omitempty"`
+	ConfirmField string        `json:"confirm_field,omitempty"`
+	ConfirmLabel string        `json:"confirm_label,omitempty"`
+	Still        *waitingStill `json:"still,omitempty"`
 }
 
 // confirmOf is the one boolean property with `x-sb-widget: confirm` of a task's schema, and
@@ -96,9 +103,15 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 	}
 	// #9889: the open tasks a flow opened with notify, under the id the page's Needs you gives them.
 	// A flow's task has a run_id (the table's CHECK); another source's has none, so it is left out.
-	tasks, err := s.Pool.Query(ctx, `SELECT id, run_id, schema, created_at FROM tasks
-		WHERE state = 'open' AND notify AND source = 'flow' AND created_at > $1
-		ORDER BY created_at DESC, id DESC LIMIT $2`, newerThan, grantRequestsMax)
+	tasks, err := s.Pool.Query(ctx, `SELECT t.id, t.run_id, t.schema, t.created_at,
+		t.still_printer_id::text,
+		coalesce(t.still_name, cs.name) AS still_name,
+		coalesce(t.still_media_type, cs.media_type) AS still_media_type
+		FROM tasks t
+		LEFT JOIN camera_stills cs
+		  ON t.still_name IS NULL AND cs.printer_id = t.still_printer_id
+		WHERE t.state = 'open' AND t.notify AND t.source = 'flow' AND t.created_at > $1
+		ORDER BY t.created_at DESC, t.id DESC LIMIT $2`, newerThan, grantRequestsMax)
 	if err != nil {
 		return nil, err
 	}
@@ -108,12 +121,17 @@ func (s *Store) waiting(r *http.Request, _ crud.Params) (any, error) {
 			var id, run string
 			var schema []byte
 			var at time.Time
-			if err := tasks.Scan(&id, &run, &schema, &at); err != nil {
+			var stillPrinterID, stillName, stillMediaType *string
+			if err := tasks.Scan(&id, &run, &schema, &at, &stillPrinterID, &stillName, &stillMediaType); err != nil {
 				return err
 			}
 			field, label := confirmOf(schema)
+			var still *waitingStill
+			if stillPrinterID != nil && stillName != nil && stillMediaType != nil {
+				still = &waitingStill{PrinterID: *stillPrinterID, Name: *stillName, MediaType: *stillMediaType}
+			}
 			requests = append(requests, waitingRequest{ID: "task:" + id, Reason: "task", Since: crud.Time(at),
-				TaskID: id, RunID: run, ConfirmField: field, ConfirmLabel: label})
+				TaskID: id, RunID: run, ConfirmField: field, ConfirmLabel: label, Still: still})
 		}
 		return tasks.Err()
 	}()

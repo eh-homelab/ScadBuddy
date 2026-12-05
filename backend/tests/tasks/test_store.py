@@ -910,3 +910,73 @@ def test_forgetting_a_run_while_its_task_is_closed_does_not_deadlock(
     assert closed.state == "expired"
     assert gone is True
     assert store.get("t1") is None
+
+
+def test_open_task_pins_still_and_falls_back_while_open(store: TaskStore, pg_pool: PgPool) -> None:
+    p1 = "11111111-1111-4111-8111-111111111111"
+    p2 = "22222222-2222-4222-8222-222222222222"
+    blob1 = f"{'a' * 64}.jpg"
+    blob2 = f"{'b' * 64}.jpg"
+    with pg_pool.connection() as conn:
+        for pid, serial in ((p1, "S1"), (p2, "S2")):
+            conn.execute(
+                "INSERT INTO printers (id, serial, name, model) VALUES (%s::uuid, %s, 'P', 'X1C')",
+                (pid, serial),
+            )
+        conn.execute(
+            "INSERT INTO camera_still_blobs (printer_id, name, media_type, bytes)"
+            " VALUES (%s::uuid, %s, 'image/jpeg', '\\xffd8ffe0')",
+            (p1, blob1),
+        )
+        conn.execute(
+            "INSERT INTO camera_stills (printer_id, name, media_type, taken_at)"
+            " VALUES (%s::uuid, %s, 'image/jpeg', now())",
+            (p1, blob1),
+        )
+
+    pinned = store.open(
+        TaskOpen(
+            id="t-pinned",
+            run_id="run-1",
+            title="Clear plate",
+            schema=SCHEMA,
+            context=[{"camera": {"printer": p1, "start": "still"}}],
+        )
+    )
+    assert pinned.still is not None
+    assert (pinned.still.printer_id, pinned.still.name, pinned.still.mediaType) == (
+        p1,
+        blob1,
+        "image/jpeg",
+    )
+
+    later = store.open(
+        TaskOpen(
+            id="t-later",
+            run_id="run-1",
+            title="Clear plate",
+            schema=SCHEMA,
+            context=[{"camera": {"printer": p2, "start": "still"}}],
+        )
+    )
+    assert later.still is None
+
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO camera_still_blobs (printer_id, name, media_type, bytes)"
+            " VALUES (%s::uuid, %s, 'image/jpeg', '\\xffd8ffe0')",
+            (p2, blob2),
+        )
+        conn.execute(
+            "INSERT INTO camera_stills (printer_id, name, media_type, taken_at)"
+            " VALUES (%s::uuid, %s, 'image/jpeg', now())",
+            (p2, blob2),
+        )
+
+    got = store.get("t-later")
+    assert got is not None and got.still is not None
+    assert (got.still.printer_id, got.still.name, got.still.mediaType) == (p2, blob2, "image/jpeg")
+    listed = {t.id: t for t in store.list()}
+    assert listed["t-later"].still == got.still
+    by_run = store.of_run("run-1", ["t-pinned", "t-later"])
+    assert by_run["t-later"].still == got.still

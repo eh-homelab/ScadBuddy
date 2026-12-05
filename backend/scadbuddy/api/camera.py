@@ -41,7 +41,7 @@ from pydantic import BaseModel
 from scadbuddy.api.deps import StateDep
 from scadbuddy.api.operations import PROBLEM_SCHEMA
 from scadbuddy.api.streaming import ClosingStreamingResponse
-from scadbuddy.camera.models import CameraFeed
+from scadbuddy.camera.models import CameraFeed, CameraStill
 from scadbuddy.camera.store import CameraStore
 from scadbuddy.core.events import CameraReconnectEvent, emit
 from scadbuddy.core.problems import PROBLEM_MEDIA_TYPE, ApiError
@@ -62,13 +62,17 @@ class PrinterCamera(BaseModel):
     #: A live view is on offer: recorded, and the live edge is set up.
     live: bool
     feeds: list[CameraFeed]
+    #: Latest still captured from ScadBuddy's own camera path (#9925).
+    still: CameraStill | None = None
 
 
 class Reconnecting(BaseModel):
     printer_id: str
 
 
-async def _state(state: StateDep, printer_id: str) -> tuple[bool, list[CameraFeed]]:
+async def _state(
+    state: StateDep, printer_id: str
+) -> tuple[bool, list[CameraFeed], CameraStill | None]:
     printers = state.components.get(PRINTERS)
     store = CameraStore(printers.store.pool, printers.store)
     try:
@@ -81,6 +85,26 @@ async def _state(state: StateDep, printer_id: str) -> tuple[bool, list[CameraFee
         ) from None
 
 
+async def _still_blob(state: StateDep, printer_id: str, name: str) -> tuple[str, bytes]:
+    printers = state.components.get(PRINTERS)
+    store = CameraStore(printers.store.pool, printers.store)
+    try:
+        blob = await asyncio.to_thread(store.get_still_blob, printer_id, name)
+    except PrinterNotFoundError:
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            f"no printer {printer_id}",
+            type_=f"{PROBLEMS}printer-not-found",
+        ) from None
+    if blob is None:
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            f"no camera still {name}",
+            type_=f"{PROBLEMS}still-not-found",
+        )
+    return blob
+
+
 @router.get(
     "/printers/{printer_id}/camera",
     tags=["printers"],
@@ -88,9 +112,27 @@ async def _state(state: StateDep, printer_id: str) -> tuple[bool, list[CameraFee
     summary="A printer's camera feed state",
 )
 async def get_printer_camera_state(state: StateDep, printer_id: str) -> PrinterCamera:
-    recorded, feeds = await _state(state, printer_id)
+    recorded, feeds, still = await _state(state, printer_id)
     return PrinterCamera(
-        recorded=recorded, live=recorded and state.settings.camera_edge_ready(), feeds=feeds
+        recorded=recorded,
+        live=recorded and state.settings.camera_edge_ready(),
+        feeds=feeds,
+        still=still,
+    )
+
+
+@router.get(
+    "/printers/{printer_id}/camera/stills/{name}",
+    tags=["printers"],
+    response_class=Response,
+    summary="A captured camera still for a printer",
+)
+async def get_printer_camera_still(state: StateDep, printer_id: str, name: str) -> Response:
+    media_type, body = await _still_blob(state, printer_id, name)
+    return Response(
+        content=body,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
     )
 
 
@@ -103,7 +145,7 @@ async def get_printer_camera_state(state: StateDep, printer_id: str) -> PrinterC
     description="409 `camera-not-recorded` when the printer is not recorded.",
 )
 async def reconnect_printer_camera(state: StateDep, printer_id: str) -> Reconnecting:
-    recorded, _ = await _state(state, printer_id)
+    recorded, _, _ = await _state(state, printer_id)
     if not recorded:
         raise ApiError(
             status.HTTP_409_CONFLICT,

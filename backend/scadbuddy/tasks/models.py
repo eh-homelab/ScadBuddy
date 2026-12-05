@@ -15,6 +15,7 @@ from pydantic import (
     field_validator,
 )
 
+from scadbuddy.camera.models import StillMediaType
 from scadbuddy.codes.parse import format_code, parse_code
 from scadbuddy.codes.resolve import PREFIXES
 from scadbuddy.core.events import TASK_PLACE_CHAR, TASK_PLACE_MAX
@@ -179,12 +180,21 @@ def open_problems(error: ValidationError) -> str:
     )
 
 
+class TaskStill(BaseModel):
+    """Camera still pinned to a task (#9925)."""
+
+    printer_id: str
+    name: str
+    mediaType: StillMediaType  # noqa: N815
+
+
 class TaskQuestion(TaskFields):
     """A task without its answer, and without who gave it."""
 
     source: TaskSource = "flow"
     #: A `pending_input` task's request id (`GET /api/v1/ai/pending-input`'s entry id).
     source_id: str | None = None
+    still: TaskStill | None = None
     state: TaskState
     #: Why an `ended` task ended, as its card says it (#9889).
     ended_reason: str | None = None

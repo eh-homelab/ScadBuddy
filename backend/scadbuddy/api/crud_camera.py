@@ -26,14 +26,21 @@ import json
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import Header, Request, status
+from fastapi import Header, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from scadbuddy.agent_changes.hub import Change, ChangeHub
 from scadbuddy.api.crud_agent_changes import HubDep, change_stream
 from scadbuddy.api.deps import AppState, StateDep
-from scadbuddy.camera.models import CameraSource, FeedReport, LeaseAnswer, SegmentIn
+from scadbuddy.camera.models import (
+    CameraSource,
+    CameraStill,
+    FeedReport,
+    LeaseAnswer,
+    SegmentIn,
+)
+from scadbuddy.camera.still import sniff_still
 from scadbuddy.camera.store import CameraStore, NotLeaderError, ObjectKeyError
 from scadbuddy.core.events import PG_CHANNEL, CameraFeedEvent, emit
 from scadbuddy.core.problems import ApiError
@@ -150,6 +157,50 @@ async def post_lease(printer_id: str, body: LeaseAsk, state: StateDep) -> LeaseA
 )
 async def post_feed(printer_id: str, body: FeedReport, state: StateDep) -> None:
     await report_feed(state, printer_id, body.model_copy(update={"part": "recorder"}))
+
+
+@router.post(
+    "/printers/{printer_id}/still",
+    response_model=CameraStill,
+    name="crud_camera_still",
+)
+async def post_still(
+    printer_id: str,
+    recorder: Annotated[str, Query(min_length=1)],
+    taken_at: Annotated[datetime, Query()],
+    request: Request,
+    state: StateDep,
+) -> CameraStill:
+    body = await request.body()
+    media_type = sniff_still(body)
+    if media_type is None:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "The camera still is not a supported image.",
+            reason="invalid_still",
+        )
+    content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type and content_type != media_type:
+        raise ApiError(
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type does not match the image payload.",
+            reason="media_type_mismatch",
+        )
+    taken = taken_at.replace(tzinfo=UTC) if taken_at.tzinfo is None else taken_at
+    try:
+        return await asyncio.to_thread(
+            camera_store(state).put_still,
+            printer_id,
+            recorder,
+            media_type,
+            body,
+            taken,
+            datetime.now(UTC),
+        )
+    except NotLeaderError:
+        raise ApiError(
+            status.HTTP_409_CONFLICT, "This recorder does not hold the lease.", reason="not_leader"
+        ) from None
 
 
 async def report_feed(state: StateDep, printer_id: str, report: FeedReport) -> None:

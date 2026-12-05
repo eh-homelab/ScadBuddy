@@ -109,7 +109,12 @@ export function useAttentionNotifications(
       if (before.has(notice.id)) continue
       let notification: Notification
       try {
-        notification = new Notification(noticeTitle(notice.reason), { body: bodyOf(notice.message), tag: notice.id })
+        const options: NotificationOptions & { image?: string } = {
+          body: bodyOf(notice.message),
+          tag: notice.id,
+          ...(notice.image ? { image: notice.image } : {}),
+        }
+        notification = new Notification(noticeTitle(notice.reason), options)
       } catch {
         // Android's Chrome has no constructor (only a service worker's showNotification).
         return

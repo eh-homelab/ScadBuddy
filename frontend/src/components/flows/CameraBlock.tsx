@@ -17,7 +17,12 @@ async function readCamera(printer: string) {
     }),
   ])
   const row = rows.find((one) => one.id === printer)
-  return { name: row?.name ?? 'the printer', bambuddyId: row?.bambuddy_printer_id ?? null, live: camera?.live === true }
+  return {
+    name: row?.name ?? 'the printer',
+    bambuddyId: row?.bambuddy_printer_id ?? null,
+    live: camera?.live === true,
+    still: camera?.still ?? null,
+  }
 }
 
 /**
@@ -62,21 +67,29 @@ export function CameraBlock({ printer, start }: { printer: string; start: 'still
   }
   const camera = found.data
   if (!camera) return null
-  const still = camera.bambuddyId !== null
+  const stillSrc =
+    camera.still !== null
+      ? api.cameraStillUrl(printer, camera.still.name)
+      : camera.bambuddyId !== null
+        ? api.printerCameraUrl(camera.bambuddyId, at)
+        : null
+  const still = stillSrc !== null
   if (!still && !camera.live) return <p className="text-[13px]">No camera for this printer.</p>
+  const takenMs = camera.still ? Date.parse(camera.still.taken_at) : Number.NaN
+  const shownAt = Number.isNaN(takenMs) ? at : takenMs
 
   const live = camera.live && wantsLive && !hidden && visible
   return (
     <figure ref={setRoot} className="flex flex-col gap-2">
       {live ? (
         <LivePlayer printerId={printer} className="w-full rounded-md border bg-muted" />
-      ) : !still ? (
+      ) : stillSrc === null ? (
         <p className="rounded-md border bg-muted p-4 text-[13px]">{`${camera.name} has no still. Watch live to see it.`}</p>
       ) : stillFailed ? (
         <p className="text-[13px]">{`The still of ${camera.name} did not load. Refresh to try again.`}</p>
       ) : (
         <img
-          src={api.printerCameraUrl(camera.bambuddyId ?? 0, at)}
+          src={stillSrc}
           alt={`Camera still of ${camera.name}`}
           className="max-h-64 w-full rounded-md border bg-muted object-contain"
           onError={() => setStillFailed(true)}
@@ -92,7 +105,11 @@ export function CameraBlock({ printer, start }: { printer: string; start: 'still
           </>
         ) : (
           <>
-            <span>{still ? `${camera.name}, shown at ${new Date(at).toLocaleTimeString()}` : camera.name}</span>
+            <span>
+              {still
+                ? `${camera.name}, ${camera.still ? 'taken at' : 'shown at'} ${new Date(shownAt).toLocaleTimeString()}`
+                : camera.name}
+            </span>
             {still && (
               <Button
                 variant="outline"
@@ -100,6 +117,7 @@ export function CameraBlock({ printer, start }: { printer: string; start: 'still
                 onClick={() => {
                   setStillFailed(false)
                   setAt(Date.now())
+                  found.refresh()
                 }}
               >
                 <RefreshCwIcon aria-hidden="true" />

@@ -57,9 +57,14 @@ self.addEventListener('push', (event) => {
       if (windows.some((w) => w.visibilityState === 'visible')) return
       const id = typeof data.request_id === 'string' ? data.request_id : undefined
       const confirm = data.reason === 'task' && typeof data.task_id === 'string' && typeof data.confirm_field === 'string' && typeof data.confirm_label === 'string'
+      const still =
+        typeof data.still_printer_id === 'string' && data.still_printer_id && typeof data.still_name === 'string' && data.still_name
+          ? `/api/v1/printers/${encodeURIComponent(data.still_printer_id)}/camera/stills/${encodeURIComponent(data.still_name)}`
+          : null
       await self.registration.showNotification(TITLES[data.reason] || 'The assistant needs you', {
         body: BODIES[data.reason] || 'Open ScadBuddy to answer it.',
         icon: '/logo-512.png',
+        ...(still ? { image: still } : {}),
         // One per request: a page's own notification for it (same tag) replaces this, and the reverse.
         ...(id ? { tag: id } : {}),
         ...(confirm ? { actions: [{ action: CONFIRM_ACTION, title: data.confirm_label }] } : {}),

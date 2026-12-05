@@ -2611,6 +2611,8 @@ export const api = {
     request<unknown>(`/printers/${seg(id)}/camera/reconnect`, { method: 'POST' }),
   /** #7330 — the live view's base: `…/whep` (WebRTC) and `…/hls/index.m3u8` (LL-HLS) under it. */
   cameraLiveUrl: (id: string) => `${API_BASE}/camera/live/${seg(id)}`,
+  /** #9925 — a printer's stored camera still blob. */
+  cameraStillUrl: (id: string, name: string) => `${API_BASE}/printers/${seg(id)}/camera/stills/${seg(name)}`,
 
   // #3823 — the printer registry: one row per physical printer, keyed by serial, with
   // its Bambuddy link and its LAN link. The LAN access code is sent once (`PUT /lan`,

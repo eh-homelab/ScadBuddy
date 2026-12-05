@@ -66,6 +66,17 @@ class CameraFeed(BaseModel):
     updated_at: datetime
 
 
+StillMediaType = Literal["image/jpeg", "image/png", "image/webp"]
+
+
+class CameraStill(BaseModel):
+    """Latest captured camera still for a printer, referenced as a blob."""
+
+    name: str
+    mediaType: StillMediaType  # noqa: N815
+    taken_at: datetime
+
+
 class FeedReport(BaseModel):
     part: Literal["relay", "recorder"]
     state: FeedState

@@ -10,7 +10,16 @@ import type { AttentionNotice } from './dispatcher.js'
 // page's "Needs you" gives it (frontend `lib/needsYou.ts`), so a push and the page's own
 // notification share a tag.
 
-type WaitingRow = { id: string; reason: string; since: string; task_id?: string; run_id?: string; confirm_field?: string; confirm_label?: string }
+type WaitingRow = {
+  id: string
+  reason: string
+  since: string
+  task_id?: string
+  run_id?: string
+  confirm_field?: string
+  confirm_label?: string
+  still?: { printer_id: string; name: string; mediaType: string }
+}
 
 /** The flow grants and the open notify tasks waiting for a person, as the API lists them. */
 export function crudGrantRequests(target: CrudTarget): () => Promise<AttentionNotice[]> {
@@ -24,7 +33,18 @@ export function crudGrantRequests(target: CrudTarget): () => Promise<AttentionNo
       since: Date.parse(r.since),
       // #9889: an open flow task that notifies.
       ...(r.task_id && r.run_id
-        ? { task: { id: r.task_id, runId: r.run_id, ...(r.confirm_field && r.confirm_label ? { confirm: { field: r.confirm_field, label: r.confirm_label } } : {}) } }
+        ? {
+            task: {
+              id: r.task_id,
+              runId: r.run_id,
+              ...(r.confirm_field && r.confirm_label
+                ? { confirm: { field: r.confirm_field, label: r.confirm_label } }
+                : {}),
+              ...(r.still?.printer_id && r.still?.name && r.still?.mediaType
+                ? { still: { printerId: r.still.printer_id, name: r.still.name, mediaType: r.still.mediaType } }
+                : {}),
+            },
+          }
         : {}),
     }))
   }

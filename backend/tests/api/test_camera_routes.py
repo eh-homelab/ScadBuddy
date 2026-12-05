@@ -172,3 +172,33 @@ def test_printers_now_marks_no_printer_live_without_an_edge(
     client: TestClient, printer: str
 ) -> None:
     assert _camera_live(client) == {printer: False}
+
+
+def test_camera_still_round_trip_and_404s(client: TestClient, printer: str) -> None:
+    app_state = _state(client)
+    store = CameraStore(app_state.settings_store.pool, app_state.components.get(PRINTERS).store)
+    now = datetime.now(UTC)
+    store.lease(printer, "r1", "acquire", now)
+    jpeg = b"\xff\xd8\xff\xe0" + b"0" * 16
+    saved = store.put_still(printer, "r1", "image/jpeg", jpeg, now, now)
+
+    state_res = client.get(f"/api/v1/printers/{printer}/camera")
+    assert state_res.status_code == 200
+    assert state_res.json()["still"] == {
+        "name": saved.name,
+        "mediaType": "image/jpeg",
+        "taken_at": now.isoformat().replace("+00:00", "Z"),
+    }
+
+    # Image loads cleanly via <img> without X-ScadBuddy-Request (SCRIPTLESS_GETS).
+    blob_res = client.get(f"/api/v1/printers/{printer}/camera/stills/{saved.name}")
+    assert blob_res.status_code == 200
+    assert blob_res.headers["content-type"].startswith("image/jpeg")
+    assert blob_res.content == jpeg
+
+    missing_name = f"{'f' * 64}.jpg"
+    assert client.get(f"/api/v1/printers/{printer}/camera/stills/{missing_name}").status_code == 404
+    assert client.get(f"/api/v1/printers/{printer}/camera/stills/not-valid").status_code == 404
+    assert (
+        client.get(f"/api/v1/printers/{uuid.uuid4()}/camera/stills/{saved.name}").status_code == 404
+    )

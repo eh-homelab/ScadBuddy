@@ -29,6 +29,7 @@ from scadbuddy.camera.recorder import (
     serve_hooks,
 )
 from scadbuddy.camera.settings import CameraRefusal, RecorderSettings
+from scadbuddy.camera.still import extract_still, sniff_still, still_name
 from scadbuddy.camera.uploads import LocalSegment, Uploader, UploadError, object_key
 from scadbuddy.crud.client import CrudClient
 from tests.camera.support import (
@@ -72,6 +73,8 @@ class FakeCamera:
         self.down = False
         self.index_down = False
         self.feed_down = False
+        self.still_down = False
+        self.stills: list[tuple[str, str, bytes]] = []
         #: Printers deleted from the API: their lease and feed calls answer 404.
         self.gone: set[str] = set()
         #: The API's clock against this host's, in seconds; ``None`` sends no ``Date``.
@@ -100,6 +103,22 @@ class FakeCamera:
             return httpx.Response(200, headers=CRUD, json=[self.source(p) for p in self.printers])
         if self.down:
             return httpx.Response(503, headers=CRUD, json={"detail": "down"})
+        if len(parts) == 4 and parts[3] == "still":
+            if self.still_down:
+                return httpx.Response(503, headers=CRUD, json={"detail": "down"})
+            printer_id = parts[2]
+            recorder = request.url.params.get("recorder", "")
+            taken_at = request.url.params.get("taken_at", "")
+            current = self.leases.get(printer_id)
+            if current is None or current[0] != recorder or current[1] <= self.now:
+                problem = {"detail": "not leader", "reason": "not_leader"}
+                return httpx.Response(409, headers=CRUD, json=problem)
+            self.stills.append((printer_id, taken_at, bytes(request.content)))
+            return httpx.Response(
+                200,
+                headers=CRUD,
+                json={"name": f"{'a' * 64}.jpg", "mediaType": "image/jpeg", "taken_at": taken_at},
+            )
         body = json.loads(request.content) if request.content else {}
         printer_id = parts[2]
         if printer_id in self.gone and len(parts) == 4 and parts[3] in ("lease", "feed"):
@@ -264,12 +283,19 @@ class Rig:
         config: RecorderSettings | None = None,
         tick_seconds: float | None = None,
         real_clock: bool = False,
+        still_extractor: Any = None,
+        still_interval: float | None = None,
     ) -> None:
         self.root = root / name
         self.root.mkdir(parents=True, exist_ok=True)
         self.api = api
         self.mtx = LoggedMtx(api.events)
         self.clock = Clock()
+        extra: dict[str, Any] = {}
+        if still_extractor is not None:
+            extra["still_extractor"] = still_extractor
+        if still_interval is not None:
+            extra["still_interval"] = still_interval
         self.recorder = Recorder(
             api.client(),
             self.mtx.client(),
@@ -282,6 +308,7 @@ class Rig:
             call_budget=0.0,
             retry_min=0.01,
             retry_max=0.02,
+            **extra,
         )
 
     async def segment(
@@ -1597,4 +1624,64 @@ async def test_a_stall_release_is_counted(tmp_path: Path, api: FakeCamera) -> No
     assert P1 not in api.leases
     after = REGISTRY.get_sample_value("scadbuddy_camera_stall_releases_total", labels)
     assert after == before + 1
+    await rig.recorder.aclose()
+
+
+async def test_still_helpers_and_recorder_capture(tmp_path: Path) -> None:
+    jpeg = b"\xff\xd8\xff\xe0" + b"0" * 16
+    assert sniff_still(jpeg) == "image/jpeg"
+    assert sniff_still(b"\x89PNG\r\n\x1a\n" + b"0" * 8) == "image/png"
+    assert sniff_still(b"RIFF\x00\x00\x00\x00WEBP" + b"0" * 4) == "image/webp"
+    assert sniff_still(b"") is None
+    assert sniff_still(b"not an image") is None
+    assert still_name("image/jpeg", jpeg).endswith(".jpg")
+    # Missing binary fails gracefully without raising.
+    assert await extract_still(tmp_path / "missing.mp4") is None
+
+    api = FakeCamera(FakeBucket())
+    calls = 0
+
+    async def fake_extract(_path: Path) -> tuple[str, bytes] | None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("boom")
+        return ("image/jpeg", jpeg)
+
+    rig = Rig(tmp_path, api, still_extractor=fake_extract, still_interval=10.0)
+    await rig.recorder.reconcile_all()
+
+    # Segment 0: leading, captures first still.
+    await rig.segment(0)
+    await rig.recorder.tick(P1)
+    assert len(api.stills) == 1
+    assert api.stills[0][0] == P1 and api.stills[0][2] == jpeg
+
+    # Segment 1 at +4s (< 10s interval): skipped.
+    rig.clock.now += 4.0
+    await rig.segment(4)
+    await rig.recorder.tick(P1)
+    assert len(api.stills) == 1
+
+    # Segment 2 at +12s (>= 10s interval): extractor raises -> indexing still succeeds.
+    rig.clock.now += 8.0
+    await rig.segment(8)
+    await rig.recorder.tick(P1)
+    assert len(api.stills) == 1
+    assert len(api.index) == 3
+
+    # Segment 3 at +23s: extractor succeeds, server returns 503 -> indexing still succeeds.
+    rig.clock.now += 11.0
+    api.still_down = True
+    await rig.segment(12)
+    await rig.recorder.tick(P1)
+    assert len(api.stills) == 1
+    assert len(api.index) == 4
+
+    # Segment 4 at +34s: server up -> captures second still.
+    rig.clock.now += 11.0
+    api.still_down = False
+    await rig.segment(16)
+    await rig.recorder.tick(P1)
+    assert len(api.stills) == 2
     await rig.recorder.aclose()

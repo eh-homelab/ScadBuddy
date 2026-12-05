@@ -790,6 +790,12 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
       'get_printer_camera.',
   })),
   {
+    operation: 'GET /api/v1/printers/{printer_id}/camera/stills/{name}',
+    reason:
+      'Serves a captured camera still blob to the camera context block and notifications (#9925); an agent calls ' +
+      'get_printer_camera instead.',
+  },
+  {
     operation: 'PUT /api/v1/printers/{printer_id}/lan',
     reason:
       "A printer's LAN access code is a device credential, written only in Settings > Printers, as the Bambuddy " +

@@ -17,14 +17,51 @@ from scadbuddy.codes.resolve import PREFIXES
 from scadbuddy.core.events import TaskChanged
 from scadbuddy.flows.models import TERMINAL
 from scadbuddy.tasks.answer_check import attach_matches, scan_and_file_problems
-from scadbuddy.tasks.models import AnswerProblem, Task, TaskOpen, TaskQuestion, TaskState
+from scadbuddy.tasks.models import (
+    AnswerProblem,
+    Task,
+    TaskOpen,
+    TaskQuestion,
+    TaskState,
+    TaskStill,
+)
 from scadbuddy.tasks.widgets import camera_printers, expects_entries
 
 _QUESTION = (
     "id, run_id, source, source_id, title, schema, context, place, ui, expires_at, assignee,"
-    " block_id, notify, state, ended_reason, created_at, updated_at"
+    " block_id, notify, still_printer_id, still_name, still_media_type,"
+    " state, ended_reason, created_at, updated_at"
 )
 _COLUMNS = f"{_QUESTION}, answer, answered_by"
+_STILL_SELECT = (
+    "still_printer_id,"
+    " CASE WHEN state = 'open' AND still_name IS NULL AND still_printer_id IS NOT NULL"
+    " THEN (SELECT cs.name FROM camera_stills cs WHERE cs.printer_id = tasks.still_printer_id)"
+    " ELSE still_name END AS still_name,"
+    " CASE WHEN state = 'open' AND still_name IS NULL AND still_printer_id IS NOT NULL"
+    " THEN (SELECT cs.media_type FROM camera_stills cs"
+    " WHERE cs.printer_id = tasks.still_printer_id)"
+    " ELSE still_media_type END AS still_media_type"
+)
+_SELECT_QUESTION = (
+    "id, run_id, source, source_id, title, schema, context, place, ui, expires_at, assignee,"
+    f" block_id, notify, {_STILL_SELECT}, state, ended_reason, created_at, updated_at"
+)
+_SELECT_COLUMNS = f"{_SELECT_QUESTION}, answer, answered_by"
+
+
+def _row_to_model[T: TaskQuestion](cls: type[T], row: DictRow) -> T:
+    pid = row.get("still_printer_id")
+    name = row.get("still_name")
+    media_type = row.get("still_media_type")
+    still = (
+        TaskStill(printer_id=str(pid), name=name, mediaType=media_type)
+        if pid is not None and name is not None and media_type is not None
+        else None
+    )
+    return cls.model_validate({**row, "still": still})
+
+
 _MOVED = "id, run_id, state, place"
 
 
@@ -81,10 +118,10 @@ class UnknownPrinterError(ValueError):
     so no task is opened (#9889)."""
 
 
-def _check_camera_printers(conn: Connection[DictRow], context: list[dict[str, Any]]) -> None:
+def _check_camera_printers(conn: Connection[DictRow], context: list[dict[str, Any]]) -> str | None:
     named = camera_printers(context)
     if not named:
-        return
+        return None
     known = {
         row["id"]
         for row in conn.execute(
@@ -96,6 +133,7 @@ def _check_camera_printers(conn: Connection[DictRow], context: list[dict[str, An
             raise UnknownPrinterError(
                 f"context camera: no printer has the id {printer}; use an id from list_printers"
             )
+    return named[0]
 
 
 class RunBehindError(Exception):
@@ -141,14 +179,25 @@ class TaskStore:
                     ).fetchone()
                     if held is None:
                         raise RunEndedError(task.run_id)
-                    return Task.model_validate(held)
+                    return _row_to_model(Task, held)
                 if task.block_id is not None and _block_ended_in(conn, task.block_id):
                     raise BlockEndedError(task.block_id)
-                _check_camera_printers(conn, task.context)
+                still_printer_id = _check_camera_printers(conn, task.context)
+                still_name: str | None = None
+                still_media_type: str | None = None
+                if still_printer_id is not None:
+                    still_row = conn.execute(
+                        "SELECT name, media_type FROM camera_stills WHERE printer_id = %s",
+                        (still_printer_id,),
+                    ).fetchone()
+                    if still_row is not None:
+                        still_name = still_row["name"]
+                        still_media_type = still_row["media_type"]
                 row = conn.execute(
                     "INSERT INTO tasks (id, run_id, title, schema, context, place, ui, expires_at,"
-                    " assignee, expects, block_id, notify)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " assignee, expects, block_id, notify,"
+                    " still_printer_id, still_name, still_media_type)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                     " ON CONFLICT (id) DO NOTHING"
                     f" RETURNING {_COLUMNS}",
                     (
@@ -164,6 +213,9 @@ class TaskStore:
                         expects_entries(task.schema_),
                         task.block_id,
                         task.notify,
+                        still_printer_id,
+                        still_name,
+                        still_media_type,
                     ),
                 ).fetchone()
                 if row is None:
@@ -173,12 +225,14 @@ class TaskStore:
                 else:
                     self._announce(conn, row)
         assert row is not None
-        return Task.model_validate(row)
+        return _row_to_model(Task, row)
 
     def get(self, task_id: str) -> Task | None:
         with self._pool.connection() as conn:
-            row = conn.execute(f"SELECT {_COLUMNS} FROM tasks WHERE id = %s", (task_id,)).fetchone()
-        return Task.model_validate(row) if row else None
+            row = conn.execute(
+                f"SELECT {_SELECT_COLUMNS} FROM tasks WHERE id = %s", (task_id,)
+            ).fetchone()
+        return _row_to_model(Task, row) if row else None
 
     def of_run(self, run_id: str, ids: Collection[str]) -> dict[str, TaskQuestion]:
         """The run's tasks among ``ids``, by id, without their answers."""
@@ -186,10 +240,10 @@ class TaskStore:
             return {}
         with self._pool.connection() as conn:
             rows = conn.execute(
-                f"SELECT {_QUESTION} FROM tasks WHERE run_id = %s AND id = ANY(%s::text[])",
+                f"SELECT {_SELECT_QUESTION} FROM tasks WHERE run_id = %s AND id = ANY(%s::text[])",
                 (run_id, [*ids]),
             ).fetchall()
-        return {row["id"]: TaskQuestion.model_validate(row) for row in rows}
+        return {row["id"]: _row_to_model(TaskQuestion, row) for row in rows}
 
     def answer_problems(
         self, task_id: str, schema: dict[str, Any], answer: dict[str, Any]
@@ -224,7 +278,7 @@ class TaskStore:
         ``notify``: only the notices (True) or only the other tasks (False)."""
         with self._pool.connection() as conn:
             rows = conn.execute(
-                f"SELECT {_QUESTION} FROM tasks"
+                f"SELECT {_SELECT_QUESTION} FROM tasks"
                 " WHERE (%(state)s::text IS NULL OR state = %(state)s)"
                 " AND (%(places)s::text[] IS NULL OR place = ANY(%(places)s))"
                 " AND (%(assignee)s::text IS NULL OR assignee = %(assignee)s)"
@@ -242,7 +296,7 @@ class TaskStore:
                     "notify": notify,
                 },
             ).fetchall()
-        return [TaskQuestion.model_validate(row) for row in rows]
+        return [_row_to_model(TaskQuestion, row) for row in rows]
 
     def mark_answered(
         self,
@@ -283,10 +337,10 @@ class TaskStore:
             if not run["current"]:
                 if final and run["behind"]:
                     raise RunBehindError(task_id)
-                return Task.model_validate(row)
+                return _row_to_model(Task, row)
             state, same = row["state"], row["state"] == "answered" and row["same"]
             if state == "expired" and final:
-                return Task.model_validate(row)
+                return _row_to_model(Task, row)
             if state == "expired" or (state == "answered" and not same and not final):
                 raise TaskNotOpenError(state)
             if not same or (row["answered_by"] is None and by is not None):
@@ -298,7 +352,7 @@ class TaskStore:
                 assert row is not None
                 if state != "answered":
                     self._announce(conn, row)
-        return Task.model_validate(row)
+        return _row_to_model(Task, row)
 
     def answer_pending(self, task_id: str, answer: dict[str, Any], by: str, responder: str) -> Task:
         """Record a person's answer to an open `pending_input` task (#9275), for the agent to
@@ -315,7 +369,7 @@ class TaskStore:
             if row is None:
                 raise KeyError(task_id)
             if row["state"] == "answered" and row["same"] and row["responder"] == responder:
-                return Task.model_validate(row)
+                return _row_to_model(Task, row)
             if row["state"] != "open":
                 raise TaskNotOpenError(row["state"])
             row = conn.execute(
@@ -326,7 +380,7 @@ class TaskStore:
             ).fetchone()
             assert row is not None
             self._announce(conn, row)
-        return Task.model_validate(row)
+        return _row_to_model(Task, row)
 
     def close_or_current(
         self,
@@ -363,7 +417,7 @@ class TaskStore:
                 ).fetchone()
                 assert row is not None
                 self._announce(conn, row)
-        return Task.model_validate(row) if row else None
+        return _row_to_model(Task, row) if row else None
 
     #: A task its block's end still has to finish (#9889): open, or ended while its run
     #: still runs, whose call may not be resolved yet.
@@ -411,7 +465,7 @@ class TaskStore:
                 row = conn.execute(
                     f"SELECT {_COLUMNS} FROM tasks WHERE id = %s", (task_id,)
                 ).fetchone()
-        return Task.model_validate(row) if row else None
+        return _row_to_model(Task, row) if row else None
 
     def reopen_in(self, conn: Connection[DictRow], run_id: str, task_id: str) -> None:
         """Open the run's task again, with no answer, if it is not open: the run waits for

@@ -197,4 +197,27 @@ describe('useAttentionNotifications: a flow task', () => {
     rerender({ notices: [], on: true })
     expect(n.closed).toBe(true)
   })
+
+  it('passes notice.image through to the OS Notification when set (#9925)', () => {
+    const { rerender } = setup()
+    rerender({ notices: [], on: true })
+    rerender({
+      notices: [
+        {
+          id: 'task:t2',
+          sessionId: null,
+          reason: 'task',
+          message: 'Clear the plate',
+          href: '/workflows/runs/run-1',
+          image: '/api/v1/printers/p1/camera/stills/deadbeef.jpg',
+        },
+      ],
+      on: true,
+    })
+    expect(FakeNotification.made[0]?.options).toEqual({
+      body: 'Clear the plate',
+      tag: 'task:t2',
+      image: '/api/v1/printers/p1/camera/stills/deadbeef.jpg',
+    })
+  })
 })

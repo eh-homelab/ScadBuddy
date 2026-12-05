@@ -47,8 +47,13 @@ export type AttentionNotice = {
   reason: string
   /** #6399: when a grant, a pairing request or a notify task started to wait (ms since the epoch); past WAITING_PUSH_WINDOW_MS it is not pushed. */
   since?: number
-  /** #9889: a flow task's id and run, and the one confirm button of its schema, when it has one. */
-  task?: { id: string; runId: string; confirm?: { field: string; label: string } }
+  /** #9889 / #9925: a flow task's id and run, the confirm button of its schema when it has one, and its camera still blob ref when available. */
+  task?: {
+    id: string
+    runId: string
+    confirm?: { field: string; label: string }
+    still?: { printerId: string; name: string; mediaType: string }
+  }
 }
 
 /**
@@ -288,14 +293,23 @@ export class NotificationDispatcher {
 
 /**
  * What a push carries: the notice's id, session and reason; for a flow task also its id, its
- * run and its confirm button (`confirm_field`, `confirm_label`). Never the task's title or
- * context, and no image: no camera still is stored as a blob per printer.
+ * run, its confirm button (`confirm_field`, `confirm_label`), and its camera still blob ref
+ * (`still_printer_id`, `still_name`, `still_media_type`) when present. Never the task's title
+ * or context.
  */
 export function pushPayload(notice: AttentionNotice): Record<string, string | null> {
   const base = { request_id: notice.id, session_id: notice.sessionId, reason: notice.reason }
   if (!notice.task) return base
-  const { id, runId, confirm } = notice.task
-  return { ...base, task_id: id, run_id: runId, ...(confirm ? { confirm_field: confirm.field, confirm_label: confirm.label } : {}) }
+  const { id, runId, confirm, still } = notice.task
+  return {
+    ...base,
+    task_id: id,
+    run_id: runId,
+    ...(confirm ? { confirm_field: confirm.field, confirm_label: confirm.label } : {}),
+    ...(still
+      ? { still_printer_id: still.printerId, still_name: still.name, still_media_type: still.mediaType }
+      : {}),
+  }
 }
 
 /** A notification's title by reason (frontend `attentionNotifications.ts` `noticeTitle`, `public/push-sw.js`). */

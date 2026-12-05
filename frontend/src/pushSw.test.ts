@@ -113,4 +113,23 @@ describe('the push service worker and a flow task', () => {
     expect(sw.fetches).toEqual([])
     expect(sw.posted).toEqual([{ type: 'scadbuddy.openSession', sessionId: null, href: '/workflows/runs/r%201' }])
   })
+
+  it('attaches the still URL as the notification image when pushed on a task (#9925)', async () => {
+    const sw = boot(() => Promise.resolve({ ok: true }))
+    await sw.run(
+      'push',
+      push({
+        request_id: 'task:k1',
+        session_id: null,
+        reason: 'task',
+        task_id: 'k1',
+        run_id: 'r1',
+        still_printer_id: 'p1',
+        still_name: 'abc123.jpg',
+        still_media_type: 'image/jpeg',
+      }),
+    )
+    expect(sw.shown).toHaveLength(1)
+    expect(sw.shown[0]!.options['image']).toBe('/api/v1/printers/p1/camera/stills/abc123.jpg')
+  })
 })

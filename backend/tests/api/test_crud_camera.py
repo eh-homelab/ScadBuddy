@@ -203,3 +203,107 @@ def test_areas_list_printers_and_changes(client: TestClient) -> None:
             f"/api/v1/internal/crud/{caller}/areas", headers=bearer_of(client, caller)
         )
         assert response.json() == {"areas": areas}
+
+
+def test_post_still_stores_prunes_and_respects_lease(client: TestClient, printer: str) -> None:
+    headers = bearer_of(client, "camera")
+    taken = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+    jpeg1 = b"\xff\xd8\xff\xe0" + b"1" * 16
+    jpeg2 = b"\xff\xd8\xff\xe0" + b"2" * 16
+    jpeg3 = b"\xff\xd8\xff\xe0" + b"3" * 16
+
+    not_leader = client.post(
+        f"{CAMERA}/printers/{printer}/still",
+        params={"recorder": "r1", "taken_at": taken.isoformat()},
+        content=jpeg1,
+        headers={**headers, "Content-Type": "image/jpeg"},
+    )
+    assert (not_leader.status_code, not_leader.json()["reason"]) == (409, "not_leader")
+
+    assert (
+        client.post(
+            f"{CAMERA}/printers/{printer}/lease",
+            json={"recorder": "r1", "action": "acquire"},
+            headers=headers,
+        ).json()["held"]
+        is True
+    )
+
+    bad = client.post(
+        f"{CAMERA}/printers/{printer}/still",
+        params={"recorder": "r1", "taken_at": taken.isoformat()},
+        content=b"not an image",
+        headers={**headers, "Content-Type": "image/jpeg"},
+    )
+    assert (bad.status_code, bad.json()["reason"]) == (422, "invalid_still")
+
+    mismatch = client.post(
+        f"{CAMERA}/printers/{printer}/still",
+        params={"recorder": "r1", "taken_at": taken.isoformat()},
+        content=jpeg1,
+        headers={**headers, "Content-Type": "image/png"},
+    )
+    assert (mismatch.status_code, mismatch.json()["reason"]) == (415, "media_type_mismatch")
+
+    r1 = client.post(
+        f"{CAMERA}/printers/{printer}/still",
+        params={"recorder": "r1", "taken_at": taken.isoformat()},
+        content=jpeg1,
+        headers={**headers, "Content-Type": "image/jpeg"},
+    )
+    assert r1.status_code == 200
+    still1 = r1.json()
+    assert still1["mediaType"] == "image/jpeg"
+
+    r2 = client.post(
+        f"{CAMERA}/printers/{printer}/still",
+        params={"recorder": "r1", "taken_at": (taken + timedelta(seconds=15)).isoformat()},
+        content=jpeg2,
+        headers={**headers, "Content-Type": "image/jpeg"},
+    )
+    assert r2.status_code == 200
+    still2 = r2.json()
+
+    # Age both older blobs past 5 min and pin still1 on an open task.
+    pool = _state(client).settings_store.pool
+    with pool.connection() as conn:
+        conn.execute(
+            "UPDATE camera_still_blobs SET created_at = now() - interval '10 minutes'"
+            " WHERE name = ANY(%s)",
+            ([still1["name"], still2["name"]],),
+        )
+        conn.execute(
+            "INSERT INTO workflow_definitions (id, name, version, created_by)"
+            " VALUES ('d-still', 'f', 1, '{}')"
+        )
+        conn.execute(
+            "INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,"
+            " workflow_run_id, started_by) VALUES ('r-still', 'd-still', 1, 'f', 'waiting',"
+            " 'wf-still', 'wf-1', '{}')"
+        )
+        conn.execute(
+            "INSERT INTO tasks"
+            " (id, run_id, title, schema, state, still_printer_id, still_name, still_media_type)"
+            " VALUES ('t-pin', 'r-still', 'Clear plate', '{}'::jsonb, 'open', %s::uuid, %s, %s)",
+            (printer, still1["name"], still1["mediaType"]),
+        )
+
+    r3 = client.post(
+        f"{CAMERA}/printers/{printer}/still",
+        params={"recorder": "r1", "taken_at": (taken + timedelta(seconds=30)).isoformat()},
+        content=jpeg3,
+        headers={**headers, "Content-Type": "image/jpeg"},
+    )
+    assert r3.status_code == 200
+    still3 = r3.json()
+
+    with pool.connection() as conn:
+        names = {
+            row["name"]
+            for row in conn.execute(
+                "SELECT name FROM camera_still_blobs WHERE printer_id = %s::uuid",
+                (printer,),
+            ).fetchall()
+        }
+    # still1 is pinned by open task, still3 is latest; still2 was >5m old and unpinned -> pruned.
+    assert names == {still1["name"], still3["name"]}

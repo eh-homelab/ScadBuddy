@@ -308,3 +308,49 @@ def test_index_refuses_a_key_outside_the_printers_folder(
         row = conn.execute("SELECT count(*) AS n FROM camera_segments").fetchone()
     assert row is not None and row["n"] == 0
     assert camera.index(pid, "a", [seg(pid, NOW)], now) == 1
+
+
+def test_still_store_lease_fetch_and_prune(
+    camera: CameraStore, printers: PrinterStore, pg_pool: PgPool
+) -> None:
+    pid = make_printer(printers, pg_pool)
+    t0 = datetime(2030, 1, 1, tzinfo=UTC)
+    j1 = b"\xff\xd8\xff\xe0" + b"1" * 12
+    j2 = b"\xff\xd8\xff\xe0" + b"2" * 12
+    j3 = b"\xff\xd8\xff\xe0" + b"3" * 12
+
+    with pytest.raises(NotLeaderError):
+        camera.put_still(pid, "a", "image/jpeg", j1, t0, t0)
+
+    assert camera.lease(pid, "a", "acquire", t0).held
+    s1 = camera.put_still(pid, "a", "image/jpeg", j1, t0, t0)
+    assert camera.get_still_blob(pid, s1.name) == ("image/jpeg", j1)
+    assert camera.get_still_blob(pid, "invalid") is None
+    _recorded, _feeds, latest = camera.camera_state(pid)
+    assert latest == s1
+
+    s2 = camera.put_still(pid, "a", "image/jpeg", j2, t0 + timedelta(seconds=15), t0)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO workflow_definitions (id, name, version, created_by)"
+            " VALUES ('d-still', 'f', 1, '{}')"
+        )
+        conn.execute(
+            "INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,"
+            " workflow_run_id, started_by) VALUES ('r-still', 'd-still', 1, 'f', 'waiting',"
+            " 'wf-still', 'wf-1', '{}')"
+        )
+        conn.execute(
+            "INSERT INTO tasks"
+            " (id, run_id, title, schema, state, still_printer_id, still_name, still_media_type)"
+            " VALUES ('t-pin', 'r-still', 'Clear', '{}'::jsonb, 'open', %s::uuid, %s, %s)",
+            (pid, s1.name, s1.mediaType),
+        )
+
+    # 10 minutes later, s1 is still pinned by open task t-pin; s2 is >5m unpinned -> pruned.
+    t10 = t0 + timedelta(minutes=10)
+    assert camera.lease(pid, "a", "renew", t10).held
+    s3 = camera.put_still(pid, "a", "image/jpeg", j3, t10, t10)
+    assert camera.get_still_blob(pid, s1.name) == ("image/jpeg", j1)
+    assert camera.get_still_blob(pid, s2.name) is None
+    assert camera.get_still_blob(pid, s3.name) == ("image/jpeg", j3)

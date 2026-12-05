@@ -975,6 +975,10 @@ EXPOSE 8554 9090
 CMD ["python", "-m", "scadbuddy.camera.relay"]
 
 FROM camera AS camera-recorder
+USER 0:0
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/* && ffmpeg -hide_banner -version
+USER 10001:10001
 COPY deploy/camera/mediamtx-recorder.yml /etc/mediamtx/mediamtx.yml
 # MediaMTX names segment files in local time, and the recorder reads them as UTC: it
 # refuses any other TZ (`RecorderSettings.check_environment`). Both containers of the pod

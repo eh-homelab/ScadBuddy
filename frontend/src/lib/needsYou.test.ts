@@ -141,4 +141,19 @@ describe('needsYouItems: a flow task that notifies (#9889)', () => {
   it('a task without notify is not listed', () => {
     expect(needsYouItems([], null, [], [], [], [], [], [task('t2', { notify: false })])).toEqual([])
   })
+
+  it('attaches the still URL as image when a notify task carries a still (#9925)', () => {
+    const withStill = task('t3', { still: { printer_id: 'p1', name: 'abc.jpg', mediaType: 'image/jpeg' } })
+    const items = needsYouItems([], null, [], [], [], [], [], [withStill])
+    expect(needsYouNotices(items)).toEqual([
+      {
+        id: 'task:t3',
+        sessionId: null,
+        reason: 'task',
+        message: 'Clear the plate of H2C',
+        href: '/workflows/runs/run-1',
+        image: '/api/v1/printers/p1/camera/stills/abc.jpg',
+      },
+    ])
+  })
 })
