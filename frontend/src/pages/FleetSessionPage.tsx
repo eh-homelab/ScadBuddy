@@ -103,7 +103,8 @@ export function FleetSessionPage() {
               </TabsTrigger>
             ))}
           </TabsList>
-          <TabsContent value="messages" className="pt-4">
+          {/* Kept mounted while hidden, so the pages read with "Show more" and the open subagents stay. */}
+          <TabsContent value="messages" forceMount hidden={tab !== 'messages'} className="pt-4">
             <SessionMessages key={id} sessionId={id} signal={signal} />
           </TabsContent>
           <TabsContent value="touched" className="pt-4">
@@ -208,11 +209,12 @@ function useTouches(sessionId: string, signal: number) {
     )
   }, [sessionId, signal, recount])
   const counting = (page?.pending_chunks ?? 0) > 0
+  // Each answer sets a new timer while core still counts, a failed one too (#9451).
   useEffect(() => {
     if (!counting) return
     const timer = setTimeout(() => setRecount((n) => n + 1), TOUCHES_RECOUNT_MS)
     return () => clearTimeout(timer)
-  }, [counting, page])
+  }, [counting, page, error])
   return { page, error }
 }
 

@@ -374,11 +374,16 @@ describe('RealtimeClient signed out (#4975 phase 8)', () => {
 })
 
 // #9414 — core reads who may follow a fleet session's topic as it does a device call's, so both
-// go in the capped frames, apart from the other topics.
+// go in capped frames, each apart from the other topics.
 describe('subscribeFrames', () => {
   it('frames the call and fleet session topics apart from the rest, at most MAX_CALL_TOPICS a frame', () => {
     const calls = Array.from({ length: MAX_CALL_TOPICS }, (_, i) => `device:call:${i}`)
     const fleet = 'fleet:session:5b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c45'
     expect(subscribeFrames(['models', ...calls, fleet, 'printers'])).toEqual([['models', 'printers'], calls, [fleet]])
+  })
+
+  it('never frames a fleet session topic with call topics, which a refused call would drop (#9451)', () => {
+    const fleet = 'fleet:session:5b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c45'
+    expect(subscribeFrames(['device:call:1', fleet, 'models'])).toEqual([['models'], ['device:call:1'], [fleet]])
   })
 })

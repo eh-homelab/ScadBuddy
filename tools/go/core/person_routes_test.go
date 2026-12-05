@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"net/http"
 	"testing"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 )
 
 // The setting person_routes_also_allow (#9412) lets a delegated session or a write token pass
@@ -65,10 +67,11 @@ func TestTheSettingLetsAWriteTokenOrADelegatedSessionPassThePersonRoutes(t *test
 		l.rotator("POST", "/machines/"+machineID+"/rescan", `{"seq": `+jsonNumber(float64(l.count(`SELECT rescan_seq FROM fleet_machines WHERE id = $1`, machineID)))+`}`, 200)
 	}
 
-	// The default: neither passes.
+	// The default: neither passes, and the handler's refusal is the gate's (#9449).
 	for _, with := range []string{"write", "delegated"} {
 		got := rescan(with)
-		expect(t, []any{with, got.status, got.body["reason"]}, []any{with, 403, "not_a_person"})
+		expect(t, []any{with, got.status, got.body["reason"], got.body["detail"]},
+			[]any{with, 403, "not_a_person", auth.NotAPersonRefusal().Detail})
 	}
 	l.personAlso(`[]`)
 	expect(t, rescan("write").status, 403)

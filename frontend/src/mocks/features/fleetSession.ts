@@ -9,7 +9,8 @@ import { FLEET_SESSIONS, LAPTOP } from './fleet'
  * `FLEET_SESSIONS[1]` (and of its subagent's transcript), its touches, an edited file's changes, and
  * its files. A cursor here is `0:<events read>`, as core's is `<generation>:<byte offset>`: opaque to
  * the page. Every other session is a 404, as another person's is. `appendFleetSessionEvents` adds
- * events and tells the page on `fleet:session:<id>`, as a chunk's commit does;
+ * events and tells the page on `fleet:session:<id>`, as a chunk's commit does, and so do
+ * `addFleetSessionEdit` (an edit and its touch count) and `growFleetSessionFile` (a side file's text);
  * `setPendingChunks` answers the touches read as a session whose chunks are still being counted.
  */
 
@@ -131,12 +132,36 @@ const FILES: SessionFile[] = [
 
 let transcripts: Record<string, SessionEvent[]> = {}
 let pending = 0
+let touches: SessionTouch[] = []
+let edits: Record<string, EditAt[]> = {}
+let content: Record<string, string> = {}
+let files: SessionFile[] = []
 
 export function reset() {
   transcripts = { 'transcript.jsonl': [...SEED], [SUBAGENT]: [...SUBAGENT_SEED] }
   pending = 0
+  touches = [...TOUCHES]
+  edits = { ...EDITS }
+  content = { ...CONTENT }
+  files = [...FILES]
 }
 reset()
+
+const tellPage = (path: string) => emitRealtime('fleet.session_files', [fleetSessionTopic(FLEET_SESSION_ID)], { session_id: FLEET_SESSION_ID, path })
+
+/** Adds an edit of a touched file, counts it in the touches and tells the page, as a chunk's commit does. */
+export function addFleetSessionEdit(edit: EditAt) {
+  edits[edit.path] = [...(edits[edit.path] ?? []), edit]
+  touches = touches.map((touch) => (touch.path === edit.path && touch.tool === edit.tool ? { ...touch, count: touch.count + 1, last_at: edit.at ?? touch.last_at } : touch))
+  tellPage(edit.source)
+}
+
+/** Writes more of a side file, as the session does to a `tasks/*.output`, and tells the page. */
+export function growFleetSessionFile(path: string, more: string) {
+  content[path] = (content[path] ?? '') + more
+  files = files.map((file) => (file.path === path ? { ...file, uploaded_bytes: content[path]!.length } : file))
+  tellPage(path)
+}
 
 /** Adds events at the end of the session's transcript and tells the page, as a chunk's commit does. */
 export function appendFleetSessionEvents(events: Omit<SessionEvent, 'cursor'>[]) {
@@ -170,23 +195,23 @@ export const handlers = [
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
     const left = pending
     pending = Math.max(0, pending - 1)
-    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? TOUCHES.slice(0, 1) : TOUCHES, more: false, refs: REFS, hosts: HOSTS, pending_chunks: left })
+    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: HOSTS, pending_chunks: left })
   }),
   http.get(`${base}/touches/edits`, ({ params, request }) => {
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
     const file = new URL(request.url).searchParams.get('file') ?? ''
-    return HttpResponse.json({ session_id: FLEET_SESSION_ID, file, edits: EDITS[file] ?? [], complete: true })
+    return HttpResponse.json({ session_id: FLEET_SESSION_ID, file, edits: edits[file] ?? [], complete: true })
   }),
   http.get(`${base}/files/content`, ({ params, request }) => {
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
     const path = new URL(request.url).searchParams.get('path') ?? ''
-    const text = CONTENT[path]
+    const text = content[path]
     if (text === undefined) return HttpResponse.json({ status: 404, detail: 'no file you may read is there', reason: 'unknown-file' }, { status: 404 })
     return new HttpResponse(text, { headers: { 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment' } })
   }),
   http.get('/api/v1/fleet/sessions', ({ request }) => {
     const session = new URL(request.url).searchParams.get('session_id')
     if (session !== FLEET_SESSION_ID) return HttpResponse.json({ sessions: [], more: false })
-    return HttpResponse.json({ sessions: [{ session_id: FLEET_SESSION_ID, files: FILES }], more: false })
+    return HttpResponse.json({ sessions: [{ session_id: FLEET_SESSION_ID, files }], more: false })
   }),
 ]

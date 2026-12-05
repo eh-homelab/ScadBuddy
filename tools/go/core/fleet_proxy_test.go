@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 )
 
 // The Fleet page's routes through core (SCADBUDDY_CORE_FLEET_URL): a person signed in themselves
@@ -109,6 +111,42 @@ func TestOnlyAPersonSignedInThemselvesReachesTheFleetThroughCore(t *testing.T) {
 	seen.mu.Lock()
 	defer seen.mu.Unlock()
 	expect(t, len(seen.reqs), 0)
+}
+
+// In mode off the gate refuses no one, so the forward itself answers an anonymous caller on
+// a host that is not the LAN's (#9430): a JSON 403 not_a_person, the gate's own refusal, which
+// the Fleet page reads as "sign in".
+func TestInModeOffAnAnonymousCallerGetsTheGatesNotAPersonRefusal(t *testing.T) {
+	fleet, seen := fakeFleet(t)
+	a, _ := newFleetProxyAPI(t, fleet.URL)
+	got := a.do("GET", "/fleet/api/sessions", "", personCookie(""))
+	want := auth.NotAPersonRefusal()
+	expect(t, []any{got.status, got.header.Get("Content-Type"), got.body["reason"], got.body["detail"], got.body["type"]},
+		[]any{403, "application/problem+json", "not_a_person", want.Detail, want.Type})
+	seen.mu.Lock()
+	defer seen.mu.Unlock()
+	expect(t, len(seen.reqs), 0)
+}
+
+// A fleet route says the same not_a_person whether the gate (enforce) or the forward (off)
+// refused the caller (#9449).
+func TestTheGateAndTheForwardRefuseAWriteTokenAlike(t *testing.T) {
+	fleet, _ := fakeFleet(t)
+	refusal := func(mode string) answer {
+		routes, err := fleetProxy(fleet.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := newAPIWith(t, "", mode, nil, withFleetProxy(routes))
+		write, _ := accessToken(a, "write")
+		return a.do("GET", "/fleet/api/sessions", "", bearer(write), func(r *http.Request) { r.Header.Set(auth.RequestHeader, "1") })
+	}
+	gate, forward := refusal("enforce"), refusal("")
+	want := auth.NotAPersonRefusal()
+	for _, got := range []answer{gate, forward} {
+		expect(t, []any{got.status, got.body["reason"], got.body["detail"], got.body["type"]},
+			[]any{403, "not_a_person", want.Detail, want.Type})
+	}
 }
 
 func TestWithoutTheFleetURLCoreServesNoFleetRoute(t *testing.T) {
