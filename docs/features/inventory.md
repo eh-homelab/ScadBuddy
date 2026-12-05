@@ -211,10 +211,12 @@ the `/api/v1/filament/*` contract for one release (R-K3-8; #9011 removes it).
 **One line model** (ruling 6 of #7068). Every line has the same fields: `kind` (`stock`,
 `expense` or `asset`), an `item_id` of any kind or a `proposed_item`, an `offer_id`,
 `quantity` (the packs billed), `pack_size` (the offer's, else 1), `received_units` (by
-default `quantity × pack_size`), `adopt_ids`, `colour_code` and `received_at`. No field is for
-filament only. The price paid stays fixed and is spread over the units received (ruling 4):
-10 billed and 11 received gives each unit `allocated_cost / 11`, and the line shows one free
-unit. Tax and shipping are spread over the lines by value, at four places, by the largest
+default `quantity × pack_size`), `owed_units` (a back-order, 0 by default), `adopt_ids`,
+`colour_code` and `received_at`. No field is for filament only. The price paid stays fixed and
+is spread over the units received plus the units owed (ruling 4, #8778): 10 billed and 11
+received gives each unit `allocated_cost / 11`, and the line shows one free unit; 3 billed, 1
+received and 2 owed gives each unit `allocated_cost / 3`, and the owed units are received
+later at that cost (`POST …/invoices/{invoice_id}/lines/{line_id}/receive-owed`). Tax and shipping are spread over the lines by value, at four places, by the largest
 remainder (`internal/inventory/money`).
 
 **Candidates.** `GET /inventory/invoices/{id}/candidates` lists, per line, the items it could
@@ -270,7 +272,8 @@ second one.
 An invoice draft with a PDF has an "Import" button (#8774,
 `frontend/src/components/inventory/purchasing/InvoiceFlowImport.tsx`). It starts the built-in
 flow `invoice-import` (`backend/scadbuddy/inventory/invoice_import_flow.py`) with a grant of
-`invoice_confirm` for this invoice, one call. "Import with the assistant" stays beside it as
+`invoice_confirm` for this invoice, one call, and of `invoice_receive_owed` for this invoice
+(the receive of owed units, #8778). "Import with the assistant" stays beside it as
 the fallback. Both are hidden while a flow run or a session holds the import. "Import" is
 off while the page holds line or header edits it has not saved yet (`InvoiceFlowImport`
 `unsaved`), so the run reads the lines on screen and a late save of the page cannot write
@@ -315,6 +318,80 @@ An order-level discount, a coupon, a gift card or store credit makes the invoice
 store the proposal is `unread` with the reason `store_not_s3`, and the invoice goes to the assistant. A proposal
 that returns a spool type with a Bambu filament id gets the image's presets after the
 confirm (the `library` activity `invoice_fila_presets`).
+
+### Receive by RFID
+
+A Bambu spool in a box carries a tag. The phone reads each tag through the box (the owner,
+2026-12-04, #8778), so nobody opens a spool to count it. "Receive by RFID" is a button of
+`InvoiceFlowImport.tsx` beside "Import". It starts the same built-in flow with the input
+`receive` (`backend/scadbuddy/inventory/invoice_import_flow.py`; design:
+`docs/superpowers/specs/2026-12-05-receive-by-rfid-design.md`) and the run grant described
+in "Import with the flow". A draft shows the button when it has a PDF or lines. A confirmed
+invoice shows it when a line owes units. The button is hidden while a run of the flow is open
+on the invoice.
+
+1. **The phone.** The run lists the person's phones (`device_list`). One callable phone is
+   used with no question. Several phones are an enum. With none, the run asks the person to
+   open the ScadBuddy app, and lists again.
+2. **The scan.** `receive_scan_start` starts one streaming `nfc.read` call on that phone
+   (`tools/go/core/README.md` "Receive scans"). The person taps each spool and presses Done.
+   The phone sends each read to core. Core answers the phone at once: "Matched: line N",
+   "Already read", "Tap it again", "Not a Bambu tag", "Received before" or "Not on this
+   invoice". The phone shows the tally ("N of M spools matched") after each read. The page
+   shows it again after the run ends ("The end"). The run waits with `receive_scan_get` and
+   reads every read once at the end. A tag joins a line by its variant id (`SameVariant`, which
+   ignores a zero pad in the colour part). Nothing else of the tag is compared.
+3. **The questions.** The run asks a person only where the tags leave a choice. Each question
+   is `people_only`. A tag on no line asks which line it belongs to, or to leave it out.
+   Tags beyond a line's room ask whether the extra units come free (K3 free units) or are
+   left out, the last taps first; in owed mode they are left out with no question. A tag
+   whose variant is on a spool's line and on a refill's line asks which it is (at the tap on
+   the phone, else a count per variant after the scan, in tap order). A tag bound to a costed
+   or archived spool asks whether that spool joins the line. A spool of another item than its
+   line's is left out, and the summary names it. A line's room is the units the delivery
+   brings: a draft line's `received_units`, else its billed units; an owed line's
+   `owed_units`.
+4. **The walk.** The run walks the lines the tags did not fill, one at a time: how many came
+   and, on a draft, how many are back-ordered. The rest is short. In owed mode, what did not
+   come stays owed. When a line is under, it offers "Scan again" first (a run scans at most
+   `SCAN_TRIES` times). It does not walk expense lines.
+5. **The writes.** On a draft, the run writes the lines once, asks one summary task, and
+   calls `invoice_confirm` once. Then it binds each new tag to a spool its line made
+   (`filament_spool_bind_tag`; a failed bind is tried once more and listed). On a confirmed
+   invoice, the run counts only the reads at or after its first scan began, so a tag of an
+   earlier delivery is not received twice. It receives each line's count with
+   `invoice_receive_owed`. A line with no unit counted is skipped and the run goes on.
+
+**Owed units.** A back-order is a line's `owed_units`. The confirm costs each unit over the
+units received plus the units owed, and receives `received_units` only. Later, `POST
+…/invoices/{invoice_id}/lines/{line_id}/receive-owed` (agent tool `invoice_receive_owed`) or the
+flow's owed mode receives units at that cost. It refuses more than the line owes (409
+`more_than_owed`). The lines editor has a "Units owed" field. An expense line owes none.
+The page's "Receive by RFID" does not receive owed units that have no tag, such as a
+back-ordered part: the assistant tool `invoice_receive_owed` receives them, with the
+person's approval.
+
+**The end.** In a receive run, the run's `result_value` carries `bound`, `unbound`,
+`label_spool_ids`, `owed`, `scan` and `counted` (null in draft mode). In owed mode,
+`counted` is the run's own `{matched, expected}` over the reads it used. `scan` is core's
+tally, which counts every read of the invoice, an earlier delivery's too. The page shows
+`counted` when it has it. The outcomes are `confirmed`, `received` and `left_as_draft`, each with an optional `reason`,
+and `assistant` (reason `no_item_kind`). The page states these reasons: `nothing_came`,
+`not_confirmed`, `no_device`, `scan_stopped`, `scan_held`, `lines_unread`,
+`line_not_received` and `no_item_kind`. Core refuses a start while another run's scan is
+open on the invoice (409 `scan_held`), so two runs do not share a scan (core test
+`TestAnotherRunsStartIsScanHeld`). On a confirmed invoice, the page reads the run that
+`import_run_id` names and shows the stored end of a receive with its date. The lines
+table, not the stored end, says what is still owed.
+
+**Labels.** The flow prints no label. The end links the spools it made to the Labels page,
+which keeps its remembered choices.
+
+**An old app.** An app from before the stream fails the call with `bad_args`. The run then
+asks the person to update the app.
+
+**The tools.** The tools are `receive_scan_start` and `receive_scan_get`; `agent/CLAUDE.md`
+says how they work.
 
 ### The shopping list
 
@@ -486,7 +563,7 @@ stops the migration (R-P2-24).
 (`agent/src/tools/inventoryLinks.ts`; the vectors are shared with the frontend in
 `test-fixtures/inventory/ui-paths.json`). Their reads are `read`; each of their writes is `write`,
 including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
-`agent/src/tools/purchasing.ts` has the purchasing tools: their reads are `read` and their writes `write`, except `invoice_confirm` and `invoice_amend` (below); the answers of the tools in its `LINKS` carry a `ui_path`.
+`agent/src/tools/purchasing.ts` has the purchasing tools: their reads are `read` and their writes `write`, except `invoice_confirm`, `invoice_amend` and `invoice_receive_owed` (below); the answers of the tools in its `LINKS` carry a `ui_path`.
 
 | Family | Tools |
 |---|---|
@@ -494,7 +571,7 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Items | `inventory_item_list`, `inventory_item_get`, `inventory_item_upsert`, `inventory_item_archive` |
 | Suppliers | `supplier_list`, `supplier_upsert`, `supplier_stats` |
 | Offers and prices | `offer_list`, `offer_upsert`, `price_list`, `price_add`, `price_delete`, `price_sheet` |
-| Invoices | `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`, `invoice_confirm`, `invoice_amend`, `invoice_line_links_set`, `invoice_delete`, `invoice_review`, `invoice_proposal`, `invoice_import_claim` |
+| Invoices | `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`, `invoice_confirm`, `invoice_amend`, `invoice_receive_owed`, `invoice_line_links_set`, `invoice_delete`, `invoice_review`, `invoice_proposal`, `invoice_import_claim` |
 | Shopping list | `shopping_list`, `shopping_add`, `shopping_update`, `shopping_remove` |
 | Purchasing reads | `purchasing_metrics`, `cost_per_unit` |
 | Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost` |
@@ -502,8 +579,10 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Moves | `inventory_move_list`, `inventory_move_use`, `inventory_move_count` |
 | Operations | `inventory_operation_get` (reads a write that answered 202 "still working") |
 
-`invoice_confirm` and `invoice_amend` are `outward`: they make stock and costs, so a person
-approves each call. The `purchasing` skill (`plugins/scadbuddy/skills/purchasing/SKILL.md`)
+`invoice_confirm`, `invoice_amend` and `invoice_receive_owed` are `outward`: they make stock and
+costs, so a person approves each call. The built-in invoice import flow's grant
+(`backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS`) admits `invoice_confirm` and
+`invoice_receive_owed`. The `purchasing` skill (`plugins/scadbuddy/skills/purchasing/SKILL.md`)
 and the invoice import's first message (`agent/src/filament/invoiceImportPrompt.ts`) use these
 tools for lines of any kind. The old names (`inventory_offer_*`, the `filament_*` purchasing
 tools, `filament_purchasing_metrics` and `filament_cost_per_kg`) are aliases for one release:

@@ -40,6 +40,10 @@ var shoppingNames = []string{
 // costNames are the read-only costing activity (#9301).
 var costNames = []string{"inventory.Cost"}
 
+// owedNames are the receive of a line's owed units (#8778). Its answer is an InvoiceLine,
+// whose shape the invoice goldens hold, so it has no golden file of its own.
+var owedNames = []string{"inventory.InvoiceReceiveOwed"}
+
 // registry records what Register registers.
 type registry struct{ names []string }
 
@@ -62,7 +66,7 @@ func TestEveryActivityIsRegisteredByName(t *testing.T) {
 	r := &registry{}
 	Register(r, &Activities{})
 	got := slices.Clone(r.names)
-	want := slices.Concat(k1Names, purchasingNames, invoiceNames, shoppingNames, costNames)
+	want := slices.Concat(k1Names, purchasingNames, invoiceNames, shoppingNames, costNames, owedNames)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

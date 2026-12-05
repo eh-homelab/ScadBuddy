@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 import { AssistantOpenerContext } from '../../../agent/chat/opener'
@@ -13,7 +13,7 @@ import { InvoiceFlowImport } from './InvoiceFlowImport'
 
 const PDF = { name: 'bambu.pdf', media_type: 'application/pdf', size: 10 }
 const PHOTO = { name: 'receipt.png', media_type: 'image/png', size: 10 }
-const draft = { id: INVOICE.DRAFT_A, status: 'draft' as const, file: PDF as typeof PDF | null, import_run_id: null as string | null }
+const draft = { id: INVOICE.DRAFT_A, status: 'draft' as const, file: PDF as typeof PDF | null, import_run_id: null as string | null, lines: [] as { owed_units: string }[] }
 const START = `/api/v1/workflows/${INVOICE_IMPORT_FLOW_ID}/runs`
 
 function render(invoice: Parameters<typeof InvoiceFlowImport>[0]['invoice'] = draft, unsaved = false) {
@@ -146,7 +146,10 @@ describe('InvoiceFlowImport', () => {
       expires_at: expect.any(String),
       sessions: false,
       ask_starter_session: false,
-      rules: [{ fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [draft.id] }], max_calls: 1 }],
+      rules: [
+        { fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [draft.id] }], max_calls: 1 },
+        { fn: 'tool', tool: 'invoice_receive_owed', args: [{ path: '/invoice_id', in: [draft.id] }] },
+      ],
     })
     // A minute under the API's seven days, so a browser clock a little ahead still gets it (Ruling T8-2).
     const expires = Date.parse(grant['expires_at'] as string)
@@ -157,7 +160,7 @@ describe('InvoiceFlowImport', () => {
   it("hides Import and says why when the newest invoice-import version is not the build's", async () => {
     newestImportFlow({ kind: 'browser' })
     render()
-    expect(await screen.findByText(/Import is off: someone changed the invoice-import flow/)).toBeInTheDocument()
+    expect(await screen.findByText(/^Import and Receive by RFID are off: someone changed the invoice-import flow/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Import with the assistant' })).toBeInTheDocument()
   })
@@ -255,6 +258,8 @@ describe('InvoiceFlowImport', () => {
     expect(await screen.findByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/workflows/runs/run-live')
     expect(screen.getByRole('list', { name: "The import's questions" })).toHaveTextContent('Waiting for your answer: Which item is line 2?')
     expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument()
+    // One run at a time (#8778): two runs on one invoice would share one scan.
+    expect(screen.queryByRole('button', { name: 'Receive by RFID' })).not.toBeInTheDocument()
     expect(starts()).toHaveLength(0)
   })
 
@@ -430,6 +435,338 @@ describe('InvoiceFlowImport', () => {
     render({ ...draft, file: PHOTO })
     expect(await screen.findByRole('button', { name: 'Import with the assistant' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Receive by RFID' })).not.toBeInTheDocument()
     expect(flowReads).toBe(0)
+  })
+})
+
+/** A receive run's end (`invoice_import_flow.py` `result` with `received`). */
+function receiveEnded(outcome: string, receive: Record<string, unknown> = {}, reason: string | null = null): Record<string, unknown> {
+  return {
+    ...ended(outcome, reason === null ? {} : { reason }),
+    bound: [],
+    unbound: [],
+    label_spool_ids: [],
+    owed: [],
+    scan: null,
+    counted: null,
+    ...receive,
+  }
+}
+
+const OWED = { ...draft, status: 'confirmed' as const, lines: [{ owed_units: '0' }, { owed_units: '2.000000' }] }
+const receiveButton = () => screen.findByRole('button', { name: 'Receive by RFID' })
+
+/** The runs list answers `listed` (read again at each call), and each run's read its view. */
+function listedRuns(listed: () => FlowRunView[]) {
+  server.use(
+    http.get('/api/v1/workflow-runs', () => HttpResponse.json(listed().map((view) => ({ ...view.run, inputs: { invoice_id: draft.id, receive: true } })))),
+    http.get('/api/v1/workflow-runs/:id', ({ params }) => {
+      const view = listed().find((one) => one.id === params['id'])
+      return view ? HttpResponse.json(view) : HttpResponse.json({ title: 'Not Found', status: 404, detail: 'No such flow run.' }, { status: 404 })
+    }),
+  )
+}
+
+describe('InvoiceFlowImport: Receive by RFID (#8778)', () => {
+  it('shows Receive by RFID for a draft with lines', async () => {
+    const { rerender } = render({ ...draft, file: PHOTO, lines: [{ owed_units: '0' }] })
+    expect(await receiveButton()).toBeEnabled()
+    // A photo: the assistant's import beside it, and no Import.
+    expect(screen.getByRole('button', { name: 'Import with the assistant' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument()
+    rerender(
+      <AssistantOpenerContext.Provider value={null}>
+        <InvoiceFlowImport invoice={{ ...draft, file: null }} onChanged={() => {}} />
+      </AssistantOpenerContext.Provider>,
+    )
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Receive by RFID' })).not.toBeInTheDocument())
+  })
+
+  it('shows Receive by RFID for a draft with a PDF, beside Import', async () => {
+    render()
+    expect(await receiveButton()).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Import' })).toBeEnabled()
+  })
+
+  it('holds Receive by RFID while the page has edits it has not saved', async () => {
+    render({ ...draft, lines: [{ owed_units: '0' }] }, true)
+    expect(await receiveButton()).toBeDisabled()
+  })
+
+  it('shows Receive by RFID for a confirmed invoice with owed units only', async () => {
+    const { rerender } = render(OWED)
+    expect(await receiveButton()).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Import' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Import with the assistant' })).not.toBeInTheDocument()
+    rerender(
+      <AssistantOpenerContext.Provider value={null}>
+        <InvoiceFlowImport invoice={{ ...OWED, lines: [{ owed_units: '0' }, { owed_units: '0.000000' }] }} onChanged={() => {}} />
+      </AssistantOpenerContext.Provider>,
+    )
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Receive by RFID' })).not.toBeInTheDocument())
+  })
+
+  it('starts the built-in flow with receive true and the import grant', async () => {
+    const { user } = render({ ...draft, lines: [{ owed_units: '0' }] })
+    await user.dblClick(await receiveButton())
+    await waitFor(() => expect(starts()).toHaveLength(1))
+    const { body, key } = starts()[0]!
+    expect(key).toBeTruthy()
+    expect(body['inputs']).toEqual({ invoice_id: draft.id, receive: true })
+    expect(body['grant']).toEqual({
+      expires_at: expect.any(String),
+      sessions: false,
+      ask_starter_session: false,
+      rules: [
+        { fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [draft.id] }], max_calls: 1 },
+        { fn: 'tool', tool: 'invoice_receive_owed', args: [{ path: '/invoice_id', in: [draft.id] }] },
+      ],
+    })
+    expect(await screen.findByText('Receive by RFID waits for you')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Receive by RFID' })).not.toBeInTheDocument()
+  })
+
+  it('hides Receive by RFID while a run of the flow is open on a confirmed invoice, and starts none', async () => {
+    const open = { ...runView('run-open', 'running'), run: { ...runView('run-open', 'running').run!, inputs: { invoice_id: draft.id, receive: true } } }
+    listedRuns(() => [open])
+    render(OWED)
+    expect(await screen.findByText('Receive by RFID running')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/workflows/runs/run-open')
+    expect(screen.queryByRole('button', { name: 'Receive by RFID' })).not.toBeInTheDocument()
+    expect(starts()).toHaveLength(0)
+  })
+
+  it('opens a run that opened on a confirmed invoice since the page read the runs, and starts none', async () => {
+    let listed: FlowRunView[] = []
+    listedRuns(() => listed)
+    const { user } = render(OWED)
+    const press = await receiveButton()
+    listed = [runView('run-other-tab', 'running')]
+    await user.click(press)
+    expect(await screen.findByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/workflows/runs/run-other-tab')
+    expect(starts()).toHaveLength(0)
+  })
+
+  it('lists the tags that were not bound', async () => {
+    runs('run-u', {
+      'run-u': runView(
+        'run-u',
+        'succeeded',
+        receiveEnded('confirmed', {
+          bound: [{ spool_id: 'spool-b', tray_uuid: 'TRAY-B' }],
+          unbound: [
+            { tray_uuid: 'TRAY-1', spool_id: 'spool-1', reason: 'bind refused' },
+            { tray_uuid: 'TRAY-2', spool_id: null, reason: 'no_spool' },
+          ],
+          scan: { matched: 3, expected: 3 },
+        }),
+      ),
+    })
+    const { user } = render({ ...draft, lines: [{ owed_units: '0' }] })
+    await user.click(await receiveButton())
+    const note = await screen.findByRole('status', { name: 'What Receive by RFID did' })
+    expect(note).toHaveTextContent('The delivery is received, and the invoice is confirmed.')
+    expect(note).toHaveTextContent('Tags matched: 3 of 3 spools.')
+    expect(note).toHaveTextContent('1 tag is on its new spool.')
+    const tags = screen.getByRole('list', { name: 'Tags not on a spool' })
+    expect(tags).toHaveTextContent('TRAY-1: the bind failed (bind refused).')
+    expect(within(tags).getByRole('link', { name: "Bind it on the spool's page" })).toHaveAttribute('href', '/filament/spools/spool-1')
+    expect(tags).toHaveTextContent('TRAY-2: its line made no spool for it.')
+  })
+
+  it('links the spools to label to the Labels page', async () => {
+    runs('run-l', { 'run-l': runView('run-l', 'succeeded', receiveEnded('confirmed', { label_spool_ids: ['spool-a', 'spool-c'] })) })
+    const { user } = render({ ...draft, lines: [{ owed_units: '0' }] })
+    await user.click(await receiveButton())
+    expect(await screen.findByText(/2 new spools have no tag\./)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Print labels' })).toHaveAttribute('href', '/filament/labels?ids=spool-a,spool-c')
+  })
+
+  it('says what the received outcome received, by the run\'s own count', async () => {
+    runs('run-o', {
+      'run-o': runView(
+        'run-o',
+        'succeeded',
+        receiveEnded('received', { owed: [{ position: 2, owed_units: '1.000000' }], scan: { matched: 5, expected: 6 }, counted: { matched: 1, expected: 2 } }),
+      ),
+    })
+    const { user, onChanged } = render(OWED)
+    await user.click(await receiveButton())
+    const note = await screen.findByRole('status', { name: 'What Receive by RFID did' })
+    expect(note).toHaveTextContent('The owed units that came are received.')
+    // Ruling T5-19: core's tally (5 of 6) still counts an earlier delivery's reads.
+    expect(note).toHaveTextContent('Tags matched: 1 of 2 spools.')
+    expect(note).not.toHaveTextContent('5 of 6')
+    expect(note).toHaveTextContent('Line 2 owes 1 more unit.')
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+  })
+
+  it.each([
+    ['confirmed', 'nothing_came', 'No owed units came, so nothing is received. Press Receive by RFID to start again.'],
+    ['confirmed', 'not_confirmed', 'You did not confirm the receive, so nothing is received. Press Receive by RFID to start again.'],
+    ['received', 'line_not_received:2: more than owed', 'The owed units that came are received. Line 2 was not received: more than owed. Press Receive by RFID to start again.'],
+    ['received', 'lines_unread: timeout', "The owed units that came are received. The invoice's lines could not be read again (timeout). Reload the page to see what is still owed."],
+    [
+      'confirmed',
+      'lines_unread: timeout',
+      "The invoice is confirmed, but its lines could not be read again (timeout), so no tag is on a spool. Bind each tag on its spool's page.",
+    ],
+    [
+      'left_as_draft',
+      'line_not_received:3',
+      'Receive by RFID left this invoice as a draft. Nothing came of line 3, and none of it is owed. Check the lines, then confirm the invoice here, or press Receive by RFID to scan again.',
+    ],
+    [
+      'left_as_draft',
+      'no_device',
+      'Receive by RFID left this invoice as a draft. No phone was ready to read the tags. Open the ScadBuddy app on your phone first. Check the lines, then confirm the invoice here, or press Receive by RFID to scan again.',
+    ],
+    // Ruling T7-7: core refused the start, as another run's scan is open.
+    ['confirmed', 'scan_held', 'Another scan is open on this invoice, so this run received nothing.'],
+    [
+      'left_as_draft',
+      'no_item_kind',
+      'Receive by RFID left this invoice as a draft. No item kind takes the parts of a line, so nothing is received. Add an item kind for them first. Check the lines, then confirm the invoice here, or press Receive by RFID to scan again.',
+    ],
+  ])('says the %s end with the reason %s as plain text', async (outcome, reason, sentence) => {
+    runs('run-x', { 'run-x': runView('run-x', 'succeeded', receiveEnded(outcome, { owed: null }, reason)) })
+    const { user } = render(outcome === 'left_as_draft' ? { ...draft, lines: [{ owed_units: '0' }] } : OWED)
+    await user.click(await receiveButton())
+    expect(await screen.findByText(sentence)).toBeInTheDocument()
+  })
+
+  it("keeps a receive's end on screen once its confirm turned the draft into a confirmed invoice", async () => {
+    runs('run-k', { 'run-k': runView('run-k', 'succeeded', receiveEnded('confirmed', { label_spool_ids: ['spool-a'] })) })
+    const { user, rerender, onChanged } = render({ ...draft, lines: [{ owed_units: '0' }] })
+    await user.click(await receiveButton())
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    rerender(
+      <AssistantOpenerContext.Provider value={null}>
+        <InvoiceFlowImport invoice={{ ...OWED, lines: [{ owed_units: '0' }] }} onChanged={onChanged} />
+      </AssistantOpenerContext.Provider>,
+    )
+    expect(screen.getByRole('status', { name: 'What Receive by RFID did' })).toHaveTextContent('1 new spool has no tag.')
+    expect(screen.queryByRole('button', { name: 'Receive by RFID' })).not.toBeInTheDocument()
+  })
+
+  it("keeps the end of a run the draft named, seen live here, once the invoice is confirmed", async () => {
+    const views = { 'run-named': runView('run-named', 'running') }
+    runs('run-new', views)
+    const { rerender, onChanged } = render({ ...draft, import_run_id: 'run-named', lines: [{ owed_units: '0' }] })
+    expect(await screen.findByText('Import running')).toBeInTheDocument()
+    views['run-named'] = runView('run-named', 'succeeded', receiveEnded('confirmed', { label_spool_ids: ['spool-a'] }))
+    await waitFor(() => {
+      window.dispatchEvent(new Event('focus'))
+      expect(screen.getByRole('status', { name: 'What Receive by RFID did' })).toBeInTheDocument()
+    })
+    rerender(
+      <AssistantOpenerContext.Provider value={null}>
+        <InvoiceFlowImport invoice={{ ...OWED, import_run_id: 'run-named', lines: [{ owed_units: '0' }] }} onChanged={onChanged} />
+      </AssistantOpenerContext.Provider>,
+    )
+    expect(screen.getByRole('status', { name: 'What Receive by RFID did' })).toHaveTextContent('1 new spool has no tag.')
+  })
+
+  it("shows the end of the receive the confirmed invoice's import_run_id names after a reload, and reads the invoice no more", async () => {
+    runs('run-new', { 'run-done': runView('run-done', 'succeeded', receiveEnded('confirmed', { label_spool_ids: ['spool-a'] })) })
+    const { onChanged } = render({ ...OWED, import_run_id: 'run-done', lines: [{ owed_units: '0' }] })
+    expect(await screen.findByRole('link', { name: 'Print labels' })).toHaveAttribute('href', '/filament/labels?ids=spool-a')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(onChanged).not.toHaveBeenCalled()
+  })
+
+  it('links the workflow runs when another run held the scan (Ruling T7-7)', async () => {
+    runs('run-h', { 'run-h': runView('run-h', 'succeeded', receiveEnded('confirmed', { owed: null }, 'scan_held')) })
+    const { user } = render(OWED)
+    await user.click(await receiveButton())
+    expect(await screen.findByRole('link', { name: 'Open the workflow runs' })).toHaveAttribute('href', '/workflows')
+  })
+
+  it("dates a confirmed invoice's stored receive end, and leaves out its owed units (Ruling T7-8)", async () => {
+    const done = runView('run-done', 'succeeded', receiveEnded('confirmed', { owed: [{ position: 2, owed_units: '2.000000' }], label_spool_ids: ['spool-a'] }))
+    done.run!.updated_at = '2026-12-03T15:30:00Z'
+    runs('run-new', { 'run-done': done })
+    render({ ...OWED, import_run_id: 'run-done', lines: [{ owed_units: '0' }] })
+    const note = await screen.findByRole('status', { name: 'What Receive by RFID did' })
+    const day = new Date('2026-12-03T15:30:00Z').toLocaleDateString(undefined, { dateStyle: 'medium' })
+    expect(note).toHaveTextContent(`Receive by RFID ended on ${day}. This is what it did then.`)
+    expect(within(note).getByText(day)).toHaveAttribute('dateTime', '2026-12-03T15:30:00Z')
+    expect(note).toHaveTextContent('1 new spool has no tag.')
+    // The lines table says what is owed now: the stored end's list may be received since.
+    expect(note).not.toHaveTextContent(/owes/)
+  })
+
+  it('does not show a stored receive end that left the invoice as a draft once the invoice is confirmed', async () => {
+    let reads = 0
+    server.use(
+      http.get('/api/v1/workflow-runs/run-left', () => {
+        reads += 1
+        return HttpResponse.json(runView('run-left', 'succeeded', receiveEnded('left_as_draft', { owed: null, label_spool_ids: ['spool-a'] }, 'scan_stopped')))
+      }),
+    )
+    const { container } = render({ ...OWED, import_run_id: 'run-left', lines: [{ owed_units: '0' }] })
+    await waitFor(() => expect(reads).toBeGreaterThan(0))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole('status', { name: 'What Receive by RFID did' })).not.toBeInTheDocument()
+    expect(container).not.toHaveTextContent('left this invoice as a draft')
+  })
+
+  it('keeps the owed units and gives no date for an end the page saw live (Ruling T7-8)', async () => {
+    runs('run-o', { 'run-o': runView('run-o', 'succeeded', receiveEnded('received', { owed: [{ position: 2, owed_units: '2.000000' }] })) })
+    const { user } = render(OWED)
+    await user.click(await receiveButton())
+    const note = await screen.findByRole('status', { name: 'What Receive by RFID did' })
+    expect(note).toHaveTextContent('Line 2 owes 2 more units.')
+    expect(note).not.toHaveTextContent('ended on')
+  })
+
+  it('names the receive when its end cannot be read, and when the PDF cannot be read', async () => {
+    const asReceive = (view: FlowRunView): FlowRunView => ({ ...view, run: { ...view.run!, inputs: { invoice_id: draft.id, receive: true } } })
+    runs('run-u', { 'run-u': asReceive(runView('run-u', 'succeeded', { outcome: 'something new' })) })
+    const first = render()
+    await first.user.click(await receiveButton())
+    expect(await screen.findByText(/The receive ended\. Its result shows on the run's page\./)).toBeInTheDocument()
+    first.unmount()
+    runs('run-a', { 'run-a': asReceive(runView('run-a', 'succeeded', ended('assistant', { reason: 'no_text' }))) })
+    const second = render()
+    await second.user.click(await receiveButton())
+    expect(await screen.findByText('Receive by RFID cannot read this invoice: the PDF has no text to read. Import it with the assistant instead.')).toBeInTheDocument()
+  })
+
+  it('names only Receive by RFID as off on a draft with lines and no PDF', async () => {
+    newestImportFlow({ kind: 'browser' })
+    render({ ...draft, file: null, lines: [{ owed_units: '0' }] })
+    expect(await screen.findByText(/^Receive by RFID is off: someone changed the invoice-import flow/)).toBeInTheDocument()
+  })
+
+  it("does not show an import run's end on a confirmed invoice", async () => {
+    let reads = 0
+    server.use(
+      http.get('/api/v1/workflow-runs/run-import', () => {
+        reads += 1
+        return HttpResponse.json(runView('run-import', 'succeeded', ended('left_as_draft', { reason: 'not_confirmed' })))
+      }),
+    )
+    const { container } = render({ ...OWED, import_run_id: 'run-import', lines: [{ owed_units: '0' }] })
+    await waitFor(() => expect(reads).toBeGreaterThan(0))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('receives on the mock: the confirm task confirms the draft, then the end lists its tags and labels', async () => {
+    const { user, onChanged } = render({ ...draft, lines: [{ owed_units: '0' }] })
+    await user.click(await receiveButton())
+    expect(await screen.findByText('Receive by RFID waits for you')).toBeInTheDocument()
+    const task = (await api.listTasks({})).find((one) => one.title === 'Confirm invoice US-452318')!
+    await api.answerTask(task.id, { confirm: true })
+    await waitFor(() => {
+      window.dispatchEvent(new Event('focus'))
+      expect(screen.getByRole('status', { name: 'What Receive by RFID did' })).toBeInTheDocument()
+    })
+    expect(screen.getByRole('list', { name: 'Tags not on a spool' })).toHaveTextContent('its line made no spool for it')
+    expect(screen.getByRole('link', { name: 'Print labels' })).toHaveAttribute('href', expect.stringMatching(/^\/filament\/labels\?ids=/))
+    expect((await getInvoice(draft.id)).status).toBe('confirmed')
+    expect(onChanged).toHaveBeenCalled()
   })
 })

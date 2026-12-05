@@ -31,15 +31,17 @@ export interface LineDraft {
   offerId: string
   /** Units in a pack; `''` takes the offer's, else 1. */
   packSize: string
-  /** Units that came; `''` for as billed (ruling 4). */
+  /** Units that came; `''` for as billed (ruling 4). 0 only beside units owed. */
   receivedUnits: string
+  /** Units billed that are still to come, a back-order (#8778); `''` for none. A line that owes units gives its units received. */
+  owedUnits: string
   /** An item the line proposes, made at confirm (ruling 9); kept as it came. */
   proposedItem: ProposedItem | null
   /** The lots, units or spools the line takes instead of new stock. */
   adoptIds: string[]
 }
 
-export type LineField = 'description' | 'quantity' | 'unitPrice' | 'lineTax' | 'packSize' | 'receivedUnits'
+export type LineField = 'description' | 'quantity' | 'unitPrice' | 'lineTax' | 'packSize' | 'receivedUnits' | 'owedUnits'
 export type LineErrors = Record<string, Partial<Record<LineField, string>>>
 
 let counter = 0
@@ -59,6 +61,7 @@ export function draftOfLine(line: InvoiceLine): LineDraft {
     offerId: line.offer_id ?? '',
     packSize: line.pack_size,
     receivedUnits: line.received_units ?? '',
+    owedUnits: cmpDecimals(line.owed_units, '0') > 0 ? line.owed_units : '',
     proposedItem: (line.proposed_item as ProposedItem | null) ?? null,
     adoptIds: line.adopt_ids,
   }
@@ -77,6 +80,7 @@ export const blankLine = (): LineDraft => ({
   offerId: '',
   packSize: '',
   receivedUnits: '',
+  owedUnits: '',
   proposedItem: null,
   adoptIds: [],
 })
@@ -99,21 +103,36 @@ export function billedOf(row: LineDraft, offerPack?: string): string | null {
   return quantity === null || pack === null ? null : mulDecimals(String(quantity), pack)
 }
 
+/** The units a line owes (#8778): its "Units owed" when above 0, else `null` (none, an expense line, or not a number). */
+export function owedOf(row: LineDraft): string | null {
+  return row.kind === 'expense' || row.owedUnits.trim() === '' ? null : countOf(row.owedUnits)
+}
+
+/** The typed units received: a count above 0, or 0 beside units owed (Go's `checkReceived`); `null` when empty or not such a count. */
+function typedReceived(row: LineDraft): string | null {
+  const parsed = row.receivedUnits.trim() === '' ? null : parseDecimal(row.receivedUnits)
+  if (parsed === null) return null
+  const sign = cmpDecimals(parsed, '0')
+  return sign > 0 || (sign === 0 && owedOf(row) !== null) ? parsed : null
+}
+
 /** The units a line receives: its "Units received" when that is a count, else the units billed.
  * A line adopts at most this many rows (the server's bound, ruling 4). */
 export function receivedOf(row: LineDraft, offerPack?: string): string | null {
-  const received = row.receivedUnits.trim() === '' ? null : countOf(row.receivedUnits)
-  return received ?? billedOf(row, offerPack)
+  return typedReceived(row) ?? billedOf(row, offerPack)
 }
 
-/** What came above or below the units billed: `{ free }`, `{ short }`, or `null` for as billed or not yet a number. */
+/**
+ * What came above the units billed (`{ free }`), or what neither came nor is owed (`{ short }`:
+ * billed less received less owed, as Go's `short_units`); `null` for neither or not yet a number.
+ */
 export function receivedGap(row: LineDraft, offerPack?: string): { free: string } | { short: string } | null {
   const billed = billedOf(row, offerPack)
-  const received = row.receivedUnits.trim() === '' ? null : countOf(row.receivedUnits)
+  const received = typedReceived(row)
   if (billed === null || received === null) return null
-  const gap = cmpDecimals(received, billed)
-  if (gap === 0) return null
-  return gap > 0 ? { free: subDecimals(received, billed) } : { short: subDecimals(billed, received) }
+  if (cmpDecimals(received, billed) > 0) return { free: subDecimals(received, billed) }
+  const short = subDecimals(subDecimals(billed, received), owedOf(row) ?? '0')
+  return cmpDecimals(short, '0') > 0 ? { short } : null
 }
 
 /** What is wrong with each typed line, by line key; a line with nothing wrong has no entry. */
@@ -128,7 +147,9 @@ export function lineErrors(rows: LineDraft[]): LineErrors {
     if (row.lineTax.trim() !== '' && parseDecimal(row.lineTax) === null) found.lineTax = 'Enter a tax such as 1.40, or leave it empty.'
     else if (some && row.lineTax.trim() === '') found.lineTax = 'Give every line a tax, or none.'
     if (row.packSize.trim() !== '' && countOf(row.packSize) === null) found.packSize = 'Enter the units in a pack, such as 50, or leave it empty.'
-    if (row.receivedUnits.trim() !== '' && countOf(row.receivedUnits) === null) found.receivedUnits = 'Enter the units that came, or leave it empty for as billed.'
+    if (row.kind !== 'expense' && row.owedUnits.trim() !== '' && owedOf(row) === null) found.owedUnits = 'Enter the units still to come, a count above 0 such as 2, or leave it empty.'
+    if (owedOf(row) !== null && row.receivedUnits.trim() === '') found.receivedUnits = 'Enter the units that came, 0 for none: this line has units still to come.'
+    else if (row.receivedUnits.trim() !== '' && typedReceived(row) === null) found.receivedUnits = 'Enter the units that came, or leave it empty for as billed.'
     if (Object.keys(found).length) errors[row.key] = found
   }
   return errors
@@ -147,7 +168,8 @@ export function bodyOfLines(rows: LineDraft[]): InvoiceLineIn[] {
     item_id: row.itemId || null,
     offer_id: row.offerId || null,
     pack_size: row.packSize.trim() === '' ? null : countOf(row.packSize),
-    received_units: row.receivedUnits.trim() === '' ? null : countOf(row.receivedUnits),
+    received_units: typedReceived(row),
+    owed_units: owedOf(row),
     proposed_item: row.itemId ? null : row.proposedItem,
     adopt_ids: row.kind === 'expense' ? [] : row.adoptIds,
   }))

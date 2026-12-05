@@ -542,6 +542,9 @@ func cleanTray(s string) string {
 	return key(digits)
 }
 
+// CleanTray is cleanTray for another area: the receive scan keys its reads by it (#8778).
+func CleanTray(s string) string { return cleanTray(s) }
+
 // recorder keeps one answer of Python's: to a MIFARE read's UID-only read, or to the colour
 // code lookup (withColourCode).
 type recorder struct {

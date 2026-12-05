@@ -94,7 +94,9 @@ def test_an_invalid_grant_is_refused_and_starts_nothing(client: TestClient) -> N
     assert client.get("/api/v1/workflow-runs").json() == []
 
 
-@pytest.mark.parametrize("tool", ["invoice_confirm", "filament_invoice_confirm"])
+@pytest.mark.parametrize(
+    "tool", ["invoice_confirm", "filament_invoice_confirm", "invoice_receive_owed"]
+)
 def test_invoice_confirm_is_granted_only_to_the_builtins_own_version(
     client: TestClient, agent_tools: FakeAgentTools, tool: str
 ) -> None:

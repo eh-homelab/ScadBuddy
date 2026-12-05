@@ -5,13 +5,16 @@ import { ApiError } from './client'
 import { invoiceImportEnd, invoiceImportGrant, isBuiltinImportFlow, LINE_INVOICES_PER_READ, readLineInvoices, runningImportRun } from './purchasing'
 
 describe('invoiceImportGrant', () => {
-  it('admits one invoice_confirm of the invoice, for a minute under 7 days (flows/grants.py MAX_EXPIRY)', () => {
+  it("admits one invoice_confirm and the owed units' receives of the invoice, for a minute under 7 days (flows/grants.py MAX_EXPIRY)", () => {
     const now = new Date('2026-12-04T10:00:00Z')
     expect(invoiceImportGrant('inv-1', now)).toEqual({
       expires_at: '2026-12-11T09:59:00.000Z',
       sessions: false,
       ask_starter_session: false,
-      rules: [{ fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: ['inv-1'] }], max_calls: 1 }],
+      rules: [
+        { fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: ['inv-1'] }], max_calls: 1 },
+        { fn: 'tool', tool: 'invoice_receive_owed', args: [{ path: '/invoice_id', in: ['inv-1'] }] },
+      ],
     })
   })
 })
@@ -19,7 +22,34 @@ describe('invoiceImportGrant', () => {
 describe('invoiceImportEnd', () => {
   it("reads the outcome and the holder from the run's result_value", () => {
     const value = { outcome: 'duplicate', invoice_id: 'inv-1', reason: null, existing_invoice_id: 'inv-0', run_id: null, session_id: null, lines: [] }
-    expect(invoiceImportEnd(value)).toEqual({ outcome: 'duplicate', reason: null, existing_invoice_id: 'inv-0', run_id: null, session_id: null })
+    expect(invoiceImportEnd(value)).toEqual({ outcome: 'duplicate', reason: null, existing_invoice_id: 'inv-0', run_id: null, session_id: null, receive: null })
+  })
+
+  it("reads a receive run's fields (#8778), with owed null when the run could not read the lines", () => {
+    const value = {
+      outcome: 'received',
+      invoice_id: 'inv-1',
+      reason: null,
+      existing_invoice_id: null,
+      run_id: null,
+      session_id: null,
+      lines: [],
+      bound: [{ spool_id: 's-1', tray_uuid: 'T1' }],
+      unbound: [{ tray_uuid: 'T2', spool_id: null, reason: 'no_spool' }],
+      label_spool_ids: ['s-2'],
+      owed: [{ position: 2, owed_units: '1.000000' }],
+      scan: { matched: 5, expected: 6 },
+      counted: { matched: 1, expected: 2 },
+    }
+    expect(invoiceImportEnd(value)?.receive).toEqual({
+      bound: [{ spool_id: 's-1', tray_uuid: 'T1' }],
+      unbound: [{ tray_uuid: 'T2', spool_id: null, reason: 'no_spool' }],
+      label_spool_ids: ['s-2'],
+      owed: [{ position: 2, owed_units: '1.000000' }],
+      scan: { matched: 5, expected: 6 },
+      counted: { matched: 1, expected: 2 },
+    })
+    expect(invoiceImportEnd({ ...value, owed: null, counted: null })?.receive).toMatchObject({ owed: null, counted: null })
   })
 
   it('is null for a value that is not an import end', () => {

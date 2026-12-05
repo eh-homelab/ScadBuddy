@@ -23,14 +23,21 @@ static class DeviceMethods
 		_ => Task.FromResult(DeviceProtocol.Failed("unknown_method: the app answers nfc.read, nfc.write, code.scan and camera.capture")),
 	};
 
+	/// <summary>An nfc.read: one read with no args, or a stream with <c>{stream: true, title?}</c> (#8778).</summary>
+	static Task<JsonObject> NfcRead(DeviceCall call)
+	{
+		var (stream, title, bad) = DeviceProtocol.ReadArgs(call.Args);
+		if (bad is not null) return Task.FromResult(DeviceProtocol.Failed(bad));
+		return stream ? NfcStream(call, title) : NfcReadOne(call);
+	}
+
 	/// <summary>
 	/// Reads the next tag with resume: a MIFARE Classic read that stops partway sends tag_lost and
 	/// keeps its sectors, and the next tap reads only the rest. When the read ends, or at the
 	/// deadline, the dump goes up (no key trailers) and the result names it.
 	/// </summary>
-	static async Task<JsonObject> NfcRead(DeviceCall call)
+	static async Task<JsonObject> NfcReadOne(DeviceCall call)
 	{
-		if (call.Args.Count != 0) return DeviceProtocol.Failed("bad_args: nfc.read takes no args");
 		var taps = Taps();
 		Action<Tag> onTap = tag => taps.Writer.TryWrite(tag);
 		await using var screen = await CallScreen.Show("Read a tag", "Tap the tag on the back of the phone.", call);
@@ -57,6 +64,154 @@ static class DeviceMethods
 			return DeviceProtocol.NfcResult(key, uid, tech, missing);
 		}
 		finally { NfcBridge.Instance.EndCall(onTap); }
+	}
+
+	/// <summary>
+	/// #8778: reads tag after tag until the person presses Done, with the screen kept on. Each tag
+	/// is read with resume, as <see cref="NfcReadOne"/> reads it, its dump goes up, and its read is
+	/// posted to <c>call-read</c>. Core's reply goes on the tally line, and its choice on the choice
+	/// buttons; a choice that comes while another is open waits behind it (<see cref="StreamAsks"/>),
+	/// and a press posts <c>call-answer</c>. A tag the call has sent is not read again
+	/// (<see cref="StreamSeen"/>). A read that did not reach ScadBuddy, or reached it partial, is
+	/// forgotten, so the next tap of that tag sends it. Done ends the call <c>{reads: n}</c>.
+	/// </summary>
+	static async Task<JsonObject> NfcStream(DeviceCall call, string? title)
+	{
+		var taps = Taps();
+		Action<Tag> onTap = tag => taps.Writer.TryWrite(tag);
+		var seen = new StreamSeen();
+		var asks = new StreamAsks();
+		var answers = new List<Task>();
+		var reads = 0;
+		// Whether a call-read post went out, and whether a tag was read at all (DeviceProtocol.StreamEnd).
+		var posted = false;
+		var tapped = false;
+		// Done stops the wait for a tap. Both sources are declared before the screen, so they are
+		// disposed only after the screen and its buttons are gone.
+		using var pressed = new CancellationTokenSource();
+		using var either = CancellationTokenSource.CreateLinkedTokenSource(call.Token, pressed.Token);
+		await using var screen = await CallScreen.Show(title ?? "Read tags",
+			"Tap each tag on the back of the phone, one at a time. Press Done when every tag is read.", call,
+			() => pressed.Cancel());
+		var progress = new CallProgress(call, screen);
+
+		void Show(StreamAsk ask) => screen.Choose(ask.Question, ask.Options, option =>
+		{
+			lock (answers) answers.Add(Answer(ask, option));
+		});
+
+		async Task Answer(StreamAsk ask, int option)
+		{
+			try
+			{
+				var (status, _) = await call.Post(DeviceProtocol.CallAnswerPath(call.Request.Call), DeviceProtocol.AnswerBody(ask.ReadId, ask.Id, option));
+				// Core ended the call (409), or the pairing (401): nothing more to show.
+				if (status is 401 or 409) return;
+				// Taken (core answers 204), or refused for good (a read that is not this call's): the
+				// next choice shows. Another 2xx is not core's answer (a proxy's page), as a 5xx is not.
+				if (status is 204 or (>= 400 and < 500))
+				{
+					if (asks.Answered() is { } next) Show(next);
+					return;
+				}
+			}
+			catch (Exception)
+			{
+				// No answer came, or the call ended: the choice shows again below.
+			}
+			screen.Say("The choice was not sent. Choose again.");
+			Show(ask);
+		}
+
+		await MainThread.InvokeOnMainThreadAsync(() => { DeviceDisplay.Current.KeepScreenOn = true; });
+		NfcBridge.Instance.StartCall(onTap);
+		try
+		{
+			while (true)
+			{
+				Tag tag;
+				try { tag = await taps.Reader.ReadAsync(either.Token); }
+				catch (OperationCanceledException) { break; }
+				var uid = Convert.ToHexString(tag.GetId() ?? []);
+				if (uid.Length is < 8 or > 20)
+				{
+					screen.Say("That tag gave no UID. Tap another tag.");
+					continue;
+				}
+				if (!seen.Take(uid))
+				{
+					screen.Say(DeviceProtocol.StreamAlreadyRead);
+					continue;
+				}
+				tapped = true;
+				progress.LostError = null;
+				var reading = await Task.Run(() => NfcBridge.ReadTag(tag, progress));
+				if (progress.LostError is not null)
+				{
+					// The screen says to tap it again; the next tap resumes the read.
+					seen.Forget(uid);
+					continue;
+				}
+				// After Done, the screen keeps saying the read ends.
+				if (!pressed.IsCancellationRequested) screen.Say("Sending the read.");
+				StreamReply? reply = null;
+				var refused = false;
+				try
+				{
+					var (key, readUid, tech, missing) = await SendDump(call, tag, reading);
+					// From here core may keep the read, answered or not: the end is core's count (T6-1).
+					posted = true;
+					var (status, body) = await call.Post(DeviceProtocol.CallReadPath(call.Request.Call), DeviceProtocol.StreamRead(key, readUid, tech, missing));
+					// The status and the counts only: never the dump's blocks.
+					Android.Util.Log.Info("ScadBuddyNfc", $"stream read {readUid} status={status} missing={missing.Count}");
+					if (status is >= 200 and < 300) reply = DeviceProtocol.ReplyOf(ParseOrNull(body));
+					refused = status is >= 400 and < 500;
+					// A partial read went up: the next tap of the tag reads the rest and sends again.
+					if (missing.Count > 0) seen.Forget(uid);
+				}
+				catch (Exception error) when (!call.Token.IsCancellationRequested)
+				{
+					refused = error is UploadFailed { Status: >= 400 and < 500 };
+					Android.Util.Log.Info("ScadBuddyNfc", $"stream read {uid} not sent: {error.GetType().Name}");
+				}
+				catch (Exception)
+				{
+					// The call stopped (Cancel, core's end, or the deadline) while the read went up.
+					break;
+				}
+				if (reply is null)
+				{
+					// A 502 (core kept the read but not its meaning), a refusal, a page that is not
+					// core's answer, or no answer: the next tap of the tag sends it again, and core
+					// answers a read it already has as that read (plan Ruling T1-4). A 4xx says so, as
+					// a new tap may not change it.
+					seen.Forget(uid);
+					if (!call.Token.IsCancellationRequested) screen.Say(refused ? DeviceProtocol.StreamRefused : DeviceProtocol.StreamNotSent);
+					continue;
+				}
+				reads++;
+				screen.Tally(reply.Say, reply.Detail);
+				if (!pressed.IsCancellationRequested) screen.Say("Tap the next tag.");
+				if (reply.Ask is { } ask && asks.Offer(ask)) Show(ask);
+			}
+			// A choice pressed just before Done reaches core before the call ends.
+			Task[] pending;
+			lock (answers) pending = answers.ToArray();
+			try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(10)); }
+			catch (Exception) { }
+			return DeviceProtocol.StreamEnd(call.CancelledByPerson, pressed.IsCancellationRequested, posted, tapped, call.Ended, reads);
+		}
+		finally
+		{
+			NfcBridge.Instance.EndCall(onTap);
+			await MainThread.InvokeOnMainThreadAsync(() => { DeviceDisplay.Current.KeepScreenOn = false; });
+		}
+	}
+
+	static JsonNode? ParseOrNull(string body)
+	{
+		try { return JsonNode.Parse(body); }
+		catch (System.Text.Json.JsonException) { return null; }
 	}
 
 	/// <summary>
@@ -308,17 +463,21 @@ static class DeviceMethods
 /// <summary>A call that ends with this error.</summary>
 sealed class CallFailed(string error) : Exception(error);
 
-/// <summary>The full-screen view of a running NFC call: what to do, how it goes, and Cancel.</summary>
+/// <summary>
+/// The full-screen view of a running NFC call: what to do, how it goes, and Cancel. A stream read
+/// (#8778) adds the tally line, the choice buttons and Done.
+/// </summary>
 sealed class CallScreen : IAsyncDisposable
 {
 	readonly CallPage page;
 
 	CallScreen(CallPage page) => this.page = page;
 
-	public static Task<CallScreen> Show(string title, string text, DeviceCall call) =>
+	/// <summary>Shows the call's screen. With <paramref name="done"/>, it has a Done button that calls it once.</summary>
+	public static Task<CallScreen> Show(string title, string text, DeviceCall call, Action? done = null) =>
 		MainThread.InvokeOnMainThreadAsync(async () =>
 		{
-			var page = new CallPage(title, text, call.CancelByPerson);
+			var page = new CallPage(title, text, call.CancelByPerson, done);
 			if (Application.Current?.Windows.FirstOrDefault()?.Page?.Navigation is { } navigation)
 				await navigation.PushModalAsync(page, false);
 			return new CallScreen(page);
@@ -332,6 +491,17 @@ sealed class CallScreen : IAsyncDisposable
 	/// </summary>
 	public void Ask(string question, Action<bool> answer) => MainThread.BeginInvokeOnMainThread(() => page.Ask(question, answer));
 
+	/// <summary>#8778: shows a stream read's reply, core's tally, on the tally line, with its detail below.</summary>
+	public void Tally(string text, string? detail) => MainThread.BeginInvokeOnMainThread(() => page.ShowTally(text, detail));
+
+	/// <summary>
+	/// #8778: shows <paramref name="question"/> with one button per option (at most four). The
+	/// first press hides them and calls <paramref name="chosen"/> once with the option's index, on
+	/// the UI thread.
+	/// </summary>
+	public void Choose(string question, IReadOnlyList<string> options, Action<int> chosen) =>
+		MainThread.BeginInvokeOnMainThread(() => page.Choose(question, options, chosen));
+
 	public async ValueTask DisposeAsync() =>
 		await MainThread.InvokeOnMainThreadAsync(async () =>
 		{
@@ -343,10 +513,15 @@ sealed class CallScreen : IAsyncDisposable
 		readonly Action cancel;
 		readonly Button keepTag = new() { Text = "Keep the tag", IsVisible = false };
 		readonly Button writeOver = new() { Text = "Write over it", IsVisible = false };
+		readonly Label tally = new() { FontSize = 26, FontAttributes = FontAttributes.Bold, HorizontalTextAlignment = TextAlignment.Center, IsVisible = false };
+		readonly Label detail = new() { FontSize = 18, HorizontalTextAlignment = TextAlignment.Center, IsVisible = false };
+		readonly Label question = new() { FontSize = 22, HorizontalTextAlignment = TextAlignment.Center, IsVisible = false };
+		readonly Button[] choices = new Button[4];
 		Action<bool>? answer;
+		Action<int>? chosen;
 		public Label Status { get; }
 
-		public CallPage(string title, string text, Action cancel)
+		public CallPage(string title, string text, Action cancel, Action? done)
 		{
 			this.cancel = cancel;
 			Title = title;
@@ -355,13 +530,64 @@ sealed class CallScreen : IAsyncDisposable
 			stop.Clicked += (_, _) => cancel();
 			keepTag.Clicked += (_, _) => Answer(false);
 			writeOver.Clicked += (_, _) => Answer(true);
-			Content = new VerticalStackLayout
+			var layout = new VerticalStackLayout
 			{
 				Padding = new Thickness(24),
-				Spacing = 32,
+				Spacing = 24,
 				VerticalOptions = LayoutOptions.Center,
-				Children = { new Label { Text = title, FontSize = 28, HorizontalTextAlignment = TextAlignment.Center }, Status, keepTag, writeOver, stop },
+				Children = { new Label { Text = title, FontSize = 28, HorizontalTextAlignment = TextAlignment.Center }, Status, tally, detail, question },
 			};
+			for (var i = 0; i < choices.Length; i++)
+			{
+				var option = i;
+				choices[i] = new Button { IsVisible = false };
+				choices[i].Clicked += (_, _) => Chosen(option);
+				layout.Children.Add(choices[i]);
+			}
+			layout.Children.Add(keepTag);
+			layout.Children.Add(writeOver);
+			if (done is not null)
+			{
+				var finish = new Button { Text = "Done" };
+				finish.Clicked += (_, _) =>
+				{
+					finish.IsEnabled = false;
+					Status.Text = "Ending the read.";
+					done();
+				};
+				layout.Children.Add(finish);
+			}
+			layout.Children.Add(stop);
+			Content = new ScrollView { Content = layout };
+		}
+
+		public void ShowTally(string text, string? more)
+		{
+			tally.Text = text;
+			tally.IsVisible = true;
+			detail.Text = more ?? "";
+			detail.IsVisible = more is not null;
+		}
+
+		public void Choose(string text, IReadOnlyList<string> options, Action<int> onChosen)
+		{
+			chosen = onChosen;
+			question.Text = text;
+			question.IsVisible = true;
+			for (var i = 0; i < choices.Length; i++)
+			{
+				choices[i].Text = i < options.Count ? options[i] : "";
+				choices[i].IsVisible = i < options.Count;
+			}
+		}
+
+		void Chosen(int option)
+		{
+			var picked = chosen;
+			chosen = null;
+			question.IsVisible = false;
+			foreach (var choice in choices) choice.IsVisible = false;
+			picked?.Invoke(option);
 		}
 
 		public void Ask(string question, Action<bool> onAnswer)

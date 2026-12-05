@@ -81,6 +81,7 @@ const CALLS: Record<string, Record<string, unknown>[]> = {
   invoice_upsert: [{ fields: { supplier_id: SUPPLIER } }, { invoice_id: INVOICE, fields: { note: 'n' }, lines: [] }],
   invoice_confirm: [{ invoice_id: INVOICE }],
   invoice_amend: [{ invoice_id: INVOICE, subtotal: '10' }],
+  invoice_receive_owed: [{ invoice_id: INVOICE, line_id: LINE, units: 2 }],
   invoice_line_links_set: [{ line_id: LINE, links: [{ entity: `printer:${ITEM}` }] }],
   invoice_delete: [{ invoice_id: INVOICE }],
   invoice_review: [{}],
@@ -789,5 +790,47 @@ describe('invoice proposal and import claim (#8774)', () => {
     expect(err).toBeInstanceOf(ToolError)
     expect(err.problem).toBe('invoice_confirmed')
     expect(confirmed.patches).toHaveLength(0)
+  })
+})
+
+// #8778 Task 4: owed units on a line, and their later receive.
+describe('owed units (#8778)', () => {
+  const RECEIVE = `${INV}/invoices/${INVOICE}/lines/${LINE}/receive-owed`
+
+  it('invoice_receive_owed sends an Idempotency-Key and follows a 202', async () => {
+    const seen: { key: string | null; body: unknown }[] = []
+    let status = 200
+    server.use(
+      http.post(RECEIVE, async ({ request }) => {
+        seen.push({ key: request.headers.get('Idempotency-Key'), body: await request.json() })
+        return HttpResponse.json({ id: status === 202 ? 'op-1' : LINE, owed_units: '0' }, { status })
+      }),
+    )
+    const t = tool('invoice_receive_owed')
+    expect(t.risk).toBe('outward')
+    const input = { invoice_id: INVOICE, line_id: LINE, units: '2', received_at: '2026-12-05' }
+    expect(firstText(await t.execute(input, ctx('call:s:1')))).toMatchObject({ id: LINE })
+    expect(seen[0]?.key).toMatch(/^[0-9a-f]{64}:receive-owed$/)
+    expect(seen[0]?.body).toEqual({ units: '2', received_at: '2026-12-05' })
+    // The same call sends the same key again.
+    await t.execute(input, ctx('call:s:1'))
+    expect(seen[1]?.key).toBe(seen[0]?.key)
+    status = 202
+    expect(firstText(await t.execute(input, ctx('call:s:2')))).toMatchObject({ still_running: true, operation_id: 'op-1' })
+  })
+
+  it('invoice_upsert takes owed_units on a line', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.put(`${INV}/invoices/${INVOICE}/lines`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ id: INVOICE })
+      }),
+    )
+    const lines = [{ description: 'PLA', quantity: 3, unit_price: '10', received_units: 1, owed_units: 2 }]
+    expect(tool('invoice_upsert').parse({ invoice_id: INVOICE, lines }).lines).toEqual(lines)
+    await tool('invoice_upsert').execute({ invoice_id: INVOICE, lines }, ctx('call:s:3'))
+    expect(bodies).toEqual([{ lines }])
+    expect(tool('invoice_upsert').description).toContain('owed_units')
   })
 })

@@ -1,0 +1,121 @@
+{
+  "scan": {
+    "id": "5e0a1c2d-0000-4000-8000-0000000000d1",
+    "invoice_id": "5e0a1c2d-0000-4000-8000-0000000000a1",
+    "mode": "draft",
+    "state": "ended",
+    "call_outcome": "done",
+    "call_error": null,
+    "created_at": "2026-12-05T10:00:00Z",
+    "ended_at": "2026-12-05T10:04:00Z",
+    "repeats": 1,
+    "partials": 0,
+    "not_bambu": 0
+  },
+  "tally": {"matched": 5, "expected": 6},
+  "reads": [
+    {
+      "id": "5e0a1c2d-0000-4000-8000-0000000000e1",
+      "seq": 1,
+      "at": "2026-12-05T10:00:10Z",
+      "tray_uid": "AA000000000000000000000000000001",
+      "tag_uid": "A0000001",
+      "tag_id": "5e0a1c2d-0000-4000-8000-000000000101",
+      "variant_id": "A00-W01",
+      "colour": "#00AE42FF",
+      "lines": [1, 2],
+      "choice": 1,
+      "holder": null
+    },
+    {
+      "id": "5e0a1c2d-0000-4000-8000-0000000000e2",
+      "seq": 2,
+      "at": "2026-12-05T10:00:20Z",
+      "tray_uid": "AA000000000000000000000000000002",
+      "tag_uid": "A0000002",
+      "tag_id": "5e0a1c2d-0000-4000-8000-000000000102",
+      "variant_id": "A00-W01",
+      "colour": "#00AE42FF",
+      "lines": [1, 2],
+      "choice": null,
+      "holder": null
+    },
+    {
+      "id": "5e0a1c2d-0000-4000-8000-0000000000e3",
+      "seq": 3,
+      "at": "2026-12-05T10:00:30Z",
+      "tray_uid": "AA000000000000000000000000000003",
+      "tag_uid": "A0000003",
+      "tag_id": "5e0a1c2d-0000-4000-8000-000000000103",
+      "variant_id": "A00-W01",
+      "colour": "#00AE42FF",
+      "lines": [1, 2],
+      "choice": null,
+      "holder": null
+    },
+    {
+      "id": "5e0a1c2d-0000-4000-8000-0000000000e4",
+      "seq": 4,
+      "at": "2026-12-05T10:00:40Z",
+      "tray_uid": "AA000000000000000000000000000004",
+      "tag_uid": "A0000004",
+      "tag_id": "5e0a1c2d-0000-4000-8000-000000000104",
+      "variant_id": "A01-R01",
+      "colour": "#DE4343FF",
+      "lines": [3],
+      "choice": null,
+      "holder": null
+    },
+    {
+      "id": "5e0a1c2d-0000-4000-8000-0000000000e5",
+      "seq": 5,
+      "at": "2026-12-05T10:00:50Z",
+      "tray_uid": "AA000000000000000000000000000005",
+      "tag_uid": "A0000005",
+      "tag_id": "5e0a1c2d-0000-4000-8000-000000000105",
+      "variant_id": "A01-R01",
+      "colour": "#DE4343FF",
+      "lines": [3],
+      "choice": null,
+      "holder": {
+        "spool_id": "5e0a1c2d-0000-4000-8000-000000000201",
+        "item_id": null,
+        "costed": false,
+        "archived": false,
+        "received": false
+      }
+    },
+    {
+      "id": "5e0a1c2d-0000-4000-8000-0000000000e6",
+      "seq": 6,
+      "at": "2026-12-05T10:01:00Z",
+      "tray_uid": "AA000000000000000000000000000006",
+      "tag_uid": "A0000006",
+      "tag_id": "5e0a1c2d-0000-4000-8000-000000000106",
+      "variant_id": "A09-Z09",
+      "colour": "#FFFFFFFF",
+      "lines": [],
+      "choice": null,
+      "holder": null
+    },
+    {
+      "id": "5e0a1c2d-0000-4000-8000-0000000000e7",
+      "seq": 7,
+      "at": "2026-12-05T10:01:10Z",
+      "tray_uid": "AA000000000000000000000000000007",
+      "tag_uid": "A0000007",
+      "tag_id": "5e0a1c2d-0000-4000-8000-000000000107",
+      "variant_id": "A01-R01",
+      "colour": "#DE4343FF",
+      "lines": [3],
+      "choice": null,
+      "holder": {
+        "spool_id": "5e0a1c2d-0000-4000-8000-000000000202",
+        "item_id": "5e0a1c2d-0000-4000-8000-0000000000f3",
+        "costed": true,
+        "archived": false,
+        "received": true
+      }
+    }
+  ]
+}

@@ -46,15 +46,17 @@ with another script adds a new version. After a person edits the flow, no build 
   `orders_builtin_flow`.
 - `invoice-import` (`backend/scadbuddy/inventory/invoice_import_flow.py`, #8774), switched by
   `SCADBUDDY_INVOICE_IMPORT_FLOW`. It fills a draft invoice from its PDF
-  ([Import with the flow](inventory.md#import-with-the-flow)).
+  ([Import with the flow](inventory.md#import-with-the-flow)). With the input `receive` it
+  receives a delivery by its Bambu tags
+  ([Receive by RFID](inventory.md#receive-by-rfid), #8778).
 
 **The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
-`invoice_confirm`. Flow names are unique per version only, so another author could register a
+`invoice_confirm` and `invoice_receive_owed` for its invoice. Flow names are unique per version only, so another author could register a
 newer `invoice-import`. `backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS` lists the tools
 that a grant may name only for a version the build wrote (`backend/tests/test_builtin_grant_tools.py` checks it): `invoice_confirm` and its alias
-`filament_invoice_confirm`. The API refuses such a grant, at a start and at an approval, for a
+`filament_invoice_confirm`, and `invoice_receive_owed` (#8778). The API refuses such a grant, at a start and at an approval, for a
 version another author wrote. The page starts the run only on a version whose `created_by` is
-the build's, and hides "Import" when the newest version is not. A grant on a trigger, and a
+the build's, and hides "Import" and "Receive by RFID" when the newest version is not. A grant on a trigger, and a
 grant a run inherits, are not covered by this check: #9866.
 
 ## Questions to a person

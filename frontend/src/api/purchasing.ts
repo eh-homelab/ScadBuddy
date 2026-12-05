@@ -240,28 +240,84 @@ const GRANT_MS = 7 * 24 * 3_600_000 - 60_000
 
 /**
  * #8774 — the grant an import run starts with: one `invoice_confirm` of this invoice, which the
- * flow sends after a person says yes on its confirm task. No call goes to a session first, and
- * the sessions the run starts get nothing.
+ * flow sends after a person says yes on its confirm task, and (#8778, plan Rulings T4-6, T5-14)
+ * `invoice_receive_owed` of this invoice, which its receive mode sends per line after a person
+ * says yes on its summary task; core refuses a receive of more than a line owes. No call goes to
+ * a session first, and the sessions the run starts get nothing.
  */
 export function invoiceImportGrant(invoiceId: string, now: Date): FlowGrantSpec {
   return {
     expires_at: new Date(now.getTime() + GRANT_MS).toISOString(),
     sessions: false,
     ask_starter_session: false,
-    rules: [{ fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [invoiceId] }], max_calls: 1 }],
+    rules: [
+      { fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [invoiceId] }], max_calls: 1 },
+      { fn: 'tool', tool: 'invoice_receive_owed', args: [{ path: '/invoice_id', in: [invoiceId] }] },
+    ],
   }
 }
 
-export type InvoiceImportOutcome = 'confirmed' | 'left_as_draft' | 'assistant' | 'duplicate' | 'import_running'
-const OUTCOMES: readonly string[] = ['confirmed', 'left_as_draft', 'assistant', 'duplicate', 'import_running'] satisfies InvoiceImportOutcome[]
+export type InvoiceImportOutcome = 'confirmed' | 'left_as_draft' | 'assistant' | 'duplicate' | 'import_running' | 'received'
+const OUTCOMES: readonly string[] = ['confirmed', 'left_as_draft', 'assistant', 'duplicate', 'import_running', 'received'] satisfies InvoiceImportOutcome[]
 
-/** How an import run ended. `run_id` and `session_id` name an `import_running` end's holder; both may be null (Ruling T6-1). */
+/** Tags read against the lines a tag can match, as `{matched, expected}` spools. */
+export type ReceiveTally = { matched: number; expected: number }
+
+/**
+ * #8778 — what a run in receive mode (input `receive`) adds to its end (`invoice_import_flow.py`
+ * `result`): the tags put on spools, the tags that were not (each with its tray UUID, the spool it
+ * was for or `null`, and why), the new spools with no tag, what each line still owes (`null` when
+ * the run could not read the lines again), core's tally of the scan (`scan`), and the run's own
+ * tally of this delivery's reads in owed mode (`counted`, Ruling T5-19; `null` otherwise).
+ */
+export type InvoiceReceiveEnd = {
+  bound: { spool_id: string; tray_uuid: string }[]
+  unbound: { tray_uuid: string; spool_id: string | null; reason: string }[]
+  label_spool_ids: string[]
+  owed: { position: number; owed_units: string }[] | null
+  scan: ReceiveTally | null
+  counted: ReceiveTally | null
+}
+
+/**
+ * How an import run ended. `run_id` and `session_id` name an `import_running` end's holder; both
+ * may be null (Ruling T6-1). `receive` is a receive run's own fields, `null` for an import run's.
+ */
 export type InvoiceImportEnd = {
   outcome: InvoiceImportOutcome
   reason: string | null
   existing_invoice_id: string | null
   run_id: string | null
   session_id: string | null
+  receive: InvoiceReceiveEnd | null
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const records = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter(isRecord) : [])
+const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : typeof value === 'number' ? String(value) : null)
+
+function tallyOf(value: unknown): ReceiveTally | null {
+  if (!isRecord(value) || typeof value['matched'] !== 'number' || typeof value['expected'] !== 'number') return null
+  return { matched: value['matched'], expected: value['expected'] }
+}
+
+/** A receive run's fields; `null` when the end has none (an import run's end, Ruling T5-12). */
+function receiveEndOf(fields: Record<string, unknown>): InvoiceReceiveEnd | null {
+  if (!Array.isArray(fields['bound']) || !Array.isArray(fields['unbound'])) return null
+  return {
+    bound: records(fields['bound']).flatMap((one) => {
+      const spool = textOf(one['spool_id'])
+      const tray = textOf(one['tray_uuid'])
+      return spool && tray ? [{ spool_id: spool, tray_uuid: tray }] : []
+    }),
+    unbound: records(fields['unbound']).map((one) => ({ tray_uuid: textOf(one['tray_uuid']) ?? '', spool_id: textOf(one['spool_id']), reason: textOf(one['reason']) ?? '' })),
+    label_spool_ids: Array.isArray(fields['label_spool_ids']) ? fields['label_spool_ids'].filter((one): one is string => typeof one === 'string') : [],
+    owed: Array.isArray(fields['owed'])
+      ? records(fields['owed']).flatMap((one) => (typeof one['position'] === 'number' && textOf(one['owed_units']) ? [{ position: one['position'], owed_units: textOf(one['owed_units'])! }] : []))
+      : null,
+    scan: tallyOf(fields['scan']),
+    counted: tallyOf(fields['counted']),
+  }
 }
 
 /**
@@ -270,17 +326,17 @@ export type InvoiceImportEnd = {
  * for a value that is not an import's end, or none (a value past the API's cap).
  */
 export function invoiceImportEnd(value: unknown): InvoiceImportEnd | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-  const fields = value as Record<string, unknown>
-  const outcome = fields['outcome']
+  if (!isRecord(value)) return null
+  const outcome = value['outcome']
   if (typeof outcome !== 'string' || !OUTCOMES.includes(outcome)) return null
-  const text = (name: string) => (typeof fields[name] === 'string' ? (fields[name] as string) : null)
+  const text = (name: string) => (typeof value[name] === 'string' ? (value[name] as string) : null)
   return {
     outcome: outcome as InvoiceImportOutcome,
     reason: text('reason'),
     existing_invoice_id: text('existing_invoice_id'),
     run_id: text('run_id'),
     session_id: text('session_id'),
+    receive: receiveEndOf(value),
   }
 }
 

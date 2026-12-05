@@ -16,6 +16,7 @@ import {
   offerFields,
   offerId,
   oneOf,
+  positive,
   supplierId,
   text,
   wrote,
@@ -47,10 +48,13 @@ const day = z.iso.date()
 
 const LINE_FIELDS =
   'A line is `{description, quantity, unit_price, line_subtotal?, line_tax?, sku?, colour_code?, kind?, item_id?, offer_id?, ' +
-  'pack_size?, received_units?, proposed_item?, adopt_ids?, received_at?}`. `kind` is `stock` (the default), `expense` or ' +
+  'pack_size?, received_units?, owed_units?, proposed_item?, adopt_ids?, received_at?}`. `kind` is `stock` (the default), `expense` or ' +
   '`asset`. A stock line names its `item_id`, of any kind, or a `proposed_item` that the confirm makes; a good that is not ' +
   "filament is made only when a person confirms. `quantity` counts the packs billed; `pack_size` is the offer's, else 1; " +
-  '`received_units` is what came, when it is not `quantity * pack_size`. `adopt_ids` names lots, units or spools that ' +
+  '`received_units` is what came, when it is not `quantity * pack_size`. `owed_units` is what is billed and still coming ' +
+  '(a back-order): the confirm receives `received_units` only, and invoice_receive_owed receives the rest later at the ' +
+  "line's unit cost; give `received_units` with it (0 is allowed only with `owed_units` above 0). " +
+  '`adopt_ids` names lots, units or spools that ' +
   'the line takes instead of new stock (invoice_candidates lists them). Money is a decimal string.'
 
 // A line's fields are the API's `InvoiceLineInput` (backend/scadbuddy/inventory/purchasing_models.py).
@@ -71,6 +75,7 @@ const line = z.looseObject(
       'offer_id',
       'pack_size',
       'received_units',
+      'owed_units',
       'proposed_item',
       'adopt_ids',
       'received_at',
@@ -512,6 +517,42 @@ const generic: Tool[] = [
             ...keyed(callKey, 'confirm'),
           }),
           `confirm invoice ${invoice_id}`,
+        ),
+      ),
+  }),
+
+  defineTool({
+    name: 'invoice_receive_owed',
+    label: "Receive a line's owed units",
+    description:
+      "Receive `units` of a confirmed invoice line's `owed_units` (the part of a back-order that has come, #8778). Each unit " +
+      "takes the line's `unit_cost`, which spreads its cost over the units received and owed. `adopt_ids` names lots, units " +
+      'or spools that no invoice line has and that take that cost instead of new stock (invoice_candidates lists them); the rest ' +
+      'is received on `received_at` (a date), today when absent. The line then owes `units` less and has received `units` more. ' +
+      "Answers the line, whose `made` holds what this receive made or adopted. 409 `more_than_owed` (with the line's " +
+      '`owed_units`) for more than it owes; 409 `invoice_not_confirmed` for a draft invoice; 404 `invoice_line_not_found`; 503 `owed_units_unavailable` while the API has not ' +
+      'applied the owed-units migration. A receive that answers `still_running` may still land: read its operation with ' +
+      'inventory_operation_get, and do not send it again. Only what the person says came. Writes ScadBuddy only.',
+    input: z.object({
+      invoice_id: invoiceId,
+      line_id: lineId,
+      units: positive.describe("The units that came; at most the line's `owed_units`"),
+      adopt_ids: z.array(z.guid()).max(1000).optional().describe('Lots, units or spools that no invoice line has, taken instead of new stock'),
+      received_at: day.optional().describe('The day they came; today when absent'),
+    }),
+    risk: 'outward',
+    source: SOURCE,
+    routes: ['POST /api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/receive-owed'],
+    summarize: ({ invoice_id, line_id, units }) => `Receive ${units} owed unit(s) of line ${line_id} of invoice ${invoice_id}`,
+    handler: async ({ invoice_id, line_id, units, adopt_ids, received_at }, { backend, callKey }) =>
+      json(
+        await wrote(
+          backend.POST('/api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/receive-owed', {
+            params: { path: { invoice_id, line_id } },
+            body: { units, ...(adopt_ids === undefined ? {} : { adopt_ids }), ...(received_at === undefined ? {} : { received_at }) },
+            ...keyed(callKey, 'receive-owed'),
+          }),
+          `receive owed units of line ${line_id} of invoice ${invoice_id}`,
         ),
       ),
   }),

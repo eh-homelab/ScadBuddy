@@ -32,6 +32,29 @@ describe('one line model for every item (#9006 K3)', () => {
     expect(expense).toMatchObject({ kind: 'expense', item_id: null, pack_size: null, received_units: null, adopt_ids: [] })
   })
 
+  // #8778, plan Rulings T2-1 and T2-2: owed units need the units received, which may then be 0; an expense line owes none.
+  it('sends owed units with the units received, 0 only beside them, and none for an expense line', () => {
+    expect(bodyOfLines([line({ quantity: '3', receivedUnits: '0', owedUnits: '3' })])[0]).toMatchObject({ received_units: '0', owed_units: '3' })
+    expect(bodyOfLines([line({ quantity: '3', owedUnits: '0' })])[0]).toMatchObject({ received_units: null, owed_units: null })
+    expect(bodyOfLines([line({ kind: 'expense', owedUnits: '2' })])[0]).toMatchObject({ owed_units: null })
+    const empty = line({ quantity: '3', owedUnits: '1' })
+    expect(lineErrors([empty])[empty.key]).toMatchObject({ receivedUnits: expect.stringContaining('0 for none') })
+    const zero = line({ quantity: '3', receivedUnits: '0' })
+    expect(lineErrors([zero])[zero.key]).toMatchObject({ receivedUnits: expect.any(String) })
+    const bad = line({ owedUnits: 'some' })
+    expect(lineErrors([bad])[bad.key]).toMatchObject({ owedUnits: expect.any(String) })
+    // A number that is not a count above 0 is not dropped silently: owedOf would send null.
+    for (const owedUnits of ['-1', '0']) {
+      const notCount = line({ quantity: '3', receivedUnits: '1', owedUnits })
+      expect(lineErrors([notCount])[notCount.key]).toMatchObject({ owedUnits: 'Enter the units still to come, a count above 0 such as 2, or leave it empty.' })
+    }
+  })
+
+  it('leaves owed units out of the short gap', () => {
+    expect(receivedGap(line({ quantity: '5', receivedUnits: '2', owedUnits: '2' }))).toEqual({ short: '1' })
+    expect(receivedGap(line({ quantity: '5', receivedUnits: '2', owedUnits: '3' }))).toBeNull()
+  })
+
   it('sends a proposed item only while the line names none', () => {
     const proposed = { kind: 'hardware', name: 'Hooks' }
     expect(bodyOfLines([line({ proposedItem: proposed })])[0]!.proposed_item).toEqual(proposed)

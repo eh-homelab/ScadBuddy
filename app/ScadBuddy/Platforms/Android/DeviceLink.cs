@@ -422,7 +422,7 @@ public sealed class DeviceLink
 		using var span = Telemetry.Source.StartActivity("device.call");
 		span?.SetTag("device.method", call.Method);
 		var until = call.Deadline - Margin - DateTimeOffset.UtcNow;
-		// CancelAfter takes at most int.MaxValue ms (about 24 days); core's deadlines are at most 2 minutes.
+		// CancelAfter takes at most int.MaxValue ms (about 24 days); core's deadlines are at most `StreamMaxTimeout` (tools/go/core/internal/devices/areas.go).
 		run.Cancel.CancelAfter(until <= TimeSpan.Zero ? TimeSpan.Zero : until > MaxCall ? MaxCall : until);
 		var context = run.Context;
 		JsonObject result;
@@ -627,10 +627,27 @@ public sealed class DeviceCall
 		using var until = CancellationTokenSource.CreateLinkedTokenSource(ended.Token);
 		until.CancelAfter(left > TimeSpan.FromSeconds(1) ? left : TimeSpan.FromSeconds(1));
 		using var answer = await Uploads.SendAsync(request, until.Token);
+		// 409: core ended the call: it stops, as on a post.
+		if (answer.StatusCode == HttpStatusCode.Conflict) End();
 		if (answer.StatusCode == HttpStatusCode.Unauthorized) link.Ended(pairing, null);
 		if (!answer.IsSuccessStatusCode) throw new UploadFailed((int)answer.StatusCode);
 		var key = (JsonNode.Parse(await answer.Content.ReadAsStringAsync()) as JsonObject)?["key"]?.GetValue<string>();
 		return key ?? throw new UploadFailed((int)answer.StatusCode);
+	}
+
+	/// <summary>
+	/// Posts a stream call's JSON body to <paramref name="path"/> (<c>call-read</c>, <c>call-answer</c>)
+	/// and answers the status and the body. A 409 means core ended the call: it stops. A 401 ends
+	/// the pairing. It throws when no answer came, or when the call ended before (core, or Cancel).
+	/// </summary>
+	public async Task<(int Status, string Body)> Post(string path, JsonObject body)
+	{
+		using var request = DeviceLink.Request(pairing, HttpMethod.Post, path);
+		request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+		using var answer = await DeviceLink.Client.SendAsync(request, ended.Token);
+		if (answer.StatusCode == HttpStatusCode.Conflict) End();
+		if (answer.StatusCode == HttpStatusCode.Unauthorized) { End(); link.Ended(pairing, null); }
+		return ((int)answer.StatusCode, await answer.Content.ReadAsStringAsync());
 	}
 }
 

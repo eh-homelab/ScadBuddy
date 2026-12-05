@@ -2,7 +2,7 @@ package devices
 
 // The retention of device calls (#8251). A device's upload is held in blob_refs as
 // (device_call, <call id>). The sweep deletes a call that ended more than the retention ago,
-// with its device_reads row (ON DELETE CASCADE) and its holds, in one transaction. The blob
+// with its device_reads rows (ON DELETE CASCADE) and its holds, in one transaction. The blob
 // store's sweep then collects the bytes after its grace. A consumer of a read holds the bytes
 // under its own row: a tag read as (tag_read, <id>), a code scan as (code_scan, <id>). Each
 // takes a share lock on the device_reads row before it writes its hold, so the sweep's delete of

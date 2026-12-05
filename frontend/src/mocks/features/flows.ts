@@ -137,7 +137,11 @@ export const SHELF_INPUTS = {
 /** #8774 — the built-in `invoice-import` flow's inputs (`backend/scadbuddy/inventory/invoice_import_flow.py` `INPUTS_SCHEMA`). */
 export const INVOICE_IMPORT_INPUTS = {
   type: 'object',
-  properties: { invoice_id: { type: 'string', title: 'Invoice', description: "The draft invoice's id", minLength: 36, maxLength: 36 } },
+  properties: {
+    invoice_id: { type: 'string', title: 'Invoice', description: "The draft invoice's id", minLength: 36, maxLength: 36 },
+    // #8778: the receive mode.
+    receive: { type: 'boolean', title: 'Receive by RFID', default: false },
+  },
   required: ['invoice_id'],
   additionalProperties: false,
 }
@@ -1110,8 +1114,9 @@ export const handlers = [
     const session = query.get('session')
     // #4252: the runs an order is for.
     const order = query.get('order_id')
+    const definition = query.get('definition_id')
     const listed = runs.filter(
-      (r) => (!session || r.started_by['session'] === session) && (!order || r.order_id === order),
+      (r) => (!session || r.started_by['session'] === session) && (!order || r.order_id === order) && (!definition || r.definition_id === definition),
     )
     // As the API's list: no run's `result_value` (`flows/store.py` `_RUN_LISTED`).
     return HttpResponse.json(listed.map((r) => ({ ...r, result_value: null, display_name: detailsOf(r.name).display_name })))

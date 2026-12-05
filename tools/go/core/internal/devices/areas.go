@@ -47,9 +47,15 @@ const (
 	// OnlineWindow is how old a device's last request may be while it is online: two
 	// heartbeats of 30 s and some slack.
 	OnlineWindow = 75 * time.Second
-	// DefaultTimeout and MaxTimeout bound a call's deadline, in seconds.
+	// DefaultTimeout and MaxTimeout bound the deadline of a call that is not a stream, in seconds.
 	DefaultTimeout = 60
 	MaxTimeout     = 120
+	// StreamMaxTimeout bounds a stream call's deadline, in seconds (#8778): an nfc.read with
+	// args {stream: true} runs until the person ends it (stream.go).
+	StreamMaxTimeout = 1800
+	// StreamsMigration adds device_reads.seq, which only a stream call uses. Until the API has
+	// applied it, a stream call is 503 streams_unavailable and every other call is served.
+	StreamsMigration = "20261205T0038Z_device_call_streams"
 	// Retention is how long the event log keeps a device event.
 	Retention = 7 * 24 * 60 * 60
 	// ApprovalTTL is how long an assistant's or a flow's nfc.write waits for a person.
@@ -94,6 +100,8 @@ type Store struct {
 	// Decode is the code texts a photo holds, or why it could not be read: scan.Codes, which
 	// main.go gives (area scan imports this package). Nil, a task scan of a photo answers 503.
 	Decode func(ctx context.Context, body []byte) ([]string, string)
+	// Stream is the consumer of stream calls' reads (stream.go); nil, each read answers "Read".
+	Stream Stream
 }
 
 // DelegateScope is the service scope that grants calling a device on a person's behalf.
@@ -225,6 +233,9 @@ func (s *Store) Public() []auth.Public {
 		device("POST", "/api/v1/devices/task-scan", s.taskScan, photoMax),
 		device("GET", "/api/v1/devices/task-image", s.taskImage, 0),
 		device("GET", "/api/v1/devices/task-photos", s.taskPhotos, 0),
+		// A stream call's reads and answers (#8778): Exact paths, the call's id in the query.
+		device("POST", "/api/v1/devices/call-read", s.callRead, bodyMax),
+		device("POST", "/api/v1/devices/call-answer", s.callAnswer, bodyMax),
 	}
 }
 

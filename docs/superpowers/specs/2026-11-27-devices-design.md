@@ -164,11 +164,11 @@ One migration creates them.
 - The 30-day hard cap.
 - 10 minutes for a pairing code.
 - A 30 s heartbeat.
-- At most 2 minutes for a call's deadline.
+- At most 2 minutes for a call's deadline; a stream `nfc.read`, at most 30 minutes (`devices.StreamMaxTimeout`, #8778).
 - A device belongs to the person who paired it, and its calls act as that person.
 - Device-token routes check the token in every auth mode, and person routes follow the global mode.
 - A person's own click approves an outward call made from a page. The assistant and flows need a pending action.
-- The device reads table is `device_reads`. The event kinds on the bus are `device.tag_found`, `device.tag_progress`, `device.tag_lost`, `device.call_requested`, `device.call_done`, `device.call_failed` and `device.revoked`.
+- The device reads table is `device_reads`. The event kinds on the bus are `device.tag_found`, `device.tag_progress`, `device.tag_lost`, `device.tag_read` (a stream call's read, #8778), `device.call_requested`, `device.call_done`, `device.call_failed` and `device.revoked`.
 - No device socket server of its own: the realtime socket carries calls in, at the device-only path `/api/v1/devices/ws`, and HTTP carries events and results out.
 - Device uploads: a device route of its own, with kind `scan_image` for photos.
 

@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/assistantcost"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/handlers"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
@@ -41,6 +40,23 @@ type Confirmer struct {
 func lineRefused(position int, format string, args ...any) error {
 	return &Refused{Status: 409, Code: "invoice_line_refused",
 		Detail: fmt.Sprintf("line %d: %s", position, fmt.Sprintf(format, args...)), Fields: map[string]any{"position": position}}
+}
+
+// itemReceivable locks the line's item FOR SHARE and refuses the line when the item is
+// gone or archived. The confirm and a receive of owed units (ReceiveOwed) take it.
+func itemReceivable(ctx context.Context, tx pgx.Tx, position int, itemID string) error {
+	var archived bool
+	err := tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM items WHERE id = $1::uuid FOR SHARE`, itemID).Scan(&archived)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return lineRefused(position, "its item no longer exists")
+	}
+	if err != nil {
+		return err
+	}
+	if archived {
+		return lineRefused(position, "its item is archived: restore it or choose another")
+	}
+	return nil
 }
 
 // linePrice is the line's price for one pack of its offer: its total over the billed
@@ -207,29 +223,17 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 		}
 		return WriteConsumers(ctx, tx, l, run.by)
 	}
-	var archived bool
-	err = tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM items WHERE id = $1::uuid FOR SHARE`, itemID).Scan(&archived)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return lineRefused(l.Position, "its item no longer exists")
-	}
-	if err != nil {
+	if err := itemReceivable(ctx, tx, l.Position, itemID); err != nil {
 		return err
-	}
-	if archived {
-		return lineRefused(l.Position, "its item is archived: restore it or choose another")
 	}
 	offerID, offerPack, err := lineOffer(ctx, tx, run.head.supplierID, l, itemID)
 	if err != nil {
 		return err
 	}
-	billed := new(big.Rat).Mul(big.NewRat(int64(l.Quantity), 1), numeric(l.PackSize))
-	received := billed
-	if l.ReceivedUnits != nil {
-		received = numeric(*l.ReceivedUnits)
-	}
-	// Ruling 4: the price paid, spread over everything received, in minor units.
-	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(assistantcost.MinorExponent(run.head.currency))), nil)
-	unitCost := six(new(big.Rat).Quo(new(big.Rat).Mul(numeric(l.AllocatedCost), new(big.Rat).SetInt(scale)), received))
+	// Ruling 4 and #8778 Ruling D7: the price paid, spread over everything received or owed;
+	// only what was received is received now.
+	billed, received, _ := lineUnits(l)
+	unitCost := unitCostOf(l, run.head.currency)
 	if l.Kind == "expense" {
 		if err := WriteConsumers(ctx, tx, l, run.by); err != nil {
 			return err

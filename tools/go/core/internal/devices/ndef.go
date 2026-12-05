@@ -77,14 +77,17 @@ func argsTooLarge() error {
 	return httpx.WithReason(http.StatusUnprocessableEntity, "The call's args are too large.", "args_too_large")
 }
 
+// argsIssue is the 422 bad_args of args a method does not take.
 func argsIssue(msg string, at ...string) error {
-	return httpx.Invalid(httpx.Issue{Loc: append([]string{"body", "args"}, at...), Msg: msg})
+	p := httpx.Invalid(httpx.Issue{Loc: append([]string{"body", "args"}, at...), Msg: msg})
+	p.Extensions = append(p.Extensions, httpx.Field{Key: "reason", Value: "bad_args"})
+	return p
 }
 
 // checkArgs is a method's args, parsed and normalised, or the 422 of args it does not take.
 // nfc.write takes {records} only, and no raw block, sector or key: core never asks a device
-// to write a MIFARE sector, so it never writes a Bambu tag (the app refuses one too). The
-// other methods take {}.
+// to write a MIFARE sector, so it never writes a Bambu tag (the app refuses one too). nfc.read
+// takes {} or a stream's {stream: true, title?} (streamArgsOf). The other methods take {}.
 func checkArgs(method string, args json.RawMessage) (json.RawMessage, error) {
 	if len(args) > argsMax {
 		return nil, argsTooLarge()
@@ -94,9 +97,14 @@ func checkArgs(method string, args json.RawMessage) (json.RawMessage, error) {
 		return nil, argsIssue("Input should be a valid dictionary")
 	}
 	for k := range fields {
-		if method != "nfc.write" || k != "records" {
+		write := method == "nfc.write" && k == "records"
+		stream := method == "nfc.read" && (k == "stream" || k == "title")
+		if !write && !stream {
 			return nil, argsIssue("Extra inputs are not permitted", k)
 		}
+	}
+	if method == "nfc.read" && len(fields) > 0 {
+		return streamArgsOf(fields)
 	}
 	if method != "nfc.write" {
 		return json.RawMessage(`{}`), nil

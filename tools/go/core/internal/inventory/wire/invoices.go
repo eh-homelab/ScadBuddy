@@ -99,9 +99,11 @@ type LineLink struct {
 
 // InvoiceLine is one line of the one line model. Quantity counts the packs billed;
 // BilledUnits is quantity × pack_size; ReceivedUnits is what came, null for as billed.
-// FreeUnits is what came above the billed units, ShortUnits what came below, else "0".
-// UnitCost is allocated_cost over the units received, at four places (ruling 4: the price
-// paid is spread over everything received).
+// OwedUnits is what is billed, not yet received and still coming (a back-order, #8778
+// Ruling D7), "0" for none. FreeUnits is what came above the billed units, ShortUnits the
+// billed units less what came and what is owed, else "0". UnitCost is allocated_cost over
+// the units received and owed, at four places (ruling 4: the price paid is spread over
+// everything received or still coming).
 type InvoiceLine struct {
 	ID            string        `json:"id"`
 	CreatedAt     time.Time     `json:"created_at"`
@@ -124,6 +126,7 @@ type InvoiceLine struct {
 	OfferID       *string       `json:"offer_id"`
 	PackSize      string        `json:"pack_size"`
 	ReceivedUnits *string       `json:"received_units"`
+	OwedUnits     string        `json:"owed_units"`
 	ProposedItem  *ProposedItem `json:"proposed_item"`
 	AdoptIDs      []string      `json:"adopt_ids"` // lot, unit or spool ids, as InvoiceLineInput's
 	ReceivedAt    *string       `json:"received_at"`
@@ -163,7 +166,9 @@ type ProposedItem struct {
 // the offer's when absent, else 1; an offer with no item names the line's item. Each
 // AdoptIDs entry names a lot, a unit or a spool (an Adoptable's lot_id, unit_id or
 // spool_id) that no invoice line has: the stock the line takes instead of receiving new
-// stock.
+// stock. OwedUnits are units billed and still coming (null or "0" for none): with them,
+// ReceivedUnits is given, received plus owed is at most the billed units, and ReceivedUnits
+// may be 0.
 type InvoiceLineInput struct {
 	Description   string        `json:"description"`
 	SKU           *string       `json:"sku"`
@@ -177,9 +182,20 @@ type InvoiceLineInput struct {
 	OfferID       *string       `json:"offer_id"`
 	PackSize      *Decimal      `json:"pack_size"`
 	ReceivedUnits *Decimal      `json:"received_units"`
+	OwedUnits     *Decimal      `json:"owed_units"`
 	ProposedItem  *ProposedItem `json:"proposed_item"`
 	AdoptIDs      []string      `json:"adopt_ids"`
 	ReceivedAt    *string       `json:"received_at"`
+}
+
+// ReceiveOwedIn is the body of InvoiceReceiveOwed (#8778 Ruling D7): Units of the line's
+// owed units came (above 0, at most what it owes). Each AdoptIDs entry names a lot, a unit
+// or a spool that no invoice line has, which takes the line's unit cost instead of new
+// stock, as a confirm's adopt does. ReceivedAt is the day they came, today (UTC) when absent.
+type ReceiveOwedIn struct {
+	Units      Decimal  `json:"units"`
+	AdoptIDs   []string `json:"adopt_ids"`
+	ReceivedAt *string  `json:"received_at"`
 }
 
 // InvoiceInput is purchasing_models.py InvoiceCreate.

@@ -97,6 +97,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `relay-lease` | Caller `camera-relay` (`callerPackages`): `POST /api/v1/internal/crud/camera-relay/lease` `{holder, address, action}` (`internal/camerarelay`, #8717): the camera relays' one lease, table `camera_relay_leases`, 20 s from the database's clock. `acquire` takes it when it is free, expired or the holder's (so it also renews); `release` deletes the holder's. The answer is `{held, holder, address, expires_at}`. Python has no handler for it |
 | `invoice-files` † | Caller `intake`: `POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read` `{sha256}` (`internal/invoicefiles`, #8774): a presigned GET of the invoice's file for 5 minutes, `{url, size, sha256, media_type}` (`test-fixtures/inventory/invoice-text-wire.json` `file_read`), over the blob store in process. The size and SHA-256 are the blob row's (`blobstore.Blobs.Ref`). Refusals, each code in the problem's `reason`: 404 `invoice_not_found`, 404 `invoice_file_not_found` (no file, or no blob row), 409 `file_changed` (the file is not that SHA-256), 409 `store_not_s3` (a store or a row that is not S3, or S3 settings not fully set; the detail says which). The URL is in the answer's body only; the route logs nothing. The intake worker's other routes are Python's (`api/crud_intake.py`); Python has no handler for this one |
 | `invoice-proposals` † | Public, class `api`: `POST /api/v1/inventory/invoices/{invoice_id}/proposal` `{colours?: {"<code>": {name, rgba}}}` (`internal/invoiceproposal`, #8774): what an invoice's PDF says, as lines a draft takes, with nothing written. It reads the file's blob row (`blobstore.Blobs.Ref`) and runs the intake worker's activity `invoice_text_read` through the library run's workflow, one attempt with a 90 s timeout, on `SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES`, run id `invoice-text:<sha256>`, so two proposals of one file share a run. It parses the text (`internal/invoiceparse`) and looks up each Bambu colour code once through Python's `GET /api/v1/filament/bambu-colour-codes?code=`; a colour the body gives for a code is used instead, its colours written `#RRGGBBAA` in upper case. A filament line with a colour proposes a spool type (`spooltype.go`), with `properties` `{colour_code}`, which the confirm writes on the type's item. The answer is 200 `{outcome, reason, detail, parser, supplier_name, header, lines}`: `outcome` `read`, or `unread` with a `reason` of the text read's failure (`test-fixtures/inventory/invoice-text-wire.json` `reasons`, any other type `unreadable`), `invoice_file_not_found`, `not_a_pdf`, or the parser's `no_parser`, `does_not_add_up` or `unsupported`. Each line carries `variant_id`, `refill`, `colour` and `line`, an `InvoiceLineInput` for `PUT …/lines`. Refusals, each with its `code`: 404 `invoice_not_found`, 409 `invoice_confirmed`, 422 `bad_input`, 503 `proposal_pending` (the read did not answer in time and may still run; a repeat joins it), 503 `proposal_not_configured` (no `SCADBUDDY_TEMPORAL_ADDRESS`), 503 `colour_table_missing`. Python has no handler for it |
+| `receive-scans` † | Public, class `api`: `POST /api/v1/inventory/invoices/{invoice_id}/receive-scans` and `GET /api/v1/inventory/receive-scans/{scan_id}` (`internal/receiving`, #8778): a scan of an invoice's Bambu tags on the starter's phone ("Receive scans"). Python has no handler for them |
 
 The `unknown-trays` public routes use `internal/auth` (see "Public routes"). Their CRUD route is caller `print`'s, so it has its own `case` in `newRouter` (areaPackages mounts on caller `agent`).
 
@@ -1497,7 +1498,7 @@ no such routes. The tables are `devices`, `device_pairings`, `device_tokens`, `d
 |---|---|---|
 | `SCADBUDDY_DEVICE_IDLE` | `1h` | How long a device token lives unused. Each device request moves its expiry to now + this |
 | `SCADBUDDY_DEVICE_HARD_CAP` | `720h` | How long a pairing lasts at most, from the claim. A bad value of either stops the start |
-| `SCADBUDDY_DEVICE_CALL_RETENTION` | `168h` | How long a call, its read and its uploads' holds stay after the call ended (#8251). 7 days, as a device event's `retention_seconds`. At least `1h`; a bad value stops the start |
+| `SCADBUDDY_DEVICE_CALL_RETENTION` | `168h` | How long a call, its reads and its uploads' holds stay after the call ended (#8251). 7 days, as a device event's `retention_seconds`. At least `1h`; a bad value stops the start |
 | `SCADBUDDY_DEVICE_DELEGATES` | `agent,projects` | The service callers that may call a device for a person they name in `on_behalf_of`. A credential whose scopes hold `devices.call` may too. Set but empty: no caller by its name. Any other service is a 403 `no_delegation` |
 
 Person routes are class `api` and follow `SCADBUDDY_AUTH_MODE`. With auth off, or a signed-out
@@ -1512,15 +1513,17 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `GET /api/v1/devices[?on_behalf_of=]` | person, assistant, flow | a delegate service names the person in `on_behalf_of` (422 without it) | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, in_front, callable, expires_at, hard_cap_at, tasks_enabled, places}]}`: the caller's own (a delegate's: the named person's), not revoked, newest first. `online` is a request in the last 75 s (`last_seen_at`); `in_front` is a foreground heartbeat in the last 75 s (`front_at`), so a phone `online` but not `in_front` is listening behind and gets no call. `callable` is the call route's own rule (`Store.callable`): a call to a device whose `callable` is false is 409 `offline`, so a caller calls only a device whose `callable` is true (#8772). 403 `no_delegation` |
 | `DELETE /api/v1/devices/{id}` | person | | 204. The device and its tokens are revoked, its open calls end `offline` (their undecided approvals are `cancelled`, and an approved one not yet used is revoked), and `device.revoked` closes its socket on every pod |
 | `POST /api/v1/devices/heartbeat` | device | `{"foreground": bool}`, at most 1 KiB; an empty body is `true` (the app before #8574) | 204; any other non-empty body is 422. The app sends it every 30 s, in front or behind. `foreground: true` sets `devices.front_at` to now, `false` clears it; every heartbeat moves `last_seen_at` |
-| `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`) unless the device's last foreground heartbeat (`front_at`) is under 75 s (`OnlineWindow`) old, 422 `method_not_announced`, 422 `args_too_large` (args over 4096 bytes, or whose `device.call_requested` event would pass the bus's 4000-byte payload cap, `bus.Fits`; no call is made). `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
+| `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`) unless the device's last foreground heartbeat (`front_at`) is under 75 s (`OnlineWindow`) old, 422 `method_not_announced`, 422 `args_too_large` (args over 4096 bytes, or whose `device.call_requested` event would pass the bus's 4000-byte payload cap, `bus.Fits`; no call is made). `timeout_s` is 60 by default, at most 120, or at most 1800 (`StreamMaxTimeout`) for a stream call (below). Any other args key is 422 `bad_args`. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
 | `GET /api/v1/devices/calls/{id}[?on_behalf_of=]` | the device's owner, or the caller | a delegate service names the person in `on_behalf_of`, as in the call | `{call, events, result}` (below). 403 `no_delegation`, 404 `call_not_found` |
 | `POST /api/v1/devices/calls/{id}/cancel` | the caller that made it, as for the confirm | `{on_behalf_of}` for a service | 200 with the view (below). An open call ends `cancelled` (#9097): its approval, if any, is cancelled, and `device.call_failed` (`error` "the caller cancelled the call") goes on `device:<id>` and `device:call:<id>`, so the app closes its call screen. A call that has ended, or whose deadline has passed, keeps the outcome it has or the deadline gives it. 404 `call_not_found` for anyone else |
 | `POST /api/v1/devices/calls/{id}/confirm` | the caller that made it | `{on_behalf_of}` for a service | 202 `{call_id}`: the approved call is sent. 409 `approval_pending`, or `no_approval`. 409 `approval_denied`, `approval_cancelled`, `approval_expired`, `approval_used`, `approval_revoked` or `approval_mismatch` end the call `denied` |
 | `POST /api/v1/devices/calls/{id}/events` | the call's device, while the call is open | `{events: [{kind, data?}]}`, at most 20; `kind` `tag_found`, `tag_progress` or `tag_lost`; `data` at most 1 KiB, which keeps each event under the bus's payload cap, and never `call`, `device`, `id`, `at`, `kind`, `topics` or `retention_seconds` | 204. 409 `call_closed`. 422 `event_too_large` if an event would not fit all the same (`bus.Fits`); then none is logged |
 | `POST /api/v1/devices/uploads?call=&kind=` | the call's device, while the call is open | the raw bytes | `{key, media_type}`: `tag_dump` for an `nfc.*` call, `scan_image` for the others (422 `kind_mismatch`), stored with `Blobs.Put` and held in `blob_refs` as (`device_call`, the call's id) until the call's retention (below). A photo's type is read from its bytes (JPEG, PNG or WebP, else 415 `not_an_image`). A dump is JSON `{uid, tech, blocks: [{index, data_hex}], records}` with no sector trailer (422 `key_trailer`) |
 | `GET /api/v1/devices/calls/open` | the device | none | `{calls: [{call, device, method, args, deadline}]}`, the fields of `device.call_requested`: the calling device's calls that were sent, have not ended and whose deadline has not passed, the first sent first, at most 100 (#8263). It applies the call route's online rule (#8624): only a device not revoked whose `front_at` is under 75 s old gets its calls. A device behind (`front_at` null or older) gets an empty list, though the request itself moves its `last_seen_at`. It only reads. The app reads it after each `subscribed` for `device:<id>`, each `resync`, and each accepted foreground heartbeat after which core may have seen it behind before (no accepted foreground beat on that link, one behind, or the last accepted foreground beat a minute or more before), because the socket gives no replay |
-| `POST /api/v1/devices/calls/{id}/result` | the call's device, while the call is open | `{outcome: "error", error?}`, or `{outcome: "done", result: {read: {blob_key, uid?, tech?, complete?, missing_blocks?}}}` | 204 for an error. For done, `{read_id, uid?, complete?}`, a `device_reads` row. A blob this call's device did not upload, or of a kind not the method's, is 422 `foreign_blob`: no row, and the call ends `error` |
-| `GET /api/v1/devices/reads/{id}` | as the read's call: the device's owner, or the caller | a delegate service names the person in `?on_behalf_of=` | `{id, device_id, call_id, at, kind, uid, tech, blob_key, media_type, complete, missing_blocks}` |
+| `POST /api/v1/devices/calls/{id}/result` | the call's device, while the call is open | `{outcome: "error", error?}`, or `{outcome: "done", result: {read: {blob_key, uid?, tech?, complete?, missing_blocks?}}}` | 204 for an error. For done, `{read_id, uid?, complete?}`, a `device_reads` row. A blob this call's device did not upload, or of a kind not the method's, is 422 `foreign_blob`: no row, and the call ends `error`. A stream call's done is `{outcome: "done", result: {reads: n}}` with no read (a read is 422); it answers `{reads}`, core's own count of the call's reads, which the call's result keeps, and publishes `device.call_done` `{call, device, reads}` |
+| `POST /api/v1/devices/call-read?call=` | the stream call's device, while the call is open | `{read: {blob_key, uid, tech?, complete?, missing_blocks?}}`, as the done result's read | `{read_id, say: {text, detail?}, ask?: {id, question, options}}`: a `device_reads` row with the call's next `seq`, and `device.tag_read` `{call, device, read_id, uid}` on `device:<id>` and `device:call:<id>`. `say` and `ask` are the call's consumer's reply (`Store.Stream`) when it owns the call, else `{text: "Read"}`. A `blob_key` the call already has a read of answers that read again (the same `read_id`, no second row or event, the consumer asked again), so the person's next tap of the tag, which posts the same dump again, gets the same read after a 502 or a lost reply. 409 `call_closed`, 422 `not_a_stream` for a call that is not a stream, 422 `foreign_blob` for a blob this call's device did not upload (that read only: the call stays open), 502 `stream_failed` when the consumer fails (the read row stays) |
+| `POST /api/v1/devices/call-answer?call=` | the stream call's device, while the call is open | `{read_id, ask_id, option}`, `option` from 0 | 204 once the consumer has the choice. 409 `call_closed`, 422 `not_a_stream`, 404 `read_not_found` for a read that is not this call's, 502 `stream_failed` |
+| `GET /api/v1/devices/reads/{id}` | as the read's call: the device's owner, or the caller | a delegate service names the person in `?on_behalf_of=` | `{id, device_id, call_id, at, kind, uid, tech, blob_key, media_type, complete, missing_blocks, seq}`: `seq` is a stream call's read's place in its call, from 1, and null for a single read |
 | `GET /api/v1/devices/reads/{id}/blob` | as the read above | `?on_behalf_of=` for a delegate | the bytes, with their media type and `nosniff` (scriptless) |
 | `PATCH /api/v1/devices/{id}` | person (the owner) | `{tasks_enabled?, places?}` (places: at most 20, each 1..100 chars, no control character) | the device as the list shows it. 404 for another person's device, 422 for a bad place |
 | `GET /api/v1/devices/tasks` | device | | `{tasks: [DeviceTask]}`: the open tasks the device follows (assignee none or its owner; place none or in its `places`, or any place when `places` is empty), oldest first, each `TaskQuestion` plus `native` and `fallback_url`. 403 `device_tasks_off` when `device_task_answers` or the device's `tasks_enabled` is off |
@@ -1549,6 +1552,22 @@ caller cancelled it). Core ends a call
 at its deadline: a timer on the pod that took it, and every read of the call. `events` are the
 call's `device.*` events from the event log, oldest first (`{id, kind, at, data}`), at most 1000.
 
+A stream call (#8778, `stream.go`) is an `nfc.read` with args `{stream: true, title?}` (the
+title 1 to 80 characters, no control character). It reads one tag after another until the person
+ends it on the phone: the device uploads each tag's dump, posts its read to `call-read`, and ends
+the call with `{reads: n}`. At its deadline a stream call with a read ends `done` with
+`{reads: n}`, whether or not the device is still there; one with none ends as any other call. A
+Go caller starts a call through `Store.Start`, with the call route's checks and refusals; it
+answers the call's id and, for an assistant's or a flow's `nfc.write`, its pending action. Its
+`StartIn.Created` runs in the transaction that inserts the call, before the call is sent, so what
+it writes commits with the call. The
+consumer `Store.Stream` (`Owns`, `Read`, `Answer`) gives the phone its reply to each read and
+takes the person's choices; with none, each read answers "Read". When the KEK is set, the
+devices area's store has the receive scan as its consumer (area `receive-scans`, below), which
+owns a call only once a scan names it. Only a stream call uses
+`device_reads.seq`: until the API has applied `20261205T0038Z_device_call_streams`
+(`StreamsMigration`), a stream call is 503 `streams_unavailable` and every other call is served.
+
 `nfc.write` takes `{records: [...]}`, 1 to 16 NDEF records, and nothing else: core never asks a
 device to write raw blocks, sectors or keys, so it never writes a Bambu tag (the app refuses one
 too). The records are the app's wire records (`NdefWire.cs` `Build`), a strict subset (`ndef.go`):
@@ -1569,7 +1588,7 @@ sent at once: their click is the approval.
 ### Retention (#8251)
 
 A call stays for `SCADBUDDY_DEVICE_CALL_RETENTION` after it ended. Then one transaction deletes
-the `device_calls` row, its `device_reads` row (`ON DELETE CASCADE`) and its uploads' holds
+the `device_calls` row, its `device_reads` rows (`ON DELETE CASCADE`) and its uploads' holds
 (`device_call`, the call's id), and the blob sweep takes the bytes after its grace. A call that is
 still open with a deadline that far back (its pod's timer was lost) goes too. Revoking a device
 deletes none of its calls: the retention takes them in time. A read's id and `blob_key` that a
@@ -1622,8 +1641,10 @@ A call and its events go over the bus, as opaque events (Python has no model for
 7 days (`retention_seconds`). Core publishes `device.call_requested` `{call, device, method, args,
 deadline}` on the topic `device:<device id>` and `device.revoked` `{device}` on the same topic;
 each event a device posts as `device.<kind>` `{call, device, …data}`, and the end as
-`device.call_done` `{call, device, read_id, uid?, complete?}` or `device.call_failed` `{call,
-device, outcome, error}`, on the topics `device:<device id>` and `device:call:<call id>`. Each pod's
+`device.call_done` `{call, device, read_id, uid?, complete?}` (a stream call's: `{call, device,
+reads}`) or `device.call_failed` `{call, device, outcome, error}`, on the topics `device:<device
+id>` and `device:call:<call id>`. A stream call also publishes `device.tag_read` `{call, device,
+read_id, uid}` for each read, on the same topics. Each pod's
 listener hears every event, so a call reaches the device's socket on whichever pod holds it.
 
 A device holds the realtime socket (area `ws`) at a path of its own, `WS /api/v1/devices/ws`.
@@ -1647,6 +1668,59 @@ each resync. The handshake moves the expiry, as every device request does; the k
 `{"type": "event", "id", "kind", "topics", "data"}` with the event's own fields as `data` (all but
 `id`, `at`, `kind`, `topics` and `retention_seconds`): the device needs a call's method and args.
 Python's socket follows no `device:` topic, so a device needs core's `ws` area.
+
+## Receive scans (#8778)
+
+Area `receive-scans` † (`internal/receiving`, design
+`docs/superpowers/specs/2026-12-05-receive-by-rfid-design.md`) receives a box of Bambu spools by
+their tags. A scan is one stream call (`nfc.read` `{stream: true, title: "Receive invoice
+<number>"}`) on the starter's phone. Its consumer, the devices area's `Store.Stream`, records each
+read through `tagreads` (`Reads.RecordDeviceRead`: the history row, the tag and its UIDs, source
+`app`, the scan's starter as its actor), keeps one `receive_reads` row per invoice and tray UID
+(block 9), matches the tag's variant id to the invoice's lines, and answers the phone in the same
+reply. The tables are `receive_scans` and `receive_reads` (migration
+`20261205T0152Z_receive_scans`). The phone's reply to a read:
+
+| What the read is | Row | The phone says |
+|---|---|---|
+| A read the scan kept already (the phone's retry of the same `blob_key`, also one that overlaps the first post) | the one it kept | as it was kept |
+| Not a MIFARE Classic 1K read, or its block 1 or block 9 is blank | none; `not_bambu` counted | "Not a Bambu tag" |
+| A Bambu read without block 1 or block 9, or blocks that do not decode | none; `partials` counted | "Tap it again" |
+| A tray UID the invoice has a read of (the same tag, or the spool's other side) | none; `repeats` counted | "Already read: line N" |
+| A tag bound to a spool that an invoice line received | kept | "Received before" |
+| A variant on no line (a bundle's SKU names none) | kept, `lines` empty | "Not on this invoice" |
+| Any other | kept, with its `lines` | "Matched: line N", and, when its lines hold a spool's and a refill's SKU, an ask with one option per line; the person's answer is its `choice` |
+
+The join is `SameVariant` (plan Ruling 21): the material parts equal, and the colour parts equal
+as a letter and a number with no leading zero (a tag's `A00-B01` is a SKU's `A00-B1`). A tag's
+variant outside `invoiceparse.IsVariant` joins no line. The tally counts each line at most its
+room, a read on several lines toward their
+sum, and no read whose spool an invoice line received before. A line's room is the whole units
+the delivery brings: in a draft, its `received_units`, else its billed units (`quantity` ×
+`pack_size`); in an owed scan, its `owed_units`. A line with no room matches no tag.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/v1/inventory/invoices/{invoice_id}/receive-scans` | `{device_id, run_id?, timeout_s?, on_behalf_of?}`; `timeout_s` 1 to `devices.StreamMaxTimeout`, which is also its default | 201 `{scan_id, call_id, mode, expected}`. A draft is mode `draft` and needs `import_run_id` equal to `run_id` (409 `not_claimed`); a confirmed invoice that owes units is mode `owed`; else, or with no line whose SKU names a variant still to come, 409 `nothing_to_receive`. An open scan of the invoice, unless its call has ended, is 409 `scan_open` with its `scan_id` when the scan's `run_id` is the caller's `run_id`, else 409 `scan_held` with no `scan_id`, so two runs never share a scan (plan Ruling T7-7; test `TestAnotherRunsStartIsScanHeld`). The call's caller kind is `flow` when `run_id` is set. The devices call route's refusals come through with their `reason` |
+| `GET /api/v1/inventory/receive-scans/{scan_id}?wait_s=0..100` | | `{scan: {id, invoice_id, mode, state, call_outcome, call_error, created_at, ended_at, repeats, partials, not_bambu}, tally: {matched, expected}, reads: [...]}`. `state` is `scanning`, `ended` (it ended `done`) or `failed`. `reads` are every read of the invoice, oldest first, each `{id, seq, at, tray_uid, tag_uid, tag_id, variant_id, colour, lines, choice, holder}`, `holder` the spool its tag is bound to now (`{spool_id, item_id, costed, archived, received}`) or null. With `wait_s` it holds while the scan is scanning. A scan the caller may not read is 404 `scan_not_found` |
+
+Each refusal the area's routes answer carries `code`: one from the devices store keeps its
+`reason`, with a `code` equal to it, and a body, field or query value that does not match the
+route is `receive_scan_invalid`. The refusals that the gate or `crud.Serve` answer (401 and 403,
+a 413 for a body too large, a 503 when the database is unavailable) carry none. Both routes are
+the person's, or a delegate's that names the person in `on_behalf_of` (the body's, or the
+query's for the read), as the devices call route takes it; a delegate reads only a scan it
+started for that person as its own delegate kind (the kind before `run_id` makes the call a
+flow's; `receive_scans.caller_kind`), as the devices read rule. The scan's row is written in the
+transaction that inserts its call (`devices.StartIn.Created`), so it commits before the call
+reaches the phone; when the call is then not sent, the start ends the scan with it. A read of a scan ends it once its call has ended:
+`ended_at` and `outcome` are the call's; when the call's retention deleted it first, `done` if
+the scan has a read, else `gone`. Until the API has applied `20261205T0152Z_receive_scans`
+(`receiving.Migration`), both routes answer 503 `receive_scans_unavailable` and the consumer
+owns no call, so every other stream call is served. The area needs the KEK, as the consumer
+reads each dump from the blob store. Core refuses to start when `SCADBUDDY_CORE_AREAS` names
+`receive-scans` without `devices`, whose store consumes the phone's stream reads (`main_test.go`
+`TestASealedAreaNeedsTheKEKAndTheOthersDoNot`).
 
 ## Telemetry
 
@@ -1792,11 +1866,14 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   answers 204. `SupplierLinkBambuddy` answers 409 `supplier_exists` where `link_bb_on` gave
   `None`.
 - Inventory invoices (#9006, K3 layer 4): a line is the one line model of every kind (`kind`,
-  `item_id`, `offer_id`, `pack_size`, `received_units`, `proposed_item`, `adopt_ids`,
-  `received_at`), not `filament_invoice_lines`' filament columns. It also answers
-  `billed_units`, `free_units`, `short_units`, `made` (each lot and unit of the line, with a
-  unit's spool) and `links`. `unit_cost` is `allocated_cost` over the units received, not over
-  `quantity`; the two are the same for a line of packs of 1 received as billed.
+  `item_id`, `offer_id`, `pack_size`, `received_units`, `owed_units`, `proposed_item`,
+  `adopt_ids`, `received_at`), not `filament_invoice_lines`' filament columns. It also answers
+  `billed_units`, `free_units`, `short_units` (billed less received less owed), `made` (each
+  lot and unit of the line, with a unit's spool) and `links`. `unit_cost` is `allocated_cost`
+  over the units received plus the units owed, not over `quantity`; the two are the same for
+  a line of packs of 1 received as billed. `inventory.InvoiceReceiveOwed` (#8778, POST
+  `…/invoices/{invoice_id}/lines/{line_id}/receive-owed`) receives owed units later at that
+  unit cost.
 - Inventory invoices: each refusal has a code. Python's 422 `InvoiceRefError` is
   `bad_invoice_ref` (a missing or archived supplier, a missing item or offer, an offer of
   another supplier or item) or `invoice_out_of_range` (a column check); a mixed line tax is
@@ -1848,7 +1925,8 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   confirmed invoice answers it with no `new_type_ids`. A line's offer is found per item: a SKU
   that another item's offer has gets an offer of the line's item, where Python refused the
   line. A SKU from a line's description has at most 100 characters (the offers' bound), not
-  128. Each unit costs `allocated_cost` over the units received (ruling 4), and a spool costs
+  128. Each unit costs `allocated_cost` over the units received plus the units owed (ruling 4,
+  #8778), and a spool costs
   that over its label kilograms. A line's price point is `line_total` over the units billed,
   times the offer's pack size: the price of one pack. A line of units receives at most 100
   units (the units' bound). A line whose `line_total` is 0 (#9301, `store/zero_cost.go`)

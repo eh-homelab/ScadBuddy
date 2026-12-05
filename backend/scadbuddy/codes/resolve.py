@@ -9,7 +9,7 @@ from uuid import UUID
 
 from psycopg import Connection
 from psycopg.rows import DictRow
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from scadbuddy.codes.parse import Code, format_code
 
@@ -53,6 +53,9 @@ class Resolved(BaseModel):
     code: str
     name: str | None
     archived: bool
+    #: A spool type's item (`filament_spool_types.item_id`, #8778), from its typed code; left
+    #: out for every other thing, as Go's `codes.Resolved.ItemID`.
+    item_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def resolve(conn: Conn, code: Code) -> Resolved | None:
@@ -60,8 +63,10 @@ def resolve(conn: Conn, code: Code) -> Resolved | None:
     if lookup is None:
         return None
     table, kind = lookup
+    item = "item_id" if kind == "spool_type" else "NULL::uuid"
     row = conn.execute(
-        f"SELECT id, {NAME_SQL[table]} AS name, archived_at FROM {table} WHERE number = %s",
+        f"SELECT id, {NAME_SQL[table]} AS name, archived_at, {item} AS item_id"
+        f" FROM {table} WHERE number = %s",
         (code.number,),
     ).fetchone()
     if row is None:
@@ -72,6 +77,7 @@ def resolve(conn: Conn, code: Code) -> Resolved | None:
         code=format_code(code.prefix, code.number),
         name=row["name"],
         archived=row["archived_at"] is not None,
+        item_id=row["item_id"],
     )
 
 

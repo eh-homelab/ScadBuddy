@@ -1705,3 +1705,45 @@ def test_an_amend_without_tax_or_shipping_sends_their_defaults(
     sent = go.start.arg["body"]
     assert (sent["tax"], sent["shipping"]) == ("0", "0")
     assert "total" not in sent
+
+
+def test_a_receive_of_owed_units_needs_a_key_and_forwards_its_line(
+    client: TestClient, go: Go
+) -> None:
+    """#8778 Ruling D7: the route answers 428 with no `Idempotency-Key` and starts nothing;
+    with one, it forwards the invoice, the line and the body, and answers Go's line."""
+    invoice = answer("InvoiceConfirm")
+    line = invoice["lines"][0]
+    url = f"{INVENTORY}/invoices/{invoice['id']}/lines/{line['id']}/receive-owed"
+    body = {"units": "2", "adopt_ids": [MISSING], "received_at": "2026-12-04"}
+
+    unkeyed = client.post(url, json=body)
+
+    assert unkeyed.status_code == 428, unkeyed.text
+    assert go.temporal.starts == []
+
+    go.temporal.answers.append(done(200, line))
+    received = client.post(url, json=body, headers=press())
+
+    assert received.status_code == 200, received.text
+    assert received.json() == line
+    assert (go.start.name, go.start.arg["params"]) == (
+        "inventory.InvoiceReceiveOwed",
+        {"invoice_id": invoice["id"], "line_id": line["id"]},
+    )
+    assert go.start.arg["body"] == body
+
+
+def test_a_receive_of_more_than_owed_is_gos_409(client: TestClient, go: Go) -> None:
+    invoice = answer("InvoiceConfirm")
+    line = invoice["lines"][0]
+    go.temporal.answers.append(refusal(409, "more_than_owed", owed_units="1"))
+
+    refused = client.post(
+        f"{INVENTORY}/invoices/{invoice['id']}/lines/{line['id']}/receive-owed",
+        json={"units": "2"},
+        headers=press(),
+    )
+
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["owed_units"]) == ("more_than_owed", "1")

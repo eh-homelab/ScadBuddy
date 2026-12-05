@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from scadbuddy.filament import purchasing_models as pm
 from scadbuddy.filament.models import Name, Note, Text
@@ -138,8 +138,10 @@ class LineLink(BaseModel):
 class InventoryInvoiceLine(BaseModel):
     """A line of the one line model. ``quantity`` counts the packs billed;
     ``billed_units`` is ``quantity * pack_size``; ``received_units`` is what came, null
-    for as billed. ``free_units`` and ``short_units`` are what came above or below the
-    billed units. ``unit_cost`` is ``allocated_cost`` over the units received."""
+    for as billed; ``owed_units`` is what is billed and still coming (a back-order, #8778),
+    0 for none. ``free_units`` is what came above the billed units, ``short_units`` the
+    billed units less what came and what is owed. ``unit_cost`` is ``allocated_cost`` over
+    the units received and owed."""
 
     id: UUID
     created_at: datetime
@@ -164,6 +166,7 @@ class InventoryInvoiceLine(BaseModel):
     offer_id: UUID | None
     pack_size: Decimal
     received_units: Decimal | None
+    owed_units: Decimal = Decimal(0)
     #: The item the line proposes, made only at confirm: its ``kind``, and a filament
     #: one's ``spool_type`` or another's ``name``. As the line stored it.
     proposed_item: dict[str, Any] | None
@@ -238,7 +241,10 @@ class InvoiceLineInput(BaseModel):
     names an ``item_id`` or proposes one, not both. ``pack_size`` is the offer's when
     absent, else 1; ``received_units`` is ``quantity * pack_size`` when absent. Each
     ``adopt_ids`` entry is a lot, a unit or a spool (a candidate's) that no invoice line
-    has: the stock the line takes instead of new stock."""
+    has: the stock the line takes instead of new stock. ``owed_units`` are units billed and
+    still coming (#8778); ``received_units`` is 0 only beside them. scadbuddy-core checks the
+    rest (422 `bad_input`): a line that owes gives its ``received_units``, is no expense
+    line, and receives and owes at most its billed units."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -255,8 +261,28 @@ class InvoiceLineInput(BaseModel):
     item_id: UUID | None = None
     offer_id: UUID | None = None
     pack_size: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=6)
-    received_units: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=6)
+    received_units: Decimal | None = Field(default=None, ge=0, max_digits=20, decimal_places=6)
+    owed_units: Decimal | None = Field(default=None, ge=0, max_digits=20, decimal_places=6)
     proposed_item: ProposedItem | None = None
+    adopt_ids: Annotated[list[UUID], Field(max_length=1_000)] = Field(default_factory=list)
+    received_at: date | None = None
+
+    @model_validator(mode="after")
+    def _received_zero_needs_owed(self) -> InvoiceLineInput:
+        if self.received_units == 0 and not (self.owed_units and self.owed_units > 0):
+            raise ValueError("received_units is 0 only when owed_units is above 0")
+        return self
+
+
+class ReceiveOwedInput(BaseModel):
+    """A receive of a line's owed units (#8778): ``units`` came, at most what the line
+    owes. Each ``adopt_ids`` entry is a lot, a unit or a spool that no invoice line has,
+    which takes the line's unit cost instead of new stock. ``received_at`` is the day they
+    came, today when absent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    units: Decimal = Field(gt=0, max_digits=20, decimal_places=6)
     adopt_ids: Annotated[list[UUID], Field(max_length=1_000)] = Field(default_factory=list)
     received_at: date | None = None
 

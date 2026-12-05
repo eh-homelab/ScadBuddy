@@ -27,6 +27,7 @@ import { nfcTools } from './nfc.js'
 import { orderTools } from './orders.js'
 import { outputTools } from './outputs.js'
 import { printTools } from './print.js'
+import { receivingTools } from './receiving.js'
 import { printHistoryTools, printMediaTools } from './prints.js'
 import type { Tier } from '../auth/principal.js'
 import type { Tool } from './registry.js'
@@ -83,6 +84,7 @@ export const ALL_TOOLS: readonly Tool[] = [
   ...filamentPurchasingTools,
   ...nfcTools,
   ...deviceTools,
+  ...receivingTools,
   ...printerTools,
   ...browserTools,
   ...delegationTools,

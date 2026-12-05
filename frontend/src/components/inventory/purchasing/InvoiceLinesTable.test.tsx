@@ -10,7 +10,7 @@ import { spoolId } from '../../../mocks/features/filament/seed'
 import { INVENTORY } from '../../../mocks/features/inventorySeed'
 import type { Offer } from '../../../pages/inventory/api'
 import { InvoiceLinesTable } from './InvoiceLinesTable'
-import { blankLine, type LineDraft, type LineItem } from './invoiceLines'
+import { blankLine, bodyOfLines, type LineDraft, type LineItem } from './invoiceLines'
 
 const money = (amount: string) => formatCost(amount, 'USD', 2)
 
@@ -100,6 +100,55 @@ describe('the invoice lines table, for every item (#9006 K3)', () => {
     expect(screen.getByRole('row', { name: /Nozzles/ })).toHaveTextContent('1 short')
   })
 
+  // #8778: owed units are billed and still to come; the short gap leaves them out.
+  it('shows owed units on a line and edits them', async () => {
+    const user = userEvent.setup()
+    let rows: LineDraft[] = []
+    edit({ ...blankLine(), description: 'Nozzles', quantity: '5', unitPrice: '19.99', itemId: NOZZLE.id, receivedUnits: '2', owedUnits: '2' }, [], [], (next) => (rows = next))
+    const row = screen.getByRole('row', { name: /Nozzles/ })
+    expect(row).toHaveTextContent('2 owed')
+    expect(row).toHaveTextContent('1 short')
+    await user.clear(screen.getByLabelText('Units owed, line 1'))
+    await user.type(screen.getByLabelText('Units owed, line 1'), '3')
+    expect(row).toHaveTextContent('3 owed')
+    expect(row).not.toHaveTextContent('short')
+    expect(bodyOfLines(rows)[0]).toMatchObject({ received_units: '2', owed_units: '3' })
+  })
+
+  it('a confirmed line shows its owed units', () => {
+    const line = {
+      id: 'l1',
+      invoice_id: 'i1',
+      position: 1,
+      description: 'PLA white',
+      sku: 'A00-W1',
+      colour_code: null,
+      kind: 'stock',
+      quantity: 3,
+      pack_size: '1',
+      billed_units: '3',
+      received_units: '1.000000',
+      owed_units: '2.000000',
+      free_units: '0',
+      short_units: '0',
+      unit_price: '20.0000',
+      item_id: JADE.id,
+      offer_id: 'p1',
+      allocated_cost: '60.0000',
+      unit_cost: '20.0000',
+      line_tax: '0.0000',
+      tax_basis: 'none',
+      made: [],
+      links: [],
+    } as unknown as InvoiceLine
+    render(
+      <MemoryRouter>
+        <InvoiceLinesTable editable={false} lines={[line]} supplierId="s1" items={ITEMS} spools={[]} money={money} />
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('row', { name: /PLA white/ })).toHaveTextContent('2 owed')
+  })
+
   // #9149 (ruling 4): a line adopts at most the units it received, short or free.
   it.each([
     ['8', 'up to 8'],
@@ -143,6 +192,7 @@ describe('the invoice lines table, for every item (#9006 K3)', () => {
       pack_size: '50',
       billed_units: '100',
       received_units: null,
+      owed_units: '0',
       free_units: '0',
       short_units: '0',
       unit_price: '5.9900',
@@ -180,6 +230,7 @@ describe('the invoice lines table, for every item (#9006 K3)', () => {
       pack_size: '1',
       billed_units: '2',
       received_units: null,
+      owed_units: '0',
       free_units: '0',
       short_units: '0',
       unit_price: '20.0000',

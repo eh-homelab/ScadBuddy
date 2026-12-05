@@ -42,7 +42,9 @@ from scadbuddy.api.filament_purchasing import (
     serve_invoice_file,
 )
 from scadbuddy.api.inventory import _UNAVAILABLE, IdempotencyKey, codes, forward, write_codes
+from scadbuddy.api.operations import KEY_REQUIRED_DETAIL, KEY_REQUIRED_PROBLEM
 from scadbuddy.auth.component import CallerDep
+from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import purchasing_models as pm
 from scadbuddy.filament.purchasing_projection import plain
 from scadbuddy.inventory.component import InventoryDep
@@ -55,6 +57,7 @@ from scadbuddy.inventory.purchasing_models import (
     InventoryInvoice,
     InventoryInvoiceAmend,
     InventoryInvoiceAmended,
+    InventoryInvoiceLine,
     InventoryPurchasingMetrics,
     InventoryShoppingItem,
     InvoiceConfirm,
@@ -68,6 +71,7 @@ from scadbuddy.inventory.purchasing_models import (
     LineLinksInput,
     NewLineCandidatesIn,
     PriceSheet,
+    ReceiveOwedInput,
     ShoppingCleared,
     ShoppingItemChange,
     ShoppingItemInput,
@@ -623,6 +627,54 @@ async def amend_inventory_invoice(
         return done
     shown = InventoryInvoiceAmended.model_validate(done.body).model_dump(mode="json")
     return JSONResponse(shown, status_code=done.status)
+
+
+@router.post(
+    "/invoices/{invoice_id}/lines/{line_id}/receive-owed",
+    response_model=InventoryInvoiceLine,
+    summary="Receive a line's owed units",
+    description=(
+        "`units` of a confirmed line's `owed_units` came (#8778): each takes the line's "
+        "`unit_cost`, which spreads its cost over the units received and owed. Each "
+        "`adopt_ids` entry is a lot, a unit or a spool that no invoice line has, which "
+        "takes that cost instead of new stock; the rest is received on `received_at`, today "
+        "when absent. The line then owes `units` less and has received `units` more. The "
+        "answer is the line, whose `made` holds what this receive made or adopted. Needs an "
+        "`Idempotency-Key` (428 without one): the same key and body answer the first "
+        "receive again."
+    ),
+    responses=write_codes(
+        (404, "`invoice_not_found` or `invoice_line_not_found`"),
+        (
+            409,
+            "`invoice_not_confirmed`, `more_than_owed` (with `owed_units`), "
+            "`invoice_supplier_archived`, `invoice_currency`, `invoice_line_refused` or "
+            "`spool_refused`",
+        ),
+        (422, "`bad_input`, or `idempotency-key-reused` for a key sent with another body"),
+        (428, "`idempotency-key-required`: no `Idempotency-Key`"),
+    ),
+)
+async def receive_owed_inventory_invoice_line(
+    invoice_id: UUID,
+    line_id: UUID,
+    body: ReceiveOwedInput,
+    inventory: InventoryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> JSONResponse:
+    if idempotency_key is None:
+        raise ApiError(
+            status.HTTP_428_PRECONDITION_REQUIRED, KEY_REQUIRED_DETAIL, type_=KEY_REQUIRED_PROBLEM
+        )
+    return await forward(
+        inventory,
+        "InvoiceReceiveOwed",
+        InventoryInvoiceLine,
+        key=idempotency_key,
+        subject=f"invoice:{invoice_id}",
+        params={"invoice_id": str(invoice_id), "line_id": str(line_id)},
+        body=body,
+    )
 
 
 @router.post(

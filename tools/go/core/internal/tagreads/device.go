@@ -12,6 +12,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bambutag"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
@@ -36,6 +37,42 @@ type deviceDump struct {
 // blob's key, which the history row holds (#8251). A read of a device the caller does not own
 // is a 404, as a read that is not there.
 func (s *Reads) fromDevice(ctx context.Context, fields map[string]json.RawMessage) (id, blobKey string, _ *httpx.Problem) {
+	return s.deviceFields(ctx, fields, s.Devices.OwnRead)
+}
+
+// ErrNotMifare is a device read that is not a MIFARE Classic 1K read (another tech, a
+// 7-byte UID, no block): RecordDeviceRead records nothing of it.
+var ErrNotMifare = errors.New("tagreads: the device read is not a MIFARE Classic 1K read")
+
+// RecordDeviceRead records a paired device's read for a Go consumer that has checked the
+// read's call itself (the receive scan, #8778): fromDevice's fields over Devices.ReadOf, with
+// no owner check, then RecordMifare's path, the history row naming the device read and its
+// blob. actor is who the history row names, source one of phone, app, agent or ams. A read
+// that is not a MIFARE Classic 1K read is ErrNotMifare; a refusal is an *httpx.Problem. The
+// same read recorded again answers its first history row (insertRead).
+func (s *Reads) RecordDeviceRead(ctx context.Context, readID, actor, source string) (Recorded, error) {
+	if !sources[source] {
+		return Recorded{}, problem(http.StatusInternalServerError, "bad_source", "no read source "+source)
+	}
+	raw, _ := json.Marshal(readID)
+	fields := map[string]json.RawMessage{"read_id": raw}
+	id, blob, p := s.deviceFields(ctx, fields, s.Devices.ReadOf)
+	if p != nil {
+		return Recorded{}, p
+	}
+	if isNull(fields["mifare_blocks"]) {
+		return Recorded{}, ErrNotMifare
+	}
+	rd, p := parse(fields)
+	if p != nil {
+		return Recorded{}, p
+	}
+	return s.recordMifare(ctx, rd, scanFacts{deviceRead: id, deviceBlob: blob}, actor, source, false)
+}
+
+// deviceFields is fromDevice with the read loaded by load.
+func (s *Reads) deviceFields(ctx context.Context, fields map[string]json.RawMessage,
+	load func(context.Context, string) (devices.Read, error)) (id, blobKey string, _ *httpx.Problem) {
 	refuse := func(loc, msg string) (string, string, *httpx.Problem) {
 		p := httpx.Invalid(httpx.Issue{Loc: []string{"body", loc}, Msg: msg})
 		p.Extensions = append(p.Extensions, httpx.Field{Key: "code", Value: "device_read_invalid"})
@@ -51,7 +88,7 @@ func (s *Reads) fromDevice(ctx context.Context, fields map[string]json.RawMessag
 	if err := json.Unmarshal(fields["read_id"], &id); err != nil || id == "" {
 		return refuse("read_id", "read_id is a device read's id")
 	}
-	rd, err := s.Devices.OwnRead(ctx, id)
+	rd, err := load(ctx, id)
 	var p *httpx.Problem
 	if errors.As(err, &p) && p.Status == http.StatusNotFound {
 		// The tag routes' refusals carry a code (problem).

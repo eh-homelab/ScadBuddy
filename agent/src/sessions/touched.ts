@@ -867,6 +867,10 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'invoice_line_links_set',
   // #8774: an import claim writes the invoice's `import_run_id` only.
   'invoice_import_claim',
+  // #8778: a receive of owed units makes lots, units and spools, each in its own record; a
+  // receive scan is no recorded resource kind.
+  'invoice_receive_owed',
+  'receive_scan_start',
   'shopping_add',
   'shopping_update',
   'shopping_remove',

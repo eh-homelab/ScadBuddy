@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { cmpDecimals } from '../../../lib/decimal'
 import { anchors, filamentLinks } from '../../../lib/filamentLinks'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
 import { useHashTarget } from '../../../lib/useHashTarget'
@@ -14,7 +15,7 @@ import type { ItemKind, Offer } from '../../../pages/inventory/api'
 import { EntityLink } from '../../filament/EntityLink'
 import { SpoolLink } from '../../filament/SpoolLink'
 import { TD, TH } from '../../filament/formClasses'
-import { billedOf, blankLine, countText, fillable, receivedGap, receivedOf, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
+import { billedOf, blankLine, countText, fillable, owedOf, receivedGap, receivedOf, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
 import { ItemPicker } from './ItemPicker'
 import { LineLinks } from './LineLinks'
 import { NewItemDialog } from './NewItemDialog'
@@ -66,6 +67,15 @@ function GapChip({ gap }: { gap: ReturnType<typeof receivedGap> }) {
   ) : (
     <Badge variant="outline" className="border-warn/40 text-warn">
       {countText(gap.short)} short
+    </Badge>
+  )
+}
+
+/** "2 owed" beside a line's units received: units billed that are still to come (#8778). */
+function OwedChip({ owed }: { owed: string }) {
+  return (
+    <Badge variant="outline" className="border-primary/40 text-primary">
+      {countText(owed)} owed
     </Badge>
   )
 }
@@ -141,6 +151,7 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
               const candidate = server ? candidates.get(server.position) : firstNewPosition === undefined ? undefined : candidates.get(firstNewPosition + at)
               const suggested = !row.itemId && !row.proposedItem ? candidate?.items[0] : undefined
               const received = receivedOf(row, offerPack)
+              const owed = owedOf(row)
               const adoptMax = received === null ? 1 : Math.max(1, Math.floor(Number(received)))
               return (
                 <tr
@@ -285,8 +296,25 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
                           onBlur={onCommit}
                         />
                         <GapChip gap={receivedGap(row, offerPack)} />
+                        {owed && <OwedChip owed={owed} />}
                       </div>
                       {problems.receivedUnits && <p className="max-w-40 text-[12px] text-warn">{problems.receivedUnits}</p>}
+                      {row.kind !== 'expense' && (
+                        <div className="flex items-center gap-1">
+                          <Input
+                            className={`${field} w-16`}
+                            inputMode="decimal"
+                            aria-label={`Units owed, line ${n}`}
+                            placeholder="0"
+                            aria-invalid={problems.owedUnits ? true : undefined}
+                            value={row.owedUnits}
+                            onChange={(e) => change(at, { owedUnits: e.target.value })}
+                            onBlur={onCommit}
+                          />
+                          <span className={note}>still to come</span>
+                        </div>
+                      )}
+                      {problems.owedUnits && <p className="max-w-40 text-[12px] text-warn">{problems.owedUnits}</p>}
                     </div>
                   </td>
                   <td className={TD}>
@@ -499,6 +527,11 @@ function Frozen({ lines, items, spools, spoolsCurrent = false, money, supplierId
                   {(Number(line.free_units) > 0 || Number(line.short_units) > 0) && (
                     <span className="mt-0.5 block">
                       <GapChip gap={Number(line.free_units) > 0 ? { free: line.free_units } : { short: line.short_units }} />
+                    </span>
+                  )}
+                  {cmpDecimals(line.owed_units, '0') > 0 && (
+                    <span className="mt-0.5 block">
+                      <OwedChip owed={line.owed_units} />
                     </span>
                   )}
                 </td>

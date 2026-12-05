@@ -43,6 +43,25 @@ func (a *Activities) LineLinkSet(ctx context.Context, in Input) (store.Answer, e
 	})
 }
 
+// InvoiceReceiveOwed is POST /inventory/invoices/{invoice_id}/lines/{line_id}/receive-owed
+// (#8778 Ruling D7; body wire.ReceiveOwedIn): wire.InvoiceLine, whose made holds what this
+// receive made or adopted.
+func (a *Activities) InvoiceReceiveOwed(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.InvoiceReceiveOwed", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
+		var body wire.ReceiveOwedIn
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		shop, err := store.ShopCurrency(ctx, tx, a.Shop)
+		if err != nil {
+			return 0, nil, err
+		}
+		c := store.Confirmer{Items: a.Items, Receive: a.Flow.Receive}
+		l, err := c.ReceiveOwed(ctx, tx, in.Params["invoice_id"], in.Params["line_id"], shop, body, by)
+		return answer(http.StatusOK, l, err)
+	})
+}
+
 // InvoiceAmend is POST /inventory/invoices/{invoice_id}/amend (#9006, plan Task 10; body
 // wire.InvoiceAmend): wire.InvoiceAmended. Its answer, which the operation's record keeps,
 // holds every line's allocation before and after.
