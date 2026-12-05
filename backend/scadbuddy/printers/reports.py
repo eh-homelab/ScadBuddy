@@ -133,6 +133,9 @@ READ_FIELDS = (
     "nozzle_diameter",
     # The AMS slot guard's busy state (`printers/ams_slots.py` `ams_busy`, #7276).
     "ams_status",
+    # The printer's id of each print, which tells a handed-over copy from an earlier
+    # print of its name (`lan_models.task_id`, `LanActivities.lan_handed_start`, #9878).
+    "task_id",
 )
 
 
