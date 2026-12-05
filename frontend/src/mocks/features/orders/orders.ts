@@ -1634,10 +1634,12 @@ export const handlers = [
       const order = lock(String(params.id))
       notEnded(order)
       const found = itemOf(order, String(params.item))
-      customerAccepts(order)
       const quote = state.quotes.find((q) => q.id === params.quote && q.order_item_id === found.id)
-      // #9091: a slice quote of an accepted item's settings is accepted in its place.
-      if (!(quote?.source === 'slice' && settingsRequoteOpen(order, found))) openForRequote(order, found, "an item's price")
+      // #9091: a slice quote of an accepted item's settings is accepted in its place, and
+      // it is the shop's to accept on a storefront order too (`_accept_quote_of`).
+      const requote = quote?.source === 'slice' && settingsRequoteOpen(order, found)
+      if (!requote) customerAccepts(order)
+      if (!requote) openForRequote(order, found, "an item's price")
       notOnHold(order)
       if (!quote) throw new Refused('quote_not_found', `no quote ${String(params.quote)} of item ${found.id}`, [], true)
       return acceptQuote(order, found, quote)

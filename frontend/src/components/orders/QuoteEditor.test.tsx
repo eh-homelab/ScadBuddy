@@ -7,7 +7,7 @@ import { setMockAnalyzerDiagnostics } from '../../mocks/features/analyzers'
 import { reset, seedUnitCost } from '../../mocks/features/orders/history'
 import { printersState } from '../../mocks/features/printers'
 import { mockSettings, resetMockState, setMockSettings } from '../../mocks/handlers'
-import { FILAMENT_PETG, FILAMENT_PLA, ITEM_DRAFT, ORDER_DRAFT, item } from '../../mocks/features/orders/state'
+import { FILAMENT_PETG, FILAMENT_PLA, ITEM_DRAFT, ORDER_ACCEPTED, ORDER_DRAFT, item, state } from '../../mocks/features/orders/state'
 import { acceptTimelapseFix } from '../../test/analyzerFix'
 import { selectOption } from '../../test/select'
 import { readSpec } from '../../test/spec'
@@ -1048,6 +1048,34 @@ describe('QuoteEditor · a settings re-quote of an accepted item (#9091)', () =>
     await user.click(screen.getByTestId('quote-from-slice'))
     const dialog = await screen.findByRole('dialog', { name: 'Quote from a slice' })
     expect(within(dialog).queryByTestId('design-inputs')).toBeNull()
+  })
+
+  it('accepts a storefront order\'s settings re-quote with a plain Accept, the shop\'s own', async () => {
+    const order = state.orders.find((o) => o.id === ORDER_ACCEPTED)!
+    order.source = 'storefront'
+    const approved = state.items.find((i) => i.order_id === ORDER_ACCEPTED && i.status === 'approved')!
+    state.quotes.push({ ...quote('q-settings', 'slice', false), order_item_id: approved.id, quantity: approved.quantity, total_minor: 900 * approved.quantity })
+    const changed = vi.fn()
+    const { user } = renderPage(
+      <QuoteEditor
+        orderId={ORDER_ACCEPTED}
+        itemId={approved.id}
+        currency="USD"
+        exponent={2}
+        quotes={state.quotes.filter((q) => q.order_item_id === approved.id)}
+        editable={false}
+        settingsRequote
+        storefront
+        onChanged={changed}
+        item={approved}
+        slice={{ start: vi.fn(), dismiss: vi.fn() }}
+      />,
+    )
+    const row = screen.getByTestId('quote-q-settings')
+    expect(within(row).queryByRole('button', { name: /Accept for the customer/ })).toBeNull()
+    await user.click(within(row).getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(changed).toHaveBeenCalled())
+    expect(state.quotes.find((q) => q.id === 'q-settings')?.accepted).toBe(true)
   })
 
   it('offers neither without the re-quote', () => {
