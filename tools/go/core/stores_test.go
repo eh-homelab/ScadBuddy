@@ -43,10 +43,12 @@ func TestActivityKindsAreUpsertedAndTheRestRetired(t *testing.T) {
 		{"key":"agent.b","label":"B","facets":[{"name":"n","type":"number","label":"N"}]}]}`
 	expect(t, a.ok("POST", "/activity-kinds", first).raw, `{"ok":true}`)
 	a.ok("POST", "/activity-kinds", `{"kinds":[{"key":"agent.a","label":"A2"}]}`)
+	// The migrations add core's own kinds (agent.fleet_continue), which the agent does not list:
+	// only the agent's keys are counted here.
 	expect(t, a.text(`SELECT string_agg(key || ':' || label || ':' || (retired_at IS NOT NULL)::text, ',' ORDER BY key)
-		FROM ai_activity_kinds`), "agent.a:A2:false,agent.b:B:true")
+		FROM ai_activity_kinds WHERE key IN ('agent.a', 'agent.b')`), "agent.a:A2:false,agent.b:B:true")
 	a.ok("POST", "/activity-kinds", first)
-	expect(t, a.count(`SELECT count(*) FROM ai_activity_kinds WHERE retired_at IS NULL`), 2)
+	expect(t, a.count(`SELECT count(*) FROM ai_activity_kinds WHERE retired_at IS NULL AND key IN ('agent.a', 'agent.b')`), 2)
 	expect(t, a.text(`SELECT facets::text FROM ai_activity_kinds WHERE key = 'agent.b'`),
 		`[{"name": "n", "type": "number", "label": "N"}]`)
 
