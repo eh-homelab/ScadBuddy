@@ -97,6 +97,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   link_consumer_twice: 'Two links reach the same printer or order. Keep one link for each.',
   spool_refused: 'A spool on this invoice cannot be written. Check the spool and its type, then try again.',
   spool_type_refused: 'A new spool type on this invoice cannot be made. Check its code and names, then try again.',
+  more_than_owed: 'That is more units than the line still owes. Receive at most the units it owes.',
   // 422
   kind_cycle: 'A kind cannot be under itself or under one of its own kinds. Choose another parent.',
   bad_quantity: 'Enter a quantity above 0.',
@@ -120,6 +121,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   inventory_activity_failed: 'The change stopped before it finished. Check the item before you try again.',
   // 503
   inventory_unavailable: 'ScadBuddy could not reach its inventory service. Try again in a moment.',
+  owed_units_unavailable: 'Owed units are not available until the server update is complete. Try again later.',
 }
 
 /** The codes whose detail names the field or the reason, added to the message. */

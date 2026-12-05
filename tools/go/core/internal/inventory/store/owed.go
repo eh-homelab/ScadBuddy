@@ -49,10 +49,11 @@ func owedLineNotFound(id string) error {
 // (invoice_line_not_found); more_than_owed (with owed_units); the confirm's refusals for
 // the supplier, the currency and the item (itemReceivable); then, as the confirm's line,
 // the adopted rows locked and adopted (Confirmer.adopt) and the rest received
-// (Confirmer.receive) at the line's unit cost, on in.ReceivedAt, else today (UTC); then the line owes in.Units less and has received
-// in.Units more, and its adopt_ids name the adopted rows too. It answers the line, whose
-// made holds only what this receive made or adopted. The caller's savepoint (Write) rolls
-// back a refusal, and its key makes a repeat answer the first.
+// (Confirmer.receive) at the line's unit cost, on in.ReceivedAt, else today (UTC); then
+// the line owes in.Units less and has received in.Units more, and its adopt_ids name the
+// adopted rows too. It answers the line, whose made holds only what this receive made or
+// adopted. The caller's savepoint (Write) rolls back a refusal, and its key makes a repeat
+// answer the first.
 func (c Confirmer) ReceiveOwed(ctx context.Context, tx pgx.Tx, invoiceID, lineID, shop string, in wire.ReceiveOwedIn, by Actor) (wire.InvoiceLine, error) {
 	if !uuidText.MatchString(invoiceID) {
 		return wire.InvoiceLine{}, invoiceNotFound(invoiceID)
