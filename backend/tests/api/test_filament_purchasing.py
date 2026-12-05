@@ -919,6 +919,29 @@ def test_a_zero_cost_entry_that_fits_no_line_stays_gos_422(
     assert (refused.json()["code"], refused.json()["positions"]) == ("bad_input", [1, 3])
 
 
+@pytest.mark.parametrize("prefix", [URL, "/api/v1/inventory"])
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"position": 1, "offer_value_minor": 2**63},
+        {"position": 1, "offer_value_minor": 0},
+        {"position": 1, "offer_value_minor": 100, "type_cost_per_kg": "0"},
+        {"position": 1, "offer_value_minor": 100, "type_cost_per_kg": "100000000"},
+        {"position": 1, "offer_value_minor": 100, "type_cost_per_kg": "1.23456"},
+    ],
+)
+def test_a_zero_cost_entry_out_of_gos_bounds_is_a_422_before_go(
+    client: TestClient, go: Go, prefix: str, entry: dict[str, object]
+) -> None:
+    """#9435: the edge holds Go's bounds, so a value Go could not decode (past ``int64``)
+    or would refuse is a 422 and Go is not asked."""
+    refused = client.post(
+        f"{prefix}/invoices/{MISSING}/confirm", json={"zero_cost": [entry]}, headers=press()
+    )
+    assert refused.status_code == 422, refused.text
+    assert go.temporal.starts == []
+
+
 # -- the generic /inventory purchasing routes ---------------------------------------------
 
 INVENTORY = "/api/v1/inventory"

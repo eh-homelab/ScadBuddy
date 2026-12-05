@@ -1,17 +1,16 @@
 // Package pricebook is the price_book subscriber (#9301, costing design §4). It reads the
 // event log from its durable cursor (event_subscribers, name price_book), as
-// internal/history does. When a batch holds a spool.changed or spool_type.changed event, or
-// a settings.changed event of a section in priceSections (or one that names no section),
-// and the setting price_book_auto_update is on, it runs the Python
-// activity price_book_import once through libraryrun, and moves the cursor past the batch
-// only after the import succeeded. The cursor's row lock lets one replica apply at a time,
-// so imports follow one another. A failed import moves no cursor: the next poll runs the
-// batch again, and the import is idempotent.
+// internal/history does. When a batch holds a spool.changed, spool_type.changed or
+// price_settings.changed event, or a settings.changed event of a section in priceSections
+// (or one that names no section), and the setting price_book_auto_update is on, it runs the
+// Python activity price_book_import once through libraryrun, and moves the cursor past the
+// batch only after the import succeeded. A session advisory lock (LockKey) lets one replica
+// apply at a time, so imports follow one another. A failed import moves no cursor: the next
+// poll runs the batch again, and the import is idempotent.
 //
-// The transaction that holds the cursor's row lock while the import runs reads only the
-// event log and the settings, with no lock but the cursor's: the import writes filaments
-// and reads the spools in other connections, and must not wait for it. The subscriber holds
-// one pool connection and its cursor transaction for the length of the import.
+// The subscriber holds one pool connection and its lock for the length of the import, but
+// no transaction (#9433): each read and the cursor's move are statements of their own, so
+// a long import holds no transaction id and no snapshot.
 //
 // Two imports can overlap after a wait timeout: an activity started late can still run while
 // the next batch starts a new workflow id. Each import reads the spools as they are when it
@@ -43,7 +42,10 @@ const SettingAutoUpdate = "price_book_auto_update"
 
 // The kinds that start an import. A settings.changed starts one only when its section is in
 // priceSections, or it names none. Every other event only moves the cursor.
-var importKinds = []string{"spool.changed", "spool_type.changed"}
+// price_settings.changed is published by a trigger on the settings table in the writer's
+// own transaction, so a price setting's change starts an import even when the
+// best-effort settings.changed is lost (#9433).
+var importKinds = []string{"spool.changed", "spool_type.changed", "price_settings.changed"}
 
 // priceSections are the settings.changed sections (core/events.py SettingsSection) whose
 // writes can hold price_book_spool_cost, price_book_auto_update,
@@ -121,43 +123,53 @@ func (e *importFailed) Error() string {
 
 func (e *importFailed) Unwrap() error { return e.err }
 
-// Apply reads, in one transaction, at most Batch events past the cursor. When any of them
-// starts an import and the import is on, it runs the import with the workflow id
-// price-book-import:<the batch's last seq> and waits for it. It then moves the cursor past
-// every event it read and commits. A failed import rolls back: the cursor stays. ran says
-// whether an import ran; it is false when another replica holds the cursor.
+// Apply takes the subscriber's lock (LockKey) and reads at most Batch events past the
+// cursor. When any of them starts an import and the import is on, it runs the import with
+// the workflow id price-book-import:<the batch's last seq> and waits for it. It then moves
+// the cursor past every event it read. A failed import leaves the cursor where it was. ran
+// says whether an import ran; it is false when another replica holds the lock.
 func Apply(ctx context.Context, pool *pgxpool.Pool, run libraryrun.Starter, o Options) (ran bool, err error) {
 	_, ran, err = apply(ctx, pool, run, o.withDefaults())
 	return ran, err
 }
 
+// LockKey is the session advisory lock (pg_try_advisory_lock(hashtextextended(key, 0)))
+// that one replica at a time holds while it applies the subscriber name.
+func LockKey(name string) string { return "event_subscribers:" + name }
+
 // apply is Apply that also says how many events the cursor passed.
 func apply(ctx context.Context, pool *pgxpool.Pool, run libraryrun.Starter, o Options) (read int, ran bool, err error) {
-	tx, err := pool.Begin(ctx)
+	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return 0, false, err
 	}
-	defer tx.Rollback(ctx) // a no-op after the commit
-	var cursor int64
-	err = tx.QueryRow(ctx, `SELECT seq FROM event_subscribers WHERE name = $1 FOR UPDATE SKIP LOCKED`,
-		o.Name).Scan(&cursor)
-	if errors.Is(err, pgx.ErrNoRows) {
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM event_subscribers WHERE name = $1)`,
-			o.Name).Scan(&exists); err != nil {
-			return 0, false, err
-		}
-		if !exists {
-			return 0, false, &noSubscriber{name: o.Name}
-		}
+	defer conn.Release()
+	var held bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`,
+		LockKey(o.Name)).Scan(&held); err != nil {
+		return 0, false, err
+	}
+	if !held {
 		return 0, false, nil // another replica applies
+	}
+	defer func() {
+		if _, err := conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtextextended($1, 0))`,
+			LockKey(o.Name)); err != nil {
+			// The session's end gives the lock back: the pool drops a closed connection.
+			_ = conn.Conn().Close(context.WithoutCancel(ctx))
+		}
+	}()
+	var cursor int64
+	err = conn.QueryRow(ctx, `SELECT seq FROM event_subscribers WHERE name = $1`, o.Name).Scan(&cursor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, &noSubscriber{name: o.Name}
 	}
 	if err != nil {
 		return 0, false, err
 	}
 	var last int64
 	var starts bool
-	err = tx.QueryRow(ctx, `WITH batch AS (SELECT seq, kind, payload FROM events WHERE seq > $1 ORDER BY seq LIMIT $2)
+	err = conn.QueryRow(ctx, `WITH batch AS (SELECT seq, kind, payload FROM events WHERE seq > $1 ORDER BY seq LIMIT $2)
 		SELECT count(*), coalesce(max(seq), 0), coalesce(bool_or(kind = ANY($3)
 			OR kind = 'settings.changed' AND (payload->>'section' IS NULL OR payload->>'section' = ANY($4))), false)
 		FROM batch`,
@@ -169,7 +181,7 @@ func apply(ctx context.Context, pool *pgxpool.Pool, run libraryrun.Starter, o Op
 		return 0, false, nil
 	}
 	if starts {
-		on, err := autoUpdate(ctx, tx, o.AutoUpdate)
+		on, err := autoUpdate(ctx, conn, o.AutoUpdate)
 		if err != nil {
 			return 0, false, err
 		}
@@ -184,19 +196,27 @@ func apply(ctx context.Context, pool *pgxpool.Pool, run libraryrun.Starter, o Op
 			ran = true
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE event_subscribers SET seq = $2, updated_at = clock_timestamp() WHERE name = $1`,
-		o.Name, last); err != nil {
+	// Only from the cursor this apply read: the lock keeps every other apply out, so a
+	// cursor that moved meanwhile is a fault, and the batch is read again.
+	tag, err := conn.Exec(ctx, `UPDATE event_subscribers SET seq = $2, updated_at = clock_timestamp()
+		WHERE name = $1 AND seq = $3`, o.Name, last, cursor)
+	if err != nil {
 		return 0, ran, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, ran, err
+	if tag.RowsAffected() == 0 {
+		return 0, ran, fmt.Errorf("pricebook: the cursor of %q moved from %d while the lock was held", o.Name, cursor)
 	}
 	return read, ran, nil
 }
 
+// querier is what autoUpdate reads the setting through.
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // autoUpdate is the setting price_book_auto_update: its row, else env, else on. A row that
 // is no bool is logged and ignored, as SettingsStore.read ignores one: env, else on, stands.
-func autoUpdate(ctx context.Context, tx pgx.Tx, env *bool) (bool, error) {
+func autoUpdate(ctx context.Context, tx querier, env *bool) (bool, error) {
 	fallback := true
 	if env != nil {
 		fallback = *env

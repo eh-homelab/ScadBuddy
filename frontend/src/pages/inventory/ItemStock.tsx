@@ -17,10 +17,11 @@ import { inventoryApi, type Item, type Lot, type Move, type Offer, type RecostRe
 import { PlaceSelect, PlacesError } from './PlaceSelect'
 import { StillWorking } from './StillWorking'
 import { BoughtOn } from '../../components/inventory/purchasing/BoughtOn'
+import { Money } from '../../components/inventory/purchasing/Money'
 import { useLineInvoices } from '../../components/inventory/purchasing/useLineInvoices'
 import { activityHref, failed, usePress } from './usePress'
 import { placeName, usePlaces, type Place } from './places'
-import { dayText, dec, foreignCostText, majorToMinor, minorText, minorToMajor, packCost, pricedOffer, qtyText, SETTABLE_STATUSES, STATUS_LABELS, unitLabel, valueText } from './format'
+import { dayText, dec, foreignCostShown, majorToMinor, minorShown, minorToMajor, packCost, pricedOffer, qtyText, SETTABLE_STATUSES, STATUS_LABELS, unitLabel, valueText } from './format'
 
 
 /** A typed unit cost may keep four places past the currency's own. */
@@ -181,9 +182,9 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
           />
         ) : (
           <span>
-            {minorText(lot.unit_cost_minor, money, lot.cost_unknown)}
+            <Money {...minorShown(lot.unit_cost_minor, money, lot.cost_unknown)} />
             {lot.cost_currency && lot.foreign_unit_cost_minor && (
-              <span className="block text-[12px] text-muted-foreground">bought at {foreignCostText(lot.foreign_unit_cost_minor, lot.cost_currency, money)} a unit</span>
+              <span className="block text-[12px] text-muted-foreground">bought at <Money {...foreignCostShown(lot.foreign_unit_cost_minor, lot.cost_currency, money)} /> a unit</span>
             )}
           </span>
         ),
@@ -340,7 +341,7 @@ function RecostSummary({ result, money }: { result: RecostResult; money: ShopMon
   return (
     <section aria-label="Re-cost result" className="flex flex-col gap-1 rounded-md border p-3 text-[13px]">
       <p>
-        {result.moves} {result.moves === 1 ? 'move' : 'moves'} now at {minorText(result.unit_cost_minor, money, result.cost_unknown)} a unit.
+        {result.moves} {result.moves === 1 ? 'move' : 'moves'} now at <Money {...minorShown(result.unit_cost_minor, money, result.cost_unknown)} /> a unit.
         {result.orders.length === 0 && ' No order changed.'}
       </p>
       {result.orders.length > 0 && (
@@ -506,7 +507,7 @@ export function UnitStock({ item, money, version, onChanged }: { item: Item; mon
       ),
     },
     { key: 'place', header: 'Place', className: 'break-words', cell: (unit) => placeName(places.data, unit.location_id) },
-    { key: 'cost', header: 'Cost', className: 'sb-num', cell: (unit) => minorText(unit.cost_minor, money, unit.cost_unknown) },
+    { key: 'cost', header: 'Cost', className: 'sb-num', cell: (unit) => <Money {...minorShown(unit.cost_minor, money, unit.cost_unknown)} /> },
     { key: 'received', header: 'Received', cell: (unit) => dayText(unit.received_at) },
   ]
 
@@ -644,8 +645,8 @@ export function MovesTable({ moves, uom, money }: { moves: Move[]; uom: string; 
       ),
     },
     { key: 'qty', header: 'Quantity', className: 'sb-num', cell: (m) => qtyText(m.qty, uom) },
-    { key: 'cost', header: 'Unit cost', className: 'sb-num', cell: (m) => minorText(m.unit_cost_minor, money, m.cost_unknown) },
-    { key: 'amount', header: 'Amount', className: 'sb-num', cell: (m) => minorText(m.amount_minor, money, m.cost_unknown) },
+    { key: 'cost', header: 'Unit cost', className: 'sb-num', cell: (m) => <Money {...minorShown(m.unit_cost_minor, money, m.cost_unknown)} /> },
+    { key: 'amount', header: 'Amount', className: 'sb-num', cell: (m) => <Money {...minorShown(m.amount_minor, money, m.cost_unknown)} /> },
     {
       key: 'why',
       header: 'Why',

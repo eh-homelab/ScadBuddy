@@ -348,6 +348,40 @@ def test_the_quote_records_the_machine_rate_the_checkout_priced_at(
     assert quote_breakdowns(crud, r.json()["id"]) == [later.model_dump(mode="json")]
 
 
+def test_a_machine_rate_that_moved_after_the_add_is_told_as_a_firm_price(
+    crud: CrudCaller,
+    listing: dict[str, Any],
+    sliced: type[FakeSlicer],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9436: the live machine rate prices a firm line (#9301). A rate that moves between
+    the add and the checkout keeps the line firm at the new price, and the first submit
+    tells the customer (409 ``prices_changed``) with no new slice."""
+    rate = MachineRateBreakdown(
+        printer="p-1", source="profile", rate_per_hour="1.00", currency="USD"
+    )
+    live = [rate]
+
+    async def live_rate(_rates: Any, _printer: str) -> MachineRateBreakdown:
+        return live[0]
+
+    monkeypatch.setattr(slice_price, "live_rate", live_rate)
+    draft, before = firm_line(crud, listing, 47)
+    slices = len(sliced.started)
+    live[0] = rate.model_copy(update={"rate_per_hour": "9.00"})
+    r = submit(crud, draft)
+    assert r.status_code == 409, r.text
+    assert r.json()["type"] == STOREFRONT_PROBLEMS + "prices_changed"
+    assert r.json()["items"] == [{"id": draft["items"][0]["id"], "price": "firm"}]
+    shown = crud.get("/draft").json()
+    [item] = shown["items"]
+    assert item["price"] == "firm" and item["unit_price_minor"] > before
+    assert len(sliced.started) == slices
+    r = submit(crud, shown)
+    assert r.status_code == 200, r.text
+    assert requests(crud, r.json()["id"]) == [("balance", item["unit_price_minor"], "open")]
+
+
 def test_a_price_at_the_books_rate_gives_a_quote_with_no_breakdown(
     crud: CrudCaller,
     listing: dict[str, Any],

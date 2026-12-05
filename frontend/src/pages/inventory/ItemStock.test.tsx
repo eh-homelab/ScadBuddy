@@ -184,3 +184,16 @@ describe('ItemStock: "Bought on" (#9222)', () => {
     expect(await screen.findByText('an invoice line')).toBeInTheDocument()
   })
 })
+
+describe('ItemStock: costs below the minor unit (#9807)', () => {
+  beforeEach(() => resetMockState())
+
+  it("gives every digit of a lot's fractional unit cost", async () => {
+    // The seeded hook lot cost 5.99 cents a unit.
+    render(INVENTORY.HOOK)
+    const table = await screen.findByRole('table', { name: 'Lots' })
+    const shown = await within(table).findByText('$0.06')
+    shown.focus()
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Exactly $0.0599')
+  })
+})

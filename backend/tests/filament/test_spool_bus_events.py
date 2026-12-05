@@ -18,6 +18,9 @@ from tests.conftest import PgPool
 
 pg = pytest.mark.requires_postgres
 
+#: How long the log keeps a price book event (#9433, `*_price_book_events_retention.sql`).
+RETENTION = 30 * 86400
+
 
 def _material(pool: PgPool) -> UUID:
     return next(r.id for r in CatalogStore(pool).list("materials") if isinstance(r, Material))
@@ -71,7 +74,7 @@ def test_a_ledger_row_publishes_spool_changed(pg_pool: PgPool) -> None:
     assert published[0]["spool_id"] == str(spool)
     assert published[0]["event_id"] == str(event.id)
     assert published[0]["event_kind"] == "edited"
-    assert published[0]["retention_seconds"] == 0
+    assert published[0]["retention_seconds"] == RETENTION
 
 
 @pg
@@ -95,7 +98,7 @@ def test_a_type_cost_change_publishes_spool_type_changed(pg_pool: PgPool) -> Non
     published = _after(pg_pool, before, "spool_type.changed")
     assert len(published) == 1
     assert published[0]["type_id"] == str(type_id)
-    assert published[0]["retention_seconds"] == 0
+    assert published[0]["retention_seconds"] == RETENTION
 
 
 @pg
@@ -164,8 +167,53 @@ def test_the_migration_seeds_the_price_book_cursor(pg_conninfo: str) -> None:
     assert newest is not None
     assert newest["kind"] == "spool_type.changed"
     assert newest["payload"]["type_id"] is None
-    assert newest["payload"]["retention_seconds"] == 0
+    assert newest["payload"]["retention_seconds"] == RETENTION
     assert newest["seq"] > cursor["seq"]
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.pg_empty
+def test_the_retention_migration_gives_logged_events_a_retention(pg_conninfo: str) -> None:
+    """#9433: a price book event logged with ``retention_seconds: 0`` (kept for good) takes
+    the finite retention; another kind's 0 stays."""
+    retention = next(
+        i for i, m in enumerate(MIGRATIONS) if m.id.endswith("_price_book_events_retention")
+    )
+    with psycopg.connect(pg_conninfo, row_factory=dict_row) as conn:
+        migrate(conn, MIGRATIONS[:retention])
+        conn.execute(
+            "SELECT scadbuddy_publish_event('spool.changed', '{\"retention_seconds\": 0}'),"
+            " scadbuddy_publish_event('entity_property.changed', '{\"retention_seconds\": 0}')"
+        )
+        migrate(conn, MIGRATIONS)
+        rows = conn.execute(
+            "SELECT DISTINCT ON (kind) kind, payload FROM events"
+            " WHERE kind IN ('spool.changed', 'entity_property.changed') ORDER BY kind, seq DESC"
+        ).fetchall()
+    kept = {r["kind"]: r["payload"]["retention_seconds"] for r in rows}
+    assert kept == {"spool.changed": RETENTION, "entity_property.changed": 0}
+
+
+@pg
+@pytest.mark.parametrize(
+    "name", ["price_book_spool_cost", "price_book_auto_update", "filament_default_cost_per_kg"]
+)
+def test_a_price_setting_write_publishes_price_settings_changed(pg_pool: PgPool, name: str) -> None:
+    """#9433: a price setting's write, its change and its delete each publish one
+    ``price_settings.changed`` in the writer's transaction; a write of the same value and
+    another setting publish none."""
+    with pg_pool.connection() as conn:
+        conn.execute("DELETE FROM settings WHERE name = ANY(%s)", ([name, "mail_from"],))
+    before = _seq(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("INSERT INTO settings (name, value) VALUES (%s, '\"a\"')", (name,))
+        conn.execute("UPDATE settings SET value = '\"a\"' WHERE name = %s", (name,))
+        conn.execute("UPDATE settings SET value = '\"b\"' WHERE name = %s", (name,))
+        conn.execute("DELETE FROM settings WHERE name = %s", (name,))
+        conn.execute("INSERT INTO settings (name, value) VALUES ('mail_from', '\"x\"')")
+    published = _after(pg_pool, before, "price_settings.changed")
+    assert [p["name"] for p in published] == [name, name, name]
+    assert {p["retention_seconds"] for p in published} == {RETENTION}
 
 
 @pytest.mark.requires_postgres

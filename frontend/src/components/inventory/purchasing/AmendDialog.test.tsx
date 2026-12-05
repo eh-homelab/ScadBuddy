@@ -230,4 +230,25 @@ describe('AmendDialog (#9006 K3)', () => {
     release()
     await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Adopts existing stock, line 1' })).toBeEnabled())
   })
+
+  it('gives every digit of a unit cost change smaller than the minor unit (#9807)', async () => {
+    server.use(
+      http.post('*/api/v1/inventory/invoices/:id/amend', () =>
+        HttpResponse.json({ ...AMENDED, changed: [{ kind: 'lot', id: 'lot-a', line_id: 'l1', old_unit_cost: '12.34', new_unit_cost: '12.49' }] }),
+      ),
+    )
+    const user = open()
+    const total = screen.getByLabelText('total')
+    await user.clear(total)
+    await user.type(total, '24')
+    await user.click(screen.getByRole('button', { name: 'Amend invoice' }))
+    expect(await screen.findByRole('heading', { name: 'Invoice amended' })).toBeInTheDocument()
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Lot: $0.12 to $0.12 each')
+    const [before, after] = within(dialog).getAllByText('$0.12')
+    before!.focus()
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Exactly $0.1234')
+    after!.focus()
+    await vi.waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('Exactly $0.1249'))
+  })
 })

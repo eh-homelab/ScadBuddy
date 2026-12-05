@@ -50,10 +50,11 @@ export function currencyExponent(code: string): number | null {
  * A lot's cost in the currency it was bought in (`foreign_unit_cost_minor`, minor units of
  * `currency`), at that currency's own digits; the raw minor figure only for a code with none known.
  */
-export function foreignCostText(minor: string, currency: string, money: ShopMoney): string {
+export function foreignCostShown(minor: string, currency: string, money: ShopMoney): MoneyShown {
   const exponent = currency === money.currency ? money.exponent : currencyExponent(currency)
-  if (exponent === null) return `${minor} minor units of ${currency}`
-  return formatCost(minorToMajor(minor, exponent), currency, exponent)
+  if (exponent === null) return { text: `${minor} minor units of ${currency}`, exact: null }
+  const major = minorToMajor(minor, exponent)
+  return { text: formatCost(major, currency, exponent), exact: exactCost(major, currency, exponent) }
 }
 
 /** A stock value: the known part, and "unknown" for what has no cost (R-P2-35). */
