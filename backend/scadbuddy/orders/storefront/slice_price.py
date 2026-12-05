@@ -649,6 +649,8 @@ def key_setup(
     the template's two is in the setup only when it is not empty, so the key of a
     template with none is the key it would have without #7633 at the same `KEY_VERSION`."""
     setup = request.model_dump(mode="json", include=set(SETUP_FIELDS))
+    if not setup.get("filament_profiles"):
+        setup.pop("filament_profiles", None)
     if template_settings is None:
         return setup
     if template_settings.refusal is not None:

@@ -4650,7 +4650,14 @@ class Lifecycle:
         return quote
 
     def _recorded(
-        self, conn: Conn, order: Order, item: OrderItem, quote: Quote, by: Actor
+        self,
+        conn: Conn,
+        order: Order,
+        item: OrderItem,
+        quote: Quote,
+        by: Actor,
+        *,
+        mail: bool = True,
     ) -> _Change:
         """What recording ``quote`` does past its row: the item `quoted` from `draft`,
         the audit row, the order rederived, and §3.4's release of the item's older
@@ -4660,7 +4667,8 @@ class Lifecycle:
             item = self.store.update_item(conn, item.id, status="quoted")
             changed.append((item, None))
         self._event(conn, order, by, "quote.recorded", item_id=item.id, quote_id=quote.id)
-        self._mail(conn, order, "price_ready", item=item.title)
+        if mail:
+            self._mail(conn, order, "price_ready", item=item.title)
         self._retax(conn, order, by)
         order = self._rederive(conn, order, by)
         released = [
@@ -4756,7 +4764,7 @@ class Lifecycle:
                 basis=basis,
             )
             self._hold(conn, [quote])
-            change = self._recorded(conn, order, item, quote, by)
+            change = self._recorded(conn, order, item, quote, by, mail=not settings)
         self._told(change)
         return quote
 

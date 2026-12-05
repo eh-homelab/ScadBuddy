@@ -2223,7 +2223,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   runs too, #6153), then records it (`Lifecycle.record_slice_quote`). The quote records its print setup (#4673, order operations spec §5): `choices`
   (`quote.py` `print_setup`: printer, path, `PrintChoices`, the `prime_tower`, `supports`,
   `print_sequence` and `process_overrides` (#2998) the body takes in `PrintRunRequest`'s shapes, which `operations.py`
-  `preview_request` slices with) and `filament_plan`, null on a manual or archive quote.
+  `preview_request` slices with) and `filament_plan`, null on a manual or archive quote and on a `storefront` quote (#9086: its slice names no spools; it records `choices` and `part_settings`).
   Its `accepted_fixes` (#9492) are laid over that slice's request by `PreviewSlicer._fixed`
   and over the item print's run by `accept_run`'s `amend`, both through
   `api/accepted_fixes.py` `Fixes.of`, as a single print's run applies them; a quote recorded
@@ -2235,7 +2235,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   null, or the spools; the dialog adds its hint only then), a quote's `native` path taken
   on a printer no longer on the LAN is `requote_needed` naming that
   (`quoted_path_refusal`), and a quote
-  with no setup needs `choices` and `filament_plan` sent (422 `print_setup_missing`). The
+  with no setup needs `choices` and `filament_plan` sent (422 `print_setup_missing`); a `storefront` quote records its setup and no spools, so its print needs `filament_plan` sent (#9086). The
   quote route's body (`ItemSliceQuoteRequest`) also takes `inputs` and `commit`: a design
   that differs from the item's is made a revision first (`api/orders.py` `_slice_revision`,
   through `Lifecycle.add_revision`, after acceptance for an accepted item on a
