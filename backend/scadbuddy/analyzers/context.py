@@ -56,6 +56,24 @@ INPUT_NAMES: tuple[InputName, ...] = (
     "inventory",
 )
 
+#: What ``boost::trim`` takes off in the C locale (``std::isspace``).
+_C_SPACE = " \t\n\v\f\r"
+
+
+def bambu_bool(text: str) -> bool:
+    """A single bool option's value as Bambu Studio's CLI reads it from a settings file, at
+    the Dockerfile's ``BAMBU_STUDIO_VERSION``: exactly ``"1"`` or ``"0"``
+    (``ConfigOptionBool::deserialize``, ``src/libslic3r/Config.hpp``); any other value is
+    substituted under the CLI's ``ForwardCompatibilitySubstitutionRule::Enable``
+    (``ConfigBase::set_deserialize_raw``, ``src/libslic3r/Config.cpp``) by
+    ``ConfigHelpers::enum_looks_like_true_value``: trimmed, ``"enabled"`` or ``"on"`` in any
+    case is on, anything else off. Read at
+    https://github.com/bambulab/BambuStudio/tree/v02.09.02.62/src/libslic3r."""
+    if text in ("1", "0"):
+        return text == "1"
+    trimmed = text.strip(_C_SPACE)
+    return trimmed.isascii() and trimmed.lower() in ("enabled", "on")
+
 
 class AnalysisRequest(BaseModel):
     """The base print request, as ``POST /print/outputs/{id}/run`` takes it (#335).
@@ -119,10 +137,10 @@ class AnalysisRequest(BaseModel):
         """Whether the print turns supports on or off: an ``enable_support`` process
         override wins over the ``supports`` choice, as the run sends them
         (``bambuddy/process_overrides.py``). ``None`` leaves it to the template and the
-        process preset."""
+        process preset. The override is read as the slicer reads it (`bambu_bool`)."""
         value = self.overrides().get("enable_support")
         if value is not None:
-            return joined_text(value).strip().lower() in {"1", "true"}
+            return bambu_bool(joined_text(value))
         return None if self.supports is None else self.supports.enabled
 
     @model_validator(mode="after")
