@@ -8,6 +8,7 @@ rewrites the Bambuddy keys that the builds before it wrote."""
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from scadbuddy.api.printing import names_no_printer
-from scadbuddy.bambuddy.options import PrintOptions
+from scadbuddy.bambuddy.options import PrintOptions, library_options_scope
 from scadbuddy.bambuddy.print_run import _named_printer
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore, ProjectTarget
 from scadbuddy.core.settings import Settings
@@ -626,6 +627,49 @@ def test_deleting_a_printer_forgets_it_as_the_default_and_in_the_maps(
         ("gear", {"tier": "fine"}),
         ("keychain", {"printer": other.id}),
     ]
+
+
+def test_a_printer_removal_keeps_the_choice_date_and_a_merge_moves_it(
+    printers: PrinterStore, store: SettingsStore, pg_pool: PgPool
+) -> None:
+    """#9924: a subject's `updated_at` dates a person's choice, and Queue all writes a batch
+    step's choices only over a row dated no later than the step (`older_than`). A
+    printer's removal is no choice: it drops the printer and keeps the date, so a step
+    saved before the removal still writes. A merge dates the row: a step saved before it
+    may name the merged row, and its write would put the gone id back."""
+    gone = printers.create(PrinterCreate(serial="0938AB000000031", name="Gone"))
+    synthetic = printers.ensure_bambuddy(5, serial=None, name="H2C", model="H2C", by=MERGED_BY)
+    mine = printers.create(PrinterCreate(serial="0938AB000000032", name="Mine"))
+    remembered = datetime(2026, 1, 1, tzinfo=UTC)
+    step_saved = datetime(2026, 1, 2, tzinfo=UTC)
+    removed, merged = library_options_scope(104), library_options_scope(105)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO model_print_choices (model_id, choices, updated_at)"
+            " VALUES (%s, %s, %s), (%s, %s, %s)",
+            (
+                removed,
+                Jsonb({"printer": gone.id, "tier": "fine"}),
+                remembered,
+                merged,
+                Jsonb({"printer": synthetic.id, "tier": "fine"}),
+                remembered,
+            ),
+        )
+
+    printers.delete(gone.id)
+    printers.ensure_bambuddy(5, serial="0938AB000000032", name="H2C", model="H2C", by=MERGED_BY)
+
+    with pg_pool.connection() as conn:
+        rows = conn.execute("SELECT model_id, updated_at FROM model_print_choices").fetchall()
+    dated = {row["model_id"]: row["updated_at"] for row in rows}
+    assert dated[removed] == remembered
+    assert dated[merged] > step_saved
+    store.set_library_choices(104, ModelPrintChoices(tier="draft"), older_than=step_saved)
+    store.set_library_choices(105, ModelPrintChoices(tier="draft"), older_than=step_saved)
+    assert store.library_choices(104).tier == "draft"
+    kept = store.library_choices(105)
+    assert (kept.tier, kept.printer) == ("fine", mine.id)
 
 
 def test_the_watchers_skip_list_follows_a_merge_and_forgets_a_delete(

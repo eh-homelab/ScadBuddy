@@ -321,7 +321,22 @@ async def post_batch_queue(
             exc_info=True,
         )
         raise
-    await batches.settle_queue(batch_id, claim)
+    try:
+        await batches.settle_queue(batch_id, claim)
+    except Exception:
+        # Temporal took the start, so Queue all runs. The claim stays unanswered, so a
+        # delete refuses until `QUEUE_UNSURE` has passed, and after that while Temporal
+        # says the workflow runs (`queue_state`). The batch is the one read before the
+        # claim: the database has just failed a write (#9924).
+        logger.warning(
+            "batch %s: Queue all started, but its claim %s was not settled; a delete"
+            " refuses the batch for %s",
+            batch_id,
+            claim,
+            QUEUE_UNSURE,
+            exc_info=True,
+        )
+        return batch.model_copy(update={"queueing": True})
     started = await _batch(batches, batch_id)
     return started.model_copy(update={"queueing": True})
 

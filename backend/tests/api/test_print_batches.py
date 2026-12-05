@@ -1034,6 +1034,44 @@ def test_a_later_queue_all_answered_keeps_an_earlier_unanswered_start_unsure(
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
 
 
+@respx.mock
+def test_a_queue_all_whose_claim_is_not_settled_answers_that_it_runs(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9924: Temporal took the start, then the claim's settle failed. The answer is still
+    202, ``queueing``, and the claim stays unanswered: a delete is refused until
+    ``QUEUE_UNSURE`` has passed, and then only while the workflow runs."""
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    store = _state(client).components.get(PRINT_BATCHES)
+
+    async def fails(batch_id: str, claim: int) -> None:
+        raise ConnectionError("the database did not answer")
+
+    monkeypatch.setattr(store, "settle_queue", fails)
+    response = client.post(f"{BATCHES}/{batch['id']}/queue")
+
+    assert response.status_code == 202, response.text
+    assert response.json()["queueing"] is True
+    refused = client.delete(f"{BATCHES}/{batch['id']}")
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["type"] == print_batches.QUEUE_STARTING_PROBLEM
+    done = settled(client, batch["id"])
+    assert done["items"][0]["outcome"]["status"] == "started", done["items"][0]
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 409
+    _sql(
+        store,
+        "UPDATE print_batches SET queue_unsure_until = now() - interval '1 second' WHERE id = %s",
+        (batch["id"],),
+    )
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+
+
 def _row_free(store: PrintBatchStore, batch_id: str) -> bool:
     """Whether another transaction can lock the batch's row at once: no transaction of
     the store holds it."""
