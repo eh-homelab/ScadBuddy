@@ -168,7 +168,10 @@ func actor(ctx context.Context) []byte {
 	return by
 }
 
-type moved struct{ id, status string }
+type moved struct {
+	id, status string
+	cart       bool
+}
 
 func (c *Customers) merge(r *http.Request) (any, error) {
 	ctx := r.Context()
@@ -237,13 +240,14 @@ func (c *Customers) merge(r *http.Request) (any, error) {
 		}
 
 		orderRows, err := tx.Query(ctx, `UPDATE orders SET customer_id = $2, updated_at = now()
-			WHERE customer_id = $1 RETURNING id, status`, from, into)
+			WHERE customer_id = $1
+			RETURNING id, status, source = 'storefront' AND submitted_at IS NULL`, from, into)
 		if err != nil {
 			return err
 		}
 		for orderRows.Next() {
 			var o moved
-			if err := orderRows.Scan(&o.id, &o.status); err != nil {
+			if err := orderRows.Scan(&o.id, &o.status, &o.cart); err != nil {
 				orderRows.Close()
 				return err
 			}
@@ -324,11 +328,12 @@ func (c *Customers) merge(r *http.Request) (any, error) {
 		}
 		return nil, err
 	}
-	// lifecycle.py _told: each moved order on the bus, after the commit.
+	// lifecycle.py _told: each moved order on the bus, after the commit, with cart from
+	// the order's unsubmitted (models.py Order.unsubmitted).
 	for _, o := range orders {
 		bus.Publish(ctx, c.Pool, "order.changed",
 			httpx.Field{Key: "order_id", Value: o.id}, httpx.Field{Key: "status", Value: o.status},
-			httpx.Field{Key: "cart", Value: false}, httpx.Field{Key: "deleted", Value: false})
+			httpx.Field{Key: "cart", Value: o.cart}, httpx.Field{Key: "deleted", Value: false})
 	}
 	return out, nil
 }
