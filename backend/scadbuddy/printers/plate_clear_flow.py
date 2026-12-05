@@ -3,9 +3,10 @@
 The printers component registers it at start through `flows/builtin.py` `ensure_builtin`.
 It ships with no trigger. A person adds an event trigger on `print.blocked` with
 `match: {reason: [plate_clear]}`, and its standing grant lists `confirm_plate_clear`.
-Its script asks one question about the block's printer (a still of its camera and the
-block's detail), with the block's id and a push. Only an answer `cleared: true` calls
-`confirm_plate_clear`, and the call carries the block's id. A block that ended before or
+Its script asks one question about the block's printer (a still of its camera when the
+block names a printer, the block's detail and the prints waiting), with the block's id and
+a push. An answer with `cleared: true` calls `confirm_plate_clear`, and the call carries
+the block's id; any other answer confirms nothing. A block that ended before or
 while the person answered ends the run quietly: the script sees
 `workflows/flow_tools.py` `BLOCK_ENDED_PREFIX` in the message of an `Exception`.
 """
@@ -40,9 +41,15 @@ async def main():
     if event is None or event["kind"] != "print.blocked":
         return {"outcome": "no_block"}
     block_id = event["block_id"]
+    context = []
+    if event["printer"]:
+        context.append({"camera": {"printer": event["printer"], "start": "still"}})
+    context.append(
+        {"text": event["detail"] + " Prints waiting to start: " + str(event["waiting"]) + "."}
+    )
     try:
         answer = await prompt(
-            "Clear the plate of " + str(event["printer_name"]),
+            "Clear the plate of " + (event["printer_name"] or "the printer"),
             {
                 "type": "object",
                 "properties": {
@@ -53,10 +60,7 @@ async def main():
                     },
                 },
             },
-            context=[
-                {"camera": {"printer": event["printer"], "start": "still"}},
-                {"text": event["detail"]},
-            ],
+            context=context,
             block=block_id,
             notify=True,
         )

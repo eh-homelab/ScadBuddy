@@ -1,5 +1,5 @@
-"""The built-in `plate-clear` flow's script with its host functions faked: it confirms only
-its own block, and only after a person said the plate is clear."""
+"""The built-in `plate-clear` flow's script with its host functions faked: it confirms its
+own block after a person said the plate is clear."""
 
 from __future__ import annotations
 
@@ -25,19 +25,23 @@ EVENT = {
     "printer_name": "H2C",
     "reason": "plate_clear",
     "detail": "The plate may hold the last print.",
+    "waiting": 3,
 }
 
 
 class _Host:
-    def __init__(self, answer: Any) -> None:
+    def __init__(self, answer: Any, event: dict[str, Any] | None = None) -> None:
         self.answer = answer
+        self.event = event or EVENT
+        self.prompts: list[tuple[Any, ...]] = []
         self.kwargs: list[dict[str, Any]] = []
         self.tools: list[tuple[str, dict[str, Any]]] = []
 
     async def trigger(self) -> dict[str, Any]:
-        return EVENT
+        return self.event
 
     async def prompt(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        self.prompts.append(args)
         self.kwargs.append(kwargs)
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -60,7 +64,17 @@ def test_the_plate_clear_flow_confirms_only_its_block() -> None:
     assert host.tools == [("confirm_plate_clear", {"run_id": "r", "block_id": "r:1"})]
     assert host.kwargs[0]["block"] == "r:1"
     assert host.kwargs[0]["notify"] is True
-    assert host.kwargs[0]["context"][0] == {"camera": {"printer": "p1", "start": "still"}}
+    assert host.kwargs[0]["context"] == [
+        {"camera": {"printer": "p1", "start": "still"}},
+        {"text": "The plate may hold the last print. Prints waiting to start: 3."},
+    ]
+
+
+def test_a_block_with_no_printer_asks_with_no_camera() -> None:
+    host = _Host({"cleared": False}, {**EVENT, "printer": None, "printer_name": ""})
+    assert host.run() == {"outcome": "not_cleared"}
+    assert host.prompts[0][0] == "Clear the plate of the printer"
+    assert [list(block) for block in host.kwargs[0]["context"]] == [["text"]]
 
 
 @pytest.mark.parametrize("answer", [{"cleared": False}, {}])

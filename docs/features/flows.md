@@ -472,10 +472,10 @@ and a `camera` context block shows the printer's still, with Watch live and Back
 ([Context blocks](#questions-to-a-person)).
 
 **The `plate-clear` flow.** The build registers it with no trigger. On a `print.blocked` event it
-asks "Clear the plate of <printer>" with the printer's camera still and the block's detail,
-as a notice with a confirm button. Only an answer with `cleared: true` calls
-`confirm_plate_clear`, and the call carries the run's id and the block's id. Any other answer
-confirms nothing. A block that ends first ends the run with no call. Any other failure ends
+asks "Clear the plate of <printer>" as a notice with a confirm button. The question shows the
+printer's camera still (when the block names a printer), the block's detail and the prints
+waiting. An answer with `cleared: true` calls `confirm_plate_clear`, and the call carries
+the run's id and the block's id; any other answer confirms nothing. A block that ends first ends the run with no call. Any other failure ends
 the run as a failure. To use it:
 
 1. Add an event trigger on `plate-clear` for `print.blocked` with `match: {reason: [plate_clear]}`.
