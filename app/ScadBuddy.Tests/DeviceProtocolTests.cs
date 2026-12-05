@@ -666,11 +666,11 @@ public class DeviceProtocolTests
 	public void ReplyOfReadsSayAndAsk()
 	{
 		const string read = "7a1e7c2a-0000-4000-8000-0000000000bb";
-		var said = DeviceProtocol.ReplyOf(JsonNode.Parse($$"""{"read_id":"{{read}}","say":{"text":"Line 2: 1 of 3"}}"""));
+		var said = DeviceProtocol.ReplyOf(JsonNode.Parse($$$"""{"read_id":"{{{read}}}","say":{"text":"Line 2: 1 of 3"}}"""));
 		Assert.Equal(new StreamReply(read, "Line 2: 1 of 3", null, null), said);
-		var asked = DeviceProtocol.ReplyOf(JsonNode.Parse($$"""
-			{"read_id":"{{read}}","say":{"text":"Line 4","detail":"PLA Basic Black"},
-			 "ask":{"id":"line:{{read}}","question":"A refill or a spool?","options":["Refill","Spool"]}}
+		var asked = DeviceProtocol.ReplyOf(JsonNode.Parse($$$"""
+			{"read_id":"{{{read}}}","say":{"text":"Line 4","detail":"PLA Basic Black"},
+			 "ask":{"id":"line:{{{read}}}","question":"A refill or a spool?","options":["Refill","Spool"]}}
 			"""));
 		Assert.NotNull(asked);
 		Assert.Equal("PLA Basic Black", asked.Detail);
