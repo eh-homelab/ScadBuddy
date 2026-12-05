@@ -181,7 +181,9 @@ func TestTheSpendIsConvertedAtTheStoredRate(t *testing.T) {
 	if out.status != http.StatusCreated || entry["amount_minor"] != 338.0 || entry["order_item_id"] != nil {
 		t.Fatalf("%d %s", out.status, out.raw)
 	}
-	if got := a.one(`SELECT string_agg(kind, ',') FROM events`); got != "order.changed" {
+	// The orders_currency row above publishes price_settings.changed (a trigger on settings,
+	// #9433); only the cost's own events count here.
+	if got := a.one(`SELECT string_agg(kind, ',') FROM events WHERE kind <> 'price_settings.changed'`); got != "order.changed" {
 		t.Fatalf("bus %s", got)
 	}
 	refused := a.post("/orders/o2/assistant-cost", cost("1", ""))

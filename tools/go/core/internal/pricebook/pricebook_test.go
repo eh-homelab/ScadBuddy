@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/libraryrun"
@@ -322,18 +323,70 @@ func TestEventsDuringARunAreTheNextBatch(t *testing.T) {
 func TestAHeldCursorRunsNothing(t *testing.T) {
 	pool := start(t)
 	publish(t, pool, "spool.changed", `{"retention_seconds": 0}`)
-	tx, err := pool.Begin(ctx)
+	other, err := pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SELECT seq FROM event_subscribers WHERE name = 'price_book' FOR UPDATE`); err != nil {
+	defer other.Release()
+	if _, err := other.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, LockKey("price_book")); err != nil {
 		t.Fatal(err)
 	}
 	f := &fake{}
 	if mustApply(t, pool, f, Options{}) {
 		t.Error("ran an import while another replica holds the cursor")
 	}
+	if _, err := other.Exec(ctx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, LockKey("price_book")); err != nil {
+		t.Fatal(err)
+	}
+	if !mustApply(t, pool, f, Options{}) {
+		t.Error("ran no import once the lock was free")
+	}
+}
+
+// #9433: the import runs with no transaction open: the cursor's row is not locked and no
+// session is idle in a transaction while it waits.
+func TestTheImportRunsOutsideATransaction(t *testing.T) {
+	pool := start(t)
+	publish(t, pool, "spool.changed", `{"retention_seconds": 0}`)
+	f := &fake{}
+	var open int
+	var lockErr error
+	f.during = func() {
+		lockErr = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `SELECT seq FROM event_subscribers WHERE name = 'price_book' FOR UPDATE NOWAIT`)
+			return err
+		})
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND state LIKE 'idle in transaction%'`).Scan(&open); err != nil {
+			t.Error(err)
+		}
+	}
+	if !mustApply(t, pool, f, Options{}) {
+		t.Fatal("no import ran")
+	}
+	if lockErr != nil || open != 0 {
+		t.Errorf("during the import: lock %v, %d sessions idle in a transaction", lockErr, open)
+	}
+}
+
+// #9433: a price setting's write publishes price_settings.changed in its own transaction
+// (the settings trigger, *_price_book_events_retention.sql), which starts an import.
+func TestAPriceSettingWriteRunsAnImport(t *testing.T) {
+	pool := start(t)
+	if _, err := pool.Exec(ctx, `INSERT INTO settings (name, value) VALUES ('price_book_spool_cost', '"newest"')
+		ON CONFLICT (name) DO UPDATE SET value = CASE WHEN settings.value = '"newest"' THEN '"average"'::jsonb
+			ELSE '"newest"'::jsonb END`); err != nil {
+		t.Fatal(err)
+	}
+	var last int64
+	if err := pool.QueryRow(ctx, `SELECT max(seq) FROM events WHERE kind = 'price_settings.changed'`).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	f := &fake{}
+	if !mustApply(t, pool, f, Options{}) {
+		t.Fatal("a price setting's write ran no import")
+	}
+	wantIDs(t, f.ids(), id(last))
 }
 
 func TestTheMigrationsFirstEventRunsOneImport(t *testing.T) {

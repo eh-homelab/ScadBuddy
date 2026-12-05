@@ -266,6 +266,17 @@ _COLUMNS: Final = (
 )
 
 
+#: `_COLUMNS` of a row read through a variant's link (#9436, ``storefront_slice_price_variants``
+#: ``v``): the price row ``p``'s, with the variant's own key, listing and slot filaments.
+_VARIANT_COLUMNS: Final = (
+    "p.price_key, p.model_sha256, p.status, p.attempt, p.claim_key, p.operation_key,"
+    " p.currency, p.unit_price_minor, p.total_minor, p.unit_cost_minor, p.lines,"
+    " p.print_seconds, p.grams, p.plates, p.printer, p.machine_rate_breakdown, p.failure,"
+    " p.started_at, p.finished_at, v.variant_key, v.listing_id, v.slot_filaments,"
+    " p.slot_colours, p.output_id, p.setup_key"
+)
+
+
 def _row(found: dict[str, Any] | None) -> PriceRow | None:
     return None if found is None else PriceRow.model_validate(found)
 
@@ -395,13 +406,15 @@ class SlicePrices:
         priced and its listing, the filament and colour of each of its slots and the output
         it saved (#6921), and a file's setup (:func:`setup_key`, #7523). A NULL of these
         keeps the row's value: a slice whose operation started before #6921 never clears a key
-        the row recorded or adopted."""
+        the row recorded. A variant key with its listing and slot filaments is also
+        linked to the row (``storefront_slice_price_variants``, #9436) in the same
+        transaction."""
         grams: dict[int, Decimal] = {}
         for plate in sliced.plates:
             for used in plate.filaments:
                 grams[used.slot] = grams.get(used.slot, Decimal(0)) + used.used_g
         priced = sliced.priced
-        with self._pool.connection() as conn:
+        with self._pool.connection() as conn, conn.transaction():
             found = conn.execute(
                 "INSERT INTO storefront_slice_prices (price_key, model_sha256, status,"
                 " currency, unit_price_minor, total_minor, unit_cost_minor, lines,"
@@ -449,6 +462,8 @@ class SlicePrices:
                     setup_key,
                 ),
             ).fetchone()
+            if variant_key is not None and listing_id is not None and slot_filaments is not None:
+                _link(conn, price_key, variant_key, listing_id, slot_filaments)
         row = _row(found)
         assert row is not None
         return row
@@ -456,29 +471,54 @@ class SlicePrices:
     def adopt(
         self, price_key: str, variant_key: str, listing_id: str, slot_filaments: Sequence[str]
     ) -> None:
-        """A ``done`` row with no variant key (written before #6921) takes ``variant_key``
-        and its listing, the key of a render whose estimate read it, so the instant read
-        finds it. A row that has a key keeps it: one variant's price never moves to
-        another's."""
+        """Link ``variant_key``, the key of a render whose estimate read the ``done`` row
+        ``price_key``, with its listing and slot filaments, to that row (#9436), so the
+        instant read and the cart add find it for this variant too. Two variants share a row
+        when the slicer gets the same from both (two price book rows of one material and
+        colour, two listings of one design); each keeps its own listing and filaments. A
+        link that is there already writes nothing."""
         with self._pool.connection() as conn:
-            conn.execute(
-                "UPDATE storefront_slice_prices SET variant_key = %s, listing_id = %s,"
-                " slot_filaments = %s"
-                " WHERE price_key = %s AND status = 'done' AND variant_key IS NULL",
-                (variant_key, listing_id, Jsonb(list(slot_filaments)), price_key),
-            )
+            known = conn.execute(
+                "SELECT 1 FROM storefront_slice_price_variants"
+                " WHERE variant_key = %s AND price_key = %s",
+                (variant_key, price_key),
+            ).fetchone()
+            if known is None:
+                _link(conn, price_key, variant_key, listing_id, slot_filaments)
 
     def variant_row(self, variant_key: str) -> PriceRow | None:
         """The one ``done`` row of ``variant_key`` that the instant read and the cart add
         both take (#6921): the newest that names the output its slice saved, else the
-        newest. So the price shown, the preview and the 3MF a line is charged from are of
-        one row. None when the variant has no ``done`` row."""
+        newest, among the rows linked to the variant (#9436, read with the variant's own
+        listing and slot filaments) and those that recorded it themselves (a row a build
+        from before #9436 wrote). So the price shown, the preview and the 3MF a line is
+        charged from are of one row. None when the variant has no ``done`` row."""
+        with self._pool.connection() as conn:
+            found = conn.execute(
+                "SELECT * FROM ("
+                f"SELECT {_VARIANT_COLUMNS} FROM storefront_slice_price_variants v"
+                " JOIN storefront_slice_prices p ON p.price_key = v.price_key"
+                " WHERE v.variant_key = %s AND p.status = 'done'"
+                f" UNION ALL SELECT {_COLUMNS} FROM storefront_slice_prices"
+                " WHERE variant_key = %s AND status = 'done'"
+                ") AS rows ORDER BY (output_id IS NOT NULL) DESC, finished_at DESC LIMIT 1",
+                (variant_key, variant_key),
+            ).fetchone()
+        return _row(found)
+
+    def choice_last(
+        self, listing_id: str, model_sha256: str, slot_filaments: Sequence[str]
+    ) -> PriceRow | None:
+        """The newest ``done`` row of a file listing's slice of the file ``model_sha256`` in
+        exactly ``slot_filaments`` (in the order of ``PricedFile.used``), of any key: the
+        last price of those colours on that listing (#9436), never one of a visitor's other
+        colours. None when there is none."""
         with self._pool.connection() as conn:
             found = conn.execute(
                 f"SELECT {_COLUMNS} FROM storefront_slice_prices"
-                " WHERE variant_key = %s AND status = 'done'"
-                " ORDER BY (output_id IS NOT NULL) DESC, finished_at DESC LIMIT 1",
-                (variant_key,),
+                " WHERE model_sha256 = %s AND listing_id = %s AND status = 'done'"
+                " AND slot_filaments = %s ORDER BY finished_at DESC LIMIT 1",
+                (model_sha256, listing_id, Jsonb(list(slot_filaments))),
             ).fetchone()
         return _row(found)
 
@@ -542,13 +582,32 @@ class SlicePrices:
         return row
 
 
+def _link(
+    conn: Any, price_key: str, variant_key: str, listing_id: str, slot_filaments: Sequence[str]
+) -> None:
+    """The variant ``variant_key`` linked to the row ``price_key`` (#9436), on ``conn``."""
+    conn.execute(
+        "INSERT INTO storefront_slice_price_variants"
+        " (variant_key, price_key, listing_id, slot_filaments)"
+        " SELECT %s, price_key, %s, %s FROM storefront_slice_prices WHERE price_key = %s"
+        " ON CONFLICT (variant_key, price_key) DO UPDATE SET listing_id = EXCLUDED.listing_id,"
+        " slot_filaments = EXCLUDED.slot_filaments",
+        (variant_key, listing_id, Jsonb(list(slot_filaments)), price_key),
+    )
+
+
 def _stands(row: PriceRow, now: datetime) -> bool:
     """Whether ``row`` is the answer as it is: a price, a slice still within
-    `LOST_AFTER`, or a failure newer than `RETRY_FAILED_AFTER`."""
+    `LOST_AFTER`, or a failure newer than `RETRY_FAILED_AFTER`. A `FILAMENT_GONE` failure
+    never stands (#9436): it is of the variant whose book row went between its plan and its
+    run, and another variant of the key, whose filaments are there, slices again. A
+    variant whose own filament is gone claims nothing (:func:`planned_estimate`)."""
     if row.status == "done":
         return True
     if row.status == "running":
         return row.started_at > now - LOST_AFTER
+    if row.failure == FILAMENT_GONE:
+        return False
     return row.finished_at is not None and row.finished_at > now - RETRY_FAILED_AFTER
 
 
@@ -1411,8 +1470,10 @@ async def slice_estimate(
     filament of each slot of the render, or None when a slot has none: then, and with no
     shop slice profile, no preset for a slot's material or no printer status, there is no
     price. ``variant_key`` is the render's and ``listing_id`` its listing's (#6921): the
-    slice's ``done`` row records them, and a ``done`` row from before #6921 takes them
-    (:meth:`SlicePrices.adopt`). Its subject is a render's or a file listing's file, as
+    slice's ``done`` row records them, and a ``done`` row that another variant's slice
+    wrote (or one from before #6921) is linked to them (:meth:`SlicePrices.adopt`, #9436).
+    A slot whose book row is archived gets no slice. Its subject is a render's or a file
+    listing's file, as
     `planned_variant` takes it."""
     planned = await planned_variant(
         state,
@@ -1436,11 +1497,19 @@ async def planned_estimate(
     prices = _orders(state).slice_prices
     row = await asyncio.to_thread(prices.get, planned.key)
     if row is not None and row.status == "done":
-        if variant_key is not None and listing_id is not None and row.variant_key is None:
+        if variant_key is not None and listing_id is not None and row.variant_key != variant_key:
             await asyncio.to_thread(
                 prices.adopt, planned.key, variant_key, listing_id, planned.variant.slot_filaments
             )
         return answer_now(planned, row)
+    # A `FILAMENT_GONE` failure does not stand (`_stands`, #9436): a variant whose own book
+    # row is gone too answers no price and claims no slice, which would only fail again.
+    if row is not None and row.failure == FILAMENT_GONE:
+        book = await asyncio.to_thread(
+            book_filaments, _orders(state), planned.variant.slot_filaments
+        )
+        if book is None:
+            return NO_PRICE.model_copy(update={"price_key": planned.key})
     await _settle_ended(state, prices)
     # One setting, from the settings cache when it is warm: no fifth read (#8240).
     concurrent = await asyncio.to_thread(state.settings_store.get, STOREFRONT_SLICES_CONCURRENT)

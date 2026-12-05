@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"testing"
@@ -12,6 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/trace"
+	"go.temporal.io/sdk/temporal"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/problem"
 )
 
 // fakeTemporal answers a Describe as the test says, and counts the calls.
@@ -239,6 +243,45 @@ func TestAnOperationWithNoRowReadsTemporal(t *testing.T) {
 	// The read writes nothing.
 	if n := count(t, pool, `SELECT count(*) FROM inventory_operations`); n != 0 {
 		t.Fatalf("%d rows", n)
+	}
+}
+
+// #8498: a refusal raised as an error Temporal does not retry ends the row with the
+// refusal's own problem, not 500 inventory_activity_failed.
+func TestARefusalErrorEndsTheRowWithItsOwnProblem(t *testing.T) {
+	pool := setup(t)
+	ctx := context.Background()
+	op := Operation{ID: "k3r", Kind: "inventory.Test", Attempt: 1, Actor: Actor(browser)}
+	if err := StartOperation(ctx, pool, op); err != nil {
+		t.Fatal(err)
+	}
+	refused := &problem.Refused{Status: 409, Code: "lot_empty", Detail: "the lot is empty"}
+	if err := FailOperation(ctx, pool, op, fmt.Errorf("take: %w", RefusalError(refused))); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := ReadOperation(ctx, pool, op.ID, nil)
+	if err != nil || !found || got.Status != "failed" || got.Error == nil {
+		t.Fatalf("%+v %v %v", got, found, err)
+	}
+	if got.Error.Status != 409 || got.Error.Type != problem.Base+"lot_empty" || got.Error.Detail != "the lot is empty" ||
+		got.Error.Extensions["code"] != "lot_empty" {
+		t.Fatalf("%+v", got.Error)
+	}
+}
+
+func TestRefusalOfReadsOnlyARefusalError(t *testing.T) {
+	refused := &problem.Refused{Status: 409, Code: "lot_empty", Detail: "the lot is empty"}
+	if body := refusalOf(RefusalError(refused)); body == nil || body["status"] != 409 || body["code"] != "lot_empty" {
+		t.Fatalf("%v", body)
+	}
+	for _, cause := range []error{
+		errors.New("connection refused"),
+		temporal.NewNonRetryableApplicationError("bad key", "bad_key", nil),
+		temporal.NewNonRetryableApplicationError("other", "bad_key", nil, map[string]any{"code": "lot_empty"}),
+	} {
+		if body := refusalOf(cause); body != nil {
+			t.Fatalf("%v: %v", cause, body)
+		}
 	}
 }
 

@@ -303,6 +303,47 @@ def test_a_failed_variant_waits_before_it_is_tried_again(prices: SlicePrices) ->
     assert retried.claimed and retried.row is not None and retried.row.attempt == 2
 
 
+def test_a_filament_gone_failure_is_tried_again_at_once(prices: SlicePrices) -> None:
+    """#9436: the failure is of the variant whose book row went; another variant of the
+    key, whose filaments are there, slices at once."""
+    prices.fail("6" * 64, SHA, FILAMENT_GONE)
+    retried = prices.claim("6" * 64, SHA, limit=1)
+    assert retried.claimed and retried.row is not None and retried.row.attempt == 2
+
+
+async def test_each_variant_of_one_key_reads_its_own_listing_and_filaments(
+    shop: Shop, prices: SlicePrices
+) -> None:
+    """#9436: two variants share a price key when the slicer gets the same from both (two
+    book rows of one material and colour, two listings of one design). The row the second
+    one adopts is read with its own listing and slot filaments, and the first keeps its
+    own."""
+    slicer = FakeSlicer({1: sliced_plate(1, 3600, [10.0, 5.0])})
+    first_key, second_key = "c" * 64, "d" * 64
+    variant = variant_of(shop).model_copy(
+        update={"variant_key": first_key, "listing_id": "listing-a"}
+    )
+    row = await price_variant(slice_run(shop, prices, slicer), variant)
+    assert row.status == "done"
+    prices.adopt(row.price_key, second_key, "listing-b", ["other-pla", "other-petg"])
+    prices.adopt(row.price_key, second_key, "listing-c", ["late", "late"])
+    first, second = prices.variant_row(first_key), prices.variant_row(second_key)
+    assert first is not None and second is not None
+    assert (first.variant_key, first.listing_id, first.slot_filaments) == (
+        first_key,
+        "listing-a",
+        [shop.pla, shop.petg],
+    )
+    assert (second.variant_key, second.listing_id, second.slot_filaments) == (
+        second_key,
+        "listing-b",
+        ["other-pla", "other-petg"],
+    )
+    assert second.price_key == first.price_key == row.price_key
+    assert prices.variant_row("e" * 64) is None
+    assert len(slicer.subjects) == 1
+
+
 def test_a_lost_slice_frees_its_place(prices: SlicePrices) -> None:
     prices.claim("4" * 64, SHA, limit=1)
     with prices._pool.connection() as conn:

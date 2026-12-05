@@ -332,21 +332,23 @@ class ZeroCostValue(BaseModel):
     (`tools/go/core/internal/inventory/store/zero_cost.go`): ``offer_value_minor``, what one
     pack of the line's offer is worth in minor units of the invoice's currency, becomes the
     line's price point; ``type_cost_per_kg`` (major units, at most 4 places), for a line of
-    a spool type, becomes the type's cost per kg. The line's stock keeps cost 0."""
+    a spool type, becomes the type's cost per kg. The line's stock keeps cost 0. The bounds
+    are Go's (#9435): an offer value above 0 that Go's ``int64`` holds, and a type cost
+    above 0 and below 10^8 with at most 4 places (``zero_cost.go`` ``typeCostIn``)."""
 
     model_config = ConfigDict(extra="forbid")
 
     position: int
-    offer_value_minor: int
-    type_cost_per_kg: Decimal | None = None
+    offer_value_minor: int = Field(gt=0, lt=2**63)
+    type_cost_per_kg: Decimal | None = Field(default=None, gt=0, lt=10**8, decimal_places=4)
 
 
 class InvoiceAmend(_In):
     """An amend of a confirmed invoice (#9006 K3, spec §6.7): the header's full subtotal,
     tax and shipping, the ``total`` (their sum when absent), and the lines to add. Without
     ``respread`` the confirmed lines keep their allocated cost; with it every line is
-    allocated again. ``zero_cost`` is the values of each $0 line it adds or changes, as the
-    confirm's."""
+    allocated again. ``zero_cost`` is the values of each $0 line it adds, or changes and that
+    has an offer, as the confirm's."""
 
     subtotal: Money
     tax: Money = Decimal(0)

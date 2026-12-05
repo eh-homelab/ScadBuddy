@@ -616,7 +616,9 @@ class Revision(BaseModel):
 
 
 class QuoteLine(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    #: A stored line written by a newer build (a rolling deploy, a rollback) may hold a key
+    #: this one does not know: it is read without it, never refused (#9436).
+    model_config = ConfigDict(extra="ignore")
 
     kind: QuoteLineKind
     label: str

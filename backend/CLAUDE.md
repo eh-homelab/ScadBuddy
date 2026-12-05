@@ -1071,8 +1071,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   tile, with `spool_id`, `kind`, `source` and a cursor. The price book (the `filaments` rows
   that `orders/pricebook.py` prices) is edited on Filament → Types (`components/orders/FilamentsEditor.tsx`),
   not in Settings. Core's `price_book` subscriber (`tools/go/core/internal/pricebook`, #9301)
-  keeps it current: a `spool.changed`, `spool_type.changed` or `settings.changed` event
-  past its cursor runs the `library` activity `price_book_import` once per batch, while
+  keeps it current: a `spool.changed`, `spool_type.changed` or `price_settings.changed`
+  event (the last published by a trigger on `settings` for a write of a price setting, in
+  the writer's transaction, #9433), or a `settings.changed` event of section `connection`
+  (or of no section), past its cursor runs the `library` activity `price_book_import` once per batch, while
   the setting `price_book_auto_update` is on. Go's `inventory.Cost` (`internal/costing`)
   gives each group's cost, and each priced type identity's (a type query), by
   `price_book_spool_cost`. A row whose `cost_source` is `manual` keeps its cost (the
@@ -3254,7 +3256,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the link's item, kind `material` or `other`, source `purchase:<source id>`, or with
   `invoice_line_id` no entry, the source naming the line link's `invoice_line:<line id>`
   entry (`invoice_line_not_linked`, `invoice_line_taken`); a `purchase` charge of the
-  same amount labelled `purchase_label`; the source `recorded` with both ids; `_rehandle` and `_retax`; the audit row `purchase.recorded`;
+  entry's amount (with `invoice_line_id`, `amount_minor` when given) labelled `purchase_label`; the source `recorded` with both ids; `_rehandle` and `_retax`; the audit row `purchase.recorded`;
   a second record of a recorded link with the same amount and cost kind writes nothing,
   one that differs is `purchase_recorded`), `update_purchase` (the entry and
   the charge together, or only the charge for an invoice line purchase,
