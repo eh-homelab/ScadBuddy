@@ -176,11 +176,6 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
       "An invoice line's links and an entity's \"Bought on\" list are the invoice and entity pages' reads (#9006, K3 plan Task 11). The assistant reads each line's links with invoice_get and sets them with invoice_line_links_set.",
   })),
   {
-    operation: 'POST /api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/receive-owed',
-    reason:
-      "A receive of a line's owed units (#8778). Its tool, invoice_receive_owed, comes with #8778's agent tools, which drop this entry (the check above refuses a route both allowlisted and mapped).",
-  },
-  {
     operation: 'GET /api/v1/inventory/invoices/{invoice_id}/file',
     reason: "An invoice's file is a PDF or photo for people, uploaded and viewed on the invoice's page (#9006, K3); the assistant's invoice tools read the invoice without its bytes.",
   },

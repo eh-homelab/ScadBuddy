@@ -33,7 +33,8 @@ Sources, relative to the root of
   `price_sheet`.
 - Invoices: `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`,
   `invoice_confirm`, `invoice_amend`, `invoice_line_links_set`, `invoice_delete`,
-  `invoice_review`.
+  `invoice_review`, `invoice_receive_owed` (the units of a back-ordered line that have come; a
+  line's `owed_units` is what is billed and not yet received).
 - The shopping list: `shopping_list`, `shopping_add`, `shopping_update`, `shopping_remove`.
 - Reads: `purchasing_metrics` (price per unit and spend, by supplier, month and kind) and
   `cost_per_unit` (what a price, tax and shipping come to per unit; per kg with `uom` `g`).
