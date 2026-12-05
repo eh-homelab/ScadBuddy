@@ -48,7 +48,7 @@ from scadbuddy.workflows.print_models import (
     SourceSpec,
     lan_sequence_id,
 )
-from tests.api.test_printers_now import NOW, printer, status
+from tests.api.test_printers_now import NOW, SERIAL, printer, status
 from tests.api.test_printers_now import configure as configure_strip
 from tests.api.test_send import API
 from tests.printers.conftest import KEK
@@ -423,7 +423,10 @@ def test_a_bambuddy_path_card_offers_no_clear_the_route_would_refuse(
     there, while its stored LAN report, within `MAX_AGE`, says it prints. The route refuses
     the clear on that report, so the card offers none either."""
     configure_strip(client)
-    respx.get(f"{API}/printers/").mock(return_value=httpx.Response(200, json=[printer(1)]))
+    # A serial Bambuddy withholds gives the row a synthetic one, which takes no LAN link.
+    respx.get(f"{API}/printers/").mock(
+        return_value=httpx.Response(200, json=[{**printer(1), "serial_number": SERIAL}])
+    )
     respx.get(f"{API}/printers/1/status").mock(
         return_value=httpx.Response(200, json=status(1, state="IDLE"))
     )
