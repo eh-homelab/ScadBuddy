@@ -737,6 +737,67 @@ func TestAnotherPersonCannotReadTheScan(t *testing.T) {
 	expectStatus(t, h.do("GET", single+"not-a-uuid", me, ""), 404)
 }
 
+// service is a service credential of caller with scopes, as devices' harness makes one.
+func (h *harness) service(caller string, scopes ...string) string {
+	h.t.Helper()
+	id, secret := make([]byte, 8), make([]byte, 32)
+	_, _ = rand.Read(id)
+	_, _ = rand.Read(secret)
+	token := "sbsvc_" + hex.EncodeToString(id) + "." + base64.RawURLEncoding.EncodeToString(secret)
+	h.sql(`INSERT INTO service_credentials (id, caller, scopes, secret_hash, expires_at, proof)
+		VALUES ($1, $2, $3, sha256($4::bytea), now() + interval '15 minutes', 'inprocess') RETURNING id`,
+		hex.EncodeToString(id), caller, scopes, []byte(token))
+	return token
+}
+
+// startFor starts a scan of the invoice as the delegate for the person who, by the run.
+func (h *harness) startFor(delegate, who, invoice string, d paired, runID string) answer {
+	h.t.Helper()
+	return h.do("POST", "/api/v1/inventory/invoices/"+invoice+"/receive-scans", delegate,
+		`{"device_id":"`+d.id+`","run_id":"`+runID+`","on_behalf_of":"`+who+`"}`)
+}
+
+// Plan Ruling T3-21: the agent service starts a flow run's scan for the person (the call is a
+// flow's) and reads it back the same way, as the run's receive_scan_start and receive_scan_get
+// do; the person reads it too.
+func TestTheAgentReadsTheRunsScanItStarted(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("draft", run, pla)
+	agent := h.service("agent", "api")
+	got := h.startFor(agent, "user:i#me", inv, d, run)
+	expectStatus(t, got, 201)
+	scan, call := got.body["scan_id"].(string), got.body["call_id"].(string)
+	expect(t, h.sql(`SELECT caller_kind FROM device_calls WHERE id = $1::uuid`, call), "flow")
+	expect(t, h.sql(`SELECT caller_kind FROM receive_scans WHERE id = $1::uuid`, scan), "assistant")
+	read := h.do("GET", single+scan+"?on_behalf_of=user:i%23me", agent, "")
+	expectStatus(t, read, 200)
+	expect(t, read.body["scan"].(map[string]any)["id"], any(scan))
+	expectStatus(t, h.do("GET", single+scan, me, ""), 200)
+}
+
+// Plan Rulings T3-20 and T3-21: a delegate reads only a scan it started as its own kind for the
+// person it names: not one it names another person for, and not another delegate kind's.
+func TestAnotherDelegateCannotReadTheScan(t *testing.T) {
+	h := newHarness(t)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	inv := h.invoice("draft", run, pla)
+	agent := h.service("agent", "api")
+	got := h.startFor(agent, "user:i#me", inv, d, run)
+	expectStatus(t, got, 201)
+	scan := got.body["scan_id"].(string)
+	for _, c := range []struct{ who, viewer string }{
+		{"user:i%23bob", agent},
+		{"user:i%23me", h.service("projects", "flow.host")},
+	} {
+		read := h.do("GET", single+scan+"?on_behalf_of="+c.who, c.viewer, "")
+		expectStatus(t, read, 404)
+		expect(t, read.body["code"], any("scan_not_found"))
+	}
+}
+
 // A core that starts before the API has applied Migration answers the area's routes 503 and
 // still serves every other stream call: the consumer owns none (plan Ruling 19).
 func TestReceiveScansBeforeTheirMigration(t *testing.T) {

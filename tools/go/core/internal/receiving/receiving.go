@@ -12,8 +12,11 @@
 //   - GET /api/v1/inventory/receive-scans/{scan_id}?wait_s= reads it and every read of its
 //     invoice, holding while it scans when wait_s is above 0.
 //
-// Every refusal carries `code` (coded): one that devices.Store.Start answers keeps its
-// `reason` too, and a request that does not match a route's shape is receive_scan_invalid.
+// Each refusal the area's routes answer carries `code` (coded): one that devices.Store.Start
+// answers keeps its `reason` too, and a request that does not match a route's shape is
+// receive_scan_invalid. The refusals that the gate or crud.Serve answer (401 and 403, a 413
+// for a body too large, a 503 when the database is unavailable) are not the area's and carry
+// none.
 // Until the API has applied Migration, both routes answer 503 receive_scans_unavailable and
 // the consumer owns no call.
 package receiving
@@ -289,6 +292,9 @@ func (s *Store) start(r *http.Request) (any, error) {
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
+	// The scan keeps the starter's own kind, as a read of it names its viewer (visible, plan
+	// Ruling T3-21); the call is a flow's when the scan is a run's.
+	starter := kind
 	if runID != nil {
 		lower := strings.ToLower(*runID)
 		runID, kind = &lower, "flow"
@@ -333,13 +339,35 @@ func (s *Store) start(r *http.Request) (any, error) {
 		return tx.QueryRow(ctx, `INSERT INTO receive_scans (invoice_id, mode, run_id, device_id, call_id, started_by,
 				caller_kind)
 			VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, $6, $7) RETURNING id::text`,
-			invoiceID, mode, runID, deviceID, callID, who, kind).Scan(&out.ScanID)
+			invoiceID, mode, runID, deviceID, callID, who, starter).Scan(&out.ScanID)
 	}
 	if _, _, err := s.Devices.Start(ctx, devices.StartIn{DeviceID: deviceID, CallerKind: kind, Caller: who,
 		Method: "nfc.read", Args: args, TimeoutS: int(timeout), Created: created}); err != nil {
+		if out.ScanID != "" {
+			// The call committed with the scan but was not sent (devices ends it error): the
+			// scan ends with it now, so no open scan names an ended call.
+			if e := s.abandon(context.WithoutCancel(ctx), out.ScanID, out.CallID); e != nil {
+				return nil, errors.Join(err, e)
+			}
+		}
 		return nil, err
 	}
 	return &crud.Reply{Status: http.StatusCreated, Value: out}, nil
+}
+
+// abandon ends a scan whose call was not sent: as its call ended (settle), else error. A scan
+// whose row never committed is left as it is.
+func (s *Store) abandon(ctx context.Context, scanID, callID string) error {
+	ended, err := s.settle(ctx, s.Pool, scanID, &callID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || ended {
+		return err
+	}
+	_, err = s.Pool.Exec(ctx, `UPDATE receive_scans SET ended_at = now(), outcome = 'error'
+		WHERE id = $1::uuid AND ended_at IS NULL`, scanID)
+	return err
 }
 
 // receivable is the invoice, the mode a scan of it by runID takes and its lines as that mode
@@ -431,8 +459,9 @@ func scanScan(row pgx.Row) (scanRow, error) {
 }
 
 // visible says whether the viewer (devices.Store.ViewerOf: kind "" for a person) may read the
-// scan, by the devices read rule (plan Ruling T3-20): the person it was started for, or a
-// delegate that started it as that kind for that person.
+// scan, by the devices read rule (plan Rulings T3-20, T3-21): the person it was started for, or
+// a delegate that started it as that kind for that person. Its kind is the delegate's own, as
+// ViewerOf answers it, never the call's flow kind of a run's scan.
 func visible(sc scanRow, kind, who string) bool {
 	return who != "" && sc.startedBy == who && (kind == "" || sc.callerKind == kind)
 }

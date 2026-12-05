@@ -10,7 +10,8 @@ CREATE TABLE receive_scans (
     device_id   uuid NOT NULL REFERENCES devices (id) ON DELETE CASCADE,
     call_id     uuid REFERENCES device_calls (id) ON DELETE SET NULL,
     started_by  text NOT NULL,
-    -- The call's caller kind: who may read the scan follows the devices read rule.
+    -- The starter's own caller kind (before a run_id makes the call a flow's): who may read
+    -- the scan follows the devices read rule.
     caller_kind text NOT NULL CHECK (caller_kind IN ('person', 'assistant', 'flow')),
     created_at  timestamptz NOT NULL DEFAULT now(),
     ended_at    timestamptz,

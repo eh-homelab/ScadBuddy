@@ -1700,15 +1700,18 @@ the delivery brings: in a draft, its `received_units`, else its billed units (`q
 | Route | Body | Answer |
 |---|---|---|
 | `POST /api/v1/inventory/invoices/{invoice_id}/receive-scans` | `{device_id, run_id?, timeout_s?, on_behalf_of?}`; `timeout_s` 1 to `devices.StreamMaxTimeout`, which is also its default | 201 `{scan_id, call_id, mode, expected}`. A draft is mode `draft` and needs `import_run_id` equal to `run_id` (409 `not_claimed`); a confirmed invoice that owes units is mode `owed`; else, or with no line whose SKU names a variant still to come, 409 `nothing_to_receive`. An open scan of the invoice is 409 `scan_open` with its `scan_id`, unless its call has ended. The call's caller kind is `flow` when `run_id` is set. The devices call route's refusals come through with their `reason` |
-| `GET /api/v1/inventory/receive-scans/{scan_id}?wait_s=0..100` | | `{scan: {id, invoice_id, mode, state, call_outcome, call_error, created_at, ended_at, repeats, partials, not_bambu}, tally: {matched, expected}, reads: [...]}`. `state` is `scanning`, `ended` (the call ended `done`) or `failed`. `reads` are every read of the invoice, oldest first, each `{id, seq, at, tray_uid, tag_uid, tag_id, variant_id, colour, lines, choice, holder}`, `holder` the spool its tag is bound to now (`{spool_id, item_id, costed, archived, received}`) or null. With `wait_s` it holds while the scan is scanning. A scan the caller may not read is 404 `scan_not_found` |
+| `GET /api/v1/inventory/receive-scans/{scan_id}?wait_s=0..100` | | `{scan: {id, invoice_id, mode, state, call_outcome, call_error, created_at, ended_at, repeats, partials, not_bambu}, tally: {matched, expected}, reads: [...]}`. `state` is `scanning`, `ended` (it ended `done`) or `failed`. `reads` are every read of the invoice, oldest first, each `{id, seq, at, tray_uid, tag_uid, tag_id, variant_id, colour, lines, choice, holder}`, `holder` the spool its tag is bound to now (`{spool_id, item_id, costed, archived, received}`) or null. With `wait_s` it holds while the scan is scanning. A scan the caller may not read is 404 `scan_not_found` |
 
-Each refusal carries `code`: one from the devices store keeps its `reason`, with a `code` equal
-to it, and a body, field or query value that does not match the route is
-`receive_scan_invalid`. Both routes are the person's, or a delegate's that names the person in
-`on_behalf_of` (the body's, or the query's for the read), as the devices call route takes it; a
-delegate reads only a scan it started as its own caller kind, as the devices read rule. The
-scan's row is written in the transaction that inserts its call (`devices.StartIn.Created`), so
-it commits before the call reaches the phone. A read of a scan ends it once its call has ended:
+Each refusal the area's routes answer carries `code`: one from the devices store keeps its
+`reason`, with a `code` equal to it, and a body, field or query value that does not match the
+route is `receive_scan_invalid`. The refusals that the gate or `crud.Serve` answer (401 and 403,
+a 413 for a body too large, a 503 when the database is unavailable) carry none. Both routes are
+the person's, or a delegate's that names the person in `on_behalf_of` (the body's, or the
+query's for the read), as the devices call route takes it; a delegate reads only a scan it
+started for that person as its own delegate kind (the kind before `run_id` makes the call a
+flow's; `receive_scans.caller_kind`), as the devices read rule. The scan's row is written in the
+transaction that inserts its call (`devices.StartIn.Created`), so it commits before the call
+reaches the phone; when the call is then not sent, the start ends the scan with it. A read of a scan ends it once its call has ended:
 `ended_at` and `outcome` are the call's; when the call's retention deleted it first, `done` if
 the scan has a read, else `gone`. Until the API has applied `20261205T0152Z_receive_scans`
 (`receiving.Migration`), both routes answer 503 `receive_scans_unavailable` and the consumer
