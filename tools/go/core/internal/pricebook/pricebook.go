@@ -302,7 +302,7 @@ func backoff(poll time.Duration, failures int) time.Duration {
 // Apply ends any other way. Any other error is logged each time. After a failed import or
 // another error, Run waits backoff(Poll, the failures in a row) before the next Apply; a
 // success, or migrations not run yet, starts the count again. Every replica that has the library run's starter runs it (main.go starts it only
-// there); the cursor's row lock lets one apply at a time.
+// there); the session advisory lock (LockKey) lets one apply at a time.
 func Run(ctx context.Context, pool *pgxpool.Pool, run libraryrun.Starter, o Options) {
 	o = o.withDefaults()
 	waiting := false

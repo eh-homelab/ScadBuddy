@@ -1221,6 +1221,30 @@ def test_a_listings_last_price_is_its_newest_of_the_chosen_material(
     assert last(prices) == before
 
 
+def test_a_choices_last_price_counts_a_row_another_listing_of_the_file_recorded(
+    prices: SlicePrices, pool: PgPool
+) -> None:
+    """#9914: two listings of one file share a row, which recorded only the first listing.
+    Linked to the second listing's variant (`adopt`), it is the second listing's last price
+    of those colours, read with its own listing; never of other colours or another file."""
+    shared = last_row(pool, "a", "first", ["red", "blue"], minutes=10)
+    assert prices.choice_last("second", HELD_SHA, ["red", "blue"]) is None
+    prices.adopt(shared, "8" * 64, "second", ["red", "blue"])
+    row = prices.choice_last("second", HELD_SHA, ["red", "blue"])
+    assert row is not None
+    assert (row.price_key, row.listing_id, row.slot_filaments) == (
+        shared,
+        "second",
+        ["red", "blue"],
+    )
+    assert prices.choice_last("second", HELD_SHA, ["blue", "red"]) is None
+    assert prices.choice_last("second", OTHER_SHA, ["red", "blue"]) is None
+    # The newest of the linked rows and the listing's own.
+    own = last_row(pool, "b", "second", ["red", "blue"])
+    newest = prices.choice_last("second", HELD_SHA, ["red", "blue"])
+    assert newest is not None and newest.price_key == own
+
+
 def test_a_row_with_no_plates_hides_no_older_last_price(prices: SlicePrices, pool: PgPool) -> None:
     """#9301: a read prices a row's plates, so a newer row without them is skipped."""
     last_listings(pool, "mine", "other")

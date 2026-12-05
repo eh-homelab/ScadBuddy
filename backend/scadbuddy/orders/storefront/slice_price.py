@@ -512,13 +512,23 @@ class SlicePrices:
         """The newest ``done`` row of a file listing's slice of the file ``model_sha256`` in
         exactly ``slot_filaments`` (in the order of ``PricedFile.used``), of any key: the
         last price of those colours on that listing (#9436), never one of a visitor's other
-        colours. None when there is none."""
+        colours. A row counts when the listing's variant is linked to it
+        (``storefront_slice_price_variants``, read with the link's own listing and slot
+        filaments, #9914), as when another listing of the file recorded it, or when the row
+        recorded the listing itself. None when there is none."""
+        filaments = Jsonb(list(slot_filaments))
         with self._pool.connection() as conn:
             found = conn.execute(
-                f"SELECT {_COLUMNS} FROM storefront_slice_prices"
+                "SELECT * FROM ("
+                f"SELECT {_VARIANT_COLUMNS} FROM storefront_slice_price_variants v"
+                " JOIN storefront_slice_prices p ON p.price_key = v.price_key"
+                " WHERE p.model_sha256 = %s AND v.listing_id = %s AND p.status = 'done'"
+                " AND v.slot_filaments = %s"
+                f" UNION ALL SELECT {_COLUMNS} FROM storefront_slice_prices"
                 " WHERE model_sha256 = %s AND listing_id = %s AND status = 'done'"
-                " AND slot_filaments = %s ORDER BY finished_at DESC LIMIT 1",
-                (model_sha256, listing_id, Jsonb(list(slot_filaments))),
+                " AND slot_filaments = %s"
+                ") AS rows ORDER BY finished_at DESC LIMIT 1",
+                (model_sha256, listing_id, filaments, model_sha256, listing_id, filaments),
             ).fetchone()
         return _row(found)
 
