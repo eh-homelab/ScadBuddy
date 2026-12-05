@@ -209,3 +209,23 @@ def busy_with(
     if plate_clear and state in ENDED_STATES:
         return LanQueued(state=state)
     return None
+
+
+BlockReason = Literal["plate_clear", "spools", "trays", "printer_busy", "other"]
+BlockEnd = Literal["answered", "printer", "stopped", "other"]
+
+
+class Block(BaseModel):
+    """One wait of a native run (#9889): the run holds back a print until someone
+    acts or the printer changes. ``waiting`` is how many prints are held, ``spools`` the
+    spools a ``spools`` block waits for. A block is open until ``ended_at`` is set;
+    ``how`` says what ended it."""
+
+    block_id: str
+    reason: BlockReason
+    detail: str
+    waiting: int
+    spools: list[AwaitedSpool] = Field(default_factory=list)
+    since: datetime
+    ended_at: datetime | None = None
+    how: BlockEnd | None = None
