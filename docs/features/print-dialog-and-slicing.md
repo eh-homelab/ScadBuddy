@@ -5,8 +5,8 @@
 The print dialog is spool-first: pick spools, nozzle, quality tier and plate, and
 ScadBuddy derives the printer, process and filament presets, slices and starts the print.
 Advanced mode adds per-side nozzle flow, any slicer process setting
-(`process_overrides`), per-slot filament presets, supports, the prime tower, copies and a
-project. The dialog slices in the background to show a toolpath preview, and runs print
+(`process_overrides`), supports, the prime tower, copies and a project. Each spool
+slot's panel offers a filament preset in place of the spool's own, in both modes. The dialog slices in the background to show a toolpath preview, and runs print
 analyzers with one-click fixes. User guide: [Print picker](../user-guide.md#print-picker).
 
 ## How it works

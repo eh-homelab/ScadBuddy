@@ -424,7 +424,13 @@ class FilamentPresetStore:
                 return await self.read(key)
 
         found = await asyncio.to_thread(keys)
-        docs = await asyncio.gather(*(read(key) for key in found.values()))
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(read(key)) for key in found.values()]
+        except ExceptionGroup as failed:
+            # The group cancelled the reads still running; the caller sees the first failure.
+            raise failed.exceptions[0] from None
+        docs = [task.result() for task in tasks]
         return {
             preset_id: doc for preset_id, doc in zip(found, docs, strict=True) if doc is not None
         }
