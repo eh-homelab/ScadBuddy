@@ -99,7 +99,9 @@ FILAMENTS_VERSION = 2
 #: Parts that never print in their extruder's filament.
 _NO_FILAMENT = {"negative_part", "support_blocker", "support_enforcer"}
 #: Project settings naming a filament for supports: a slot they name may print on any
-#: plate. ``0`` is "the object's own".
+#: plate. ``0`` is "the object's own". A slot past the file's filaments
+#: (``filament_diameter``'s length) prints with slot 1 (``Print::support_material_extruders``,
+#: ``src/libslic3r/Print.cpp`` at v02.09.02.62, #9789).
 _SUPPORT_FILAMENTS = ("support_filament", "support_interface_filament")
 #: Settings naming a filament for one feature of a part (#9680). Bambu Studio adds each
 #: to the part's filaments: the part's own value, else its object's, else the project's
@@ -107,6 +109,11 @@ _SUPPORT_FILAMENTS = ("support_filament", "support_interface_filament")
 #: lookup and adds nothing (``ModelVolume::get_extruders`` and
 #: ``GlobalFeatureFilaments::from_config``, ``src/libslic3r/Model.cpp`` at v02.09.02.62,
 #: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Model.cpp).
+#: ``get_extruders`` takes a part's or object's value unbounded, but the region the slice
+#: prints clamps a slot past the file's filaments to slot 1
+#: (``region_config_from_model_volume``, ``src/libslic3r/PrintObject.cpp`` at
+#: v02.09.02.62), so slot 1 is what counts here (#9789). Bambu Studio's default for each
+#: key is ``0`` (``PrintConfig.cpp`` and BBL ``fdm_process_common.json`` at v02.09.02.62).
 _FEATURE_FILAMENTS = ("wall_filament", "sparse_infill_filament", "solid_infill_filament")
 _PAINT = PAINT_ATTRIBUTE.encode()
 _CHUNK = 1024 * 1024
@@ -386,12 +393,18 @@ def _painted(archive: zipfile.ZipFile, budget: ReadBudget) -> bool | None:
     return False
 
 
+def _filament_count(settings: dict[str, Any]) -> int | None:
+    """How many filaments the file has, as Bambu Studio counts them to bound a feature's
+    slot (``filament_diameter``'s length); ``None`` when the file states no diameters."""
+    diameters = settings.get("filament_diameter")
+    return len(diameters) if isinstance(diameters, list) and diameters else None
+
+
 def _project_features(settings: dict[str, Any]) -> dict[str, int | None]:
     """The project's ``_FEATURE_FILAMENTS``, each ``None`` unless it names one of the
-    file's filaments (``filament_diameter``'s length, as Bambu Studio bounds it; any
-    positive slot when the file states no diameters)."""
-    diameters = settings.get("filament_diameter")
-    count = len(diameters) if isinstance(diameters, list) and diameters else None
+    file's filaments (:func:`_filament_count`, as Bambu Studio bounds it; any positive
+    slot when the file states no diameters)."""
+    count = _filament_count(settings)
     found: dict[str, int | None] = {}
     for key in _FEATURE_FILAMENTS:
         slot = _number(_first(settings.get(key)))
@@ -410,6 +423,7 @@ def _plate_slots(
     if _painted(archive, budget) is not False:
         return None
     project = _project_features(settings)
+    count = _filament_count(settings)
     objects: dict[str, set[int]] = {}
     for obj in config.findall("object"):
         meta = _metadata(obj)
@@ -425,15 +439,17 @@ def _plate_slots(
             for key in _FEATURE_FILAMENTS:
                 stated = part.get(key, meta.get(key))
                 slot = project[key] if stated is None else _number(stated)
-                if slot is not None and slot > 0:
-                    slots.add(slot)
+                if slot is None or slot <= 0:
+                    continue
+                # A slot past the file's filaments prints with slot 1 (_FEATURE_FILAMENTS).
+                slots.add(1 if count is not None and slot > count else slot)
         objects[obj.get("id", "")] = slots
     support: set[int] = set()
     for key in _SUPPORT_FILAMENTS:
         named = settings.get(key)
         for value in named if isinstance(named, list) else [named]:
             if isinstance(value, str) and (number := _number(value)):
-                support.add(number)
+                support.add(1 if count is not None and number > count else number)
     plates: dict[int, list[int]] = {}
     for plate in config.findall("plate"):
         index = _number(_metadata(plate).get("plater_id"))

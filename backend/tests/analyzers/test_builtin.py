@@ -473,6 +473,33 @@ def test_plate_fit_sizes_the_tower_with_the_side_scrape_as_the_print_check_does(
     assert _run(PLATE_FIT, output=wide, plate=h2c, request=off, print_settings=scrape) == []
 
 
+def test_plate_fit_sizes_the_tower_with_the_width_and_rib_wall_as_the_print_check_does() -> None:
+    """#9803: plate fit sizes the tower with ``prime_tower_rib_wall`` and
+    ``prime_tower_width`` from the print's overrides or the template's ``print_settings``
+    (`tower_check.chosen_tower`, as the print check does). On the H2C a two-colour
+    rib-wall tower is about 41.5 mm square with its brim; with the rib wall off it is
+    ``prime_tower_width`` wide and shallower (`plate.tower_footprint`)."""
+    h2c = plate_for("H2C")
+    colours = ["#FF0000", "#00FF00"]
+    rib_off = {"prime_tower_rib_wall": "0"}
+    # 300 x 280 mm: no room for the square rib-wall tower; room for a 60 mm wide one.
+    deep = output(size=(300, 280, 4), colours=colours)
+    [found] = _run(PLATE_FIT, output=deep, plate=h2c)
+    assert "prime tower" in str({e.label: e.value for e in found.evidence}["placement"])
+    request = AnalysisRequest(process_overrides={**rib_off})
+    assert _run(PLATE_FIT, output=deep, plate=h2c, request=request) == []
+    assert _run(PLATE_FIT, output=deep, plate=h2c, print_settings=rib_off) == []
+    # 300 x 290 mm: room for a 60 mm wide tower, not for a deeper 35 mm wide one. The
+    # width counts only with the rib wall off.
+    deeper = output(size=(300, 290, 4), colours=colours)
+    assert _run(PLATE_FIT, output=deeper, plate=h2c, print_settings=rib_off) == []
+    narrow = AnalysisRequest(process_overrides={"prime_tower_width": "35"})
+    [found] = _run(PLATE_FIT, output=deeper, plate=h2c, request=narrow, print_settings=rib_off)
+    assert "prime tower" in str({e.label: e.value for e in found.evidence}["placement"])
+    both = AnalysisRequest(process_overrides={**rib_off, "prime_tower_width": "35"})
+    assert len(_run(PLATE_FIT, output=deeper, plate=h2c, request=both)) == 1
+
+
 # --- the runner ---------------------------------------------------------------------
 
 

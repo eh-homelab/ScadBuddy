@@ -22,8 +22,11 @@ StepState = Literal["pending", "running", "done", "failed", "cancelled"]
 
 #: How this build writes a result's 3MF. Raise it when a cached result's file would be
 #: wrong on this build: a piece's key takes it (`workflows/models.py` `piece_key`) and a
-#: finished job of an older one is not reused (`JobProjection.reuse_done`). 1: a template
-#: plate is written as its objects (#6245, #9663).
+#: finished job of an older one is not reused (`JobProjection.reuse_done`). Raising it
+#: also adds its own patch id to `workflows/models.py` `PLATE_WRITER_PATCHES` and keeps
+#: the older entries, so a run recorded at an older writer replays with that writer's
+#: piece key (`tests/test_workflow_models.py` fails when this has no entry there). 1: a
+#: template plate is written as its objects (#6245, #9663).
 PLATE_WRITER = 1
 
 
