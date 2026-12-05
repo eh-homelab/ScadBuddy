@@ -325,7 +325,7 @@ it('invoice_upsert takes owed_units on a line')
 **Interfaces:**
 
 - Consumes: Task 4's tools; `device_list`, `filament_spool_bind_tag`, `filament_code_resolve`; the import's own tools.
-- Produces: input `receive` (`{"type": "boolean", "title": "Receive by RFID", "default": false}`). The result gains `bound: [{spool_id, tray_uuid}]`, `unbound: [{tray_uuid, spool_id, reason}]`, `label_spool_ids: [uuid]`, `owed: [{position, owed_units}]`, `scan: {matched, expected} | null`, and the outcome `received` (owed mode). The pure functions, each top-level with no host call:
+- Produces: input `receive` (`{"type": "boolean", "title": "Receive by RFID", "default": false}`). The result gains `bound: [{spool_id, tray_uuid}]`, `unbound: [{tray_uuid, spool_id, reason}]`, `label_spool_ids: [uuid]`, `owed: [{position, owed_units}]`, `scan: {matched, expected} | null`, and the outcome `received` (owed mode). Fix round 2 adds `counted: {matched, expected} | null` (Ruling T5-19) and lets `owed` be null (Ruling T5-20). The pure functions, each top-level with no host call:
 
 ```python
 def rfid_positions(lines, mode): ...            # positions with a variant_id; in owed mode only those with owed units
@@ -576,6 +576,8 @@ The design's rulings D1 to D12 hold. These add the plan's decisions.
 - Ruling T5-15: owed mode counts only reads at or after the scan's `created_at` — core keeps every read of the invoice, and an earlier delivery's tags must not be received again — cost if wrong: a re-tapped old tag in a new scan is not counted (the person taps a new tag).
 - Ruling T5-16: owed mode receives 0 for a line with no read and goes on; it does not ask `back` — a partial delivery is the normal case — cost if wrong: none known. (It replaces T5-7 for this case.)
 - Ruling T5-17: in T5-15, "the scan" is the run's first scan that answered a `created_at` (`receive_scan` `since`); a rescan's reads count too, and the times compare as `instant` writes them (`crud.Time` writes `...05Z` or `...05.000000Z`) — a rescan's tags are this delivery's — cost if wrong: a scan left open by an earlier run and joined through `scan_open` counts that run's reads.
+- Ruling T5-19: the receive result has `counted`, the run's own `{matched, expected}` over the reads it used, in owed mode (else null), beside core's `scan` tally — core's tally counts every read of the invoice, an earlier delivery's too (T5-15) — cost if wrong: Task 7 shows one tally where the other was meant. An owed run where nothing came of any line asks no summary and ends `confirmed` with the reason `nothing_came` (T5-7).
+- Ruling T5-20: a draft whose confirm answered no lines, and whose `invoice_get` after it fails, ends `confirmed` with the reason `lines_unread: <error>`, binds no tag and lists none, and has `owed` null (not known); an owed run whose last `invoice_get` fails keeps its receives and binds, has `owed` null, and takes that reason when it has none — a tag listed `no_spool` and an empty `owed` would say something false — cost if wrong: the person binds the tags by hand from the spool pages.
 - Ruling T5-18: the "match no line" question offers only the lines a tag can go on (`rfid_positions`) with room, and says a counted tag goes on a new spool of that line; a rescan refused `offline` lists the phones again (`pick_device`) — a tag counted on a line with no variant made no spool, and an offline phone needs the app in front — cost if wrong: a person who knows a tag belongs to a part line leaves it out and binds it by hand.
 
 ## Blockers to check before the build

@@ -127,7 +127,9 @@ default: decide").
   WebView too. Its grant is Import's: one `invoice_confirm` of that invoice, for the built-in
   version only. No new `BUILTIN_GRANT_TOOLS` entry. The run picks the device: one callable phone
   is used; several are a question; none is a question ("Open the ScadBuddy app"), which reaches
-  the phone as a task, and the list is read again after it.
+  the phone as a task, and the list is read again after it. (Replaced in part by plan Rulings
+  T4-6 and T5-14: `invoice_receive_owed` is in `BUILTIN_GRANT_TOOLS`, and the page's grant
+  admits it for the one invoice.)
 - Ruling D10: `receive_scan_start` runs only in a flow run. On a draft, the invoice's
   `import_run_id` must be the run's id (the import's claim). One open scan per invoice. The
   device must be the run starter's (devices' owner check).

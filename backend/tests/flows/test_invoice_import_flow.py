@@ -1320,6 +1320,28 @@ def test_an_owed_scan_counts_no_read_of_an_earlier_delivery() -> None:
     assert stopped["outcome"] == "confirmed" and stopped["reason"] == "scan_stopped"
 
 
+def test_an_owed_run_where_nothing_came_ends_with_its_reason() -> None:
+    """Ruling T5-7: nothing came of any line, so there is no summary task and no receive; the
+    run ends `confirmed` with the reason `nothing_came`."""
+    host = _owed_host([{"next": "Go on without the scan"}, {"came": 0}, {"came": 0}], [])
+    out = host.run()
+    assert out["outcome"] == "confirmed" and out["reason"] == "nothing_came"
+    assert [title for title, _, _ in host.prompts][-1] == "Line 2: how many came?"
+    assert "invoice_receive_owed" not in host.names()
+    assert out["counted"] == {"matched": 0, "expected": 2}
+
+
+def test_an_owed_run_counts_its_own_reads_beside_cores_tally() -> None:
+    """Core's `scan` tally counts every read of the invoice; `counted` is the run's own, over
+    this delivery's reads (Ruling T5-15)."""
+    old = {**_new_read(), "id": "e-old", "at": "2026-12-05T09:00:00Z", "tray_uid": "AA0E"}
+    host = _owed_host([GO_ON, {"came": 0}, {"came": 0}, YES], [old, _new_read()])
+    out = host.run()
+    assert out["outcome"] == "received"
+    assert out["scan"] == {"matched": 5, "expected": 6}
+    assert out["counted"] == {"matched": 1, "expected": 2}
+
+
 def test_an_owed_run_that_stops_leaves_the_invoice_as_it_was() -> None:
     """Ruling T5-7: each end before a receive is `confirmed` with its reason."""
     none = _owed_host([{"confirm": False}], [], device_list=[{"devices": []}])
@@ -1342,6 +1364,20 @@ def test_a_refused_owed_receive_stops_the_receives() -> None:
     assert out["reason"].startswith("line_not_received:1: ")
     assert len(host.args("invoice_receive_owed")) == 1
     assert "filament_spool_bind_tag" not in host.names()
+
+
+def test_a_failed_read_after_a_confirm_with_no_lines_is_its_own_end() -> None:
+    """The confirm answered no lines and the read after it failed: no tag is bound or listed,
+    `owed` is not known, and the reason says so."""
+    host = _Receive(list(ANSWERS))
+    host.replies["invoice_confirm"] = [{"status": "confirmed", "lines": []}]
+    host.replies["invoice_get"] = [host.invoice, _failure("read failed (HTTP 503)")]
+    out = host.run()
+    assert out["outcome"] == "confirmed"
+    assert out["reason"].startswith("lines_unread: ")
+    assert out["bound"] == [] and out["unbound"] == [] and out["owed"] is None
+    assert "filament_spool_bind_tag" not in host.names()
+    assert len(host.args("invoice_confirm")) == 1
 
 
 def test_the_binds_use_the_confirms_own_lines() -> None:

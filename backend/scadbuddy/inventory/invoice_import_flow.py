@@ -711,7 +711,10 @@ def proposed_lines(lines, proposed):
 def result(outcome, invoice_id, reason=None, existing_invoice_id=None, run_id=None,
            session_id=None, lines=None, received=None):
     """The run's result. Receive mode (`received` a dict, empty for none) adds `bound`,
-    `unbound`, `label_spool_ids`, `owed` and `scan`, with what `received` gives."""
+    `unbound`, `label_spool_ids`, `owed`, `scan` (core's tally, over every read of the
+    invoice) and `counted` (in mode `owed`, the run's own tally over this delivery's reads,
+    `counted`; else None), with what `received` gives. `owed` is None when the run could not
+    read the lines after its confirm (reason `lines_unread`)."""
     out = {
         "outcome": outcome,
         "invoice_id": invoice_id,
@@ -727,6 +730,7 @@ def result(outcome, invoice_id, reason=None, existing_invoice_id=None, run_id=No
         out["label_spool_ids"] = []
         out["owed"] = []
         out["scan"] = None
+        out["counted"] = None
         for key in received:
             out[key] = received[key]
     return out
@@ -783,6 +787,19 @@ def reads_since(reads, since):
     if since is None:
         return []
     return [read for read in reads if instant(read.get("at")) >= since]
+
+
+def counted(lines, assigned, mode):
+    """The run's own tally, as core's `{matched, expected}`: the reads it put on the lines a
+    tag can match, each line to its room, and those lines' rooms (Ruling T5-15)."""
+    matched = 0
+    expected = 0
+    for line in lines:
+        if line["position"] in rfid_positions(lines, mode):
+            units = room(line, mode)
+            matched += min(count(assigned, line["position"]), units)
+            expected += units
+    return {"matched": matched, "expected": expected}
 
 
 def line_input(line):
@@ -1737,13 +1754,14 @@ async def receive_draft(invoice, lines, proposed, number):
         return result(out["outcome"], invoice_id, reason=out["reason"], lines=out["lines"],
                       received=scanned)
     # The confirm is never sent again: a bind that fails is listed (Ruling D8). The confirm's
-    # own lines come first; a read that fails leaves each tag unbound, not the run failed.
+    # own lines come first; with none and a read that fails, no tag can be put on a spool.
     if not stored:
         try:
             got_back = data(await tool("invoice_get", {"invoice_id": invoice_id}))
             stored = got_back.get("lines") or []
-        except Exception:
-            stored = []
+        except Exception as err:
+            return result("confirmed", invoice_id, reason="lines_unread: " + str(err)[:300],
+                          lines=out["lines"], received={"scan": got["scan"], "owed": None})
     received = await tagged(stored, got)
     received["owed"] = owed_list(stored)
     return result("confirmed", invoice_id, lines=out["lines"], received=received)
@@ -1760,14 +1778,18 @@ async def receive_owed(invoice):
     if "end" in got:
         return result("confirmed", invoice_id, reason=got["end"], lines=invoice_lines(stored),
                       received={"owed": owed_list(stored)})
+    scanned = {"owed": owed_list(stored), "scan": got["scan"],
+               "counted": counted(rlines, got["assigned"], "owed")}
+    if not [line for line in rlines if (line.get("receive_units") or 0) > 0]:
+        return result("confirmed", invoice_id, reason="nothing_came",
+                      lines=invoice_lines(stored), received=scanned)
     number = invoice.get("number") or invoice_id
     schema, context = receive_summary(number, rlines, got["assigned"], [], "owed")
     answer = await prompt("Receive the owed units of invoice " + str(number), schema,
                           context=context, people_only=True)
     if not answer.get("confirm"):
         return result("confirmed", invoice_id, reason="not_confirmed",
-                      lines=invoice_lines(stored),
-                      received={"owed": owed_list(stored), "scan": got["scan"]})
+                      lines=invoice_lines(stored), received=scanned)
     done = []
     reason = None
     for line in rlines:
@@ -1787,8 +1809,16 @@ async def receive_owed(invoice):
             break
         done.append(answered)
     received = await tagged(done, got)
-    final = data(await tool("invoice_get", {"invoice_id": invoice_id})).get("lines") or stored
-    received["owed"] = owed_list(final)
+    received["counted"] = scanned["counted"]
+    try:
+        got_back = data(await tool("invoice_get", {"invoice_id": invoice_id}))
+        final = got_back.get("lines") or stored
+        received["owed"] = owed_list(final)
+    except Exception as err:
+        # The receives are made and their tags bound; only what is still owed is not known.
+        final = stored
+        received["owed"] = None
+        reason = reason or "lines_unread: " + str(err)[:300]
     outcome = "received" if done else "confirmed"
     return result(outcome, invoice_id, reason=reason, lines=invoice_lines(final),
                   received=received)
