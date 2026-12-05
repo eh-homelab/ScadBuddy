@@ -89,7 +89,8 @@ def test_activity_kinds_upsert_and_retire_in_one_call(
         == 200
     )
     rows = db.execute(
-        "SELECT key, label, retired_at IS NOT NULL FROM ai_activity_kinds ORDER BY key"
+        "SELECT key, label, retired_at IS NOT NULL FROM ai_activity_kinds"
+        " WHERE key IN ('agent.a', 'agent.b') ORDER BY key"
     ).fetchall()
     assert rows == [("agent.a", "A2", False), ("agent.b", "B", True)]
     # Declared again, a retired kind comes back.

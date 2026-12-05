@@ -243,7 +243,8 @@ export function reset(): void {
   failNext = 0
 }
 
-const problem = (status: number, detail: string) => HttpResponse.json({ status, detail }, { status, headers: { 'Content-Type': 'application/problem+json' } })
+const problem = (status: number, detail: string, reason?: string) =>
+  HttpResponse.json({ status, detail, ...(reason !== undefined && { reason }) }, { status, headers: { 'Content-Type': 'application/problem+json' } })
 const notFound = () => new HttpResponse('404 page not found\n', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
 
 /** A limit as the fleet server takes it: 1 to 200, else a 400; none is its page size, 50. */
@@ -256,7 +257,7 @@ function limitOf(url: URL): number | Response {
 
 const BAD_TARGET = 'the target must be exactly one of all, machine_id or session_id'
 
-/** The continue's target as `continue.go` `readTarget` checks it, or its refusal. */
+/** The continue's target as core's `continue_target.go` `read` checks it, or its refusal. */
 async function targetOf(request: Request): Promise<{ key: string; told: (session: FleetSession) => boolean } | Response> {
   let body: unknown
   try {
@@ -281,11 +282,11 @@ function targetIn(body: Record<string, unknown>): { key: string; told: (session:
   const [name, value] = entries[0]!
   if (name === 'all' && value === true) return { key: 'all', told: () => true }
   if (name === 'machine_id' && typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)) {
-    if (!sessions.some((session) => session.hosts.some((h) => h.machine.id === value))) return problem(404, 'no machine or session has that id')
+    if (!sessions.some((session) => session.hosts.some((h) => h.machine.id === value))) return problem(404, 'no fleet machine has that id', 'unknown-machine')
     return { key: `machine:${value}`, told: (session) => session.hosts.some((h) => h.machine.id === value && !h.stale) }
   }
   if (name === 'session_id' && typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) {
-    if (!sessions.some((session) => session.session_id === value)) return problem(404, 'no machine or session has that id')
+    if (!sessions.some((session) => session.session_id === value)) return problem(404, 'no fleet session has that id', 'unknown-session')
     return { key: `session:${value}`, told: (session) => session.session_id === value }
   }
   return problem(422, BAD_TARGET)

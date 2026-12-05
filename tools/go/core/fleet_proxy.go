@@ -18,17 +18,18 @@ import (
 )
 
 // fleetProxyVariable names the fleet server's URL. Set, core serves the Fleet page's
-// `/fleet/api/sessions`, `/fleet/api/rotations`, `/fleet/api/continue`, `/fleet/api/channels`
-// and `/fleet/api/messages` itself, for a caller
+// `GET /fleet/api/sessions`, `/fleet/api/rotations`, `/fleet/api/channels` and
+// `/fleet/api/messages` itself, for a caller
 // of the class "person" (fleetProxy), by forwarding each to the fleet server's `/api/…` route. The page then
 // works on every host that reaches core, not only on the LAN host whose route goes to the fleet
-// server directly (eh-homelab/clusters#4657). Every such person sees and may continue every
-// machine's sessions, as the LAN may (the owner's decision of 2026-12-01). Unset, core serves
-// none of them.
+// server directly (eh-homelab/clusters#4657). Every such person sees every machine's sessions,
+// as the LAN may (the owner's decision of 2026-12-01). Unset, core serves none of them. Core
+// does not forward the fleet server's `POST /api/continue`, which records no person: the page
+// sends core's own `POST /api/v1/fleet/continue` (internal/fleet ContinuePublic), which records
+// who sent it.
 const fleetProxyVariable = "SCADBUDDY_CORE_FLEET_URL"
 
-// fleetProxyBodyMax bounds a continue's body: the fleet server takes a target and a time, and
-// no text.
+// fleetProxyBodyMax bounds a forwarded request's body: the reads take none.
 const fleetProxyBodyMax = 64 * 1024
 
 // fleetProxy is the Fleet page's routes, forwarded to the fleet server at raw (an http:// or
@@ -85,8 +86,8 @@ func fleetProxy(raw string, tel *telemetry.Telemetry) ([]auth.Public, error) {
 			httpx.WriteProblem(w, r, auth.NotAPersonRefusal())
 			return
 		}
-		// The fleet's continue changes what sessions do: a request from another site's page,
-		// which cannot send this header without a preflight, is refused here too.
+		// A request from another site's page, which cannot send this header without a
+		// preflight, is refused here too.
 		if r.Header.Get(auth.RequestHeader) != "1" {
 			httpx.WriteProblem(w, r, httpx.WithReason(http.StatusForbidden, "a signed-in request from the page carries "+auth.RequestHeader+": 1", "no_request_header"))
 			return
@@ -114,7 +115,6 @@ func fleetProxy(raw string, tel *telemetry.Telemetry) ([]auth.Public, error) {
 	return []auth.Public{
 		person("GET", "/fleet/api/sessions"),
 		person("GET", "/fleet/api/rotations"),
-		person("POST", "/fleet/api/continue"),
 		person("GET", "/fleet/api/channels"),
 		person("GET", "/fleet/api/messages"),
 	}, nil

@@ -255,9 +255,11 @@ webhook's signature check, the server has no auth of its own. Anything on the LA
 internet reaches it directly only at `/github/webhook`, through the SSO host's one public Exact route
 (eh-homelab/clusters#4432). With core's `SCADBUDDY_CORE_FLEET_URL` set, every person signed in
 themselves to ScadBuddy, on any host, also reaches `/api/sessions`, `/api/rotations`,
-`/api/continue`, `/api/channels` and `/api/messages` through core
-("Deploying"): every machine's sessions and rotations, and a continue
-of any of them, as anything on the LAN may (the owner's decision of 2026-12-01). Core does not
+`/api/channels` and `/api/messages` through core
+("Deploying"): every machine's sessions and rotations, as anything on the LAN may (the owner's
+decision of 2026-12-01). Core does not forward `/api/continue`, which records no person; such a
+person continues through core's own `POST /api/v1/fleet/continue`, which records them as the
+sender. Core does not
 scope these to the person's own machines, as it scopes its rescan and forget routes. Unset, these
 routes are reached on the LAN only. They have `/mcp`'s auth: no secret, token or email,
 and a continue carries no text (a person's own text goes through core's `POST
@@ -334,7 +336,7 @@ build that published a fleet image, and keeps it otherwise. Before a deploy, the
   The hostname's DNS record is DNS-only, so `/mcp` is never on the internet.
   `/api/sessions`, `/api/rotations` and `/api/continue` have no route on that hostname yet (#8693).
   On any other host, core forwards the Fleet page's `/fleet/api/sessions`, `/fleet/api/rotations`,
-  `/fleet/api/continue`, `/fleet/api/channels` and `/fleet/api/messages` here for a person signed in themselves when its
+  `/fleet/api/channels` and `/fleet/api/messages` here for a person signed in themselves when its
   `SCADBUDDY_CORE_FLEET_URL` names this server (core's README); the NetworkPolicy already admits
   ScadBuddy's pods.
 - A NetworkPolicy that admits, on 8080, ScadBuddy's pods and that Gateway's proxy pods (apart

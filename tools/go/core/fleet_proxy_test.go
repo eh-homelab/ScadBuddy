@@ -31,12 +31,6 @@ func fakeFleet(t *testing.T) (*httptest.Server, *fleetSeen) {
 		seen.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Set-Cookie", "fleet=1")
-		if r.URL.Path == "/root/api/continue" {
-			w.Header().Set("Retry-After", "42")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(`{"detail":"too soon","retry_at":"2026-12-01T00:00:00Z"}`))
-			return
-		}
 		_, _ = w.Write([]byte(`{"path":"` + r.URL.Path + `"}`))
 	}))
 	t.Cleanup(server.Close)
@@ -54,7 +48,7 @@ func newFleetProxyAPI(t *testing.T, fleetURL string) (*api, string) {
 	return a, l.person(alice)
 }
 
-func TestAPersonReadsAndContinuesTheFleetThroughCore(t *testing.T) {
+func TestAPersonReadsTheFleetThroughCore(t *testing.T) {
 	fleet, seen := fakeFleet(t)
 	a, cookie := newFleetProxyAPI(t, fleet.URL+"/root/")
 
@@ -62,8 +56,6 @@ func TestAPersonReadsAndContinuesTheFleetThroughCore(t *testing.T) {
 	expect(t, []any{got.status, got.body["path"]}, []any{200, "/root/api/sessions"})
 	got = a.do("GET", "/fleet/api/rotations?limit=20&after=r1", "", personCookie(cookie))
 	expect(t, []any{got.status, got.body["path"]}, []any{200, "/root/api/rotations"})
-	got = a.do("POST", "/fleet/api/continue", `{"all":true}`, personCookie(cookie))
-	expect(t, []any{got.status, got.body["detail"], got.header.Get("Retry-After")}, []any{429, "too soon", "42"})
 	if got.header.Get("Set-Cookie") != "" {
 		t.Errorf("the fleet server's cookie reached the page: %q", got.header.Get("Set-Cookie"))
 	}
@@ -75,9 +67,9 @@ func TestAPersonReadsAndContinuesTheFleetThroughCore(t *testing.T) {
 
 	seen.mu.Lock()
 	defer seen.mu.Unlock()
-	expect(t, len(seen.reqs), 5)
-	expect(t, []any{seen.reqs[0].URL.RawQuery, seen.reqs[1].URL.RawQuery, seen.body[2], seen.reqs[4].URL.RawQuery},
-		[]any{"limit=5", "limit=20&after=r1", `{"all":true}`, "channel=eh-homelab%2Fscadbuddy%231&before=9&limit=20"})
+	expect(t, len(seen.reqs), 4)
+	expect(t, []any{seen.reqs[0].URL.RawQuery, seen.reqs[1].URL.RawQuery, seen.reqs[3].URL.RawQuery},
+		[]any{"limit=5", "limit=20&after=r1", "channel=eh-homelab%2Fscadbuddy%231&before=9&limit=20"})
 	for _, r := range seen.reqs {
 		for _, h := range []string{"Cookie", "Authorization", "X-ScadBuddy-Request", "Origin", "Referer"} {
 			if v := r.Header.Get(h); v != "" {
@@ -100,7 +92,7 @@ func TestOnlyAPersonSignedInThemselvesReachesTheFleetThroughCore(t *testing.T) {
 			r.Header.Set("Cookie", cookie)
 		},
 	} {
-		for _, call := range [][3]string{{"GET", "/fleet/api/sessions", ""}, {"GET", "/fleet/api/rotations", ""}, {"POST", "/fleet/api/continue", `{"all":true}`},
+		for _, call := range [][3]string{{"GET", "/fleet/api/sessions", ""}, {"GET", "/fleet/api/rotations", ""},
 			{"GET", "/fleet/api/channels", ""}, {"GET", "/fleet/api/messages?channel=ops", ""}} {
 			got := a.do(call[0], call[1], call[2], with)
 			if got.status != 401 && got.status != 403 {
@@ -149,6 +141,18 @@ func TestTheGateAndTheForwardRefuseAWriteTokenAlike(t *testing.T) {
 	}
 }
 
+// The fleet server's continue records no person, so core does not forward a person's: the page
+// sends core's own POST /api/v1/fleet/continue, which records who sent it. The path goes on to
+// Python, which the test's upstream answers 418.
+func TestCoreDoesNotForwardAPersonsContinueToTheFleet(t *testing.T) {
+	fleet, seen := fakeFleet(t)
+	a, cookie := newFleetProxyAPI(t, fleet.URL)
+	expect(t, a.do("POST", "/fleet/api/continue", `{"all":true}`, personCookie(cookie)).status, http.StatusTeapot)
+	seen.mu.Lock()
+	defer seen.mu.Unlock()
+	expect(t, len(seen.reqs), 0)
+}
+
 func TestWithoutTheFleetURLCoreServesNoFleetRoute(t *testing.T) {
 	a := newAPIWith(t, "", "", nil)
 	cookie := (&logins{api: a}).person(alice)
@@ -179,8 +183,8 @@ func TestAFleetThatDoesNotAnswerIsAJSON502(t *testing.T) {
 func TestAFleetBodyOverTheLimitIs413AndReachesNothing(t *testing.T) {
 	fleet, seen := fakeFleet(t)
 	a, cookie := newFleetProxyAPI(t, fleet.URL)
-	big := `{"all":true,"pad":"` + strings.Repeat("x", fleetProxyBodyMax) + `"}`
-	expect(t, a.do("POST", "/fleet/api/continue", big, personCookie(cookie)).status, http.StatusRequestEntityTooLarge)
+	big := `{"pad":"` + strings.Repeat("x", fleetProxyBodyMax) + `"}`
+	expect(t, a.do("GET", "/fleet/api/sessions", big, personCookie(cookie)).status, http.StatusRequestEntityTooLarge)
 	seen.mu.Lock()
 	defer seen.mu.Unlock()
 	expect(t, len(seen.reqs), 0)

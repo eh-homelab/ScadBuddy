@@ -50,12 +50,14 @@ sessions last seen at or after it are told), never text. The Fleet page sends it
 core's `POST /api/v1/fleet/continue` instead, as the signed-in person: it may carry the person's
 own `text` (the dialog fills it with that default, and the time with an hour ago). Each continue,
 from either route, is an `ai_operations` row of kind `fleet_continue`, so Activity shows who sent
-what to which target and how many were told. Core allows each
+it to which target, whether the text was the default or the person's own (the text itself stays
+only in the told messages), and how many were told. A row its run leaves open is closed failed
+once the run's timeout has passed (`continue_target.go` `CloseStaleContinues`). Core allows each
 target once a minute (429 `continue-too-soon` with `retry_at` otherwise; a continue that told
 no session does not count). It calls core's
 `POST …/fleet/continue` with the same credential, which starts one Temporal workflow per target
 and answers at once with how many sessions it tells (#9633; `tools/go/core/README.md`, area `fleet`). The
-Fleet page (`frontend/src/pages/FleetPage.tsx`, #7994) sends the fleet server's `POST /api/continue` after a confirmation. After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
+Fleet page (`frontend/src/pages/FleetPage.tsx`, #7994) sends core's `POST /api/v1/fleet/continue` after a confirmation; core does not forward a person's `POST /fleet/api/continue` to the fleet server. After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
 
 ## How it works
 
@@ -235,7 +237,10 @@ token that registered it, and each row names exactly one of the two) and `servic
 - `tools/go/core/fleet_continue_test.go`: a machine's continue, and a PUT that cannot undo a
   told session (not to `pending`, not to `unreachable`).
 - `tools/go/core/fleet_continue_person_test.go`: a person's continue: each target tells only
-  live sessions with a fleet agent, once a minute per target, and the body takes a target only.
+  live sessions with a fleet agent, once a minute per target, and the body takes a target only;
+  each continue's record, its own text left out, and the sweep of records a run left open.
+- `tools/go/core/fleet_proxy_test.go`: core forwards the Fleet page's reads, and not a person's
+  `POST /fleet/api/continue`.
 - `backend/tests/api/test_crud_fleet_changes.py`: the change stream.
 
 ## Limits and known issues

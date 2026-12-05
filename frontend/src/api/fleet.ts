@@ -226,6 +226,9 @@ export interface ContinueStarted {
  */
 export const CONTINUE_PATH = '/api/v1/fleet/continue'
 
+/** The reasons of core's continue 404 (`continue_target.go` `read`): a target it does not know. */
+const UNKNOWN_TARGET_REASONS = new Set(['unknown-machine', 'unknown-session'])
+
 /** How long a continue may take to answer before the page gives up: core answers at once (#9633). */
 export const CONTINUE_TIMEOUT_MS = 20_000
 
@@ -244,8 +247,9 @@ export class FleetContinueTimeoutError extends Error {
  * person, and answers at once with how many it tells; the request carries the target,
  * `seen_since` and `text` only. `sessions` 0 is an answer: no session of the target was live.
  * The refusals are {@link FleetContinueTooSoonError} (once a minute per target),
- * {@link FleetUnknownTargetError} (core's JSON 404), and {@link FleetAbsentError} where the host does not route
- * the path, as for the reads; no answer in {@link CONTINUE_TIMEOUT_MS} is a
+ * {@link FleetUnknownTargetError} (core's JSON 404 `unknown-machine` or `unknown-session`), and
+ * {@link FleetAbsentError} where the host does not route the path, as for the reads, or core
+ * serves no area `fleet` (any other 404); no answer in {@link CONTINUE_TIMEOUT_MS} is a
  * {@link FleetContinueTimeoutError}; anything else is a {@link FleetReadError}.
  */
 export async function continueFleet(target: ContinueTarget, { seenSince, text, signal }: ContinueOptions = {}): Promise<ContinueStarted> {
@@ -269,7 +273,13 @@ export async function continueFleet(target: ContinueTarget, { seenSince, text, s
     const after = Number(response.headers.get('Retry-After'))
     throw new FleetContinueTooSoonError(new Date(Number.isFinite(at) ? at : Date.now() + (Number.isFinite(after) && after > 0 ? after : 60) * 1000))
   }
-  if (response.status === 404) throw new FleetUnknownTargetError(field(body, 'detail') ?? 'no machine or session has that id')
+  if (response.status === 404) {
+    // Core's 404 names the target's reason. Any other JSON 404 is Python's: core serves no
+    // area `fleet`, so the route is absent.
+    const reason = field(body, 'reason')
+    if (reason === undefined || !UNKNOWN_TARGET_REASONS.has(reason)) throw new FleetAbsentError()
+    throw new FleetUnknownTargetError(field(body, 'detail') ?? 'no machine or session has that id')
+  }
   if (!response.ok) throw new FleetReadError(response.status, field(body, 'detail') ?? `HTTP ${response.status}`)
   const record = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {}
   return {
