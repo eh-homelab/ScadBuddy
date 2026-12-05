@@ -1,9 +1,10 @@
 /**
  * #7994 — the fleet server's views (`tools/go/fleetchat` `registry.go`
- * `NewSessionsHandler` and `rotations.go` `NewRotationsHandler`), its continue
- * (`continue.go` `NewContinueHandler`) and its chat reads (`chat.go`). The fleet server is not
+ * `NewSessionsHandler` and `rotations.go` `NewRotationsHandler`) and its chat reads
+ * (`chat.go`), and core's continue ({@link continueFleet}). The fleet server is not
  * the API, so `schema.d.ts` has no types for them: the types below follow its JSON. The
- * browser reaches them on its own origin under `/fleet/api/`. The LAN host routes that path
+ * browser reaches the fleet server's views and reads on its own origin under `/fleet/api/`,
+ * and core's continue at {@link CONTINUE_PATH}. The LAN host routes that path
  * to the fleet server (eh-homelab/clusters#4657); any other host serves it only when core has
  * `SCADBUDDY_CORE_FLEET_URL` set (`tools/go/core/fleet_proxy.go`), which forwards it for a
  * caller of the class `person` (a person signed in themselves, or one the setting
@@ -219,6 +220,12 @@ export interface ContinueStarted {
   sessions: number
 }
 
+/**
+ * Core's person route for a continue: core knows who is signed in, so it takes the person's own
+ * text and records the continue, with who sent it, in Activity.
+ */
+export const CONTINUE_PATH = '/api/v1/fleet/continue'
+
 /** How long a continue may take to answer before the page gives up: core answers at once (#9633). */
 export const CONTINUE_TIMEOUT_MS = 20_000
 
@@ -231,17 +238,19 @@ export class FleetContinueTimeoutError extends Error {
 }
 
 /**
- * `POST /api/continue`: the fleet starts telling the target's live sessions its fixed continue
- * message (or `text`), and answers at once with how many it tells; the request carries the
- * target, `seen_since` and `text` only. `sessions` 0 is an answer: no session of the target was live. The refusals are
- * {@link FleetContinueTooSoonError} (once a minute per target), {@link FleetUnknownTargetError}
- * (a 404 the fleet server answers), and {@link FleetAbsentError} where the host does not route
+ * Core's `POST /api/v1/fleet/continue` ({@link CONTINUE_PATH}, `tools/go/core/internal/fleet/
+ * continue_target.go` `ContinuePublic`): core starts telling the target's live sessions its
+ * default continue message (or `text`), records the continue in Activity with the signed-in
+ * person, and answers at once with how many it tells; the request carries the target,
+ * `seen_since` and `text` only. `sessions` 0 is an answer: no session of the target was live.
+ * The refusals are {@link FleetContinueTooSoonError} (once a minute per target),
+ * {@link FleetUnknownTargetError} (core's JSON 404), and {@link FleetAbsentError} where the host does not route
  * the path, as for the reads; no answer in {@link CONTINUE_TIMEOUT_MS} is a
  * {@link FleetContinueTimeoutError}; anything else is a {@link FleetReadError}.
  */
 export async function continueFleet(target: ContinueTarget, { seenSince, text, signal }: ContinueOptions = {}): Promise<ContinueStarted> {
   const timeout = AbortSignal.timeout(CONTINUE_TIMEOUT_MS)
-  const response = await fetch('/fleet/api/continue', {
+  const response = await fetch(CONTINUE_PATH, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', [REQUEST_HEADER]: '1' },
     body: JSON.stringify({ ...target, ...(seenSince && { seen_since: seenSince.toISOString() }), ...(text !== undefined && { text }) }),
@@ -251,7 +260,7 @@ export async function continueFleet(target: ContinueTarget, { seenSince, text, s
     if (timeout.aborted && !signal?.aborted) throw new FleetContinueTimeoutError()
     throw cause
   })
-  // The fleet server's own refusals are JSON; a host without the route answers anything else.
+  // Core's refusals are JSON; a host without the route answers anything else.
   if (response.type === 'opaqueredirect' || ((response.ok || response.status === 404 || response.status === 405) && !isJson(response))) throw new FleetAbsentError()
   if (!isJson(response)) throw new FleetReadError(response.status, `HTTP ${response.status}`)
   const body: unknown = await response.json()

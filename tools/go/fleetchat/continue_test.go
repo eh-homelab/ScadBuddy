@@ -52,7 +52,6 @@ func TestContinueHandler(t *testing.T) {
 		`{"session_id":"` + sidA + `"}`:    {SessionID: sidA},
 		`{"all":true,"seen_since":"2026-12-01T10:00:00Z"}`: {All: true,
 			SeenSince: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)},
-		`{"session_id":"` + sidA + `","text":"Pull main, then go on."}`: {SessionID: sidA, Text: "Pull main, then go on."},
 	} {
 		res, got := post(t, srv.URL, body)
 		if res.StatusCode != 200 || res.Header.Get("Cache-Control") != "no-store" {
@@ -70,9 +69,7 @@ func TestContinueHandler(t *testing.T) {
 	seen := len(c.targets)
 
 	for name, body := range map[string]string{
-		"blank text":  `{"all":true,"text":"  "}`,
-		"long text":   `{"all":true,"text":"` + strings.Repeat("é", ContinueTextMax+1) + `"}`,
-		"text alone":  `{"text":"go on"}`,
+		"text":        `{"all":true,"text":"free text"}`,
 		"sender":      `{"session_id":"` + sidA + `","sender":"github"}`,
 		"two targets": `{"all":true,"session_id":"` + sidA + `"}`,
 		"none":        `{}`,

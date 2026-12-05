@@ -27,8 +27,8 @@ import (
 // none of them.
 const fleetProxyVariable = "SCADBUDDY_CORE_FLEET_URL"
 
-// fleetProxyBodyMax bounds a continue's body: a target, a time and a text of at most
-// fleet.ContinueTextMax characters.
+// fleetProxyBodyMax bounds a continue's body: the fleet server takes a target and a time, and
+// no text.
 const fleetProxyBodyMax = 64 * 1024
 
 // fleetProxy is the Fleet page's routes, forwarded to the fleet server at raw (an http:// or
