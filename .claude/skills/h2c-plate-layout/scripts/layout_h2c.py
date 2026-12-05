@@ -18,7 +18,12 @@ import zipfile
 
 BED = (330.0, 320.0)
 USABLE_X = (25.0, 325.0)        # both nozzles reach it
-CLEAR, EDGE = 5.0, 2.0
+CLEAR = 5.0
+# How far past its brim the slicer may still draw the tower: half a tower line at the
+# widest (0.8 mm) nozzle, WipeTower::Width_To_Nozzle_Ratio 1.25. The brim must stay that
+# far inside the reach (backend/scadbuddy/render/plate.py BRIM_OVERRUN and tower_reaches,
+# the test the send judges a tower by, #9441).
+BRIM_OVERRUN = 1.25 * 0.8 / 2
 # The tower's side: Bambu Studio's estimate before a slice (Print::wipe_tower_data,
 # src/libslic3r/Print.cpp L3243-3311 at v02.08.02.61; backend/scadbuddy/render/plate.py
 # tower_footprint, #6735). A rib-wall square: sqrt(volume / 0.2 mm x 1.5) + 8 / sqrt(2),
@@ -174,8 +179,8 @@ def report(settings, objects, items, no_sparse: bool) -> bool:
         return ok
     brim = tower_brim(g[5] - g[2])
     print(f"tower: x {t[0]:.0f}..{t[2]:.0f} y {t[1]:.0f}..{t[3]:.0f} (+{brim:.1f} brim)")
-    if t[0] - brim < USABLE_X[0] + EDGE or t[2] + brim > USABLE_X[1] - EDGE or t[1] - brim < EDGE or t[3] + brim > BED[1] - EDGE:
-        print("FAIL tower outside the dual-nozzle area (with brim and edge margin)"); ok = False
+    if t[0] - brim < USABLE_X[0] + BRIM_OVERRUN or t[2] + brim > USABLE_X[1] - BRIM_OVERRUN or t[1] - brim < BRIM_OVERRUN or t[3] + brim > BED[1] - BRIM_OVERRUN:
+        print(f"FAIL tower outside the dual-nozzle area (its brim less than {BRIM_OVERRUN} mm inside it)"); ok = False
     if overlaps(t, (WRAP_X[0], WRAP_Y[0], WRAP_X[1], WRAP_Y[1])):
         print("FAIL tower inside the wrapping exclusion area"); ok = False
     gxy = (g[0], g[1], g[3], g[4])

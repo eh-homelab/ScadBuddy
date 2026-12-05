@@ -818,7 +818,7 @@ def test_model_files_past_what_the_triangle_budget_allows_are_refused(
 def test_a_text_stl_past_what_its_triangles_could_take_is_refused() -> None:
     text = io.BytesIO(b"solid big\n" + b" " * 2000 + b"\nendsolid big\n")
     check_stl(text, ReadBudget(max_triangles=10))  # 5,120 bytes allowed
-    with pytest.raises(OverBudgetError, match="is a text STL of 2,"):
+    with pytest.raises(OverBudgetError, match=r"^the text STL is 2,"):
         check_stl(text, ReadBudget(max_triangles=3))
     assert text.tell() == 0
 

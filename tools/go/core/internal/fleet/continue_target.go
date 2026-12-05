@@ -65,7 +65,9 @@ type ContinueInput struct {
 }
 
 // ContinueRunning says that target's continue runs: it was continued less than
-// continueTargetEvery ago. RetryAt is its run's start plus continueTargetEvery.
+// continueTargetEvery ago. RetryAt is its run's start plus continueTargetEvery, or the time of
+// the answer when that is later (a run held open past the minute by its activity's tries, or a
+// run that closed again before the second describe).
 type ContinueRunning struct{ RetryAt time.Time }
 
 func (e *ContinueRunning) Error() string { return "this target was continued less than a minute ago" }
@@ -80,22 +82,38 @@ type ContinueStarter interface {
 type TemporalContinues struct {
 	Client client.Client
 	Queue  string
+	// now is the clock of a refusal's RetryAt; nil is time.Now.
+	now func() time.Time
 }
 
 // Start starts target's workflow. The id conflict policy is FAIL, so a start while a run is
 // open is refused; the reuse policy is ALLOW_DUPLICATE, so a start after it closed runs again.
 func (s TemporalContinues) Start(ctx context.Context, in ContinueInput) (string, error) {
 	id := ContinueWorkflowID(in.Target)
-	_, err := s.Client.ExecuteWorkflow(ctx, startOptions(id, s.Queue), ContinueWorkflow, in)
-	var started *serviceerror.WorkflowExecutionAlreadyStarted
-	if !errors.As(err, &started) {
-		return id, err
+	for retried := false; ; retried = true {
+		_, err := s.Client.ExecuteWorkflow(ctx, startOptions(id, s.Queue), ContinueWorkflow, in)
+		var started *serviceerror.WorkflowExecutionAlreadyStarted
+		if !errors.As(err, &started) {
+			return id, err
+		}
+		// The run that refused the start may close before the describe, or the describe may
+		// fail: the start is then tried once more before the answer.
+		d, err := s.Client.DescribeWorkflowExecution(ctx, id, "")
+		info := d.GetWorkflowExecutionInfo()
+		if err == nil && info.GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING || retried {
+			if err != nil {
+				return "", err
+			}
+			at, now := info.GetStartTime().AsTime().Add(continueTargetEvery), time.Now()
+			if s.now != nil {
+				now = s.now()
+			}
+			if at.Before(now) {
+				at = now
+			}
+			return "", &ContinueRunning{RetryAt: at}
+		}
 	}
-	d, err := s.Client.DescribeWorkflowExecution(ctx, id, "")
-	if err != nil {
-		return "", err
-	}
-	return "", &ContinueRunning{RetryAt: d.GetWorkflowExecutionInfo().GetStartTime().AsTime().Add(continueTargetEvery)}
 }
 
 func startOptions(id, queue string) client.StartWorkflowOptions {

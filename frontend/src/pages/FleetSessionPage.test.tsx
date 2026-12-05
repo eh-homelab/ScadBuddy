@@ -1,12 +1,12 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { resetRealtime } from '../lib/realtime'
-import { FLEET_SESSION_ID, appendFleetSessionEvents, setPendingChunks } from '../mocks/features/fleetSession'
+import { FLEET_SESSION_ID, addFleetSessionEdit, appendFleetSessionEvents, growFleetSessionFile, setPendingChunks } from '../mocks/features/fleetSession'
 import { notAPerson, putInTmux, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
-import { FleetSessionPage } from './FleetSessionPage'
+import { FleetSessionPage, TOUCHES_RECOUNT_MS } from './FleetSessionPage'
 
 afterEach(() => resetRealtime())
 
@@ -78,13 +78,53 @@ it('lists what the session touched, the references it named and where it ran, an
   expect(screen.getByLabelText('On newoldboy')).toHaveTextContent('feat/9414-fleet-session-page')
 })
 
+/**
+ * The page on a fake clock for its timeouts, so a test moves past `TOUCHES_RECOUNT_MS` itself
+ * (`recountUntil`) and never waits it out. The clock also moves with real time
+ * (`shouldAdvanceTime`), because Testing Library's waits and user-event's delays run on it too;
+ * a recount that real time fires first leads to the same answer.
+ */
+function openOnFakeClock() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  return renderPage(<FleetSessionPage />, {
+    route: `/fleet/sessions/${FLEET_SESSION_ID}`,
+    path: '/fleet/sessions/:id',
+    userEventOptions: {
+      advanceTimers: (ms) => {
+        vi.advanceTimersByTime(ms)
+      },
+    },
+  })
+}
+
+/**
+ * Moves the fake clock past `TOUCHES_RECOUNT_MS`, again and again, until `check` passes: each move
+ * fires the recount the page set after its last answer. `vi.waitFor` waits on real timers, and its
+ * tries stay under the realtime client's idle close (`IDLE_MS`), so no reconnect reads for the page.
+ */
+const recountUntil = (check: () => void) =>
+  vi.waitFor(
+    async () => {
+      await act(() => vi.advanceTimersByTimeAsync(TOUCHES_RECOUNT_MS))
+      check()
+    },
+    { timeout: 5_000, interval: 200 },
+  )
+
+const touchedRows = () => within(screen.getByRole('list', { name: 'Touched files' })).getAllByRole('listitem')
+
 it('reads the touches again while core still counts the stored chunks', async () => {
   setPendingChunks(3)
-  const { user } = open()
+  const { user } = openOnFakeClock()
   await user.click(await screen.findByRole('tab', { name: 'Touched' }))
   expect(await screen.findByText(/Still counting/)).toBeInTheDocument()
-  await waitFor(() => expect(within(screen.getByRole('list', { name: 'Touched files' })).getAllByRole('listitem')).toHaveLength(3), { timeout: 6000 })
-  expect(screen.queryByText(/Still counting/)).not.toBeInTheDocument()
+  await recountUntil(() => {
+    expect(touchedRows()).toHaveLength(3)
+    expect(screen.queryByText(/Still counting/)).not.toBeInTheDocument()
+  })
 })
 
 it('lists the side files and shows a text file as text and a picture as a picture', async () => {
@@ -198,4 +238,69 @@ it('says the send settings could not be read when the tmux read fails with a net
 it('says the session is not found when it is not the reader’s', async () => {
   open('00000000-0000-4000-8000-000000000000')
   expect(await screen.findByRole('heading', { name: 'Session not found' })).toBeInTheDocument()
+})
+
+it('reads a shown text file again when the session writes more of it (#9451)', async () => {
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Files' }))
+  const files = await screen.findByRole('list', { name: 'Session files' })
+  await user.click(within(files).getByRole('button', { name: /tasks\/b1\.output/ }))
+  const text = await screen.findByLabelText('The text of tasks/b1.output')
+  expect(text).toHaveTextContent('ok github.com/eh-homelab/ScadBuddy/tools/go/core')
+  growFleetSessionFile('tasks/b1.output', 'PASS\n')
+  await waitFor(() => expect(screen.getByLabelText('The text of tasks/b1.output')).toHaveTextContent('PASS'))
+})
+
+it('reads an open row’s changes again when the session edits the file again (#9451)', async () => {
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Touched' }))
+  const touched = await screen.findByRole('list', { name: 'Touched files' })
+  await user.click(within(touched).getByRole('button', { name: 'Show the changes to /repo/a.go' }))
+  const row = within(touched).getByText('/repo/a.go').closest('li')!
+  expect(await within(row).findAllByLabelText('Changes to /repo/a.go')).toHaveLength(1)
+  addFleetSessionEdit({
+    path: '/repo/a.go',
+    tool: 'Edit',
+    old: 'const x = 1\n',
+    new: 'const x = 2\n',
+    at: new Date(Date.UTC(2026, 10, 29, 23, 42, 0)).toISOString(),
+    source: 'transcript.jsonl',
+    cursor: '0:13',
+    tool_use_id: 'toolu_edit_2',
+  })
+  await waitFor(() => expect(within(row).getAllByLabelText('Changes to /repo/a.go')).toHaveLength(2))
+  expect(row).toHaveTextContent('Edit 2')
+})
+
+it('reads the touches again after a failed re-read while core still counts (#9451)', async () => {
+  // The first read and the subscription's resync answer chunks still to count; the third read, the
+  // recount's, fails; only a recount set by that failure reads the full list.
+  setPendingChunks(2)
+  let reads = 0
+  server.use(
+    http.get('/api/v1/fleet/sessions/:sessionId/touches', () => {
+      reads += 1
+      return reads === 3 ? HttpResponse.json({ status: 503, detail: 'busy' }, { status: 503, headers: { 'Content-Type': 'application/problem+json' } }) : undefined
+    }),
+  )
+  const { user } = openOnFakeClock()
+  await user.click(await screen.findByRole('tab', { name: 'Touched' }))
+  expect(await screen.findByText(/Still counting/)).toBeInTheDocument()
+  await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(2))
+  await recountUntil(() => expect(touchedRows()).toHaveLength(3))
+  expect(reads).toBeGreaterThanOrEqual(4)
+})
+
+it('keeps the Messages tab’s state while another tab is shown (#9451)', async () => {
+  const { user } = open()
+  const list = await messages()
+  const agent = call(await waitFor(() => list), 'Agent')
+  await user.click(within(agent).getByText('Explore the code'))
+  await user.click(within(agent).getByRole('button', { name: 'Show the subagent’s messages' }))
+  await within(agent).findByRole('list', { name: 'Subagent messages' })
+
+  await user.click(screen.getByRole('tab', { name: 'Touched' }))
+  await screen.findByRole('list', { name: 'Touched files' })
+  await user.click(screen.getByRole('tab', { name: 'Messages' }))
+  expect(within(agent).getByRole('list', { name: 'Subagent messages' })).toBeVisible()
 })

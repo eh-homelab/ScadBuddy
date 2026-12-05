@@ -737,8 +737,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   send the
   key, re-send it after an answer that never arrived, and follow a 202.
   A change to how a result's 3MF is written that makes a cached one wrong raises
-  `render/job_models.py` `PLATE_WRITER` (#9663): `piece_key` takes it (behind
-  `workflows/ctx.py` `PLATE_WRITER_PATCH`), and `reuse_done` skips a job an older one wrote.
+  `render/job_models.py` `PLATE_WRITER` (#9663): `piece_key` takes it, and `reuse_done`
+  skips a job an older one wrote. Raising it also adds a new patch id for it to
+  `workflows/models.py` `PLATE_WRITER_PATCHES` and keeps the older entries: a run recorded
+  at an older writer replays with that writer's piece key (`workflows/ctx.py`
+  `piece_writer`), and `PieceRequest` takes only those writers' keys
+  (`tests/test_workflow_models.py` checks that the newest entry is `PLATE_WRITER`).
   `render_key` coalesces identical *jobs*; `piece_key` dedupes identical *openscad
   renders* across jobs. Never swap them. A third key, `geometry_key`
   (`render/geometry_cache.py`, the `piece_geometry` table), is a mesh model's only: its
@@ -991,8 +995,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   recorded stopped (`end_gone_sequences`) by the run-holds sweep (`RUN_HOLDS_SWEEP`, on the
   prune Schedule, so within `PRUNE_INTERVAL`, 300 s, sweeps off too), by the native-copies
   sweep, or at once by a control sent to it. A queued run's `queued_for_print` is read
-  from the printer's live state (`printers/progress.py` `printing_now`: the card's `state`,
-  or a fresh report), so its text turns to the plate once the print it waited for ends. `components/print/LanRunControls.tsx` shows the controls from
+  from the printer's live state (`printers/progress.py` `printing_now` over its stored LAN
+  report within `MAX_AGE`, `api/printing.py` `_report_state`, which the plate clear's
+  refusal reads too), so its text turns to the plate once the print it waited for ends. `components/print/LanRunControls.tsx` shows the controls from
   `PrintProgress.lan_run` and `PrinterNow.lan_run`; the agent's are `stop_print_run` and
   `confirm_plate_clear`.
 - `backend/scadbuddy/filament/` — the filament data model (#6261, epic #6260, spec
@@ -1083,8 +1088,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   tile, with `spool_id`, `kind`, `source` and a cursor. The price book (the `filaments` rows
   that `orders/pricebook.py` prices) is edited on Filament → Types (`components/orders/FilamentsEditor.tsx`),
   not in Settings. Core's `price_book` subscriber (`tools/go/core/internal/pricebook`, #9301)
-  keeps it current: a `spool.changed`, `spool_type.changed` or `settings.changed` event
-  past its cursor runs the `library` activity `price_book_import` once per batch, while
+  keeps it current: a `spool.changed`, `spool_type.changed` or `price_settings.changed`
+  event (the last published by a trigger on `settings` for a write of a price setting, in
+  the writer's transaction, #9433), or a `settings.changed` event of section `connection`
+  (or of no section), past its cursor runs the `library` activity `price_book_import` once per batch, while
   the setting `price_book_auto_update` is on. Go's `inventory.Cost` (`internal/costing`)
   gives each group's cost, and each priced type identity's (a type query), by
   `price_book_spool_cost`. A row whose `cost_source` is `manual` keeps its cost (the
@@ -3266,7 +3273,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the link's item, kind `material` or `other`, source `purchase:<source id>`, or with
   `invoice_line_id` no entry, the source naming the line link's `invoice_line:<line id>`
   entry (`invoice_line_not_linked`, `invoice_line_taken`); a `purchase` charge of the
-  same amount labelled `purchase_label`; the source `recorded` with both ids; `_rehandle` and `_retax`; the audit row `purchase.recorded`;
+  entry's amount (with `invoice_line_id`, `amount_minor` when given) labelled `purchase_label`; the source `recorded` with both ids; `_rehandle` and `_retax`; the audit row `purchase.recorded`;
   a second record of a recorded link with the same amount and cost kind writes nothing,
   one that differs is `purchase_recorded`), `update_purchase` (the entry and
   the charge together, or only the charge for an invoice line purchase,

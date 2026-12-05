@@ -97,6 +97,23 @@ async function confirm(page: Page) {
   await expect(page.getByLabel('Description, line 1')).toHaveCount(0)
 }
 
+/**
+ * From the draft's "Open the run", answers the run's confirm task on the run's page, then goes
+ * back to the invoice. In-app: a reload would reset the msw worker's data. The address moves
+ * before the run page's lazy chunks load, and until then the draft, with its own Confirm, is
+ * still on screen: wait for the run's status before the click, and for its end before going back.
+ */
+async function answerConfirmOnRunPage(page: Page) {
+  await page.getByRole('link', { name: 'Open the run' }).click()
+  await expect(page).toHaveURL(/\/workflows\/runs\/run-new-\d+$/)
+  const status = page.getByTestId('flow-run-status')
+  await expect(status).toHaveText('Waiting')
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await expect(status).toHaveText('Succeeded')
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0)
+  await page.goBack()
+}
+
 test('the parity flow for filament: a supplier, a price, an invoice and its spools', async ({ page }) => {
   await addSupplierAndProduct(page, JADE)
   await startDraft(page)
@@ -206,12 +223,7 @@ test('Import runs the invoice-import flow, and its confirm task confirms the inv
   await expect(page.getByRole('list', { name: "The import's questions" })).toContainText('Confirm invoice AC-3001')
   await expect(page.getByRole('button', { name: 'Import with the assistant' })).toHaveCount(0)
 
-  // In-app: a reload would reset the msw worker's data.
-  await page.getByRole('link', { name: 'Open the run' }).click()
-  await expect(page).toHaveURL(/\/workflows\/runs\/run-new-\d+$/)
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0)
-  await page.goBack()
+  await answerConfirmOnRunPage(page)
 
   await expect(page).toHaveURL(/\/inventory\/invoices\/[0-9a-f-]+$/)
   await expect(page.getByText('Confirmed', { exact: true }).first()).toBeVisible()
@@ -237,12 +249,7 @@ test('Receive by RFID confirms the invoice, and its end says the tags bound and 
   // While the run is open, neither button shows.
   await expect(page.getByRole('button', { name: 'Receive by RFID' })).toHaveCount(0)
 
-  // In-app: a reload would reset the msw worker's data.
-  await page.getByRole('link', { name: 'Open the run' }).click()
-  await expect(page).toHaveURL(/\/workflows\/runs\/run-new-\d+$/)
-  await page.getByRole('button', { name: 'Confirm', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0)
-  await page.goBack()
+  await answerConfirmOnRunPage(page)
 
   await expect(page).toHaveURL(/\/inventory\/invoices\/[0-9a-f-]+$/)
   await expect(page.getByText('Confirmed', { exact: true }).first()).toBeVisible()

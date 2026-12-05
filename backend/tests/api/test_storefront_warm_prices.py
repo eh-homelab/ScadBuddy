@@ -25,6 +25,7 @@ from scadbuddy.orders.component import ORDERS
 from scadbuddy.orders.storefront import prepare
 from tests.api.conftest import set_fake_env
 from tests.api.test_storefront_listings import (  # noqa: F401  (fixtures)
+    BOOK,
     LISTINGS,
     _state,
     client,
@@ -378,6 +379,42 @@ def test_the_sweep_warms_a_default_whose_price_is_at_an_old_key(
     runs[listing["id"]] = prepare.DefaultRun(running=False, started_at=version + timedelta(hours=2))
     assert swept(client) == 0
     assert started == []
+
+
+def test_a_filament_archived_after_its_slice_has_no_price_and_is_not_warmed_again(
+    client: TestClient,
+    crud: CrudCaller,
+    template: dict[str, Any],
+    dense_red: str,
+    sliced: type[FakeSlicer],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9436: the default's ``done`` row stands at today's key, but its filament left the
+    book: the instant read answers ``none``, and no sweep starts a run for it. A second
+    book row of the colour (another brand, after ``dense_red`` in the listing) keeps the
+    listing available with the same default variant: with ``dense_red`` its only colour,
+    the archive leaves no printable material, and the read refuses 409
+    ``listing_unavailable``."""
+    twin = client.post(
+        f"{BOOK}/filaments",
+        json={"material": "PLA", "brand": "Twin", "colour": "#FF0000", "cost_per_kg": "20"},
+    )
+    assert twin.status_code == 201, twin.text
+    body = listing_body(template, dense_red, colours=[dense_red, twin.json()["id"]])
+    listing = publish(client, create(client, body)["id"])
+    firm(crud, listing, {})
+    assert rows(crud, "SELECT slot_filaments FROM storefront_slice_prices") == [
+        {"slot_filaments": [dense_red]}
+    ]
+    archived = client.post(f"{BOOK}/filaments/{dense_red}/archive")
+    assert archived.status_code == 200, archived.text
+    assert instant(crud, listing, {})["source"] == "none"
+    started = started_defaults(monkeypatch)
+    newest_runs(monkeypatch, {})
+    assert swept(client) == 0
+    assert swept(client) == 0
+    assert started == []
+    assert len(sliced.started) == 1
 
 
 def test_the_sweep_leaves_only_a_few_runs_open(

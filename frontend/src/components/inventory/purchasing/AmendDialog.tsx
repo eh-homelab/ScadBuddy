@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { parseDecimal } from '../../../lib/decimal'
+import { exactCost, formatCost, parseDecimal } from '../../../lib/decimal'
 import { filamentLinks } from '../../../lib/filamentLinks'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
 import { inventoryApi, type ItemKind, type Offer } from '../../../pages/inventory/api'
@@ -16,24 +16,49 @@ import { EntityLink } from '../../filament/EntityLink'
 import { bodyOfLines, lineErrors, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
 import { askedLines, useTypeFacts, zeroCostBody, zeroCostHints, type ZeroCostAsked, type ZeroCostText, type ZeroSource } from './zeroCost'
 import { ZeroCostFields } from './ZeroCostFields'
+import { Money } from './Money'
 import { InvoiceLinesTable } from './InvoiceLinesTable'
 import { message } from './priceFormat'
 
-/** A unit cost in minor units (`"1198.5"` cents), as the result list shows it: in the invoice's currency (`money`). */
-const minorText = (minor: string | null | undefined, exponent: number, money: (amount: string) => string) => (minor == null ? 'unknown' : money(minorToMajor(minor, exponent)))
+/**
+ * A unit cost in minor units (`"1198.5"` cents) as the result list shows it, in the invoice's
+ * currency: rounded to the minor unit, with every digit in `Money`'s tooltip (#9807), so a
+ * change smaller than the minor unit still shows what changed.
+ */
+function MinorCost({ minor, currency, exponent }: { minor: string | null | undefined; currency: string; exponent: number }) {
+  if (minor == null) return <>unknown</>
+  const major = minorToMajor(minor, exponent)
+  return <Money text={formatCost(major, currency, exponent)} exact={exactCost(major, currency, exponent)} />
+}
 
-/** A spool's cost per kg, in major units (Go's `CostChange` for a spool). */
-const kgText = (perKg: string | null | undefined, money: (amount: string) => string) => (perKg == null ? 'unknown' : `${money(perKg)}/kg`)
+/** A spool's cost per kg, in major units (Go's `CostChange` for a spool), with every digit as `MinorCost`. */
+function KgCost({ perKg, currency, exponent }: { perKg: string | null | undefined; currency: string; exponent: number }) {
+  if (perKg == null) return <>unknown</>
+  return (
+    <>
+      <Money text={formatCost(perKg, currency, exponent)} exact={exactCost(perKg, currency, exponent)} />
+      /kg
+    </>
+  )
+}
 
-function ChangedRow({ change, exponent, money }: { change: CostChange; exponent: number; money: (amount: string) => string }) {
+function ChangedRow({ change, currency, exponent }: { change: CostChange; currency: string; exponent: number }) {
   const to = change.kind === 'spool' ? filamentLinks.spool(change.id) : change.kind === 'lot' ? inventoryPaths.lot(change.id) : inventoryPaths.unit(change.id)
   const name = change.kind === 'spool' ? 'Spool' : change.kind === 'lot' ? 'Lot' : 'Unit'
   return (
     <li>
       <EntityLink to={to}>{name}</EntityLink>:{' '}
-      {change.kind === 'spool'
-        ? `${kgText(change.old_unit_cost, money)} to ${kgText(change.new_unit_cost, money)}`
-        : `${minorText(change.old_unit_cost, exponent, money)} to ${minorText(change.new_unit_cost, exponent, money)} each`}
+      {change.kind === 'spool' ? (
+        <>
+          <KgCost perKg={change.old_unit_cost} currency={currency} exponent={exponent} /> to{' '}
+          <KgCost perKg={change.new_unit_cost} currency={currency} exponent={exponent} />
+        </>
+      ) : (
+        <>
+          <MinorCost minor={change.old_unit_cost} currency={currency} exponent={exponent} /> to{' '}
+          <MinorCost minor={change.new_unit_cost} currency={currency} exponent={exponent} /> each
+        </>
+      )}
     </li>
   )
 }
@@ -183,7 +208,7 @@ export function AmendDialog({
                 <h3 className="font-medium">Stock re-costed</h3>
                 <ul className="flex flex-col gap-0.5">
                   {result.changed.map((change) => (
-                    <ChangedRow key={`${change.kind}-${change.id}`} change={change} exponent={invoice.minor_exponent} money={money} />
+                    <ChangedRow key={`${change.kind}-${change.id}`} change={change} currency={invoice.currency} exponent={invoice.minor_exponent} />
                   ))}
                 </ul>
                 {result.changed.some((change) => change.kind === 'lot') && (
@@ -236,6 +261,8 @@ export function AmendDialog({
               spools={spools}
               money={money}
               onChange={(next) => {
+                // A removed row shifts the rows below it up: the candidates, by position, are no longer theirs.
+                if (next.length < latestRows.current.length) setCandidates(new Map())
                 latestRows.current = next
                 unask()
                 setRows(next)

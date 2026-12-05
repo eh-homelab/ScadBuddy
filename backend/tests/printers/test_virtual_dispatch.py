@@ -572,3 +572,72 @@ async def test_a_retried_wait_keeps_the_earlier_prints_end() -> None:
         LanHandedStartInput(printer=TARGET, run_id="run-9834", waiting=[wait]),
     )
     assert started.started_at == at
+
+
+async def test_a_copy_that_starts_and_ends_between_two_reads_is_matched_by_its_task_id() -> None:
+    """#9878: the target reads ``FINISH`` under the copy's name for its earlier print, and
+    ``FINISH`` again for the copy, which started and ended between two reads. The copy's
+    report names another ``task_id`` than the earlier print's, so it is the start."""
+    wait = HandedWait(
+        subtask_name="scadbuddy-run9878-p1", plate_id=1, named_before=True, task_before="9091"
+    )
+    named = dict(REPORT, subtask_name=wait.subtask_name, gcode_state="FINISH")
+    at = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+    reports = ScriptedReports(
+        [
+            (dict(named, task_id="9091"), at),
+            (dict(named, task_id="9092"), at + timedelta(seconds=10)),
+        ]
+    )
+    started = await ActivityEnvironment().run(
+        LanActivities(_handed_deps(reports)).lan_handed_start,
+        LanHandedStartInput(printer=TARGET, run_id="run-9878", waiting=[wait]),
+    )
+    assert reports.reads == 2
+    assert started.subtask_name == wait.subtask_name
+    assert started.started_at == at + timedelta(seconds=10)
+
+
+class _WaitedError(Exception):
+    """Ends a ``lan_handed_start`` that would wait for the workflow's bound."""
+
+
+@pytest.mark.parametrize(
+    ("task_before", "later"),
+    [("9091", "9091"), (None, "9092"), ("9091", "0"), ("9091", None)],
+)
+async def test_a_short_copy_is_not_matched_without_a_new_task_id(
+    task_before: str | None, later: str | None
+) -> None:
+    """#9878: without a ``task_id`` known on both sides that differs, a ``FINISH`` then
+    ``FINISH`` under the copy's name is its earlier print still: no start is recorded, and
+    the wait goes on to the workflow's bound."""
+    wait = HandedWait(
+        subtask_name="scadbuddy-run9878-p1",
+        plate_id=1,
+        named_before=True,
+        task_before=task_before,
+    )
+    named = dict(REPORT, subtask_name=wait.subtask_name, gcode_state="FINISH", task_id="9091")
+    second = {key: value for key, value in named.items() if key != "task_id"}
+    if later is not None:
+        second["task_id"] = later
+    at = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+    reports = ScriptedReports([(named, at), (second, at + timedelta(seconds=10))])
+    deps = _handed_deps(reports)
+    beats: list[Any] = []
+
+    def beat(*details: Any) -> None:
+        beats.append(details)
+        if len(beats) == 3:
+            raise _WaitedError
+
+    env = ActivityEnvironment()
+    env.on_heartbeat = beat
+    with pytest.raises(_WaitedError):
+        await env.run(
+            LanActivities(deps).lan_handed_start,
+            LanHandedStartInput(printer=TARGET, run_id="run-9878", waiting=[wait]),
+        )
+    assert reports.reads == 3
+    assert cast(Uses, deps.uses).recorded == []

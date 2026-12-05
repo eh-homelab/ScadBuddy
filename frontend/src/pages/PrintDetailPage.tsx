@@ -403,9 +403,11 @@ function RenderSection({ print }: { print: PrintDetail }) {
             </Suspense>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            {output.error
-              ? "In the design's colours: ScadBuddy could not read the output, so it cannot show the colours it printed in."
-              : "In the design's colours: the colours it printed in are not known."}
+            {output.error instanceof ApiError && output.error.status === 404
+              ? "In the design's colours: the output was deleted, so ScadBuddy cannot show the colours it printed in."
+              : output.error
+                ? "In the design's colours: ScadBuddy could not read the output, so it cannot show the colours it printed in."
+                : "In the design's colours: the colours it printed in are not known."}
           </p>
         </Section>
       )

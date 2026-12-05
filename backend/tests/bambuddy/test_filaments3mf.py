@@ -102,6 +102,72 @@ def test_a_support_filament_counts_on_every_plate() -> None:
     assert used(entries, 2) == [2, 3]
 
 
+def _featured(project_value: str, part: str, object_two: str = "") -> dict[str, Any]:
+    """`project()` with three filament diameters, the project's ``wall_filament`` set to
+    ``project_value``, ``part`` as object 1's part's metadata and ``object_two`` as
+    object 2's own."""
+    settings = {
+        **SETTINGS,
+        "filament_diameter": ["1.75", "1.75", "1.75"],
+        "wall_filament": project_value,
+    }
+    config = MODEL_SETTINGS.replace(
+        '<part id="1" subtype="normal_part"/>',
+        f'<part id="1" subtype="normal_part">{part}</part>',
+    ).replace(
+        '<metadata key="extruder" value="2"/>', f'<metadata key="extruder" value="2"/>{object_two}'
+    )
+    return project(
+        **{
+            "Metadata/project_settings.config": settings,
+            "Metadata/model_settings.config": config,
+        }
+    )
+
+
+def test_a_plate_marks_its_feature_filaments_used() -> None:
+    """#9789: a part's wall or infill filament is used on its plate: the part's value,
+    else its object's, else the project's; a ``0`` at the part or object adds nothing.
+    Bambu Studio's default for each key is ``0`` (``PrintConfig.cpp`` at v02.09.02.62),
+    which adds nothing either."""
+    assert (used(_featured("0", ""), 1), used(_featured("0", ""), 2)) == ([1], [2])
+    # The project's wall filament prints on every plate.
+    assert (used(_featured("3", ""), 1), used(_featured("3", ""), 2)) == ([1, 3], [2, 3])
+    # A part's sparse infill filament prints on its own plate only; object 2's own "0"
+    # wall filament keeps the project's off its plate.
+    infill = '<metadata key="sparse_infill_filament" value="2"/>'
+    stopped = '<metadata key="wall_filament" value="0"/>'
+    entries = _featured("3", infill, stopped)
+    assert (used(entries, 1), used(entries, 2)) == ([1, 2, 3], [2])
+
+
+def test_a_feature_slot_past_the_files_filaments_prints_with_slot_one() -> None:
+    """#9789: Bambu Studio clamps a part's or object's feature slot past the file's
+    filaments (``filament_diameter``'s length) to slot 1
+    (``region_config_from_model_volume``, ``src/libslic3r/PrintObject.cpp`` at
+    v02.09.02.62), so the plate's slots, which size its prime tower, never name it."""
+    past = '<metadata key="wall_filament" value="9"/>'
+    entries = _featured("0", "", past)
+    assert read_filaments(archive(entries)).plate_slots == {1: [1], 2: [1, 2]}
+    assert used(entries, 2) == [1, 2]
+    assert read_filaments(archive(_featured("0", past))).plate_slots == {1: [1], 2: [2]}
+
+
+def test_a_support_slot_past_the_files_filaments_prints_with_slot_one() -> None:
+    """#9789: Bambu Studio maps a ``support_filament`` or ``support_interface_filament``
+    past the file's filaments to slot 1 (``Print::support_material_extruders``,
+    ``src/libslic3r/Print.cpp`` at v02.09.02.62), so no plate's slots name it."""
+    settings = {
+        **SETTINGS,
+        "filament_diameter": ["1.75", "1.75", "1.75"],
+        "support_filament": "9",
+        "support_interface_filament": "3",
+    }
+    entries = project(**{"Metadata/project_settings.config": settings})
+    assert read_filaments(archive(entries)).plate_slots == {1: [1, 3], 2: [1, 2, 3]}
+    assert used(entries, 2) == [1, 2, 3]
+
+
 def test_painting_makes_every_slot_count_as_used() -> None:
     """Which colours a painted part prints is the slicer's to work out: every slot is
     offered, as Bambuddy offers them when its preview slice says nothing."""

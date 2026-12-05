@@ -333,7 +333,7 @@ jobs:
             - **Step 2, Analysis A (duplicates) is the main job.** Search open `label:pr-feedback` issues AND other open issues. A finding that the same or another PR's review already filed (same file and same root problem, even worded differently) is a duplicate; so is a finding an ordinary open issue already covers. Name the overlap precisely (file, function, the claim) so a human can merge them.
             - **Skip Analysis B and Step 4 entirely.** Apply no labels other than `duplicate` (Step 3). Still remove `needs-triage` if it is present.
             - **Analysis C / Step 5:** a pr-feedback body usually names its epic (e.g. "Part of epic #84"). Wire the issue as a sub-issue of that epic if it is open and is an epic; otherwise run Analysis C as written.
-            - **Step 6:** skip the blocker search. Keep the summary to a few lines: duplicates found or rejected, and the epic.
+            - **Step 6:** skip the blocker search. Keep the summary to a few lines: duplicates found or rejected, the epic, and the Priority line (with its `<!-- intake-priority: P<n> -->` marker).
 
             EVERY comment you post on this issue must START with this exact
             line, followed by a blank line, before any other content:

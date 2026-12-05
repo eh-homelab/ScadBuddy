@@ -572,7 +572,7 @@ class VirtualBambuddy:
     """Bambuddy as `lan_hand_over` reads it (#9494): its virtual printer 1, prod's
     "Bambuddy" in queue mode, running and reached at the fake printer's address."""
 
-    def __init__(self, host: str, *, running: bool = True, target: int = VP_TARGET) -> None:
+    def __init__(self, host: str, *, running: bool = True, target: int | None = VP_TARGET) -> None:
         self.host = host
         self.running = running
         self.target = target
@@ -739,7 +739,7 @@ async def test_a_queued_copy_is_handed_over_alone_and_followed_once_its_target_s
     [handed] = run.result.handed_over
     assert handed.subtask_name == stem
     # The fake printer named no print before the hand-over (#9834).
-    assert not handed.named_before
+    assert not handed.named_before and handed.task_before is None
     [upload] = fake_lan.received()["ftps"]
     assert upload["name"] == f"/{stem}.3mf" and upload["size"] != len(payload)
     [sent] = fake_lan.project_files()
@@ -909,6 +909,36 @@ async def test_a_virtual_printer_retargeted_in_bambuddy_is_sent_nothing(
     )
     assert run.status == "failed" and not run.may_have_queued
     assert run.error is not None and "Sync the printers from Bambuddy" in run.error.detail
+    assert fake_lan.received()["ftps"] == []
+
+
+async def test_a_virtual_printer_with_no_target_in_bambuddy_is_sent_nothing(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9806: an "any <model>" virtual printer has no target in Bambuddy, which no sync
+    fixes, so the run names Bambuddy's virtual printer settings and sends nothing."""
+    monkeypatch.setattr(
+        "scadbuddy.printers.print_activities.client_for",
+        lambda _settings: VirtualBambuddy(fake_lan.host, target=None),
+    )
+    vp = virtual_row(pg_pool, registry_native, fake_lan.host)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        virtual=vp,
+        connect_virtual=_pinned(fake_lan),
+    )
+    assert run.status == "failed" and not run.may_have_queued
+    assert run.error is not None
+    assert "has no target printer in Bambuddy" in run.error.detail
+    assert "Sync the printers" not in run.error.detail
     assert fake_lan.received()["ftps"] == []
 
 

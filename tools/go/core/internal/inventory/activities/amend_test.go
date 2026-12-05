@@ -343,6 +343,34 @@ func TestARespreadThatZeroesALineNeedsItsValues(t *testing.T) {
 	}
 }
 
+// #9435: a confirmed line with no offer has no price point to write, so a respread that
+// brings it to $0 asks for no values, and values given for it are 422 bad_input.
+func TestARespreadThatZeroesALineWithNoOfferNeedsNoValues(t *testing.T) {
+	f := newFixture(t)
+	white := spoolType(f, "PLA-WHT", "White", 1000)
+	gift := spoolType(f, "PLA-GLD", "Gold", 500)
+	invoice := untaxed(f, supplier(f, "Acme"),
+		map[string]any{"description": "PLA white", "quantity": 2, "unit_price": "20", "item_id": white},
+		map[string]any{"description": "PLA gold", "quantity": 1, "unit_price": "5", "item_id": gift})
+	confirmInvoice(f, id(invoice))
+	was, _ := typeCost(f, gift)
+	exec(f, `UPDATE invoice_lines SET unit_price = 0, line_subtotal = 0, offer_id = NULL
+		WHERE invoice_id = $1::uuid AND position = 2`, id(invoice))
+	body := map[string]any{"subtotal": "40", "tax": "0", "shipping": "0", "total": "40", "respread": true,
+		"zero_cost": []any{zeroCost(2, 1250, "25")}}
+	got := f.refused("inventory.InvoiceAmend", 422, "bad_input", p("invoice_id", id(invoice)), body)
+	if fmt.Sprint(got["positions"]) != "[2]" {
+		t.Fatalf("%v", got)
+	}
+	delete(body, "zero_cost")
+	if lines := linesOf(amend(f, id(invoice), body)); len(lines) != 2 {
+		t.Fatalf("%v", lines)
+	}
+	if cost, _ := typeCost(f, gift); cost != was {
+		t.Fatalf("type %s", cost)
+	}
+}
+
 // receivedOn is the day (UTC) each unit and lot of the line was received, units first.
 func receivedOn(f *fixture, lineID string) []any {
 	f.t.Helper()

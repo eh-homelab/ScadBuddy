@@ -485,6 +485,9 @@ class HandedWait(BaseModel):
     #: `HandedOver.named_before` (#9834): the target named this copy before its
     #: hand-over, so only a report of it running after one of it not running is its start.
     named_before: bool = False
+    #: `HandedOver.task_before` (#9878): the earlier print's ``task_id``, so a report of
+    #: this copy that names another is its start in any state.
+    task_before: str | None = None
 
 
 class LanHandedStartInput(BaseModel):

@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
+from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
@@ -359,9 +360,10 @@ async def sweep_staged(state: AppState, *, now: datetime | None = None) -> int:
     now = datetime.now(UTC) if now is None else now
     repaired = 0
     old: list[str] = []
-    async for object_key, written in backend.staged_objects():
-        if written < now - ORPHAN_AGE:
-            old.append(object_key)
+    async with aclosing(backend.staged_objects()) as staged:
+        async for object_key, written in staged:
+            if written < now - ORPHAN_AGE:
+                old.append(object_key)
     if old:
         uploads = [staged_upload(backend.settings.prefix, key) or key for key in old]
         named = await asyncio.to_thread(_named, state, uploads)

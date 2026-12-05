@@ -51,7 +51,7 @@ function FileView({ sessionId, file }: { sessionId: string; file: SessionFile })
         </BlobDownload>
       </div>
       {isTextFile(file) ? (
-        <TextFile sessionId={sessionId} path={file.path} />
+        <TextFile sessionId={sessionId} path={file.path} bytes={file.uploaded_bytes} />
       ) : isImageFile(file) ? (
         <img src={url} alt={file.path} className="max-h-[32rem] max-w-full self-start rounded-sb border border-line" />
       ) : (
@@ -61,16 +61,26 @@ function FileView({ sessionId, file }: { sessionId: string; file: SessionFile })
   )
 }
 
-function TextFile({ sessionId, path }: { sessionId: string; path: string }) {
+/**
+ * A text file's first bytes, read again when fleetd has uploaded more of it (`bytes`, #9451), as a
+ * `tasks/*.output` the session still writes. The last read stays on screen while the next one runs.
+ */
+function TextFile({ sessionId, path, bytes }: { sessionId: string; path: string; bytes: number }) {
   const [text, setText] = useState<{ text: string; cut: boolean }>()
   const [error, setError] = useState<string>()
   useEffect(() => {
     const controller = new AbortController()
-    readSessionFileText(sessionId, path, controller.signal).then(setText, (caught: unknown) => {
-      if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : String(caught))
-    })
+    readSessionFileText(sessionId, path, controller.signal).then(
+      (read) => {
+        setText(read)
+        setError(undefined)
+      },
+      (caught: unknown) => {
+        if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : String(caught))
+      },
+    )
     return () => controller.abort()
-  }, [sessionId, path])
+  }, [sessionId, path, bytes])
   if (error)
     return (
       <p role="alert" className="text-warn">

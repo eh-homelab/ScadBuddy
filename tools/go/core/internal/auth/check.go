@@ -175,6 +175,13 @@ func Refusal(class, reason string, bearer bool) *httpx.Problem {
 	return p
 }
 
+// NotAPersonRefusal is the 403 not_a_person a handler answers for a caller that does not pass
+// the class "person" (PassesPerson). It is the gate's own Refusal, so a fleet route says the
+// same whether the gate or the handler refused the caller (#9449).
+func NotAPersonRefusal() *httpx.Problem {
+	return Refusal("person", NotAPerson, false)
+}
+
 // Route is what Gate needs of one route.
 type Route struct {
 	// Class is the route's class in auth/routes.py: "api" for a public area's routes,

@@ -244,12 +244,15 @@ worker runs.
 `internal/pricebook` (#9301, design
 `docs/superpowers/specs/2026-12-01-costing-plumbing-design.md` §4) runs where that worker
 runs. It reads the event log from its cursor, the `event_subscribers` row `price_book`.
-When a batch holds a `spool.changed` or `spool_type.changed` event, or a `settings.changed`
-of section `connection` (or of no section), it runs Python's activity `price_book_import`
+When a batch holds a `spool.changed`, `spool_type.changed` or `price_settings.changed`
+event (a trigger on `settings` publishes the last for a write of a price setting, in the
+writer's transaction, #9433), or a `settings.changed` of section `connection` (or of no
+section), it runs Python's activity `price_book_import`
 as one `LibraryRun`, with the id `price-book-import:<the batch's last seq>`, and moves its
 cursor only after the import succeeded. A failed import is logged once per batch and runs
 again after a wait that doubles with each failure in a row, up to `pricebook.MaxBackoff`.
-The cursor's row lock lets one replica apply at a time.
+A session advisory lock (`pricebook.LockKey`) lets one replica apply at a time; the import
+runs with no transaction open (#9433).
 
 - `price_book_auto_update` off moves the cursor and runs nothing. With no settings row,
   `SCADBUDDY_PRICE_BOOK_AUTO_UPDATE` decides (a bool, spelled as pydantic reads one), else
@@ -306,10 +309,11 @@ a 404 `unknown-machine`, a session with no registry row a 404 `unknown-session`;
 that is not live is told nothing. Each target is continued at most once a minute: a workflow
 that told a session sleeps until a minute after its start, and a start while it runs (the id
 conflict policy is FAIL) is a 429 `continue-too-soon` that tells no one, with `retry_at` (the
-run's start plus a minute) and `Retry-After`. A continue that told no session ends at once,
+run's start plus a minute) and `Retry-After`. When that run closed before core read its start,
+or the read failed, core tries the start once more before it answers. A continue that told no session ends at once,
 so it holds the target for no time. Without Temporal the route answers 503
 `continue-unavailable`. Each continue writes the `ai_audit` row `fleet.continue-person`
-naming the target and the count told. `fleet_continue_limits` is no longer read or written.
+naming the target and the count told. Core neither reads nor writes `fleet_continue_limits`.
 The machine's fleet token gets none of it (the route takes no token).
 
 ## The event stream (#7768)
@@ -797,7 +801,7 @@ key, since a session moves: `fleet_session_files` keeps one row per session and 
 machine that wrote it last, and `fleet_session_file_chunks` each chunk's offset, size and SHA-256
 (migration `20261128T1627Z_fleet_session_files`). The objects are `store_blobs` rows of kinds
 `fleet_transcript` and `fleet_file`, indexed under their readable key (`Blobs.CommitNamed`), which
-Python's unrecorded sweep never takes (it reads content keys only). Only the retention below
+Python's unrecorded sweep never takes (it reads content keys only). The retention below
 deletes them.
 
 Caller `fleet-rotator` (its `fleet` token, or a bootstrap proof) writes, under
@@ -928,7 +932,11 @@ The sweep deletes whole sessions, oldest last upload first: every object under
 object by a presigned DELETE, then the row; a 404 is a delete done) and its `fleet_session_files`
 rows. A session that a machine reports live is never deleted, but its bytes count toward the
 size limit. Before it deletes, the sweep records the session in `fleet_swept_sessions` (migration
-`20261203T2312Z_fleet_swept_sessions`). A run stops after 8 minutes (`retentionBudget`) and the
+`20261203T2312Z_fleet_swept_sessions`); that row's `bytes` is the bytes of the session's blobs
+that sweeps deleted, summed over every sweep of it. The sweep checks again before each blob,
+and when it deletes the upload rows, that no machine reports the session live; a session that
+turns live meanwhile keeps what is left of it, with its upload rows. The activity heartbeats
+after each blob. A run stops after 8 minutes (`retentionBudget`) and the
 next run goes on. Each step is idempotent, so a retried or repeated run deletes nothing twice.
 
 fleetd still holds the session's files and would upload them again. The caller `fleet-rotator`
@@ -1943,7 +1951,7 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   confirm is 409 `zero_cost_line_needs_value` (with `positions` and `type_cost_positions`);
   an entry that fits no $0 line, or two $0 lines of one type with different type costs, is
   422 `bad_input` (with `positions`). The amend takes the same `zero_cost` for each $0 line it
-  adds or whose `line_total` its respread changes, with the same refusals.
+  adds, or that has an offer and whose `line_total` its respread changes, with the same refusals.
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

@@ -590,6 +590,11 @@ def render_plate_thumbnails(parts: Sequence[ColourPart]) -> PlateThumbnails:
 
 # ── named views (#252) ───────────────────────────────────────────────────────
 
+#: The version of how :func:`render_view` draws. A done job's view ETag hashes it
+#: (`api/jobs.py` `get_job_view`), so raise it with any change to the drawing, or
+#: browsers keep the old PNG for the view's whole `max-age` and revalidate it as current.
+VIEW_RENDERER_VERSION = 1
+
 #: The edge a named view may be asked for; it is rasterised at SUPERSAMPLE times it.
 MIN_VIEW_SIZE = 64
 MAX_VIEW_SIZE = 1024

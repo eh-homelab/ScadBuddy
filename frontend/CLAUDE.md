@@ -347,13 +347,14 @@ same way, `vite.config.ts`).
   `SCADBUDDY_CORE_FLEET_URL` set (`tools/go/core/fleet_proxy.go`), which needs every request to
   carry `X-ScadBuddy-Request: 1` (`api/fleet.ts` sends it). A non-JSON 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError` (a JSON 404 is the fleet server's own and shows its `detail`), which shows
   "The fleet is reachable on the LAN host only" with a link to the host's `internal` sibling
-  (`lanFleetUrl`); a 404 on rotations alone says the server lists none yet. Machines are derived from
+  (`lanFleetUrl`); a 404 on rotations alone says the server lists none yet. A 403 `not_a_person` or
+  401 `signed_out` is `FleetSignInError` (#9430), which shows "Sign in to see the fleet". Machines are derived from
   the sessions' hosts; live is a host's `stale` false. It reads again on Refresh and every
   `FLEET_POLL_MS` while the tab is shown. Its write is "Continue" (`api/fleet.ts` `continueFleet`,
   `POST /fleet/api/continue` with the target only): on the header for all live sessions, under each
   machine with a live host and on each live session's row (none where nothing is live), through `components/fleet/ContinueDialog.tsx`, which asks,
   sends, then says how many sessions the started send tells or why not (429 `continue-too-soon` gives the time it
-  can be sent again; any other failure offers "Try again"). Core answers once the send is started (#9633), and
+  can be sent again, and after a timeout says a send to the target is already going out, and whether the person changed the message since; any other failure offers "Try again"). Core answers once the send is started (#9633), and
   `continueFleet` gives up after `CONTINUE_TIMEOUT_MS`. No continue shows where the fleet is absent. Each row shows the session's
   summary as text (#8613, `components/fleet/SessionSummary.tsx`), which the person edits or clears
   through core's `PUT /api/v1/fleet/sessions/{id}/summary` (`api/fleet.ts` `setSessionSummary`, on
@@ -368,8 +369,8 @@ same way, `vite.config.ts`).
   `components/fleet/session/`. It reads core's routes, not the fleet server's
   (`api/fleetSession.ts`, types by hand from `tools/go/core/internal/fleet/session.go`): the
   transcript's events by cursor (`useTranscript.ts`, read on from the last cursor on each signal
-  of the realtime topic `fleet:session:<id>`, which `lib/realtime.ts` resubscribes in the capped
-  frames with the `device:call:` topics), the touches (read again every `TOUCHES_RECOUNT_MS`
+  of the realtime topic `fleet:session:<id>` once "Show more" has reached the tail; `lib/realtime.ts`
+  resubscribes the topic in capped frames of its own, apart from the `device:call:` topics), the touches (read again every `TOUCHES_RECOUNT_MS`
   while `pending_chunks` is above 0), an edited file's changes (`sessionView.ts` `lineDiff`) and
   the side files through `files/content`. Mocks `src/mocks/features/fleetSession.ts`
   (`appendFleetSessionEvents`, `setPendingChunks`). The feature doc is

@@ -5,8 +5,8 @@
 The print dialog is spool-first: pick spools, nozzle, quality tier and plate, and
 ScadBuddy derives the printer, process and filament presets, slices and starts the print.
 Advanced mode adds per-side nozzle flow, any slicer process setting
-(`process_overrides`), per-slot filament presets, supports, the prime tower, copies and a
-project. The dialog slices in the background to show a toolpath preview, and runs print
+(`process_overrides`), supports, the prime tower, copies and a project. Each spool
+slot's panel offers a filament preset in place of the spool's own, in both modes. The dialog slices in the background to show a toolpath preview, and runs print
 analyzers with one-click fixes. User guide: [Print picker](../user-guide.md#print-picker).
 
 ## How it works
@@ -59,7 +59,9 @@ holds the file for review, by the virtual printer's mode. The run succeeds with 
 virtual printer and Bambuddy's archives for an `archive` or `review` one
 (`bambuddy/print_run.py` `HANDED_OVER_PATHS`). Before the upload, the hand-over refuses
 a virtual printer whose target in Bambuddy is not the target the registry has: it would
-take another access code. The person then syncs the printers again. Measured in Bambuddy v1.3.2 (commit
+take another access code. The person then syncs the printers again. One with no target
+in Bambuddy (an "any model" virtual printer) is refused too, and the person sets a target
+in Bambuddy's virtual printer settings (`printers/print_activities.py` `_virtual`). Measured in Bambuddy v1.3.2 (commit
 [b7d894b5](https://github.com/maziggy/bambuddy/tree/b7d894b57c0a373f66dc0de49680865b02b3aae5/backend/app/services/virtual_printer),
 read 2026-12-01): `ftp_server.py` `cmd_STOR` answers 226 only after the file is on disk
 and opens as a ZIP, and then calls the mode's handler. `mqtt_server.py`
@@ -75,9 +77,11 @@ the target's own LAN report to name the copy (`lan_handed_start`), and records i
 LAN start in `PrintRunResult.lan`. When the target's report already named the copy at
 its hand-over (an earlier print of a file of that name, `HandedWait.named_before`,
 #9834), that print is not this copy's start: the copy starts at a report that shows it
-running after one that showed the earlier print ended. The report's time cannot tell
-them apart, since the watch moves it while the printer stays connected. From there it is
-followed as a `lan_print` start is:
+running after one that showed the earlier print ended, or at a report that names it
+with another `task_id` than the earlier print's (`HandedWait.task_before`, #9878), in
+any state, so a copy that starts and ends between two reads is still matched. The
+report's time cannot tell them apart, since the watch moves it while the printer stays
+connected. From there it is followed as a `lan_print` start is:
 its progress, its `print_started` estimate on the SB spools in its trays (booked at the
 report that named it), the end that the report books, and the settle. The name is the
 `subtask_name` that Bambuddy starts a queued file with

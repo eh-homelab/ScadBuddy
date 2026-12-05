@@ -619,6 +619,42 @@ async def test_a_copy_laid_out_by_another_build_goes_once_nothing_reads_it(
     assert [c.id for c in await uploads.for_output(KEY, native=True)] == [fresh]
 
 
+async def test_a_rollout_that_reuses_the_other_builds_copy_keeps_both_within_the_grace(
+    native: NativeLibrary,
+    uploads: BambuddyUploadStore,
+    payload: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9755: during a rollout an older build's run reuses its own layout (`_touch`) after
+    this build laid out a fresh copy beside it. Both were used within `COPY_REUSE_GRACE`,
+    so the sweep keeps both. Past the grace it keeps the copy used last, the older
+    build's, and the fresh one goes; once this build lays out again, the older build's
+    copy is the one superseded."""
+    from scadbuddy.print_library import copies
+
+    monkeypatch.setattr(copies, "_laid_out_for", lambda laid, _target: laid)
+    old = await copy_of(native, uploads, payload)
+    monkeypatch.undo()
+    fresh = await copy_of(native, uploads, payload)
+    assert fresh != old
+    monkeypatch.setattr(copies, "_laid_out_for", lambda laid, _target: laid)
+    assert await copy_of(native, uploads, payload) == old
+    monkeypatch.undo()
+
+    assert (await sweep(native, uploads, reuse_grace=COPY_REUSE_GRACE)).superseded == 0
+    assert live(native, old) and live(native, fresh)
+
+    later = COPY_REUSE_GRACE + timedelta(minutes=1)
+    assert (await sweep(native, uploads, after=later, reuse_grace=COPY_REUSE_GRACE)).superseded == 1
+    assert live(native, old) and trashed(native, fresh)
+
+    again = await copy_of(native, uploads, payload)
+    assert again not in (old, fresh)
+    assert (await sweep(native, uploads, after=later, reuse_grace=COPY_REUSE_GRACE)).superseded == 1
+    assert trashed(native, old) and live(native, again)
+    assert [c.id for c in await uploads.for_output(KEY, native=True)] == [again]
+
+
 async def test_a_run_that_takes_the_subject_up_under_the_lock_keeps_its_copies(
     native: NativeLibrary, uploads: BambuddyUploadStore, payload: bytes
 ) -> None:

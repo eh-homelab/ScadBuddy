@@ -88,7 +88,8 @@ func checkSpoolTemps(ctx context.Context, tx pgx.Tx, spoolID string) error {
 // CreateSpool is spools.py create_on for a unit filament.receive made: a spool of typeID
 // with the unit, its invoice line, and costPerKg, then its `created` event, which books
 // gramsLeft (source person) when it is given, with ref's kind, id and actor. The spool is
-// inserted with its unit, so the K3 spool trigger makes no second one.
+// inserted with its unit, so the K3 spool trigger makes no second one. The event is booked
+// at the unit's received_at, so a back-dated receive starts the spool's history on that day.
 func (Stock) CreateSpool(ctx context.Context, tx pgx.Tx, unit wire.Unit, typeID string, gramsLeft, costPerKg *wire.Decimal,
 	ref wire.SpoolRef, by Actor) (string, error) {
 	var cost *string
@@ -109,7 +110,7 @@ func (Stock) CreateSpool(ctx context.Context, tx pgx.Tx, unit wire.Unit, typeID 
 	if err := checkSpoolTemps(ctx, tx, spoolID); err != nil {
 		return "", err
 	}
-	ev := spoolEvent{kind: "created", ref: ref, data: map[string]any{}}
+	ev := spoolEvent{kind: "created", ref: ref, data: map[string]any{}, at: &unit.ReceivedAt}
 	if gramsLeft != nil {
 		g, err := decimal(*gramsLeft)
 		if err != nil {
@@ -221,6 +222,8 @@ type spoolEvent struct {
 	absolute *float64
 	ref      wire.SpoolRef
 	data     map[string]any
+	// at is when the event happened; nil is the insert's own time. It never lies in the future.
+	at *time.Time
 }
 
 func emptyNull(s string) *string {
@@ -251,12 +254,12 @@ func record(ctx context.Context, tx pgx.Tx, spoolID string, ev spoolEvent, by Ac
 	var e ledgerEvent
 	err = tx.QueryRow(ctx, `INSERT INTO filament_spool_events (spool_id, at, kind, source, grams_before, grams_after,
 		ref_kind, ref_id, actor, data)
-		VALUES ($1::uuid, greatest(clock_timestamp(), (SELECT max(at) + interval '1 microsecond'
-			FROM filament_spool_events WHERE spool_id = $1::uuid)), $2, $3,
+		VALUES ($1::uuid, greatest(least(coalesce($9::timestamptz, clock_timestamp()), clock_timestamp()),
+			(SELECT max(at) + interval '1 microsecond' FROM filament_spool_events WHERE spool_id = $1::uuid)), $2, $3,
 		(SELECT grams_left FROM filament_spools WHERE id = $1::uuid), $4, $5, $6, $7, $8::jsonb)
 		ON CONFLICT (spool_id, ref_kind, ref_id, kind) WHERE ref_id IS NOT NULL DO NOTHING
 		RETURNING `+eventColumns, spoolID, ev.kind, ev.source, ev.absolute, emptyNull(ev.ref.Kind), emptyNull(ev.ref.ID),
-		emptyNull(ev.ref.Actor), string(data)).Scan(e.fields()...)
+		emptyNull(ev.ref.Actor), string(data), ev.at).Scan(e.fields()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

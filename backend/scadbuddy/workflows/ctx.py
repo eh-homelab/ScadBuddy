@@ -12,7 +12,6 @@ from temporalio import workflow
 
 with workflow.unsafe.imports_passed_through():
     from scadbuddy.render.job_models import (
-        PLATE_WRITER,
         BomEntry,
         Job,
         OutputRecord,
@@ -23,6 +22,7 @@ with workflow.unsafe.imports_passed_through():
     from scadbuddy.template import Blob, Part
     from scadbuddy.workflows.arrange import GOALS
     from scadbuddy.workflows.models import (
+        PLATE_WRITER_PATCHES,
         Failure,
         Layout,
         LayoutPlate,
@@ -42,10 +42,17 @@ with workflow.unsafe.imports_passed_through():
 if TYPE_CHECKING:
     from scadbuddy.workflows.pipelines import TemplatePipeline
 
-#: #9663: `ctx.render`'s piece key names the `PLATE_WRITER`, so a piece written before a
-#: template plate was split into its objects is rendered again. The in-process worker is
-#: unversioned: a run recorded without the marker keeps its old keys.
-PLATE_WRITER_PATCH = "plate-writer-9663"
+
+def piece_writer() -> int:
+    """The `job_models.PLATE_WRITER` this run keys `ctx.render`'s pieces with (#9663): the
+    newest writer whose `models.PLATE_WRITER_PATCHES` id the run records, so a piece an
+    older writer wrote is rendered again. The in-process worker is unversioned: a run
+    replayed from history keeps the writer it recorded, and 0 when it recorded none."""
+    for writer in sorted(PLATE_WRITER_PATCHES, reverse=True):
+        if workflow.patched(PLATE_WRITER_PATCHES[writer]):
+            return writer
+    return 0
+
 
 #: `ctx.output`'s text `files`, all of them together (#899). They travel inline in the
 #: workflow history, so they are held to the template-activity result's cap; anything
@@ -86,8 +93,7 @@ class Ctx:
         # so the piece is this job's own: its blob directory and workflow (#642).
         scope = f"job:{job.id}" if job.model_version is None else None
         version = job.model_version if job.model_version is not None else scope
-        # A run recorded before the writer was in the key replays with its old key.
-        writer = PLATE_WRITER if workflow.patched(PLATE_WRITER_PATCH) else 0
+        writer = piece_writer()
         req = PieceRequest(
             slug=job.slug,
             revision=job.model_version,

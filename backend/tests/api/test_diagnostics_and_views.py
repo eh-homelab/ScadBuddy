@@ -10,6 +10,7 @@ import trimesh
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from scadbuddy.api import jobs as jobs_api
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.api.library_pins import with_pin_fixes
 from scadbuddy.core.paths import DataPaths
@@ -19,6 +20,7 @@ from scadbuddy.render.diagnostics import Diagnostic, PinLibraryFix
 from scadbuddy.render.glb import write_glb
 from scadbuddy.render.job_models import Job
 from scadbuddy.render.split import ColourPart
+from scadbuddy.render.thumbnail import VIEW_RENDERER_VERSION
 from tests.api.conftest import FAIL_WIDTH, job_file, wait_for_job
 from tests.conftest import read_png
 from tests.support.operations import press
@@ -342,7 +344,29 @@ def test_a_job_view_past_the_triangle_budget_is_a_422(
 
     assert refused.status_code == 422, refused.text
     assert "max_triangles" in refused.text
+    assert refused.json()["detail"].startswith("the preview has 12 triangles, past the")
+    assert "3MF" not in refused.json()["detail"]
     assert client.get(url, params={"max_triangles": 12}).status_code == 200
+
+
+def test_a_job_view_etag_changes_with_the_renderer(
+    client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9657: a change to how views are drawn gives a done job's view a new `ETag`, so a
+    browser that kept the old PNG gets the new one, not a 304."""
+    job_id = _render(client, model)
+    _real_preview(client, job_id)
+    url = f"/api/v1/jobs/{job_id}/views/front.png"
+    first = client.get(url, params={"size": 128})
+    assert first.status_code == 200, first.text
+
+    monkeypatch.setattr(jobs_api, "VIEW_RENDERER_VERSION", VIEW_RENDERER_VERSION + 1)
+    redrawn = client.get(
+        url, params={"size": 128}, headers={"If-None-Match": first.headers["etag"]}
+    )
+
+    assert redrawn.status_code == 200, redrawn.text
+    assert redrawn.headers["etag"] != first.headers["etag"]
 
 
 def test_a_failed_job_has_no_views(client: TestClient, model: str) -> None:

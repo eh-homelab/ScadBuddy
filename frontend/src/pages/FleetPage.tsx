@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { ArrowRightIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
+import { ArrowRightIcon, LogInIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
 import {
   FLEET_MAX_PAGE,
   FleetAbsentError,
+  FleetSignInError,
   lanFleetUrl,
   readRotations,
   readSessions,
@@ -37,6 +38,9 @@ import { useFleetTmux } from '../components/fleet/useFleetTmux'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
 import { formatFullTime, timeAgo } from '../lib/format'
+import { signIn, useAuthSession } from '../lib/signIn'
+import { toast } from '../lib/toast'
+import { USER_ONLY } from '../agent/dom'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -89,8 +93,9 @@ export function FleetPage() {
                 {fleet.refreshing ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
                 Refresh
               </Button>
-              {/* The loaded page only: live sessions are the most recently seen, so they come first. */}
-              {fleet.sessions?.sessions.some(isLive) && (
+              {/* The loaded page only: live sessions are the most recently seen, so they come first.
+                  None beside the sign-in view: the page kept from an earlier read is not shown, and the fleet would refuse the continue. */}
+              {!fleet.signIn && fleet.sessions?.sessions.some(isLive) && (
                 <Button
                   type="button"
                   variant="outline"
@@ -108,6 +113,8 @@ export function FleetPage() {
 
         {fleet.absent ? (
           <LanOnly />
+        ) : fleet.signIn ? (
+          <SignInToSee onSignedIn={fleet.refreshNow} />
         ) : fleet.sessions === undefined && fleet.sessionsError === undefined ? (
           <PageLoading label="Loading the fleet" rows={3} />
         ) : (
@@ -156,6 +163,55 @@ function LanOnly() {
         The fleet is reachable on the LAN host only
       </h2>
       <p className="text-muted-foreground">This host does not route the fleet server. Open this page on the LAN host to see the sessions, machines and rotations.</p>
+      {url && (
+        <p>
+          <a href={url} className="font-medium text-primary underline underline-offset-4">
+            Open Fleet on {new URL(url).host}
+          </a>
+        </p>
+      )}
+    </section>
+  )
+}
+
+/**
+ * #9430 — core's forward refused the reads: the caller is not a person signed in themselves
+ * (signed out, an assistant's browser, or an access token). Sign in is offered while this
+ * browser is signed out; the LAN host serves the fleet without it.
+ */
+function SignInToSee({ onSignedIn }: { onSignedIn: () => void }) {
+  const session = useAuthSession()
+  const [busy, setBusy] = useState(false)
+  const url = lanFleetUrl()
+  return (
+    <section aria-labelledby="fleet-sign-in" className="flex max-w-prose flex-col items-start gap-3 rounded-lg border border-line p-5">
+      <h2 id="fleet-sign-in" className="font-medium">
+        Sign in to see the fleet
+      </h2>
+      <p className="text-muted-foreground">
+        On this host the fleet shows only to a person signed in to ScadBuddy themselves. An assistant&apos;s browser or an access token cannot open it.
+      </p>
+      {session?.login_enabled === true && !session.signed_in && (
+        <Button
+          type="button"
+          size="sm"
+          disabled={busy}
+          onClick={() => {
+            // No await before it: in Bambuddy's frame the sign-in is a popup, which needs the click.
+            setBusy(true)
+            signIn()
+              .then((signedIn) => {
+                if (signedIn?.signed_in) onSignedIn()
+              })
+              .catch((error: Error) => toast({ title: error.message }))
+              .finally(() => setBusy(false))
+          }}
+          {...USER_ONLY}
+        >
+          <LogInIcon aria-hidden="true" />
+          Sign in
+        </Button>
+      )}
       {url && (
         <p>
           <a href={url} className="font-medium text-primary underline underline-offset-4">
@@ -564,6 +620,8 @@ function useFleet() {
   const [sessions, setSessions] = useState<SessionsPage>()
   const [sessionsError, setSessionsError] = useState<Error>()
   const [absent, setAbsent] = useState(false)
+  // #9430: the sessions read was refused because of who asks (FleetSignInError).
+  const [signInNeeded, setSignInNeeded] = useState(false)
   const [rotations, setRotations] = useState<RotationsPage>()
   const [rotationsError, setRotationsError] = useState<Error>()
   const [rotationsAbsent, setRotationsAbsent] = useState(false)
@@ -603,13 +661,17 @@ function useFleet() {
       setSessions(page)
       setSessionsError(undefined)
       setAbsent(false)
+      setSignInNeeded(false)
       return 'read'
     } catch (cause) {
       if (mine !== sessionsSeq.current) return 'superseded'
       // A failed read puts the limit back, so the poll and the next click agree with `limit`.
       limitRef.current = readLimitRef.current
+      // Only a sign-in refusal shows the sign-in view: any other failure ends it, so its own
+      // error shows (#9913).
+      setSignInNeeded(cause instanceof FleetSignInError)
       if (cause instanceof FleetAbsentError) setAbsent(true)
-      else setSessionsError(cause instanceof Error ? cause : new Error(String(cause)))
+      else if (!(cause instanceof FleetSignInError)) setSessionsError(cause instanceof Error ? cause : new Error(String(cause)))
       return 'failed'
     }
   }, [])
@@ -702,6 +764,7 @@ function useFleet() {
     sessions,
     sessionsError,
     absent,
+    signIn: signInNeeded,
     rotations,
     rotationsError,
     rotationsAbsent,

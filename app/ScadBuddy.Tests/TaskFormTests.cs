@@ -250,6 +250,51 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void ATaskAListLeftIsNotPosted()
+	{
+		// #9816: the inbox's snapshot held the task, but a list read without it came before the post.
+		var open = new OpenTasks();
+		var task = Fixture("field-scan") with { Id = "left-task" };
+		var (_, arrived) = open.Replace([task]);
+		Assert.Equal([task], arrived);
+		var snapshot = open.All;
+		var (gone, _) = open.Replace([]);
+		Assert.Equal(["left-task"], gone);
+		var posted = new List<string>();
+		foreach (var one in snapshot) open.WhileOpen(one.Id, () => posted.Add(one.Id));
+		Assert.Empty(posted);
+		// A task still open is posted, and a task listed again is not announced twice.
+		var (_, again) = open.Replace([task]);
+		Assert.Empty(again);
+		Assert.True(open.WhileOpen("left-task", () => posted.Add("left-task")));
+		Assert.Equal(["left-task"], posted);
+	}
+
+	[Fact]
+	public async Task AListChangeWaitsForAPostInFlight()
+	{
+		// #9816: a post runs under the list's lock, so a change lands after it, and its Left cancels it.
+		var open = new OpenTasks();
+		var task = Fixture("field-scan") with { Id = "t-1" };
+		open.Replace([task]);
+		using var posting = new ManualResetEventSlim();
+		using var release = new ManualResetEventSlim();
+		var post = Task.Run(() => open.WhileOpen("t-1", () =>
+		{
+			posting.Set();
+			release.Wait(TimeSpan.FromSeconds(5));
+		}));
+		Assert.True(posting.Wait(TimeSpan.FromSeconds(5)));
+		var change = Task.Run(() => open.Replace([]));
+		Assert.NotSame(change, await Task.WhenAny(change, Task.Delay(100)));
+		release.Set();
+		Assert.True(await post.WaitAsync(TimeSpan.FromSeconds(5)));
+		var (gone, _) = await change.WaitAsync(TimeSpan.FromSeconds(5));
+		Assert.Equal(["t-1"], gone);
+		Assert.False(open.WhileOpen("t-1", () => { }));
+	}
+
+	[Fact]
 	public void AListGivesItsTasks()
 	{
 		var one = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "tasks", "field-scan.json"));

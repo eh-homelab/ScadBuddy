@@ -9,12 +9,16 @@ four tabs:
 
 - **Messages**: what the person and the assistant wrote, and each tool call as one line. The
   call's result, its changes (for an edit) and its subagent's messages fold under it. The page
-  reads the transcript page by page and reads on when new bytes come.
-- **Touched**: each file the session read or changed, with the tools and their counts, the
-  `owner/repo#N` references it named, and where it ran. "Show changes" draws the Edit, MultiEdit,
-  Write and NotebookEdit changes of a file as a line diff, built from the calls' input.
+  reads the transcript page by page ("Show more") and, once it holds the last page, reads on
+  when new bytes come. The tab keeps what it read while another tab is shown.
+- **Touched**: each file the session read or changed, with the tools and their counts. "Show
+  changes" draws the Edit, MultiEdit, Write and NotebookEdit changes of a file as a line diff,
+  built from the calls' input. An open row reads the changes again when the file's counts
+  change.
 - **Files**: the session's side files (scratchpad, task output, uploads). A text file shows as
-  text and a picture as a picture; every file has a download link.
+  text (its first `TEXT_SHOWN_MAX` bytes; the rest is not downloaded) and a picture as a
+  picture; every file has a download link. A shown text file is read again when fleetd uploads
+  more of it.
 - **Context** ([#9518](https://github.com/eh-homelab/ScadBuddy/issues/9518)): for each machine
   the session ran on, the machine (a link to the Fleet page), the directory, the repository,
   branch and head (links to GitHub when the remote is a GitHub one), the config dir, the login
@@ -29,6 +33,9 @@ four tabs:
   control only where core would take the send. Otherwise it says why: the caller is not a person
   signed in themselves (core's tmux routes take no anonymous allowance and no token), the session
   ended or is in no pane, the setting is off, or the machine is not one the person may command.
+
+Above the tabs, the page shows where the session ran (each host's machine, directory, branch and
+head) and the `owner/repo#N` references it named, each linked to GitHub.
 
 ## How it works
 

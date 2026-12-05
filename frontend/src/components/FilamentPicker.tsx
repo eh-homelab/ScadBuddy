@@ -473,7 +473,7 @@ interface Props {
   offeredTrays?: ReadonlySet<number>
   /** #2365 — the grams are the last slice's, and a slice for these choices is on its way. */
   gramsStale?: boolean
-  /** #5627 — more of a slot's row, under its spool: its "Settings for this colour". */
+  /** #5627 — more of a slot's row, under its spool: its "Settings for this colour", its filament preset and, when quoting, its price. */
   slotExtra?: (slotId: number) => ReactNode
   /**
    * #6885 — say "Slot N has no filament chosen." under an empty slot. Off by default:

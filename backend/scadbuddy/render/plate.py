@@ -165,7 +165,10 @@ EDGE_MARGIN = 2.0
 #: spacing past the brim width. ``GCodeProcessor::check_multi_extruder_gcode_valid``
 #: tests those centre lines' box. At the widest nozzle, with no layer height taken off,
 #: that is half a line. :func:`tower_reaches` keeps this, not :data:`EDGE_MARGIN`, between
-#: the tower and the edge of the reachable area.
+#: the tower and the edge of the reachable area. This bound is read from the source. One
+#: slice backs it: preview-slice job 544 (2026-12-01), its brim 1.9996 mm inside x 25 on
+#: an H2C. No slice has had a brim between this and :data:`EDGE_MARGIN` from the edge,
+#: where an author's tower now stays where it is (#9441).
 BRIM_OVERRUN = WIPE_TOWER_LINE_RATIO * WIDEST_NOZZLE / 2
 
 #: A printer preset names its nozzle: "Bambu Lab H2C 0.4 nozzle".
@@ -801,11 +804,11 @@ def tower_reaches(
     reaches, clear of the plate's cutouts (its :meth:`TowerFootprint.hull`, side scrape
     included). An A1 mini's own two-filament tower at (15, 145) fits the A1 mini.
 
-    The test is the slicer's: the tower with its brim and :data:`BRIM_OVERRUN` inside
-    the reachable area. It is looser than where :func:`tower_beside` puts a tower
-    (:data:`EDGE_MARGIN` from the edge), so a spot it gives, rounded as the send and the
-    print check write it, still reaches. A tower x 31.032 on an H2C with a 4.03 mm brim
-    sliced (preview-slice job 544, 2026-12-01)."""
+    The test is the slicer's as its source reads (:data:`BRIM_OVERRUN`): the tower with
+    its brim and :data:`BRIM_OVERRUN` inside the reachable area. It is looser than where
+    :func:`tower_beside` puts a tower (:data:`EDGE_MARGIN` from the edge), so a spot it
+    gives, rounded as the send and the print check write it, still reaches. A tower x
+    31.032 on an H2C with a 4.03 mm brim sliced (preview-slice job 544, 2026-12-01)."""
     tower = tower_footprint(plate, height, settings)
     x, y = corner[0] - tower.brim, corner[1] - tower.brim
     footprint = Rect(x, y, x + tower.size[0], y + tower.size[1])

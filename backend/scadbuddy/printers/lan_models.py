@@ -113,6 +113,10 @@ class HandedOver(BaseModel):
     #: print of a file of that name, #9834): that report is not this copy's start
     #: (`print_activities.LanActivities.lan_handed_start`).
     named_before: bool = False
+    #: With ``named_before``, the ``task_id`` of that earlier print in the same report
+    #: (#9878): the printer's own id of each print, so a report of this copy names
+    #: another. ``None`` otherwise, and on a hand-over from before it.
+    task_before: str | None = None
     #: The plate's sliced grams and metres per filament slot (`slice_info.plate_uses`),
     #: which the start books against the SB spools in the trays (#9500). Empty for a file
     #: that does not say.
@@ -191,6 +195,19 @@ class AwaitedSpool(BaseModel):
     #: The printer's trays could not be read, so whether they hold the spool is not known:
     #: the run reads them again and asks no one to load it.
     unread: bool = False
+
+
+def task_id(report: dict[str, Any]) -> str | None:
+    """The printer's own id of the print ``report`` names (``task_id``), or ``None`` when
+    it gives none: missing, empty or ``"0"``, which `lan.project_file_command` sends. The
+    printer sets it: prod's H2C reported ``"9091"`` for a ScadBuddy LAN print sent with
+    ``"0"`` (read from ``printer_reports`` on 2026-12-05), and ``"1795102874"`` for
+    another print (`tests/printers/fixtures/lan-report-h2c-idle.json`)."""
+    value = report.get("task_id")
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = str(value)
+    return None if text in ("", "0") else text
 
 
 def busy_with(

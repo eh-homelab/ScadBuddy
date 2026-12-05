@@ -141,8 +141,9 @@ def check_stl(stl: BinaryIO, budget: ReadBudget) -> None:
     count = int.from_bytes(head[80:84], "little") if len(head) == _STL_HEADER else -1
     if count >= 0 and size == _STL_HEADER + _STL_TRIANGLE * count:
         if count > limit:
+            past = f"has {count:,} triangles"
             raise OverBudgetError(
-                f"{budget.refusal('max_triangles', f'is an STL of {count:,} triangles')}"
+                f"{budget.refusal('max_triangles', past, subject='the STL')}"
                 f" (the file is {_megabytes(size)})"
             )
         return
@@ -151,8 +152,9 @@ def check_stl(stl: BinaryIO, budget: ReadBudget) -> None:
         raise OverBudgetError(
             budget.refusal(
                 "max_triangles",
-                f"is a text STL of {_megabytes(size)}, past the {_megabytes(allowed)}"
+                f"is {_megabytes(size)}, past the {_megabytes(allowed)}"
                 " that many triangles could take",
+                subject="the text STL",
             )
         )
 

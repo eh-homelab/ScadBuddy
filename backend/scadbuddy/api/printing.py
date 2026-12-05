@@ -856,7 +856,7 @@ async def get_printers_now(
             if needs_archive_pages(cards):
                 cards = with_archive_pages(cards, client, await cache.version(client))
     cards = with_scadbuddy_jobs(cards, await _scadbuddy_jobs(links, cards, printing), printing)
-    cards = with_lan_runs(cards, await _lan_controls(runs, cards))
+    cards = with_lan_runs(cards, await _lan_controls(runs, printers, cards))
     if not state.settings.camera_edge_ready():
         return cards
     return with_camera_live(cards, await _recorded_cameras(printers))
@@ -888,22 +888,31 @@ async def _scadbuddy_jobs(
         return JobMatches()
 
 
-async def _lan_controls(runs: PrintCommands, cards: PrintersNow) -> dict[str, LanRunControl]:
+async def _lan_controls(
+    runs: PrintCommands, printers: Printers, cards: PrintersNow
+) -> dict[str, LanRunControl]:
     """Each card's oldest waiting native run (#4942), the first in its queue (#6871);
     none when the runs cannot be read, so a database blip costs the controls, never the
     strip. It only reads: a run whose sequence is gone is recorded stopped by the sweep
     (`end_gone_sequences`) or by a control sent to it (`_to_sequence`), so the next run's
-    controls show after it (review of #6882)."""
+    controls show after it (review of #6882). The printer's state is `_report_state`'s,
+    which the plate clear's refusal reads too (#9791), so the card offers a clear exactly
+    when ``POST /print/runs/{run_id}/plate-cleared`` takes it."""
     try:
         waiting = await runs.store.lan_waiting([card.id for card in cards.printers])
     except DATABASE_ERRORS:
         logger.warning("print runs unreadable; the strip shows no run controls")
         return {}
-    # The card's live state: a queued run waits for a print only while one runs (#6871).
-    states = {card.id: card.state for card in cards.printers}
+    try:
+        reports = await asyncio.to_thread(printers.reports.all) if waiting else {}
+    except DATABASE_ERRORS:
+        logger.warning("printer reports unreadable; the run controls read the runs alone")
+        reports = {}
+    now = datetime.now(UTC)
     controls: dict[str, LanRunControl] = {}
     for printer, run in waiting.items():
-        state = states.get(printer)
+        # A queued run waits for a print only while one runs (#6871).
+        state = _report_state(reports.get(printer), now)
         control = lan_control(run, printing_now(state), idle_now(state))
         if control is not None:
             controls[printer] = control
@@ -1504,10 +1513,19 @@ async def post_stop_run(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     return await _shown(runs, stopped or run)
 
 
+def _report_state(report: tuple[dict[str, Any], datetime] | None, now: datetime) -> object:
+    """A printer's ``gcode_state`` from its stored LAN report when that report is as fresh
+    as the progress reads (`LanProgress`, `MAX_AGE`), else ``None``. The card's clear
+    offer (`_lan_controls`) and the clear's refusal (`_printing`) both read it (#9791)."""
+    if report is None or now - report[1] > MAX_AGE:
+        return None
+    return report[0].get("gcode_state")
+
+
 async def _printing(printers: Printers, printer: str | None) -> bool | None:
-    """Whether ``printer`` prints now (`printing_now`), from its LAN report when one is
-    as fresh as the progress reads (`LanProgress`, `MAX_AGE`); ``None`` with no printer,
-    no such report, or a registry that cannot be read, as `lan_control` takes it."""
+    """Whether ``printer`` prints now (`printing_now`) by `_report_state`; ``None`` with no
+    printer, no such report, or a registry that cannot be read, as `lan_control` takes
+    it."""
     if printer is None:
         return None
     try:
@@ -1515,9 +1533,7 @@ async def _printing(printers: Printers, printer: str | None) -> bool | None:
     except DATABASE_ERRORS:
         logger.warning("the printer's report is unreadable; a plate clear reads the run alone")
         return None
-    if report is None or datetime.now(UTC) - report[1] > MAX_AGE:
-        return None
-    return printing_now(report[0].get("gcode_state"))
+    return printing_now(_report_state(report, datetime.now(UTC)))
 
 
 class PlateClearedIn(BaseModel):
@@ -1551,7 +1567,9 @@ async def post_plate_cleared(
     409 when the run is not waiting for a clear, when the printer prints now (#9673: a
     print started on the printer or in Bambuddy meanwhile holds the plate, as
     `lan_control` says), or when its sequence is no longer running (the run then records
-    its prints still to start as stopped). A run queued on a busy printer has its place
+    its prints still to start as stopped). A clear the sequence took is a 202 even when
+    the record of it fails (#9648): the run is then answered as read, still awaiting the
+    clear, until the sequence's next record. A run queued on a busy printer has its place
     read now, as ``GET /print/runs/{run_id}`` reads it (#8995).
 
     With ``block_id`` (#9889) the clear is for that wait only: 409 with ``code``
@@ -1588,7 +1606,12 @@ async def post_plate_cleared(
     )
     if gone is not None:
         raise ApiError(status.HTTP_409_CONFLICT, SEQUENCE_GONE)
-    said = await runs.store.record_clear_said(run_id, starts)
+    try:
+        said = await runs.store.record_clear_said(run_id, starts)
+    except DATABASE_ERRORS:
+        # The sequence has the clear: its next record fixes the row (#9648).
+        logger.warning("the said clear is unrecorded; the run answers as it was read")
+        said = None
     return await _shown(runs, said or run)
 
 

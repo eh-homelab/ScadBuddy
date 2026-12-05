@@ -88,6 +88,12 @@ describe('context blocks', () => {
     expect(screen.queryByText(/has the code/)).toBeNull()
   })
 
+  it('keeps one full stop when the lookup failure is already a sentence (#9776)', async () => {
+    server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ detail: 'Database unavailable.' }, { status: 503 })))
+    draw([{ image: { entity: 'spool:S-4', attachment_id: 'a-7' } }])
+    expect(await screen.findByText('ScadBuddy could not look up S-4: Database unavailable. Try again.')).toBeInTheDocument()
+  })
+
   it('draws an image from the attachment content route', () => {
     draw([{ image: { entity: 'task:t-1', attachment_id: 'a-7' } }])
     expect(screen.getByRole('img')).toHaveAttribute('src', '/api/v1/entities/task%3At-1/attachments/a-7/content')

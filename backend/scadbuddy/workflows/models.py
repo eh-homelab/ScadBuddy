@@ -30,6 +30,13 @@ from scadbuddy.render.schema import ParamValue
 from scadbuddy.template import Blob as Blob
 from scadbuddy.template import Part as Part
 
+#: Each `job_models.PLATE_WRITER` a run may have keyed its pieces with, and the
+#: `workflow.patched` id a run started on that writer records (`workflows/ctx.py`
+#: `piece_writer`). Keep each entry as it is: a run recorded at that writer replays
+#: only while its patch id is here, and `PieceRequest` takes only these writers'
+#: keys and writer 0's (a run recorded before the writer was in the key, #9663).
+PLATE_WRITER_PATCHES: dict[int, str] = {1: "plate-writer-9663"}
+
 
 def piece_key(
     slug: str,
@@ -92,10 +99,10 @@ class PieceRequest(BaseModel):
         if self.revision is None and self.scope is None:
             raise ValueError("a piece with no revision needs a scope, or jobs would share it")
         version = self.revision if self.revision is not None else self.scope
-        # Either writer's key: a run recorded before #9663 replays with its old one.
+        # Any recorded writer's key: a run replays with the key it was recorded with.
         expected = {
             piece_key(self.slug, version, self.file, self.params, writer=writer)
-            for writer in (0, PLATE_WRITER)
+            for writer in (0, *PLATE_WRITER_PATCHES)
         }
         if self.piece_key not in expected:
             raise ValueError(f"piece_key {self.piece_key} does not match its request")

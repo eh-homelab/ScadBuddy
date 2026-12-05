@@ -244,8 +244,8 @@ entry that fits no such line, or two lines of one type with different type costs
 `bad_input` with `positions`. The invoice page's confirm dialog asks for both values up
 front, prefilled from the offer's newest price and the type's cost (else the worth over the
 pack's label kilograms), and the agent's `invoice_confirm` asks the person. The amend body
-takes the same `zero_cost` for each $0 line the amend adds or whose `line_total` its respread
-changes, with the same refusals; the amend dialog asks for the lines its 409 names.
+takes the same `zero_cost` for each $0 line the amend adds, or that has an offer and whose
+`line_total` its respread changes, with the same refusals; the amend dialog asks for the lines its 409 names.
 
 **Amend** (`inventory.InvoiceAmend`, `store/amend.go`; `POST /inventory/invoices/{id}/amend`).
 A confirmed invoice takes new lines and its full header again. Without `respread`, the

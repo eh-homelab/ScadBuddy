@@ -260,12 +260,14 @@ it('drops a channel pick\'s newest page when a refresh reads after it (#9728)', 
   // The pick's read is held, then answers a page the refresh after it has already replaced.
   let release!: () => void
   const held = new Promise<void>((resolve) => (release = resolve))
-  let first = true
+  let heldSignal: AbortSignal | undefined
+  let answered = false
   server.use(
     http.get('/fleet/api/messages', async ({ request }) => {
-      if (new URL(request.url).searchParams.has('before') || !first) return undefined
-      first = false
+      if (new URL(request.url).searchParams.has('before') || heldSignal) return undefined
+      heldSignal = request.signal
       await held
+      answered = true
       return HttpResponse.json({ messages: [{ seq: 1000, from: 'c8b24e1d', channel: 'agent-fleet', text: 'A stale answer.', sent_at: new Date().toISOString() }], more: false })
     }),
   )
@@ -274,8 +276,11 @@ it('drops a channel pick\'s newest page when a refresh reads after it (#9728)', 
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
   expect(await screen.findByText('A new message.')).toBeInTheDocument()
 
+  // The refresh's newest-page read aborts the pick's; the held answer then has nowhere to land.
+  await waitFor(() => expect(heldSignal?.aborted).toBe(true))
   release()
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await waitFor(() => expect(answered).toBe(true))
+  await act(async () => {})
   expect(screen.queryByText('A stale answer.')).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Show older messages' })).toBeEnabled()
 })

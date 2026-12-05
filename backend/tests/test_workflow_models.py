@@ -7,11 +7,19 @@ import uuid
 
 import pytest
 from pydantic import ValidationError
+from temporalio import workflow
 
 from scadbuddy.render.glb import BoundingBox
 from scadbuddy.render.job_models import PLATE_WRITER, JobResult, PartInfo, render_key
 from scadbuddy.render.schema import ParamValue
-from scadbuddy.workflows.models import Failure, PieceRequest, Projection, piece_key
+from scadbuddy.workflows.ctx import piece_writer
+from scadbuddy.workflows.models import (
+    PLATE_WRITER_PATCHES,
+    Failure,
+    PieceRequest,
+    Projection,
+    piece_key,
+)
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -96,6 +104,36 @@ def test_a_piece_key_names_its_writer() -> None:
             params=params,
             piece_key=piece_key("demo", "abc1234", "model.scad", params, writer=PLATE_WRITER + 1),
         )
+
+
+def test_every_plate_writer_has_its_own_patch_id() -> None:
+    """#9797: a raised `PLATE_WRITER` needs its own patch id, or a run recorded at the
+    writer before it would replay with a new piece key (a different `piece-<key>` child
+    workflow id) and fail as nondeterministic."""
+    assert max(PLATE_WRITER_PATCHES) == PLATE_WRITER
+    assert 0 not in PLATE_WRITER_PATCHES
+    assert len(set(PLATE_WRITER_PATCHES.values())) == len(PLATE_WRITER_PATCHES)
+
+
+def test_a_run_keys_its_pieces_with_the_newest_writer_it_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9797: a new run records every writer's patch and keys with `PLATE_WRITER`; a
+    replayed run keys with the newest writer it recorded, or 0 when it recorded none; and
+    `PieceRequest` takes each of those keys."""
+    recorded: set[str] = set()
+    monkeypatch.setattr(workflow, "patched", lambda patch_id: patch_id in recorded)
+    assert piece_writer() == 0
+    for writer, patch_id in PLATE_WRITER_PATCHES.items():
+        recorded = {patch_id}
+        assert piece_writer() == writer
+    recorded = set(PLATE_WRITER_PATCHES.values())
+    assert piece_writer() == PLATE_WRITER
+
+    params: dict[str, ParamValue] = {"width": 1}
+    for writer in (0, *PLATE_WRITER_PATCHES):
+        key = piece_key("demo", "abc1234", "model.scad", params, writer=writer)
+        PieceRequest(slug="demo", revision="abc1234", params=params, piece_key=key)
 
 
 def test_a_revision_less_piece_request_is_keyed_by_its_scope() -> None:

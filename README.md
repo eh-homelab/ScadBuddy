@@ -1126,6 +1126,13 @@ hook (`temporal-promote-workers.yaml`) would also try to make the old revision c
 and fail that sync: take `scadbuddy-library` out of its list for such a rollback. Rolling back to any build
 from #4090 on needs nothing: its pods make their own build current.
 
+**Rolling back past a quote line's new key (#9436).** A quote's lines are stored as JSON
+(`backend/scadbuddy/orders/models.py` `QuoteLine`). Since #9436 a build reads a stored line
+whose keys it does not know and leaves them out. A build from before #9436 refuses such a
+line, and a read of its quote answers 500: a rollback to a build from before #9434 does so for
+every quote written since #9434, whose filament lines carry `filament_id`, `grams` and
+`cost_per_kg`. Roll forward instead.
+
 **Saved outputs during a roll-out (#7257).** Since the cut-over's second release, an
 output's row and blobs are its only record, and no copy runs. Its migration refuses to
 run until the first release wrote the cut-over mark and every row's bytes are blobs: a

@@ -162,8 +162,8 @@ export function resolveOpenRange(range: TimeRange, now: Date): { from: Date | nu
 }
 
 /**
- * The range moved by its own width. A move that reaches now ends at `now`, so the range
- * follows live updates and never asks for the future.
+ * The range moved by its own width. A move later that reaches now ends at `now`, so the
+ * range follows live updates again. A move earlier is never capped.
  */
 export function shiftRange(range: TimeRange, direction: -1 | 1, now: Date): TimeRange {
   const from = resolveTime(range.from, now, 'from')
@@ -174,7 +174,7 @@ export function shiftRange(range: TimeRange, direction: -1 | 1, now: Date): Time
   const newTo = to.getTime() + delta
   return {
     from: new Date(from.getTime() + delta).toISOString(),
-    to: newTo >= now.getTime() ? 'now' : new Date(newTo).toISOString(),
+    to: direction === 1 && newTo >= now.getTime() ? 'now' : new Date(newTo).toISOString(),
   }
 }
 

@@ -90,6 +90,7 @@ from scadbuddy.render.thumbnail import (
     MAX_ZOOM,
     MIN_VIEW_SIZE,
     PLATE_PNG_SIZE,
+    VIEW_RENDERER_VERSION,
     Camera,
     ColourBreakdown,
     ViewName,
@@ -858,7 +859,7 @@ def draw_view(
         limit = budget.limit("max_triangles")
         if limit is not None and (count := glb_triangles(glb)) > limit:
             raise ViewOverBudgetError(
-                budget.refusal("max_triangles", f"has a preview of {count:,} triangles")
+                budget.refusal("max_triangles", f"has {count:,} triangles", subject="the preview")
             )
     try:
         parts = read_glb(glb)
@@ -911,7 +912,10 @@ async def preview_view(
 @router.get(
     "/jobs/{job_id}/views/{view}.png",
     response_class=Response,
-    responses={200: {"content": {PNG_MEDIA_TYPE: {}}}},
+    responses={
+        200: {"content": {PNG_MEDIA_TYPE: {}}},
+        304: {"description": "The view named by `If-None-Match` is still current"},
+    },
     summary="Render job preview from a named view or a camera",
     description=(
         "The job's preview mesh drawn from `view` (iso, front, back, left, right, top, "
@@ -942,7 +946,7 @@ async def get_job_view(
         )
     headers = None
     if job.state == "done":
-        drawn = f"{job.result.preview_glb}|{view}|{size}|{camera!r}"
+        drawn = f"{VIEW_RENDERER_VERSION}|{job.result.preview_glb}|{view}|{size}|{camera!r}"
         etag = f'"{hashlib.sha256(drawn.encode()).hexdigest()}"'
         headers = {"Cache-Control": PLATE_GLB_CACHE_CONTROL, "ETag": etag}
         if etag_matches(request.headers.get("if-none-match"), etag):
