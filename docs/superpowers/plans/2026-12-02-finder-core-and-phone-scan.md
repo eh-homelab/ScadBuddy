@@ -16,7 +16,7 @@
 
 - New backend code is Go in `tools/go/core`. No new SQL client. No Python change.
 - Images and tag dumps arrive as blobs (`scan_image` blob key) or as the request body of a device route. Never base64 in JSON (#2479).
-- Read only: no handler writes a tag. In this plan, no handler writes a row at all.
+- Read only: no handler writes a tag. In this plan, no find handler writes a row; only the definitions store (Task 4b) writes `finder_definitions` and its history.
 - Match strength filters first: exact ScadBuddy code, then an exact field value, then a prefix, then full text. A weaker hit never ranks above a stronger one because of a signal.
 - A spool type in a spool field is a way to reach spools, never the answer.
 - `accept` is set only when exactly one hit across all codes fits the field.
@@ -162,6 +162,7 @@ func TestAShortTextSearchesNothing(t *testing.T) {
 	got, _ := search(ctx, db, "ab", nil, 3, 50); if len(got) != 0 { t.Fatal(got) }
 }
 func TestTwoThingsWithOneValueBothResolve(t *testing.T) { /* two live spools with lot "L123": resolveCode gives both */ }
+func TestATypeExpansionKeepsArchivedSpools(t *testing.T) { /* type T-1 with live S-1 and archived S-2, want spool: both hits, Via "T-1", S-2 Archived true */ }
 ```
 
 - [ ] **Step 2: Run them to see them fail**
@@ -241,7 +242,7 @@ Expected: PASS
 
 **Files:**
 - Create: `tools/go/core/internal/find/run.go`, `routes.go`
-- Modify: `tools/go/core/main.go`: mount area `find` as area `scan` is mounted (`scan.Area`, its routes).
+- Modify: `tools/go/core/main.go`: mount area `find`'s public routes as area `scan`'s are mounted: add `find.PublicAreas` to `main.go` `publicPackages`, beside `scan.PublicAreas`.
 - Modify: `tools/go/core/README.md`: add a row for the route in the routes table, in the `POST /api/v1/scan/codes` row's style.
 - Test: `tools/go/core/internal/find/run_test.go`, `routes_test.go`
 
@@ -346,7 +347,7 @@ The web editor for definitions is part of plan 3 (the web package).
 **Interfaces:**
 - Consumes: `find.Runner`, `find.Store` (loaded through `Runner.Defs`), `find.Request`, `find.Reply`, `find.resolveTagUID` (exported as `find.ResolveTagUID`).
 - Produces:
-  - `ScanResult` gains `Find *find.Reply \`json:"find"\``. `Code`, `Resolved` and `Fits` keep their meaning. When the reply has an accept, `Resolved` is that hit. Otherwise it is the first fitting exact hit, else the first exact hit, as before.
+  - `ScanResult` gains `Find *find.Reply \`json:"find"\``. `Code`, `Resolved` and `Fits` keep their meaning. When the reply has an accept, `Resolved` is that hit and `Fits` is true. Otherwise, when the reply holds exactly one `ExactCode` hit and no other hit fits the field, `Resolved` is that hit and `Fits` says whether it fits. In every other case `Resolved` and `Code` are nil and `Fits` is false. An `ExactField`, `Prefix` or `Text` hit that the accept step did not choose never fills `Resolved`, and neither does one of several `ExactCode` hits, so an app that reads only `code`, `resolved` and `fits` never fills one of several spools. `TestTaskScanOfAnEANFindsTheTypesSpools` and `TestTaskScanOfTwoLabelsFillsNothing` check it.
   - `POST /api/v1/devices/find` takes a `find.Request` with the device token. It reads what `taskScan` reads, with no owner filter, as `codes.Resolve` has none.
   - `taskScan` builds a `find.Request` with `definition: task.scan` (`task.load_spool` when the task's field has `"x-find": {"definition": "task.load_spool"}`), the decoded texts as codes, and the tag UID as a resolve input. The field's `expects` becomes the `filter` override.
 
@@ -358,6 +359,7 @@ func TestTaskScanOfAnEANFindsTheTypesSpools(t *testing.T) {
 	// 200; body.find.groups[0].sections[0].kind=="spool", count 2, hits[0].match.field=="gtin"; body.code nil; body.fits false
 }
 func TestTaskScanWithOneFittingSpoolAccepts(t *testing.T) { /* one spool of that type -> find.accept set, code "S-1", fits true */ }
+func TestTaskScanOfTwoLabelsFillsNothing(t *testing.T) { /* tag dump with texts "S-1" and "S-2", both spools fit: find.accept nil; body.code nil; body.resolved nil; body.fits false */ }
 func TestDevicesFindListsSpoolsForAnEmptyQuery(t *testing.T) { /* POST /api/v1/devices/find {"definition":"pick","query":"","overrides":{"filter":{"kinds":["spool"]}}} -> spools, cursor */ }
 func TestDevicesFindNeedsTheDeviceToken(t *testing.T) { /* no token -> 401 */ }
 func TestTaskScanRunsTheEditedDefinition(t *testing.T) { /* Put "task.scan" with an override; the task scan's reply reflects it */ }

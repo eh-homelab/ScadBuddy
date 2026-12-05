@@ -201,7 +201,7 @@ The finder's picker fields are providers of this shape, served from the find rou
 
 ### Lists for the phone
 
-On 2026-11-29 core had no device route that lists spools or places (read from `tools/go/core/internal/devices`). `POST /api/v1/devices/find` with a `query` (empty for the first page) is that list, sorted by the same rules, with a cursor. Core scopes it to the device owner's data.
+On 2026-11-29 core had no device route that lists spools or places (read from `tools/go/core/internal/devices`). `POST /api/v1/devices/find` with a `query` (empty for the first page) is that list, sorted by the same rules, with a cursor. Core reads it as `taskScan` and `codes.Resolve` do, with no owner filter: spools and places carry no owner.
 
 ### The assistant
 
