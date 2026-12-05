@@ -488,7 +488,7 @@ stops the migration (R-P2-24).
 (`agent/src/tools/inventoryLinks.ts`; the vectors are shared with the frontend in
 `test-fixtures/inventory/ui-paths.json`). Their reads are `read`; each of their writes is `write`,
 including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
-`agent/src/tools/purchasing.ts` has the purchasing tools: their reads are `read` and their writes `write`, except `invoice_confirm` and `invoice_amend` (below); the answers of the tools in its `LINKS` carry a `ui_path`.
+`agent/src/tools/purchasing.ts` has the purchasing tools: their reads are `read` and their writes `write`, except `invoice_confirm`, `invoice_amend` and `invoice_receive_owed` (below); the answers of the tools in its `LINKS` carry a `ui_path`.
 
 | Family | Tools |
 |---|---|
@@ -496,7 +496,7 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Items | `inventory_item_list`, `inventory_item_get`, `inventory_item_upsert`, `inventory_item_archive` |
 | Suppliers | `supplier_list`, `supplier_upsert`, `supplier_stats` |
 | Offers and prices | `offer_list`, `offer_upsert`, `price_list`, `price_add`, `price_delete`, `price_sheet` |
-| Invoices | `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`, `invoice_confirm`, `invoice_amend`, `invoice_line_links_set`, `invoice_delete`, `invoice_review`, `invoice_proposal`, `invoice_import_claim` |
+| Invoices | `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`, `invoice_confirm`, `invoice_amend`, `invoice_receive_owed`, `invoice_line_links_set`, `invoice_delete`, `invoice_review`, `invoice_proposal`, `invoice_import_claim` |
 | Shopping list | `shopping_list`, `shopping_add`, `shopping_update`, `shopping_remove` |
 | Purchasing reads | `purchasing_metrics`, `cost_per_unit` |
 | Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost` |
@@ -504,8 +504,10 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Moves | `inventory_move_list`, `inventory_move_use`, `inventory_move_count` |
 | Operations | `inventory_operation_get` (reads a write that answered 202 "still working") |
 
-`invoice_confirm` and `invoice_amend` are `outward`: they make stock and costs, so a person
-approves each call. The `purchasing` skill (`plugins/scadbuddy/skills/purchasing/SKILL.md`)
+`invoice_confirm`, `invoice_amend` and `invoice_receive_owed` are `outward`: they make stock and
+costs, so a person approves each call. The built-in invoice import flow's grant
+(`backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS`) admits `invoice_confirm` and
+`invoice_receive_owed`. The `purchasing` skill (`plugins/scadbuddy/skills/purchasing/SKILL.md`)
 and the invoice import's first message (`agent/src/filament/invoiceImportPrompt.ts`) use these
 tools for lines of any kind. The old names (`inventory_offer_*`, the `filament_*` purchasing
 tools, `filament_purchasing_metrics` and `filament_cost_per_kg`) are aliases for one release:
