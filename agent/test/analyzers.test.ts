@@ -95,6 +95,31 @@ describe('analyzer tools (#4966)', () => {
     expect((bodies[1] as { request: object }).request).not.toHaveProperty('prime_tower')
   })
 
+  it("run_analyzers sends the print's supports and process settings, as the dialog does (#9949)", async () => {
+    const bodies = posted('/api/v1/analyzers/run', { diagnostics: [] })
+    await runTool(
+      tool('run_analyzers'),
+      { output_id: OUTPUT, supports: { enabled: true, type: 'tree' }, process_overrides: { enable_support: ['1'] } },
+      ctx('read'),
+    )
+    await runTool(tool('run_analyzers'), { output_id: OUTPUT }, ctx('read'))
+    expect(bodies[0]).toMatchObject({
+      request: { supports: { enabled: true, type: 'tree' }, process_overrides: { enable_support: ['1'] } },
+    })
+    expect((bodies[1] as { request: object }).request).not.toHaveProperty('supports')
+    expect((bodies[1] as { request: object }).request).not.toHaveProperty('process_overrides')
+  })
+
+  it("preview_analyzer_fix sends the print's supports in the shared request (#9949)", async () => {
+    const bodies = posted('/api/v1/analyzers/fixes/preview', { fingerprint: FINGERPRINT })
+    await runTool(
+      tool('preview_analyzer_fix'),
+      { output_id: OUTPUT, diagnostic_key: 'SB1003', fix_id: 'supports', supports: { enabled: false } },
+      ctx('read'),
+    )
+    expect(bodies).toEqual([expect.objectContaining({ request: { supports: { enabled: false } } })])
+  })
+
   it("preview_analyzer_fix sends the print's prime tower in the shared request (#6725)", async () => {
     const bodies = posted('/api/v1/analyzers/fixes/preview', { fingerprint: FINGERPRINT })
     await runTool(
