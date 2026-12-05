@@ -2534,6 +2534,8 @@ def _chosen_spools(
     ``held``'s trays, its shelf and the spools no tray of this printer holds."""
     by_number: dict[int, HeldSpool] = {}
     for spool in _spools_read(inventory, held):
+        # The inventory comes first and wins: it is the check's own read of the spools
+        # the plan names by number (#2936); ``held`` adds only the ones it lacks.
         by_number.setdefault(spool.number, spool)
     by_tray: dict[tuple[int, int], HeldSpool] = {
         (row.loaded.ams_id, row.loaded.tray_id): HeldSpool.of(row.spool)
@@ -2610,8 +2612,9 @@ async def rack_preview(
     on the rack side count. Advisory: a failure previews nothing. ``inventory`` is the
     check's own read of the SB spools a plan names by number (#2936, #6262 Task 7); a
     check reads none for a plan with no slots, which names no spool. ``held`` is the
-    native check's SB spool in each tray, which a tray chosen for itself names (#6872,
-    :func:`_chosen_spools`). ``picker`` is who
+    native check's read of the trays, the shelf and the spools no tray of this printer
+    holds: a tray chosen for itself names its SB spool (#6872), and an SB number is found
+    in any of them (#9443, :func:`_chosen_spools`). ``picker`` is who
     picks what the ranking leaves: "the printer" on a native run (#4601), which no
     Bambuddy picks for."""
     if status is None or not rack_positions(status.nozzle_rack):
