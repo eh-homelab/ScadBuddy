@@ -720,8 +720,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   send the
   key, re-send it after an answer that never arrived, and follow a 202.
   A change to how a result's 3MF is written that makes a cached one wrong raises
-  `render/job_models.py` `PLATE_WRITER` (#9663): `piece_key` takes it (behind
-  `workflows/ctx.py` `PLATE_WRITER_PATCH`), and `reuse_done` skips a job an older one wrote.
+  `render/job_models.py` `PLATE_WRITER` (#9663): `piece_key` takes it, and `reuse_done`
+  skips a job an older one wrote. Raising it also adds a new patch id for it to
+  `workflows/models.py` `PLATE_WRITER_PATCHES` and keeps the older entries: a run recorded
+  at an older writer replays with that writer's piece key (`workflows/ctx.py`
+  `piece_writer`), and `PieceRequest` takes only those writers' keys
+  (`tests/test_workflow_models.py` checks that the newest entry is `PLATE_WRITER`).
   `render_key` coalesces identical *jobs*; `piece_key` dedupes identical *openscad
   renders* across jobs. Never swap them. A third key, `geometry_key`
   (`render/geometry_cache.py`, the `piece_geometry` table), is a mesh model's only: its
