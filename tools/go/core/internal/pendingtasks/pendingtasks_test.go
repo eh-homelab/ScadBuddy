@@ -362,7 +362,7 @@ func TestABadSyncIsRefused(t *testing.T) {
 // jsonv.Unstorable takes while it refuses a lone surrogate: each is stored as the character.
 func TestASurrogatePairIsStored(t *testing.T) {
 	a := newAPI(t)
-	for i, char := range []string{"😀", `😀`} {
+	for i, char := range []string{"😀", `\` + `ud83d` + `\` + `ude00`} {
 		task := map[string]any{}
 		for k, v := range approval {
 			task[k] = v
