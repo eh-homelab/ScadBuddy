@@ -911,7 +911,7 @@ async def _lan_controls(
         logger.warning("printer reports unreadable; the run controls read the runs alone")
         reports = {}
     now = datetime.now(UTC)
-    states = {card.id: card.state for card in cards.printers}
+    states = {card.id: card.state for card in cards.printers if card.path == "bambuddy"}
     controls: dict[str, LanRunControl] = {}
     for printer, run in waiting.items():
         # A queued run waits for a print only while one runs (#6871).
