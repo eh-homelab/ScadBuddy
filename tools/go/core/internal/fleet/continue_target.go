@@ -58,8 +58,13 @@ const (
 	continueRunTimeout = 15 * time.Minute
 	// ContinueTextMax is the most characters a person's own continue text may have.
 	ContinueTextMax = 4000
-	// continueBodyMax bounds the continue's body: a target, a time and the text in UTF-8.
-	continueBodyMax = 4*ContinueTextMax + 1<<10
+	// continueEscapeMax is the most bytes one character of the text can take in a JSON body:
+	// a character outside the BMP written as an escaped surrogate pair, "\ud83d\ude00".
+	continueEscapeMax = 12
+	// continueBodyMax bounds the continue's body: a target, a time and a text of
+	// ContinueTextMax characters at continueEscapeMax bytes each, so the text's own check
+	// (on the decoded characters) refuses a long text, not the body's size.
+	continueBodyMax = continueEscapeMax*ContinueTextMax + 1<<10
 )
 
 // ContinueWorkflowID is the workflow id of target (all, machine:<id> or session:<uuid>).
