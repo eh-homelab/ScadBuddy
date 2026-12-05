@@ -168,7 +168,7 @@ EDGE_MARGIN = 2.0
 #: the tower and the edge of the reachable area. This bound is read from the source. One
 #: slice backs it: preview-slice job 544 (2026-12-01), its brim 1.9996 mm inside x 25 on
 #: an H2C. No slice has had a brim between this and :data:`EDGE_MARGIN` from the edge,
-#: where an author's tower now stays where it is (#9441).
+#: where the send keeps an author's tower where it is (#9441).
 BRIM_OVERRUN = WIPE_TOWER_LINE_RATIO * WIDEST_NOZZLE / 2
 
 #: A printer preset names its nozzle: "Bambu Lab H2C 0.4 nozzle".

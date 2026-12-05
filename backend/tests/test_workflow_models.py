@@ -118,7 +118,7 @@ def test_every_plate_writer_has_its_own_patch_id() -> None:
 def test_a_run_keys_its_pieces_with_the_newest_writer_it_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#9797: a new run records every writer's patch and keys with `PLATE_WRITER`; a
+    """#9797: a new run records the newest writer's patch and keys with `PLATE_WRITER`; a
     replayed run keys with the newest writer it recorded, or 0 when it recorded none; and
     `PieceRequest` takes each of those keys."""
     recorded: set[str] = set()

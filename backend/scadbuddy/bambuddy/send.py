@@ -954,8 +954,11 @@ def towers_within_reach(
             # only the option's refusal, which the print check names.
             placed = dataclasses.replace(asked, no_sparse_layers=False)
             corner = tower_beside(objects, plate, height, placed)
-        if corner is not None:
-            moved[index - 1] = written_spot(corner, plate, height, placed, objects) or corner
+        # A corner with no rounding that passes keeps the tower where it was, as the
+        # print check (`tower_check._free_spot`) offers no move for it (#9911).
+        spot = None if corner is None else written_spot(corner, plate, height, placed, objects)
+        if spot is not None:
+            moved[index - 1] = spot
     if moved == towers:
         return payload
     settings["wipe_tower_x"] = [_tower_value(x) for x, _ in moved]

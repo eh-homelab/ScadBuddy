@@ -895,9 +895,11 @@ async def _lan_controls(
     none when the runs cannot be read, so a database blip costs the controls, never the
     strip. It only reads: a run whose sequence is gone is recorded stopped by the sweep
     (`end_gone_sequences`) or by a control sent to it (`_to_sequence`), so the next run's
-    controls show after it (review of #6882). The printer's state is `_report_state`'s,
-    which the plate clear's refusal reads too (#9791), so the card offers a clear exactly
-    when ``POST /print/runs/{run_id}/plate-cleared`` takes it."""
+    controls show after it (review of #6882). The clear offer reads `_report_state` alone,
+    as the plate clear's refusal does (#9791), so the card offers a clear exactly when
+    ``POST /print/runs/{run_id}/plate-cleared`` takes it. The idle and queued flags read
+    that report too, and the card's own state (Bambuddy's, on its path) when it gives none
+    (#9912)."""
     try:
         waiting = await runs.store.lan_waiting([card.id for card in cards.printers])
     except DATABASE_ERRORS:
@@ -909,13 +911,21 @@ async def _lan_controls(
         logger.warning("printer reports unreadable; the run controls read the runs alone")
         reports = {}
     now = datetime.now(UTC)
+    states = {card.id: card.state for card in cards.printers if card.path == "bambuddy"}
     controls: dict[str, LanRunControl] = {}
     for printer, run in waiting.items():
         # A queued run waits for a print only while one runs (#6871).
-        state = _report_state(reports.get(printer), now)
+        fresh = _report_state(reports.get(printer), now)
+        state = states.get(printer) if fresh is None else fresh
         control = lan_control(run, printing_now(state), idle_now(state))
-        if control is not None:
-            controls[printer] = control
+        if control is None:
+            continue
+        if fresh is None:
+            # With no fresh report the refusal reads the run alone, and so does the offer.
+            alone = lan_control(run)
+            assert alone is not None  # the same run, read with no printer state
+            control = control.model_copy(update={"awaiting_clear": alone.awaiting_clear})
+        controls[printer] = control
     # A queued run's place is counted now, as the progress counts it (#8908), each printer's
     # at once; `live_place` never raises.
     queued = [printer for printer, control in controls.items() if control.queued]

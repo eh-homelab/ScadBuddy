@@ -335,4 +335,14 @@ describe('QueuedPanel · a print sent to a Bambuddy virtual printer (#9494)', ()
     renderPanel({ ...queuedResult, path: 'native', bambuddy_url: url, handed_over: [handed(mode, 'scadbuddy-run-1-p1.3mf')] })
     expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', url)
   })
+
+  it.each([
+    ['bambuddy/archives', "Open Bambuddy's archives"],
+    ['/bb/queue', "Open Bambuddy's queue"],
+    ['http://[bambuddy/archives', "Open Bambuddy's queue"],
+  ])('names the page of a bambuddy_url %s that is not absolute, and still renders (#9912)', (url, label) => {
+    renderPanel({ ...queuedResult, path: 'native', bambuddy_url: url, handed_over: [handed('queue', 'scadbuddy-run-1-p1.3mf')] })
+    expect(screen.getByTestId('handed-over')).toHaveTextContent("It is in Bambuddy's print queue.")
+    expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', url)
+  })
 })

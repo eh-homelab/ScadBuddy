@@ -25,11 +25,17 @@ function handedNote(mode: string | null | undefined): string {
 /**
  * #9638 — names the Bambuddy page `bambuddy_url` opens for a hand-over. It reads the page from the URL,
  * which the backend chose by mode (`print_run.py` `HANDED_OVER_PATHS`), so the label and the link agree.
+ * `bambuddy_url` is a free-form setting (#9912): a URL with no scheme is read against this page's, and
+ * one that still does not parse is named as the queue, so a bad setting costs the label, never the panel.
  */
 function handedLink(url: string): string {
-  return new URL(url).pathname.replace(/\/+$/, '').endsWith('/archives')
-    ? "Open Bambuddy's archives"
-    : "Open Bambuddy's queue"
+  let path: string
+  try {
+    path = new URL(url, window.location.href).pathname
+  } catch {
+    return "Open Bambuddy's queue"
+  }
+  return path.replace(/\/+$/, '').endsWith('/archives') ? "Open Bambuddy's archives" : "Open Bambuddy's queue"
 }
 
 /** What a started print shows in place of the steps: what was queued, and its progress (#89). */
