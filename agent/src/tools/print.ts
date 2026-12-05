@@ -1093,15 +1093,24 @@ export const printTools: Tool[] = [
       '(`lan_awaiting_clear`, and get_print_progress `lan_run.awaiting_clear`). A run queued on a busy printer ' +
       '(`lan_queued`, even of one print) waits so before its first print, whatever the setting says. Only call it once the user has ' +
       'said the plate is clear: the next print starts on whatever is on the bed. 409 when the run is not waiting, or while the printer prints.',
-    input: z.object({ run_id: runId }),
+    input: z.object({
+      run_id: runId,
+      block_id: z
+        .string()
+        .optional()
+        .describe('The wait this clears, from the run\'s blocks (`block_id`). Name it, so a clear for a wait that ended is refused (409 `block_ended`) and starts nothing.'),
+    }),
     risk: 'outward',
     routes: ['POST /api/v1/print/runs/{run_id}/plate-cleared'],
     summarize: ({ run_id }) => `Say the plate is clear, so print run ${run_id} starts its next print`,
-    handler: async ({ run_id }, { backend }) =>
+    handler: async ({ run_id, block_id }, { backend }) =>
       json(
         followed(
           await ok(
-            backend.POST('/api/v1/print/runs/{run_id}/plate-cleared', { params: { path: { run_id } } }),
+            backend.POST('/api/v1/print/runs/{run_id}/plate-cleared', {
+              params: { path: { run_id } },
+              ...(block_id === undefined ? {} : { body: { block_id } }),
+            }),
             `confirm the plate is clear for print run ${run_id}`,
           ),
         ),

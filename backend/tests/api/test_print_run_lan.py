@@ -34,7 +34,7 @@ from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
 from scadbuddy.bambuddy.runs import PrintRun, run_key
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.printers.component import PRINTERS, Printers
-from scadbuddy.printers.lan_models import LanQueued, LanStarted, LanStopped
+from scadbuddy.printers.lan_models import Block, LanQueued, LanStarted, LanStopped
 from scadbuddy.printers.models import LanLink, PrinterCreate
 from scadbuddy.workflows.commands import AlreadyClosedError
 from scadbuddy.workflows.print_models import (
@@ -246,6 +246,105 @@ def test_plate_cleared_signals_how_many_prints_had_started(
     ]
     assert signal.signal_name == PLATE_CLEARED_SIGNAL
     assert signal.input.payloads[0].data == b"1"
+
+
+def _clear_block(block_id: str, *, ended: bool = False, reason: str = "plate_clear") -> Block:
+    since = datetime.now(UTC)
+    return Block(
+        block_id=block_id,
+        reason=reason,  # type: ignore[arg-type]
+        detail="Waiting for the plate.",
+        waiting=2,
+        since=since,
+        ended_at=since if ended else None,
+        how="answered" if ended else None,
+    )
+
+
+def _signals(reaper: WorkflowReaper, handle: WorkflowHandle[Any, Any]) -> list[Any]:
+    return [
+        event.workflow_execution_signaled_event_attributes
+        for event in _events(reaper, handle)
+        if event.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED
+    ]
+
+
+def test_plate_cleared_for_the_open_block_signals_it(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    result = WAITING.model_copy(
+        update={"lan_awaiting_clear": True, "blocks": [_clear_block("r:1")]}
+    )
+    run_id = _run(client, workflow_reaper, result)
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared", json={"block_id": "r:1"})
+
+    assert response.status_code == 202, response.text
+    [signal] = _signals(workflow_reaper, handle)
+    assert signal.signal_name == PLATE_CLEARED_SIGNAL
+    assert [p.data for p in signal.input.payloads] == [b"1", b'"r:1"']
+
+
+def test_a_second_confirm_for_the_same_block_is_refused(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    result = WAITING.model_copy(
+        update={"lan_awaiting_clear": True, "blocks": [_clear_block("r:1")]}
+    )
+    run_id = _run(client, workflow_reaper, result)
+    handle = _sequence(workflow_reaper, run_id, sequences)
+    url = f"/api/v1/print/runs/{run_id}/plate-cleared"
+    assert client.post(url, json={"block_id": "r:1"}).status_code == 202
+
+    again = client.post(url, json={"block_id": "r:1"})
+
+    assert again.status_code == 409, again.text
+    assert again.json()["code"] == printing_api.BLOCK_ENDED
+    assert len(_signals(workflow_reaper, handle)) == 1
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        [_clear_block("r:1", ended=True)],
+        [_clear_block("r:1", reason="spools")],
+        [_clear_block("r:2")],
+        [],
+    ],
+    ids=["ended", "other-reason", "other-id", "no-blocks"],
+)
+def test_plate_cleared_for_a_block_that_is_not_open_is_a_409_with_no_signal(
+    client: TestClient,
+    workflow_reaper: WorkflowReaper,
+    sequences: list[Any],
+    blocks: list[Block],
+) -> None:
+    result = WAITING.model_copy(update={"lan_awaiting_clear": True, "blocks": blocks})
+    run_id = _run(client, workflow_reaper, result)
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared", json={"block_id": "r:1"})
+
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == printing_api.BLOCK_ENDED
+    assert _signals(workflow_reaper, handle) == []
+
+
+def test_plate_cleared_without_a_block_behaves_as_before(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    result = WAITING.model_copy(
+        update={"lan_awaiting_clear": True, "blocks": [_clear_block("r:1")]}
+    )
+    for body in (None, {}, {"block_id": None}):
+        run_id = _run(client, workflow_reaper, result)
+        handle = _sequence(workflow_reaper, run_id, sequences)
+        url = f"/api/v1/print/runs/{run_id}/plate-cleared"
+        response = client.post(url) if body is None else client.post(url, json=body)
+        assert response.status_code == 202, response.text
+        [signal] = _signals(workflow_reaper, handle)
+        assert [p.data for p in signal.input.payloads] == [b"1"]
 
 
 def test_plate_cleared_records_the_clear_at_once(
