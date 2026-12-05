@@ -111,6 +111,7 @@ class Handed(Fake):
             options_taken=True,
             subtask_name=queued_subtask_name(input.remote_name) if queue else None,
             named_before=queue,
+            task_before="9091" if queue else None,
             grams_by_slot={1: 2.5},
             length_by_slot={1: 0.8},
         )
@@ -225,8 +226,9 @@ async def test_a_copy_a_queue_virtual_printer_took_is_followed_once_its_target_s
     [wait, _] = first.waiting
     assert wait.spools == {1: SPOOL} and wait.grams_by_slot == {1: 2.5}
     assert wait.length_by_slot == {1: 0.8} and wait.sliced_library_file_id == SLICED
-    # #9834: a copy the target named before its hand-over says so to its start.
-    assert wait.named_before
+    # #9834: a copy the target named before its hand-over says so to its start, with
+    # the earlier print's id (#9878).
+    assert wait.named_before and wait.task_before == "9091"
     assert fake.waited_out == [stem]
     assert [[s.subtask_name for s in update.lan] for update in fake.updates] == [
         [stem],

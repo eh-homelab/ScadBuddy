@@ -36,6 +36,8 @@ type HandedOver struct {
 	sliced_library_file_id HandedOver_HandedOver_sliced_library_file_idable
 	// The subtask_name property
 	subtask_name HandedOver_HandedOver_subtask_nameable
+	// The task_before property
+	task_before HandedOver_HandedOver_task_beforeable
 	// The warnings property
 	warnings []FilamentWarningable
 }
@@ -384,6 +386,92 @@ func (m *HandedOver_HandedOver_subtask_name) SetString(value *string) {
 	m.string = value
 }
 
+// HandedOver_HandedOver_task_before composed type wrapper for classes HandedOver_task_beforeMember1able, string
+type HandedOver_HandedOver_task_before struct {
+	// Composed type representation for type HandedOver_task_beforeMember1able
+	handedOver_task_beforeMember1 HandedOver_task_beforeMember1able
+	// Composed type representation for type string
+	string *string
+}
+
+// NewHandedOver_HandedOver_task_before instantiates a new HandedOver_HandedOver_task_before and sets the default values.
+func NewHandedOver_HandedOver_task_before() *HandedOver_HandedOver_task_before {
+	m := &HandedOver_HandedOver_task_before{}
+	return m
+}
+
+// CreateHandedOver_HandedOver_task_beforeFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateHandedOver_HandedOver_task_beforeFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewHandedOver_HandedOver_task_before()
+	if parseNode != nil {
+		if val, err := parseNode.GetStringValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetString(val)
+		} else if val, err := parseNode.GetObjectValue(CreateHandedOver_task_beforeMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(HandedOver_task_beforeMember1able); ok {
+				result.SetHandedOverTaskBeforeMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *HandedOver_HandedOver_task_before) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetHandedOverTaskBeforeMember1 gets the HandedOver_task_beforeMember1 property value. Composed type representation for type HandedOver_task_beforeMember1able
+// returns a HandedOver_task_beforeMember1able when successful
+func (m *HandedOver_HandedOver_task_before) GetHandedOverTaskBeforeMember1() HandedOver_task_beforeMember1able {
+	return m.handedOver_task_beforeMember1
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *HandedOver_HandedOver_task_before) GetIsComposedType() bool {
+	return true
+}
+
+// GetString gets the string property value. Composed type representation for type string
+// returns a *string when successful
+func (m *HandedOver_HandedOver_task_before) GetString() *string {
+	return m.string
+}
+
+// Serialize serializes information the current object
+func (m *HandedOver_HandedOver_task_before) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetString() != nil {
+		err := writer.WriteStringValue("", m.GetString())
+		if err != nil {
+			return err
+		}
+	} else if m.GetHandedOverTaskBeforeMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetHandedOverTaskBeforeMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetHandedOverTaskBeforeMember1 sets the HandedOver_task_beforeMember1 property value. Composed type representation for type HandedOver_task_beforeMember1able
+func (m *HandedOver_HandedOver_task_before) SetHandedOverTaskBeforeMember1(value HandedOver_task_beforeMember1able) {
+	m.handedOver_task_beforeMember1 = value
+}
+
+// SetString sets the string property value. Composed type representation for type string
+func (m *HandedOver_HandedOver_task_before) SetString(value *string) {
+	m.string = value
+}
+
 type HandedOver_HandedOver_modeable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetHandedOverModeMember1() HandedOver_modeMember1able
@@ -413,6 +501,14 @@ type HandedOver_HandedOver_subtask_nameable interface {
 	GetHandedOverSubtaskNameMember1() HandedOver_subtask_nameMember1able
 	GetString() *string
 	SetHandedOverSubtaskNameMember1(value HandedOver_subtask_nameMember1able)
+	SetString(value *string)
+}
+
+type HandedOver_HandedOver_task_beforeable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetHandedOverTaskBeforeMember1() HandedOver_task_beforeMember1able
+	GetString() *string
+	SetHandedOverTaskBeforeMember1(value HandedOver_task_beforeMember1able)
 	SetString(value *string)
 }
 
@@ -563,6 +659,16 @@ func (m *HandedOver) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		return nil
 	}
+	res["task_before"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateHandedOver_HandedOver_task_beforeFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetTaskBefore(val.(HandedOver_HandedOver_task_beforeable))
+		}
+		return nil
+	}
 	res["warnings"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetCollectionOfObjectValues(CreateFilamentWarningFromDiscriminatorValue)
 		if err != nil {
@@ -654,6 +760,12 @@ func (m *HandedOver) GetSubtaskName() HandedOver_HandedOver_subtask_nameable {
 	return m.subtask_name
 }
 
+// GetTaskBefore gets the task_before property value. The task_before property
+// returns a HandedOver_HandedOver_task_beforeable when successful
+func (m *HandedOver) GetTaskBefore() HandedOver_HandedOver_task_beforeable {
+	return m.task_before
+}
+
 // GetWarnings gets the warnings property value. The warnings property
 // returns a []FilamentWarningable when successful
 func (m *HandedOver) GetWarnings() []FilamentWarningable {
@@ -730,6 +842,12 @@ func (m *HandedOver) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 	}
 	{
 		err := writer.WriteObjectValue("subtask_name", m.GetSubtaskName())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("task_before", m.GetTaskBefore())
 		if err != nil {
 			return err
 		}
@@ -820,6 +938,11 @@ func (m *HandedOver) SetSubtaskName(value HandedOver_HandedOver_subtask_nameable
 	m.subtask_name = value
 }
 
+// SetTaskBefore sets the task_before property value. The task_before property
+func (m *HandedOver) SetTaskBefore(value HandedOver_HandedOver_task_beforeable) {
+	m.task_before = value
+}
+
 // SetWarnings sets the warnings property value. The warnings property
 func (m *HandedOver) SetWarnings(value []FilamentWarningable) {
 	m.warnings = value
@@ -840,6 +963,7 @@ type HandedOverable interface {
 	GetRemoteName() *string
 	GetSlicedLibraryFileId() HandedOver_HandedOver_sliced_library_file_idable
 	GetSubtaskName() HandedOver_HandedOver_subtask_nameable
+	GetTaskBefore() HandedOver_HandedOver_task_beforeable
 	GetWarnings() []FilamentWarningable
 	SetGramsBySlot(value HandedOver_grams_by_slotable)
 	SetHandedAt(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time)
@@ -853,5 +977,6 @@ type HandedOverable interface {
 	SetRemoteName(value *string)
 	SetSlicedLibraryFileId(value HandedOver_HandedOver_sliced_library_file_idable)
 	SetSubtaskName(value HandedOver_HandedOver_subtask_nameable)
+	SetTaskBefore(value HandedOver_HandedOver_task_beforeable)
 	SetWarnings(value []FilamentWarningable)
 }

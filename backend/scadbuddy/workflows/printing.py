@@ -1285,6 +1285,7 @@ class PrintRunWorkflow(_PlateStarts):
                 length_by_slot=took.length_by_slot,
                 sliced_library_file_id=took.sliced_library_file_id,
                 named_before=took.named_before,
+                task_before=took.task_before,
             )
             for outcome in outcomes
             if (took := outcome.handed_over) is not None
