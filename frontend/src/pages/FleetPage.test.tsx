@@ -444,6 +444,30 @@ it('offers Try again after a failed send, and sends again on it', async () => {
   expect(bodies).toHaveLength(2)
 })
 
+it('says the send is already going out when a try after a timeout is refused as too soon', async () => {
+  // The first try times out at once; the fleet then refuses the second, as it does while the
+  // first try's send runs.
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementationOnce(() => AbortSignal.abort(new DOMException('timed out', 'TimeoutError')))
+  onTestFinished(() => timeout.mockRestore())
+  server.use(
+    http.post('/fleet/api/continue', () =>
+      HttpResponse.json({ status: 429, detail: 'too soon', retry_at: '2030-01-02T03:04:05.000Z' }, { status: 429, headers: { 'Content-Type': 'application/problem+json' } }),
+    ),
+  )
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  await user.click(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))
+  const dialog = await screen.findByRole('alertdialog')
+  await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('The fleet did not answer in time. The message may still go out.')
+  await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+  expect((await within(dialog).findByRole('status', { name: 'Continue result' })).textContent).toMatch(
+    /^The send is already going out, so this try was not sent again\. You can send another at \d/,
+  )
+  expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
+  expect(within(dialog).getByRole('button', { name: 'Close' })).toBeInTheDocument()
+})
+
 it('says when the fleet no longer knows the target', async () => {
   server.use(http.post('/fleet/api/continue', () => HttpResponse.json({ status: 404, detail: 'no machine or session has that id' }, { status: 404, headers: { 'Content-Type': 'application/problem+json' } })))
   const { user } = renderPage(<FleetPage />)
