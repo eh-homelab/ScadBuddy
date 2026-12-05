@@ -96,6 +96,7 @@ with workflow.unsafe.imports_passed_through():
         LAN_WAIT_ACTIVITY,
         NOTHING_SENT,
         PLATE_CLEARED_SIGNAL,
+        PLATE_CLEARS_QUERY,
         PRINT_LAN_UPDATE_ACTIVITY,
         PRINT_RUN_WORKFLOW,
         REFUSED,
@@ -242,6 +243,17 @@ _PRINTER = "the printer"
 class _ClearTimeoutError(Exception):
     """Nobody said the plate was clear within `LAN_WAIT_BOUND` (#4939): the gate's own
     timeout, so no other step's `TimeoutError` is read as it."""
+
+
+def _bound_reached(error: BaseException) -> bool:
+    """Whether ``error`` is a wait that ran past its bound (#9889): the clear gate's own
+    timeout, or a timeout of the activity that waited (`LAN_WAIT_BOUND`)."""
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, (_ClearTimeoutError, TemporalTimeoutError)):
+            return True
+        cause = cause.__cause__
+    return False
 
 
 def _bare(detail: str) -> str:
@@ -1760,13 +1772,20 @@ class LanSequenceWorkflow(_PlateStarts):
     def plate_cleared(self, starts: int, block_id: str | None = None) -> None:
         """The plate is clear after the run's ``starts``-th print: a confirmation sent
         for an earlier wait than the current one starts nothing. One that names a block
-        (#9889) counts only while that block is the run's open one."""
+        (#9889) counts only while that block is the run's open one and waits for a
+        cleared plate."""
         if block_id is not None:
             held = self.held.open_block() if self.held is not None else None
-            if held is None or held.block_id != block_id:
+            if held is None or held.block_id != block_id or held.reason != "plate_clear":
                 return
         self.cleared = max(self.cleared, starts)
         self.clears += 1
+
+    @workflow.query(name=PLATE_CLEARS_QUERY)
+    def plate_clears(self) -> int:
+        """How many plate-cleared signals the run counted (#9889): not the ones it
+        ignored."""
+        return self.clears
 
     def _open_block(
         self,
@@ -2201,7 +2220,7 @@ class LanSequenceWorkflow(_PlateStarts):
             )
             if self.blocks and self.held is not None:
                 # A wait's own copy of the result holds its open block.
-                how: BlockEnd = "other" if isinstance(error, _ClearTimeoutError) else "stopped"
+                how: BlockEnd = "other" if _bound_reached(error) else "stopped"
                 result = self._close_block(
                     result.model_copy(update={"blocks": self.held.blocks}), how
                 )

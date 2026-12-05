@@ -53,6 +53,8 @@ PLATE_CLEARED_SIGNAL = "plate_cleared"
 #: that takes a plate-cleared signal naming a block only while that block is open. A
 #: sequence recorded before it writes no block.
 BLOCKS_PATCH = "print-lan-blocks"
+#: The query of how many plate-cleared signals a LAN sequence counted (#9889).
+PLATE_CLEARS_QUERY = "plate_clears"
 
 
 #: The Update the route waits on: the record, or the refusal (§5.1).
