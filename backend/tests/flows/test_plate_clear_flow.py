@@ -30,8 +30,14 @@ EVENT = {
 
 
 class _Host:
-    def __init__(self, answer: Any, event: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        answer: Any,
+        event: dict[str, Any] | None = None,
+        tool_error: Exception | None = None,
+    ) -> None:
         self.answer = answer
+        self.tool_error = tool_error
         self.event = event or EVENT
         self.prompts: list[tuple[Any, ...]] = []
         self.kwargs: list[dict[str, Any]] = []
@@ -49,6 +55,8 @@ class _Host:
 
     async def tool(self, name: str, args: dict[str, Any]) -> str:
         self.tools.append((name, args))
+        if self.tool_error is not None:
+            raise self.tool_error
         return "{}"
 
     def run(self) -> Any:
@@ -88,6 +96,18 @@ def test_a_block_that_ended_ends_the_run_quietly() -> None:
     host = _Host(Exception(BLOCK_ENDED_PREFIX + " the block has ended"))
     assert host.run() == {"outcome": "ended"}
     assert host.tools == []
+
+
+def test_a_confirm_refused_for_an_ended_block_ends_the_run_quietly() -> None:
+    """M1: the block ended as the person answered; the confirm's 409 `block_ended` ends
+    the run `ended`, and any other refusal of the confirm still fails it."""
+    ended = Exception("confirm ... failed (HTTP 409, block_ended): that wait has ended")
+    host = _Host({"cleared": True}, tool_error=ended)
+    assert host.run() == {"outcome": "ended"}
+    assert [name for name, _ in host.tools] == ["confirm_plate_clear"]
+    other = _Host({"cleared": True}, tool_error=Exception("failed (HTTP 409): printing"))
+    with pytest.raises(Exception, match="printing"):
+        other.run()
 
 
 def test_any_other_failure_propagates() -> None:

@@ -4146,6 +4146,20 @@ describe("a native run's prints still to start (#4942, #4939)", () => {
     expect(bodies).toEqual([{ block_id: 'r:1' }, null])
   })
 
+  it('confirm_plate_clear names the code of a wait that has ended', async () => {
+    server.use(
+      http.post(`${BACKEND}/api/v1/print/runs/${RUN}/plate-cleared`, () =>
+        HttpResponse.json(
+          { title: 'Conflict', status: 409, detail: 'That wait has ended, so nothing was sent.', code: 'block_ended' },
+          { status: 409 },
+        ),
+      ),
+    )
+    const result = await runTool({ ...tool('confirm_plate_clear'), gated: false }, { run_id: RUN, block_id: 'r:1' }, ctx())
+    expect(result.isError).toBe(true)
+    expect(firstText(result)).toContain('(HTTP 409, block_ended)')
+  })
+
   it('passes the refusal through when nothing waits', async () => {
     server.use(
       http.post(`${BACKEND}/api/v1/print/runs/${RUN}/stop`, () =>

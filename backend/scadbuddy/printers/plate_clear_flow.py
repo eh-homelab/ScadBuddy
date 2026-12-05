@@ -7,8 +7,11 @@ Its script asks one question about the block's printer (a still of its camera wh
 block names a printer, the block's detail and the prints waiting), with the block's id and
 a push. An answer with `cleared: true` calls `confirm_plate_clear`, and the call carries
 the block's id; any other answer confirms nothing. A block that ended before or
-while the person answered ends the run quietly: the script sees
-`workflows/flow_tools.py` `BLOCK_ENDED_PREFIX` in the message of an `Exception`.
+while the person answered ends the run quietly with outcome `ended`: the script sees
+`workflows/flow_tools.py` `BLOCK_ENDED_PREFIX` in the message of an `Exception` from
+`prompt`, or `(HTTP 409, block_ended)` in one from the confirm (the agent's
+`confirm_plate_clear` writes it for the route's 409 `block_ended`). Any other failure
+ends the run as a failure.
 """
 
 from __future__ import annotations
@@ -70,7 +73,13 @@ async def main():
         raise
     if not answer.get("cleared"):
         return {"outcome": "not_cleared"}
-    await tool("confirm_plate_clear", {"run_id": event["run_id"], "block_id": block_id})
+    try:
+        await tool("confirm_plate_clear", {"run_id": event["run_id"], "block_id": block_id})
+    except Exception as err:
+        # The wait ended as the person answered: nothing was sent, so nothing failed.
+        if "(HTTP 409, block_ended)" in str(err):
+            return {"outcome": "ended"}
+        raise
     return {"outcome": "confirmed"}
 
 

@@ -8,6 +8,7 @@ import ast
 from typing import Any, cast
 
 import pydantic_monty
+import pytest
 
 from scadbuddy.flows.typecheck import MAX_SCRIPT_BYTES, check_script
 from scadbuddy.orders.builtin_flow import SCRIPT
@@ -74,9 +75,12 @@ async def test_the_plate_clear_flow_checks_in_the_sandbox() -> None:
     assert len(plate_clear_flow.SCRIPT.encode()) <= MAX_SCRIPT_BYTES
 
 
-async def _plate_clear_in_monty(prompt_result: Any) -> tuple[Any, list[tuple[str, Any]]]:
+async def _plate_clear_in_monty(
+    prompt_result: Any, tool_error: Exception | None = None
+) -> tuple[Any, list[tuple[str, Any]]]:
     """The stored `plate-clear` script run in Monty with async host functions that record
-    their calls. `prompt_result` is returned by `prompt`, or raised when it is an exception."""
+    their calls. `prompt_result` is returned by `prompt`, or raised when it is an exception;
+    `tool_error`, when given, is raised by `tool`."""
     calls: list[tuple[str, Any]] = []
     event = {
         "kind": "print.blocked",
@@ -100,6 +104,8 @@ async def _plate_clear_in_monty(prompt_result: Any) -> tuple[Any, list[tuple[str
 
     async def tool(name: str, args: dict[str, Any]) -> str:
         calls.append((name, args))
+        if tool_error is not None:
+            raise tool_error
         return "{}"
 
     async with pydantic_monty.AsyncMonty() as pool, pool.checkout() as session:
@@ -123,3 +129,21 @@ async def test_the_plate_clear_script_ends_quietly_when_the_block_ended_in_the_s
     result, calls = await _plate_clear_in_monty(Exception("BlockEnded: the block has ended"))
     assert result == {"outcome": "ended"}
     assert [name for name, _ in calls] == ["prompt"]
+
+
+async def test_the_plate_clear_script_ends_quietly_when_the_confirm_finds_the_block_ended() -> None:
+    """M1: the block ended just as the person answered, so the confirm is refused 409
+    `block_ended` (`agent/src/tools/print.ts` writes the code); the run ends `ended`."""
+    refused = Exception(
+        "confirm_plate_clear was not run: confirm the plate is clear for print run r failed"
+        " (HTTP 409, block_ended): that wait has ended, so nothing was sent"
+    )
+    result, calls = await _plate_clear_in_monty({"cleared": True}, refused)
+    assert result == {"outcome": "ended"}
+    assert [name for name, _ in calls] == ["prompt", "confirm_plate_clear"]
+
+
+async def test_the_plate_clear_script_fails_on_any_other_confirm_refusal() -> None:
+    refused = Exception("confirm the plate is clear for print run r failed (HTTP 409): printing")
+    with pytest.raises(Exception, match="printing"):
+        await _plate_clear_in_monty({"cleared": True}, refused)
