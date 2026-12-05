@@ -83,7 +83,12 @@ class PersonalToken:
 
 @dataclass(frozen=True)
 class Anonymous:
-    """A request with no live session or credential."""
+    """A request with no live session or credential. On a ``person`` route, while the
+    setting ``person_routes_also_allow`` names ``anonymous``, ``auth/check.py``
+    ``auth_check`` gives it ``principal``: the one ``person_routes_anonymous_as`` names
+    (#9453). Go's copy is a ``tools/go/core/internal/auth`` ``Caller`` of kind anonymous."""
+
+    principal: str | None = None
 
 
 ANONYMOUS = Anonymous()

@@ -108,19 +108,24 @@ func TestTheSettingLetsAWriteTokenOrADelegatedSessionPassThePersonRoutes(t *test
 	})
 }
 
-// The setting reaches only the routes that name it (auth.Route.PersonAlso): a "person" route
-// that does not, such as a session's summary, still takes a person signed in themselves
-// whatever the setting holds.
-func TestTheSettingLeavesAPersonRouteThatDoesNotNameIt(t *testing.T) {
+// The setting reaches every "person" route, a session's summary among them.
+func TestTheSettingReachesEveryPersonRoute(t *testing.T) {
 	l := newLogins(t)
 	write, _ := accessToken(l.api, "write")
 	delegated := l.delegated(alice)
-	l.personAlso(`["delegated", "write_token"]`)
 	path := "/api/v1/fleet/sessions/00000000-0000-4000-8000-000000000001/summary"
 	body := object("text", "x")
-	for _, header := range []func(*http.Request){bearer(write), personCookie(delegated)} {
+	callers := []func(*http.Request){bearer(write), personCookie(delegated)}
+	for _, header := range callers {
 		got := l.do("PUT", path, body, header)
 		expect(t, []any{got.status, got.body["reason"]}, []any{403, "not_a_person"})
+	}
+	l.personAlso(`["delegated", "write_token"]`)
+	for _, header := range callers {
+		// Past the gate: the handler answers for alice, who owns no such session.
+		if got := l.do("PUT", path, body, header); got.status == 401 || got.status == 403 {
+			t.Errorf("summary: %d %s", got.status, got.raw)
+		}
 	}
 }
 

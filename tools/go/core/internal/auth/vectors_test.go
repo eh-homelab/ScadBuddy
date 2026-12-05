@@ -199,6 +199,10 @@ func describe(c Caller) map[string]any {
 		}
 		return map[string]any{"kind": "service", "caller": c.Service.Caller, "scopes": list}
 	}
+	if c.Principal != "" {
+		// The principal the gate gives an anonymous caller on a "person" route (#9453).
+		return map[string]any{"kind": "anonymous", "principal": c.Principal}
+	}
 	return map[string]any{"kind": "anonymous"}
 }
 

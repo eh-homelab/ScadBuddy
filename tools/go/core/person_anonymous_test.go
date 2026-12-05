@@ -5,10 +5,17 @@ import (
 	"testing"
 )
 
-// The entry "anonymous" of person_routes_also_allow (#9453) lets a caller with no credential
-// use the fleet's routes as the principal person_routes_anonymous_as names. Off by default; on
-// with no principal it lets no one through; it never reaches a route that does not set
-// auth.Route.PersonAlso, and never a service.
+// The setting allow_anonymous (#9412, #9453) lets a caller with no credential use the person
+// routes of the areas it names, or of every area with "all", as the principal
+// person_routes_anonymous_as names, else user:anonymous. Off by default; it never lets a
+// service through.
+
+// allowAnonymous stores allow_anonymous as the API does: a JSON list.
+func allowAnonymous(a *api, value string) {
+	a.t.Helper()
+	a.sql(`INSERT INTO settings (name, value) VALUES ('allow_anonymous', $1::jsonb)
+		ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`, value)
+}
 
 // anonymousAs stores person_routes_anonymous_as as the API does: a JSON string.
 func anonymousAs(a *api, value string) {
@@ -30,26 +37,27 @@ func TestTheSettingLetsAnAnonymousCallerRescanAsItsPrincipal(t *testing.T) {
 	refused := func(label string) {
 		t.Helper()
 		got := rescan(signedOut)
-		if got.status != 401 && got.status != 403 {
+		if got.status != 401 && got.status != 403 || got.body["reason"] == "rescan-not-allowed" {
 			t.Fatalf("%s: %d %s", label, got.status, got.raw)
 		}
 	}
 
 	refused("the default")
 	anonymousAs(l.api, `"`+alice+`"`)
-	refused("a principal with the entry off")
-	l.personAlso(`["anonymous"]`)
-	for _, value := range []string{`""`, `"has a space"`, `null`, `["` + alice + `"]`} {
-		anonymousAs(l.api, value)
-		refused("the entry on, principal " + value)
-	}
-	l.sql(`DELETE FROM settings WHERE name = 'person_routes_anonymous_as'`)
-	refused("the entry on, no principal row")
+	refused("a principal with no area")
+	allowAnonymous(l.api, `[]`)
+	refused("an empty list")
+	allowAnonymous(l.api, `["tmux", "settings", "accounts", "money", "flows"]`)
+	refused("every area but the fleet")
+	allowAnonymous(l.api, `"fleet"`)
+	refused("a value that is not a list")
 
-	anonymousAs(l.api, `"`+alice+`"`)
-	got := rescan(signedOut)
-	if got.status != 200 {
-		t.Fatalf("rescan as alice: %d %s", got.status, got.raw)
+	for _, allow := range []string{`["fleet"]`, `["all"]`} {
+		allowAnonymous(l.api, allow)
+		if got := rescan(signedOut); got.status != 200 {
+			t.Fatalf("%s: rescan as alice: %d %s", allow, got.status, got.raw)
+		}
+		l.rotator("POST", "/machines/"+machineID+"/rescan", `{"seq": `+jsonNumber(float64(l.count(`SELECT rescan_seq FROM fleet_machines WHERE id = $1`, machineID)))+`}`, 200)
 	}
 	// Another site's page cannot send the header: without it the caller stays anonymous.
 	noHeader := rescan(func(r *http.Request) { r.Header.Del("Authorization"); r.Header.Del("X-ScadBuddy-Request") })
@@ -58,22 +66,53 @@ func TestTheSettingLetsAnAnonymousCallerRescanAsItsPrincipal(t *testing.T) {
 	expect(t, rescan(bearer(l.api.token)).status, 403)
 	read, _ := accessToken(l.api, "read")
 	expect(t, rescan(bearer(read)).status, 403)
-	expect(t, l.rescanLabels(), []string{alice + " | anonymous caller acting as " + alice})
+	label := alice + " | anonymous caller (acting as " + alice + ")"
+	expect(t, l.rescanLabels(), []string{label, label})
 
 	// Acting as a principal whose token did not register the machine is that principal's
 	// refusal, as for a person signed in themselves.
 	anonymousAs(l.api, `"user:https://idp.example#bob"`)
 	expect(t, rescan(signedOut).body["reason"], "rescan-not-allowed")
+	// No principal, or one that is not a principal, is user:anonymous, which registered nothing.
+	for _, value := range []string{`""`, `"has a space"`, `null`, `["` + alice + `"]`} {
+		anonymousAs(l.api, value)
+		expect(t, rescan(signedOut).body["reason"], "rescan-not-allowed")
+	}
+	l.sql(`DELETE FROM settings WHERE name = 'person_routes_anonymous_as'`)
+	expect(t, rescan(signedOut).body["reason"], "rescan-not-allowed")
 }
 
-func TestTheAnonymousEntryLeavesAPersonRouteThatDoesNotNameIt(t *testing.T) {
+func TestAnAnonymousCallerWithNoPrincipalActsAsUserAnonymous(t *testing.T) {
 	l := newLogins(t)
-	l.personAlso(`["anonymous", "delegated", "write_token"]`)
-	anonymousAs(l.api, `"`+alice+`"`)
+	allowAnonymous(l.api, `["fleet"]`)
+	l.settingOn("fleet_forget_any_machine")
+	got := l.do("DELETE", "/api/v1/fleet/machines/"+machineID, "", signedOut)
+	if got.status != 204 {
+		t.Fatalf("forget as user:anonymous: %d %s", got.status, got.raw)
+	}
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.forget-machine' AND principal_id = $1
+		AND principal_label = $2`, "user:anonymous", "anonymous caller (acting as user:anonymous)"), 1)
+}
+
+func TestAllowAnonymousReachesEveryPersonRouteOfItsArea(t *testing.T) {
+	l := newLogins(t)
 	path := "/api/v1/fleet/sessions/00000000-0000-4000-8000-000000000001/summary"
-	got := l.do("PUT", path, object("text", "x"), signedOut)
-	if got.status != 401 && got.status != 403 {
-		t.Fatalf("summary as anonymous: %d %s", got.status, got.raw)
+	refused := func(label string) {
+		t.Helper()
+		if got := l.do("PUT", path, object("text", "x"), signedOut); got.status != 401 && got.status != 403 {
+			t.Fatalf("summary as anonymous, %s: %d %s", label, got.status, got.raw)
+		}
+	}
+	refused("the default")
+	allowAnonymous(l.api, `["tmux"]`)
+	refused("tmux only")
+	anonymousAs(l.api, `"`+alice+`"`)
+	for _, allow := range []string{`["fleet"]`, `["all"]`} {
+		allowAnonymous(l.api, allow)
+		// Past the gate: the handler answers for alice, who owns no such session.
+		if got := l.do("PUT", path, object("text", "x"), signedOut); got.status == 401 || got.status == 403 {
+			t.Fatalf("summary as alice, %s: %d %s", allow, got.status, got.raw)
+		}
 	}
 }
 
@@ -81,14 +120,16 @@ func TestTheSettingLetsAnAnonymousCallerAddAFleetLogin(t *testing.T) {
 	l := newLogins(t)
 	body := object("kind", "claude_login", "secret", loginOf(accountA, "a1"))
 	expect(t, l.do("POST", fleetLoginsPath, body, signedOut).status, 401)
-	l.personAlso(`["anonymous"]`)
+	allowAnonymous(l.api, `["tmux"]`)
+	expect(t, l.do("POST", fleetLoginsPath, body, signedOut).status, 401)
+	allowAnonymous(l.api, `["fleet"]`)
 	anonymousAs(l.api, `"`+alice+`"`)
 	got := l.do("POST", fleetLoginsPath, body, signedOut)
 	if got.status != 200 {
 		t.Fatalf("add as anonymous: %d %s", got.status, got.raw)
 	}
 	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.add' AND principal_id = $1
-		AND principal_label = $2`, alice, "anonymous caller acting as "+alice), 1)
+		AND principal_label = $2`, alice, "anonymous caller (acting as "+alice+")"), 1)
 }
 
 func TestTheSettingLetsAnAnonymousCallerReadItsPrincipalsTranscripts(t *testing.T) {
@@ -97,9 +138,10 @@ func TestTheSettingLetsAnAnonymousCallerReadItsPrincipalsTranscripts(t *testing.
 	content := filesBase + "/sessions/" + f.session + "/files/content?path=transcript.jsonl"
 	urls := filesBase + "/sessions/" + f.session + "/files/urls?path=transcript.jsonl"
 	expect(t, f.do("GET", content, "", signedOut).status, 403)
-	f.sql(`INSERT INTO settings (name, value) VALUES ('person_routes_also_allow', '["anonymous"]'::jsonb)`)
-	expect(t, f.do("GET", content, "", signedOut).status, 403)
+	allowAnonymous(f.api, `["tmux"]`)
 	anonymousAs(f.api, `"`+alice+`"`)
+	expect(t, f.do("GET", content, "", signedOut).status, 403)
+	allowAnonymous(f.api, `["fleet"]`)
 	expect(t, f.do("GET", content, "", signedOut).raw, "{\"secret\":1}\n")
 	expect(t, f.do("GET", urls, "", signedOut).status, 200)
 	list := f.do("GET", filesBase+"/sessions", "", signedOut)
@@ -114,7 +156,9 @@ func TestTheSettingLetsAnAnonymousCallerReachTheFleetThroughCore(t *testing.T) {
 	fleet, _ := fakeFleet(t)
 	a, _ := newFleetProxyAPI(t, fleet.URL)
 	expect(t, a.do("GET", "/fleet/api/sessions", "", signedOut).status, 403)
-	(&logins{api: a}).personAlso(`["anonymous"]`)
+	allowAnonymous(a, `["money"]`)
+	expect(t, a.do("GET", "/fleet/api/sessions", "", signedOut).status, 403)
+	allowAnonymous(a, `["all"]`)
 	anonymousAs(a, `"`+alice+`"`)
 	expect(t, a.do("GET", "/fleet/api/sessions", "", signedOut).status, 200)
 	expect(t, a.do("GET", "/fleet/api/sessions", "", bearer(a.token)).status, 403)

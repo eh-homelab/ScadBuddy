@@ -35,6 +35,7 @@ from scadbuddy.auth.gate import SESSION_COOKIE, AuthGate
 from scadbuddy.auth.models import (
     ANONYMOUS,
     IDLE_TIMEOUT,
+    Anonymous,
     AuthSession,
     Caller,
     Person,
@@ -373,6 +374,8 @@ def _session(kind: str) -> AuthSession:
 
 REFUSE_CALLERS = {
     "anonymous": ANONYMOUS,
+    # The principal `auth_check` gives an anonymous caller on a `person` route (#9453).
+    "anonymous-as": Anonymous(principal=f"user:{ISSUER}#alice"),
     "person-login": Person(_session("login")),
     "person-delegated": Person(_session("delegated")),
     "person-break_glass": Person(_session("break_glass")),
@@ -434,6 +437,8 @@ def describe(caller: Caller) -> dict[str, Any]:
             return {"kind": "token", "principal": principal, "scope": scope, "token_id": token_id}
         case Service(caller=name, scopes=scopes):
             return {"kind": "service", "caller": name, "scopes": sorted(scopes)}
+        case Anonymous(principal=str(principal)):
+            return {"kind": "anonymous", "principal": principal}
     return {"kind": "anonymous"}
 
 
@@ -684,7 +689,9 @@ PERSON_ALSO_SETS: list[list[str]] = [
     [],
     ["delegated"],
     ["write_token"],
+    ["anonymous"],
     ["delegated", "write_token"],
+    ["anonymous", "delegated", "write_token"],
 ]
 
 

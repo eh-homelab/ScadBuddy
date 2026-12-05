@@ -75,7 +75,7 @@ func RescanPublic(pool *pgxpool.Pool) []auth.Public {
 	s := &rescans{Pool: pool}
 	person := func(method, path string, handle func(*http.Request) (any, error)) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, 0),
-			Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
+			Route: auth.Route{Class: "person", Area: auth.AreaFleet, Template: path}}
 	}
 	return []auth.Public{
 		person("POST", "/api/v1/fleet/machines/{machine_id}/rescan", s.request),
@@ -183,7 +183,7 @@ func (s *rescans) ran(r *http.Request, p crud.Params) (any, error) {
 // joins it and changes nothing. A new request writes the audit fleet.rescan-machine. It answers
 // the machine's rescan.
 func (s *rescans) request(r *http.Request) (any, error) {
-	principal, err := person(r.Context())
+	principal, err := person(r.Context(), auth.AreaFleet)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +241,7 @@ func (s *rescans) request(r *http.Request) (any, error) {
 
 // list answers every machine that was ever asked for a rescan, by its id: {rescans}.
 func (s *rescans) list(r *http.Request) (any, error) {
-	if _, err := person(r.Context()); err != nil {
+	if _, err := person(r.Context(), auth.AreaFleet); err != nil {
 		return nil, err
 	}
 	rows, err := s.Pool.Query(r.Context(), `SELECT `+rescanColumns+` FROM fleet_machines m

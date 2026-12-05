@@ -6,13 +6,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
 )
 
 // A fleet session's page (#9414) follows fleet:session:<id> to hear of its session's new
 // transcript and file bytes (core's fleet.session_files event, internal/fleet/session.go). Only
-// a person signed in themselves whose session it is may follow it, or, while the person routes'
-// `anonymous` entry is on (#9453), an anonymous socket from ScadBuddy's own origin for the
+// a person signed in themselves whose session it is may follow it, or, while the setting
+// allow_anonymous names the fleet (#9453), an anonymous socket from ScadBuddy's own origin for the
 // stored principal's sessions, as the session's read routes say; a token's or a device's
 // socket may not. The event is opaque to Python's model,
 // so its topics and its frame's data are its own fields, as a device event's are.
@@ -55,8 +56,8 @@ func (x *session) currentReader() string {
 	return x.reader
 }
 
-// anonymousReaderLive reads the anonymous allowance again (#9453, auth.Resolver.AnonymousAs)
-// for a socket that took it, at each settings change and resync. When the principal changed,
+// anonymousReaderLive reads the anonymous allowance of auth.AreaFleet again (#9453,
+// auth.Resolver.AnonymousAs) for a socket that took it, at each settings change and resync. When the principal changed,
 // or the allowance is off (a failed read is off), the socket stops following every fleet
 // session topic, so turning it off ends access at once; it reads as the new principal after.
 // It says whether it dropped a topic: then pump closes the socket with FleetAccessChanged, so
@@ -68,7 +69,7 @@ func (x *session) anonymousReaderLive(ctx context.Context) bool {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	now := x.s.Gate.Resolver.AnonymousAs(ctx)
+	now := x.s.Gate.Resolver.AnonymousAs(ctx, auth.AreaFleet)
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if now == x.reader {

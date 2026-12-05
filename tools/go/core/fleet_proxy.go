@@ -32,9 +32,10 @@ const fleetProxyVariable = "SCADBUDDY_CORE_FLEET_URL"
 const fleetProxyBodyMax = 64 * 1024
 
 // fleetProxy is the Fleet page's routes, forwarded to the fleet server at raw (an http:// or
-// https:// URL). Each is a "person" route that sets auth.Route.PersonAlso, and the handler itself
+// https:// URL). Each is a "person" route of area auth.AreaFleet, and the handler itself
 // admits only a caller that passes the class (auth.PassesPerson: a person signed in themselves,
-// or a caller the setting auth.PersonAlsoSetting names) whose request carries
+// a caller the setting auth.PersonAlsoSetting names, or an anonymous caller while
+// auth.AllowAnonymousSetting names the area) whose request carries
 // X-ScadBuddy-Request: 1, in every SCADBUDDY_AUTH_MODE. The forward carries no cookie,
 // no Authorization and no X-Forwarded-* header: the fleet server has no auth of its own and is
 // told nothing about the caller. Nothing is mounted when raw is empty.
@@ -81,7 +82,7 @@ func fleetProxy(raw string, tel *telemetry.Telemetry) ([]auth.Public, error) {
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The gate refuses others only in enforce; the forward refuses them in every mode.
-		if !auth.PassesPerson(r.Context()) {
+		if !auth.PassesPerson(r.Context(), auth.AreaFleet) {
 			httpx.WriteProblem(w, r, auth.NotAPersonRefusal())
 			return
 		}
@@ -108,7 +109,7 @@ func fleetProxy(raw string, tel *telemetry.Telemetry) ([]auth.Public, error) {
 		proxy.ServeHTTP(w, r)
 	})
 	person := func(method, path string) auth.Public {
-		return auth.Public{Pattern: method + " " + path, Handler: handler, Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
+		return auth.Public{Pattern: method + " " + path, Handler: handler, Route: auth.Route{Class: "person", Area: auth.AreaFleet, Template: path}}
 	}
 	slog.Info("core forwards the Fleet page's routes to the fleet server", "host", target.Host)
 	return []auth.Public{

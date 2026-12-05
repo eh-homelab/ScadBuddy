@@ -954,13 +954,13 @@ uploads' bytes, read by each sweep). The store's usage by kind is Python's
 ### The person class
 
 A `person` route takes a person signed in themselves (`auth.Caller.SignedIn`: a `login` or
-`break_glass` session cookie, or a front-door caller, #9444, with `X-ScadBuddy-Request: 1`). On a route whose `auth.Route` sets `PersonAlso` (the fleet
-routes `fleet_logins` `FleetLoginRoutes`, `fleet_forget` `ForgetMachineRoutes`, `fleet`
-`RescanPublic` and `Files.Public`, and the Fleet page's forward `fleetProxy`), the stored setting
-`person_routes_also_allow` (#9412, Settings › System › Administration; empty by default) may also name
-`delegated` (a delegated session: the browser the assistant drives for its person),
-`write_token` (a person's access token of scope `write`) and `anonymous` (#9453: a caller with
-no credential). Every other `person` route, Python's among them, ignores the setting.
+`break_glass` session cookie, or a front-door caller, #9444, with `X-ScadBuddy-Request: 1`). On
+every `person` route, core's and Python's, the stored setting `person_routes_also_allow` (#9412,
+Settings › System › Administration; empty by default) may also name `delegated` (a delegated
+session: the browser the assistant drives for its person), `write_token` (a person's access token
+of scope `write`) and `anonymous` (#9453: a caller with no credential). The fleet's tmux routes
+(`fleet` `TmuxPublic`) take it as every other `person` route does; their switches
+(`fleet_tmux_spawn`, `fleet_tmux_send`, `fleet_tmux_any_person`) are not auth and decide the rest.
 No value lets a service, or a `read`, `fleet` or `transcripts` token through.
 
 An anonymous caller passes only as the principal the stored setting `person_routes_anonymous_as`
@@ -970,9 +970,10 @@ names (a JSON string). No client writes it: Python's settings route (`api/settin
 fleet tokens: measured with psql on 2026-12-01), clears it when `anonymous` goes, and refuses
 either setting to every other caller, an anonymous one included, so the allowance never widens
 itself. With no such principal, `anonymous` lets no one through. The gate (`Resolver.personCaller`) puts that principal on the anonymous caller of a
-route that sets `PersonAlso`, and only when the request carries `X-ScadBuddy-Request: 1` or the
-route is a scriptless GET, so another site's page cannot act as it. The `fleet.transcripts` read
-routes (`Files.Public`'s reads) set `PersonAlso` too, and `fleet` `readers` takes their reader
+`person` or `fleet.transcripts` route, and only when the request carries `X-ScadBuddy-Request: 1` or the
+route is a scriptless GET, so another site's page cannot act as it. Python's `auth/check.py`
+`auth_check` does the same for its `person` routes. On the `fleet.transcripts` read
+routes (`Files.Public`'s reads) `fleet` `readers` takes their reader
 from `auth.FleetReader`: a person signed in themselves, their `transcripts` token, or that
 anonymous caller. The realtime socket reads the same two settings with `Resolver.AnonymousAs`
 for an anonymous handshake whose `Origin` is exactly the public URL's origin or a
@@ -980,12 +981,16 @@ for an anonymous handshake whose `Origin` is exactly the public URL's origin or 
 header; `realtime.Socket.anonymousReader`), and again at each `settings.changed` and resync,
 when a changed or withdrawn principal drops every `fleet:session:` topic it followed
 (`anonymousReaderLive`) and, when it followed one, closes the socket with
-`FleetAccessChanged`, so the page reconnects and subscribes again as the new principal. Anyone who reaches core past the front
-door then has that principal's fleet powers; nothing else changes for an anonymous caller. The rule is `internal/auth/person.go` (`PassesPerson`, read by `WouldRefuse`), held to
+`FleetAccessChanged`, so the page reconnects and subscribes again as the new principal. Anyone who reaches ScadBuddy past the front
+door then has that principal's powers on every `person` route. The rule is `internal/auth/person.go` (`PassesPerson`, read by `WouldRefuse`), held to
 Python's `auth/routes.py` `would_refuse` by `backend/tests/fixtures/auth-vectors.json`
-(`person_also`). The gate reads the setting only for the caller of a route that sets
-`PersonAlso` when an entry names that caller, and puts it on the request (`PersonAlsoOf`). The fleet routes' own checks (`fleet`
-`person`, `fleet_logins`, `fleet_forget`) use the same rule. The route acts for the caller's
+(`person_also`). The gate reads the setting for the caller of every `person` route when an entry
+names that caller, and puts it on the request (`PersonAlsoOf`). The routes' own checks (`fleet`
+`person`, `fleet_logins`, `fleet_forget`, and in Python `auth/routes.py` `person_principal` and
+`core/authorship.py` `by_a_person`) use the same rule. One write keeps a person signed in
+themselves only: these two settings themselves, and the front door's (`api/settings.py`
+`_person_routes_by_a_person`, `_front_door_by_a_person`), so no caller the setting lets in
+widens its own access. The route acts for the caller's
 principal (a token's owner, the delegated session's person, the anonymous caller's named
 principal), and the fleet's audit rows name the caller in `principal_label`: the principal,
 `write token <id> of <principal>`, `delegated session of <principal>`, or `anonymous caller acting
@@ -1482,8 +1487,8 @@ mounts its routes on the same gate there. `filament-presets` does this: it reads
   reason with the route's template. In `enforce`, it is refused with Python's problem
   (401 `…/auth/signed-out`, 403 `…/auth/forbidden`), or a WebSocket handshake with a 403.
 - `Class` is the route's class in `auth/routes.py`: `api` for most routes, `person` for
-  what a person signed in themselves may do. `PersonAlso` lets a `person` route also take the
-  callers `person_routes_also_allow` names ("The person class"). `Scriptless` marks a GET that a browser
+  what a person signed in themselves, or a caller `person_routes_also_allow` names, may do ("The
+  person class"). `Scriptless` marks a GET that a browser
   makes with no script, which carries no `X-ScadBuddy-Request: 1`.
 - A handler reads `auth.CallerOf(ctx)` (the kind, the principal, the session kind, a token's
   id and scope, a service's caller and scopes) and `auth.HasScope(ctx, scope)`. A caller

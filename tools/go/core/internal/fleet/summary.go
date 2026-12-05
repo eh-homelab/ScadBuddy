@@ -127,7 +127,7 @@ func SummaryRoutes(pool *pgxpool.Pool) []crud.Route {
 func SummaryPublic(pool *pgxpool.Pool) []auth.Public {
 	const path = "/api/v1/fleet/sessions/{session_id}/summary"
 	handle := func(r *http.Request) (any, error) {
-		principal, err := person(r.Context())
+		principal, err := person(r.Context(), auth.AreaFleet)
 		if err != nil {
 			return nil, err
 		}
@@ -139,8 +139,12 @@ func SummaryPublic(pool *pgxpool.Pool) []auth.Public {
 		if err != nil {
 			return nil, err
 		}
-		return setSummary(r.Context(), pool, session, principal, text, who{"person", principal, "signed-in person"})
+		label := "signed-in person"
+		if c := auth.CallerOf(r.Context()); c.Kind == auth.KindAnonymous {
+			label = auth.PersonLabel(c)
+		}
+		return setSummary(r.Context(), pool, session, principal, text, who{"person", principal, label})
 	}
 	return []auth.Public{{Pattern: "PUT " + path, Handler: crud.Serve(handle, summaryBodyMax),
-		Route: auth.Route{Class: "person", Template: path}}}
+		Route: auth.Route{Class: "person", Area: auth.AreaFleet, Template: path}}}
 }

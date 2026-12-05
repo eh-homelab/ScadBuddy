@@ -1,7 +1,8 @@
 """Settings > Access & security > Tokens (#4975 phase 6, spec 2026-11-01 §7.5; D6): a signed-in
 person's personal access tokens, for `bambuddy-fs` and the Go client. A new token is answered once;
-the list never carries one. Every route here is ``person`` (`auth/routes.py`): a token, a
-service or the agent's browser never mints another."""
+the list never carries one. Every route here is ``person`` (`auth/routes.py`): a service never
+mints one, and a token or the agent's browser only while the setting ``person_routes_also_allow``
+names it (`auth/routes.py` ``person_principal``)."""
 
 from __future__ import annotations
 
@@ -13,13 +14,14 @@ from fastapi import APIRouter, Path
 from pydantic import BaseModel, Field
 
 from scadbuddy.auth.component import AuthDep, CallerDep
-from scadbuddy.auth.models import Caller, signed_in_themselves
+from scadbuddy.auth.models import Caller
 from scadbuddy.auth.personal_tokens import (
     DEFAULT_LIFETIME,
     MAX_LIFETIME,
     TokenInfo,
     TokenScope,
 )
+from scadbuddy.auth.routes import person_principal
 from scadbuddy.core.problems import ApiError
 
 router = APIRouter(tags=["auth"])
@@ -57,8 +59,9 @@ def _view(info: TokenInfo) -> AccessTokenView:
 
 
 def _principal(caller: Caller) -> str:
-    if signed_in_themselves(caller):
-        return caller.principal
+    principal = person_principal(caller)
+    if principal:
+        return principal
     raise ApiError(401, "sign in to manage your access tokens", type_=f"{PROBLEMS}signed-out")
 
 
@@ -82,7 +85,8 @@ async def create_access_token(
     body: AccessTokenCreate, caller: CallerDep, auth: AuthDep
 ) -> AccessTokenCreated:
     """The token is in this answer only. ``read`` reaches the safe methods of every
-    ``api`` route; ``write`` every method. Neither reaches a ``person`` route."""
+    ``api`` route; ``write`` every method. Neither reaches a ``person`` route unless the
+    setting ``person_routes_also_allow`` names ``write_token`` (a ``write`` one only)."""
     principal = _principal(caller)
     token, info = await asyncio.to_thread(
         auth.tokens.mint,

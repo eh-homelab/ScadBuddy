@@ -123,7 +123,7 @@ func FleetLoginRoutes(pool *pgxpool.Pool, keys *seal.Keys) []auth.Public {
 	s := &Store{Pool: pool, Keys: keys}
 	return []auth.Public{{
 		Pattern: "POST /api/v1/fleet/logins",
-		Route:   auth.Route{Class: "person", Template: "/api/v1/fleet/logins", PersonAlso: true},
+		Route:   auth.Route{Class: "person", Area: auth.AreaFleet, Template: "/api/v1/fleet/logins"},
 		Handler: crud.Serve(s.addFleetLogin, rotatorBodyMax),
 	}}
 }
@@ -1539,11 +1539,12 @@ func nameOf(id, name, kind, last4 *string) *credentialName {
 
 // addFleetLogin is a person's create of a fleet credential (the issue's agent=False path): a
 // claude_login (scope fleet), or another kind whose scope is fleet or both. It checks the class
-// "person" itself, in every SCADBUDDY_AUTH_MODE (a person signed in themselves, or a caller the
-// setting auth.PersonAlsoSetting names): anyone else is refused here, not only in enforce. It
+// "person" itself, in every SCADBUDDY_AUTH_MODE (a person signed in themselves, a caller the
+// setting auth.PersonAlsoSetting names, or an anonymous caller while auth.AllowAnonymousSetting
+// names auth.AreaFleet: auth.PersonCaller): anyone else is refused here, not only in enforce. It
 // answers the stored row, never the secret.
 func (s *Store) addFleetLogin(r *http.Request) (any, error) {
-	c := auth.CallerOf(r.Context())
+	c := auth.PersonCaller(r.Context(), auth.AreaFleet)
 	if reason := auth.WouldRefuse("person", c, r.Header.Get(auth.RequestHeader) == "1", true, r.Method,
 		auth.PersonAlsoOf(r.Context())); reason != "" {
 		_, bearer := r.Header["Authorization"]

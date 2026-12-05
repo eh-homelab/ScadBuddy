@@ -590,17 +590,19 @@ class StoredSettings(BambuddyIds):
     front_door_audience: str | None = None
     front_door_jwks_url: str | None = None
     front_door_people: list[str] | None = None
-    #: #9412: the callers besides a person signed in themselves that pass core's fleet
-    #: ``person`` routes (`auth/routes.py` ``PERSON_ALSO``). Empty by default: a person signed
-    #: in themselves only. Read by core only, for a route that sets ``auth.Route.PersonAlso``
+    #: #9412: the callers besides a person signed in themselves that pass every ``person``
+    #: route, Python's and core's, and every handler's own person check (`auth/routes.py`
+    #: ``PERSON_ALSO``). Empty by default: a person signed in themselves only. Read by
+    #: `auth/check.py` ``auth_check`` and by core
     #: (`tools/go/core/internal/auth/person.go` ``PersonAlsoSetting``). A person's to change
     #: (`api/settings.py`).
     person_routes_also_allow: list[PersonAlso] | None = None
-    #: #9453: the principal an anonymous caller acts as on core's fleet routes while
+    #: #9453: the principal an anonymous caller acts as on every ``person`` route while
     #: ``person_routes_also_allow`` names ``anonymous``. ``None`` or empty lets no anonymous
-    #: caller through. Read by core only (`tools/go/core/internal/auth/person.go`
-    #: ``PersonAnonymousAsSetting``). Never the client's: the settings route stores the
-    #: principal of the person who turns ``anonymous`` on (`api/settings.py`).
+    #: caller through. Read by `auth/check.py` ``auth_check`` and by core
+    #: (`tools/go/core/internal/auth/person.go` ``PersonAnonymousAsSetting``). Never the
+    #: client's: the settings route stores the principal of the person who turns
+    #: ``anonymous`` on (`api/settings.py`).
     person_routes_anonymous_as: str | None = None
     #: #9413: whether fleetd types /remote-control into a rotated config dir's tmux sessions.
     #: Off by default. Stored only: fleetd reads it at start and at each rescan
@@ -1025,10 +1027,10 @@ class SettingsPatch(BaseModel):
     front_door_people: list[Annotated[str, StringConstraints(max_length=512)]] | None = Field(
         default=None, max_length=50
     )
-    #: #9412: the callers besides a person signed in themselves that pass core's fleet
-    #: ``person`` routes; ``null`` or ``[]`` puts back the default (none). A person's to change.
+    #: #9412: the callers besides a person signed in themselves that pass every ``person``
+    #: route; ``null`` or ``[]`` puts back the default (none). A person's to change.
     person_routes_also_allow: list[PersonAlso] | None = Field(default=None, max_length=4)
-    #: #9453: the principal an anonymous caller acts as on core's fleet routes. The settings
+    #: #9453: the principal an anonymous caller acts as on every ``person`` route. The settings
     #: route drops a value sent here and stores the principal of the person who turns
     #: ``anonymous`` on (`api/settings.py` ``_person_routes_by_a_person``).
     person_routes_anonymous_as: (
@@ -1397,6 +1399,7 @@ FRONT_DOOR_AUDIENCE: Setting[str | None] = Setting("front_door_audience")
 FRONT_DOOR_JWKS_URL: Setting[str | None] = Setting("front_door_jwks_url")
 FRONT_DOOR_PEOPLE: Setting[list[str] | None] = Setting("front_door_people")
 PERSON_ROUTES_ALSO_ALLOW: Setting[list[PersonAlso] | None] = Setting("person_routes_also_allow")
+PERSON_ROUTES_ANONYMOUS_AS: Setting[str | None] = Setting("person_routes_anonymous_as")
 
 
 @dataclass(frozen=True)

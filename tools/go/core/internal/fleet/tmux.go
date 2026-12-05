@@ -127,15 +127,15 @@ func TmuxRoutes(pool *pgxpool.Pool) []crud.Route {
 // rotationBodyMax bounds a Remote Control result: up to remoteControlMax small objects.
 const rotationBodyMax = 128 << 10
 
-// TmuxPublic are a person's routes (class person): spawn, send, and the Fleet page's read. They
-// do not set auth.Route.PersonAlso: a send is remote code execution on the machine, so the
-// setting auth.PersonAlsoSetting never lets a delegated session, a write token or an
-// anonymous caller give one.
+// TmuxPublic are a person's routes (class person, area auth.AreaTmux): spawn, send, and the
+// Fleet page's read. A send is remote code execution on the machine: the callers the settings
+// auth.PersonAlsoSetting and auth.AllowAnonymousSetting let through pass them as they pass
+// every person route, and the switches mayCommand reads decide the rest.
 func TmuxPublic(pool *pgxpool.Pool) []auth.Public {
 	s := &tmuxCommands{Pool: pool}
 	person := func(method, path string, handle func(*http.Request) (any, error), body int64) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, body),
-			Route: auth.Route{Class: "person", Template: path}}
+			Route: auth.Route{Class: "person", Area: auth.AreaTmux, Template: path}}
 	}
 	return []auth.Public{
 		person("POST", "/api/v1/fleet/machines/{machine_id}/tmux-sessions", s.spawn, smallBodyMax*4+pathMax),
@@ -279,7 +279,7 @@ func dirsOf(all map[string][]string, machine string) []string {
 // of the machine's known directories (422 unknown-dir otherwise). Core names the tmux session.
 // It answers the command.
 func (s *tmuxCommands) spawn(r *http.Request) (any, error) {
-	principal, err := person(r.Context())
+	principal, err := person(r.Context(), auth.AreaTmux)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +349,7 @@ func SendTextProblem(text string) string {
 // must have a live row on that machine that names a pane (422 not-in-tmux). The audit keeps the
 // text's length and SHA-256, never the text. It answers the command.
 func (s *tmuxCommands) send(r *http.Request) (any, error) {
-	principal, err := person(r.Context())
+	principal, err := person(r.Context(), auth.AreaTmux)
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +430,7 @@ type rotationControl struct {
 // session's pane, the newest commands (never a text), and the Remote Control results of the last
 // week's rotations.
 func (s *tmuxCommands) read(r *http.Request) (any, error) {
-	principal, err := person(r.Context())
+	principal, err := person(r.Context(), auth.AreaTmux)
 	if err != nil {
 		return nil, err
 	}

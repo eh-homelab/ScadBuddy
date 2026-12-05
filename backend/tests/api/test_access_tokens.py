@@ -181,3 +181,35 @@ def test_a_delegated_session(client: TestClient, app: FastAPI, settings: Setting
     assert answer.status_code == 403
     client.get("/api/v1/auth/config")
     assert _count(app, "person", "not_a_person") == 1
+
+
+def test_the_setting_decides_who_else_mints_a_token(client: TestClient, app: FastAPI) -> None:
+    """#9412: the access-token routes are `person` routes, and their own check takes the
+    setting `person_routes_also_allow` as the gate does: off by default, then a write token
+    and an anonymous caller (as `person_routes_anonymous_as`) mint for that person."""
+    principal = _sign_in(client, app)
+    write = {"Authorization": f"Bearer {_mint(client, scope='write')['token']}"}
+    read = {"Authorization": f"Bearer {_mint(client, scope='read')['token']}"}
+    client.cookies.clear()
+    body = {"name": "more", "scope": "read"}
+    for headers in (write, read, {}):
+        refused = client.post("/api/v1/auth/access-tokens", json=body, headers=headers)
+        assert refused.status_code in (401, 403)
+
+    _sign_in(client, app)
+    stored = client.put(
+        "/api/v1/settings", json={"person_routes_also_allow": ["anonymous", "write_token"]}
+    )
+    assert stored.status_code == 200, stored.text
+    client.cookies.clear()
+    by_token = client.post("/api/v1/auth/access-tokens", json=body, headers=write)
+    assert by_token.status_code == 201, by_token.text
+    by_anonymous = client.post("/api/v1/auth/access-tokens", json=body)
+    assert by_anonymous.status_code == 201, by_anonymous.text
+    # A read token is never a person's; another site's page sends no request header.
+    for headers in (read, {"X-ScadBuddy-Request": ""}):
+        refused = client.post("/api/v1/auth/access-tokens", json=body, headers=headers)
+        assert refused.status_code in (401, 403)
+    auth = getattr(app.state, STATE_ATTR).components.get(AUTH)
+    # Both minted for the person: the two above, and these two.
+    assert len(auth.tokens.list(principal)) == 4

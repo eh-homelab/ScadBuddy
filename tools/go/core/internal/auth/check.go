@@ -77,7 +77,8 @@ var details = map[string]string{
 // WouldRefuse is auth/routes.py would_refuse: why enforce refuses a request of class from c,
 // or "" when it serves it. headerNeeded is false for a socket and a scriptless GET. also is
 // what PersonAlsoSetting holds: the callers besides a person signed in themselves that pass
-// the "person" class (PersonAlsoOf).
+// the "person" class (PersonAlsoOf). An anonymous caller passes it with a principal, which the
+// gate gives it only where AllowAnonymousSetting lets it through (Resolver.personCaller).
 func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, method string, also []string) string {
 	service := c.Kind == KindService
 	switch {
@@ -110,8 +111,8 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 	case class == "flow.host" && service && c.Service.Has("flow.host"):
 		return ""
 	case c.Kind == KindAnonymous:
-		// An anonymous caller passes a fleet route only as PersonAnonymousAsSetting's principal,
-		// which the gate gives it on a route that sets PersonAlso (#9453).
+		// An anonymous caller passes a "person" or fleet.transcripts route only with the
+		// principal the gate gives it where AllowAnonymousSetting names the route's area.
 		if (class == "person" || class == TranscriptsClass) && passesPerson(c, also) {
 			if headerNeeded && !requestHeader {
 				return NoRequestHeader
@@ -142,6 +143,10 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 	}
 	return ""
 }
+
+// NeedsArea says whether a route of class names an area (Route.Area): a "person" or
+// fleet.transcripts route, which an anonymous caller passes where AllowAnonymousSetting lets it.
+func NeedsArea(class string) bool { return class == "person" || class == TranscriptsClass }
 
 // FleetRotatorClass is the class of core's routes for fleetd, the only ones a fleet token
 // reaches (auth/routes.py FLEET_ROTATOR_CLASS).
@@ -185,13 +190,13 @@ func NotAPersonRefusal() *httpx.Problem {
 // Route is what Gate needs of one route.
 type Route struct {
 	// Class is the route's class in auth/routes.py: "api" for a public area's routes,
-	// "person" for what a person signed in themselves may do.
+	// "person" for what a person signed in themselves, or a caller PersonAlsoSetting names,
+	// may do. Gate reads that setting for every "person" route.
 	Class string
-	// PersonAlso lets a "person" route also take the callers PersonAlsoSetting names, and a
-	// "person" or fleet.transcripts route an anonymous caller acting as
-	// PersonAnonymousAsSetting's principal. Gate reads the settings only for a route that sets
-	// it; any other route takes its callers whatever the settings hold.
-	PersonAlso bool
+	// Area is what AllowAnonymousSetting names to let an anonymous caller through the route
+	// (Areas). Every "person" and fleet.transcripts route names one: Gate.Wrap panics on one
+	// that does not.
+	Area string
 	// Template is the route as Starlette writes it: the log names it, never the path.
 	Template string
 	// Scriptless is a GET the browser makes with no script (an <img>, a download), which
@@ -260,13 +265,16 @@ func HasScope(ctx context.Context, scope string) bool {
 // so a trace search tells one public route from another (a device's GET /api/v1/devices/tasks
 // from its GET /api/v1/devices/calls/open).
 func (g *Gate) Wrap(route Route, next http.Handler) http.Handler {
+	if NeedsArea(route.Class) && !slices.Contains(Areas, route.Area) {
+		panic(fmt.Sprintf("auth: the %s route %q names no area of AllowAnonymousSetting (%q)", route.Class, route.Template, route.Area))
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if route.Template != "" {
 			telemetry.SetRoute(r.Context(), route.Template)
 		}
-		c, also := g.Resolver.personCaller(r.Context(), route,
+		c, also, allow := g.Resolver.personCaller(r.Context(), route,
 			g.Resolver.Caller(withSource(r.Context(), r.RemoteAddr), r.Header), r.Header.Get(RequestHeader) == "1")
-		r = r.WithContext(WithPersonAlso(WithCaller(r.Context(), c), also))
+		r = r.WithContext(WithAllowAnonymous(WithPersonAlso(WithCaller(r.Context(), c), also), allow))
 		if c.IsFleetToken() {
 			// Refused in every mode where enforce would refuse it (auth/check.py auth_check,
 			// #8041): it must never act as its person. Not counted, as Python counts none.

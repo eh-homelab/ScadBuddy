@@ -21,14 +21,15 @@ func ForgetMachineRoutes(pool *pgxpool.Pool) []auth.Public {
 	const path = "/api/v1/fleet/machines/{machine_id}"
 	return []auth.Public{{
 		Pattern: "DELETE " + path,
-		Route:   auth.Route{Class: "person", Template: path, PersonAlso: true},
+		Route:   auth.Route{Class: "person", Area: auth.AreaFleet, Template: path},
 		Handler: crud.Serve(func(r *http.Request) (any, error) { return forgetMachine(r, pool) }, 0),
 	}}
 }
 
 // forgetMachine deletes a fleet machine's row, so that fleetd registers it again with a new
 // token. It checks the class "person" itself, in every SCADBUDDY_AUTH_MODE (a person signed in
-// themselves, or a caller the setting auth.PersonAlsoSetting names). The
+// themselves, a caller the setting auth.PersonAlsoSetting names, or an anonymous caller while
+// auth.AllowAnonymousSetting names auth.AreaFleet: auth.PersonCaller). The
 // person whose token registered the machine may; every person may while the setting
 // fleet.ForgetAnySetting is on (a proof's machine, or one whose token row is gone, has no
 // person, so only the setting lets anyone forget it).
@@ -39,7 +40,7 @@ func ForgetMachineRoutes(pool *pgxpool.Pool) []auth.Public {
 // that id again uses it; that machine captures its own login anew.
 // It answers 204 and audits fleet.forget-machine.
 func forgetMachine(r *http.Request, pool *pgxpool.Pool) (any, error) {
-	c := auth.CallerOf(r.Context())
+	c := auth.PersonCaller(r.Context(), auth.AreaFleet)
 	if reason := auth.WouldRefuse("person", c, r.Header.Get(auth.RequestHeader) == "1", true, r.Method,
 		auth.PersonAlsoOf(r.Context())); reason != "" {
 		_, bearer := r.Header["Authorization"]

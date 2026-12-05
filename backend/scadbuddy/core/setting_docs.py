@@ -506,20 +506,19 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "person_routes_also_allow": SettingDoc(
             "Who else may do what a signed-in person does",
-            "These fleet actions take a person signed in themselves: adding a fleet login,"
-            " forgetting or rescanning a fleet machine, archiving a fleet session, and"
-            " transcript grants. Check `delegated` to let the browser the assistant drives for"
-            " a person do them too, and `write_token` to let a person's write access token do"
-            " them. Each acts as its person, and the fleet's audit rows name which one acted."
-            " Check `anonymous` to let a browser that is not signed in do them, and also read"
-            " the fleet's session transcripts and files and use the Fleet page, as you: the"
-            " person who saves it. Anyone who reaches ScadBuddy past the front door then gets"
-            " your fleet powers."
-            " Off by default. A service never passes. Every other action"
-            " for a person only (the login configuration, sessions, access tokens, service"
-            " credentials, payments, the bank link) still takes a person signed in themselves."
-            " Only a person signed in themselves changes this: never a token, the assistant,"
-            " a delegated session or a browser that is not signed in.",
+            "Every action for a person only takes a person signed in themselves: the fleet"
+            " (logins, machines, sessions, transcripts, tmux commands, the Fleet page), the"
+            " login configuration, access tokens, service credentials, payments, the bank"
+            " link, flow approvals and grants. Check `delegated` to let the browser the"
+            " assistant drives for a person do all of them too, and `write_token` to let a"
+            " person's write access token do them. Each acts as its person, and the fleet's"
+            " audit rows name which one acted. Check `anonymous` to let a browser that is not"
+            " signed in do all of them as you, the person who saves it. Warning: anyone who"
+            " reaches ScadBuddy past the front door then gets every one of your person-only"
+            " powers, typing into your fleet machines' terminals among them."
+            " Off by default. A service never passes. Only a person signed in themselves"
+            " changes this setting and the front door's: never a token, the assistant, a"
+            " delegated session or a browser that is not signed in.",
         ),
         "person_routes_anonymous_as": SettingDoc(
             "Anonymous callers act as",
@@ -527,10 +526,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " above. It is not typed: it is the person signed in who checked `anonymous` and"
             " saved, and unchecking it clears it. The fleet's machines, transcripts and audit"
             " rows are that person's, and each audit row says an anonymous caller acted."
-            " Anyone who reaches ScadBuddy past the front door gets this person's fleet powers:"
-            " adding fleet logins, forgetting and rescanning their machines, archiving"
-            " sessions, transcript grants, and reading their sessions' transcripts and files."
-            " Every other action for a person only still takes a person signed in themselves.",
+            " Anyone who reaches ScadBuddy past the front door gets every one of this person's"
+            " person-only powers, except changing who passes the person routes and the front"
+            " door.",
         ),
         "fleet_remote_control_after_rotation": SettingDoc(
             "Type /remote-control after a login rotation",

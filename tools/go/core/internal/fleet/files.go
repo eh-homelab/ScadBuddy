@@ -196,11 +196,11 @@ func (f *Files) Public() []auth.Public {
 	read := func(pattern string, h http.Handler) auth.Public {
 		path := strings.TrimPrefix(pattern, "GET ")
 		return auth.Public{Pattern: pattern, Handler: h,
-			Route: auth.Route{Class: auth.TranscriptsClass, Template: path, Scriptless: true, PersonAlso: true}}
+			Route: auth.Route{Class: auth.TranscriptsClass, Area: auth.AreaFleet, Template: path, Scriptless: true}}
 	}
 	person := func(method, path string, handle func(*http.Request) (any, error)) auth.Public {
 		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, filesBodyMax),
-			Route: auth.Route{Class: "person", Template: path, PersonAlso: true}}
+			Route: auth.Route{Class: "person", Area: auth.AreaFleet, Template: path}}
 	}
 	return []auth.Public{
 		read("GET /api/v1/fleet/sessions", crud.Serve(f.sessions, 0)),
@@ -1126,11 +1126,12 @@ func (f *Files) content(w http.ResponseWriter, r *http.Request) {
 
 // --- A person's own routes ---------------------------------------------------------------
 
-// person is the caller's principal when the caller passes the class "person" (auth.PassesPerson:
-// a person signed in themselves, or, on a route that sets auth.Route.PersonAlso, a caller the
-// setting auth.PersonAlsoSetting names), else auth.NotAPersonRefusal, in any SCADBUDDY_AUTH_MODE.
-func person(ctx context.Context) (string, error) {
-	if !auth.PassesPerson(ctx) {
+// person is the caller's principal when the caller of a handler of area passes the class
+// "person" (auth.PassesPerson: a person signed in themselves, a caller the setting
+// auth.PersonAlsoSetting names, or an anonymous caller while auth.AllowAnonymousSetting names
+// area), else auth.NotAPersonRefusal, in any SCADBUDDY_AUTH_MODE.
+func person(ctx context.Context, area string) (string, error) {
+	if !auth.PassesPerson(ctx, area) {
 		return "", auth.NotAPersonRefusal()
 	}
 	return auth.CallerOf(ctx).Principal, nil
@@ -1139,7 +1140,7 @@ func person(ctx context.Context) (string, error) {
 // archive sets or clears ScadBuddy's archive mark on a session's row on one of the person's
 // machines: {archived: bool}. fleetd never writes it, and a session PUT keeps it.
 func (f *Files) archive(r *http.Request) (any, error) {
-	principal, err := person(r.Context())
+	principal, err := person(r.Context(), auth.AreaFleet)
 	if err != nil {
 		return nil, err
 	}
@@ -1181,7 +1182,7 @@ func (f *Files) archive(r *http.Request) (any, error) {
 
 // grants are the services the person lets read their machines' files.
 func (f *Files) grants(r *http.Request) (any, error) {
-	principal, err := person(r.Context())
+	principal, err := person(r.Context(), auth.AreaFleet)
 	if err != nil {
 		return nil, err
 	}
@@ -1218,7 +1219,7 @@ func callerParam(r *http.Request) (string, error) {
 
 // grant lets the service caller read the person's machines' files (idempotent).
 func (f *Files) grant(r *http.Request) (any, error) {
-	principal, err := person(r.Context())
+	principal, err := person(r.Context(), auth.AreaFleet)
 	if err != nil {
 		return nil, err
 	}
@@ -1238,7 +1239,7 @@ func (f *Files) grant(r *http.Request) (any, error) {
 
 // revoke takes the grant back (idempotent).
 func (f *Files) revoke(r *http.Request) (any, error) {
-	principal, err := person(r.Context())
+	principal, err := person(r.Context(), auth.AreaFleet)
 	if err != nil {
 		return nil, err
 	}

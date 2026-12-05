@@ -302,9 +302,10 @@ export function Component() {
       </FieldRow>
       {personAlso.includes('anonymous') && (
         <p role="alert" className="text-sm text-destructive">
-          Anyone who reaches ScadBuddy past the front door gets your fleet powers: fleet logins, your
-          machines, your sessions’ transcripts and files. Saving needs you signed in yourself; the
-          browser that is not signed in then acts as you.
+          Anyone who reaches ScadBuddy past the front door gets every one of your person-only powers:
+          fleet logins, your machines and their terminals, your sessions’ transcripts and files,
+          access tokens, payments and the bank link. Saving needs you signed in yourself; the browser
+          that is not signed in then acts as you.
         </p>
       )}
       <FieldRow

@@ -27,6 +27,7 @@ from scadbuddy.auth.models import (
     signed_in_themselves,
 )
 from scadbuddy.auth.personal_tokens import PERSON_SCOPES
+from scadbuddy.core.authorship import person_by_setting
 
 RouteClass = Literal[
     "public",
@@ -71,22 +72,23 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 #: The callers besides a person signed in themselves (``signed_in_themselves``: a ``login``,
 #: ``break_glass`` or ``front_door`` session) that the stored setting
-#: ``person_routes_also_allow`` may let through a ``person`` route of core's that opts in
-#: (#9412, Go ``auth.Route.PersonAlso``, the fleet routes): a ``delegated`` session (the
-#: browser the assistant drives), a person's access token of scope ``write``, and
-#: ``anonymous`` (#9453): a caller with no credential, which core lets act as the principal
-#: the setting ``person_routes_anonymous_as`` names, and which no caller here ever is
-#: (:func:`person_entry`). Go's `internal/auth/person.go` names the same. Python's own
-#: ``person`` routes never take them: ``auth/check.py`` ``auth_check`` passes no
-#: ``person_also``.
+#: ``person_routes_also_allow`` lets through every ``person`` route, Python's and core's
+#: (#9412), and every handler's own person check (:func:`person_principal`,
+#: `core/authorship.py` ``by_a_person``): a ``delegated`` session (the browser the assistant
+#: drives), a person's access token of scope ``write``, and ``anonymous`` (#9453): a caller
+#: with no credential, which acts as the principal the setting ``person_routes_anonymous_as``
+#: names (``auth/check.py`` ``auth_check`` gives it that principal). Go's
+#: `internal/auth/person.go` names the same.
 PersonAlso = Literal["anonymous", "delegated", "write_token"]
 PERSON_ALSO: tuple[PersonAlso, ...] = get_args(PersonAlso)
 
 
 def person_entry(caller: Caller) -> PersonAlso | None:
     """``caller``'s entry in ``person_routes_also_allow``, or ``None`` for a caller that no
-    entry names: an anonymous caller, a service, a read, fleet or transcripts token, and a
-    caller with no principal."""
+    entry names: a service, a read, fleet or transcripts token, and a caller with no
+    principal (an anonymous caller that ``auth_check`` gave no principal among them)."""
+    if isinstance(caller, Anonymous) and caller.principal:
+        return "anonymous"
     if isinstance(caller, Person) and caller.session.kind == "delegated" and caller.principal:
         return "delegated"
     if isinstance(caller, PersonalToken) and caller.scope == "write" and caller.principal:
@@ -101,6 +103,18 @@ def passes_person(caller: Caller, person_also: Collection[str] = ()) -> bool:
         return True
     entry = person_entry(caller)
     return entry is not None and entry in person_also
+
+
+def person_principal(caller: Caller) -> str | None:
+    """The principal a person-only action acts for, or ``None``: a person signed in
+    themselves, or a caller ``auth/check.py`` ``auth_check`` found the setting
+    ``person_routes_also_allow`` names (`core/authorship.py` ``person_by_setting``). A
+    handler's own person check calls it, so that it takes the callers the gate takes."""
+    if signed_in_themselves(caller):
+        return caller.principal
+    if isinstance(caller, Service) or not person_by_setting() or person_entry(caller) is None:
+        return None
+    return caller.principal
 
 
 #: The class of core's routes for fleetd, the only ones a ``fleet`` token reaches (#8041).
@@ -341,8 +355,8 @@ def would_refuse(
 ) -> Reason | None:
     """Why ``enforce`` would refuse this request, or ``None`` (§8.1, §5.3).
     ``header_needed`` is false for a socket and for a scriptless GET. ``person_also`` is
-    what the setting ``person_routes_also_allow`` holds (:data:`PERSON_ALSO`) on a route
-    that takes it; ``auth_check`` passes none."""
+    what the setting ``person_routes_also_allow`` holds (:data:`PERSON_ALSO`), which
+    ``auth_check`` reads for a caller an entry names."""
     if route_cls in ("public", "transfer", "exchange"):
         return None
     # A fleet token (#8041, #8179) is fleetd's: core's rotator routes and nothing else. A
@@ -370,6 +384,10 @@ def would_refuse(
     if route_cls == "flow.host" and isinstance(caller, Service) and "flow.host" in caller.scopes:
         return None
     if isinstance(caller, Anonymous):
+        # Only as the principal `auth_check` gives it on a `person` route (#9453), or on
+        # core's fleet read routes.
+        if route_cls in ("person", TRANSCRIPTS_CLASS) and passes_person(caller, person_also):
+            return "no_request_header" if header_needed and not request_header else None
         return "signed_out"
     # A credential whose scopes leave out the public routes (print, render, projects).
     if (

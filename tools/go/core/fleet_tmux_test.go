@@ -209,37 +209,101 @@ func TestOnlyTheMachinesPersonGivesTmuxCommandsUnlessTheSettingIsOn(t *testing.T
 	expect(t, l.sendText(other, s, "hi").status, 200)
 }
 
-func TestOnlyAPersonSignedInThemselvesGivesTmuxCommands(t *testing.T) {
+func TestTheSettingsDecideWhoElseGivesTmuxCommands(t *testing.T) {
 	l := newLogins(t)
 	l.settingOn("fleet_tmux_send")
 	l.settingOn("fleet_tmux_spawn")
 	l.settingOn("fleet_tmux_any_person")
 	s := uuid()
 	l.inTmux(s)
-	// The tmux routes do not set auth.Route.PersonAlso: the setting #9412 lets nobody else in,
-	// nor does the anonymous allowance (#9453).
-	l.personAlso(`["delegated", "write_token", "anonymous"]`)
 	anonymousAs(l.api, `"`+alice+`"`)
 	write, _ := accessToken(l.api, "write")
-	for name, with := range map[string]func(*http.Request){
+	calls := [][3]string{
+		{"POST", sendPath(s), object("machine_id", machineID, "text", "hi")},
+		{"POST", spawnPath(machineID), object("dir", knownDir)},
+		{"GET", tmuxRead, ""},
+	}
+	callers := map[string]func(*http.Request){
 		"a write token":       bearer(write),
 		"a delegated session": personCookie(l.delegated(alice)),
+		"an anonymous caller": signedOut,
+	}
+	// person_routes_also_allow and allow_anonymous at their defaults: a person signed in
+	// themselves only.
+	for name, with := range callers {
+		for _, call := range calls {
+			got := l.do(call[0], call[1], call[2], with)
+			if got.status != 401 && got.status != 403 {
+				t.Errorf("default, %s %s %s: %d %s", name, call[0], call[1], got.status, got.raw)
+			}
+		}
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
+
+	// The tmux routes take the settings as every person route does.
+	l.personAlso(`["delegated", "write_token"]`)
+	allowAnonymous(l.api, `["tmux"]`)
+	for name, with := range callers {
+		for _, call := range calls {
+			if got := l.do(call[0], call[1], call[2], with); got.status != 200 {
+				t.Errorf("settings on, %s %s %s: %d %s", name, call[0], call[1], got.status, got.raw)
+			}
+		}
+	}
+	// The machine's fleet token and a service are never a person.
+	for name, with := range map[string]func(*http.Request){
 		"the machine's token": bearer(l.token),
 		"the agent service":   bearer(l.api.token),
-		"an anonymous caller": signedOut,
 	} {
-		for _, call := range [][3]string{
-			{"POST", sendPath(s), object("machine_id", machineID, "text", "hi")},
-			{"POST", spawnPath(machineID), object("dir", knownDir)},
-			{"GET", tmuxRead, ""},
-		} {
+		for _, call := range calls {
 			got := l.do(call[0], call[1], call[2], with)
 			if got.status != 401 && got.status != 403 {
 				t.Errorf("%s %s %s: %d %s", name, call[0], call[1], got.status, got.raw)
 			}
 		}
 	}
-	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
+}
+
+// An anonymous caller reads the Fleet page's tmux state and spawns while allow_anonymous names
+// tmux or all, and never with the fleet's area alone (#9412).
+func TestAllowAnonymousLetsAnAnonymousCallerReadAndSpawnTmux(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_spawn")
+	l.inTmux(uuid()) // a session in knownDir, so spawn knows the directory
+	anonymousAs(l.api, `"`+alice+`"`)
+	refused := func(label string) {
+		t.Helper()
+		for _, got := range []answer{
+			l.do("GET", tmuxRead, "", signedOut),
+			l.do("POST", spawnPath(machineID), object("dir", knownDir), signedOut),
+		} {
+			if got.status != 401 && got.status != 403 {
+				t.Fatalf("%s: %d %s", label, got.status, got.raw)
+			}
+		}
+	}
+	refused("the default")
+	allowAnonymous(l.api, `[]`)
+	refused("an empty list")
+	allowAnonymous(l.api, `["fleet"]`)
+	refused("the fleet only")
+
+	for _, allow := range []string{`["tmux"]`, `["all"]`} {
+		allowAnonymous(l.api, allow)
+		read := l.do("GET", tmuxRead, "", signedOut)
+		expect(t, []any{allow, read.status}, []any{allow, 200})
+		expect(t, read.body["commandable"], []any{machineID})
+		expect(t, []any{allow, l.do("POST", spawnPath(machineID), object("dir", knownDir), signedOut).status}, []any{allow, 200})
+	}
+	// Another site's page cannot send the header: without it the caller stays anonymous.
+	noHeader := l.do("GET", tmuxRead, "", func(r *http.Request) {
+		r.Header.Del("Authorization")
+		r.Header.Del("Cookie")
+		r.Header.Del("X-ScadBuddy-Request")
+	})
+	if noHeader.status != 401 && noHeader.status != 403 {
+		t.Fatalf("no header: %d %s", noHeader.status, noHeader.raw)
+	}
 }
 
 func TestAnotherMachineNeitherListsNorClaimsTheCommand(t *testing.T) {

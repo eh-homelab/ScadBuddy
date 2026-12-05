@@ -151,12 +151,32 @@ def requester_record() -> dict[str, Any]:
     return {"kind": "browser"} if person is None else {"kind": "browser", "principal": person}
 
 
+#: Whether the request's caller passes the ``person`` class only because the setting
+#: ``person_routes_also_allow`` names it (#9412): ``auth/check.py`` ``auth_check`` sets it.
+_person_by_setting: ContextVar[bool] = ContextVar("scadbuddy_person_by_setting", default=False)
+
+
+def let_person_by_setting() -> None:
+    """Marks the request's caller as one ``person_routes_also_allow`` names, for
+    :func:`by_a_person` and `auth/routes.py` ``person_principal``."""
+    _person_by_setting.set(True)
+
+
+def person_by_setting() -> bool:
+    """Whether :func:`let_person_by_setting` marked the request's caller."""
+    return _person_by_setting.get()
+
+
 def by_a_person() -> bool:
     """Whether the request may do what only a person does (a flow's answers, approvals
-    and grants, spec §7.3): no agent author, and no service credential or delegated
-    session. An anonymous request passes, as every request did before sign-in; refusing it
-    is ``enforce``'s, by the route's class (`auth/routes.py` ``person``)."""
-    return _author.get() is None and _requester.get().kind in ("person", "anonymous")
+    and grants, spec §7.3): no agent author, and a person's own session, an anonymous
+    request, or a caller the setting ``person_routes_also_allow`` names
+    (:func:`person_by_setting`); never a service credential. An anonymous request passes,
+    as every request did before sign-in; refusing it is ``enforce``'s, by the route's class
+    (`auth/routes.py` ``person``)."""
+    if _author.get() is not None:
+        return False
+    return _requester.get().kind in ("person", "anonymous") or _person_by_setting.get()
 
 
 @contextmanager

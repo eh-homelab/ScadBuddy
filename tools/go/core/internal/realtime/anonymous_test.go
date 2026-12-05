@@ -21,13 +21,13 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
 
-// The person routes' `anonymous` entry (#9453) lets an anonymous socket from ScadBuddy's own
-// origin follow the stored principal's fleet sessions, and turning it off ends that at the
-// next settings change.
+// The setting allow_anonymous, while it names the fleet (#9412, #9453), lets an anonymous
+// socket from ScadBuddy's own origin follow the stored principal's fleet sessions, and turning
+// it off ends that at the next settings change.
 
-func allowAnonymous(t *testing.T, pool *pgxpool.Pool, also, as string) {
+func allowAnonymous(t *testing.T, pool *pgxpool.Pool, allow, as string) {
 	t.Helper()
-	for name, value := range map[string]string{"person_routes_also_allow": also, "person_routes_anonymous_as": as} {
+	for name, value := range map[string]string{"allow_anonymous": allow, "person_routes_anonymous_as": as} {
 		if _, err := pool.Exec(context.Background(), `INSERT INTO settings (name, value) VALUES ($1, $2::jsonb)
 			ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`, name, value); err != nil {
 			t.Fatal(err)
@@ -51,7 +51,7 @@ func TestAnAnonymousSocketReadsTheStoredPrincipalsSessionsFromItsOwnOriginOnly(t
 	if reader, _ := handshake("https://sb.example"); reader != "" {
 		t.Fatalf("off: %q", reader)
 	}
-	allowAnonymous(t, pool, `["anonymous"]`, `"alice"`)
+	allowAnonymous(t, pool, `["fleet"]`, `"alice"`)
 	if reader, ok := handshake("https://sb.example"); reader != "alice" || !ok {
 		t.Fatalf("own origin: %q %v", reader, ok)
 	}
@@ -98,7 +98,7 @@ func TestAnAnonymousSocketReadsTheStoredPrincipalsSessionsFromItsOwnOriginOnly(t
 	if x.anonymousReaderLive(context.Background()) || !x.topics[FleetSessionTopicPrefix+aliceSession] {
 		t.Fatal("an unchanged allowance dropped the topic")
 	}
-	allowAnonymous(t, pool, `["write_token"]`, `"alice"`)
+	allowAnonymous(t, pool, `["tmux"]`, `"alice"`)
 	if !x.anonymousReaderLive(context.Background()) || x.topics[FleetSessionTopicPrefix+aliceSession] {
 		t.Fatal("turning the allowance off kept the topic")
 	}
@@ -179,7 +179,7 @@ func TestAnAnonymousSocketClosesWhenItsPrincipalChanges(t *testing.T) {
 	hub.Start(5 * time.Second)
 	server := httptest.NewServer(sock)
 	t.Cleanup(server.Close)
-	allowAnonymous(t, pool, `["anonymous"]`, `"alice"`)
+	allowAnonymous(t, pool, `["fleet"]`, `"alice"`)
 
 	sendA, nextA := anonymousSocket(t, server, "https://sb.example")
 	sendA(`{"type":"subscribe","topics":["` + FleetSessionTopicPrefix + aliceSession + `"]}`)
@@ -192,7 +192,7 @@ func TestAnAnonymousSocketClosesWhenItsPrincipalChanges(t *testing.T) {
 		t.Fatalf("models: %d %s", op, got)
 	}
 
-	allowAnonymous(t, pool, `["anonymous"]`, `"bob"`)
+	allowAnonymous(t, pool, `["fleet"]`, `"bob"`)
 	bus.Publish(context.Background(), pool, "settings.changed", httpx.Field{Key: "section", Value: "connection"})
 	for {
 		op, got := nextA()

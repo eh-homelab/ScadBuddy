@@ -1,6 +1,6 @@
 """#9412: `person_routes_also_allow`, the callers besides a person signed in themselves that
-pass core's fleet `person` routes. Empty by default; only a person changes it; Python's gate
-never reads it, so Python's own `person` routes take a person signed in themselves only."""
+pass every `person` route, Python's and core's. Empty by default; only a person signed in
+themselves changes it."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ from scadbuddy.core.problems import install_problem_handlers
 AGENT = {"X-ScadBuddy-Agent-Author": "token:p1", "X-ScadBuddy-Agent-Author-Session": "s1"}
 SETTINGS = "/api/v1/settings"
 NAME = "person_routes_also_allow"
+#: #9453: the principal an anonymous caller acts as on every `person` route.
+AS = "person_routes_anonymous_as"
 ALICE = "user:https://idp.example#alice"
 
 
@@ -78,15 +80,19 @@ def test_an_agent_cannot_change_it(
 
 
 def _app(
-    monkeypatch: pytest.MonkeyPatch, caller: Caller, stored: list[str] | None
+    monkeypatch: pytest.MonkeyPatch,
+    caller: Caller,
+    stored: list[str] | None,
+    anonymous_as: str | None = None,
 ) -> tuple[TestClient, list[str]]:
-    """A `person` route behind `auth_check` in `enforce`, its caller ``caller`` and the
-    setting ``stored``; the list records each read of the setting."""
+    """A `person` route behind `auth_check` in `enforce`, its caller ``caller``, the setting
+    ``stored`` and `person_routes_anonymous_as` ``anonymous_as``; the list records each read
+    of a setting."""
     reads: list[str] = []
 
-    def get(setting: Any) -> list[str] | None:
+    def get(setting: Any) -> list[str] | str | None:
         reads.append(setting.name)
-        return stored
+        return anonymous_as if setting.name == AS else stored
 
     monkeypatch.setattr(check, "route_class", lambda route: "person")
     monkeypatch.setattr(check, "caller_of", lambda scope: caller)
@@ -109,18 +115,48 @@ WRITE = PersonalToken("0000000000000002", ALICE, "write")
 
 
 @pytest.mark.parametrize(
-    "stored", [None, [], ["delegated"], ["write_token"], ["anonymous", "delegated", "write_token"]]
+    ("stored", "status"),
+    [
+        (None, 403),
+        ([], 403),
+        (["delegated"], 403),
+        (["write_token"], 200),
+        (["anonymous", "delegated", "write_token"], 200),
+    ],
 )
-def test_a_python_person_route_ignores_the_setting(
-    monkeypatch: pytest.MonkeyPatch, stored: list[str] | None
+def test_a_python_person_route_takes_the_setting(
+    monkeypatch: pytest.MonkeyPatch, stored: list[str] | None, status: int
 ) -> None:
-    """The setting reaches only core's fleet routes that name it (Go `auth.Route.PersonAlso`).
-    Python's `person` routes (the login configuration, service credentials, payments, the bank
-    link) take a person signed in themselves whatever it holds, and never read it."""
+    """Python's `person` routes (the login configuration, service credentials, payments, the
+    bank link) take the callers the setting names, as core's do."""
     client, reads = _app(monkeypatch, WRITE, stored)
     got = client.post("/p", headers={"authorization": "Bearer x"})
-    assert got.status_code == 403
-    assert got.json()["type"].endswith("forbidden")
+    assert got.status_code == status
+    assert reads == [NAME]
+
+
+@pytest.mark.parametrize(
+    ("stored", "anonymous_as", "status"),
+    [
+        ([], ALICE, 401),
+        (["delegated", "write_token"], ALICE, 401),
+        (["anonymous"], None, 401),
+        (["anonymous"], "has a space", 401),
+        (["anonymous"], ALICE, 200),
+    ],
+)
+def test_an_anonymous_caller_passes_as_the_principal_the_setting_names(
+    monkeypatch: pytest.MonkeyPatch, stored: list[str], anonymous_as: str | None, status: int
+) -> None:
+    """#9453 on a Python `person` route: only with the entry on and a principal stored."""
+    client, _ = _app(monkeypatch, ANONYMOUS, stored, anonymous_as)
+    assert client.post("/p", headers={"x-scadbuddy-request": "1"}).status_code == status
+
+
+def test_another_sites_page_stays_anonymous(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the request header the setting is not read, and the caller passes nothing."""
+    client, reads = _app(monkeypatch, ANONYMOUS, ["anonymous"], ALICE)
+    assert client.post("/p").status_code == 401
     assert reads == []
 
 
@@ -141,10 +177,6 @@ def test_no_value_lets_another_caller_through(
     assert client.post("/p", headers={"authorization": "Bearer x"}).status_code in (401, 403)
     # The setting is not read for a caller that no entry names.
     assert reads == []
-
-
-#: #9453: the principal an anonymous caller acts as on core's fleet routes.
-AS = "person_routes_anonymous_as"
 
 
 @pytest.mark.requires_postgres

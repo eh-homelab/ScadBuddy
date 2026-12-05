@@ -930,9 +930,9 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
         )
 
 
-#: Who besides a person signed in themselves passes core's fleet `person` routes (#9412, #9453). A
-#: person signed in themselves changes them, so that no token, agent, delegated session or
-#: anonymous caller lets itself through.
+#: Who besides a person signed in themselves passes every `person` route (#9412, #9453). Only a
+#: person signed in themselves changes them, whatever they hold, so that no token, agent,
+#: delegated session or anonymous caller they let through widens its own access.
 PERSON_ROUTES = frozenset({"person_routes_also_allow", "person_routes_anonymous_as"})
 
 

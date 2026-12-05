@@ -292,7 +292,8 @@ func (c caller) person() string {
 	return c.viewer
 }
 
-// anonymousReader is the person routes' `anonymous` entry (#9453) for an anonymous caller c:
+// anonymousReader is the setting auth.AllowAnonymousSetting's auth.AreaFleet (#9453) for an
+// anonymous caller c:
 // the stored principal whose fleet sessions the socket reads, as the HTTP reads do
 // (auth.FleetReader), and true. A socket carries no X-ScadBuddy-Request, so only a handshake
 // from a page on ScadBuddy's own origin (ownOrigin) gets it; any other caller gets false.
@@ -300,7 +301,7 @@ func (s *Socket) anonymousReader(r *http.Request, c auth.Caller) (string, bool) 
 	if c.Kind != auth.KindAnonymous || s.Gate == nil || s.Gate.Resolver == nil || !s.ownOrigin(r) {
 		return "", false
 	}
-	return s.Gate.Resolver.AnonymousAs(r.Context()), true
+	return s.Gate.Resolver.AnonymousAs(r.Context(), auth.AreaFleet), true
 }
 
 // ownOrigin says whether the handshake names an Origin and originAllowed takes it: a page on
