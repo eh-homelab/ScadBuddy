@@ -2,6 +2,7 @@ package jsonv
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -58,6 +59,38 @@ func TestUnstorableIsPythons(t *testing.T) {
 		if got := Unstorable([]byte(vectorText(t, v.JSON))); got != want {
 			t.Errorf("%s: %q, want %q", v.Name, got, want)
 		}
+	}
+}
+
+// TestManyKeysAreOneLookupEach holds Parse to one index lookup per member, so an object
+// of many names, repeated or not, costs time linear in its size (#9922's review). It
+// counts lookups and checks the result, and times nothing.
+func TestManyKeysAreOneLookupEach(t *testing.T) {
+	const distinct = 50000
+	var b strings.Builder
+	b.WriteString("{")
+	for i := range distinct {
+		fmt.Fprintf(&b, `"k%d":%d,`, i, i)
+	}
+	for i := range distinct {
+		fmt.Fprintf(&b, `"k%d":"again",`, i)
+	}
+	b.WriteString(`"inner":{"a":1,"a":2}}`)
+	p := &parser{b: []byte(b.String())}
+	v, err := p.value()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := 2*distinct + 1 + 2; p.lookups != want {
+		t.Fatalf("%d lookups for %d members", p.lookups, want)
+	}
+	o := v.(Object)
+	if len(o) != distinct+1 || o[0].Key != "k0" || o[0].Value != "again" ||
+		o[distinct-1].Key != fmt.Sprintf("k%d", distinct-1) || o[distinct].Key != "inner" {
+		t.Fatalf("a repeated name must keep its first place and take its last value: %d members", len(o))
+	}
+	if inner := o[distinct].Value.(Object); len(inner) != 1 || inner[0].Value != json.Number("2") {
+		t.Fatalf("%v", inner)
 	}
 }
 

@@ -138,13 +138,18 @@ func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
 			o.context = string(raw)
 		}
 		// What Python's TaskOpen refuses as unstorable (tasks/models.py `_can_be_stored`, and
-		// tasks/schema.py prompt_schema_problems for the schema), read from the text as sent.
-		for _, field := range []string{"title", "context", "assignee"} {
-			if raw, ok := n.Raw(field); ok {
-				if problem := jsonv.Unstorable(raw); problem != "" {
-					n.Fail([]string{field}, problem)
-				}
+		// tasks/schema.py prompt_schema_problems for the schema), read from the text as sent,
+		// and only from a value that passed its type and size checks.
+		unstorable := func(field string, text []byte) {
+			if problem := jsonv.Unstorable(text); problem != "" {
+				n.Fail([]string{field}, problem)
 			}
+		}
+		if raw, ok := n.Raw("title"); ok && o.title != "" && jsonv.Chars(o.title) <= titleMax {
+			unstorable("title", raw)
+		}
+		if raw, ok := n.Raw("assignee"); ok && o.assignee != nil && jsonv.Chars(*o.assignee) <= principalMax {
+			unstorable("assignee", raw)
 		}
 		if len(o.schema) > jsonMax {
 			n.Fail([]string{"schema"}, "the schema is more than 16384 bytes of JSON")
@@ -153,6 +158,9 @@ func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
 		}
 		if len(o.context) > jsonMax {
 			n.Fail([]string{"context"}, "the context is more than 16384 bytes of JSON")
+		} else {
+			// The items as sent, compacted: their escapes are kept.
+			unstorable("context", []byte(o.context))
 		}
 		if o.assignee != nil && control.MatchString(*o.assignee) {
 			n.Fail([]string{"assignee"}, "the assignee holds a control character")
