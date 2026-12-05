@@ -218,7 +218,8 @@ func IsVariant(s string) bool                                                   
 type Line struct{ Position int; VariantID string; Refill bool; Room int } // Room: quantity (draft) or owed units (owed mode)
 type Holder struct{ SpoolID, ItemID string; Costed, Archived, Received bool }
 type Outcome string // matched, repeat, no_line, not_bambu, partial, received_before
-func Lines(tag bambutag.Tag, lines []Line) []int                     // positions whose VariantID equals the tag's, when IsVariant
+func SameVariant(a, b string) bool                                   // Ruling 21: material part equal, colour part equal as letter + number with no leading zero ("B01" is "B1")
+func Lines(tag bambutag.Tag, lines []Line) []int                     // positions whose VariantID is SameVariant as the tag's, when IsVariant
 func Tally(lines []Line, reads []Assigned) (matched, expected int)   // each line counts at most its Room; a read on two lines counts toward their sum
 func SayFor(o Outcome, lines []int, matched, expected int) devices.Say
 func AskFor(read string, lines []Line, positions []int) *devices.Ask  // a refill or spool choice when positions hold both kinds, else nil
@@ -238,6 +239,8 @@ func TestThePhonesOwnDumpJoinsItsSKU(t *testing.T) {
     // invoiceparse.VariantID("A00-N0-1.75-1000-SPL") is "A00-N0": Lines gives that line's position
 }
 func TestEachGuideDumpsVariantFitsTheSKUPattern(t *testing.T)   // every testdata/*.json variant_id: IsVariant true
+func TestAZeroPaddedColourJoinsItsSKU(t *testing.T)             // Ruling 21: tag "A00-B01" joins SKU variant "A00-B1"; "A00-Y02" joins "A00-Y2"; "A00-B01" does not join "A00-B10" or "A01-B1"
+func TestABundleSKUJoinsNoLine(t *testing.T)                     // a SKU outside the variant pattern (a bundle's "A00-CMYK-…"): IsVariant false, so its tags are no_line
 func TestAVariantOnNoLineIsNoLine(t *testing.T)
 func TestAVariantOnASpoolAndARefillLineAsksWhich(t *testing.T)  // AskFor: options "With spool (line 2)", "Refill (line 3)"
 func TestTheTallyCountsEachLineToItsRoom(t *testing.T)          // room 2, three reads: matched 2 of expected 2
@@ -508,6 +511,11 @@ The design's rulings D1 to D12 hold. These add the plan's decisions.
 - Ruling 18: The device questions: one callable phone is used with no question; several are an enum; none asks "Open the ScadBuddy app" (not `people_only`), which the phone gets as a task, and lists again up to three times — answering it on the phone brings the app to the front, which makes it callable — cost if wrong: one more tap.
 - Ruling 19: The devices store always gets the receiving consumer when the KEK is set; the area `receive-scans` gates only its two routes — the consumer owns no call until a scan row names it — cost if wrong: none known.
 - Ruling 20: The plan's later tasks depend on Tasks 1 to 3: execute them in order. Task 6 (the phone) may run after Task 1 in parallel with Tasks 2 to 5.
+
+## Rulings by the controller (2026-12-05)
+
+- Ruling 21 (the join check before Task 1, replaces the stop in "Before Task 1" for this finding): the read-only count on prod (2026-12-05, `scadbuddy-db-1`, `pg_is_in_recovery()` false, one `BEGIN READ ONLY` query over bound tags whose spool has an invoice line) compared 9 spools: 6 equal, 2 different, 1 SKU outside the variant pattern. Both differences are one format: the tag writes the colour part with a zero pad (letter, `0`, digit), and the SKU writes it without (letter, digit); material and colour agree. The bundle SKU is a lithophane bundle's, outside `invoiceparse.VariantID`'s pattern. So the join compares with `SameVariant` (material part equal; colour part equal as its letter and its number with no leading zero), not string equality, and a bundle's tags fall to the `no_line` question — the tags and the SKUs name the same product in two spellings, and a stop would wait on a question the data answers — cost if wrong: if Bambu Lab sells two variants whose colour parts differ only by a zero pad, a tag of one joins a line of the other (`TestAZeroPaddedColourJoinsItsSKU` pins the rule).
+- Ruling 22: Tasks run one at a time, in order, Task 6 included (subagent-driven development dispatches no two implementers at once; Ruling 20's parallel start is not used) — cost if wrong: Task 6 starts later.
 
 ## Blockers to check before the build
 
