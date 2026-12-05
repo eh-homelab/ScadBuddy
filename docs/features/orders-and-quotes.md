@@ -72,6 +72,20 @@ off) is recorded in `order_attempt_media_not_offered`, and the sweep leaves it o
 The order page's row shows what is attached, says to attach a refused medium by hand, and
 offers a copy only for what is still missing ([orders spec §8.2](../superpowers/specs/2026-10-18-orders-design.md#82-archives)).
 
+### Duplicate customers (#8701)
+
+A storefront order sent without an account makes a new customer, whatever its email
+(`Lifecycle.submit_order`): a typed email proves nothing, so it never links or changes an
+existing customer. The same person can then be two customers. A customer's page lists
+"Possible duplicates", the customers not archived that share an email contact with it
+(`frontend/src/components/orders/CustomerDuplicates.tsx`), and "Merge into this customer"
+asks, then moves the other customer's orders, contacts, addresses and storefront accounts to
+this one and archives it with `customers.merged_into`. Core serves both routes (area
+`customer-merge`, `tools/go/core/internal/customers`; its package comment has the locks);
+where core does not serve the area, the page shows no list. A merged customer's page links
+the customer it went into. The merged customer's entity properties, files and links stay
+on it.
+
 ## Parts and job cost
 
 An attempt's filament cost comes first from the spools that printed it (#9301). The order

@@ -411,6 +411,12 @@ def test_an_item_fulfilled_before_the_migration_unfulfils_to_zero(
     try:
         with pool.connection() as conn:
             migrate(conn, MIGRATIONS[: _index("parts_to_items")])
+        # The old schema has no `customers.merged_into` (#8701): the customer rows read none.
+        monkeypatch.setattr(
+            store_module,
+            "_CUSTOMER",
+            store_module._CUSTOMER.replace(", merged_into", ", NULL::text AS merged_into"),
+        )
         shop = Shop(OrderStore(pool), BlobRefs(pool))
         # The old schema has no `order_item_parts.item_id`: the item is fulfilled with no
         # parts read, then its parts rows are written as the old code wrote them. It has no

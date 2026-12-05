@@ -264,6 +264,8 @@ class Customer(BaseModel):
     created_at: datetime
     updated_at: datetime
     archived_at: datetime | None
+    #: The customer the shop merged this one into (#8701); set only while it is archived.
+    merged_into: str | None = None
     contacts: list[Contact]
     addresses: list[Address]
 
