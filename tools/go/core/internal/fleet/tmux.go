@@ -229,10 +229,13 @@ func enqueue(ctx context.Context, tx pgx.Tx, machine string, insert string, args
 	return scanCommand(tx.QueryRow(ctx, `WITH c AS (`+insert+` RETURNING *) SELECT `+commandSelect+` FROM c`, args...))
 }
 
+// audit records a tmux command for principal, naming the caller that acted (auth.PersonLabel):
+// a delegated session, write token or anonymous caller the setting let through says so.
 func audit(ctx context.Context, tx pgx.Tx, principal, action, detail string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 		principal_label, outcome, detail, started_at, finished_at)
-		VALUES ('credential', $2, 'http', 'person', $1, $1, 'ok', $3, now(), now())`, principal, action, detail)
+		VALUES ('credential', $2, 'http', 'person', $1, $4, 'ok', $3, now(), now())`,
+		principal, action, detail, auth.PersonLabel(auth.CallerOf(ctx)))
 	return err
 }
 
