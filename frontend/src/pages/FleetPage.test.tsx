@@ -451,13 +451,13 @@ function timeOutNextContinue() {
 }
 
 /**
- * Opens a session's continue, whose first try times out at once while the fleet refuses every
+ * Opens a session's continue, whose first try times out at once while core refuses every
  * try as too soon (as it does while the first try's send runs), and sends the first try.
  */
 async function timedOutContinue() {
   timeOutNextContinue()
   server.use(
-    http.post('/fleet/api/continue', () =>
+    http.post('/api/v1/fleet/continue', () =>
       HttpResponse.json({ status: 429, detail: 'too soon', retry_at: '2030-01-02T03:04:05.000Z' }, { status: 429, headers: { 'Content-Type': 'application/problem+json' } }),
     ),
   )
