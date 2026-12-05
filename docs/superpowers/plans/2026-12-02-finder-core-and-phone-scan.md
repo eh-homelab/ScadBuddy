@@ -16,7 +16,7 @@
 
 - New backend code is Go in `tools/go/core`. No new SQL client. No Python change.
 - Images and tag dumps arrive as blobs (`scan_image` blob key) or as the request body of a device route. Never base64 in JSON (#2479).
-- Read only: no handler writes a tag. In this plan, no find handler writes a row; only the definitions store (Task 4b) writes `finder_definitions` and its history.
+- Read only: no handler writes a tag. In this plan, no find handler writes a row; only the definitions store (Task 4b) writes `finder_definitions`, and core's `internal/history` subscriber writes its history.
 - Match strength filters first: exact ScadBuddy code, then an exact field value, then a prefix, then full text. A weaker hit never ranks above a stronger one because of a signal.
 - A spool type in a spool field is a way to reach spools, never the answer.
 - `accept` is set only when exactly one hit across all codes fits the field.
@@ -29,7 +29,7 @@
 
 ## Review Focus
 
-- A GTIN stored as a 14-digit value and scanned as EAN-13 or UPC-A must match as an exact field value (padded compare, as `codes.normal`). Test in Task 2.
+- A GTIN stored as a 14-digit value and scanned as EAN-13 or UPC-A must match as an exact field value (padded compare, as `codes` `valueMatch` does with the SQL function `property_value_texts`). Test in Task 2.
 - One photo with the same code twice, or a label QR plus its printed text, must give one group per distinct code text. Test in Task 4.
 - Archived spools must never auto-accept, and they rank below every live hit of the same strength. Test in Task 3.
 - A text shorter than 3 characters must not run a full-text search, so it cannot return every spool. It still runs code resolution. Test in Task 2.
@@ -135,14 +135,17 @@ Expected: PASS
 
 **Files:**
 - Create: `tools/go/core/internal/find/resolve.go`, `search.go`
+- Modify: `tools/go/core/internal/codes/resolve.go` (export `IsLabel`)
 - Test: `tools/go/core/internal/find/search_test.go` (uses `internal/testdb`)
 
 **Interfaces:**
-- Consumes: `codes.Resolve`, `codes.Querier` (`tools/go/core/internal/codes/resolve.go`).
+- Consumes: `codes.Resolve`, `codes.Querier` (`tools/go/core/internal/codes/resolve.go`). `codes.Resolve` also matches property values (`resolveValue`) for a text that is no label shape; the finder does not use that path, so a property value is never an `ExactCode` hit.
 - Produces:
   - `type Strength int` with values `ExactCode`=0, `ExactField`=1, `Prefix`=2, `Text`=3.
   - `type candidate struct { Kind, ID, Code string; Name *string; Archived bool; Strength Strength; Match Match; Via string }`. `Via` names the spool type a spool was reached through, or is empty.
-  - `func resolveCode(ctx, q codes.Querier, text string) ([]candidate, error)`, Strength ExactCode. It uses `codes.Resolve` but keeps both rows when a property value names two things; `codes.Resolve` answers nil there.
+  - `func resolveCode(ctx, q codes.Querier, text string) ([]candidate, error)`, Strength ExactCode. It answers label shapes only: a spool label's payload, a place label's address and a typed code. For any other text it answers nil and does not call `codes.Resolve`. Package `codes` exports the test as `codes.IsLabel(text) bool` (true for `spoolPayload`, `placeURL`, a `ParseCode` match, `typedShape` or a `scadbuddy:` prefix), the same test `Resolve` runs before `resolveValue`.
+  - `func resolvePropertyExact(ctx, q codes.Querier, text string, kinds []string) ([]candidate, error)`, Strength ExactField. It matches property values in SQL through `property_value_texts`, as `codes` `valueMatch` does, and keeps every row when a value names two or more things (`codes.Resolve` answers nil there). It then calls `expandTypes`.
+  - `func expandTypes(ctx, q codes.Querier, cands []candidate, kinds []string) ([]candidate, error)`. When `spool` is asked and `spool_type` is not, it replaces each spool_type candidate with its live and archived spools, each with the type's strength and match and with `Via` set to the type's code. `resolvePropertyExact` and `search` both call it.
   - `func resolveTagUID(ctx, q, uid string) ([]candidate, error)`. It moves `devices.spoolOfTag`'s SQL here. `devices` calls this from then on.
   - `func search(ctx, q codes.Querier, text string, kinds []string, minLength int, limit int) ([]candidate, error)`
 
@@ -161,23 +164,25 @@ func TestAPrefixOutranksText(t *testing.T) { /* "blue" on "Blue Gray" is Prefix 
 func TestAShortTextSearchesNothing(t *testing.T) {
 	got, _ := search(ctx, db, "ab", nil, 3, 50); if len(got) != 0 { t.Fatal(got) }
 }
-func TestTwoThingsWithOneValueBothResolve(t *testing.T) { /* two live spools with lot "L123": resolveCode gives both */ }
+func TestTwoThingsWithOneValueBothResolve(t *testing.T) { /* two live spools with lot "L123": resolvePropertyExact gives both, ExactField */ }
+func TestAPropertyValueIsNoCode(t *testing.T) { /* spool type gtin "06975337032946": resolveCode("6975337032946") gives nil */ }
+func TestAnEANResolvesToTheTypesSpools(t *testing.T) { /* same type, spools S-1, S-2, want spool: resolvePropertyExact gives both spools, ExactField, Via "T-1", match field gtin */ }
 func TestATypeExpansionKeepsArchivedSpools(t *testing.T) { /* type T-1 with live S-1 and archived S-2, want spool: both hits, Via "T-1", S-2 Archived true */ }
 ```
 
 - [ ] **Step 2: Run them to see them fail**
 
-Run: `cd tools/go/core && go test ./internal/find/ -run 'EAN13|Substring|Prefix|ShortText|OneValue' -v`
+Run: `cd tools/go/core && go test ./internal/find/ -run 'EAN13|Substring|Prefix|ShortText|OneValue|NoCode|ResolvesTo|TypeExpansion' -v`
 Expected: FAIL
 
 - [ ] **Step 3: Implement**
 
 - `search` reads string property values (and string items of arrays) from `entity_properties` joined to `entities` for the asked kinds. Expand `spool` to `spool_type` (to reach spools) and also read the spools' and types' text columns: `colour_name`, brand and material names, the place name, and the code.
-- An 8 to 14 digit text compares as `codes.normal` does and gives `ExactField`. Expose `normal` from package `codes` as `Normal`.
+- An 8 to 14 digit text compares in SQL through `property_value_texts`, as `codes` `valueMatch` does, and gives `ExactField`.
 - A value equal in any case gives `ExactField`. A value starting with the text gives `Prefix`. A value containing it gives `Text`.
 - `Match.Label` is the schema property's `description` from `entity_property_schemas`, else the key. A column match uses the column's plain name ("colour", "brand").
 - `Spans` are rune offsets into `Match.Value`.
-- A spool_type hit, when `spool` is asked and `spool_type` is not, is replaced by its live and archived spools, each with `Via` set to the type's code.
+- `search` passes its hits through `expandTypes`, so a spool_type hit, when `spool` is asked and `spool_type` is not, becomes its live and archived spools.
 - `limit` caps the rows per kind.
 
 - [ ] **Step 4: Run them to see them pass**
@@ -250,7 +255,7 @@ Expected: PASS
 - Consumes: Tasks 1–3. Decoding uses `scan`'s decoder through a function value, as `devices.Store.Decode` does: `type Decoder func(ctx context.Context, image []byte) ([]string, string)`.
 - Produces:
   - `type Runner struct { Pool codes.Querier; Decode Decoder; Blobs BlobReader; Tracer trace.Tracer }`
-  - `func (r Runner) Run(ctx context.Context, d Definition, req Request) (Reply, error)`. `Run` drops duplicate code texts after trimming. It sends each code to the resolve handlers in order and stops at the first that returns hits. When none does, and the text is not a ScadBuddy code shape (`codes` `typedShape`, exported as `codes.TypedShape`), it searches. `req.Query` always searches.
+  - `func (r Runner) Run(ctx context.Context, d Definition, req Request) (Reply, error)`. `Run` drops duplicate code texts after trimming. It sends each code to the resolve handlers in order (`resolve.code`, then `resolve.tag_uid`, then `resolve.property_exact`) and stops at the first that returns hits. When none returns hits, and the text is not a ScadBuddy code shape (`codes` `typedShape`, exported as `codes.TypedShape`), it searches. `req.Query` always searches. Only `resolve.code` gives `ExactCode` hits; `resolve.property_exact` gives `ExactField` hits already expanded to spools, so an EAN on a spool type reaches its spools without `search`.
   - `const Area = "find"`; `func Routes(r Runner) ...` in the same shape as `scan.go`'s `route(...)`. Person and service callers may call it.
 
 - [ ] **Step 1: Write the failing tests**
@@ -259,6 +264,7 @@ Expected: PASS
 func TestDuplicateCodesGiveOneGroup(t *testing.T) { /* codes ["S-1"," S-1"] -> len(groups)==1 */ }
 func TestACodeAndAnEANGroupSeparately(t *testing.T) { /* ["S-1","6975337032946"] -> two groups, accept nil when two fitting spools */ }
 func TestALabelShapeThatNamesNothingDoesNotSearch(t *testing.T) { /* "S-999" -> one group, no sections */ }
+func TestAnEANReachesTheTypesSpoolsInRun(t *testing.T) { /* task.scan, filter kinds [spool], codes ["6975337032946"], type gtin "06975337032946" with spools S-1, S-2: one group, spool section with both hits, ExactField, match field gtin, accept nil */ }
 func TestEachStepWritesASpanWithoutCodeText(t *testing.T) {
 	// tracetest recorder: one span per step named "find.<step>", attrs definition, handler, hits; no attribute value contains "6975337032946"
 }
@@ -297,7 +303,7 @@ Expected: PASS
 **Interfaces:**
 - Consumes: `Definition`, `Seeds`, `Check`, `(Definition).With` (Task 1); the route shape (Task 4).
 - Produces:
-  - Table `finder_definitions (id text PRIMARY KEY CHECK (id ~ '^[a-z][a-z0-9_.]{0,63}$'), body jsonb NOT NULL, updated_at timestamptz NOT NULL, updated_by jsonb NOT NULL)`, and its history written the way core writes `entity_property_schema_set`'s history (find that route in core and follow it, bus event included). Name the event `finder_definition.changed`.
+  - Table `finder_definitions (id text PRIMARY KEY CHECK (id ~ '^[a-z][a-z0-9_.]{0,63}$'), body jsonb NOT NULL, updated_at timestamptz NOT NULL, updated_by jsonb NOT NULL)`, and its history written the way `entity_property_schema_history` is: a trigger in the migration emits a `finder_definition.changed` event (as `20261126T0308Z_property_history_events.sql` does for `entity_property_schema.changed`), and core's `internal/history` subscriber (`tools/go/core/internal/history/history.go`) writes the history row from it.
   - `type Store struct { Pool ... }`; `func (s Store) Load(ctx, id string) (Definition, bool, error)`: the row when there is one, else the seed, else false.
   - `func (s Store) List(ctx) ([]Listed, error)`: every seed id and row id, `Listed{ID string; Edited bool; Definition Definition}`.
   - `func (s Store) Put(ctx, id string, d Definition, actor ...) error`: refuses a definition that `Check` refuses.
