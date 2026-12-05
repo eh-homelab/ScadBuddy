@@ -1,0 +1,515 @@
+# Receive by RFID Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** A person taps a box of incoming spools with the phone; the built-in `invoice-import` flow, in its new receive mode, matches each Bambu tag to an invoice line, asks only about the ambiguities, walks the lines with no RFID, confirms the invoice once, and binds each tag to its new spool (#8778).
+
+**Architecture:** The phone runs one streaming `nfc.read` call and posts each tag's dump to core. Core's new area `receive-scans` (`internal/receiving`) is that call's consumer: it records the read through `tagreads`, keeps one `receive_reads` row per invoice and tray UID, matches the variant id to the invoice's lines, and answers the tally to the phone in the same reply. The flow starts the scan with an agent tool, waits on it with a long poll, then reads every read once and decides in its Monty script. Back-orders are a new K3 line field, `owed_units`, with a route that receives them later.
+
+**Tech Stack:** Go (`tools/go/core`), Python 3.12 (the flow script and its registration, the Python line models), Monty (the script's sandbox), TypeScript (agent tools, frontend), React, C# .NET MAUI (the phone app).
+
+**Spec:** `docs/superpowers/specs/2026-12-05-receive-by-rfid-design.md` (rulings D1 to D12), issue eh-homelab/ScadBuddy#8778 and its comments (the owner's answer of 2026-12-04: a phone reads a Bambu tag through the box). The pattern: `docs/superpowers/plans/2026-12-02-invoice-import-flow.md` (rulings R1 to R20, T10-*). The device rules: `docs/superpowers/specs/2026-11-27-devices-design.md` (G4). The tag rules: `docs/superpowers/specs/2026-11-26-bambu-tag-scan-design.md`.
+
+## What exists on main (read at `2be80670c`, 2026-12-04)
+
+- **The import flow.** `backend/scadbuddy/inventory/invoice_import_flow.py`: `SCRIPT` (claim, proposal, supplier, colours, header and lines write, `invoice_candidates`, `decide`, the item, part and costed questions, the $0 questions, one confirm task, one `invoice_confirm`), `INPUTS_SCHEMA` (`invoice_id` only), `INVOICE_IMPORT_FLOW` (a `flows/builtin.py` `BuiltinFlow`). Its pure functions run in Monty in `backend/tests/flows/test_invoice_import_flow_sandbox.py`; the run with faked tools is `test_invoice_import_flow.py`. Each money, stock or supplier question is `people_only=True` (T10-5).
+- **The grant.** `frontend/src/api/purchasing.ts` `invoiceImportGrant`: one `invoice_confirm` of the invoice, 7 days less a minute. `backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS` admits that tool only to the built-in author (T8-4). Write-tier tools run in a flow with no grant.
+- **Devices.** `tools/go/core/internal/devices`: `Methods` (four, closed), `DefaultTimeout` 60, `MaxTimeout` 120, `call()` (owner check, `callable`, `method_not_announced`, the approval for `nfc.write`), `upload()` (any number per open call), `result()` (one read per call: `device_reads_call` is unique), `events()`, `ReadOf`, `OwnRead`. The device routes check the device token in every mode; the SSO host lists them as narrow public routes (devices spec G8). `DefaultDelegates` holds `agent` and `projects`.
+- **The agent's device tools.** `agent/src/tools/devices.ts` `device_list`, `device_call` (posts with `wait=true`, follows up to the deadline), `onBehalfOf(ctx)`. A flow's tool call has `ctx.flowTurn.run_id` (`agent/src/tools/registry.ts`).
+- **The phone.** `app/ScadBuddy/Platforms/Android/DeviceMethods.cs` `NfcRead` refuses any arg (`bad_args`), reads one tag with resume, uploads the dump, ends the call. `CallScreen` shows a title, a status line, a cancel, and `Ask` (yes or no). `DeviceProtocol.cs` is the pure part, tested in `app/ScadBuddy.Tests/DeviceProtocolTests.cs`. The app does not decode a Bambu tag.
+- **Tag reads.** `tools/go/core/internal/tagreads` `Reads.RecordMifare(ctx, body, actor, source)` records a MIFARE read (history row, tag identity, dump hold) without Python's part; `fromDevice` turns a `read_id` into the read's fields through `Devices.OwnRead`. `bambutag.Tag` has `VariantID`, `MaterialID`, `Color`, `TrayUID`. `bambutag/testdata/dc999be3.txt` is the owner's phone read of a PLA Basic spool, variant `A00-N0`.
+- **K3 lines.** `wire.InvoiceLine` has `variant_id`, `received_units` (null is as billed), `short_units`, `free_units`, `unit_cost`, `adopt_ids`, `made`. `store/confirm.go` spreads a line's allocated cost over `received` (K3 ruling 4); `store/amend.go` does the same on a respread; `store/invoice_lines.go` refuses `received_units` 0. K3 has no back-order state.
+- **Binding.** The agent tool `filament_spool_bind_tag` (`write`) posts `POST /api/v1/filament/spools/{spool_id}/tags` with `tag_uid`, `tray_uuid`, `kind`.
+- **Codes.** Go `internal/codes/resolve.go` answers `{kind, id, code, name, archived}`; a `T-` code is a spool type. Python's spool type has no item id; `filament_spool_types.item_id` has it.
+- **Labels.** `frontend/src/pages/filament/LabelsPage.tsx` reads `?ids=` and prints with the remembered `filament_label_output`, `filament_label_template` and `filament_label_queue`.
+
+## Global Constraints
+
+- Only the CRUD service (the API) and `tools/go/core` hold SQL. No new database client, no cross grant (root `CLAUDE.md` "Database access (#5295)").
+- New backend code is Go. Python only as Temporal activities, the Python models that mirror Go's wire, and the built-in flow's script and registration (#8774 Ruling G4).
+- Bytes move as blobs and pointers: a tag dump is the device's upload, never base64 in JSON, a prompt or a Temporal payload (`lint-base64-images.sh`).
+- A change of a route or model that has a Python and a Go copy changes both.
+- Money is a decimal string. Never a float in Go, Python or the script.
+- No change to `ProjectWorkflow`: no workflow patch, no new replay history.
+- Each question that adopts stock, moves money or sets what came is `prompt(..., people_only=True)` (T10-5). Only the device question ("Open the ScadBuddy app") is not.
+- The grant stays Import's: one `invoice_confirm` of the invoice, built-in author only. Add no `BUILTIN_GRANT_TOOLS` entry and no outward tool call to the script.
+- `nfc.write` and Bambu tags: a Bambu tag is never written (devices spec constraints).
+- New device routes are Exact paths with ids in the query (native task screens spec §6.2), so the SSO host's public list grows by exact paths only.
+- Migrations: a NEW file `$(date -u +%Y%m%dT%H%MZ)_<slug>.sql` in `backend/scadbuddy/migrations/`, made when the task runs; never edit a merged one (root `CLAUDE.md` "Migrations (#491)").
+- `SCADBUDDY_CORE_AREAS` names `receive-scans` only after the pinned core image has it (memory note "Core area after its image").
+- Test fixtures are synthetic (#8774 Ruling C2): no real invoice number, order number, amount, tray UID or tag UID of the owner's enters the repo, a log, a PR or an issue. The phone dump already in `bambutag/testdata` is the one exception, as it is today.
+- Docs and comments: no counts of things that change, no line numbers, no "only/every/never" without a check that enforces it, no "currently" without a date (root `CLAUDE.md` "Writing docs and comments").
+- UI work loads the `frontend-design` skill and uses the UI kit (`ui-guard`).
+- Verification runs only the changed test files, one at a time. Never Postgres, Temporal, Docker, Playwright or a full suite locally: those run in CI (the `go`, `backend-pytest`, `agent`, `frontend*` and `android` jobs). Locally: `gofmt -l`, `go vet`, `go build`, Go tests that need no database, ruff, mypy, the Monty sandbox tests, one vitest file, `pnpm lint`, `pnpm typecheck`, and `dotnet test` when the .NET SDK is present.
+- Conventional-commit titles; the PR body says `Fixes #8778`.
+
+## Review Focus
+
+1. **The same spool read twice, or both of its sides.** Expected: one `receive_reads` row (by tray UID); the phone says "Already read: line N"; the tally does not move. Tests: Task 3 `TestTheOtherSideOfASpoolIsARepeat`, `TestTheSameTagTwiceIsARepeat`; Task 6 `StreamSeenSkipsAUidItHasSent`.
+2. **A tag lifted part way through its read** (block 1 or block 9 missing). Expected: no receive row, the phone says "Tap it again", and the next tap of the same tag matches. Tests: Task 3 `TestAReadWithoutBlockNineAsksForAnotherTap`; Task 6 `AFailedReadIsForgottenSoTheNextTapSends`.
+3. **A scan that ends with no read** (the person cancels, the phone goes offline, or an app that predates the stream answers `bad_args`). Expected: the run never goes on silently: it asks "Scan again", "Go on without the scan" or "Stop" (stop leaves the draft), and says to update the app on `bad_args`. Tests: Task 5 `test_an_empty_scan_asks_before_the_walk`, `test_an_old_app_says_update_the_app`.
+4. **A bind that fails after the confirm.** Expected: the confirm is never sent again; each bind is tried twice; the result lists `unbound` with the tray UID and the spool; the page shows them. Tests: Task 5 `test_a_failed_bind_is_listed_and_the_confirm_is_not_sent_again`; Task 7 `lists the tags that were not bound`.
+5. **A back-ordered line's cost.** Expected: each unit costs the line's allocated cost over received plus owed; the units that came do not carry the owed units' cost; a later receive takes the same unit cost and refuses more than is owed. Tests: Task 2 `TestAnOwedLineCostsEachUnitOverReceivedAndOwed`, `TestReceiveOwedTakesTheLinesUnitCost`, `TestAReceiveOfMoreThanOwedIsRefused`, `TestARespreadKeepsTheOwedDenominator`.
+
+---
+
+## File map
+
+| Area | File | Change |
+|---|---|---|
+| Migration | `backend/scadbuddy/migrations/<ts>_device_call_streams.sql` | Create: `timeout_s` up to 1800; `device_reads.seq`; the unique indexes |
+| Go, devices | `tools/go/core/internal/devices/areas.go`, `calls.go`, `reads.go`, `stream.go` (new), `stream_test.go` (new) | Modify, create: stream args, `Start`, `call-read`, `call-answer`, `Stream` hook |
+| Migration | `backend/scadbuddy/migrations/<ts>_invoice_lines_owed_units.sql` | Create: `owed_units`; `received_units` 0 with owed |
+| Go, inventory | `internal/inventory/wire/invoices.go`, `store/invoice_lines.go`, `store/confirm.go`, `store/amend.go`, `store/owed.go` (new), `routes/` | Modify, create: owed units, the receive-owed route |
+| Go, inventory | `internal/inventory/activities/testdata/answers/purchasing/Invoice*.json` | Regenerate: lines carry `owed_units` |
+| Python | `backend/scadbuddy/inventory/purchasing_models.py` | Modify: `owed_units` on the line and its input |
+| Migration | `backend/scadbuddy/migrations/<ts>_receive_scans.sql` | Create: `receive_scans`, `receive_reads` |
+| Go, receiving | `tools/go/core/internal/receiving/` (new: `receiving.go`, `match.go`, `consumer.go`, `routes.go`, tests) | Create: area `receive-scans` |
+| Go, others | `internal/tagreads/device.go` (`RecordDeviceRead`), `internal/invoiceparse/variant.go` (`IsVariant`), `internal/codes/resolve.go` (`item_id`), `backend/scadbuddy/codes/resolve.py` (`item_id`), `tools/go/core/main.go`, `tools/go/core/README.md` | Modify |
+| Agent | `agent/src/api/receiving.ts` (new), `agent/src/tools/receiving.ts` (new), `agent/src/tools/purchasing.ts`, `agent/src/tools/index.ts` | Create, modify: `receive_scan_start`, `receive_scan_get`, `invoice_receive_owed`, `owed_units` in `invoice_upsert` |
+| Flow | `backend/scadbuddy/inventory/invoice_import_flow.py` | Modify: input `receive`, the receive steps |
+| Flow tests | `backend/tests/flows/test_invoice_import_flow_sandbox.py`, `test_invoice_import_flow.py`, `backend/tests/fixtures/invoice_import/receive_*.json` (new) | Modify, create |
+| App | `app/ScadBuddy/DeviceProtocol.cs`, `Platforms/Android/DeviceMethods.cs`, `app/ScadBuddy.Tests/DeviceProtocolTests.cs` | Modify: the stream read |
+| Frontend | `components/inventory/purchasing/InvoiceFlowImport.tsx`, `InvoiceLinesTable.tsx`, `api/purchasing.ts`, `mocks/features/purchasing.ts`, `mocks/features/flows.ts`, their tests, `e2e/purchasing.spec.ts` | Modify |
+| Docs | `docs/features/inventory.md`, `docs/features/flows.md`, `tools/go/core/README.md`, `app/CLAUDE.md`, `backend/CLAUDE.md`, `agent/CLAUDE.md` | Modify |
+
+---
+
+### Before Task 1: the join check on prod (controller, read-only)
+
+Not an implementer's step (Ruling D4, as #8774 Ruling C3). The controller runs one read-only query on prod's database replica (`deploy/CLAUDE.md` "Prod checks"; check `pg_is_in_recovery()` first): for each `filament_tag_reads` row whose `decoded ->> 'variant_id'` is set and whose tag is bound to a spool with an `invoice_line_id`, compare that variant with the variant of the line's SKU (`substring(sku from '^([A-Z][0-9]{2}-[A-Z0-9]{2,3})-')`, the pattern of `invoiceparse.VariantID`). Post on #8778 only the counts: rows compared, equal, different, and SKUs that are not a Bambu filament's. No id, UID, SKU or number leaves the session. A "different" count above 0 stops the plan until the owner rules on it. Zero rows compared is not a stop: the Go test of Task 3 still holds the join.
+
+### Task 1: Devices: one `nfc.read` that streams until the person ends it
+
+**Files:**
+
+- Create: `backend/scadbuddy/migrations/<ts>_device_call_streams.sql`
+- Create: `tools/go/core/internal/devices/stream.go`, `stream_test.go`
+- Modify: `tools/go/core/internal/devices/areas.go` (`StreamMaxTimeout`, the `Stream` field, the two routes in `Public()`), `calls.go` (`Start`, `checkArgs`, `result` for a stream), `reads.go` (the read insert shared with `result`)
+- Modify: `tools/go/core/README.md` (the devices routes)
+
+**Interfaces:**
+
+- Produces:
+
+```go
+const StreamMaxTimeout = 1800 // seconds, a stream call's deadline at most
+
+// StartIn is a call a Go caller makes (receiving): the route's checks, no HTTP.
+type StartIn struct {
+    DeviceID, CallerKind, Caller, Method string // CallerKind person, assistant or flow
+    Args     json.RawMessage
+    TimeoutS int
+}
+func (s *Store) Start(ctx context.Context, in StartIn) (callID string, err error) // the route's refusals as *httpx.Problem
+
+// Stream is the consumer of a stream call's reads. Owns says whether it takes this call.
+type Stream interface {
+    Owns(ctx context.Context, callID string) (bool, error)
+    Read(ctx context.Context, call Call, read Read) (Reply, error)
+    Answer(ctx context.Context, call Call, readID, askID string, option int) error
+}
+type Reply struct {
+    Say Say  `json:"say"`
+    Ask *Ask `json:"ask,omitempty"`
+}
+type Say struct{ Text string `json:"text"`; Detail string `json:"detail,omitempty"` } // each at most 200 runes
+type Ask struct{ ID, Question string; Options []string }                         // json id, question, options; 2 to 4 options
+```
+
+- Routes (device token, Exact paths, class `public` to the gate, as `task-answer`):
+  - `POST /api/v1/devices/call-read?call=<id>`, body `{read: {key, uid, tech, missing_blocks}}` (the shape `result`'s read takes). Only for an open call of this device whose args have `stream: true`; else 409 `call_closed` or 422 `not_a_stream`. It writes a `device_reads` row with the next `seq`, publishes `device.tag_read` `{call, device, read_id, uid}` on the call's topics, then, when `Stream.Owns` the call, answers 200 `{read_id, say, ask?}` from `Stream.Read`; else 200 `{read_id, say: {text: "Read"}}`. A `Stream.Read` error answers 502 `stream_failed`; the read row stays.
+  - `POST /api/v1/devices/call-answer?call=<id>`, body `{read_id, ask_id, option}`; 204; 409 `call_closed`; 404 `read_not_found`.
+- `nfc.read` args: `{}` as today, or `{stream: true, title?: string (1..80 runes)}`; any other key is 422 `bad_args`. A stream call's `timeout_s` may be up to `StreamMaxTimeout`; any other call's stays at most `MaxTimeout`.
+- A stream call ends with `POST …/calls/{id}/result` `{outcome: "done", result: {reads: n}}` (no read), or `error`, or its deadline. Its deadline ends it `done` when it has at least one read, else `timeout`.
+
+- [ ] **Step 1: Write the failing tests** (`stream_test.go`, over `internal/testdb`, with a fake `Stream`):
+
+```go
+func TestAStreamCallTakesATimeoutPastTheSingleMax(t *testing.T)     // stream: timeout_s 1800 202; no stream: 1800 is 422
+func TestStreamArgsRefuseAnOtherKey(t *testing.T)                   // {stream: true, x: 1}: 422 bad_args
+func TestEachStreamReadIsARowWithItsSeq(t *testing.T)               // two reads: seq 1 and 2, one call
+func TestASingleReadCallStillKeepsOneRead(t *testing.T)             // a second result read on a non-stream call is refused
+func TestACallReadOnANonStreamCallIsRefused(t *testing.T)           // 422 not_a_stream
+func TestTheConsumersReplyIsTheAnswer(t *testing.T)                 // Owns true: {read_id, say, ask}
+func TestACallNoConsumerOwnsAnswersRead(t *testing.T)               // Owns false: say.text "Read"
+func TestAConsumerErrorIs502AndKeepsTheRead(t *testing.T)           // 502 stream_failed; device_reads row stays
+func TestAnAnswerReachesTheConsumer(t *testing.T)                   // call-answer: Answer(read, ask, option)
+func TestACallReadAfterTheEndIsCallClosed(t *testing.T)
+func TestAStreamsDeadlineWithReadsEndsDone(t *testing.T)            // outcome done, result {reads: 1}
+func TestAStreamsDeadlineWithNoReadEndsTimeout(t *testing.T)
+func TestAStreamResultTakesReadsAndNoRead(t *testing.T)             // {outcome: done, result: {reads: 2}}
+func TestStartRefusesAsTheRouteDoes(t *testing.T)                   // offline, not_your_device, method_not_announced
+func TestTheStreamRoutesNeedTheDeviceToken(t *testing.T)            // no token, a revoked token: 401
+```
+
+- [ ] **Step 2: Check they compile and fail where they can.** Run: `cd tools/go/core && go vet ./internal/devices/`. Expected: FAIL, undefined `Start`, `Stream`. The database tests run in CI's `go` job.
+
+- [ ] **Step 3: The migration.** `device_calls.timeout_s` CHECK becomes `BETWEEN 1 AND 1800`. `device_reads` gets `seq integer CHECK (seq > 0)`. Drop the unique index `device_reads_call`; make `device_reads_call` again as `UNIQUE (call_id) WHERE seq IS NULL`, and `device_reads_call_seq` as `UNIQUE (call_id, seq) WHERE seq IS NOT NULL`. A comment names #8778 and Ruling D1.
+
+- [ ] **Step 4: Implement.** Move `call()`'s body after its HTTP parse into `Start`, so the route and Go callers share one path. `checkArgs` takes the stream args for `nfc.read`. The read insert in `result()` becomes a helper that `call-read` uses with `seq` = the call's last `seq` + 1 under the call's row lock (`openCall`). `Public()` adds the two Exact routes beside `task-answer`. `expire()` ends a stream call by its reads as the Interfaces say. A nil `Stream` is the "Read" reply.
+
+- [ ] **Step 5: Verify.** Run: `cd tools/go/core && gofmt -l ./internal/devices && go vet ./internal/devices/ && go build ./...`. Expected: no output, no error. The tests run in CI.
+
+- [ ] **Step 6: Commit.** `git commit -m "feat(devices): an nfc.read that streams each tag until the person ends it (#8778)"`
+
+### Task 2: K3 owed units (the back-order) and their later receive
+
+**Files:**
+
+- Create: `backend/scadbuddy/migrations/<ts>_invoice_lines_owed_units.sql`
+- Create: `tools/go/core/internal/inventory/store/owed.go`, `owed_test.go`
+- Modify: `internal/inventory/wire/invoices.go`, `store/invoice_lines.go`, `store/confirm.go`, `store/amend.go`, the invoice routes in `internal/inventory/routes/`, `backend/scadbuddy/inventory/purchasing_models.py`, the goldens `internal/inventory/activities/testdata/answers/purchasing/Invoice*.json`
+
+**Interfaces:**
+
+- Produces: `owed_units` on `wire.InvoiceLine` (a decimal string, `"0"` when none) and on `wire.InvoiceLineInput` (`*Decimal`, optional). `short_units` = billed − received − owed, when above 0. `unit_cost` = allocated cost / (received + owed).
+- Produces: `POST /api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/receive-owed`, `Idempotency-Key` required (428 without), body `{units: decimal > 0, adopt_ids?: [uuid], received_at?: date}`. Answer 200: the line as `wire.InvoiceLine`, with `made` holding what this receive made. Refusals: 404 `invoice_not_found`, `line_not_found`; 409 `invoice_not_confirmed`; 409 `more_than_owed` (with `owed_units`); the adopt refusals of the confirm.
+- Python: `owed_units: Decimal` on `InventoryInvoiceLine`; `owed_units: Decimal | None = Field(default=None, ge=0, max_digits=20, decimal_places=6)` on the line input, and `received_units` takes `ge=0` with a validator that refuses 0 unless `owed_units` is above 0 (Go's rule).
+
+- [ ] **Step 1: Write the failing tests.**
+
+```go
+func TestAnOwedLineCostsEachUnitOverReceivedAndOwed(t *testing.T)  // billed 3, received 1, owed 2, allocated 30.00: unit_cost 10.00; one unit made at 10.00
+func TestAShortLineStillSpreadsOverWhatCame(t *testing.T)          // owed 0, received 2 of 3: unit_cost 15.00 (K3 ruling 4 unchanged)
+func TestReceivedZeroNeedsOwed(t *testing.T)                        // received 0, owed 0: 422 bad_input; received 0, owed 3: taken
+func TestReceivedAndOwedMayNotPassBilled(t *testing.T)              // received 2 + owed 2 of 3: 422 bad_input
+func TestShortUnitsIsBilledLessReceivedAndOwed(t *testing.T)        // billed 5, received 2, owed 1: short_units "2"
+func TestReceiveOwedTakesTheLinesUnitCost(t *testing.T)             // after the confirm above: receive 2: two units at 10.00; owed_units "0"; received_units "3"
+func TestAReceiveOfMoreThanOwedIsRefused(t *testing.T)              // 409 more_than_owed, owed_units in the problem
+func TestReceiveOwedAdoptsAnUncostedSpool(t *testing.T)             // adopt_ids [spool]: the spool takes the unit cost
+func TestReceiveOwedRepeatsByItsKey(t *testing.T)                   // the same key and body: the first answer; another body: 422 idempotency_key_reused
+func TestReceiveOwedOnADraftIsRefused(t *testing.T)                 // 409 invoice_not_confirmed
+func TestARespreadKeepsTheOwedDenominator(t *testing.T)             // amend with respread: the owed line's stock re-costed over received + owed
+```
+
+Python (`backend/tests/inventory/test_purchasing_models.py`, a new file): `test_received_zero_needs_owed`, `test_owed_units_round_trips_from_go`.
+
+- [ ] **Step 2: Check they fail.** Run: `cd tools/go/core && go vet ./internal/inventory/...` (FAIL: undefined) and `cd backend && uv run --frozen pytest tests/inventory/test_purchasing_models.py -v` (FAIL). The database tests run in CI.
+
+- [ ] **Step 3: The migration.** `invoice_lines.owed_units numeric(20,6) NOT NULL DEFAULT 0 CHECK (owed_units >= 0)`. Replace the `received_units` CHECK (`> 0`) with `received_units >= 0` and a table CHECK `received_units IS NULL OR received_units > 0 OR owed_units > 0`. Find the CHECK's name in the K3 migration that made the column; drop it by that name.
+
+- [ ] **Step 4: Implement.** `invoice_lines.go` reads and writes `owed_units` and checks Interfaces' rules. `confirm.go` and `amend.go` divide by received + owed and receive only `received`. `owed.go` `ReceiveOwed(ctx, tx, invoiceID, lineID, key string, in wire.ReceiveOwedIn, by Actor) (wire.InvoiceLine, error)`: the invoice and the line `FOR UPDATE`, `units` at most `owed_units`, the line's `unit_cost`, the same adopt and receive steps as `Confirmer.line` (`c.adopt`, `c.receive`), then `owed_units -= units`, `received_units += units`, under the store's idempotency (`store/idempotency.go`). Register the route beside the invoice routes, as a write that may answer 202 (`inventory_operation_get`), as the confirm does.
+
+- [ ] **Step 5: The goldens and the Python mirror.** `go test ./internal/inventory/activities/ -run TestTheAnswersMatchTheirGoldenFiles -update` is a database test: let CI's `go` job run it, or run it on a machine with the test database. Edit `purchasing_models.py`. Then `cd backend && uv run --frozen pytest tests/inventory/test_purchasing_models.py -v && uv run --frozen ruff check . && uv run --frozen mypy`. Expected: PASS.
+
+- [ ] **Step 6: Verify Go.** `cd tools/go/core && gofmt -l ./internal/inventory && go vet ./internal/inventory/... && go build ./...`. Expected: no output.
+
+- [ ] **Step 7: Commit.** `git commit -m "feat(inventory): owed units on an invoice line, received later at the line's cost (#8778)"`
+
+### Task 3: Core area `receive-scans`: the scan, its consumer and the match
+
+**Files:**
+
+- Create: `backend/scadbuddy/migrations/<ts>_receive_scans.sql`
+- Create: `tools/go/core/internal/receiving/receiving.go` (the store and the routes), `match.go` (pure), `consumer.go` (`devices.Stream`), `match_test.go`, `receiving_test.go`
+- Modify: `internal/tagreads/device.go` (`RecordDeviceRead`), `internal/invoiceparse/variant.go` (`IsVariant`), `internal/codes/resolve.go` and `backend/scadbuddy/codes/resolve.py` (`item_id` of a spool type), `tools/go/core/main.go` (the area; the devices store's `Stream`), `tools/go/core/README.md`, `backend/tests/fixtures/auth-vectors.json` when the route classes need it
+
+**Interfaces:**
+
+- Consumes: Task 1's `devices.Store.Start`, `devices.Stream`, `devices.Read`; Task 2's `owed_units`; `store.InvoiceGet` (the lines and their `variant_id`); `bambutag.Tag`.
+- Produces:
+
+```go
+func (s *Reads) RecordDeviceRead(ctx context.Context, readID, actor, source string) (Recorded, error) // tagreads: fromDevice over Devices.ReadOf, then RecordMifare's path; source "app"
+func IsVariant(s string) bool                                                                     // invoiceparse: the SKU pattern's first group, whole
+
+// match.go, pure
+type Line struct{ Position int; VariantID string; Refill bool; Room int } // Room: quantity (draft) or owed units (owed mode)
+type Holder struct{ SpoolID, ItemID string; Costed, Archived, Received bool }
+type Outcome string // matched, repeat, no_line, not_bambu, partial, received_before
+func Lines(tag bambutag.Tag, lines []Line) []int                     // positions whose VariantID equals the tag's, when IsVariant
+func Tally(lines []Line, reads []Assigned) (matched, expected int)   // each line counts at most its Room; a read on two lines counts toward their sum
+func SayFor(o Outcome, lines []int, matched, expected int) devices.Say
+func AskFor(read string, lines []Line, positions []int) *devices.Ask  // a refill or spool choice when positions hold both kinds, else nil
+```
+
+- Tables: `receive_scans (id, invoice_id → invoices ON DELETE CASCADE, mode text CHECK IN ('draft','owed'), run_id uuid NULL, device_id → devices ON DELETE CASCADE, call_id → device_calls ON DELETE SET NULL, started_by text, created_at, ended_at NULL, outcome text NULL, repeats int, partials int, not_bambu int)` with `UNIQUE (invoice_id) WHERE ended_at IS NULL`; `receive_reads (id, invoice_id → invoices ON DELETE CASCADE, scan_id → receive_scans ON DELETE CASCADE, seq, at, tray_uid text NOT NULL, tag_uid text NOT NULL, tag_id uuid NULL, tag_read_id uuid NULL, device_read_id → device_reads ON DELETE SET NULL, variant_id text NULL, colour text NULL, lines int[] NOT NULL, choice int NULL, UNIQUE (invoice_id, tray_uid))`. The decoded fields live on the row, so a device call's retention sweep does not lose them.
+- Routes (area `receive-scans`, class `api`, person or delegate as the devices call route: `on_behalf_of`):
+  - `POST /api/v1/inventory/invoices/{invoice_id}/receive-scans`, body `{device_id, run_id?, timeout_s?, on_behalf_of?}` → 201 `{scan_id, call_id, mode, expected}`. A draft is mode `draft` and needs `import_run_id` equal to `run_id` (409 `not_claimed`); a confirmed invoice with owed units is mode `owed`; else 409 `nothing_to_receive`. No line with a variant to scan for: 409 `nothing_to_receive`. An open scan: 409 `scan_open` with `scan_id`. The devices refusals pass through with their `reason`. The call is `nfc.read` `{stream: true, title: "Receive invoice <number>"}`, `timeout_s` default and at most `devices.StreamMaxTimeout`, caller kind `flow` when `run_id` is set.
+  - `GET /api/v1/inventory/receive-scans/{scan_id}?wait_s=0..100` → `{scan: {id, invoice_id, mode, state, call_outcome, call_error, created_at, ended_at, repeats, partials, not_bambu}, tally: {matched, expected}, reads: [{id, seq, at, tray_uid, tag_uid, tag_id, variant_id, colour, lines, choice, holder: {spool_id, item_id, costed, archived, received} | null}]}`. `state` is `scanning`, `ended` (the call ended `done` or by its deadline) or `failed` (`error`, `cancelled`, `offline`, `timeout` with no read). `reads` are every read of the invoice (Ruling D12), oldest first, each `holder` read now. With `wait_s` it holds while `scanning`, until the call ends or `wait_s` passes. A read sets `ended_at` and `outcome` once the call has ended.
+- The consumer: `Owns` is a `receive_scans` row with that `call_id`. `Read` calls `RecordDeviceRead` (actor the scan's `started_by`), then: a MIFARE Classic read with no tray UID or no variant is `partial` (counted, no row); another tech is `not_bambu`; an insert that conflicts on (invoice, tray UID) is `repeat`; a holder already on an invoice line is `received_before`; else the row with `Lines(...)`, and `no_line` when it is empty. The reply is `SayFor` and `AskFor`. `Answer` sets `choice` to the chosen option's position.
+
+- [ ] **Step 1: Write the failing tests.** `match_test.go` (pure, no database):
+
+```go
+func TestThePhonesOwnDumpJoinsItsSKU(t *testing.T) {
+    // decode ../bambutag/testdata/dc999be3.txt as bambutag_test.go reads it: VariantID "A00-N0"
+    // invoiceparse.VariantID("A00-N0-1.75-1000-SPL") is "A00-N0": Lines gives that line's position
+}
+func TestEachGuideDumpsVariantFitsTheSKUPattern(t *testing.T)   // every testdata/*.json variant_id: IsVariant true
+func TestAVariantOnNoLineIsNoLine(t *testing.T)
+func TestAVariantOnASpoolAndARefillLineAsksWhich(t *testing.T)  // AskFor: options "With spool (line 2)", "Refill (line 3)"
+func TestTheTallyCountsEachLineToItsRoom(t *testing.T)          // room 2, three reads: matched 2 of expected 2
+func TestAnOwedScanExpectsTheOwedUnits(t *testing.T)            // Line.Room from owed units
+func TestSayIsShortEnoughForTheCallScreen(t *testing.T)         // each text at most 200 runes
+```
+
+`receiving_test.go` (database, CI):
+
+```go
+func TestAScanStartsAStreamCallOnTheStartersDevice(t *testing.T)
+func TestADraftNeedsTheRunsClaim(t *testing.T)                   // import_run_id another run: 409 not_claimed
+func TestAConfirmedInvoiceWithNothingOwedIsNothingToReceive(t *testing.T)
+func TestASecondOpenScanIsScanOpen(t *testing.T)
+func TestTheSameTagTwiceIsARepeat(t *testing.T)
+func TestTheOtherSideOfASpoolIsARepeat(t *testing.T)            // a second UID, the same tray UID: repeat; the tag gains the UID (tagreads)
+func TestAReadWithoutBlockNineAsksForAnotherTap(t *testing.T)   // partial: no row, say "Tap it again"
+func TestANonBambuTagIsNotBambu(t *testing.T)
+func TestAHolderOnAnInvoiceLineIsReceivedBefore(t *testing.T)
+func TestAnAnswerSetsTheChoice(t *testing.T)
+func TestTheViewListsEveryReadOfTheInvoice(t *testing.T)        // two scans: both scans' reads
+func TestWaitHoldsUntilTheCallEnds(t *testing.T)                 // wait_s 5, the call ends at 1 s: state ended within the wait
+func TestAnotherPersonCannotReadTheScan(t *testing.T)           // 404 scan_not_found
+func TestASpoolTypeCodeResolvesWithItsItem(t *testing.T)        // internal/codes: T-<n> answers item_id
+```
+
+Python: `backend/tests/codes/test_resolve.py` gains `test_a_spool_type_resolves_with_its_item` (a database test: CI).
+
+- [ ] **Step 2: Run the pure tests and see them fail.** Run: `cd tools/go/core && go test ./internal/receiving/ -run 'Dump|Variant|Ask|Tally|Owed|Say' -v`. Expected: FAIL, the package has no `Lines`.
+
+- [ ] **Step 3: Implement `match.go`, then the rest.** `IsVariant` uses `filamentSKURe`'s first group. `RecordDeviceRead` reuses `fromDevice`'s field building over `Devices.ReadOf` (the consumer checked the call). The holder: the spool bound to the read's tag (`filament_tag_uids` → the tag's open binding → `filament_spools`), its item (`stock_units.item_id`, else its type's `item_id`), `costed` as `candidates.go` `adoptSQL` computes it, `archived`, `received` when the spool or its unit has an `invoice_line_id`. In `main.go`, the devices store built for area `devices` gets `Stream` = the receiving consumer whenever the KEK is there (the consumer's tables exist with the migration; `Owns` is false for every other call); the area `receive-scans` serves only the two routes.
+
+- [ ] **Step 4: Run the pure tests.** Same command as Step 2. Expected: PASS. Then `gofmt -l . && go vet ./... && go build ./...` in `tools/go/core`, and `cd backend && uv run --frozen ruff check scadbuddy/codes && uv run --frozen mypy`. The database tests (Go and Python) run in CI.
+
+- [ ] **Step 5: Commit.** `git commit -m "feat(core): receive scans match each Bambu tag to an invoice line (#8778)"`
+
+### Task 4: Agent tools for the scan and the owed receive
+
+**Files:**
+
+- Create: `agent/src/api/receiving.ts` (hand-written types: `pnpm gen:api` exports Python's OpenAPI only), `agent/src/tools/receiving.ts`
+- Modify: `agent/src/tools/purchasing.ts` (`invoice_receive_owed`; `owed_units` in `invoice_upsert`'s line schema and its description), `agent/src/tools/index.ts` (register), `agent/src/tools/coverage.ts` only if the coverage test asks
+- Test: `agent/test/receiving.test.ts`, `agent/test/purchasing.test.ts`
+
+**Interfaces:**
+
+- Consumes: Task 3's routes; Task 2's route; `onBehalfOf` and `deviceOk`'s problem handling from `tools/devices.ts`.
+- Produces:
+  - `receive_scan_start({invoice_id, device_id, timeout_s?})`, `write`, `routes: []`. Refused (`ToolError`) outside a flow run. Sends `run_id` from `ctx.flowTurn.run_id` (never from the input) and `on_behalf_of`. Answers the route's body. Errors name the route's `reason` (`not_claimed`, `nothing_to_receive`, `scan_open`, `offline`, `not_your_device`, `method_not_announced`, `no_delegation`); a 404 with no reason says the area `receive-scans` is off.
+  - `receive_scan_get({scan_id, wait_s?: 0..100})`, `read`, `routes: []`. Answers the view as it came. Its source line says the reads are what tags in the person's hands said.
+  - `invoice_receive_owed({invoice_id, line_id, units, adopt_ids?, received_at?})`, `write`, sends `idempotencyKey(ctx)`; follows a 202 as `invoice_confirm` does (`isStillRunning`).
+
+- [ ] **Step 1: Write the failing tests.**
+
+```ts
+it('receive_scan_start takes the run id from the call, never from the input')
+it('receive_scan_start refuses outside a flow run')
+it('receive_scan_start names the route reason')                // 409 not_claimed
+it('receive_scan_start says the area is off on a 404 with no reason')
+it('receive_scan_get passes wait_s and answers the view')
+it('receive_scan_get caps wait_s at 100')                       // zod refuses 101
+it('invoice_receive_owed sends an Idempotency-Key and follows a 202')
+it('invoice_upsert takes owed_units on a line')
+```
+
+- [ ] **Step 2: Run them and see them fail.** Run: `cd agent && pnpm exec vitest run test/receiving.test.ts`, then `pnpm exec vitest run test/purchasing.test.ts`. Expected: FAIL.
+
+- [ ] **Step 3: Implement.** Follow `tools/devices.ts` for the delegate fields and problem handling, and `tools/purchasing.ts` `invoice_proposal` for a hand-typed Go route.
+
+- [ ] **Step 4: Run the tests.** Same commands, then `pnpm lint && pnpm typecheck`. Expected: PASS.
+
+- [ ] **Step 5: Commit.** `git commit -m "feat(agent): receive scan tools and invoice_receive_owed (#8778)"`
+
+### Task 5: The flow's receive mode
+
+**Files:**
+
+- Modify: `backend/scadbuddy/inventory/invoice_import_flow.py` (`INPUTS_SCHEMA`, `SCRIPT`, `INVOICE_IMPORT_FLOW.description`)
+- Create: `backend/tests/fixtures/invoice_import/receive_draft.json`, `receive_scan.json`, `receive_owed.json` (synthetic: made-up ids, UIDs and amounts)
+- Test: `backend/tests/flows/test_invoice_import_flow_sandbox.py`, `backend/tests/flows/test_invoice_import_flow.py`
+
+**Interfaces:**
+
+- Consumes: Task 4's tools; `device_list`, `filament_spool_bind_tag`, `filament_code_resolve`; the import's own tools.
+- Produces: input `receive` (`{"type": "boolean", "title": "Receive by RFID", "default": false}`). The result gains `bound: [{spool_id, tray_uuid}]`, `unbound: [{tray_uuid, spool_id, reason}]`, `label_spool_ids: [uuid]`, `owed: [{position, owed_units}]`, `scan: {matched, expected} | null`, and the outcome `received` (owed mode). The pure functions, each top-level with no host call:
+
+```python
+def rfid_positions(lines, mode): ...            # positions with a variant_id; in owed mode only those with owed units
+def assign(lines, reads, mode): ...             # -> (assigned, asks): per position {"new": [read ids], "adopt": [spool ids]}; asks of kind no_line, refill_count, over, holder
+def apply_no_line(assigned, ask, answer): ...
+def apply_refill_count(assigned, ask, answer): ...   # tap order
+def apply_over(assigned, ask, answer): ...
+def apply_holder(assigned, ask, answer): ...
+def walk(lines, assigned, mode): ...            # -> asks of kind scan_again (once), came, type, in line order
+def apply_came(line, assigned, answer, mode): ...    # sets received_units and owed_units (draft) or the units to receive (owed); None when nothing came and nothing is owed
+def receive_summary(number, lines, assigned, zero, mode): ...  # CONFIRM and its context: a text block and one table
+def bind_plan(stored_lines, assigned, reads): ...    # -> [{spool_id, tray_uuid, tag_uid}], new reads onto the spools each line made, in order
+def label_spools(stored_lines, plan): ...       # spools made with no tag
+```
+
+- [ ] **Step 1: Write the failing tests.** Sandbox (Monty), with the fixtures:
+
+```python
+def test_reads_fill_their_lines_and_count_to_each_room() -> None
+def test_a_variant_on_no_line_is_asked_once_per_variant() -> None
+def test_a_spool_and_refill_variant_without_a_choice_is_asked_as_a_count() -> None
+def test_a_choice_at_the_tap_needs_no_question() -> None
+def test_more_new_tags_than_the_quantity_are_asked_as_extras() -> None   # yes: received_units quantity + extras
+def test_an_uncosted_holder_is_adopted_with_no_question() -> None
+def test_a_costed_or_archived_holder_is_asked() -> None
+def test_a_holder_of_another_item_is_left_out() -> None                    # named in the summary (Ruling 13 below)
+def test_a_line_that_only_proposes_takes_the_holders_item() -> None
+def test_an_rfid_line_adopts_by_tag_only() -> None                        # tagless candidates of that line: not adopted
+def test_the_walk_asks_each_line_without_rfid_and_each_line_under() -> None   # an expense line: not asked
+def test_came_and_back_ordered_set_received_and_owed() -> None             # quantity 3, 1 read, came 1, back 1: received 2, owed 1
+def test_nothing_came_and_nothing_owed_is_none() -> None
+def test_bind_plan_puts_each_new_tag_on_a_spool_its_line_made() -> None
+def test_label_spools_are_the_made_spools_with_no_tag() -> None
+def test_the_owed_mode_counts_only_owed_units() -> None
+```
+
+Run (faked tools, as the import's tests fake them):
+
+```python
+async def test_receive_mode_on_a_draft_with_lines_keeps_them() -> None      # no invoice_proposal call; the lines stay
+async def test_one_callable_device_is_used_with_no_question() -> None
+async def test_no_callable_device_asks_then_lists_again() -> None
+async def test_the_scan_waits_with_receive_scan_get_until_it_ends() -> None # wait_s 100 per call
+async def test_an_empty_scan_asks_before_the_walk() -> None                 # "Scan again", "Go on without the scan", "Stop"
+async def test_an_old_app_says_update_the_app() -> None                     # call_error starts "bad_args": the question says so
+async def test_every_receive_question_but_the_device_one_is_people_only() -> None
+async def test_one_confirm_then_one_bind_per_new_tag() -> None
+async def test_a_failed_bind_is_listed_and_the_confirm_is_not_sent_again() -> None
+async def test_nothing_came_and_nothing_owed_leaves_the_draft() -> None     # left_as_draft, reason line_not_received:<position>
+async def test_owed_mode_receives_each_line_and_binds() -> None             # invoice_receive_owed per line; outcome received
+async def test_import_mode_is_unchanged() -> None                           # receive false: no device, scan or bind call
+```
+
+- [ ] **Step 2: Run them and see them fail.** Run: `cd backend && uv run --frozen pytest tests/flows/test_invoice_import_flow_sandbox.py -v`, then `uv run --frozen pytest tests/flows/test_invoice_import_flow.py -v`. Expected: FAIL.
+
+- [ ] **Step 3: Write the receive steps into `SCRIPT`.** With `receive` false, the script is the import as it is. With `receive` true:
+  1. `invoice_get`. A confirmed invoice with no owed units ends `confirmed`; with owed units it takes the owed path (step 9).
+  2. The claim, as the import.
+  3. A draft whose `line_count` is above 0 keeps its lines: no proposal, no supplier, colour, header or lines write; `proposed` is built from the stored lines. Else the import's path to the lines write.
+  4. `invoice_candidates` and `decide`, with the RFID positions taking no tagless adoption and no costed question (Ruling 12 below); the import's item and part questions.
+  5. The device: `device_list`, the callable ones that list `nfc.read`. One: it. Several: an enum of their names. None: `prompt("Open the ScadBuddy app on your phone", CONFIRM)` (not `people_only`), then list again, at most `DEVICE_TRIES` (3) times, then end `left_as_draft` with `no_device`.
+  6. The scan: `receive_scan_start`; then `receive_scan_get` with `wait_s` 100 while `state` is `scanning`, at most `SCAN_WAITS` (20). A `failed` scan, or an ended one with no read of this invoice, asks "Scan again" / "Go on without the scan" / "Stop" (`people_only`); a `call_error` that starts `bad_args` adds "Update the ScadBuddy app on the phone" to the question's text. Stop ends `left_as_draft` with `scan_stopped`.
+  7. `assign`, then each ask in the order no_line, refill_count, over, holder (`people_only`). Then `walk`: when an RFID line is under its room, one "Scan again" / "Go on" question first (scan again goes back to step 6 with the same device); then one question per walked line. A `type` ask is a `scan` field with `expects: ["spool_type", "item"]` and an enum fallback "It is a part"; `filament_code_resolve` turns the code into the line's `item_id` (Task 3's `item_id`). `apply_came` returning None ends `left_as_draft` with `line_not_received:<position>`.
+  8. `invoice_upsert` with the lines (adopt ids, `received_units`, `owed_units`, items); the import's $0 questions; `receive_summary` as the confirm task; `invoice_confirm` as the import sends it; then `invoice_get`, `bind_plan`, one `filament_spool_bind_tag` per entry (kind `bambu_mifare`, `tray_uuid`, `tag_uid`), a failed one tried once more, then in `unbound`. The result as in Interfaces.
+  9. Owed path: no claim (a confirmed invoice takes none); steps 5 to 7 in mode `owed`; a summary task (`people_only`); `invoice_receive_owed` per line with units to receive; `bind_plan` on each answer's `made`; outcome `received`.
+  Update the module docstring and `INVOICE_IMPORT_FLOW.description` for the receive mode.
+
+- [ ] **Step 4: Run the tests.** Same commands as Step 2, plus `tests/flows/test_builtin_flow_sandbox.py` and `tests/flows/test_order_fulfilment_flow.py`, one at a time. Expected: PASS. Then `uv run --frozen ruff check . && uv run --frozen ruff format --check . && uv run --frozen mypy`.
+
+- [ ] **Step 5: Commit.** `git commit -m "feat(inventory): the invoice-import flow receives a delivery by RFID (#8778)"`
+
+### Task 6: The phone: the stream read
+
+**Files:**
+
+- Modify: `app/ScadBuddy/DeviceProtocol.cs`, `app/ScadBuddy/Platforms/Android/DeviceMethods.cs` (`NfcRead` branches to a stream read; `CallScreen` gains the tally line, Done, and up to four choice buttons), `app/ScadBuddy.Tests/DeviceProtocolTests.cs`, `app/CLAUDE.md` (the stream, its phone check by hand)
+
+**Interfaces:**
+
+- Consumes: Task 1's routes and args.
+- Produces (pure, in `DeviceProtocol`):
+
+```csharp
+public static (bool Stream, string? Title, string? Bad) ReadArgs(JsonObject args);   // {} or {stream: true, title?}; else Bad "bad_args: …"
+public static StreamReply? ReplyOf(JsonNode? body);                                  // {read_id, say{text, detail?}, ask?{id, question, options}}; null when malformed
+public static JsonObject StreamResult(int reads);                                    // {outcome: "done", result: {reads}}
+public static JsonObject AnswerBody(string readId, string askId, int option);
+public sealed class StreamSeen { public bool Take(string uid); public void Forget(string uid); } // a UID sent once per call; forgotten after a failed post
+```
+
+- [ ] **Step 1: Write the failing tests** (`DeviceProtocolTests.cs`):
+
+```csharp
+[Fact] public void ReadArgsTakeEmptyAndStream()
+[Fact] public void ReadArgsRefuseAnOtherKey()
+[Fact] public void ReplyOfReadsSayAndAsk()
+[Fact] public void ReplyOfRefusesFiveOptions()
+[Fact] public void StreamResultCountsTheReads()
+[Fact] public void StreamSeenSkipsAUidItHasSent()
+[Fact] public void AFailedReadIsForgottenSoTheNextTapSends()
+```
+
+- [ ] **Step 2: Run them and see them fail.** Run: `cd app/ScadBuddy.Tests && dotnet test --filter DeviceProtocolTests` when the .NET SDK is installed; else push and read CI's `android` job. Expected: FAIL.
+
+- [ ] **Step 3: Implement.** The stream read keeps the screen on while it runs (MAUI `DeviceDisplay.Current.KeepScreenOn`), and turns it off in `finally`. Per tap: `StreamSeen.Take(uid)` false → say "Already read"; else read with resume as `NfcRead` does, upload the dump, post `call-read`, show `say` on the tally line; a 502 or a transport failure forgets the UID and says "Not sent: tap it again". An `ask` shows its options as buttons; a press posts `call-answer`; a tap while a choice is open is read, and its own choice waits behind the open one. Done ends the call with `StreamResult(n)`; cancel ends it `cancelled` as today; at the deadline the call ends as Task 1 says. The single read is unchanged.
+
+- [ ] **Step 4: Run the tests.** Same command as Step 2. Expected: PASS. The Android build is CI's `android` job.
+
+- [ ] **Step 5: Write the phone check by hand in `app/CLAUDE.md`.** With a paired phone in front: start a receive from an invoice page; tap a boxed Bambu spool (the tally moves); tap it again (Already read); tap its other side (Already read); lift a tag at once (Tap it again); answer a refill or spool choice; press Done (the run goes on).
+
+- [ ] **Step 6: Commit.** `git commit -m "feat(app): a streaming nfc.read with a tally and choices on the call screen (#8778)"`
+
+### Task 7: The invoice page: Receive by RFID, owed units, the result
+
+Load the `frontend-design` skill first, and use the UI kit (`ui-guard`).
+
+**Files:**
+
+- Modify: `frontend/src/components/inventory/purchasing/InvoiceFlowImport.tsx`, `InvoiceFlowImport.test.tsx`, `InvoiceLinesTable.tsx`, `InvoiceLinesTable.test.tsx`, `frontend/src/api/purchasing.ts` (`owed_units`, `InvoiceImportEnd`'s new fields, the outcome `received`), `frontend/src/mocks/features/purchasing.ts`, `frontend/src/mocks/features/flows.ts`, `frontend/e2e/purchasing.spec.ts`
+
+**Interfaces:**
+
+- Consumes: the built-in flow by its version (T8-4), `invoiceImportGrant` unchanged, Task 5's result, Task 2's `owed_units`.
+- Produces: "Receive by RFID" beside "Import", which starts the same flow version with `{invoice_id, receive: true}` and the same grant. Shown for a draft with lines or a PDF, and for a confirmed invoice with owed units; hidden while a run or a session holds the import, as Import is (T8-3).
+
+- [ ] **Step 1: Write the failing tests.**
+
+```ts
+it('shows Receive by RFID for a draft with lines')
+it('shows Receive by RFID for a confirmed invoice with owed units only')
+it('starts the built-in flow with receive true and the import grant')
+it('lists the tags that were not bound')                 // result unbound: tray UUID and spool, "Bind it on the spool's page"
+it('links the spools to label to the Labels page')       // /filament/labels?ids=<label_spool_ids>
+it('says what the received outcome received')
+it('shows owed units on a line and edits them')          // InvoiceLinesTable: "2 owed"; the editor sends owed_units
+```
+
+- [ ] **Step 2: Run them and see them fail.** Run: `cd frontend && pnpm gen:api && pnpm exec vitest run src/components/inventory/purchasing/InvoiceFlowImport.test.tsx`, then the `InvoiceLinesTable.test.tsx` file. Expected: FAIL.
+
+- [ ] **Step 3: Implement.** The mocks add a run that ends `confirmed` with one `unbound` and one label spool. Add one mocked e2e case to `e2e/purchasing.spec.ts` (press Receive by RFID, answer the confirm task, see the bound count and the labels link); it runs in CI's `frontend-e2e`.
+
+- [ ] **Step 4: Run the tests.** Same commands, then `pnpm lint && pnpm typecheck`. Expected: PASS.
+
+- [ ] **Step 5: Commit.** `git commit -m "feat(inventory): Receive by RFID on the invoice page (#8778)"`
+
+### Task 8: Docs and the deploy note
+
+**Files:**
+
+- Modify: `docs/features/inventory.md` (receive by RFID: the scan, the questions, the walk, owed units and their later receive, the tools), `docs/features/flows.md` (the import flow's receive mode), `tools/go/core/README.md` (area `receive-scans`, its routes; the devices stream routes), `backend/CLAUDE.md` (the flow's receive mode beside `inventory/invoice_import_flow.py`), `agent/CLAUDE.md` (the tools, beside the device tools), `plugins/scadbuddy/skills/purchasing/SKILL.md` (`invoice_receive_owed`, `owed_units`)
+
+- [ ] **Step 1: Write the docs.** Name files and symbols; no counts or line numbers. Say in `docs/features/inventory.md` that the phone reads through the box (the owner, 2026-12-04, #8778), that the tally is on the phone only, and that labels print from the Labels page.
+
+- [ ] **Step 2: Check them.** Run: `npx markdownlint-cli2@0.20.0 docs/features/inventory.md docs/features/flows.md tools/go/core/README.md backend/CLAUDE.md agent/CLAUDE.md app/CLAUDE.md` and `.github/scripts/lint-plugin.sh`. Expected: no error.
+
+- [ ] **Step 3: Commit.** `git commit -m "docs: receive a delivery by RFID (#8778)"`
+
+- [ ] **Step 4: The deploy, after the merge.** In eh-homelab/clusters: add the two Exact paths `/api/v1/devices/call-read` and `/api/v1/devices/call-answer` to the SSO host's public device routes, with a server-side dry run of the changed Ingress before the merge (devices spec G8); add `receive-scans` to `SCADBUDDY_CORE_AREAS` only after the pinned core image has it. Check the rollout by the pods' images (memory note "Confirm rollout by pod images"), then do the phone check of Task 6 Step 5.
+
+---
+
+## Rulings
+
+The design's rulings D1 to D12 hold. These add the plan's decisions.
+
+- Ruling 1 (D1): One streaming `nfc.read` with `{stream: true, title}`, up to 1800 s, ended by the phone's Done; each tag's read posted to `POST /api/v1/devices/call-read?call=`, answered by the call's consumer with the tally — no run round trip per tag and no `ProjectWorkflow` change; repeated single reads lose taps between calls and cost an activity per tag — cost if wrong: a route pair, a migration and a phone branch to remove.
+- Ruling 2 (D2): The stream goes to core's area `receive-scans` as the call's consumer, which records each read through `tagreads` and keeps `receive_reads`; the run waits with `receive_scan_get` (`wait_s` 100, under `_TOOL_TIMEOUT`) and reads every read once at the end — the devices area stays generic behind a hook — cost if wrong: a 30-minute scan is up to 18 waits in the run's history.
+- Ruling 3 (D3): The server decodes; one `receive_reads` row per invoice and tray UID; a repeat, either side of a spool, writes no row; a read without block 1 or 9 asks for another tap; the phone also skips a UID it already sent in the call — cost if wrong: none known.
+- Ruling 4 (D4): The join is variant id equality only, checked by `TestThePhonesOwnDumpJoinsItsSKU` over the owner's phone dump and by the controller's read-only count on prod; no colour check — the variant names material and colour, and a colour lookup is a Python call per tag — cost if wrong: a mislabelled tag joins the line its label names.
+- Ruling 5 (D5): The ambiguity questions are no line (per variant), over quantity (per line, as K3 free units), refill or spool (at the tap; else a count per variant after the scan, in tap order) and a costed or archived holder (per spool); each is `people_only` — cost if wrong for the tap-order rule: two identical-colour spools swap a refill's and a spool's cost and empty weight.
+- Ruling 6 (D6): The walk asks one line at a time: came and back-ordered, the rest short; one "Scan again" first when an RFID line is under; expense lines are not walked — cost if wrong: more taps.
+- Ruling 7 (D7): Back-order is K3's new `owed_units`, costed over received plus owed, received later by `receive-owed` and by the flow's owed mode; `received_units` 0 only with owed above 0 — the smallest state that keeps each unit's cost right; K3 had none — cost if wrong: a migration, the confirm's and the amend's denominator, one route.
+- Ruling 8 (D8): One summary task, the one granted `invoice_confirm`, then one `filament_spool_bind_tag` per new tag onto a spool its line made; a failed bind tried once more and listed — the confirm is never sent twice (#8774 Ruling D4) — cost if wrong: a person binds a listed tag by hand.
+- Ruling 9 (D9): The start is the invoice page (and the app's WebView of it); the grant is Import's, unchanged; no new `BUILTIN_GRANT_TOOLS` entry; the device is chosen in the run — one grant holder, the most secure option — cost if wrong: none known.
+- Ruling 10 (D10): `receive_scan_start` runs in a flow run only, takes the run id from the call, needs the import claim on a draft, allows one open scan per invoice, and calls only the starter's device — cost if wrong: the assistant cannot scan in a session.
+- Ruling 11 (D11): The flow prints no label; the page links the spools to the Labels page and its remembered choices — cost if wrong: one more press.
+- Ruling 12: In receive mode an RFID line adopts only the spool its tag is bound to; its tagless candidates are not adopted and not asked — the tag in the box says which spool came — cost if wrong: a tagless, uncosted spool of that colour stays uncosted beside the new one.
+- Ruling 13: A holder whose spool is another named item than its line's is left out (not adopted, its tag not bound) and named on the summary; a line that only proposes a type takes the holder's item — Go's confirm refuses stock of another item — cost if wrong: a person binds that tag by hand.
+- Ruling 14: The code resolve answers `item_id` for a spool type, in Go and Python, so a scanned `T-` label gives a line its item — Python's spool type has no item id — cost if wrong: one more field on one answer.
+- Ruling 15 (D12): Reads belong to the invoice; a second scan or a second run sees them all — cost if wrong: a tag tapped by mistake in an earlier run is asked about again.
+- Ruling 16: An app that predates the stream is found by its call failing `bad_args`, not by a capability flag — `Methods` is a closed list and a flag would change pairing — cost if wrong: one failed scan, whose question says to update the app.
+- Ruling 17: A draft that already has lines keeps them in receive mode, with no proposal — the issue's "a draft … chosen from the drafts" includes one the assistant or a person filled — cost if wrong: such a draft is not re-read from its PDF.
+- Ruling 18: The device questions: one callable phone is used with no question; several are an enum; none asks "Open the ScadBuddy app" (not `people_only`), which the phone gets as a task, and lists again up to three times — answering it on the phone brings the app to the front, which makes it callable — cost if wrong: one more tap.
+- Ruling 19: The devices store always gets the receiving consumer when the KEK is set; the area `receive-scans` gates only its two routes — the consumer owns no call until a scan row names it — cost if wrong: none known.
+- Ruling 20: The plan's later tasks depend on Tasks 1 to 3: execute them in order. Task 6 (the phone) may run after Task 1 in parallel with Tasks 2 to 5.
+
+## Blockers to check before the build
+
+- None open. #8774 (PR #9869), #9006 K3 and #8772 are merged; #8776 is not needed (media in a task is images only). The phone reads through the box (the owner, 2026-12-04).
+- The controller's read-only join check (before Task 1) stops the plan only when it finds a variant that differs from its spool's invoice SKU.
