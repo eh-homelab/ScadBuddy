@@ -15,7 +15,12 @@ from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.crud.wire import PATTERN_TIMEOUT
 from scadbuddy.flows.store import FlowStore
 from scadbuddy.tasks.models import Task, TaskOpen, open_problems
-from scadbuddy.tasks.store import BlockEndedError, RunEndedError, RunNotFoundError
+from scadbuddy.tasks.store import (
+    BlockEndedError,
+    RunEndedError,
+    RunNotFoundError,
+    UnknownPrinterError,
+)
 from scadbuddy.workflows.flow_models import FlowRecord, ProjectionWrite
 from scadbuddy.workflows.flow_steps import FLOW_PROJECT
 
@@ -151,6 +156,8 @@ class FlowTaskActivities:
             raise _refused(TASK_RUN_OVER, "no such run") from None
         except BlockEndedError:
             raise _refused(TASK_BLOCK_ENDED, "the print block has ended") from None
+        except UnknownPrinterError as error:
+            raise _refused(TASK_REFUSED, str(error)) from None
         except CrudRefusedError as error:
             if error.status != 422:
                 raise

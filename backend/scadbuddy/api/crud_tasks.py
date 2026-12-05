@@ -38,6 +38,7 @@ from scadbuddy.tasks.store import (
     RunEndedError,
     RunNotFoundError,
     TaskNotOpenError,
+    UnknownPrinterError,
 )
 
 #: `crud/tasks.py` repeats these.
@@ -152,6 +153,10 @@ def open_task(body: OpenWrite, tasks: TasksDep) -> Task:
     except BlockEndedError:
         raise ApiError(
             status.HTTP_409_CONFLICT, "The print block has ended.", reason=BLOCK_ENDED
+        ) from None
+    except UnknownPrinterError as error:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, str(error), reason="unknown-printer"
         ) from None
 
 

@@ -18,7 +18,7 @@ from scadbuddy.core.events import TaskChanged
 from scadbuddy.flows.models import TERMINAL
 from scadbuddy.tasks.answer_check import attach_matches, scan_and_file_problems
 from scadbuddy.tasks.models import AnswerProblem, Task, TaskOpen, TaskQuestion, TaskState
-from scadbuddy.tasks.widgets import expects_entries
+from scadbuddy.tasks.widgets import camera_printers, expects_entries
 
 _QUESTION = (
     "id, run_id, source, source_id, title, schema, context, place, ui, expires_at, assignee,"
@@ -76,6 +76,28 @@ def _block_ended_in(conn: Connection[DictRow], block_id: str) -> bool:
     return True
 
 
+def _check_camera_printers(conn: Connection[DictRow], context: list[dict[str, Any]]) -> None:
+    named = camera_printers(context)
+    if not named:
+        return
+    known = {
+        row["id"]
+        for row in conn.execute(
+            "SELECT id::text AS id FROM printers WHERE id::text = ANY(%s)", (named,)
+        ).fetchall()
+    }
+    for printer in named:
+        if printer not in known:
+            raise UnknownPrinterError(
+                f"context camera: no printer has the id {printer}; use an id from list_printers"
+            )
+
+
+class UnknownPrinterError(ValueError):
+    """A `camera` block of the task's context names a printer that is not in the registry,
+    so the task opens no task (#9889)."""
+
+
 class RunBehindError(Exception):
     """The row of an open run does not know the caller's execution yet: a Reset made in
     Temporal, which the sweep has not followed. The same write again is taken once it has.
@@ -100,7 +122,8 @@ class TaskStore:
         that a Reset replaced opens none: its run goes on without it. A task that names a
         block opens only while the block is open: its run's row is read ``FOR SHARE`` in
         the transaction, as the flow run's is (`_block_ended_in`). Raises
-        `RunNotFoundError`, `RunEndedError` and `BlockEndedError`."""
+        `RunNotFoundError`, `RunEndedError`, `BlockEndedError` and, for a `camera` block of a
+        printer that is not in the registry, `UnknownPrinterError`."""
         with self._pool.connection() as conn, conn.transaction():
             row = conn.execute(f"SELECT {_COLUMNS} FROM tasks WHERE id = %s", (task.id,)).fetchone()
             if row is None:
@@ -121,6 +144,7 @@ class TaskStore:
                     return Task.model_validate(held)
                 if task.block_id is not None and _block_ended_in(conn, task.block_id):
                     raise BlockEndedError(task.block_id)
+                _check_camera_printers(conn, task.context)
                 row = conn.execute(
                     "INSERT INTO tasks (id, run_id, title, schema, context, place, ui, expires_at,"
                     " assignee, expects, block_id, notify)"

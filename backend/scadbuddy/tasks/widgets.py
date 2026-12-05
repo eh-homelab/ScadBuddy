@@ -45,7 +45,9 @@ _CODE_KINDS = tuple(lookup.kind for lookup in PREFIXES.values())
 MAX_TEXT = 4000
 MAX_ROWS = 50
 MAX_ITEMS = 30
-_BLOCKS = ("entity", "text", "image", "table", "checklist", "expect")
+_BLOCKS = ("entity", "text", "image", "table", "checklist", "expect", "camera")
+#: How a `camera` block starts: a still, or the live feed.
+CAMERA_STARTS = ("still", "live")
 
 
 class Expects(TypedDict):
@@ -274,6 +276,8 @@ def _block_problems(name: str, value: Any) -> str | None:
             and all(isinstance(one, str) for one in value)
         )
         return None if ok else f"a checklist is at most {MAX_ITEMS} texts"
+    if name == "camera":
+        return _camera_problem(value)
     ok = (
         isinstance(value, dict)
         and set(value) == {"weight_g", "tolerance_g"}
@@ -283,6 +287,32 @@ def _block_problems(name: str, value: Any) -> str | None:
         and value["tolerance_g"] >= 0
     )
     return None if ok else "an expect is {weight_g above 0, tolerance_g of 0 or more}"
+
+
+def _camera_problem(value: Any) -> str | None:
+    """The shape of a `camera` block. Whether the printer exists is the store's check
+    (`camera_printers`), since this module does no I/O."""
+    ok = (
+        isinstance(value, dict)
+        and set(value) <= {"printer", "start"}
+        and isinstance(value.get("printer"), str)
+        and bool(value["printer"])
+        and value.get("start", "still") in CAMERA_STARTS
+    )
+    return None if ok else "a camera is {printer: a printer id, start: still or live}"
+
+
+def camera_printers(context: list[dict[str, Any]]) -> list[str]:
+    """The printer ids that the `camera` blocks of ``context`` name; a malformed block
+    names none (`context_problems` refuses it)."""
+    found: list[str] = []
+    for item in context:
+        value = item.get("camera") if len(item) == 1 else None
+        if value is not None and _camera_problem(value) is None:
+            printer: str = value["printer"]
+            if printer not in found:
+                found.append(printer)
+    return found
 
 
 def _table_problem(value: Any) -> str | None:

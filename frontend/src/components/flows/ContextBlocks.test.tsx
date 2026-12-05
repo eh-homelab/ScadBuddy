@@ -1,6 +1,6 @@
-import { screen, within } from '@testing-library/react'
+import { act, screen, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Route, Routes } from 'react-router'
 import { L, spoolId } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
@@ -8,6 +8,10 @@ import { LocationPage } from '../../pages/filament/LocationPage'
 import { SpoolPage } from '../../pages/filament/SpoolPage'
 import { renderPage } from '../../test/utils'
 import { ContextBlocks } from './ContextBlocks'
+
+vi.mock('../prints/LivePlayer', () => ({
+  LivePlayer: ({ printerId }: { printerId: string }) => <div data-testid="live-player">{printerId}</div>,
+}))
 
 // #8062 — a task's context blocks (R8): one key each, drawn as text and never as markup.
 
@@ -104,5 +108,60 @@ describe('context blocks', () => {
   it('draws nothing for no context', () => {
     const { container } = draw([{}])
     expect(container).toBeEmptyDOMElement()
+  })
+
+  describe('camera (#9889)', () => {
+    const serveCamera = (row: { bambuddy_printer_id: number | null }, live: boolean) =>
+      server.use(
+        http.get('/api/v1/printers', () => HttpResponse.json([{ id: 'p-1', name: 'H2C', ...row }])),
+        http.get('/api/v1/printers/:id/camera', () => HttpResponse.json({ feeds: [], live, recorded: live })),
+      )
+
+    it('draws a camera block as a still with Watch live', async () => {
+      serveCamera({ bambuddy_printer_id: 3 }, true)
+      draw([{ camera: { printer: 'p-1' } }])
+      expect(await screen.findByRole('img', { name: 'Camera still of H2C' })).toHaveAttribute(
+        'src',
+        expect.stringMatching(/^\/api\/v1\/print\/printers\/3\/camera\?at=\d+$/),
+      )
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Watch live' })).toBeInTheDocument()
+      expect(screen.queryByTestId('live-player')).toBeNull()
+    })
+
+    it('switches to live and back, and ends live when the tab is hidden', async () => {
+      serveCamera({ bambuddy_printer_id: 3 }, true)
+      const { user } = draw([{ camera: { printer: 'p-1', start: 'still' } }])
+      await user.click(await screen.findByRole('button', { name: 'Watch live' }))
+      expect(screen.getByTestId('live-player')).toHaveTextContent('p-1')
+      await user.click(screen.getByRole('button', { name: 'Back to still' }))
+      expect(screen.queryByTestId('live-player')).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Watch live' }))
+      expect(screen.getByTestId('live-player')).toBeInTheDocument()
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(screen.queryByTestId('live-player')).toBeNull()
+      hidden.mockRestore()
+    })
+
+    it('starts live when the block says so', async () => {
+      serveCamera({ bambuddy_printer_id: 3 }, true)
+      draw([{ camera: { printer: 'p-1', start: 'live' } }])
+      expect(await screen.findByTestId('live-player')).toBeInTheDocument()
+    })
+
+    it('a printer with no camera says so and keeps the answer', async () => {
+      serveCamera({ bambuddy_printer_id: null }, false)
+      draw([{ camera: { printer: 'p-1' } }, { text: 'Still here' }])
+      expect(await screen.findByText('No camera for this printer.')).toBeInTheDocument()
+      expect(screen.getByText('Still here')).toBeInTheDocument()
+    })
+
+    it('draws a camera block of a wrong shape as a definition list', () => {
+      const { container } = draw([{ camera: { printer: 'p-1', start: 'video' } }])
+      expect([...container.querySelectorAll('dt')].map((term) => term.textContent)).toEqual(['camera'])
+    })
   })
 })

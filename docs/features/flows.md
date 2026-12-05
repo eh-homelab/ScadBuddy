@@ -242,8 +242,14 @@ spool only shows the reason.
 drawn as that block (`context_problems`, `frontend/src/components/flows/ContextBlocks.tsx`):
 `entity` (`<kind>:<ref>`, a link), `text` (Markdown), `image` (`{entity, attachment_id}`),
 `table` (`{columns, rows}`), `checklist` (a list of texts, ticked on the screen and not
-kept) and `expect` (`{weight_g, tolerance_g}`, which a `weight` field checks the weighing
-against). Any other item is stored and drawn as before.
+kept), `expect` (`{weight_g, tolerance_g}`, which a `weight` field checks the weighing
+against) and `camera` (`{printer: <registry id>, start: "still" | "live"}`, #9889;
+`start` is `still` when absent). A `camera` block shows the printer's latest still with its
+time, Refresh and, where the relay records the printer, Watch live and Back to still
+(`frontend/src/components/flows/CameraBlock.tsx`); the live feed ends when the tab is
+hidden and when the block leaves the screen. A printer with no camera says so. Opening a
+task whose `camera` block names a printer that is not in the registry is refused with 422
+(`TaskStore.open`, `UnknownPrinterError`). Any other item is stored and drawn as before.
 
 **Codes and ids** (#8530). The API's spool and location routes, and the entities routes
 (`/api/v1/entities/spool:<id>/…`), take ids only. A client that holds a code (`S-36`, `L-29`,

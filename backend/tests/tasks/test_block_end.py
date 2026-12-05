@@ -27,7 +27,7 @@ from scadbuddy.tasks.block_end import (
     ended_text,
 )
 from scadbuddy.tasks.models import TaskOpen
-from scadbuddy.tasks.store import BlockEndedError, TaskStore
+from scadbuddy.tasks.store import BlockEndedError, TaskStore, UnknownPrinterError
 from tests.conftest import PgPool
 
 pytestmark = pytest.mark.requires_postgres
@@ -35,6 +35,7 @@ pytestmark = pytest.mark.requires_postgres
 SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
 AT = datetime(2026, 12, 5, 9, tzinfo=UTC)
 BLOCK = "pr-1:1"
+PRINTER = "7f0d6c52-8d1e-4a57-9b6e-0c2d9f4a1b33"
 
 
 def _block(*, ended: bool = False, how: str | None = None, reason: str = "plate_clear") -> Block:
@@ -301,3 +302,21 @@ async def test_a_bus_resync_starts_a_sweep(monkeypatch: pytest.MonkeyPatch) -> N
     await remove()
     assert swept == ["sweep", "sweep"]
     assert ended == [BLOCK]
+
+
+def test_a_camera_block_of_an_unknown_printer_is_refused(store: TaskStore, pg_pool: PgPool) -> None:
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO printers (id, serial, name) VALUES (%s, 'SN1', 'P')",
+            (PRINTER,),
+        )
+
+    def with_camera(task_id: str, printer: str) -> TaskOpen:
+        return _task(task_id, block=None).model_copy(
+            update={"context": [{"camera": {"printer": printer}}]}
+        )
+
+    assert store.open(with_camera("t1", PRINTER)).context == [{"camera": {"printer": PRINTER}}]
+    with pytest.raises(UnknownPrinterError, match="no printer has the id nope"):
+        store.open(with_camera("t2", "nope"))
+    assert [t.id for t in store.list(state=None)] == ["t1"]
