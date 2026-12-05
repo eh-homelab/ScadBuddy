@@ -85,17 +85,20 @@ const CHECKED_TOPICS = ['device:call:', 'fleet:session:']
 const checked = (topic: string) => CHECKED_TOPICS.some((prefix) => topic.startsWith(prefix))
 
 /**
- * The subscribe frames that resubscribe `topics` after a reconnect: the call and fleet session
- * topics in frames of at most `MAX_CALL_TOPICS`, the rest in a frame of their own, so a refused one never
- * takes the other topics with it. A refused frame still drops the other call topics in it; those
- * calls fall back to their deadline read. One frame per call topic would avoid that, but core
- * closes a socket that sends more than `RateBurst` (40) frames at once, and a socket may follow
- * 64 topics.
+ * The subscribe frames that resubscribe `topics` after a reconnect: the call topics and the fleet
+ * session topics each in frames of their own of at most `MAX_CALL_TOPICS`, the rest in a frame of
+ * their own, so a refused one never takes the other topics with it. So a refused call frame never
+ * takes a session page's topic, which has no fallback read (#9451). A refused frame still drops
+ * the other call topics in it; those calls fall back to their deadline read. One frame per call
+ * topic would avoid that, but core closes a socket that sends more than `RateBurst` (40) frames
+ * at once, and a socket may follow 64 topics.
  */
 export function subscribeFrames(topics: string[]): string[][] {
-  const calls = topics.filter(checked)
   const frames = [topics.filter((topic) => !checked(topic))]
-  for (let at = 0; at < calls.length; at += MAX_CALL_TOPICS) frames.push(calls.slice(at, at + MAX_CALL_TOPICS))
+  for (const prefix of CHECKED_TOPICS) {
+    const mine = topics.filter((topic) => topic.startsWith(prefix))
+    for (let at = 0; at < mine.length; at += MAX_CALL_TOPICS) frames.push(mine.slice(at, at + MAX_CALL_TOPICS))
+  }
   return frames.filter((frame) => frame.length > 0)
 }
 

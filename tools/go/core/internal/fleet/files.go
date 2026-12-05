@@ -1128,11 +1128,10 @@ func (f *Files) content(w http.ResponseWriter, r *http.Request) {
 
 // person is the caller's principal when the caller passes the class "person" (auth.PassesPerson:
 // a person signed in themselves, or, on a route that sets auth.Route.PersonAlso, a caller the
-// setting auth.PersonAlsoSetting names), else a 403 not_a_person, in any SCADBUDDY_AUTH_MODE.
+// setting auth.PersonAlsoSetting names), else auth.NotAPersonRefusal, in any SCADBUDDY_AUTH_MODE.
 func person(ctx context.Context) (string, error) {
 	if !auth.PassesPerson(ctx) {
-		return "", httpx.WithReason(http.StatusForbidden, "only a person signed in themselves, or a caller the setting "+
-			auth.PersonAlsoSetting+" names, may do this", "not_a_person")
+		return "", auth.NotAPersonRefusal()
 	}
 	return auth.CallerOf(ctx).Principal, nil
 }
