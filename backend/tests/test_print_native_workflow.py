@@ -43,12 +43,20 @@ from scadbuddy.library.outputs import PlateSend
 from scadbuddy.library.settings_store import SettingsStore
 from scadbuddy.print_library.ids import NATIVE_ID_BASE
 from scadbuddy.printers.lan import LanPrinter
+from scadbuddy.printers.lan_models import Block
 from scadbuddy.printers.models import BambuddyView, LanLink, PrinterCreate
 from scadbuddy.printers.print_activities import (
     HAND_OVER_READ_TRIES,
     ConnectVirtual,
     LanActivities,
     LanDeps,
+)
+from scadbuddy.printers.progress import (
+    AWAITING_CLEAR,
+    AWAITING_SPOOLS,
+    QUEUED_BUSY,
+    QUEUED_PLATE,
+    awaited_text,
 )
 from scadbuddy.printers.spool_wait import TrayReads
 from scadbuddy.printers.store import PrinterStore
@@ -1876,6 +1884,148 @@ async def test_a_stop_while_it_waits_for_a_clear_stops_the_rest(
     assert not result.lan_awaiting_clear
 
 
+def _facts(block: Block) -> dict[str, Any]:
+    """``block`` without its times, which the workflow's clock sets."""
+    return block.model_dump(exclude={"since", "ended_at"})
+
+
+async def test_a_plate_clear_wait_records_an_open_block_then_answered(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#9889: the wait for a cleared plate is a block of the run, open while it waits and
+    ended ``answered`` by the confirmation that names it."""
+    seen: dict[str, Any] = {}
+
+    async def confirm(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _awaiting_clear(fake)
+        seen["waiting"] = next(u for u in fake.updates if u.lan_awaiting_clear)
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(
+            PLATE_CLEARED_SIGNAL, args=[1, "run-1:1"]
+        )
+
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        copies=2,
+        reports=FakeReports(fake_lan),
+        plate_clear=True,
+        during=confirm,
+    )
+    waiting: PrintRunResult = seen["waiting"]
+    [block] = waiting.blocks
+    assert _facts(block) == {
+        "block_id": "run-1:1",
+        "reason": "plate_clear",
+        "detail": AWAITING_CLEAR.format(printer="the printer"),
+        "waiting": 1,
+        "spools": [],
+        "how": None,
+    }
+    assert block.ended_at is None and waiting.open_block() == block
+    assert len(fake_lan.project_files()) == 2
+    result = run.result
+    assert result is not None and result.lan_waiting == []
+    [ended_block] = result.blocks
+    assert ended_block.block_id == "run-1:1" and ended_block.how == "answered"
+    assert ended_block.ended_at is not None and ended_block.since == block.since
+    assert result.open_block() is None
+
+
+async def test_a_confirm_for_another_block_is_ignored(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#9889: a confirmation that names a block the run does not hold now starts nothing;
+    one with no block keeps today's behaviour."""
+    sent_after_stale: list[int] = []
+
+    async def confirm(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        sequence = client.get_workflow_handle(lan_sequence_id("run-1"))
+        await _awaiting_clear(fake)
+        await sequence.signal(PLATE_CLEARED_SIGNAL, args=[1, "x:9"])
+        await asyncio.sleep(1.5)
+        sent_after_stale.append(len(fake_lan.project_files()))
+        await sequence.signal(PLATE_CLEARED_SIGNAL, 1)
+
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        copies=2,
+        reports=FakeReports(fake_lan),
+        plate_clear=True,
+        during=confirm,
+    )
+    assert sent_after_stale == [1]
+    assert len(fake_lan.project_files()) == 2
+    result = run.result
+    assert result is not None and [b.how for b in result.blocks] == ["answered"]
+
+
+async def test_a_stop_ends_the_open_block_as_stopped(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#9889: a stop while the run waits ends its open block ``stopped``."""
+
+    async def stop(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _awaiting_clear(fake)
+        await client.get_workflow_handle(lan_sequence_id("run-1")).cancel()
+
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        copies=2,
+        reports=FakeReports(fake_lan),
+        plate_clear=True,
+        during=stop,
+    )
+    result = run.result
+    assert result is not None and result.lan_stopped is not None
+    [block] = result.blocks
+    assert (block.block_id, block.reason, block.how) == ("run-1:1", "plate_clear", "stopped")
+    assert block.ended_at is not None
+
+
+async def test_a_spool_wait_records_a_spools_block_ended_by_the_printer(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#9889: a wait for a spool is a ``spools`` block naming the spool, ended ``printer``
+    once a tray holds it."""
+    reads = LoadedLater()
+    seen: dict[str, Any] = {}
+
+    async def load_it(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _awaiting_spools(fake)
+        seen["waiting"] = next(u for u in fake.updates if _spool_wait(u))
+        reads.loaded = True
+
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        plan=SHELF,
+        reports=FakeReports(fake_lan),
+        sb_spools=reads,
+        during=load_it,
+    )
+    waiting: PrintRunResult = seen["waiting"]
+    [block] = waiting.blocks
+    assert (block.block_id, block.reason, block.waiting) == ("run-1:1", "spools", 1)
+    assert [spool.sb_number for spool in block.spools] == [12]
+    assert block.detail == AWAITING_SPOOLS.format(
+        spools=awaited_text(block.spools[0]), printer="the printer"
+    )
+    result = run.result
+    assert result is not None and result.lan_waiting == []
+    [ended_block] = result.blocks
+    assert ended_block.how == "printer" and ended_block.ended_at is not None
+
+
 #: Another print the printer runs (#6871): Bambuddy's queue started it, or a person.
 THEIRS = "Bambu Refill spool"
 
@@ -1947,6 +2097,57 @@ async def test_a_busy_printer_queues_the_print_and_starts_it_once_free_and_clear
         outcome.slice_job_id,
         outcome.sliced_library_file_id,
     )
+
+
+async def test_a_busy_queue_records_a_busy_block_then_a_clear_block(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#9889: a run queued on a busy printer holds a ``printer_busy`` block while the
+    other print runs, ended ``printer`` when it ends, then a ``plate_clear`` block."""
+    busy(fake_lan)
+    seen: dict[str, Any] = {}
+
+    async def free_then_clear(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _queued(fake)
+        async with asyncio.timeout(60):
+            while not any(update.blocks for update in fake.updates):
+                await asyncio.sleep(0.1)
+        seen["busy"] = next(update for update in fake.updates if update.blocks)
+        fake_lan.printer.state.update(gcode_state="FINISH")
+        await _awaiting_clear(fake)
+        seen["clear"] = next(u for u in fake.updates if u.lan_awaiting_clear)
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(
+            PLATE_CLEARED_SIGNAL, args=[0, "run-1:2"]
+        )
+
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        reports=FakeReports(fake_lan),
+        queue_when_busy=True,
+        during=free_then_clear,
+    )
+    [busy_block] = seen["busy"].blocks
+    assert _facts(busy_block) == {
+        "block_id": "run-1:1",
+        "reason": "printer_busy",
+        "detail": QUEUED_BUSY.format(printer="the printer"),
+        "waiting": 1,
+        "spools": [],
+        "how": None,
+    }
+    ended_busy, clear = seen["clear"].blocks
+    assert (ended_busy.how, clear.block_id, clear.reason) == ("printer", "run-1:2", "plate_clear")
+    assert clear.detail == QUEUED_PLATE.format(printer="the printer") and clear.how is None
+    assert len(fake_lan.project_files()) == 1
+    result = run.result
+    assert result is not None
+    assert [(b.block_id, b.how) for b in result.blocks] == [
+        ("run-1:1", "printer"),
+        ("run-1:2", "answered"),
+    ]
 
 
 async def test_a_queued_run_waits_again_when_the_printer_is_busy_once_cleared(
