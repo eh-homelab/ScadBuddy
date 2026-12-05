@@ -320,7 +320,7 @@ async def test_the_check_says_what_was_dropped() -> None:
     async def unread(_: object) -> object:
         raise AssertionError("no process is read without one")
 
-    [warning] = await _override_warnings(sent, None, unread)
+    [warning] = await _override_warnings(sent, None, unread)  # type: ignore[arg-type]
 
     assert warning.kind == "host-setting-dropped"
     assert "post_process (runs a command on the machine that slices)" in warning.message

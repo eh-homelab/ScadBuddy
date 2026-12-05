@@ -94,8 +94,11 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _print(client: TestClient, order_id: str, item_id: str, row: str) -> dict[str, Any]:
-    """The item printed from the order on the dialog's choices, and its run's end."""
+    """The item printed from the order on the dialog's spools, and its run's end. It sends
+    no `choices`: the storefront quote records the setup its slice priced (#9086), and the
+    print takes the quote's."""
     sent = run_body(row, {"slots": [{"slot_id": 1}, {"slot_id": 2}]})
+    del sent["choices"]
     attempt = answered(
         client,
         client.post(f"/api/v1/orders/{order_id}/items/{item_id}/print", json=sent, headers=press()),

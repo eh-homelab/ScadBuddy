@@ -332,9 +332,11 @@ describe('OrderPage (#4249)', () => {
     const approved = state.items.find((i) => i.order_id === ORDER_ACCEPTED && i.status === 'approved')!
     const first = render(ORDER_ACCEPTED, `?item=${approved.id}`)
     let drawer = await screen.findByRole('dialog', { name: approved.title })
-    // Accepted: the price is pinned, and a new design goes through the confirm.
+    // Accepted: the price is pinned, and a new design goes through the confirm. A slice quote
+    // of other slicer settings is offered (#9091); the accepted price stands until its Accept.
     expect(within(drawer).getByLabelText('Quantity')).toBeDisabled()
-    expect(within(drawer).queryByRole('button', { name: 'Quote from a slice…' })).toBeNull()
+    expect(within(drawer).getByRole('button', { name: 'Quote from a slice…' })).toBeInTheDocument()
+    expect(within(drawer).getByText('The accepted price stands until you accept the new quote.')).toBeInTheDocument()
     expect(within(drawer).queryByRole('button', { name: 'Record and accept' })).toBeNull()
     first.unmount()
 
