@@ -237,6 +237,104 @@ describe('PrintProgressPanel', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  describe('a print started over the LAN (#9857)', () => {
+    const lan = {
+      route: 'lan' as const,
+      stage: 'running' as const,
+      settled: false,
+      copies: 1,
+      copies_completed: 0,
+      copies_failed: 0,
+      copies_cancelled: 0,
+      copies_in_progress: 1,
+      bambuddy_url: '',
+    }
+
+    it.each([
+      ['running', 'Printing'],
+      ['queued', 'Queued'],
+      ['unknown', 'Starting on the printer…'],
+    ] as const)('says a %s print is %s, not slicing', (stage, said) => {
+      render(
+        <PrintProgressPanel
+          progress={{ ...lan, stage, copies_detail: [{ printer_name: 'H2C', stage }] }}
+          polling
+        />,
+      )
+
+      const panel = screen.getByTestId('print-progress')
+      expect(panel).toHaveTextContent(said)
+      expect(panel).not.toHaveTextContent('Slic')
+    })
+
+    it('says how an ended print ended, not that Bambuddy dropped a slice job', () => {
+      render(
+        <PrintProgressPanel
+          progress={{ ...lan, stage: 'done', settled: true, copies_completed: 1, copies_in_progress: 0 }}
+          polling={false}
+        />,
+      )
+
+      const panel = screen.getByTestId('print-progress')
+      expect(panel).toHaveTextContent('Print — done')
+      expect(panel).not.toHaveTextContent('Slic')
+    })
+
+    it('counts the prints done, printing and still to come', () => {
+      render(
+        <PrintProgressPanel
+          progress={{
+            ...lan,
+            copies: 4,
+            copies_completed: 1,
+            copies_detail: [
+              { copy_index: 0, stage: 'done' },
+              { copy_index: 1, stage: 'running' },
+              { copy_index: 2, stage: 'queued' },
+              { copy_index: 3, stage: 'queued' },
+            ],
+          }}
+          polling
+        />,
+      )
+
+      const panel = screen.getByTestId('print-progress')
+      expect(panel).toHaveTextContent('1 of 4 prints done, 1 printing, 2 queued')
+      expect(panel).not.toHaveTextContent('Slic')
+    })
+
+    it('says the copies Bambuddy queues are queued, with none printing yet', () => {
+      render(
+        <PrintProgressPanel
+          progress={{
+            ...lan,
+            stage: 'queued',
+            copies: 2,
+            copies_in_progress: 0,
+            copies_detail: [
+              { copy_index: 0, stage: 'queued' },
+              { copy_index: 1, stage: 'queued' },
+            ],
+          }}
+          polling
+        />,
+      )
+
+      expect(screen.getByTestId('print-progress')).toHaveTextContent('0 of 2 prints done, 2 queued')
+    })
+
+    it('says how a run of several prints ended', () => {
+      render(
+        <PrintProgressPanel
+          progress={{ ...lan, stage: 'cancelled', settled: true, copies: 3, copies_in_progress: 0 }}
+          polling={false}
+        />,
+      )
+
+      expect(screen.getByTestId('print-progress')).toHaveTextContent('3 prints — cancelled')
+    })
+  })
+
   it('says a run that failed before queueing anything failed there, with its reason (#1049)', () => {
     render(
       <PrintProgressPanel
