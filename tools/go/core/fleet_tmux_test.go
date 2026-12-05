@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -263,6 +264,13 @@ func TestTheSettingLetsTheCallersItNamesGiveTmuxCommands(t *testing.T) {
 	if got := l.do("POST", spawnPath(machineID), object("dir", knownDir), signedOut); got.status != 200 {
 		t.Fatalf("anonymous spawn: %d %s", got.status, got.raw)
 	}
+	// The audit row acts for the principal and names the anonymous caller that acted.
+	var row string
+	if err := l.pool.QueryRow(context.Background(), `SELECT principal_id || ' | ' || principal_label FROM ai_audit
+		WHERE action = 'fleet.tmux-spawn'`).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, row, alice+" | anonymous caller acting as "+alice)
 	// A machine's token and a service are never a person.
 	for name, with := range map[string]func(*http.Request){
 		"the machine's token": bearer(l.token),
