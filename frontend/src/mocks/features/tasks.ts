@@ -17,6 +17,13 @@ export const PROMPT_TASK_ID = '5f0c7a52-3c1d-4c53-9d0e-7b1a2f6e8c41'
 /** The scan task waiting at the Workshop station (#8062): it expects spool S-9. */
 export const STATION_TASK_ID = '8062a2a2-0000-4000-8000-000000000001'
 
+export const NOTIFY_TASK_ID = '9889a2a2-0000-4000-8000-000000000001'
+
+export const BLOCK_TASK_ID = '9889a2a2-0000-4000-8000-000000000002'
+
+/** A task whose print block ended (#9889): it is not open, so no list of open tasks has it. */
+export const ENDED_TASK_ID = '9889a2a2-0000-4000-8000-000000000003'
+
 const INVALID = 'https://scadbuddy.dev/problems/tasks/invalid-answer'
 const NOT_OPEN = 'https://scadbuddy.dev/problems/tasks/not-open'
 const at = (minutes: number) => new Date(Date.UTC(2026, 9, 10, 9, minutes)).toISOString()
@@ -98,6 +105,26 @@ function defaults(): Task[] {
       created_at: at(1),
       updated_at: at(1),
     },
+    {
+      id: ENDED_TASK_ID,
+      run_id: 'run-ended',
+      source: 'flow',
+      notify: true,
+      block_id: 'block-ended',
+      title: 'Clear the plate of Prusa',
+      schema: { type: 'object', properties: {} },
+      context: [],
+      place: null,
+      ui: null,
+      expires_at: null,
+      state: 'ended',
+      ended_reason: 'block_ended',
+      answer: null,
+      answered_by: null,
+      admitted_by: null,
+      created_at: at(0),
+      updated_at: at(5),
+    },
   ]
 }
 
@@ -121,6 +148,32 @@ export function onTaskAnswered(listener: (task: Task) => void): void {
 export function taskAnswers(): readonly { id: string; key: string | null; body: unknown }[] {
   return answers
 }
+
+/**
+ * Tests: open tasks a flow opened with `notify` (#9889), which join "Needs you". They are not in
+ * the defaults, so a page that counts "Needs you" does not see them: `addTask(NOTIFY_TASK)`.
+ */
+export const NOTIFY_TASK = {
+  id: NOTIFY_TASK_ID,
+  run_id: 'run-notify',
+  notify: true,
+  title: 'Check the first layer of the keychains',
+  schema: { type: 'object', properties: { ok: { type: 'boolean', title: 'Looks fine' } } },
+  context: [{ text: 'The print started a minute ago.' }],
+  created_at: at(3),
+} satisfies Parameters<typeof addTask>[0]
+
+/** Tests: an open notify task tied to a print block (#9889): `addTask(BLOCK_TASK)`. */
+export const BLOCK_TASK = {
+  id: BLOCK_TASK_ID,
+  run_id: 'run-block',
+  notify: true,
+  block_id: 'block-plate-clear',
+  title: 'Clear the plate of H2C',
+  schema: { type: 'object', properties: { cleared: { type: 'boolean', title: 'Plate is clear' } } },
+  context: [],
+  created_at: at(4),
+} satisfies Parameters<typeof addTask>[0]
 
 /** Tests: a task as the server has it now; `updated_at` moves on with it. */
 export function setTask(id: string, fields: Partial<Task>): void {

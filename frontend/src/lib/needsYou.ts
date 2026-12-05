@@ -1,11 +1,12 @@
 import { createContext, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
-import type { FlowGrantRequests, FlowRunGrantRequest, FlowTrigger } from '../api/types'
+import type { FlowGrantRequests, FlowRunGrantRequest, FlowTrigger, TaskQuestion } from '../api/types'
 import { type AttentionNotice, type WaitingEntry } from '../agent/attention'
 import type { PairingEntry } from '../agent/linkProtocol'
 import type { AwaitedTray, Spool } from '../api/filament'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
 import { noticeTitle } from '../agent/attentionNotifications'
+import { flowRunPath } from './flows'
 import { awaitedSpoolTitle, awaitedTrayTitle } from './awaitedSpools'
 import { homeReturnTitle } from './homeReturns'
 import { needsYouTopic, useFollowedRead } from './followedRead'
@@ -27,7 +28,9 @@ import { unknownSpoolTitle } from './unknownSpools'
  *   spool goes in (#7167, `GET /api/v1/filament/spools?awaiting_home=true`);
  * - the spools a native print run waits for, to be loaded into its printer (#8683,
  *   `GET /api/v1/filament/spools?awaited=true`), and the tray colours one waits for, where the
- *   tray it chose lost its planned material and colour (#8841, `GET /api/v1/filament/awaited-trays`).
+ *   tray it chose lost its planned material and colour (#8841, `GET /api/v1/filament/awaited-trays`);
+ * - the open tasks a flow opened with `notify` (#9889, `GET /api/v1/tasks?notify=true&state=open`),
+ *   read again on each `tasks` signal: a task that is answered, cancelled or ended leaves the list.
  *
  * Who sees what is the routes' own rule: the agent lists to the browser user what it lists, and
  * the grant requests are read as any flow read is. Only a person decides each one.
@@ -41,6 +44,7 @@ export type NeedsYouItem =
   | { kind: 'home-return'; key: string; since?: string; spool: Spool }
   | { kind: 'spool-wait'; key: string; since?: string; spool: Spool; tray?: undefined }
   | { kind: 'spool-wait'; key: string; since?: string; tray: AwaitedTray; spool?: undefined }
+  | { kind: 'task'; key: string; since: string; task: TaskQuestion }
 
 /** The Activity page's section, which the bell's "See all" and a notification open. */
 export const NEEDS_YOU_ID = 'needs-you'
@@ -61,6 +65,7 @@ export function needsYouItems(
   homes: readonly Spool[] = [],
   awaited: readonly Spool[] = [],
   trays: readonly AwaitedTray[] = [],
+  tasks: readonly TaskQuestion[] = [],
 ): NeedsYouItem[] {
   const items: NeedsYouItem[] = [
     ...waiting.map((entry, i): NeedsYouItem => ({
@@ -98,6 +103,9 @@ export function needsYouItems(
         tray,
       }),
     ),
+    ...tasks
+      .filter((task) => task.notify && task.state === 'open')
+      .map((task): NeedsYouItem => ({ kind: 'task', key: `task:${task.id}`, since: task.created_at, task })),
   ]
   const at = (item: NeedsYouItem) => (item.since ? Date.parse(item.since) : Number.POSITIVE_INFINITY)
   return items.sort((a, b) => at(a) - at(b))
@@ -124,6 +132,8 @@ export function needsYouNotices(items: readonly NeedsYouItem[]): AttentionNotice
       out.push({ id: item.key, sessionId: null, reason: 'home_return', message: homeReturnTitle(item.spool), href: NEEDS_YOU_PATH })
     } else if (item.kind === 'spool-wait') {
       out.push({ id: item.key, sessionId: null, reason: 'spool_wait', message: spoolWaitTitle(item), href: NEEDS_YOU_PATH })
+    } else if (item.kind === 'task') {
+      out.push({ id: item.key, sessionId: null, reason: 'task', message: item.task.title, href: taskPath(item.task) })
     }
   }
   return out
@@ -132,6 +142,9 @@ export function needsYouNotices(items: readonly NeedsYouItem[]): AttentionNotice
 /** What a `spool-wait` item is called: the SB spool to load, or the tray colour (#8841). */
 export const spoolWaitTitle = (item: Extract<NeedsYouItem, { kind: 'spool-wait' }>): string =>
   item.tray ? awaitedTrayTitle(item.tray) : awaitedSpoolTitle(item.spool)
+
+/** Where a task is answered: its run's page, else Needs you. */
+export const taskPath = (task: Pick<TaskQuestion, 'run_id'>): string => (task.run_id ? flowRunPath(task.run_id) : NEEDS_YOU_PATH)
 
 export const runName = (request: FlowRunGrantRequest): string => request.display_name || request.name
 
@@ -163,6 +176,7 @@ function toastTitle(item: NeedsYouItem): string {
   if (item.kind === 'unknown_spool') return noticeTitle('unknown_spool')
   if (item.kind === 'home-return') return noticeTitle('home_return')
   if (item.kind === 'spool-wait') return noticeTitle('spool_wait')
+  if (item.kind === 'task') return noticeTitle('task')
   const { entry } = item
   return noticeTitle(entry.kind === 'approval' ? 'approval' : (entry.reason ?? 'question'))
 }
@@ -181,6 +195,8 @@ function toastDetail(item: NeedsYouItem): string {
       return homeReturnTitle(item.spool)
     case 'spool-wait':
       return spoolWaitTitle(item)
+    case 'task':
+      return item.task.title
     case 'agent':
       return item.entry.run ? `Flow run ${item.entry.run.name}` : item.entry.tool
   }
@@ -190,12 +206,14 @@ function toastDetail(item: NeedsYouItem): string {
 export const NEEDS_YOU_TOAST_MS = 30_000
 
 /** Where an item is read from; each answers on its own, so the list is built from those that have. */
-export type NeedsYouSource = 'agent' | 'grants' | 'pairings' | 'filament' | 'homes' | 'awaited' | 'awaited-trays'
+export type NeedsYouSource = 'agent' | 'grants' | 'pairings' | 'filament' | 'homes' | 'awaited' | 'awaited-trays' | 'tasks'
 
 export const sourceOf = (item: NeedsYouItem): NeedsYouSource =>
   item.kind === 'agent'
     ? 'agent'
-    : item.kind === 'pairing'
+    : item.kind === 'task'
+      ? 'tasks'
+      : item.kind === 'pairing'
       ? 'pairings'
       : item.kind === 'unknown_spool'
         ? 'filament'
@@ -296,4 +314,46 @@ export function useGrantRequests(): { grants: FlowGrantRequests | null; refresh:
   useFollowedRead(refresh, GRANT_TOPICS)
 
   return { grants, refresh }
+}
+
+/** Every task's change is published on this topic (backend `core/events.py` `TaskChanged`). */
+const TASK_TOPICS = ['tasks']
+
+/**
+ * The open tasks a flow opened with `notify` (#9889): read at once and on each `tasks` signal
+ * (`useFollowedRead`). A failed read keeps the last answer; null until one answered.
+ */
+export function useNotifyTasks(): { tasks: TaskQuestion[] | null; refresh: () => void } {
+  const [tasks, setTasks] = useState<TaskQuestion[] | null>(null)
+  const inflight = useRef(false)
+  const again = useRef(false)
+  const live = useRef(true)
+
+  const refresh = useCallback(function read() {
+    if (inflight.current) {
+      again.current = true
+      return
+    }
+    inflight.current = true
+    again.current = false
+    api.listTasks({ notify: true, state: 'open' }).then(
+      (next) => {
+        if (live.current) setTasks(next)
+      },
+      () => {},
+    ).finally(() => {
+      inflight.current = false
+      if (again.current && live.current) read()
+    })
+  }, [])
+
+  useEffect(() => {
+    live.current = true
+    return () => {
+      live.current = false
+    }
+  }, [])
+  useFollowedRead(refresh, TASK_TOPICS)
+
+  return { tasks, refresh }
 }

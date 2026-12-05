@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type ReactNode } from 'react'
 import { useAttention } from '../agent/attention'
-import { NeedsYouContext, needsYouItems, notListed, useGrantRequests, type NeedsYou } from '../lib/needsYou'
+import { NeedsYouContext, needsYouItems, notListed, useGrantRequests, useNotifyTasks, type NeedsYou } from '../lib/needsYou'
 import { useAwaitedSpools } from '../lib/awaitedSpools'
 import { useHomeReturns } from '../lib/homeReturns'
 import { useUnknownSpools } from '../lib/unknownSpools'
@@ -18,6 +18,7 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
   const { data: unknown, refresh: refreshUnknown } = useUnknownSpools()
   const { spools: homes, refresh: refreshHomes } = useHomeReturns()
   const { spools: awaited, trays: awaitedTrays, refresh: refreshAwaited } = useAwaitedSpools()
+  const { tasks, refresh: refreshTasks } = useNotifyTasks()
   const counts = attention.counts
   const refreshAttention = attention.refresh
   const refresh = useCallback(() => {
@@ -26,14 +27,15 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
     refreshUnknown()
     refreshHomes()
     refreshAwaited()
-  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited])
+    refreshTasks()
+  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited, refreshTasks])
   // From whichever read has answered, as `AppShell` builds it.
   const items = useMemo(
     () =>
-      counts || grants || unknown || homes || awaited || awaitedTrays
-        ? needsYouItems(counts?.waiting ?? [], grants, [], unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays ?? [])
+      counts || grants || unknown || homes || awaited || awaitedTrays || tasks
+        ? needsYouItems(counts?.waiting ?? [], grants, [], unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays ?? [], tasks ?? [])
         : null,
-    [counts, grants, unknown, homes, awaited, awaitedTrays],
+    [counts, grants, unknown, homes, awaited, awaitedTrays, tasks],
   )
   const { open: answerSpool, dialog } = useUnknownSpoolDialog(items, refresh)
   const { open: answerHome, dialog: homeDialog } = useHomeReturnDialog(refresh)

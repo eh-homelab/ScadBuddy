@@ -404,6 +404,13 @@ same way, `vite.config.ts`).
   source `awaited-trays` (#8995): each source is known once its own read answered, so a failed
   spools read holds up no tray toast. A failed or 404 read of the trays lists none. Mocks: `mocks/features/filament/index.ts`
   `setMockAwaitedSpools`, `setMockAwaitedTrays`.
+- Flow tasks that notify (#9889): `needsYou.ts` `useNotifyTasks` reads
+  `GET /tasks?notify=true&state=open` on the realtime topic `tasks`, and each task is the kind
+  `task` (source `tasks`, key `task:<id>`, since `created_at`); its row opens the task's run
+  (`taskPath`). The bell counts it, the page toasts it and a hidden tab notifies the OS, as for
+  the other kinds. A task that ends, is answered or is cancelled leaves with the next read.
+  Mocks: `mocks/features/tasks.ts` `NOTIFY_TASK`, `BLOCK_TASK` (added with `addTask`) and an
+  ended task in the defaults.
   A queued run's place (#8908): `QueuedPanel` shows the progress's `lan_run.queue_place`,
   counted at each read, and only before the first progress read the run's
   `lan_queued.place`, which `GET /print/runs/{id}` also counts at the read.

@@ -1294,8 +1294,8 @@ export const api = {
       body: JSON.stringify({ call_id: callId, answer }),
     }),
 
-  /** #8062 — the open tasks at a place, for a code, or for the signed-in person; oldest first. */
-  listTasks: (filter: { place?: string; code?: string; assignee?: 'me'; limit?: number }) => {
+  /** #8062 — the open tasks at a place, for a code, or for the signed-in person; oldest first. `notify` lists the flows' notices only (#9889). */
+  listTasks: (filter: { place?: string; code?: string; assignee?: 'me'; notify?: boolean; state?: 'open'; limit?: number }) => {
     const params = new URLSearchParams()
     for (const [name, value] of Object.entries(filter)) if (value) params.set(name, String(value))
     const text = params.toString()
