@@ -327,4 +327,12 @@ describe('QueuedPanel · a print sent to a Bambuddy virtual printer (#9494)', ()
       'http://bambuddy.local/archives',
     )
   })
+
+  it.each([
+    ['queue', 'http://bambuddy.local/bb/archives', "Open Bambuddy's archives"],
+    ['a-new-mode', 'http://bambuddy.local/bb/queue', "Open Bambuddy's queue"],
+  ])('names the page the backend linked a %s hand-over to (#9806)', (mode, url, label) => {
+    renderPanel({ ...queuedResult, path: 'native', bambuddy_url: url, handed_over: [handed(mode, 'scadbuddy-run-1-p1.3mf')] })
+    expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', url)
+  })
 })

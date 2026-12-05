@@ -22,9 +22,14 @@ function handedNote(mode: string | null | undefined): string {
   return "It is in Bambuddy's print queue."
 }
 
-/** #9638 — the Bambuddy page `bambuddy_url` opens for a hand-over: the archives hold an archive or review one's file. */
-function handedLink(mode: string | null | undefined): string {
-  return mode === 'archive' || mode === 'review' ? "Open Bambuddy's archives" : "Open Bambuddy's queue"
+/**
+ * #9638 — names the Bambuddy page `bambuddy_url` opens for a hand-over. It reads the page from the URL,
+ * which the backend chose by mode (`print_run.py` `HANDED_OVER_PATHS`), so the label and the link agree.
+ */
+function handedLink(url: string): string {
+  return new URL(url).pathname.replace(/\/+$/, '').endsWith('/archives')
+    ? "Open Bambuddy's archives"
+    : "Open Bambuddy's queue"
 }
 
 /** What a started print shows in place of the steps: what was queued, and its progress (#89). */
@@ -107,7 +112,7 @@ export function QueuedPanel({ result, printerName, progress, polling, plates = [
                     rel="noreferrer"
                     className="underline underline-offset-2 hover:text-foreground"
                   >
-                    {handedLink(firstHanded.mode)}
+                    {handedLink(result.bambuddy_url)}
                   </a>
                 </>
               )}

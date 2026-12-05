@@ -346,6 +346,21 @@ async def test_the_native_check_finds_a_spool_another_printer_holds() -> None:
     assert view.unsafe_material is True
 
 
+async def test_the_inventory_row_wins_over_helds_copy_of_the_same_spool() -> None:
+    """An SB number in both the inventory and ``held``'s shelf: the slot takes the
+    inventory row, the check's own read of the spools the plan names by number."""
+    row = FilamentInventorySpool(spool=sb_spool(51, subtype="Basic"), loaded=None)
+
+    view = await _preview(
+        _request(SlotChoice(slot_id=2, spool_id=51)),
+        inventory=[row],
+        held=_shelf_and_others(shelf=[sb_spool(51, subtype="Glow")]),
+    )
+
+    assert view.glow_unchecked is False
+    assert view.unsafe_material is False
+
+
 async def test_an_untyped_shelf_spool_is_named_as_having_no_type() -> None:
     """A shelf spool found with no material names no type (R-6876-6), never "not in the
     inventory"."""

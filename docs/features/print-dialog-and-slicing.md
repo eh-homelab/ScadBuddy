@@ -59,7 +59,9 @@ holds the file for review, by the virtual printer's mode. The run succeeds with 
 virtual printer and Bambuddy's archives for an `archive` or `review` one
 (`bambuddy/print_run.py` `HANDED_OVER_PATHS`). Before the upload, the hand-over refuses
 a virtual printer whose target in Bambuddy is not the target the registry has: it would
-take another access code. The person then syncs the printers again. Measured in Bambuddy v1.3.2 (commit
+take another access code. The person then syncs the printers again. One with no target
+in Bambuddy (an "any model" virtual printer) is refused too, and the person sets a target
+in Bambuddy's virtual printer settings (`printers/print_activities.py` `_virtual`). Measured in Bambuddy v1.3.2 (commit
 [b7d894b5](https://github.com/maziggy/bambuddy/tree/b7d894b57c0a373f66dc0de49680865b02b3aae5/backend/app/services/virtual_printer),
 read 2026-12-01): `ftp_server.py` `cmd_STOR` answers 226 only after the file is on disk
 and opens as a ZIP, and then calls the mode's handler. `mqtt_server.py`

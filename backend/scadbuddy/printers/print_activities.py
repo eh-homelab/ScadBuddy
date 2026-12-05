@@ -436,8 +436,8 @@ class LanActivities:
     ) -> tuple[PrinterRow, PrinterRow, VirtualPrinter, LanPrinter]:
         """The virtual printer's row, its target's, Bambuddy's view of it now, and its
         connection (#9494). Everything here refuses before anything is sent: a virtual
-        printer gone, turned off, stopped, moved to another target (in the registry, or in
-        Bambuddy since the last sync) or to a mode
+        printer gone, turned off, stopped, with no target in Bambuddy, moved to another
+        target (in the registry, or in Bambuddy since the last sync) or to a mode
         ScadBuddy does not print to (`virtual_dispatch.DISPATCH_MODES`), or with no
         address. The access code is the target's, which Bambuddy gives every virtual
         printer with a target (`printers/virtual_dispatch.py`)."""
@@ -478,7 +478,14 @@ class LanActivities:
                     f"Bambuddy did not say how to reach {row.name}: {why}",
                     status_code=status.HTTP_502_BAD_GATEWAY,
                 ) from None
-        if vp.target_printer_id is None or vp.target_printer_id != target.bambuddy_printer_id:
+        if vp.target_printer_id is None:
+            # An "any <model>" virtual printer: a sync cannot give it a target.
+            raise _refused(
+                f"{row.name} has no target printer in Bambuddy. Set one in Bambuddy's"
+                " virtual printer settings, then print again.",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        if vp.target_printer_id != target.bambuddy_printer_id:
             # The access code is the target's as the registry has it: one Bambuddy
             # retargeted since the last sync would refuse the FTPS login.
             raise _refused(
