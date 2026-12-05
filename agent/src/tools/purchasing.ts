@@ -1,4 +1,7 @@
 import { z } from 'zod'
+import { invoiceProposalClient } from '../api/invoiceProposal.js'
+import { ownerOf } from '../approvals/mcp.js'
+import { liveImportHolder } from '../purchasing/importHolder.js'
 import { ok } from './call.js'
 import { linkingTools, type LinkKind } from './filamentLinks.js'
 import {
@@ -88,6 +91,44 @@ const zeroCost = z
   )
   .optional()
   .describe('The values the person gave for each line that costs 0')
+
+/**
+ * The proposal route is Go's (#8774). Until core serves the area `invoice-proposals`, the path goes
+ * on to Python, which answers a 404 with no `code`; each refusal of Go's has one. That 404 is
+ * `PROPOSAL_UNSERVED`, written `(HTTP 404, proposal_unserved)` as a code of Go's is, so the
+ * invoice-import flow ends `assistant` with that reason and the invoice page says why.
+ */
+const PROPOSAL_UNSERVED = 'proposal_unserved'
+
+async function proposalOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
+  const result = await pending
+  const status = result.response.status
+  const problem = result.error as { code?: unknown; detail?: unknown } | undefined
+  const code = problem?.code
+  if (status === 404 && typeof code !== 'string') {
+    throw new ToolError(
+      `${what} failed (HTTP ${status}, ${PROPOSAL_UNSERVED}): this server does not serve the invoice proposal yet (core area invoice-proposals)`,
+      status,
+      undefined,
+      PROPOSAL_UNSERVED,
+    )
+  }
+  if (!result.response.ok && typeof code === 'string') {
+    // The detail is the backend's text, so it is untrusted; the code is the ToolError's `problem`.
+    throw new ToolError(`${what} failed (HTTP ${status}, ${code})`, status, typeof problem?.detail === 'string' ? problem.detail : undefined, code)
+  }
+  return ok(Promise.resolve(result as { data: T; error?: unknown; response: Response }), what)
+}
+
+/** A colour given for a Bambu colour code: Go's `bodyColours` checks the same bounds. */
+const givenColour = z.object({
+  name: z.string().trim().min(1).max(128),
+  rgba: z
+    .array(z.string().regex(/^#?[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/))
+    .min(1)
+    .max(17)
+    .describe('The colours, `RRGGBB` or `RRGGBBAA` hex, with or without `#`'),
+})
 
 const generic: Tool[] = [
   defineTool({
@@ -572,6 +613,106 @@ const generic: Tool[] = [
     source: SOURCE,
     routes: ['GET /api/v1/inventory/invoices/review'],
     handler: async (_input, { backend }) => json(await ok(backend.GET('/api/v1/inventory/invoices/review', {}), 'list the invoices to back-fill')),
+  }),
+
+  defineTool({
+    name: 'invoice_proposal',
+    label: "Read what an invoice's PDF says",
+    description:
+      "What a draft invoice's PDF says, as lines a draft takes, read by ScadBuddy's parser for its supplier: " +
+      '`{outcome, reason, detail, parser, supplier_name, header, lines}`. `outcome` is `read`, or `unread` with a ' +
+      '`reason` (`no_text` for a scan with no text, `no_parser`, `does_not_add_up`, `unsupported`, `not_a_pdf`, ' +
+      '`invoice_file_not_found`, ...) and a `detail`; then the assistant imports it instead. `header` has `shipping_tax`, ' +
+      "the tax on shipping, which no line prints. Each line has its `variant_id`, `refill`, its `colour` and `line`, the " +
+      "line as invoice_upsert's `lines` take it, a filament line with its proposed spool type. `colours` gives a colour " +
+      "code's name and colours in place of Bambu Studio's table. 409 `invoice_confirmed`; 503 `proposal_pending` (the " +
+      'read may still run: ask again), `proposal_not_configured` or `colour_table_missing`. Writes nothing.',
+    input: z.object({
+      invoice_id: invoiceId,
+      colours: z.record(z.string().min(1).max(64), givenColour).optional().describe('A colour by Bambu colour code, used in place of the table'),
+    }),
+    risk: 'read',
+    source: SOURCE,
+    routes: [],
+    handler: async ({ invoice_id, colours }, { backend }) =>
+      json(
+        await proposalOk(
+          invoiceProposalClient(backend).POST('/api/v1/inventory/invoices/{invoice_id}/proposal', {
+            params: { path: { invoice_id } },
+            body: colours === undefined ? {} : { colours },
+          }),
+          `read the proposal of invoice ${invoice_id}`,
+        ),
+      ),
+  }),
+
+  defineTool({
+    name: 'invoice_import_claim',
+    label: "Claim an invoice's import",
+    description:
+      "In a flow run only: hold an invoice's import for the run that calls it, so no second import (another run, or " +
+      "the assistant's import session) runs at the same time. It sets the invoice's `import_run_id` to the calling " +
+      "run's id, which it takes from the call, never from its input. Answers `{claimed: true, run_id}`. While another " +
+      'import is live it writes nothing and answers `{claimed: false, code: "import_running", holder}`: `holder` ' +
+      'is `run` with its `run_id`, or `session` with its `session_id`, or `session` alone for a session this run ' +
+      "may not see. A holder is taken over only once it is gone or has ended (a session done, failed or archived; a " +
+      'run succeeded, failed or terminated). A claim that answers `still_running` may still land: read its ' +
+      'operation with inventory_operation_get until it ends, then call invoice_import_claim again. Refused outside ' +
+      'a flow run, and 409 `invoice_confirmed` for a confirmed invoice. Writes ScadBuddy only.',
+    input: z.object({ invoice_id: invoiceId }),
+    risk: 'write',
+    source: SOURCE,
+    routes: ['GET /api/v1/inventory/invoices/{invoice_id}', 'PATCH /api/v1/inventory/invoices/{invoice_id}', 'GET /api/v1/workflow-runs/{run_id}'],
+    summarize: ({ invoice_id }) => `Claim the import of invoice ${invoice_id}`,
+    handler: async ({ invoice_id }, ctx) => {
+      // From the activity's own context (`flow-<run>`), never from the input: a script claims for its own run only.
+      const runId = ctx.flowTurn?.run_id
+      if (runId === undefined) throw new ToolError('invoice_import_claim runs only in a flow run: it claims the invoice for the run that calls it', 403)
+      const sessions = ctx.sessions
+      if (!sessions) throw new ToolError('agent sessions are not set up in this process, so a live import session cannot be found', 503)
+      const { backend } = ctx
+      const owner = ownerOf(ctx.principal)
+      const path = { params: { path: { invoice_id } } }
+      const read = () => ok(backend.GET('/api/v1/inventory/invoices/{invoice_id}', path), `read invoice ${invoice_id}`)
+      /** The answer the invoice as read gives, or undefined when the claim may be written over it. */
+      const settled = async (invoice: { status: string; import_run_id: string | null }) => {
+        if (invoice.status === 'confirmed') {
+          throw new ToolError(`invoice ${invoice_id} is confirmed: there is nothing to import`, 409, undefined, 'invoice_confirmed')
+        }
+        const held = invoice.import_run_id
+        if (held === runId) return { claimed: true, run_id: runId }
+        if (held === null) return undefined
+        const holder = await liveImportHolder(held, sessions, owner, backend)
+        return holder === undefined ? undefined : { claimed: false, code: 'import_running', ...holder }
+      }
+
+      const before = await read()
+      const known = await settled(before)
+      if (known) return json(known)
+      // Written only while `import_run_id` is still the value read (one UPDATE under the invoice's row lock).
+      const written = await backend.PATCH('/api/v1/inventory/invoices/{invoice_id}', {
+        ...path,
+        body: { import_run_id: runId, if_import_run_id: before.import_run_id },
+        ...keyed(ctx.callKey, 'claim'),
+      })
+      if (written.response.status === 409) {
+        // Another import claimed it, or a person confirmed it, after the read: answer what holds now.
+        const now = await settled(await read())
+        if (now) return json(now)
+        throw new ToolError(`the import of invoice ${invoice_id} changed while it was claimed; call invoice_import_claim again`, 409, undefined, 'import_run_changed')
+      }
+      const done = await wrote(Promise.resolve(written), `claim the import of invoice ${invoice_id}`)
+      if (!isStillRunning(done)) return json({ claimed: true, run_id: runId })
+      // `wrote`'s note says never to send the write again; the claim's next step is a new claim, which reads first.
+      const { operation_id } = done as { operation_id: string }
+      return json({
+        ...(done as object),
+        run_id: runId,
+        note:
+          `claim the import of invoice ${invoice_id}: still running, operation ${operation_id}. Read it with ` +
+          'inventory_operation_get until it ends, then call invoice_import_claim again.',
+      })
+    },
   }),
 
   defineTool({

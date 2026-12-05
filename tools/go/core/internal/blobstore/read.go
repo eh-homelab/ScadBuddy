@@ -19,6 +19,14 @@ var (
 	ErrBlobNotFound = errors.New("blobstore: blob not found")
 	// ErrNotConfigured is a store that is not a fully set S3 store, or a row on another backend.
 	ErrNotConfigured = errors.New("blobstore: the S3 store is not configured")
+	// ErrNotS3 is a store whose store_backend is not s3. It is an ErrNotConfigured.
+	ErrNotS3 = fmt.Errorf("%w: store_backend is not s3", ErrNotConfigured)
+	// ErrS3Incomplete is an s3 store whose settings are not fully set or make no object
+	// URL. It is an ErrNotConfigured.
+	ErrS3Incomplete = fmt.Errorf("%w: the S3 settings are not fully set", ErrNotConfigured)
+	// ErrOtherBackend is a blob whose row is on another backend than S3. It is an
+	// ErrNotConfigured.
+	ErrOtherBackend = fmt.Errorf("%w: the blob's row is on another backend", ErrNotConfigured)
 	// ErrBlobMismatch is an object whose bytes are not the SHA-256 and size of its row. A
 	// read gives it at the end of the stream.
 	ErrBlobMismatch = errors.New("blobstore: the object is not the blob's bytes")
@@ -67,8 +75,11 @@ func (b *Blobs) OpenKey(ctx context.Context, key string) (io.ReadCloser, Ref, er
 
 // storeS3 is store's S3 settings, or ErrNotConfigured when it is not a fully set S3 store.
 func storeS3(store *Store) (*S3, error) {
-	if store.Backend != "s3" || store.S3 == nil {
-		return nil, ErrNotConfigured
+	switch {
+	case store.Backend != "s3":
+		return nil, ErrNotS3
+	case store.S3 == nil:
+		return nil, ErrS3Incomplete
 	}
 	return store.S3, nil
 }
@@ -76,7 +87,7 @@ func storeS3(store *Store) (*S3, error) {
 // open fetches ref's object from s3, or ErrNotConfigured when the row is on another backend.
 func (b *Blobs) open(ctx context.Context, s3 *S3, ref Ref) (io.ReadCloser, error) {
 	if ref.Backend != backendS3 {
-		return nil, ErrNotConfigured
+		return nil, ErrOtherBackend
 	}
 	return b.fetch(ctx, s3, ref)
 }
@@ -192,12 +203,12 @@ func (b *Blobs) PresignGet(ctx context.Context, key string, ttl time.Duration, s
 		return "", time.Time{}, ErrBlobNotFound
 	}
 	if ref.Backend != backendS3 {
-		return "", time.Time{}, ErrNotConfigured
+		return "", time.Time{}, ErrOtherBackend
 	}
 	now := b.Now()
 	u, err := s3.objectURL(ref.BackendID)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("%w: %v", ErrNotConfigured, err)
+		return "", time.Time{}, fmt.Errorf("%w: %v", ErrS3Incomplete, err)
 	}
 	var extra map[string]string
 	if o.ContentType != "" || o.Disposition != "" {

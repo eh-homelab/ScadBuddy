@@ -1,7 +1,51 @@
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { server } from '../mocks/server'
-import { LINE_INVOICES_PER_READ, readLineInvoices } from './purchasing'
+import { ApiError } from './client'
+import { invoiceImportEnd, invoiceImportGrant, isBuiltinImportFlow, LINE_INVOICES_PER_READ, readLineInvoices, runningImportRun } from './purchasing'
+
+describe('invoiceImportGrant', () => {
+  it('admits one invoice_confirm of the invoice, for a minute under 7 days (flows/grants.py MAX_EXPIRY)', () => {
+    const now = new Date('2026-12-04T10:00:00Z')
+    expect(invoiceImportGrant('inv-1', now)).toEqual({
+      expires_at: '2026-12-11T09:59:00.000Z',
+      sessions: false,
+      ask_starter_session: false,
+      rules: [{ fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: ['inv-1'] }], max_calls: 1 }],
+    })
+  })
+})
+
+describe('invoiceImportEnd', () => {
+  it("reads the outcome and the holder from the run's result_value", () => {
+    const value = { outcome: 'duplicate', invoice_id: 'inv-1', reason: null, existing_invoice_id: 'inv-0', run_id: null, session_id: null, lines: [] }
+    expect(invoiceImportEnd(value)).toEqual({ outcome: 'duplicate', reason: null, existing_invoice_id: 'inv-0', run_id: null, session_id: null })
+  })
+
+  it('is null for a value that is not an import end', () => {
+    for (const value of [null, undefined, 7, 'confirmed', ['confirmed'], { outcome: 'other' }, { outcome: 3 }]) {
+      expect(invoiceImportEnd(value)).toBeNull()
+    }
+  })
+})
+
+describe('isBuiltinImportFlow', () => {
+  it("is true only for the build's own author", () => {
+    expect(isBuiltinImportFlow({ kind: 'builtin', name: 'invoice-import' })).toBe(true)
+    expect(isBuiltinImportFlow({ kind: 'browser' })).toBe(false)
+    expect(isBuiltinImportFlow({ kind: 'builtin', name: 'order-fulfilment' })).toBe(false)
+    expect(isBuiltinImportFlow({ kind: 'builtin', name: 'invoice-import', principal: 'p' })).toBe(false)
+  })
+})
+
+describe('runningImportRun', () => {
+  it("names the run of an import_running 409 whose holder is a run, and nothing else's", () => {
+    const refused = (problem: Record<string, unknown>) => new ApiError({ title: 'Conflict', status: 409, detail: 'held', type: 'import_running', ...problem })
+    expect(runningImportRun(refused({ holder: 'run', run_id: 'run-1' }))).toBe('run-1')
+    expect(runningImportRun(refused({ holder: 'session', session_id: 's-1' }))).toBeNull()
+    expect(runningImportRun(new Error('no'))).toBeNull()
+  })
+})
 
 describe('readLineInvoices', () => {
   it('splits the ids into reads of at most LINE_INVOICES_PER_READ and merges the answers', async () => {

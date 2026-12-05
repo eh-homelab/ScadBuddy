@@ -124,6 +124,8 @@ from scadbuddy.filament.bb_sync_nudge import instance_for
 from scadbuddy.filament.bb_sync_results import InProcessFilamentSync, adopt_instance
 from scadbuddy.filament.bb_sync_run import FilamentSyncActivities, settings_loader
 from scadbuddy.filament.component import FILAMENT
+from scadbuddy.filament.fila_presets import app_deps as fila_preset_deps
+from scadbuddy.filament.fila_presets import fila_presets_activity
 from scadbuddy.filament.inventory import PoolSbSpoolReads
 from scadbuddy.filament.preset_mirror import mirror_after_pull
 from scadbuddy.filament.preset_writes import preset_write_activities
@@ -249,6 +251,7 @@ from scadbuddy.workflows.client import (
     routes_to,
     sandboxed_runner,
 )
+from scadbuddy.workflows.fila_presets import VersionedFilaPresets
 from scadbuddy.workflows.flow_triggers import VersionedFlowTriggerFire
 from scadbuddy.workflows.housekeeping import (
     ACTIVITY_SWEEP,
@@ -2301,6 +2304,8 @@ LIBRARY_WORKFLOWS: tuple[type, ...] = (
     VersionedFulfilOrderItem,
     VersionedRecostLot,
     VersionedMergePrinter,
+    # #8774: a confirmed invoice's new Bambu spool types' presets.
+    VersionedFilaPresets,
 )
 
 
@@ -2524,6 +2529,9 @@ def _library_activities(
         # routes in tools/go/core/internal/filamentpresets start them, through core's
         # workflow LibraryRun.
         *_preset_write_activities(state),
+        # A confirmed invoice's new Bambu spool types' presets from their filament ids
+        # (#8774), which the confirm starts in the workflow FilaPresets.
+        fila_presets_activity(lambda: fila_preset_deps(state)),
         # The price book's import (#9301), which core's `price_book` subscriber starts
         # through its workflow LibraryRun.
         *_price_book_activities(state),

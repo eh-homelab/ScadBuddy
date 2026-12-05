@@ -21,6 +21,7 @@ from scadbuddy.render.projection import JobProjection
 from scadbuddy.tasks.models import TaskOpen
 from scadbuddy.tasks.store import TaskStore
 from scadbuddy.workflows.flow_models import (
+    RESULT_VALUE_MAX,
     FlowRecord,
     FlowStep,
     FlowWaiting,
@@ -213,6 +214,74 @@ async def test_a_long_result_is_cut_and_flagged(store: FlowStore) -> None:
         )
     )
     assert run is not None and run.result_truncated and len(run.result or "") == RESULT_MAX
+
+
+async def test_a_result_value_is_kept_with_its_result_and_capped(store: FlowStore) -> None:
+    value = {"outcome": "left_as_draft", "reason": "refused", "lines": [1, 2.5, None]}
+    await started(store)
+    run = await store.project(
+        ProjectionWrite(
+            run_id="r1",
+            workflow_run_id="wr1",
+            status="succeeded",
+            result=f"result: {value!r}",
+            result_value=value,
+        )
+    )
+    assert run is not None and run.result_value == value
+    assert (await store.get_run("r1")) == run
+    await started(store, "r2")
+    over = await store.project(
+        ProjectionWrite(
+            run_id="r2",
+            workflow_run_id="wr1",
+            status="succeeded",
+            result="result: 'x…'",
+            result_value="x" * RESULT_VALUE_MAX,
+        )
+    )
+    assert over is not None and over.result_value is None
+
+
+async def test_a_list_of_runs_leaves_the_result_value_out_and_a_runs_read_keeps_it(
+    store: FlowStore,
+) -> None:
+    """The final review's M3: a list reads no `result_value` column."""
+    value = {"outcome": "confirmed", "lines": list(range(50))}
+    await started(store)
+    await store.project(
+        ProjectionWrite(
+            run_id="r1",
+            workflow_run_id="wr1",
+            status="succeeded",
+            result=f"result: {value!r}",
+            result_value=value,
+        )
+    )
+    [listed] = await store.list_runs()
+    assert listed.id == "r1" and listed.result == f"result: {value!r}"
+    assert listed.result_value is None
+    run = await store.get_run("r1")
+    assert run is not None and run.result_value == value
+
+
+async def test_a_reset_clears_the_result_value(store: FlowStore) -> None:
+    await _history(store)
+    await store.project(
+        ProjectionWrite(
+            run_id="r1",
+            workflow_run_id="wr1",
+            status="succeeded",
+            result="result: 1",
+            result_value=1,
+        )
+    )
+
+    async def reset() -> str:
+        return "wr2"
+
+    run = await store.reset_run("r1", replaced="wr1", point=26, request_id="op1", reset=reset)
+    assert run is not None and (run.result, run.result_value) == (None, None)
 
 
 async def test_project_without_a_row_is_none(store: FlowStore) -> None:

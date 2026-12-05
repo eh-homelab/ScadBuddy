@@ -111,6 +111,7 @@ from scadbuddy.flows.typecheck import (
     ScriptProblem,
     check_script,
 )
+from scadbuddy.inventory.invoice_import_flow import INVOICE_IMPORT_FLOW
 from scadbuddy.library.settings_store import SettingsStore
 from scadbuddy.operations.component import OperationsDep
 from scadbuddy.orders.component import OrdersDep
@@ -827,7 +828,7 @@ async def start_flow_run(
             # Checked only once no repeat answered: a repeat answers its run, whatever
             # has become of the grant it was sent with since.
             if options.grant is not None:
-                _check_grant(options.grant, tool_tiers)
+                _check_grant(options.grant, tool_tiers, definition.created_by)
             # No execution, so a grant held for this run is a start's that never started
             # it (it raised after the insert): never this request's, so it goes.
             await flows.store.delete_grant(run_id)
@@ -1576,8 +1577,35 @@ async def agent_tool_names(flows: Flows) -> set[str]:
         ) from None
 
 
-def _check_grant(spec: GrantSpec, tool_tiers: dict[str, str]) -> None:
-    if problems := validate_spec(spec, tool_tiers=tool_tiers, now=datetime.now(UTC)):
+#: The tools a run grant may name for a built-in flow's own versions, with the author the
+#: build registers those versions with (#8774). A person still approves such a call by hand
+#: in any other flow; only the grant is refused. It lists `invoice_confirm` and the old name
+#: the agent keeps for it (`agent/src/tools/filamentPurchasing.ts` `ALIASES`); a new name for
+#: that tool is added here too. A rule names its tool exactly (`flows/grants.py` `admits`).
+BUILTIN_GRANT_TOOLS: dict[str, dict[str, Any]] = {
+    "invoice_confirm": INVOICE_IMPORT_FLOW.author,
+    "filament_invoice_confirm": INVOICE_IMPORT_FLOW.author,
+}
+
+
+def builtin_tool_problems(spec: GrantSpec, created_by: dict[str, Any]) -> list[str]:
+    """Why ``spec`` may not be granted to a version written by ``created_by``: each rule
+    that names a tool kept for a built-in flow another author wrote this version of."""
+    return [
+        f"rules[{i}]: {rule.tool} is granted only to the built-in flow"
+        f" {BUILTIN_GRANT_TOOLS[rule.tool]['name']!r} as the build wrote it"
+        for i, rule in enumerate(spec.rules)
+        if rule.tool in BUILTIN_GRANT_TOOLS and created_by != BUILTIN_GRANT_TOOLS[rule.tool]
+    ]
+
+
+def _check_grant(
+    spec: GrantSpec, tool_tiers: dict[str, str], created_by: dict[str, Any] | None = None
+) -> None:
+    problems = validate_spec(spec, tool_tiers=tool_tiers, now=datetime.now(UTC))
+    if created_by is not None:
+        problems += builtin_tool_problems(spec, created_by)
+    if problems:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "The grant is not valid.",
@@ -1643,7 +1671,7 @@ async def approve_flow_grant(
     # Only a grant still requested is checked: any other answers 409 from the store, which
     # says what is wrong with it better than its spec's problems would.
     if grant.status == "requested" and grant.revoked_at is None:
-        _check_grant(spec, await agent_tool_tiers(flows))
+        _check_grant(spec, await agent_tool_tiers(flows), await _run_author(flows, run_id))
     try:
         approved = await flows.store.approve_grant(run_id, spec, approved_by="browser")
     except GrantStateError as err:
@@ -1651,6 +1679,17 @@ async def approve_flow_grant(
     view = await _grant_answer(flows, approved)
     view.released = await _release(flows, run_id)
     return view
+
+
+async def _run_author(flows: Flows, run_id: str) -> dict[str, Any]:
+    """Who wrote the version a run runs; an empty author, which no built-in has, when the
+    run or its version is gone."""
+    run = await flows.store.get_run(run_id)
+    if run is None:
+        return {}
+    with _versioned():
+        definition = await flows.definitions.get(run.definition_id)
+    return {} if definition is None else definition.created_by
 
 
 async def _release(flows: Flows, run_id: str) -> list[str]:

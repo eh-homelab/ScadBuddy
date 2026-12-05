@@ -32,7 +32,7 @@ with workflow.unsafe.imports_passed_through():
 
     from scadbuddy.flows.models import RESULT_MAX
     from scadbuddy.workflows.flow_activities import FLOW_CLOSE, FLOW_RECORD
-    from scadbuddy.workflows.flow_models import FlowRecord, ProjectionWrite
+    from scadbuddy.workflows.flow_models import FlowRecord, ProjectionWrite, result_value
     from scadbuddy.workflows.flow_routes import RouteAuthor, route_author_of
     from scadbuddy.workflows.flow_steps import project
     from scadbuddy.workflows.flow_tools import run_flow_tool
@@ -254,6 +254,9 @@ class ProjectWorkflow:
                 workflow_run_id=workflow.info().run_id,
                 status=status,
                 result=output,
+                # Read here, from the text the harness returns (#8774 ruling T8-1). Only
+                # the write's input changes, so a recorded run replays unchanged.
+                result_value=result_value(output) if status == "succeeded" else None,
             )
         )
         self._upsert(status)

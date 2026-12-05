@@ -170,6 +170,24 @@ func TestACommittedBlobIsReadByKeyAndByContent(t *testing.T) {
 	}
 }
 
+func TestRefAnswersTheRowOfAKey(t *testing.T) {
+	h := newHarness(t)
+	body := []byte("an invoice's PDF")
+	_, upload := h.post("/uploads", core, ask(body))
+	put(t, upload, body)
+	h.post("/uploads/"+upload["upload_id"].(string)+"/commit", core, nil)
+	sha := sumOf(body)
+	ctx := context.Background()
+	ref, found, err := h.blobs.Ref(ctx, "tag_dump-"+sha)
+	if err != nil || !found || ref.SHA256 != sha || ref.Size != int64(len(body)) || ref.Kind != "tag_dump" ||
+		ref.Backend != backendS3 || ref.BackendID != ObjectKey("t", "tag_dump", sha) {
+		t.Fatal(ref, found, err)
+	}
+	if ref, found, err := h.blobs.Ref(ctx, "tag_dump-"+sumOf([]byte("none"))); err != nil || found || ref != (Ref{}) {
+		t.Fatal(ref, found, err)
+	}
+}
+
 func TestAReadOnAVolumeStoreIsNotConfigured(t *testing.T) {
 	h := newHarness(t)
 	if _, err := h.pool.Exec(context.Background(),

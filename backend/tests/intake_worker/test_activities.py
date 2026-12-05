@@ -17,9 +17,17 @@ from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.auth.service_auth import ServiceAuth
 from scadbuddy.crud.client import CrudClient
-from scadbuddy.intake_worker.activities import BASE, FrozenCopyChangedError, IntakeActivities
+from scadbuddy.intake_worker.activities import (
+    BASE,
+    BucketTransferError,
+    FrozenCopyChangedError,
+    IntakeActivities,
+    _fetch,
+    _put,
+)
 from tests.crud.test_client import Source
 from tests.intake_worker.test_check import box_stl
+from tests.intake_worker.test_invoice_text_activity import assert_names_no_url
 
 HEADER = {"X-ScadBuddy-Crud": "1"}
 SOURCE = "0f0e0d0c-0000-4000-8000-000000000001"
@@ -133,9 +141,56 @@ def test_a_file_not_its_declared_size_is_refused(tmp_path: Path) -> None:
 def test_a_frozen_copy_of_another_etag_fails_the_attempt(tmp_path: Path) -> None:
     fake = Fake(box_stl())
     fake.etag = '"ffffffffffffffffffffffffffffffff"'
-    with pytest.raises(httpx.HTTPStatusError, match="412"):
+    with pytest.raises(BucketTransferError, match="412") as failed:
         run(fake, tmp_path)
+    assert_names_no_url(failed.value)
     assert fake.posted == [] and fake.preview is None
+
+
+def test_a_download_that_cannot_reach_the_bucket_names_no_url(tmp_path: Path) -> None:
+    fake = Fake(box_stl())
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"cannot connect to {request.url}", request=request)
+
+    fake.bucket = unreachable  # type: ignore[method-assign]
+    with pytest.raises(BucketTransferError, match="ConnectError") as failed:
+        run(fake, tmp_path)
+    assert_names_no_url(failed.value)
+
+
+@pytest.mark.parametrize("path", ["x\x00", "x" * 70_000])
+def test_a_url_httpx_refuses_is_a_bucket_failure_that_names_no_url(
+    tmp_path: Path, path: str
+) -> None:
+    """httpx's `InvalidURL` is no `HTTPError`; it fails the transfer as one does, rebuilt
+    without the URL (the final review's Task 1 follow-up)."""
+    url = f"https://bucket.example/{path}?X-Amz-Signature=secret"
+
+    async def transfer() -> None:
+        async with httpx.AsyncClient() as http:
+            with pytest.raises(BucketTransferError, match="InvalidURL") as fetched:
+                await _fetch(http, url, 1, tmp_path / "f", {})
+            assert_names_no_url(fetched.value)
+            with pytest.raises(BucketTransferError, match="InvalidURL") as put:
+                await _put(http, url, b"x", {})
+            assert_names_no_url(put.value)
+
+    asyncio.run(transfer())
+
+
+def test_a_refused_preview_put_names_no_url(tmp_path: Path) -> None:
+    fake = Fake(box_stl())
+    download = fake.bucket
+
+    def refuses_put(request: httpx.Request) -> httpx.Response:
+        return download(request) if request.method == "GET" else httpx.Response(403)
+
+    fake.bucket = refuses_put  # type: ignore[method-assign]
+    with pytest.raises(BucketTransferError, match="403") as failed:
+        run(fake, tmp_path)
+    assert_names_no_url(failed.value)
+    assert fake.posted == []
 
 
 def test_a_download_that_is_not_the_frozen_copys_sha256_fails_the_attempt(

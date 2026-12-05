@@ -169,6 +169,9 @@ class Settings(BaseSettings):
     # start when its name never had a version, or this build's script when the newest
     # version is an unedited older built-in (orders spec §7.2, #4252, #4673).
     orders_builtin_flow: bool = True
+    # SCADBUDDY_INVOICE_IMPORT_FLOW: register the built-in `invoice-import` flow at start,
+    # as `orders_builtin_flow` does for its flow (#8774).
+    invoice_import_flow: bool = True
     # SCADBUDDY_STOREFRONT_WARM_PRICES: publish renders a listing's default variant and
     # starts its storefront slice price, and Prepare colours starts each prepared
     # variant's, before a visitor asks (#6922).
@@ -1156,6 +1159,11 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
         "orders_builtin_flow": (
             "Whether the API registers the built-in order-fulfilment flow at its start"
             " (#4252); the deployment's choice, read once, and nothing a running server"
+            " can undo."
+        ),
+        "invoice_import_flow": (
+            "Whether the API registers the built-in invoice-import flow at its start"
+            " (#8774); the deployment's choice, read once, and nothing a running server"
             " can undo."
         ),
         "storefront_warm_prices": (

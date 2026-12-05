@@ -7,7 +7,8 @@ import { invoiceImportPrompt } from '../src/filament/invoiceImportPrompt.js'
 import { BuiltInTools, builtInPolicy, builtInToolSets } from '../src/plugins/builtInTools.js'
 import { flowToolTiers } from '../src/temporal/flowTools.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
-import { effectiveTool, type Tool, type ToolContext } from '../src/tools/registry.js'
+import { SessionError } from '../src/sessions/manager.js'
+import { effectiveTool, ToolError, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
 import { memoryAccess, rowsFromOverrides } from './support/memoryAccess.js'
 
@@ -551,5 +552,242 @@ describe('purchasing aliases and tool access', () => {
     expect(shown.tool_tiers).not.toHaveProperty('filament_invoice_confirm')
     const lowered = (await new BuiltInTools(memoryAccess(rowsFromOverrides(S, { filament_invoice_confirm: 'write' }, [])).access).list()).find((set) => set.name === 'scadbuddy')!
     expect(lowered.tool_tiers).toMatchObject({ invoice_confirm: 'write', filament_invoice_confirm: 'write' })
+  })
+})
+
+// #8774 Task 6: the invoice-import flow's two tools. invoice_proposal calls core's proposal
+// route (area `invoice-proposals`); invoice_import_claim holds an invoice's import for the
+// calling flow run, by the run id of the call's own context.
+describe('invoice proposal and import claim (#8774)', () => {
+  const RUN = 'ab7a0000-0000-4000-8000-000000009101'
+  const HOLDER = 'ab7a0000-0000-4000-8000-000000009102'
+  const SESSION = 'ab7a0000-0000-4000-8000-000000009103'
+
+  /** A session row; `hidden` is one the caller may not see (another principal's, Ruling T6-1). */
+  type SessionRow = { status: string; archivedAt: string | null; hidden?: boolean }
+
+  /**
+   * The session manager's `get` (owner-scoped: a hidden row is not found, as for any id with no
+   * row) and `liveness` (owner-blind: missing, ended or live), over rows by id.
+   */
+  function sessionsOf(rows: Record<string, SessionRow> = {}) {
+    return {
+      async get(id: string) {
+        await Promise.resolve()
+        const row = rows[id]
+        if (!row || row.hidden) throw new SessionError('not_found', `no session ${id}`)
+        return { id, status: row.status, archivedAt: row.archivedAt }
+      },
+      async liveness(id: string) {
+        await Promise.resolve()
+        const row = rows[id]
+        if (!row) return 'missing'
+        return row.archivedAt !== null || row.status === 'done' || row.status === 'failed' ? 'ended' : 'live'
+      },
+    }
+  }
+
+  /** A flow run's call (RUN's), or with `inFlow` false a call from no flow run. */
+  function flowCtx(rows: Record<string, SessionRow> = {}, inFlow = true): ToolContext {
+    return {
+      ...ctx('flow:call-1'),
+      sessions: sessionsOf(rows) as never,
+      ...(inFlow ? { flowTurn: { run_id: RUN, call_id: 'call-1' } } : {}),
+    }
+  }
+
+  /** The invoice's read and its conditional PATCH, and the flow runs by id (any other is 404). */
+  function claimBackend(held: string | null, runs: Record<string, string> = {}) {
+    const state = { held, status: 'draft' as 'draft' | 'confirmed' }
+    const patches: Record<string, unknown>[] = []
+    /** Runs before a PATCH is applied: a rival that claims between the tool's read and write. */
+    const beforePatch: { run: (() => void) | null } = { run: null }
+    server.use(
+      http.get(`${INV}/invoices/${INVOICE}`, () => HttpResponse.json({ id: INVOICE, status: state.status, import_run_id: state.held, lines: [] })),
+      http.patch(`${INV}/invoices/${INVOICE}`, async ({ request }) => {
+        const body = (await request.json()) as { import_run_id?: string | null; if_import_run_id?: string | null }
+        patches.push(body)
+        beforePatch.run?.()
+        if (body.if_import_run_id !== state.held) {
+          return HttpResponse.json({ detail: "the invoice's import run changed since it was read", code: 'import_run_changed' }, { status: 409 })
+        }
+        state.held = body.import_run_id ?? null
+        return HttpResponse.json({ id: INVOICE, status: state.status, import_run_id: state.held, lines: [] })
+      }),
+      http.get(`${BACKEND}/api/v1/workflow-runs/:run_id`, ({ params }) => {
+        const id = String(params['run_id'])
+        const status = runs[id]
+        return status === undefined ? HttpResponse.json({ detail: 'No such flow run.' }, { status: 404 }) : HttpResponse.json({ id, status })
+      }),
+    )
+    return { state, patches, beforePatch }
+  }
+
+  const claim = async (c: ToolContext, input: Record<string, unknown> = { invoice_id: INVOICE }) =>
+    firstText(await run(tool('invoice_import_claim'), input, c)) as Record<string, unknown>
+
+  it('invoice_proposal answers the route as it came', async () => {
+    const answer = {
+      outcome: 'read',
+      reason: null,
+      detail: null,
+      parser: 'bambu_lab',
+      supplier_name: 'Bambu Lab',
+      header: { number: 'X-1', invoice_date: '2026-01-02', currency: 'USD', subtotal: '20.00', shipping: '5.00', shipping_tax: '0.40', tax: '2.00', total: '27.00' },
+      lines: [{ position: 1, sku: 'A00-K0-1.75-1000-SPL', line: { description: 'PLA Basic', proposed_item: null } }],
+    }
+    const bodies: unknown[] = []
+    server.use(
+      http.post(`${INV}/invoices/${INVOICE}/proposal`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json(answer)
+      }),
+    )
+    expect(tool('invoice_proposal').risk).toBe('read')
+    expect(tool('invoice_proposal').routes).toEqual([])
+    expect(firstText(await run(tool('invoice_proposal'), { invoice_id: INVOICE }, ctx()))).toEqual(answer)
+    const colours = { '10101': { name: 'Jade White', rgba: ['#FFFFFFFF'] } }
+    expect(firstText(await run(tool('invoice_proposal'), { invoice_id: INVOICE, colours }, ctx()))).toEqual(answer)
+    expect(bodies).toEqual([{}, { colours }])
+  })
+
+  it('invoice_proposal says the area is off on a 404 with no code', async () => {
+    server.use(http.post(`${INV}/invoices/${INVOICE}/proposal`, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
+    const off = (await run(tool('invoice_proposal'), { invoice_id: INVOICE }, ctx()).catch((e: unknown) => e)) as ToolError
+    expect(off).toBeInstanceOf(ToolError)
+    expect(off.message).toContain('invoice-proposals')
+    // The code the flow script reads from `(HTTP <status>, <code>)`, so the page can say why.
+    expect(off.message).toContain('(HTTP 404, proposal_unserved)')
+    expect(off.problem).toBe('proposal_unserved')
+    // Core's own refusals carry their code (Ruling T4-3): a confirmed invoice, a read still running, no invoice.
+    for (const [status, code] of [
+      [409, 'invoice_confirmed'],
+      [503, 'proposal_pending'],
+      [404, 'invoice_not_found'],
+    ] as const) {
+      server.use(http.post(`${INV}/invoices/${INVOICE}/proposal`, () => HttpResponse.json({ detail: 'refused', code }, { status })))
+      const err = (await run(tool('invoice_proposal'), { invoice_id: INVOICE }, ctx()).catch((e: unknown) => e)) as ToolError
+      expect(err).toBeInstanceOf(ToolError)
+      expect(err.problem).toBe(code)
+      expect(err.status).toBe(status)
+      expect(err.message).not.toContain('invoice-proposals')
+    }
+  })
+
+  it('claim takes the run id from the call, never from the input', async () => {
+    expect(Object.keys(tool('invoice_import_claim').shape)).toEqual(['invoice_id'])
+    expect(tool('invoice_import_claim').risk).toBe('write')
+    const b = claimBackend(null)
+    expect(await claim(flowCtx(), { invoice_id: INVOICE, run_id: HOLDER, import_run_id: HOLDER })).toEqual({ claimed: true, run_id: RUN })
+    expect(b.patches).toEqual([{ import_run_id: RUN, if_import_run_id: null }])
+    // The run's own claim again answers claimed, and writes nothing.
+    expect(await claim(flowCtx())).toEqual({ claimed: true, run_id: RUN })
+    expect(b.patches).toHaveLength(1)
+  })
+
+  it('claim refuses outside a flow run', async () => {
+    const b = claimBackend(null)
+    const outside = (await run(tool('invoice_import_claim'), { invoice_id: INVOICE }, flowCtx({}, false)).catch((e: unknown) => e)) as ToolError
+    expect(outside).toBeInstanceOf(ToolError)
+    expect(outside.message).toContain('flow run')
+    expect(b.patches).toHaveLength(0)
+  })
+
+  it('claim refuses while another run is live', async () => {
+    for (const status of ['starting', 'running']) {
+      const b = claimBackend(HOLDER, { [HOLDER]: status })
+      expect(await claim(flowCtx()), status).toEqual({ claimed: false, code: 'import_running', holder: 'run', run_id: HOLDER })
+      expect(b.patches).toHaveLength(0)
+      server.resetHandlers()
+    }
+  })
+
+  it('claim refuses while another run waits', async () => {
+    const b = claimBackend(HOLDER, { [HOLDER]: 'waiting' })
+    expect(await claim(flowCtx())).toEqual({ claimed: false, code: 'import_running', holder: 'run', run_id: HOLDER })
+    expect(b.patches).toHaveLength(0)
+  })
+
+  it('claim refuses while a session imports', async () => {
+    const b = claimBackend(SESSION)
+    expect(await claim(flowCtx({ [SESSION]: { status: 'running', archivedAt: null } }))).toEqual({
+      claimed: false,
+      code: 'import_running',
+      holder: 'session',
+      session_id: SESSION,
+    })
+    expect(b.patches).toHaveLength(0)
+  })
+
+  // Ruling T6-1: a flow call runs as the run's starter, which may not see a browser's session.
+  it('claim refuses while a session it cannot see imports, and does not name that session', async () => {
+    const b = claimBackend(SESSION)
+    const answer = await claim(flowCtx({ [SESSION]: { status: 'running', archivedAt: null, hidden: true } }))
+    expect(answer).toEqual({ claimed: false, code: 'import_running', holder: 'session' })
+    expect(answer).not.toHaveProperty('session_id')
+    expect(JSON.stringify(answer)).not.toContain(SESSION)
+    expect(b.patches).toHaveLength(0)
+  })
+
+  it('claim takes over a session it cannot see once that session has ended', async () => {
+    for (const [name, row] of [
+      ['done', { status: 'done', archivedAt: null, hidden: true }],
+      ['failed', { status: 'failed', archivedAt: null, hidden: true }],
+      ['archived', { status: 'idle', archivedAt: '2026-12-01T00:00:00Z', hidden: true }],
+    ] as const) {
+      const b = claimBackend(SESSION)
+      expect(await claim(flowCtx({ [SESSION]: row })), name).toEqual({ claimed: true, run_id: RUN })
+      expect(b.patches, name).toEqual([{ import_run_id: RUN, if_import_run_id: SESSION }])
+      server.resetHandlers()
+    }
+  })
+
+  it('a claim that answers 202 says to claim again once its operation ends', async () => {
+    claimBackend(null)
+    server.use(http.patch(`${INV}/invoices/${INVOICE}`, () => HttpResponse.json({ id: 'op-9', status: 'running' }, { status: 202 })))
+    const answer = await claim(flowCtx())
+    expect(answer).toMatchObject({ still_running: true, operation_id: 'op-9', run_id: RUN })
+    expect(answer['note']).toContain('inventory_operation_get')
+    expect(answer['note']).toContain('invoice_import_claim again')
+    expect(answer['note']).not.toContain('do not call it again')
+    expect(tool('invoice_import_claim').description).toContain('then call invoice_import_claim again')
+  })
+
+  it('claim takes over a holder with no session row and no run', async () => {
+    const b = claimBackend(SESSION)
+    expect(await claim(flowCtx())).toEqual({ claimed: true, run_id: RUN })
+    expect(b.patches).toEqual([{ import_run_id: RUN, if_import_run_id: SESSION }])
+  })
+
+  it('claim takes over a dead session or an ended run', async () => {
+    const dead: [string, Record<string, SessionRow>, Record<string, string>][] = [
+      ['a done session', { [SESSION]: { status: 'done', archivedAt: null } }, {}],
+      ['an archived session', { [SESSION]: { status: 'idle', archivedAt: '2026-12-01T00:00:00Z' } }, {}],
+      ['a holder that is gone', {}, {}],
+      ['a succeeded run', {}, { [SESSION]: 'succeeded' }],
+      ['a failed run', {}, { [SESSION]: 'failed' }],
+      ['a terminated run', {}, { [SESSION]: 'terminated' }],
+    ]
+    for (const [name, rows, runs] of dead) {
+      const b = claimBackend(SESSION, runs)
+      expect(await claim(flowCtx(rows)), name).toEqual({ claimed: true, run_id: RUN })
+      expect(b.patches, name).toEqual([{ import_run_id: RUN, if_import_run_id: SESSION }])
+      server.resetHandlers()
+    }
+  })
+
+  it('claim names the holder that won a race, and refuses a confirmed invoice', async () => {
+    const b = claimBackend(null, { [HOLDER]: 'running' })
+    b.beforePatch.run = () => {
+      b.state.held = HOLDER
+    }
+    expect(await claim(flowCtx())).toEqual({ claimed: false, code: 'import_running', holder: 'run', run_id: HOLDER })
+    server.resetHandlers()
+    const confirmed = claimBackend(null)
+    confirmed.state.status = 'confirmed'
+    const err = (await run(tool('invoice_import_claim'), { invoice_id: INVOICE }, flowCtx()).catch((e: unknown) => e)) as ToolError
+    expect(err).toBeInstanceOf(ToolError)
+    expect(err.problem).toBe('invoice_confirmed')
+    expect(confirmed.patches).toHaveLength(0)
   })
 })

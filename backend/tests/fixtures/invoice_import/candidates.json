@@ -1,0 +1,78 @@
+{
+  "candidates": [
+    {
+      "position": 1,
+      "items": [
+        {
+          "item_id": "c0ba1700-0000-4000-8000-000000000001",
+          "offer_id": null,
+          "by": "colour"
+        }
+      ],
+      "adopt": [
+        {
+          "unit_id": "c0ba1700-0000-4000-8000-000000000041",
+          "lot_id": null,
+          "item_id": "c0ba1700-0000-4000-8000-000000000001",
+          "spool_id": "c0ba1700-0000-4000-8000-000000000051",
+          "costed": false,
+          "archived": false,
+          "invoice_line_id": null
+        }
+      ]
+    },
+    {
+      "position": 2,
+      "items": [],
+      "adopt": [
+        {
+          "unit_id": null,
+          "lot_id": null,
+          "item_id": null,
+          "spool_id": "c0ba1700-0000-4000-8000-000000000052",
+          "costed": false,
+          "archived": false,
+          "invoice_line_id": null
+        },
+        {
+          "unit_id": null,
+          "lot_id": null,
+          "item_id": null,
+          "spool_id": "c0ba1700-0000-4000-8000-000000000053",
+          "costed": true,
+          "archived": false,
+          "invoice_line_id": null
+        },
+        {
+          "unit_id": null,
+          "lot_id": null,
+          "item_id": null,
+          "spool_id": "c0ba1700-0000-4000-8000-000000000054",
+          "costed": true,
+          "archived": false,
+          "invoice_line_id": "c0ba1700-0000-4000-8000-000000000061"
+        }
+      ]
+    },
+    {
+      "position": 3,
+      "items": [],
+      "adopt": []
+    },
+    {
+      "position": 4,
+      "items": [],
+      "adopt": []
+    },
+    {
+      "position": 5,
+      "items": [],
+      "adopt": []
+    },
+    {
+      "position": 6,
+      "items": [],
+      "adopt": []
+    }
+  ]
+}

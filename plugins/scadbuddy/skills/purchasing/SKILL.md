@@ -77,7 +77,10 @@ Read the file in the first message. Do not look for it with a tool.
 
 Tools, in the order you use them:
 
-1. `invoice_get`: the draft as it stands.
+1. `invoice_get`: the draft as it stands. For a PDF, you may call `invoice_proposal` next: it
+   answers the lines ScadBuddy's own reader found in the PDF's text (`outcome` `read`), with
+   each line's proposed spool type, and writes nothing. Use its lines as a start and check them
+   against the file. When it answers `unread`, read the file yourself.
 2. `filament_bambu_colour`, for a filament line from Bambu Lab, with the five-digit `code` of
    its SKU: `name`, `rgba`, `fila_type`, `fila_id`. A 404 means the table does not have the
    code: look the colour up in the catalog (step 3) before you ask the person. A 503 means

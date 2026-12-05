@@ -1,0 +1,39 @@
+{
+  "ask": {
+    "invoice_id": "ab740000-0000-4000-8000-000000000001",
+    "sha256": "49661b7394dafed144fbb5c988ecf28b958daaaf947d965bada5eedd675361e9"
+  },
+  "file_read": {
+    "url": "https://bucket.example/shop/blobs/invoice.pdf?X-Amz-Signature=fixture",
+    "size": 2048,
+    "sha256": "49661b7394dafed144fbb5c988ecf28b958daaaf947d965bada5eedd675361e9",
+    "media_type": "application/pdf"
+  },
+  "text": {
+    "pages": ["Order BBLUS0000FIXTURE1\nTotal 12.00", "A06-R0-1.75-1000-SPL"]
+  },
+  "failures": [
+    { "type": "not_a_pdf", "non_retryable": true },
+    { "type": "encrypted", "non_retryable": true },
+    { "type": "no_text", "non_retryable": true },
+    { "type": "too_many_pages", "non_retryable": true },
+    { "type": "too_much_text", "non_retryable": true },
+    { "type": "unreadable", "non_retryable": true },
+    { "type": "file_changed", "non_retryable": true },
+    { "type": "store_not_s3", "non_retryable": true },
+    { "type": "invoice_files_unserved", "non_retryable": true }
+  ],
+  "reasons": {
+    "not_a_pdf": "not_a_pdf",
+    "encrypted": "encrypted",
+    "no_text": "no_text",
+    "too_many_pages": "too_many_pages",
+    "too_much_text": "too_much_text",
+    "unreadable": "unreadable",
+    "file_changed": "file_changed",
+    "store_not_s3": "store_not_s3",
+    "invoice_files_unserved": "invoice_files_unserved",
+    "temporal_timeout": "temporal_timeout"
+  },
+  "other_type_reason": "unreadable"
+}

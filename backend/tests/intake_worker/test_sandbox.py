@@ -25,6 +25,7 @@ from scadbuddy.intake_worker.runner import CheckCrashedError, run_check
 from scadbuddy.intake_worker.wire import MAX_PREVIEW_BYTES
 from scadbuddy.storefront.wire import MAX_MODEL_FILE_BYTES
 from tests.intake_worker.test_check import box_stl
+from tests.intake_worker.test_pdf_text import pdf_with
 from tests.intake_worker.test_runner import _job, _png, _state, needs_confinement
 from tests.support.waits import until
 
@@ -204,6 +205,26 @@ async def test_the_sandbox_answers_a_refused_file(tmp_path: Path) -> None:
         )
     assert (verdict.outcome, verdict.preview) == ("refused", None)
     assert verdict.reason == "The file is not a 3MF or an STL."
+
+
+@needs_confinement
+async def test_the_sandbox_reads_a_pdfs_text_layer(tmp_path: Path) -> None:
+    """Final review I4: PDFium loads a native library in the strictly confined child, under
+    the address-space cap (and, in CI's confinement step, the pod's seccomp file)."""
+    pdf = pdf_with(tmp_path, ["INVOICE TEST\nNo real data"]).read_bytes()
+    job = _job(tmp_path, pdf)
+    async with _served(tmp_path / "spool") as (url, _):
+        verdict = await run_check(
+            job / UPLOAD,
+            "invoice.pdf",
+            job,
+            sandbox_url=url,
+            sandbox_token=TOKEN,
+            kind="pdf_text",
+        )
+    assert verdict.outcome == "text", verdict.reason
+    assert verdict.pages is not None and "INVOICE TEST" in verdict.pages[0]
+    assert list((tmp_path / "spool").iterdir()) == []
 
 
 async def test_healthz_answers_200(tmp_path: Path) -> None:
@@ -991,7 +1012,10 @@ def test_a_request_header_out_of_bounds_is_refused(header: str) -> None:
 
 
 def test_a_request_header_in_bounds_is_read() -> None:
-    assert runner.parse_request(json.dumps(_request(timeout=5))) == _request(timeout=5.0)
+    assert runner.parse_request(json.dumps(_request(timeout=5))) == {
+        **_request(timeout=5.0),
+        "kind": "model",
+    }
 
 
 def test_the_sandbox_refuses_a_token_directory_that_holds_the_spool(

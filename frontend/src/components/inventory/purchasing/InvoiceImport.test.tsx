@@ -139,6 +139,28 @@ describe('InvoiceImport', () => {
     expect(await screen.findByText('Import running')).toBeInTheDocument()
   })
 
+  it('links the flow run a 409 import_running names, and reloads the invoice', async () => {
+    answers(409, { detail: 'This invoice is already being imported.', type: 'import_running', holder: 'run', run_id: 'run-holder' })
+    const { user, opener, onChanged } = render(draft)
+    await user.click(await button())
+    expect(await screen.findByRole('status')).toHaveTextContent('An import flow run is importing this invoice.')
+    expect(screen.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/workflows/runs/run-holder')
+    expect(onChanged).toHaveBeenCalled()
+    expect(opener!.openSession).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('tells its page whether a session holds the import', async () => {
+    const holding = vi.fn()
+    renderPage(
+      <AssistantOpenerContext.Provider value={{ openSession: vi.fn() }}>
+        <InvoiceImport invoice={{ ...draft, import_run_id: 'sess-1' }} onChanged={() => {}} onHolding={holding} />
+      </AssistantOpenerContext.Provider>,
+    )
+    expect(await screen.findByText('Import running')).toBeInTheDocument()
+    expect(holding).toHaveBeenLastCalledWith(true)
+  })
+
   it('says the plain sentence for an unreadable file', async () => {
     const detail = 'This file is not a readable PDF or photo. Upload it again or use another file.'
     answers(422, { detail, type: 'unreadable_file' })

@@ -23,7 +23,7 @@ import { ZeroCostFields } from '../../../components/inventory/purchasing/ZeroCos
 import { useTypeFacts, zeroCostBody, zeroCostHints, zeroLines, type ZeroCostAsked, type ZeroCostText } from '../../../components/inventory/purchasing/zeroCost'
 import { AmendDialog } from '../../../components/inventory/purchasing/AmendDialog'
 import { InvoiceFile } from '../../../components/inventory/purchasing/InvoiceFile'
-import { InvoiceImport } from '../../../components/inventory/purchasing/InvoiceImport'
+import { InvoiceFlowImport } from '../../../components/inventory/purchasing/InvoiceFlowImport'
 import { InvoiceHeaderForm } from '../../../components/inventory/purchasing/InvoiceHeaderForm'
 import { InvoiceLinesTable } from '../../../components/inventory/purchasing/InvoiceLinesTable'
 import { bodyOfLines, confirmCounts, draftOfLine, hasItem, lineErrors, taxBasisOf, type LineDraft, type LineErrors, type LineItem } from '../../../components/inventory/purchasing/invoiceLines'
@@ -506,7 +506,7 @@ export function InvoicePage() {
         </div>
         {draft && (
           <>
-            <InvoiceImport invoice={invoice} onChanged={reload} />
+            <InvoiceFlowImport key={invoice.id} invoice={invoice} onChanged={reload} unsaved={dirty || headerSaves > 0} />
             <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setAsking('delete')}>
               Delete draft
             </Button>

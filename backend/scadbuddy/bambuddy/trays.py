@@ -484,7 +484,7 @@ def loaded_trays(
     tray as itself, under its :func:`tray_spool_id`, with the SB spool ``held`` says it
     holds (#6262: the inventory's `TrayView`, or the background slice's `SbSpools`).
     ``slicer_filament`` is the tray's
-    ``tray_info_idx`` (the BBL preset's ``filament_id``, `resolver._by_filament_id`); the
+    ``tray_info_idx`` (the BBL preset's ``filament_id``, `resolver.by_filament_id`); the
     brand, colour name, grams left, label weight and ``rgba`` are the held spool's
     effective values (:func:`_from_spool`), else the tray's own ``rgba`` and nothing
     else. The material and ``colour`` stay the tray's: what the AMS feeds."""

@@ -10,6 +10,7 @@
  */
 import { ApiError, API_BASE, command, request } from './client'
 import type { components } from './schema'
+import type { FlowGrantSpec } from './types'
 
 type Schemas = components['schemas']
 
@@ -208,6 +209,78 @@ export function runningImportId(error: unknown): string | null {
   if (!(error instanceof ApiError) || error.status !== 409) return null
   const { type, session_id } = error.problem as { type?: string; session_id?: unknown }
   return type === 'import_running' && typeof session_id === 'string' ? session_id : null
+}
+
+/** The flow run an `import_running` 409 names (`holder` `run`), else `null`. */
+export function runningImportRun(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null
+  const { type, holder, run_id } = error.problem as { type?: string; holder?: unknown; run_id?: unknown }
+  return type === 'import_running' && holder === 'run' && typeof run_id === 'string' ? run_id : null
+}
+
+/** #8774 — the built-in flow that imports a draft from its PDF (`backend/scadbuddy/inventory/invoice_import_flow.py` `NAME`). */
+export const INVOICE_IMPORT_FLOW = 'invoice-import'
+
+/**
+ * Whether a flow version is the built-in's as the build wrote it: its `created_by` is the
+ * `BuiltinFlow.author` the build registers (Ruling T8-4). Only such a version gets the import's
+ * grant; the API refuses the grant to any other (`api/flows.py` `BUILTIN_GRANT_TOOLS`).
+ */
+export function isBuiltinImportFlow(createdBy: Record<string, unknown>): boolean {
+  return Object.keys(createdBy).length === 2 && createdBy['kind'] === 'builtin' && createdBy['name'] === INVOICE_IMPORT_FLOW
+}
+
+/**
+ * How long the import's grant lasts: a minute under `MAX_EXPIRY` (`backend/scadbuddy/flows/grants.py`,
+ * seven days), which the API checks on its own clock, so a browser clock a little ahead of the API's
+ * still gets the grant (Ruling T8-2).
+ */
+const GRANT_MS = 7 * 24 * 3_600_000 - 60_000
+
+/**
+ * #8774 — the grant an import run starts with: one `invoice_confirm` of this invoice, which the
+ * flow sends after a person says yes on its confirm task. No call goes to a session first, and
+ * the sessions the run starts get nothing.
+ */
+export function invoiceImportGrant(invoiceId: string, now: Date): FlowGrantSpec {
+  return {
+    expires_at: new Date(now.getTime() + GRANT_MS).toISOString(),
+    sessions: false,
+    ask_starter_session: false,
+    rules: [{ fn: 'tool', tool: 'invoice_confirm', args: [{ path: '/invoice_id', in: [invoiceId] }], max_calls: 1 }],
+  }
+}
+
+export type InvoiceImportOutcome = 'confirmed' | 'left_as_draft' | 'assistant' | 'duplicate' | 'import_running'
+const OUTCOMES: readonly string[] = ['confirmed', 'left_as_draft', 'assistant', 'duplicate', 'import_running'] satisfies InvoiceImportOutcome[]
+
+/** How an import run ended. `run_id` and `session_id` name an `import_running` end's holder; both may be null (Ruling T6-1). */
+export type InvoiceImportEnd = {
+  outcome: InvoiceImportOutcome
+  reason: string | null
+  existing_invoice_id: string | null
+  run_id: string | null
+  session_id: string | null
+}
+
+/**
+ * The end of an import run, from the run's `result_value`: the value the flow's script ended
+ * with (`invoice_import_flow.py` `result`), which the run keeps as data (Ruling T8-1). `null`
+ * for a value that is not an import's end, or none (a value past the API's cap).
+ */
+export function invoiceImportEnd(value: unknown): InvoiceImportEnd | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const fields = value as Record<string, unknown>
+  const outcome = fields['outcome']
+  if (typeof outcome !== 'string' || !OUTCOMES.includes(outcome)) return null
+  const text = (name: string) => (typeof fields[name] === 'string' ? (fields[name] as string) : null)
+  return {
+    outcome: outcome as InvoiceImportOutcome,
+    reason: text('reason'),
+    existing_invoice_id: text('existing_invoice_id'),
+    run_id: text('run_id'),
+    session_id: text('session_id'),
+  }
 }
 
 /**

@@ -355,7 +355,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   that has it (`project.offers_host_functions`). A flow's payloads are sealed per run
   (`payload_codec.py`, `flows_client.py`), so flows need `SCADBUDDY_SECRET_KEY_FILE`.
 - `backend/scadbuddy/flows/` — flow versions and runs (`store.py`: `workflow_definitions`,
-  `workflow_runs`, the latter written only by the run's workflow), `agent_reads.py` (the
+  `workflow_runs`, the latter written only by the run's workflow, with `result_value`, the
+  run's JSON end capped at `workflows/flow_models.py` `RESULT_VALUE_MAX`, #8774), `builtin.py` (`ensure_builtin`,
+  the registration of each built-in flow; the invoice import's script is
+  `inventory/invoice_import_flow.py`), `agent_reads.py` (the
   agent's questions about the flow tables, read only, for `api/crud_agent.py` area `flows`,
   #5299 D7: the queries the agent ran over SQL, of which the agent's tests keep a copy,
   `agent/test/support/sqlFlowRunReads.ts`; the API revokes the agent's grants on
@@ -1177,7 +1180,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`keep_invoice_file`), and Go records its key (`InvoiceSetFile`, read back by `GET
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
   API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`; for a confirm
-  that answered 202, `inventory/confirm_fetches.py` on its `inventory_operation.changed`), and every
+  that answered 202, `inventory/confirm_fetches.py` on its `inventory_operation.changed`), then
+  the workflow `FilaPresets` (`workflows/fila_presets.py`, one per invoice and set of new
+  types, `workflow_id`, on the `library` queue), whose activity `invoice_fila_presets`
+  (`filament/fila_presets.py` `set_fila_presets`) sets the image's presets of each new type
+  whose proposed type has a `bambu_fila_id` and no presets, checked under the type's row lock
+  (`types.py` `set_presets_if_none`, #8774); a failure of that step never fails the confirm. Every
   refusal is a 409 with Go's code and message. `invoice_money.py` keeps `unit_cost`
   only, for the spool page (#9301; the tax, shipping and per-kg arithmetic is Go's), and
   `shopping.py` keeps the shopping list's one Python write (R-K3-7; Go owns the list,
@@ -3194,7 +3202,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   never in the worker's, and needs `SCADBUDDY_INTAKE_SANDBOX_URL` (a plain `http://` URL of
   its Service); only the dev-only `unsafe-local` runs it in the worker's container. The
   worker hands each file over HTTP (`POST /check` on `SCADBUDDY_INTAKE_SANDBOX_PORT`,
-  default 8090; the body the file, the request JSON in `X-Intake-Request`; the answer
+  default 8090; the body the file, the request JSON in `X-Intake-Request`, whose `kind` is `model` or `pdf_text`; the answer
   binary-framed: `X-Intake-Verdict-Bytes` bytes of verdict JSON, then the preview PNG; the
   wire format and every cap in `runner.py`'s docstring). Each check carries the RPC token,
   `Authorization: Bearer <token>`: both processes read it from

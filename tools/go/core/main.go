@@ -60,6 +60,8 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/activities"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/invoicefiles"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/invoiceproposal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/labelprint"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/libraryrun"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/mcprelay"
@@ -196,9 +198,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// The retention of fleet uploads (#9617) is a Temporal activity on the fleet worker: with
 	// the area fleet-files and Temporal's address, core keeps its Schedule.
 	fleetFilesArea := namesArea(areas, fleet.FilesArea)
+	// An invoice's proposal (#8774) runs the intake worker's text read through the library
+	// run's workflow: without Temporal's address it answers 503 proposal_not_configured.
+	invoiceProposalsArea := namesArea(areas, invoiceproposal.Area)
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
-		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea || fleetFilesArea) &&
+		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea || fleetFilesArea ||
+			invoiceProposalsArea) &&
 			env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
@@ -253,6 +259,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
 		}
 		options = append(options, withLibraryRuns(libraryStarter))
+	}
+	invoiceTexts := invoiceProposalsArea && temporal != nil
+	if invoiceTexts {
+		// The same workflow on core's worker, its one activity on the intake worker's queue.
+		options = append(options, withInvoiceTexts(libraryrun.TemporalStarter{
+			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.CustomerFilesQueue,
+		}))
 	}
 	if fleetArea && temporal != nil {
 		options = append(options, withFleetContinues(fleet.TemporalContinues{Client: temporalClient, Queue: temporal.FleetQueue}))
@@ -338,11 +351,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return w
 		}))
 	}
-	if libraryRuns {
-		// The workflow of each preset write and each unknown tray's resolve (plan ruling P21,
-		// #8489 U2). Its one activity runs on the Python library queue, which the API process
-		// serves. A batch print's Queue all (#9479) runs here too: the API starts it, and its
-		// activities run on the same library queue.
+	if libraryRuns || invoiceTexts {
+		// The workflow of each preset write, each unknown tray's resolve (plan ruling P21, #8489 U2)
+		// and each invoice's text read (#8774). Its one activity runs on the Python library queue,
+		// which the API process serves, except the text read's, which runs on the intake worker's
+		// customer-files queue. A batch print's Queue all (#9479) runs here too: the API starts it,
+		// and its activities run on the same library queue.
 		stopWorkers = append(stopWorkers, startWorker(ctx, "library-run", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FilamentPresetsQueue, worker.Options{})
 			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
@@ -696,10 +710,12 @@ type storeClass struct {
 func (e storeClass) Class() string { return e.class }
 func (e storeClass) Unwrap() error { return e.error }
 
-// sealed are the areas that seal or open with the KEK: without one they refuse to start.
+// sealed are the areas of newRouter's default case that seal or open with the KEK: without
+// one they refuse to start. An area with a case of its own checks the KEK in its case
+// (TestASealedAreaNeedsTheKEKAndTheOthersDoNot).
 var sealed = map[string]bool{
 	"credentials": true, "payload-keys": true, "keys": true, "notify": true, "transcripts": true,
-	"remote-plugins": true, "workspace": true,
+	"remote-plugins": true,
 }
 
 // streams are what the event stream's areas (changes, ws) share: the process's one hub and
@@ -710,12 +726,15 @@ type streams struct {
 }
 
 // routerOptions are newRouter's optional parts: the event stream's areas' hub, the
-// Temporal that the filament presets' writes and an unknown tray's resolve start on (none:
-// they answer 503), and the Fleet page's forwarded routes (fleet_proxy.go).
+// Temporal that the filament presets' writes, an unknown tray's resolve and an invoice's
+// text read start on (none: they answer 503), and the Fleet page's forwarded routes
+// (fleet_proxy.go).
 type routerOptions struct {
 	stream      *streams
 	libraryRuns libraryrun.Starter
-	fleetProxy  []auth.Public
+	// invoiceTexts starts an invoice's text read (#8774); none: the proposal answers 503.
+	invoiceTexts libraryrun.Starter
+	fleetProxy   []auth.Public
 	// fleetContinues starts a person's continue (#9633); none: the route answers 503.
 	fleetContinues fleet.ContinueStarter
 	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
@@ -728,6 +747,10 @@ func withStreams(s *streams) routerOption { return func(o *routerOptions) { o.st
 
 func withLibraryRuns(s libraryrun.Starter) routerOption {
 	return func(o *routerOptions) { o.libraryRuns = s }
+}
+
+func withInvoiceTexts(s libraryrun.Starter) routerOption {
+	return func(o *routerOptions) { o.invoiceTexts = s }
 }
 
 func withJWKSFetch(fetch func(ctx context.Context, url string) ([]byte, error)) routerOption {
@@ -924,6 +947,30 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
 			}
 			router.AddShared(blobstore.Area, blobstore.Routes(pool, keys, lookupEnv, tel)...)
+		case invoicefiles.Area:
+			// The intake worker's read of an invoice's file (#8774), over the blob store in
+			// process, whose S3 secret is sealed under the KEK. Its caller is intake, whose other
+			// routes are Python's (api/crud_intake.py).
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			router.Add(invoicefiles.Caller, invoicefiles.Routes(pool, blobstore.New(pool, keys, lookupEnv, tel))...)
+		case invoiceproposal.Area:
+			// An invoice's proposal (#8774) reads the file's blob row through the blob store,
+			// whose S3 secret is sealed under the KEK, and asks Python's colour route through
+			// next. Python has no handler for it.
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			p := &invoiceproposal.Proposer{
+				Source:  invoiceproposal.StoreSource{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel)},
+				Texts:   opts.invoiceTexts,
+				Colours: invoiceproposal.UpstreamColours{Upstream: next},
+			}
+			for _, route := range p.Public() {
+				public.Handle(route.Pattern, gate.Wrap(route.Route, route.Handler))
+				served = true
+			}
 		case tagreads.Area:
 			// The store's secret key is sealed: the dumps need the KEK, as area blobs does.
 			if keys == nil {

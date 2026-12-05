@@ -848,6 +848,8 @@ def settings(data_dir: Path, seed_dir: Path, fake_openscad: str, pg_conninfo: st
         # Off, so no test's flow list holds a flow it did not register;
         # `tests/flows/test_order_fulfilment_flow.py` registers it itself.
         orders_builtin_flow=False,
+        # Off for the same reason; `tests/flows/test_invoice_import_flow.py` registers it.
+        invoice_import_flow=False,
         # Off, so no publish renders and slices behind a test's back;
         # `tests/api/test_storefront_warm_prices.py` turns it on (#6922).
         storefront_warm_prices=False,

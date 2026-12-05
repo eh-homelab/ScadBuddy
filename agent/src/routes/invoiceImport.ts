@@ -8,6 +8,7 @@ import type { OriginPolicy } from '../http/origins.js'
 import { checkedAttachments, DOCUMENT_MEDIA_TYPES, IMAGE_BYTES_MAX, IMAGE_MEDIA_TYPES, PDF_BYTES_MAX, unsupported } from '../sessions/images.js'
 import { SessionError, type SessionManager } from '../sessions/manager.js'
 import { authored, authorHeaders } from '../tools/authorship.js'
+import { type ImportHolder, liveImportHolder } from '../purchasing/importHolder.js'
 import { jsonBodyLimit, type RemoteAddress, uiRequestProblem } from './guard.js'
 import { ready, type RouteModule } from './module.js'
 
@@ -24,14 +25,17 @@ import { ready, type RouteModule } from './module.js'
 //
 //   404  no such invoice (the backend's)
 //   409  `confirmed`: the invoice is confirmed, nothing to import
-//   409  `import_running` + `session_id`: a live session already imports it (Review Focus 2);
-//        the page opens that session. A session that is done, failed, archived or gone is dead,
-//        and a new import replaces it
+//   409  `import_running`, `holder` `session` + `session_id`: a live session already imports it
+//        (Review Focus 2); the page opens that session. A session that is done, failed, archived
+//        or gone is dead, and a new import replaces it
+//   409  `import_running`, `holder` `run` + `run_id`: a flow run that claimed it with
+//        invoice_import_claim (#8774) and has not succeeded, failed or terminated imports it; an
+//        ended run is replaced (purchasing/importHolder.ts `liveImportHolder`)
 //   422  `unreadable_file`: the bytes are not the type the invoice names
 //   422  the invoice has no file, or a file type ScadBuddy cannot read (the person's own sentence
 //        as `detail`, Review Focus 5)
-//   502  `upstream_error`, no `session_id`: a rival linked its session during the race and has since
-//        closed; it is not handed to the page, and a retry starts a clean import
+//   502  `upstream_error`, no `session_id`: a rival linked its session or flow run during the race
+//        and has since ended; it is not handed to the page, and a retry starts a clean import
 //   502  the session started but could not be linked (`session_id` names it): it is archived,
 //        and it ran no turn; a retry then starts a clean one
 //
@@ -56,8 +60,6 @@ const Body = z.strictObject({ invoice_id: z.string().uuid() })
 const READABLE: readonly string[] = [...IMAGE_MEDIA_TYPES, ...DOCUMENT_MEDIA_TYPES]
 const NOT_CONFIGURED = 'AI features are not set up in this process'
 const NOT_READY = "AI unavailable: the API does not serve the agent's CRUD areas yet"
-/** A session that no longer takes messages: ended, or put away. */
-const ENDED = new Set(['done', 'failed'])
 /** The backend's own refusals the route forwards as they are; any other is the agent's problem. */
 const FORWARDED = new Set([404, 422])
 
@@ -101,19 +103,15 @@ export function registerInvoiceImportRoutes(app: Hono, deps: InvoiceImportDeps):
   }
 
   /**
-   * Whether session `id` still takes messages. Every browser principal is one person (#4975 D8),
-   * so a live session is always the caller's.
+   * The 409 for an invoice whose import `holder` is live: its session or its flow run, which the
+   * page opens. The browser user sees every session (#4975 D8), so a session here always has its id.
    */
-  async function live(sessions: SessionManager, id: string, owner: ReturnType<typeof browserUser>): Promise<boolean> {
-    try {
-      const session = await sessions.get(id, owner)
-      return session.archivedAt === null && !ENDED.has(session.status)
-    } catch (err) {
-      // Only "no such session" means gone; any other error is not an answer, so it reaches the route (502).
-      if (err instanceof SessionError && err.code === 'not_found') return false
-      throw err
-    }
-  }
+  const running = (holder: ImportHolder): Answer =>
+    answer(409, {
+      detail: `This invoice is already being imported. Open its ${holder.holder === 'run' ? 'flow run' : 'session'}.`,
+      type: 'import_running',
+      ...holder,
+    })
 
   /** Puts away a session this call made and will not use, so no "Import invoice" session is left in the list. */
   async function putAway(sessions: SessionManager, id: string, owner: ReturnType<typeof browserUser>): Promise<void> {
@@ -143,10 +141,11 @@ export function registerInvoiceImportRoutes(app: Hono, deps: InvoiceImportDeps):
     const cap = mediaType === 'application/pdf' ? PDF_BYTES_MAX : IMAGE_BYTES_MAX
     if (invoice.file.size > cap) return answer(422, { detail: TOO_LARGE })
 
-    const running = invoice.import_run_id
-    if (running !== null && (await live(sessions, running, owner))) {
-      return answer(409, { detail: 'This invoice is already being imported. Open its session.', type: 'import_running', session_id: running })
-    }
+    // Every browser principal is one person (#4975 D8), so a live session is always the caller's.
+    // Only "no such session" or "no such run" means gone; any other failure of a read reaches the route (502).
+    const held = invoice.import_run_id
+    const holder = held === null ? undefined : await liveImportHolder(held, sessions, owner, backend)
+    if (holder) return running(holder)
 
     const file = await backend.GET('/api/v1/filament/invoices/{invoice_id}/file', {
       params: { path: { invoice_id: invoiceId } },
@@ -167,7 +166,7 @@ export function registerInvoiceImportRoutes(app: Hono, deps: InvoiceImportDeps):
 
     const linked = await backend.PATCH('/api/v1/filament/invoices/{invoice_id}', {
       params: { path: { invoice_id: invoiceId } },
-      body: { import_run_id: session.id, if_import_run_id: running },
+      body: { import_run_id: session.id, if_import_run_id: held },
     })
     if (linked.error === undefined) {
       try {
@@ -181,14 +180,15 @@ export function registerInvoiceImportRoutes(app: Hono, deps: InvoiceImportDeps):
 
     await putAway(sessions, session.id, owner)
     if (linked.response.status === 409) {
-      // A rival linked its session first (or the invoice was confirmed meanwhile): theirs stands.
+      // A rival linked its session or its flow run first (or the invoice was confirmed meanwhile): theirs stands.
       const now = await backend.GET('/api/v1/filament/invoices/{invoice_id}', { params: { path: { invoice_id: invoiceId } } })
       const winner = now.data?.import_run_id
       if (now.data?.status === 'confirmed') return answer(409, { detail: 'This invoice is confirmed. There is nothing left to import.', type: 'confirmed' })
       if (winner) {
-        // A closed rival is not handed to the page: it would open a dead session.
-        if (!(await live(sessions, winner, owner))) return answer(502, { detail: 'The import could not start. Try again.', type: 'upstream_error' })
-        return answer(409, { detail: 'This invoice is already being imported. Open its session.', type: 'import_running', session_id: winner })
+        // A closed rival is not handed to the page: it would open a dead session or run.
+        const rival = await liveImportHolder(winner, sessions, owner, backend)
+        if (!rival) return answer(502, { detail: 'The import could not start. Try again.', type: 'upstream_error' })
+        return running(rival)
       }
     }
     console.error(`invoice import: the backend answered HTTP ${linked.response.status} linking session ${session.id} to invoice ${invoiceId}`)

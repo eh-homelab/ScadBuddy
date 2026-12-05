@@ -47,6 +47,7 @@ async def test_wait_for_human_parks_until_answered(flows: Flows) -> None:
     await client.provide_callback_result(waiting.call_id, result={"answer": "ok"})
     run = await flows.finished(run_id)
     assert (run.status, run.result, run.waiting_on) == ("succeeded", "result: 'ok'", [])
+    assert run.result_value == "ok"
 
 
 async def test_an_unanswered_wait_times_out_and_refuses_a_late_answer(flows: Flows) -> None:
@@ -71,6 +72,16 @@ async def test_a_script_error_fails_the_run(flows: Flows) -> None:
     run = await flows.finished(run_id)
     assert run.status == "failed"
     assert (run.result or "").startswith("Script error (") and "ValueError" in (run.result or "")
+    assert run.result_value is None
+
+
+async def test_a_dict_result_is_kept_as_its_value(flows: Flows) -> None:
+    run_id = await flows.start(
+        script("print('result: 1')", "return {'outcome': 'confirmed', 'lines': [1, 2.5, None]}")
+    )
+    run = await flows.finished(run_id)
+    assert run.status == "succeeded"
+    assert run.result_value == {"outcome": "confirmed", "lines": [1, 2.5, None]}
 
 
 async def test_a_long_result_is_stored_cut(flows: Flows) -> None:

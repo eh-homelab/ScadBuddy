@@ -21,12 +21,16 @@ read by `read_token` from the file `TOKEN_FILE_ENV` names, in both processes), t
 bytes as the body (``Content-Length`` required, at most `MAX_MODEL_FILE_BYTES`; the head
 and the whole body within the sandbox's ``REQUEST_DEADLINE``) and the request as JSON in
 `REQUEST_HEADER`: the filename,
-the timeout, the address-space cap and a random ``id`` of 16 to 64 lowercase hex digits, at
-most `MAX_REQUEST_BYTES`, checked by `parse_request`. The answer is 200,
-``application/octet-stream``, with `ID_HEADER` that echoes the id and
+the timeout, the address-space cap, a random ``id`` of 16 to 64 lowercase hex digits and
+an optional ``kind`` (`CheckKind`: ``model``, a customer's file, or ``pdf_text``, an invoice
+PDF's text layer, #8774; a request with no ``kind`` is ``model``, so a request of a worker
+from before #8774 still parses, and the worker sends no ``kind`` for ``model``, so an older
+sandbox still takes its checks), at most `MAX_REQUEST_BYTES`, checked by `parse_request`.
+The answer is 200, ``application/octet-stream``, with `ID_HEADER` that echoes the id and
 `VERDICT_BYTES_HEADER` ``N``: the body's first ``N`` bytes are the verdict's JSON (at most
-`MAX_VERDICT_BYTES`), the rest is the preview PNG (at most `MAX_PREVIEW_BYTES`, empty when
-there is none). The framing is binary: never base64, never bytes inside JSON. Each other
+`MAX_VERDICT_BYTES`, or `MAX_TEXT_VERDICT_BYTES` for ``pdf_text``), the rest is the preview
+PNG (at most `MAX_PREVIEW_BYTES`, empty when there is none, and always empty for
+``pdf_text``). The framing is binary: never base64, never bytes inside JSON. Each other
 status carries a small JSON error (``{"error": …, "detail": …}``) and fails the check: 401
 a missing or wrong token (sent before any byte of the body is read; the connection is then
 closed, so a client still sending may see a reset instead), 400 a bad request, 404 or 405
@@ -41,9 +45,9 @@ NetworkPolicy admits only the worker's pods too, and the worker reads every answ
 untrusted (`_read_answer`):
 status 200, the echoed id, `VERDICT_BYTES_HEADER` an integer within its cap, no
 ``Content-Encoding``, the body counted while it is read and stopped past
-`MAX_ANSWER_BYTES`, the verdict validated (`parse_verdict`) and the preview a PNG with a
-valid ``IHDR`` (`check_png`). Each failed call is counted in `SANDBOX_FAILED` by reason, on
-the worker's ``/metrics``.
+`MAX_ANSWER_BYTES` (`MAX_TEXT_VERDICT_BYTES` for ``pdf_text``), the verdict validated
+(`parse_verdict`) and the preview a PNG with a valid ``IHDR`` (`check_png`). Each failed
+call is counted in `SANDBOX_FAILED` by reason, on the worker's ``/metrics``.
 
 In local mode, what the child wrote is read as untrusted too (`read_output`): opened with
 ``O_NOFOLLOW`` through the descriptor of the scratch folder, so a symlink is refused;
@@ -69,7 +73,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, NoReturn
+from typing import Any, Final, Literal, NoReturn, get_args
 
 import httpx
 from prometheus_client import Counter
@@ -77,6 +81,7 @@ from pydantic import ValidationError
 
 from scadbuddy.intake_worker import confine
 from scadbuddy.intake_worker.child import PREVIEW, UPLOAD, VERDICT
+from scadbuddy.intake_worker.pdf_text import MAX_PDF_PAGES, MAX_TEXT_BYTES, PDF_REFUSALS
 from scadbuddy.intake_worker.wire import MAX_PREVIEW_BYTES, FileFacts
 
 logger = logging.getLogger(__name__)
@@ -85,9 +90,19 @@ logger = logging.getLogger(__name__)
 #: (spec §7.1), and the read keeps its meshes besides.
 CHILD_ADDRESS_SPACE: Final = 4 << 30
 CHILD_TIMEOUT: Final = 300.0
-#: The largest verdict a child may write.
+#: What a check reads (the module docstring): a customer's model file, or an invoice
+#: PDF's text layer (`pdf_text.py`).
+CheckKind = Literal["model", "pdf_text"]
+CHECK_KINDS: Final[tuple[CheckKind, ...]] = get_args(CheckKind)
+#: The largest verdict a ``model`` check's child may write.
 MAX_VERDICT_BYTES: Final = 1 << 20
-#: The largest answer body the worker reads: a verdict and a preview, each at its cap.
+#: The largest ``pdf_text`` verdict: JSON escapes a quote, a backslash, a newline and a tab
+#: to two bytes each (`pdf_text.normalise` drops every other control character, and the
+#: child writes other characters unescaped), so the pages take at most twice
+#: `pdf_text.MAX_TEXT_BYTES`; the rest is room for the keys and ``isolation``.
+MAX_TEXT_VERDICT_BYTES: Final = 2 * MAX_TEXT_BYTES + (64 << 10)
+#: The largest answer body the worker reads for a ``model`` check: a verdict and a
+#: preview, each at its cap. A ``pdf_text`` answer is its verdict alone.
 MAX_ANSWER_BYTES: Final = MAX_VERDICT_BYTES + MAX_PREVIEW_BYTES
 #: The largest request header, and the largest error answer the worker reads.
 MAX_REQUEST_BYTES: Final = 4096
@@ -123,6 +138,7 @@ BUSY_WAIT: float = 60.0
 BUSY_STEP: Final = 1.0
 _ID: Final = re.compile(r"[0-9a-f]{16,64}")
 _REQUEST_KEYS: Final = frozenset({"filename", "timeout", "address_space", "id"})
+_KIND_KEY: Final = "kind"
 _CHUNK: Final = 1 << 20
 
 _DIR_FLAGS: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -164,12 +180,26 @@ class _SandboxFailedError(CheckCrashedError):
         self.reason = reason
 
 
+#: The `SANDBOX_FAILED` reasons where the sandbox ran the check and it failed; at any other
+#: the sandbox was not reached or did not take the check, and a later call may succeed.
+_CHECK_FAILED: Final = frozenset({"crashed", "check-timeout", "bad-answer"})
+
+
+def check_failed(error: CheckCrashedError) -> bool:
+    """Whether the check itself failed (its child crashed, timed out or wrote no verdict, or
+    the answer broke its bounds), not the call to the sandbox (busy, unreachable, a token or
+    a request it refused)."""
+    return not isinstance(error, _SandboxFailedError) or error.reason in _CHECK_FAILED
+
+
 @dataclass(frozen=True)
 class Verdict:
     outcome: str
     reason: str | None = None
     facts: FileFacts | None = None
     preview: bytes | None = None
+    #: A ``pdf_text`` check's ``text`` outcome: each page's text.
+    pages: list[str] | None = None
 
 
 def _kill_group(process: asyncio.subprocess.Process) -> None:
@@ -248,12 +278,16 @@ def check_png(data: bytes) -> None:
 
 
 def check_request(
-    filename: str, timeout: float, address_space: int, request_id: str
+    filename: str,
+    timeout: float,
+    address_space: int,
+    request_id: str,
+    kind: CheckKind = "model",
 ) -> dict[str, Any]:
     """A check's request, its bounds checked: `ValueError` for a name that is empty, too
     long or holds a NUL or a separator, a timeout that is not finite and in
-    (0, `CHILD_TIMEOUT`], an address space not in (0, `CHILD_ADDRESS_SPACE`], or an id that
-    is not 16 to 64 lowercase hex digits."""
+    (0, `CHILD_TIMEOUT`], an address space not in (0, `CHILD_ADDRESS_SPACE`], an id that
+    is not 16 to 64 lowercase hex digits, or a kind not in `CHECK_KINDS`."""
     if not 0 < len(filename) <= MAX_FILENAME or "\x00" in filename or "/" in filename:
         raise ValueError("a check's file name is 1 to 255 characters, no NUL or slash")
     if not (math.isfinite(timeout) and 0 < timeout <= CHILD_TIMEOUT):
@@ -262,11 +296,14 @@ def check_request(
         raise ValueError("a check's address space is in (0, CHILD_ADDRESS_SPACE]")
     if not _ID.fullmatch(request_id):
         raise ValueError("a check's id is 16 to 64 lowercase hex digits")
+    if kind not in CHECK_KINDS:
+        raise ValueError("a check's kind is model or pdf_text")
     return {
         "filename": filename,
         "timeout": timeout,
         "address_space": address_space,
         "id": request_id,
+        _KIND_KEY: kind,
     }
 
 
@@ -292,21 +329,25 @@ def read_token(path: Path) -> str:
 
 def parse_request(header: str) -> dict[str, Any]:
     """`REQUEST_HEADER`'s value read: at most `MAX_REQUEST_BYTES`, a JSON object of exactly
-    the four keys with their types, then `check_request`; `ValueError` otherwise."""
+    the four keys with their types and, optionally, ``kind`` (none is ``model``), then
+    `check_request`; `ValueError` otherwise."""
     if len(header) > MAX_REQUEST_BYTES:
         raise ValueError("a check's request is at most 4 KiB")
     request = json.loads(header)
-    if not isinstance(request, dict) or set(request) != _REQUEST_KEYS:
+    if not isinstance(request, dict) or set(request) - {_KIND_KEY} != _REQUEST_KEYS:
         raise ValueError("a check's request names its filename, timeout, address_space and id")
     filename, timeout = request["filename"], request["timeout"]
     space, request_id = request["address_space"], request["id"]
+    kind = request.get(_KIND_KEY, "model")
     if not isinstance(filename, str) or not isinstance(request_id, str):
         raise ValueError("a check's filename and id are strings")
     if isinstance(timeout, bool) or not isinstance(timeout, int | float):
         raise ValueError("a check's timeout is a number")
     if isinstance(space, bool) or not isinstance(space, int):
         raise ValueError("a check's address space is an integer")
-    return check_request(filename, float(timeout), space, request_id)
+    if kind not in CHECK_KINDS:
+        raise ValueError("a check's kind is model or pdf_text")
+    return check_request(filename, float(timeout), space, request_id, kind)
 
 
 async def run_child(
@@ -319,20 +360,22 @@ async def run_child(
     address_space: int = CHILD_ADDRESS_SPACE,
     cancelled: asyncio.Event | None = None,
     covers: tuple[str, ...] = (),
+    kind: CheckKind = "model",
 ) -> int:
     """The child run in ``box`` (its working directory, holding ``upload.bin``: a path, or
     a descriptor of it, which the launcher inherits and ``fchdir``s to) through its
     launcher, with an empty tmpfs over ``hide`` in its own mount namespace (`confine.py`;
     with ``strict``, a step refused exits 126 with no parse) and over each of ``covers``;
-    its exit code. `CheckCrashedError` past ``timeout``; the group is killed then, on
-    cancellation and when ``cancelled`` is set."""
+    its exit code. The launcher passes ``kind`` on to the child as its third argument.
+    `CheckCrashedError` past ``timeout``; the group is killed then, on cancellation and
+    when ``cancelled`` is set."""
     # -I: the box (its working directory, which holds the customer's file) and the
     # environment never reach its import path.
     parser = [sys.executable, "-I", "-m", "scadbuddy.intake_worker.child"]
     box_fd = box if isinstance(box, int) else None
     argv = confine.command(
         hide,
-        [*parser, filename, str(address_space)],
+        [*parser, filename, str(address_space), kind],
         strict=strict,
         box_fd=box_fd,
         covers=covers,
@@ -373,10 +416,35 @@ async def run_child(
     return process.returncode if process.returncode is not None else -1
 
 
-def parse_verdict(raw: bytes, preview: Callable[[], bytes]) -> Verdict:
-    """The child's verdict, read as untrusted: JSON with ``outcome`` ``ready`` and valid
-    `FileFacts`, or ``refused`` and a reason; a ready one's preview (``preview()``) must be
-    a PNG (`check_png`). `CheckCrashedError` otherwise."""
+def _text_verdict(verdict: dict[str, Any]) -> Verdict:
+    """A ``pdf_text`` verdict, read as untrusted: ``text`` with 1 to `MAX_PDF_PAGES` pages of
+    strings, at most `MAX_TEXT_BYTES` of UTF-8 in all, or ``refused`` with a code of
+    `PDF_REFUSALS`; a lone surrogate (an escape JSON allows) is no text. `CheckCrashedError`
+    otherwise."""
+    outcome = verdict["outcome"]
+    if outcome == "refused" and verdict.get("reason") in PDF_REFUSALS:
+        return Verdict("refused", reason=verdict["reason"])
+    pages = verdict.get("pages")
+    if (
+        outcome == "text"
+        and isinstance(pages, list)
+        and 0 < len(pages) <= MAX_PDF_PAGES
+        and all(isinstance(page, str) for page in pages)
+    ):
+        try:
+            size = sum(len(page.encode("utf-8")) for page in pages)
+        except UnicodeEncodeError:
+            size = MAX_TEXT_BYTES + 1
+        if size <= MAX_TEXT_BYTES:
+            return Verdict("text", pages=pages)
+    raise CheckCrashedError("the check wrote a verdict that is not one")
+
+
+def parse_verdict(raw: bytes, preview: Callable[[], bytes], kind: CheckKind = "model") -> Verdict:
+    """The child's verdict, read as untrusted: for ``model``, JSON with ``outcome``
+    ``ready`` and valid `FileFacts`, or ``refused`` and a reason; a ready one's preview
+    (``preview()``) must be a PNG (`check_png`); for ``pdf_text``, `_text_verdict`.
+    `CheckCrashedError` otherwise."""
     global _isolation_logged
     try:
         verdict = json.loads(raw)
@@ -387,6 +455,8 @@ def parse_verdict(raw: bytes, preview: Callable[[], bytes]) -> Verdict:
     if isolation is not None and not _isolation_logged:
         _isolation_logged = True
         logger.warning("the check runs without its own namespaces: %s", str(isolation)[:200])
+    if kind == "pdf_text":
+        return _text_verdict(verdict)
     try:
         if outcome == "ready":
             facts = FileFacts.model_validate(verdict["facts"])
@@ -401,11 +471,16 @@ def parse_verdict(raw: bytes, preview: Callable[[], bytes]) -> Verdict:
     return Verdict("ready", facts=facts, preview=png)
 
 
-def read_verdict(dir_fd: int, owner: int | None) -> Verdict:
+def verdict_cap(kind: CheckKind) -> int:
+    """The largest verdict a check of ``kind`` may write."""
+    return MAX_TEXT_VERDICT_BYTES if kind == "pdf_text" else MAX_VERDICT_BYTES
+
+
+def read_verdict(dir_fd: int, owner: int | None, kind: CheckKind = "model") -> Verdict:
     """The verdict and the preview the child wrote in the directory ``dir_fd``, read as
-    untrusted (`read_output`), then `parse_verdict`."""
-    raw = read_output(dir_fd, VERDICT, MAX_VERDICT_BYTES, owner)
-    return parse_verdict(raw, lambda: read_output(dir_fd, PREVIEW, MAX_PREVIEW_BYTES, owner))
+    untrusted (`read_output`, the verdict at most `verdict_cap`), then `parse_verdict`."""
+    raw = read_output(dir_fd, VERDICT, verdict_cap(kind), owner)
+    return parse_verdict(raw, lambda: read_output(dir_fd, PREVIEW, MAX_PREVIEW_BYTES, owner), kind)
 
 
 def _fail(reason: str, message: str) -> NoReturn:
@@ -426,7 +501,9 @@ async def _read_capped(response: httpx.Response, cap: int) -> bytes:
     return bytes(data)
 
 
-async def _read_answer(response: httpx.Response, request_id: str) -> Verdict:
+async def _read_answer(
+    response: httpx.Response, request_id: str, kind: CheckKind = "model"
+) -> Verdict:
     """The sandbox's answer, read as untrusted (the module docstring)."""
     if response.status_code != 200:
         error = ""
@@ -441,18 +518,20 @@ async def _read_answer(response: httpx.Response, request_id: str) -> Verdict:
         _fail("bad-answer", "the sandbox's answer is not for this check")
     if response.headers.get("content-encoding", "identity") != "identity":
         _fail("bad-answer", "the sandbox's answer is encoded")
+    cap = verdict_cap(kind)
+    previews = MAX_PREVIEW_BYTES if kind == "model" else 0
     declared = response.headers.get(VERDICT_BYTES_HEADER, "")
-    if not (declared.isascii() and declared.isdigit()) or int(declared) > MAX_VERDICT_BYTES:
+    if not (declared.isascii() and declared.isdigit()) or int(declared) > cap:
         _fail("bad-answer", "the sandbox's verdict length is not an integer within its cap")
     length = int(declared)
-    body = await _read_capped(response, MAX_ANSWER_BYTES)
+    body = await _read_capped(response, cap + previews)
     if len(body) < length:
         _fail("bad-answer", "the sandbox's answer is shorter than its verdict")
     preview = body[length:]
-    if len(preview) > MAX_PREVIEW_BYTES:
+    if len(preview) > previews:
         _fail("bad-answer", "the sandbox's preview is past its cap")
     try:
-        return parse_verdict(body[:length], lambda: preview)
+        return parse_verdict(body[:length], lambda: preview, kind)
     except CheckCrashedError as error:
         _fail("bad-answer", str(error))
 
@@ -471,8 +550,13 @@ async def _call_sandbox(
     file: Path, request: dict[str, Any], sandbox_url: str, token: str
 ) -> Verdict:
     """One ``POST /check``, tried again while the sandbox answers 503 busy or cannot be
-    reached, for at most `BUSY_WAIT`."""
-    header = json.dumps(request, ensure_ascii=True, separators=(",", ":"))
+    reached, for at most `BUSY_WAIT`. A ``model`` request is sent with no ``kind``, so a
+    sandbox from before #8774 takes it."""
+    kind: CheckKind = request[_KIND_KEY]
+    sent = {key: value for key, value in request.items() if key != _KIND_KEY}
+    if kind != "model":
+        sent[_KIND_KEY] = kind
+    header = json.dumps(sent, ensure_ascii=True, separators=(",", ":"))
     timeout = httpx.Timeout(
         connect=10.0, read=request["timeout"] + SANDBOX_GRACE, write=60.0, pool=10.0
     )
@@ -497,7 +581,7 @@ async def _call_sandbox(
                         content=_file_chunks(fd, size),
                         headers=headers,
                     ) as response:
-                        return await _read_answer(response, request["id"])
+                        return await _read_answer(response, request["id"], kind)
                 except _SandboxFailedError as failure:
                     if failure.reason != "busy" or loop.time() >= deadline:
                         raise
@@ -522,10 +606,11 @@ async def run_check(
     address_space: int = CHILD_ADDRESS_SPACE,
     sandbox_url: str | None = None,
     sandbox_token: str | None = None,
+    kind: CheckKind = "model",
 ) -> Verdict:
-    """The child's verdict on ``file`` (``scratch``'s ``upload.bin``); `CheckCrashedError`
-    when it gave none. With ``sandbox_url`` the sandbox runs it, called with
-    ``sandbox_token`` (the module docstring);
+    """The child's verdict on ``file`` (``scratch``'s ``upload.bin``), a check of ``kind``;
+    `CheckCrashedError` when it gave none. With ``sandbox_url`` the sandbox runs it, called
+    with ``sandbox_token`` (the module docstring);
     else this process does, in ``scratch``, with the tmpfs over ``scratch``'s parent (the
     work directory of every check)."""
     if file.parent != scratch or file.name != UPLOAD:
@@ -533,24 +618,29 @@ async def run_check(
     if sandbox_url is not None:
         if not sandbox_token:
             raise ValueError("a call to the sandbox needs its RPC token")
-        request = check_request(filename, timeout, address_space, secrets.token_hex(16))
+        request = check_request(filename, timeout, address_space, secrets.token_hex(16), kind)
         try:
             return await _call_sandbox(file, request, sandbox_url, sandbox_token)
         except _SandboxFailedError as failure:
             SANDBOX_FAILED.labels(reason=failure.reason).inc()
             raise
-    code = await run_child(
-        scratch,
-        filename,
-        hide=str(scratch.parent),
-        strict=False,
-        timeout=timeout,
-        address_space=address_space,
-    )
+    try:
+        code = await run_child(
+            scratch,
+            filename,
+            hide=str(scratch.parent),
+            strict=False,
+            timeout=timeout,
+            address_space=address_space,
+            kind=kind,
+        )
+    except OSError as error:
+        # As the sandbox's 500 spawn-failed, which the worker reads as `crashed`.
+        raise CheckCrashedError(f"the check could not start: {error}") from None
     if code != 0:
         raise CheckCrashedError(f"the check exited with {code}")
     scratch_fd = open_dir(scratch)
     try:
-        return read_verdict(scratch_fd, os.geteuid())
+        return read_verdict(scratch_fd, os.geteuid(), kind)
     finally:
         os.close(scratch_fd)

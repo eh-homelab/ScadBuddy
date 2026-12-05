@@ -1,0 +1,91 @@
+                                                                                                    INVOICE
+
+
+INVOICE TO                                                                                                Bambu Lab US
+                                                                                                       BAMBULAB USA INC
+REDACTED NAME
+                                                                                                 1 EXAMPLE PARK DRIVE,
++15550000000
+                                                                                                          EXAMPLE, TX 00000
+redacted@example.com
+                                                                                                        us.store.bambulab.com
+REDACTED ADDRESS,Example City,Example State,00000,United States
+
+
+SHIPPING ADDRESS                                                                      Invoice Number: BBLUS0000FIXTURE1
+                                                                                       Order Number: us000000000000000001
+REDACTED NAME
+                                                                                                    Invoice Date: 2026-11-02
++15550000000
+                                                                                                   Delivery Date: 2026-11-02
+redacted@example.com
+                                                                                                   Payment Date: 2026-11-01
+REDACTED ADDRESS,Example City,Example State,00000,United States
+                                                                                                              #CHECKOUT
+
+
+                                                                        Product                         Tax           Items
+            Items                               Qty   Price(excl.tax)                      Tax
+                                                                        discount                     amount        SubTotal
+
+
+            PLA Metal
+            SKU: A02-B2-1.75-1000-SPL                                                    SAMPLE
+            Variant: Cobalt Blue Metallic        1            $23.99       $8.40   COUNTY(0.5%)        $1.01         $15.59
+            (13600) / Filament with spool / 1                                      STATE(6%)
+            kg
+
+
+            PLA Basic
+            SKU: A00-W1-1.75-1000-                                                       SAMPLE
+            SPLFREE                              2            $13.99      $9.79    COUNTY(0.5%)        $1.18         $18.19
+            Variant: Jade White (10100) /                                          STATE(6%)
+            Refill / 1kg
+
+
+            PLA Silk+
+                                                                                         SAMPLE
+            SKU: A06-R0-1.75-1000-SPL
+                                                 1            $17.99       $6.30   COUNTY(0.5%)        $0.76         $11.69
+            Variant: Candy Red (13205) /
+                                                                                   STATE(6%)
+            Filament with spool / 1 kg
+                                                             Product                     Tax      Items
+Items                                Qty   Price(excl.tax)                      Tax
+                                                             discount                 amount   SubTotal
+
+
+PLA Silk+
+SKU: A06-Y1-1.75-1000-                                                        SAMPLE
+SPLFREE                               1            $14.99       $5.25   COUNTY(0.5%)   $0.63      $9.74
+Variant: Gold (13405) / Refill / 1                                      STATE(6%)
+kg
+
+
+PLA Basic
+                                                                              SAMPLE
+SKU: A00-B1-1.75-1000-SPLFREE
+                                      3            $13.99                COUNTY(0.5%)   $2.73     $41.97
+Variant: Blue Grey (10602) /
+                                                                        STATE(6%)
+Refill / 1kg
+
+
+ Gift
+PETG Matte
+SKU: G03-G01-1.75-1000-SPL            1            $15.99     $15.99                   $0.00      $0.00
+Variant: Avocado Green(35501) /
+Filament with spool / 1kg
+                               Items Subtotal                           $97.18
+
+                               Shipping                                  $0.00
+
+                               Grand total                             $103.49
+
+                               Total exclude tax                        $97.18
+
+                                                   SAMPLE COUNTY(0.5%)
+                               Tax                 $0.49                 $6.31
+Thank you for your purchase!                       STATE(6%) $5.82
+
+                               Net payment                             $103.49

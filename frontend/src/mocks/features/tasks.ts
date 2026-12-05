@@ -110,7 +110,7 @@ export function reset(): void {
   seen.clear()
 }
 
-/** Called with each task an answer ends: its run moves on. */
+/** Called with each task an answer ends, its answer in it: its run moves on. */
 export function onTaskAnswered(listener: (task: Task) => void): void {
   listeners.add(listener)
 }
@@ -241,7 +241,8 @@ export const handlers = [
     if (problems.length > 0) return problem(422, 'The answer does not fit the question.', { type: INVALID, problems })
     if (key) seen.add(key)
     setTask(id, { state: 'answered', answer: body.answer, answered_by: 'browser' })
-    for (const listener of listeners) listener(found)
-    return HttpResponse.json(tasks.find((task) => task.id === id))
+    const answered = tasks.find((task) => task.id === id)!
+    for (const listener of listeners) listener(answered)
+    return HttpResponse.json(answered)
   }),
 ]

@@ -865,6 +865,8 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'invoice_confirm',
   'invoice_amend',
   'invoice_line_links_set',
+  // #8774: an import claim writes the invoice's `import_run_id` only.
+  'invoice_import_claim',
   'shopping_add',
   'shopping_update',
   'shopping_remove',

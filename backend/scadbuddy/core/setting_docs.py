@@ -357,6 +357,11 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "On, the API registers the built-in order-fulfilment flow at start when it has no"
             " version, or updates an unedited older built-in version.",
         ),
+        "invoice_import_flow": SettingDoc(
+            "Register the built-in invoice-import flow",
+            "On, the API registers the built-in invoice-import flow at start when it has no"
+            " version, or updates an unedited older built-in version.",
+        ),
         "storefront_warm_prices": SettingDoc(
             "Warm storefront prices",
             "On, publish slices the price of a listing's default choices (a design's are"

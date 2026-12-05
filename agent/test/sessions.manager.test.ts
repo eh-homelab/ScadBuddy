@@ -876,6 +876,19 @@ describe.skipIf((!TEST_DATABASE_URL) || AGENT_SESSIONS_SKIP !== '')(
         expect((await m.get(session.id, browser)).owner).toEqual(agentA)
       })
 
+      // #8774 Ruling T6-1: an invoice import's holder is judged for a caller that may not see it.
+      it('tells any caller whether a session is missing, ended or live, and nothing more', async () => {
+        const paths = await tempPaths()
+        const m = manager({ sql: db.sql, paths, run: scriptedRunner(() => ({ reply: 'ok' })).runner })
+        const { session } = await m.start(agentA, { origin: 'mcp' })
+        await expect(m.get(session.id, agentB)).rejects.toMatchObject({ code: 'not_found' })
+        expect(await m.liveness(session.id)).toBe('live')
+        await m.edits.update(session.id, agentA, { archived: true })
+        expect(await m.liveness(session.id)).toBe('ended')
+        expect(await m.liveness('0e5a3c1e-1111-4222-8333-944455550000')).toBe('missing')
+        expect(await m.liveness('not-a-session')).toBe('missing')
+      })
+
       it('lists what each principal may see: the browser everything, an agent its own', async () => {
         const paths = await tempPaths()
         const m = manager({ sql: db.sql, paths, run: scriptedRunner(() => ({ reply: 'ok' })).runner })

@@ -140,6 +140,11 @@ class Run(BaseModel):
     steps: list[FlowStep] = []
     #: The script's outcome: ``result: <repr>`` or ``Script error (…)``.
     result: str | None = None
+    #: The value a succeeded script ended with, when it encodes as JSON within
+    #: `flow_models.RESULT_VALUE_MAX` (#8774 ruling T8-1); None otherwise. A page reads
+    #: this, never `result`'s text. A list of runs (`GET /workflow-runs`) answers it as
+    #: None; a run's own read (`GET /workflow-runs/{id}`) holds it.
+    result_value: Any | None = None
     result_truncated: bool = False
     #: Seconds an outward call of this run waits for a decision; 0 is never.
     approval_timeout_s: int = 0

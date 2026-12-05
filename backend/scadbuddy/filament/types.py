@@ -63,6 +63,8 @@ _Ids = list[int]
 _ADDED_SORT = 1000
 #: The fields of a type create that name a catalog row instead of giving its id.
 _NAMES = frozenset({"brand_name", "material_name", "subtype_name"})
+#: What a type create takes and stores nothing of (`models.py` `SpoolTypeCreate`).
+_NOT_STORED = frozenset({"bambu_fila_id"})
 
 #: The fields whose change makes a save look up the type's price book row again.
 _PRICED = frozenset({"cost_per_kg", "material_id", "subtype_id", "brand_id", "rgba"})
@@ -288,7 +290,7 @@ class SpoolTypeStore:
         includes archived rows), as the Bambuddy pull and the CSV import do."""
         if body.properties is not None:
             raise ValueError("create_on writes no properties")
-        data = body.model_dump(exclude={"properties", *_NAMES})
+        data = body.model_dump(exclude={"properties", *_NAMES, *_NOT_STORED})
         if body.material_name is not None:
             data["material_id"] = resolve_or_add(
                 conn, "materials", body.material_name, sort_order=_ADDED_SORT
@@ -404,10 +406,46 @@ class SpoolTypeStore:
         """The type's presets, replaced by ``rows``; ``None`` for no such type. A change
         writes one ``edited`` event (``changes.presets``), as ``actor``, on each
         unarchived spool of the type that does not set every changed key itself."""
+        if self._replace_presets(type_id, rows, actor=actor, only_if_none=False) is None:
+            return None
+        return self.presets(type_id)
+
+    def set_presets_if_none(self, type_id: UUID, rows: _Presets, *, actor: str) -> bool | None:
+        """`set_presets` only while the type has no presets, checked under the type's row
+        lock in the write's own transaction, so presets that a person or a profile fetch
+        saves first stay. ``True`` when it wrote, or when the type's presets are ``rows``
+        already (a try again of the same write, which writes nothing); ``False`` when the
+        type has other presets; ``None`` for no such type."""
+        return self._replace_presets(type_id, rows, actor=actor, only_if_none=True)
+
+    def _replace_presets(
+        self, type_id: UUID, rows: _Presets, *, actor: str, only_if_none: bool
+    ) -> bool | None:
+        """The presets write of `set_presets` and `set_presets_if_none`: one transaction
+        under the type's row lock. ``None`` for no such type; ``False`` when
+        ``only_if_none`` and the type has presets other than ``rows``; else ``True``."""
         try:
             with self._orders.transaction() as conn:
                 if self._row(conn, type_id, lock=True) is None:
                     return None
+                if only_if_none:
+                    held = conn.execute(
+                        "SELECT printer_model, nozzle_diameter, slicer_filament,"
+                        " slicer_filament_name FROM filament_spool_type_presets"
+                        " WHERE type_id = %s",
+                        (type_id,),
+                    ).fetchall()
+                    if held:
+                        wanted = {
+                            (
+                                row.printer_model,
+                                row.nozzle_diameter,
+                                row.slicer_filament,
+                                row.slicer_filament_name,
+                            )
+                            for row in rows
+                        }
+                        return {tuple(h.values()) for h in held} == wanted
                 with list_edit(conn, type_id, "presets", actor):
                     conn.execute(
                         "DELETE FROM filament_spool_type_presets WHERE type_id = %s", (type_id,)
@@ -431,7 +469,7 @@ class SpoolTypeStore:
             if not names_preset(error):
                 raise
             raise PresetUnknownError() from None
-        return self.presets(type_id)
+        return True
 
     def set_k_values(self, type_id: UUID, rows: _KValues, *, actor: str) -> _KValues | None:
         """The type's pressure-advance values, replaced by ``rows``; ``None`` for no such

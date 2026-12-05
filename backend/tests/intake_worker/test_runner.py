@@ -27,6 +27,7 @@ from scadbuddy.intake_worker.child import PREVIEW, UPLOAD, VERDICT
 from scadbuddy.intake_worker.runner import CheckCrashedError, run_check
 from scadbuddy.intake_worker.wire import MAX_PREVIEW_BYTES
 from tests.intake_worker.test_check import box_stl
+from tests.intake_worker.test_pdf_text import pdf_with
 
 OWN = os.geteuid()
 
@@ -577,6 +578,44 @@ def test_the_launcher_refuses_root_with_strict(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(SystemExit) as stopped:
         confine.main(["--strict", "/nowhere", "--", "/bin/true"])
     assert stopped.value.code == 126
+
+
+@pytest.mark.parametrize("reason", runner.SANDBOX_FAILURE_REASONS)
+def test_check_failed_is_true_only_where_the_check_itself_failed(reason: str) -> None:
+    """The check ran and failed (crashed, past its timeout, a bad answer), or the call did
+    not reach it (a later call may succeed); a local child's failure is the check's."""
+    failed = runner._SandboxFailedError(reason, "x")
+    assert runner.check_failed(failed) is (reason in {"crashed", "check-timeout", "bad-answer"})
+    assert runner.check_failed(CheckCrashedError("the check timed out"))
+
+
+def test_a_child_that_cannot_start_fails_the_check_as_the_sandboxs_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sandbox answers a launcher that does not start with a 500, which the worker
+    reads as `crashed` (`check_failed`); the local path fails the check alike, not with
+    the `OSError`, so both end the same (the final review's Task 1 follow-up)."""
+
+    async def cannot_start(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("no launcher")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", cannot_start)
+    job = _job(tmp_path, box_stl())
+    with pytest.raises(CheckCrashedError) as crashed:
+        asyncio.run(run_check(job / UPLOAD, "box.stl", job))
+    assert runner.check_failed(crashed.value)
+
+
+@needs_confinement
+def test_a_confined_child_reads_a_pdfs_text_layer(tmp_path: Path) -> None:
+    """Final review I4: PDFium loads a native library in the confined child, under the
+    address-space cap (and, in CI's confinement step, the pod's seccomp file), and the
+    verdict says it ran isolated."""
+    job = _job(tmp_path, pdf_with(tmp_path, ["INVOICE TEST\nNo real data"]).read_bytes())
+    verdict = asyncio.run(run_check(job / UPLOAD, "invoice.pdf", job, kind="pdf_text"))
+    assert verdict.outcome == "text", verdict.reason
+    assert verdict.pages is not None and "INVOICE TEST" in verdict.pages[0]
+    assert json.loads((job / VERDICT).read_text())["isolation"] is None
 
 
 def test_the_childs_verdict_says_whether_it_was_isolated(tmp_path: Path) -> None:

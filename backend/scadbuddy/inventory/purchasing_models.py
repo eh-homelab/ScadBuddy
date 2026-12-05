@@ -148,6 +148,9 @@ class InventoryInvoiceLine(BaseModel):
     position: int
     description: str
     sku: str | None
+    #: The variant of a Bambu Lab filament SKU (``A06-R0`` in ``A06-R0-1.75-1000-SPL``),
+    #: else null: Go's `invoiceparse.VariantID` (#8774).
+    variant_id: str | None
     quantity: int
     unit_price: Decimal
     line_subtotal: Decimal

@@ -541,7 +541,7 @@ H2C_PRINTERS = [f"Bambu Lab H2C {size} nozzle" for size in ("0.2", "0.4", "0.6",
 
 @pytest.mark.requires_slicer_profiles
 def test_a_trays_filament_id_names_one_preset_per_h2c_printer() -> None:
-    """``_by_filament_id`` breaks a tie by list order, so it is right only while no
+    """``by_filament_id`` breaks a tie by list order, so it is right only while no
     ``filament_id`` names two presets that fit one H2C printer and nozzle (measured on
     v02.08.02.61: none does). A Bambu Studio bump that adds one fails here."""
     catalogue = native_catalogue(Profiles(SLICER_PROFILES_DIR))

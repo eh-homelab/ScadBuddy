@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
 // The spool type an invoice line proposes (#9006 K3, plan Task 7): filament/types.py
@@ -60,6 +62,23 @@ type spoolTypeIn struct {
 	TdfpID           *json.Number    `json:"tdfp_id"`
 	Note             *string         `json:"note"`
 	Properties       json.RawMessage `json:"properties"`
+	BambuFilaID      json.RawMessage `json:"bambu_fila_id"`
+}
+
+// bambuFilaID is models.py BambuFilaId: a Bambu filament id, such as GFA00.
+var bambuFilaID = regexp.MustCompile(`^GF[0-9A-Z]{2,6}$`)
+
+// filaIDIn checks a proposed type's bambu_fila_id. The presets step reads it from the
+// invoice line after the confirm (filament/fila_presets.py); the type stores nothing of it.
+func filaIDIn(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var v string
+	if json.Unmarshal(raw, &v) != nil || !bambuFilaID.MatchString(v) {
+		return spoolTypeRefused("bambu_fila_id is a Bambu filament id, such as GFA00")
+	}
+	return nil
 }
 
 // rgbaText is colour.py normalise_rgba's pattern.
@@ -217,7 +236,7 @@ func resolveOrAdd(ctx context.Context, tx pgx.Tx, kind, name string, material *s
 
 // CreateSpoolType is types.py create_on for a proposed spool type body (models.py
 // SpoolTypeCreate), with its filament item. It answers the type's id, which is its item's
-// id. The type names the price book row of its identity, else none (linkBook); it writes
+// id. The body's properties go on the item (typeItemProperties). The type names the price book row of its identity, else none (linkBook); it writes
 // no price book row: the price book import prices the type (orders/spool_import.py). A
 // body that SpoolTypeCreate refuses, a duplicate type or a catalog row that does not exist
 // is refused, 409 spool_type_refused.
@@ -229,8 +248,14 @@ func (Stock) CreateSpoolType(ctx context.Context, tx pgx.Tx, body json.RawMessag
 	if err := dec.Decode(&in); err != nil {
 		return "", spoolTypeRefused("the proposed spool type is not a spool type: %v", err)
 	}
+	var props wire.PropertyPatch
 	if len(in.Properties) > 0 && string(in.Properties) != "null" {
-		return "", spoolTypeRefused("a proposed spool type takes no properties")
+		if json.Unmarshal(in.Properties, &props) != nil {
+			return "", spoolTypeRefused("properties is an object")
+		}
+	}
+	if err := filaIDIn(in.BambuFilaID); err != nil {
+		return "", err
 	}
 	code, err := catalogName("code", in.Code)
 	if err != nil {
@@ -375,10 +400,45 @@ func (Stock) CreateSpoolType(ctx context.Context, tx pgx.Tx, body json.RawMessag
 		WHERE t.id = $1::uuid`, typeID, string(by)); err != nil {
 		return "", err
 	}
+	if err := typeItemProperties(ctx, tx, typeID, props, by); err != nil {
+		return "", err
+	}
 	if err := linkBook(ctx, tx, typeID); err != nil {
 		return "", err
 	}
 	return typeID, nil
+}
+
+// typeItemProperties writes a proposed type's properties on its item (the entity
+// item:<id>), against the item's kind's merged schema, as an item save writes them
+// (ApplyProperties). The invoice candidates match a line's colour_code against the item's
+// colour_code property (candidates.go), so a type made from an invoice line carries it.
+func typeItemProperties(ctx context.Context, tx pgx.Tx, typeID string, props wire.PropertyPatch, by Actor) error {
+	if len(props) == 0 {
+		return nil
+	}
+	set, err := loadKinds(ctx, tx)
+	if err != nil {
+		return err
+	}
+	var kind string
+	if err := tx.QueryRow(ctx, `SELECT kind_id FROM items WHERE id = $1::uuid`, typeID).Scan(&kind); err != nil {
+		return err
+	}
+	schema, _ := mergedSchema(set.chain(kind))
+	return ApplyProperties(ctx, tx, typeID, schema, props, by)
+}
+
+// SpoolTypeKind is the id of the live item kind whose own special type is filament_spool:
+// the kind a proposed spool type's item is of (a built-in one first). "" when there is none.
+func SpoolTypeKind(ctx context.Context, q Querier) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `SELECT id FROM item_kinds WHERE special_type = $1 AND archived_at IS NULL
+		ORDER BY builtin DESC, id LIMIT 1`, filamentSpecial).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 // linkBook is types.py _link_book with changed true: the type's filament_id becomes the id

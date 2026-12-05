@@ -20,8 +20,11 @@ type Invoice = {
   file: { name: string; media_type: string; size: number } | null
 }
 
-/** The backend as the route reads and writes it: the invoice, its file, and the conditional PATCH. */
-function fakeBackend(over: Partial<Invoice> = {}, file: Buffer = PDF) {
+/**
+ * The backend as the route reads and writes it: the invoice, its file, the conditional PATCH,
+ * and the flow runs by id (`runs`, each its status; any other id is 404).
+ */
+function fakeBackend(over: Partial<Invoice> = {}, file: Buffer = PDF, runs: Record<string, string> = {}) {
   const invoice: Invoice = {
     status: 'draft',
     number: 'INV-77',
@@ -56,6 +59,11 @@ function fakeBackend(over: Partial<Invoice> = {}, file: Buffer = PDF) {
       invoice.import_run_id = body.import_run_id ?? null
       return Response.json({ id: INVOICE, ...invoice, lines: [] })
     }
+    const run = /^\/api\/v1\/workflow-runs\/([^/]+)$/.exec(path)?.[1]
+    if (run !== undefined && request.method === 'GET') {
+      const status = runs[run]
+      return status === undefined ? Response.json({ detail: 'No such flow run.' }, { status: 404 }) : Response.json({ id: run, status })
+    }
     return Response.json({ detail: `unexpected ${request.method} ${path}` }, { status: 500 })
   })
   return { backend, invoice, patches, authors, patchRefusal, beforePatch }
@@ -79,6 +87,12 @@ function fakeSessions() {
       const row = rows.get(id)
       if (!row) throw new SessionError('not_found', `no session ${id}`)
       return { id, ...row }
+    },
+    async liveness(id: string) {
+      if (getFails.error) throw getFails.error
+      const row = rows.get(id)
+      if (!row) return 'missing'
+      return row.archivedAt !== null || row.status === 'done' || row.status === 'failed' ? 'ended' : 'live'
     },
     async start(_owner: unknown, options: Started) {
       started.push(options)
@@ -292,6 +306,43 @@ describe('starting an invoice import (#6267)', () => {
       expect(started, id).toHaveLength(1)
       expect(b.patches, id).toEqual([{ import_run_id: 's-1', if_import_run_id: id }])
     }
+  })
+
+  // #8774 Task 6: the invoice-import flow claims `import_run_id` with its run id; a live run is an import.
+  it('the import route counts a live flow run', async () => {
+    const RUN = 'ab7a0000-0000-4000-8000-000000009201'
+    for (const status of ['starting', 'running', 'waiting']) {
+      const b = fakeBackend({ import_run_id: RUN }, PDF, { [RUN]: status })
+      const { hono, started } = app(b.backend)
+      const res = await post(hono)
+      expect(res.status, status).toBe(409)
+      const body = await res.json()
+      expect(body, status).toMatchObject({ type: 'import_running', holder: 'run', run_id: RUN })
+      expect(body, status).not.toHaveProperty('session_id')
+      expect(started, status).toEqual([])
+      expect(b.patches, status).toEqual([])
+    }
+    // An ended run is replaced, as a dead session is.
+    for (const status of ['succeeded', 'failed', 'terminated']) {
+      const b = fakeBackend({ import_run_id: RUN }, PDF, { [RUN]: status })
+      const { hono, started } = app(b.backend)
+      const res = await post(hono)
+      expect(res.status, status).toBe(200)
+      expect(started, status).toHaveLength(1)
+      expect(b.patches, status).toEqual([{ import_run_id: 's-1', if_import_run_id: RUN }])
+    }
+    // A run that wins the race is named by its run id.
+    const b = fakeBackend({}, PDF, { [RUN]: 'running' })
+    b.beforePatch.run = () => {
+      b.invoice.import_run_id = RUN
+    }
+    const { hono, archived } = app(b.backend)
+    const res = await post(hono)
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body).toMatchObject({ type: 'import_running', holder: 'run', run_id: RUN })
+    expect(body).not.toHaveProperty('session_id')
+    expect(archived).toEqual(['s-1'])
   })
 
   it('starts one session for two near-simultaneous calls', async () => {

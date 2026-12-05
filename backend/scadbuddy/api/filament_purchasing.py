@@ -42,6 +42,7 @@ from scadbuddy.filament import purchasing_models as pm
 from scadbuddy.filament import purchasing_projection as proj
 from scadbuddy.filament.colour_codes import ColourCode, ColourTableMissingError, colour_codes
 from scadbuddy.filament.component import FilamentDep
+from scadbuddy.filament.fila_presets import start_fila_presets
 from scadbuddy.filament.profile_fetch import start_profile_fetches
 from scadbuddy.inventory.component import InventoryComponent, InventoryDep
 from scadbuddy.inventory.confirm_fetches import not_fetched_since
@@ -737,7 +738,9 @@ async def confirm_with_go(
 ) -> Done | JSONResponse:
     """Go's `inventory.InvoiceConfirm` (or, by ``name``, `inventory.InvoiceAmend` with its
     ``body``, which confirms the lines it adds), then a profile fetch for each spool type it
-    made, after Go's commit (a fetch that cannot start never fails the confirm, Decision 12).
+    made, after Go's commit (a fetch that cannot start never fails the confirm, Decision 12),
+    then the presets of its new Bambu types (`filament/fila_presets.py`, which never fails
+    the confirm either).
     A refusal of one line's step is a 409, as every confirm refusal is, keeping Go's code."""
     try:
         done = await _go(
@@ -756,7 +759,7 @@ async def confirm_with_go(
             refused.title = "Conflict"
         raise
     if isinstance(done, Done):
-        made = InvoiceConfirmed.model_validate(done.body).new_type_ids
+        made = new = InvoiceConfirmed.model_validate(done.body).new_type_ids
         if idempotency_key is not None:
             # A repeat of the key answers the stored confirm again: skip the types whose
             # fetch started since that confirm began. A failed read starts them all.
@@ -766,6 +769,9 @@ async def confirm_with_go(
             except Exception:
                 logger.warning("could not read the fetches of confirm %s", key, exc_info=True)
         await start_profile_fetches(state, made, actor=actor(caller))
+        # Then the new Bambu types' presets, on the library worker (#8774, Ruling C1).
+        # Its run skips a type that has presets, so a repeat starts it for every type.
+        await start_fila_presets(state, invoice_id, new, actor=actor(caller))
     return done
 
 
@@ -788,7 +794,9 @@ async def confirm_with_go(
         "line that cannot be confirmed (the message names the line). After the commit it "
         "starts a 3DFP preset fetch for each new type that has a `tdfp_id` (`POST "
         "/filament/types/{type_id}/profile-fetch`); a fetch that cannot start never "
-        "fails the confirm." + CONFIRM_BODY
+        "fails the confirm. Then each new type whose proposed type has a `bambu_fila_id` "
+        "and no presets gets the image's Bambu presets of that id, in the background; "
+        "that step never fails the confirm either." + CONFIRM_BODY
     ),
     responses=write_codes((404, "`invoice_not_found`"), CONFIRM_REFUSALS),
 )

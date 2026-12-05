@@ -355,7 +355,11 @@ opens every one and seals it again byte for byte).
   PDF document block, built in `src/sessions/images.ts` `userPrompt`; the tools
   it names are the purchasing tools of `src/tools/purchasing.ts`, `filament_bambu_colour` in
   `src/tools/filamentPurchasing.ts`, and `filament_catalog_list`, `filament_tdfp_search` and
-  `filament_tdfp_create` in `src/tools/filament.ts`). A
+  `filament_tdfp_create` in `src/tools/filament.ts`). The built-in `invoice-import` flow (#8774,
+  `backend/scadbuddy/inventory/invoice_import_flow.py`) uses two more tools of
+  `src/tools/purchasing.ts`: `invoice_proposal` (`read`: what the PDF says, nothing written) and
+  `invoice_import_claim` (`write`, in a flow run only: it claims `import_run_id` for the
+  calling run, and `src/purchasing/importHolder.ts` judges a holder). A
   dependency only that group needs is declared in its own file, by augmenting `AppDeps`
   (#508); one several groups share (`sessions`, `upgradeWebSocket`) stays in `app.ts`.
   A route module imports only types from `app.ts` (`routes/index.ts` loads them while
