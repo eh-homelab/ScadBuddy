@@ -390,9 +390,22 @@ def test_a_filament_archived_after_its_slice_has_no_price_and_is_not_warmed_agai
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#9436: the default's ``done`` row stands at today's key, but its filament left the
-    book: the instant read answers ``none``, and no sweep starts a run for it."""
-    listing = publish(client, create(client, listing_body(template, dense_red))["id"])
+    book: the instant read answers ``none``, and no sweep starts a run for it. A second
+    book row of the colour (another brand, after ``dense_red`` in the listing) keeps the
+    listing available with the same default variant: with ``dense_red`` its only colour,
+    the archive leaves no printable material, and the read refuses 409
+    ``listing_unavailable``."""
+    twin = client.post(
+        f"{BOOK}/filaments",
+        json={"material": "PLA", "brand": "Twin", "colour": "#FF0000", "cost_per_kg": "20"},
+    )
+    assert twin.status_code == 201, twin.text
+    body = listing_body(template, dense_red, colours=[dense_red, twin.json()["id"]])
+    listing = publish(client, create(client, body)["id"])
     firm(crud, listing, {})
+    assert rows(crud, "SELECT slot_filaments FROM storefront_slice_prices") == [
+        {"slot_filaments": [dense_red]}
+    ]
     archived = client.post(f"{BOOK}/filaments/{dense_red}/archive")
     assert archived.status_code == 200, archived.text
     assert instant(crud, listing, {})["source"] == "none"
