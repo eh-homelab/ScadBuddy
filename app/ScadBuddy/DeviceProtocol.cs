@@ -387,6 +387,23 @@ public static partial class DeviceProtocol
 	/// <summary>What the phone says when a stream read did not reach ScadBuddy.</summary>
 	public const string StreamNotSent = "Not sent: tap it again";
 
+	/// <summary>What the phone says when ScadBuddy refused a stream read with a 4xx, which a new tap may not change.</summary>
+	public const string StreamRefused = "Not sent: ScadBuddy refused this read. Tap it again, or go on with the next tag";
+
+	/// <summary>
+	/// How a stream call ends (plan Rulings T6-1, T6-5). The person's Cancel ends it
+	/// <c>cancelled</c>. Done, or any end after a <c>call-read</c> post went out
+	/// (<paramref name="posted"/>, answered or not), ends it done, and core keeps its own count of
+	/// the reads (T1-3). With no post: core's end is <c>ended</c>, tags tapped but none sent is
+	/// <c>not_sent</c>, and no tap is <c>no_tag</c>.
+	/// </summary>
+	public static JsonObject StreamEnd(bool cancelledByPerson, bool done, bool posted, bool tapped, bool ended, int reads) =>
+		cancelledByPerson ? Failed("cancelled: the person stopped the read on the phone")
+		: done || posted ? StreamResult(reads)
+		: ended ? Failed(CallStopped(false, true))
+		: tapped ? Failed("not_sent: tags were tapped, but no read reached ScadBuddy before the deadline")
+		: Failed("no_tag: no tag was tapped before the deadline");
+
 	/// <summary>
 	/// An nfc.read's args (#8778): <c>{}</c> is one read; <c>{stream: true, title?}</c> reads tag after
 	/// tag until the person presses Done, with a title of 1 to 80 characters and no control

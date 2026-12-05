@@ -83,6 +83,9 @@ static class DeviceMethods
 		var asks = new StreamAsks();
 		var answers = new List<Task>();
 		var reads = 0;
+		// Whether a call-read post went out, and whether a tag was read at all (DeviceProtocol.StreamEnd).
+		var posted = false;
+		var tapped = false;
 		// Done stops the wait for a tap. Both sources are declared before the screen, so they are
 		// disposed only after the screen and its buttons are gone.
 		using var pressed = new CancellationTokenSource();
@@ -104,8 +107,9 @@ static class DeviceMethods
 				var (status, _) = await call.Post(DeviceProtocol.CallAnswerPath(call.Request.Call), DeviceProtocol.AnswerBody(ask.ReadId, ask.Id, option));
 				// Core ended the call (409), or the pairing (401): nothing more to show.
 				if (status is 401 or 409) return;
-				// Taken, or refused for good (a read that is not this call's): the next choice shows.
-				if (status < 500)
+				// Taken (core answers 204), or refused for good (a read that is not this call's): the
+				// next choice shows. Another 2xx is not core's answer (a proxy's page), as a 5xx is not.
+				if (status is 204 or (>= 400 and < 500))
 				{
 					if (asks.Answered() is { } next) Show(next);
 					return;
@@ -139,6 +143,7 @@ static class DeviceMethods
 					screen.Say(DeviceProtocol.StreamAlreadyRead);
 					continue;
 				}
+				tapped = true;
 				progress.LostError = null;
 				var reading = await Task.Run(() => NfcBridge.ReadTag(tag, progress));
 				if (progress.LostError is not null)
@@ -147,20 +152,26 @@ static class DeviceMethods
 					seen.Forget(uid);
 					continue;
 				}
-				screen.Say("Sending the read.");
+				// After Done, the screen keeps saying the read ends.
+				if (!pressed.IsCancellationRequested) screen.Say("Sending the read.");
 				StreamReply? reply = null;
+				var refused = false;
 				try
 				{
 					var (key, readUid, tech, missing) = await SendDump(call, tag, reading);
+					// From here core may keep the read, answered or not: the end is core's count (T6-1).
+					posted = true;
 					var (status, body) = await call.Post(DeviceProtocol.CallReadPath(call.Request.Call), DeviceProtocol.StreamRead(key, readUid, tech, missing));
 					// The status and the counts only: never the dump's blocks.
 					Android.Util.Log.Info("ScadBuddyNfc", $"stream read {readUid} status={status} missing={missing.Count}");
 					if (status is >= 200 and < 300) reply = DeviceProtocol.ReplyOf(ParseOrNull(body));
+					refused = status is >= 400 and < 500;
 					// A partial read went up: the next tap of the tag reads the rest and sends again.
 					if (missing.Count > 0) seen.Forget(uid);
 				}
 				catch (Exception error) when (!call.Token.IsCancellationRequested)
 				{
+					refused = error is UploadFailed { Status: >= 400 and < 500 };
 					Android.Util.Log.Info("ScadBuddyNfc", $"stream read {uid} not sent: {error.GetType().Name}");
 				}
 				catch (Exception)
@@ -170,16 +181,17 @@ static class DeviceMethods
 				}
 				if (reply is null)
 				{
-					// A 502 (core kept the read but not its meaning), another refusal, a page that is
-					// not core's answer, or no answer: the next tap of the tag sends it again, and core
-					// answers a read it already has as that read (plan Ruling T1-4).
+					// A 502 (core kept the read but not its meaning), a refusal, a page that is not
+					// core's answer, or no answer: the next tap of the tag sends it again, and core
+					// answers a read it already has as that read (plan Ruling T1-4). A 4xx says so, as
+					// a new tap may not change it.
 					seen.Forget(uid);
-					if (!call.Token.IsCancellationRequested) screen.Say(DeviceProtocol.StreamNotSent);
+					if (!call.Token.IsCancellationRequested) screen.Say(refused ? DeviceProtocol.StreamRefused : DeviceProtocol.StreamNotSent);
 					continue;
 				}
 				reads++;
 				screen.Tally(reply.Say, reply.Detail);
-				screen.Say("Tap the next tag.");
+				if (!pressed.IsCancellationRequested) screen.Say("Tap the next tag.");
 				if (reply.Ask is { } ask && asks.Offer(ask)) Show(ask);
 			}
 			// A choice pressed just before Done reaches core before the call ends.
@@ -187,11 +199,7 @@ static class DeviceMethods
 			lock (answers) pending = answers.ToArray();
 			try { await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(10)); }
 			catch (Exception) { }
-			if (call.CancelledByPerson) return DeviceProtocol.Failed("cancelled: the person stopped the read on the phone");
-			// Done, or the deadline or core's end after a read: a stream with reads ends done, and
-			// core keeps its own count (plan Rulings T1-2, T1-3).
-			if (pressed.IsCancellationRequested || reads > 0) return DeviceProtocol.StreamResult(reads);
-			return DeviceProtocol.Failed(call.Ended ? DeviceProtocol.CallStopped(false, true) : "no_tag: no tag was tapped before the deadline");
+			return DeviceProtocol.StreamEnd(call.CancelledByPerson, pressed.IsCancellationRequested, posted, tapped, call.Ended, reads);
 		}
 		finally
 		{

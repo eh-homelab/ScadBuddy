@@ -659,7 +659,26 @@ public class DeviceProtocolTests
 		Assert.False(stream);
 		Assert.Null(title);
 		Assert.StartsWith("bad_args: ", bad);
+	}
+
+	[Fact]
+	public void ReadArgsRefuseATitleOverEightyCharacters() =>
 		Assert.StartsWith("bad_args: ", DeviceProtocol.ReadArgs(Obj($$"""{"stream":true,"title":"{{new string('t', 81)}}"}""")).Bad);
+
+	[Fact]
+	public void AStreamWithAPostEndsDoneWhateverItsReplies()
+	{
+		static string? Error(JsonObject end) => end["error"]?.GetValue<string>();
+		// A post went out but no reply parsed (a lost reply, a 502): core's count decides.
+		Assert.Equal(DeviceProtocol.StreamResult(0).ToJsonString(), DeviceProtocol.StreamEnd(false, false, true, true, false, 0).ToJsonString());
+		Assert.Equal(DeviceProtocol.StreamResult(2).ToJsonString(), DeviceProtocol.StreamEnd(false, false, true, true, true, 2).ToJsonString());
+		// Done with no read is done too (T6-5).
+		Assert.Equal(DeviceProtocol.StreamResult(0).ToJsonString(), DeviceProtocol.StreamEnd(false, true, false, false, false, 0).ToJsonString());
+		Assert.StartsWith("cancelled: ", Error(DeviceProtocol.StreamEnd(true, false, true, true, false, 3)));
+		// No post: core's end, tags that never went up, or no tag.
+		Assert.StartsWith("ended: ", Error(DeviceProtocol.StreamEnd(false, false, false, true, true, 0)));
+		Assert.StartsWith("not_sent: ", Error(DeviceProtocol.StreamEnd(false, false, false, true, false, 0)));
+		Assert.StartsWith("no_tag: ", Error(DeviceProtocol.StreamEnd(false, false, false, false, false, 0)));
 	}
 
 	[Fact]

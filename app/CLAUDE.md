@@ -82,7 +82,7 @@ that holds other records:
    "That is another tag", and nothing is written.
 
 The stream read (#8778, `DeviceMethods.NfcStream`) is Android-only; its pure parts
-(`ReadArgs`, `ReplyOf`, `StreamResult`, `StreamSeen`, `StreamAsks`) are in `DeviceProtocolTests`.
+(`ReadArgs`, `ReplyOf`, `StreamResult`, `StreamEnd`, `StreamSeen`, `StreamAsks`) are in `DeviceProtocolTests`.
 Check it by hand with a paired phone in front and a box of Bambu spools:
 
 1. Start a receive by RFID from an invoice page. The phone shows the call screen with Done, and
@@ -268,9 +268,12 @@ That stays until a release key signs every build (the #8376 follow-up).
   posts `call-answer` (`DeviceProtocol.AnswerBody`). A UID the call has sent is not read again
   ("Already read", `StreamSeen`). A read that did not reach core (no answer, a 502, another
   refusal, or a 200 that is not core's reply) or that went up partial is forgotten, so the next
-  tap of that tag sends it ("Not sent: tap it again"); core answers a read it already has as that
-  read. Done ends the call `{outcome: "done", result: {reads: n}}` (`DeviceProtocol.StreamResult`),
-  Cancel ends it `cancelled`, and the deadline ends it done when a read went up, else `no_tag`.
+  tap of that tag sends it ("Not sent: tap it again", or `StreamRefused`'s text for a 4xx); core
+  answers a read it already has as that read. Done ends the call
+  `{outcome: "done", result: {reads: n}}` (`DeviceProtocol.StreamResult`), and Cancel ends it
+  `cancelled`. Any other end after a `call-read` post went out, answered or not, ends it done with
+  core's own count; with no post it ends `ended` (core's end), `not_sent` (tags were tapped, none
+  went up) or `no_tag` (`DeviceProtocol.StreamEnd`).
   Core's routes are in `tools/go/core/README.md` (the devices routes and "A stream call").
 - `Platforms/Android/TagLaunchActivity.cs` and `TagLaunch.cs` (the filter's action; #9550): a tag
   tapped while the app is closed or behind opens the app through the activity's
