@@ -24,12 +24,24 @@ const schedule = z
 const event = z
   .object({
     kind: z
-      .enum(['render.finished', 'model.changed', 'print.finished', 'print.failed', 'order.changed', 'order_item.changed'])
+      .enum([
+        'render.finished',
+        'model.changed',
+        'print.finished',
+        'print.failed',
+        'order.changed',
+        'order_item.changed',
+        'print.blocked',
+        'print.unblocked',
+      ])
       .describe(
         "The bus event's name. A print that was cancelled fires neither print event. `order.changed` fires once " +
           "each time an order's status changes; `order_item.changed` once each time a line item's status " +
           'changes (never for a plain edit, a hold or a release, nor for a change made before the trigger ' +
-          'existed, before its event was last edited or while it was paused)',
+          'existed, before its event was last edited or while it was paused). `print.blocked` fires once ' +
+          "each time a print run begins to wait (a plate to clear, spools to load, trays to read, a busy " +
+          'printer), and `print.unblocked` once when that wait ends; a `print.blocked` fire whose wait has ' +
+          'already ended by then starts no run',
       ),
     slug: z
       .string()
@@ -38,21 +50,26 @@ const event = z
       .describe("Only for this template (a library file's print: `library-<file id>`); the same as subject `template`"),
     subject: z
       .object({
-        kind: z.enum(['template', 'order', 'order_item']),
+        kind: z.enum(['template', 'order', 'order_item', 'printer']),
         id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/).optional(),
       })
       .strict()
       .optional()
       .describe(
         'Only for this subject: a `template` slug for the render, model and print events; an `order` id for ' +
-          '`order.changed`; an `order` or `order_item` id for `order_item.changed`',
+          '`order.changed`; an `order` or `order_item` id for `order_item.changed`; a `printer` id (a registry ' +
+          'printer, list_printers) or a `template` slug for `print.blocked` and `print.unblocked`',
       ),
     match: z
-      .object({ status: z.array(z.string()).min(1).max(32) })
+      .object({
+        status: z.array(z.string()).min(1).max(32).optional(),
+        reason: z.array(z.enum(['plate_clear', 'spools', 'trays', 'printer_busy', 'other'])).min(1).max(32).optional(),
+      })
       .strict()
       .optional()
       .describe(
-        'For the order events only: fire only when the new `status` is one of these, e.g. `{"status": ["accepted"]}`',
+        'For the order events: fire only when the new `status` is one of these, e.g. `{"status": ["accepted"]}`. ' +
+          'For the print block events: only when the wait\'s `reason` is one of these, e.g. `{"reason": ["plate_clear"]}`',
       ),
   })
   .strict()
@@ -115,8 +132,9 @@ export const flowTriggerTools: Tool[] = [
     description:
       'Make a trigger that starts runs of one flow version, always that version, with these inputs: on a ' +
       '`schedule` (cron or interval, time zone, catch-up window) or on an `event` (a render finished, a ' +
-      'template changed, a print finished or failed, an order or a line item changed status, narrowed by ' +
-      '`subject` and, for the order events, `match`; the script reads it with `trigger()`). Its runs act as this principal, with its tiers as they are at each fire, and ' +
+      'template changed, a print finished or failed, an order or a line item changed status, a print run ' +
+      'began or stopped waiting, narrowed by `subject` and, for the order and print block events, `match`; the ' +
+      'script reads it with `trigger()`). Its runs act as this principal, with its tiers as they are at each fire, and ' +
       'without this session. Their outward calls wait for the user unless the user approves a standing ' +
       'grant (attach_flow_trigger_grant).',
     input: z.object({

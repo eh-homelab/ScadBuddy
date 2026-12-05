@@ -12,7 +12,7 @@ import pytest
 
 from scadbuddy.flow_triggers import fire as fire_module
 from scadbuddy.flow_triggers.fire import TriggerFires
-from scadbuddy.flow_triggers.models import ScheduleTiming, Trigger
+from scadbuddy.flow_triggers.models import EventTiming, ScheduleTiming, Trigger
 from scadbuddy.flows.typecheck import CheckerUnavailableError
 
 
@@ -33,15 +33,22 @@ def trigger() -> Trigger:
 
 
 class FakeStore:
-    def __init__(self, found: Trigger, refused: str | None) -> None:
+    def __init__(self, found: Trigger, refused: str | None, *, ended: bool = False) -> None:
         self.found = found
         self.refused = refused
+        self.ended = ended
         self.seeded = False
+        #: Each `admit`: where the hourly cap is counted.
+        self.admitted: list[tuple[Any, ...]] = []
 
     async def get(self, trigger_id: str) -> Trigger:
         return self.found
 
+    async def block_ended(self, run_id: str, block_id: str) -> bool:
+        return self.ended
+
     async def admit(self, *args: Any) -> None:
+        self.admitted.append(args)
         return None
 
     async def begin_start(self, trigger_id: str, fire_key: str) -> str | None:
@@ -171,3 +178,67 @@ async def test_a_stored_version_with_a_literal_prompt_schema_still_fires(
     )
     assert await fires._decide(found.id, "fire-1", "run-1", None) == ("skipped", "expired")
     assert checked == [True]
+
+
+async def test_a_trigger_for_an_ended_block_is_skipped_and_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9889: a `print.blocked` fire whose block has ended by the time it would start is
+    skipped "block ended" before `admit`, so it takes none of the hourly cap and starts
+    nothing; the same fire while the block is open goes on to `admit`."""
+    started: list[str] = []
+
+    async def no_problems(*args: Any, **kwargs: Any) -> list[Any]:
+        return []
+
+    async def not_running(*args: Any) -> None:
+        return None
+
+    async def start(*args: Any, **kwargs: Any) -> None:
+        started.append(kwargs["run_id"])
+
+    async def get_definition(definition_id: str) -> Any:
+        return SimpleNamespace(script="", inputs_schema={}, deleted_at=None, archived_at=None)
+
+    async def tool_tiers() -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(fire_module, "check_script", no_problems)
+    monkeypatch.setattr(fire_module, "resolve_inputs", lambda schema, inputs: {})
+    monkeypatch.setattr(fire_module, "execution_status", not_running)
+    monkeypatch.setattr(fire_module, "start_execution", start)
+    flows = SimpleNamespace(
+        definitions=SimpleNamespace(get=get_definition),
+        client=object(),
+        agent_tools=SimpleNamespace(tool_tiers=tool_tiers),
+    )
+    found = trigger().model_copy(
+        update={
+            "kind": "event",
+            "schedule": None,
+            "event": EventTiming.model_validate({"kind": "print.blocked"}),
+        }
+    )
+    event = {"kind": "print.blocked", "run_id": "r1", "block_id": "r1:1"}
+
+    ended = FakeStore(found, None, ended=True)
+    fires = TriggerFires(
+        ended,  # type: ignore[arg-type]
+        lambda: flows,  # type: ignore[arg-type,return-value]
+        client=object(),  # type: ignore[arg-type]
+        task_queue="library",
+    )
+    assert await fires._decide(found.id, "fire-1", "run-1", event) == ("skipped", "block ended")
+    assert ended.admitted == []
+    assert not ended.seeded and started == []
+
+    # Open, the same fire reaches the cap's count (refused its start here, to end there).
+    still_open = FakeStore(found, "expired")
+    fires = TriggerFires(
+        still_open,  # type: ignore[arg-type]
+        lambda: flows,  # type: ignore[arg-type,return-value]
+        client=object(),  # type: ignore[arg-type]
+        task_queue="library",
+    )
+    assert await fires._decide(found.id, "fire-1", "run-1", event) == ("skipped", "expired")
+    assert len(still_open.admitted) == 1

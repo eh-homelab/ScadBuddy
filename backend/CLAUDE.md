@@ -668,13 +668,21 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   a hold or a release fires nothing, a return to a status fires again, and a change before
   the trigger's `live_since` (made, its event last edited, or last resumed) or already fired is
   skipped. An item
-  attempt recorded with no status change fires nothing. `EventTiming.subject` `{kind: template|order|order_item, id?}` (a stored
-  or sent `slug` reads as a template subject; no migration) and `match` (`status` only,
-  values checked against `OrderStatus`/`ItemStatus`), both applied in
+  attempt recorded with no status change fires nothing. `EventTiming.subject` `{kind: template|order|order_item|printer, id?}` (a stored
+  or sent `slug` reads as a template subject; no migration) and `match` (the fields and
+  values `models.py` `MATCHABLE` lists per kind), both applied in
   `TriggerStore.event_triggers` before a fire starts; an order fire's `customer_id` is
   read from the order's row (`order_facts`), and an item event for an item gone since
   fires nothing. `trigger()` returns `OrderChanged` /
   `OrderItemChanged`.
+  Print blocks (#9889, spec `docs/superpowers/specs/2026-12-05-queue-blocked-flows-design.md`):
+  `print.blocked` and `print.unblocked` fire once per block (key `block:<block id>`,
+  `events.py` `_block_fires`), their facts read from the run's record of the block
+  (`TriggerStore.print_block`: `PrintRunStore.block`, the run's printer and its name, the
+  template slug as a print event of the run carries it); subjects `printer` and `template`,
+  `match` on `reason`. A `print.blocked` fire whose block has ended is skipped "block ended"
+  in `fire.py` `_decide`, before `admit`, so it takes none of the hourly cap. `trigger()`
+  returns `PrintBlocked` / `PrintUnblocked`.
 - `backend/scadbuddy/operations/` — the `operations` record (`store.py`, the table
   `operations`), `kinds.py` (`OperationKind`: a kind's check, its effect, its
   attempts, and its queue) and `component.py` (`OPERATIONS`, `OperationsDep`). A

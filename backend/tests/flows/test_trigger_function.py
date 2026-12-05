@@ -82,3 +82,28 @@ async def test_a_script_reads_an_order_event_by_kind() -> None:
 async def test_the_type_check_catches_misuse_of_an_order_event(lines: list[str]) -> None:
     problems = await check_script(_script("t = await trigger()", *lines))
     assert problems, lines
+
+
+async def test_a_script_reads_a_block_event_by_kind() -> None:
+    """#9889: a print block's events, told apart by `kind` like the rest."""
+    script = _script(
+        "t = await trigger()",
+        "if t is None:",
+        "    return None",
+        "if t['kind'] == 'print.blocked':",
+        "    labels = [s['label'] for s in t['spools']]",
+        "    return [t['block_id'], t['reason'], t['detail'], t['waiting'], t['since'], labels]",
+        "if t['kind'] == 'print.unblocked':",
+        "    return [t['block_id'], t['run_id'], t['reason'], t['how'], t['printer']]",
+        "return None",
+    )
+    assert await check_script(script) == []
+
+
+async def test_an_unblocked_event_names_no_detail() -> None:
+    script = _script(
+        "t = await trigger()",
+        "if t is not None and t['kind'] == 'print.unblocked':",
+        "    return t['detail']",
+    )
+    assert await check_script(script)

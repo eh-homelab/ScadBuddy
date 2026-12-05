@@ -166,6 +166,13 @@ class TriggerFires:
             # A retry after its start: only an admitted fire starts its run, and no
             # request can name a run id in the trigger namespace.
             return "started", None
+        if (
+            event is not None
+            and event.get("kind") == "print.blocked"
+            and await self.store.block_ended(str(event.get("run_id")), str(event.get("block_id")))
+        ):
+            # Nothing to act on (#9889): skipped before `admit`, so it uses none of the cap.
+            return "skipped", "block ended"
         # As the agent will enforce them now (#2704). Unanswered, the fire is retried,
         # admitting nothing yet: there is no file or copy to start it with.
         tool_tiers = await flows.agent_tools.tool_tiers()

@@ -1905,6 +1905,63 @@ class PrintFailed(BaseModel):
     printer: str | None = None
 
 
+class BlockedSpool(BaseModel):
+    """A spool a `spools` block waits for (#9889)."""
+
+    slot_id: int
+    #: The SB spool chosen for the slot, or None for a planned tray's colour.
+    sb_number: int | None = None
+    #: What to load: "S-12 Bambu Lab PLA Basic Red", or the planned tray's "PLA red".
+    label: str
+    #: Where the spool is stored, when it is on a shelf.
+    storage_location: str | None = None
+    #: The other printer whose tray holds it, when one does.
+    loaded_in: str | None = None
+    #: The nozzle side (`L` or `R`) whose AMS it must go into, when only one can feed it.
+    side: str | None = None
+    #: When the run first waited for it (ISO 8601).
+    since: str | None = None
+    #: The trays could not be read, so whether they hold it is not known.
+    unread: bool = False
+
+
+class PrintBlocked(BaseModel):
+    """A native print run began to wait (#9889), with the facts of the moment it began."""
+
+    kind: Literal["print.blocked"]
+    #: The wait: `<run_id>:<n>`. A confirm of a plate clear names it.
+    block_id: str
+    run_id: str
+    #: The template, as a print's events name it; None when the run's output is gone.
+    slug: str | None = None
+    #: The registry printer, when the run named one, and its name when the trigger fired.
+    printer: str | None = None
+    printer_name: str | None = None
+    #: `plate_clear`, `spools`, `trays`, `printer_busy` or `other`.
+    reason: str
+    #: The run's own text for the wait.
+    detail: str
+    #: Prints still to start.
+    waiting: int
+    #: For `spools`: the spools it waits for.
+    spools: list[BlockedSpool] = Field(default_factory=list)
+    #: When the wait began (ISO 8601).
+    since: str
+
+
+class PrintUnblocked(BaseModel):
+    """A native print run's wait ended (#9889)."""
+
+    kind: Literal["print.unblocked"]
+    block_id: str
+    run_id: str
+    slug: str | None = None
+    printer: str | None = None
+    reason: str
+    #: `answered`, `printer`, `stopped` or `other`.
+    how: str | None = None
+
+
 class OrderChanged(BaseModel):
     """An order's status changed (#4252, orders spec §7.1); re-read it with
     `tool("order_get", {"order_id": ...})`."""
@@ -1939,14 +1996,19 @@ async def trigger() -> (
     | PrintFailed
     | OrderChanged
     | OrderItemChanged
+    | PrintBlocked
+    | PrintUnblocked
     | None
 ):
     """The event that started this run, told apart by `kind`: a template changed
     (`commit`), a render finished (`job_id`), or a print finished or failed
     (`run_id`, `output_id`, `printer`), each with its template's `slug`; or an
     order's status changed (`order_id`, `status`, `customer_id`), or a line item's
-    (`order_id`, `item_id`, `status`, `attempt`). None for a run started by hand or
-    on a schedule."""
+    (`order_id`, `item_id`, `status`, `attempt`); or a print run began to wait
+    (`print.blocked`: `block_id`, `run_id`, `slug`, `printer`, `printer_name`, `reason`,
+    `detail`, `waiting`, `spools`, `since`) or stopped waiting (`print.unblocked`:
+    `block_id`, `run_id`, `slug`, `printer`, `reason`, `how`). None for a run started by
+    hand or on a schedule."""
     owner: StepOwner = workflow.instance()
     event = owner.trigger_event
     if event is None:
@@ -1964,6 +2026,10 @@ async def trigger() -> (
             return OrderItemChanged.model_validate(event)
         case "render.finished":
             return RenderFinished.model_validate(event)
+        case "print.blocked":
+            return PrintBlocked.model_validate(event)
+        case "print.unblocked":
+            return PrintUnblocked.model_validate(event)
         case _:
             return None
 

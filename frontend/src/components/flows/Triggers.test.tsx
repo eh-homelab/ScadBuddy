@@ -215,6 +215,41 @@ describe('FlowTriggers', () => {
     expect(await row(/When a line item's status changes \(order o1\): printed, failed/)).toBeInTheDocument()
   })
 
+  it('offers the blocked event with its reasons', async () => {
+    // #9889: a print that waits, narrowed to one registry printer by name and matched on why.
+    const { user } = render()
+    await user.click(await screen.findByRole('button', { name: 'New trigger…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'New trigger' })
+    await user.click(within(dialog).getByLabelText('On an event'))
+    const events = within(dialog).getByRole('combobox', { name: 'Event' })
+    await choose(user, events, 'A print is unblocked')
+    await choose(user, events, 'A print is blocked')
+    expect(within(dialog).queryByLabelText('Only for model (optional)')).not.toBeInTheDocument()
+    await choose(user, within(dialog).getByRole('combobox', { name: 'Printer' }), 'Garage')
+    await user.click(within(dialog).getByLabelText('The plate to be cleared'))
+    await user.click(within(dialog).getByLabelText('Spools to be loaded'))
+    for (const reason of ['The trays to be read', 'The printer to be free', 'Something else']) {
+      expect(within(dialog).getByLabelText(reason)).not.toBeChecked()
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(flowTriggerRequests()).toEqual([
+      {
+        path: '/flow-triggers',
+        body: {
+          definition_id: 'def-swap',
+          overlap: 'skip',
+          event: {
+            kind: 'print.blocked',
+            subject: { kind: 'printer', id: '00000000-0000-4000-8000-0000000000aa' },
+            match: { reason: ['plate_clear', 'spools'] },
+          },
+        },
+      },
+    ])
+    expect(await row(/When a print is blocked \(Garage\): plate to clear, spools to load/)).toBeInTheDocument()
+  })
+
   it('forgets an item id once the subject is an order (review of #5644)', async () => {
     const { user } = render()
     await user.click(await screen.findByRole('button', { name: 'New trigger…' }))
