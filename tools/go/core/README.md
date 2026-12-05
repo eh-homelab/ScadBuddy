@@ -760,8 +760,9 @@ the activity `fleet.clear_expired_texts` (#9527, `internal/fleet/text_expiry.go`
 (`TextExpiryEvery`) on core's fleet worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET`). Core
 makes or updates that Schedule at each start, with the area `fleet-logins` and
 `SCADBUDDY_TEMPORAL_ADDRESS`. So a text stays at most 5 minutes past its expiry, plus one run's
-time, whether or not a fleetd polls or someone reads the Fleet page. The same activity first
-closes the continue records their runs left running (`CloseStaleContinues`, area `fleet`).
+time, whether or not a fleetd polls or someone reads the Fleet page. After the clearing, the same
+activity closes the continue records their runs left running (`CloseStaleContinues`, area
+`fleet`); a failed close is logged and does not fail the activity.
 
 The session `PUT` takes `tmux_pane` (`%` and digits); an ended row clears it. `PUT
 …/rotations/{id}/remote-control {sessions: [{session_id, result, at}]}` merges fleetd's
