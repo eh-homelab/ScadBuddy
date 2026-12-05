@@ -457,7 +457,7 @@ def test_a_bambuddy_path_card_offers_no_clear_the_route_would_refuse(
 
 
 @respx.mock
-@pytest.mark.parametrize(("state", "idle"), [("IDLE", True), ("FINISH", False)])
+@pytest.mark.parametrize(("state", "idle"), [("IDLE", True), ("FINISH", False), ("RUNNING", False)])
 def test_a_queued_runs_flags_read_the_card_when_no_lan_report_says(
     client: TestClient,
     workflow_reaper: WorkflowReaper,
@@ -476,6 +476,8 @@ def test_a_queued_runs_flags_read_the_card_when_no_lan_report_says(
     respx.get(f"{API}/printers/1/status").mock(
         return_value=httpx.Response(200, json=status(1, state=state))
     )
+    # A RUNNING card makes the page read Bambuddy's printing queue.
+    respx.get(f"{API}/queue/").mock(return_value=httpx.Response(200, json=[]))
     (first,) = client.get(NOW).json()["printers"]
     queued = PrintRunResult(
         library_file_id=41,
