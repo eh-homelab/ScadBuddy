@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.bambuddy import output_reader
+from scadbuddy.workflows import operation, operation_activities
 from scadbuddy.workflows.problems import OPERATION_UNEXPECTED_DETAIL
 from tests.api.test_print_actions import TIMELAPSE
 from tests.api.test_print_history import link, mock_archive
@@ -29,6 +29,13 @@ from tests.api.test_send import API, configure, make_output, plate_routes, uploa
 from tests.api.test_sidebar import PUBLIC
 
 pytestmark = [pytest.mark.requires_postgres, pytest.mark.requires_temporal]
+
+#: A check budget far below the check activity's start-to-close (`workflows/operation.py`
+#: `CHECK_TIMEOUT`). With the production budget, a loaded runner reported a check's 504
+#: after that timeout had ended its attempt, and the retry doubled the wait (run
+#: 47509653919). `test_a_slow_check_that_is_not_bambuddy_is_not_blamed_on_bambuddy`
+#: keeps the production budget.
+QUICK_BUDGET_SECONDS = 1.0
 
 
 @respx.mock
@@ -56,10 +63,16 @@ def test_a_refusal_writes_no_operation(client: TestClient, model: str, pg_connin
 
 @respx.mock
 def test_a_slow_bambuddy_read_in_the_check_is_bambuddys_504_not_an_unexpected_500(
-    client: TestClient, model: str
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The check's Bambuddy calls time out before its activity does, so a slow Bambuddy
-    is the problem the route answered before #1053, not ScadBuddy failing (review)."""
+    is the problem the route answered before #1053, not ScadBuddy failing (review).
+
+    The answer's type shows that the budget ended the check: a check that outlived its
+    activity's timeout answers ``OPERATION_CHECK_TIMED_OUT`` instead. No wall-clock
+    bound, so a slow runner cannot fail it."""
+    assert operation.CHECK_TIMEOUT.total_seconds() > operation_activities.CHECK_BUDGET_SECONDS
+    monkeypatch.setattr(operation_activities, "CHECK_BUDGET_SECONDS", QUICK_BUDGET_SECONDS)
     configure(client)
     link(client, make_output(client, model), 35)
     mock_archive(35, printer_id=3, plate_id=2)
@@ -73,7 +86,6 @@ def test_a_slow_bambuddy_read_in_the_check_is_bambuddys_504_not_an_unexpected_50
         return_value=httpx.Response(200, json={})
     )
 
-    began = time.monotonic()
     response = client.post(
         "/api/v1/prints/35/timelapse/pull",
         json={"filename": TIMELAPSE},
@@ -82,7 +94,6 @@ def test_a_slow_bambuddy_read_in_the_check_is_bambuddys_504_not_an_unexpected_50
 
     assert response.status_code == 504, response.text
     assert response.json()["type"].endswith("/bambuddy-unavailable")
-    assert time.monotonic() - began < 12
     assert not select.called
 
 
@@ -126,7 +137,11 @@ def test_a_slow_settings_read_in_the_check_neither_blocks_the_loop_nor_blames_ba
     Every read during the request is slow, not only the first: the app's background
     loops read the settings too, and one that read first took the only slow read, so
     the check read fast and ran the pull (#7816). The reads wait until the
-    response is in, so no thread sleeps past the test."""
+    response is in, so no thread sleeps past the test.
+
+    ``on_loop`` says where each read ran, so the test has no wall-clock bound and a slow
+    runner cannot fail it."""
+    monkeypatch.setattr(operation_activities, "CHECK_BUDGET_SECONDS", QUICK_BUDGET_SECONDS)
     configure(client)
     link(client, make_output(client, model), 35)
     mock_archive(35, printer_id=3, plate_id=2)
@@ -149,7 +164,6 @@ def test_a_slow_settings_read_in_the_check_neither_blocks_the_loop_nor_blames_ba
 
     monkeypatch.setattr(store, "load", slow_load)
 
-    began = time.monotonic()
     try:
         response = client.post(
             "/api/v1/prints/35/timelapse/pull",
@@ -162,8 +176,7 @@ def test_a_slow_settings_read_in_the_check_neither_blocks_the_loop_nor_blames_ba
     assert response.status_code == 504, response.text
     problem = response.json()
     assert problem["type"] == "about:blank"
-    assert problem["detail"] == "the check did not finish within 6s; nothing was done"
-    assert time.monotonic() - began < 12
+    assert problem["detail"] == "the check did not finish within 1s; nothing was done"
     assert on_loop and not any(on_loop)
     assert not select.called
 
