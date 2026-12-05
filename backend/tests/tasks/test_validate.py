@@ -12,7 +12,7 @@ import regex
 from pydantic import ValidationError
 
 from scadbuddy.core.input_schema import PatternsTimedOutError, patterns_deadline, schema_problems
-from scadbuddy.core.json_values import MAX_DEPTH
+from scadbuddy.core.json_values import MAX_DEPTH, unstorable
 from scadbuddy.tasks.models import AnswerProblem, Task, TaskOpen
 from scadbuddy.tasks.validate import prompt_schema_problems, validate_answer
 
@@ -324,6 +324,28 @@ def test_a_task_holds_only_what_the_store_can_write(bad: Any) -> None:
             continue
         accepted.append(place)
     assert accepted == []
+
+
+UNSTORABLE_VECTORS = json.loads(
+    (Path(__file__).parent.parent / "fixtures" / "unstorable-vectors.json").read_text("utf-8")
+)["vectors"]
+
+
+def _vector_text(text: str | list[Any]) -> str:
+    if isinstance(text, str):
+        return text
+    return "".join(p if isinstance(p, str) else p["repeat"] * p["times"] for p in text)
+
+
+@pytest.mark.parametrize("vector", UNSTORABLE_VECTORS, ids=lambda v: v["name"])
+def test_unstorable_is_the_vectors(vector: dict[str, Any]) -> None:
+    # Go's copy, core's jsonv.Unstorable, which the pending-tasks sync checks a schema with,
+    # reads the same vectors (#9922).
+    value = json.loads(_vector_text(vector["json"]))
+    problem = vector["problem"]
+    assert [bad.message for bad in unstorable(value)][:1] == ([problem] if problem else [])
+    if problem:
+        assert prompt_schema_problems(value) == [f"the schema {problem}"]
 
 
 def test_a_deeply_nested_context_or_schema_is_a_validation_error() -> None:

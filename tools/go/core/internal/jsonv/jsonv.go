@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -463,6 +464,78 @@ func unicode(b *bytes.Buffer, r rune) {
 	for shift := 12; shift >= 0; shift -= 4 {
 		b.WriteByte(hex[(r>>shift)&0xf])
 	}
+}
+
+// MaxDepth is backend/scadbuddy/core/json_values.py MAX_DEPTH: how many objects and arrays
+// a value may nest.
+const MaxDepth = 32
+
+// Unstorable is the first problem Python's json_values.unstorable finds in the JSON text raw,
+// in its words, or "" when there is none (or raw is no JSON). It reads raw with Parse, so a
+// lone surrogate escape, which encoding/json reads as U+FFFD, is seen.
+// backend/tests/fixtures/unstorable-vectors.json holds both ports to the same answers.
+func Unstorable(raw []byte) string {
+	value, err := Parse(raw)
+	if err != nil {
+		return ""
+	}
+	type at struct {
+		value any
+		depth int
+	}
+	stack := []at{{value, 0}}
+	for len(stack) > 0 {
+		one := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		switch v := one.value.(type) {
+		case Object:
+			if one.depth >= MaxDepth {
+				return "is nested too deeply"
+			}
+			for _, m := range v {
+				if p := scalarProblem(m.Key); p != "" {
+					return p
+				}
+			}
+			for i := len(v) - 1; i >= 0; i-- {
+				stack = append(stack, at{v[i].Value, one.depth + 1})
+			}
+		case []any:
+			if one.depth >= MaxDepth {
+				return "is nested too deeply"
+			}
+			for i := len(v) - 1; i >= 0; i-- {
+				stack = append(stack, at{v[i], one.depth + 1})
+			}
+		default:
+			if p := scalarProblem(v); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// scalarProblem is json_values.py _scalar_problem of a value Parse read.
+func scalarProblem(v any) string {
+	switch v := v.(type) {
+	case string:
+		// Parse holds a lone surrogate as bytes that are no UTF-8.
+		if strings.ContainsRune(v, 0) || !utf8.ValidString(v) {
+			return "holds a character that cannot be stored"
+		}
+	case json.Number:
+		if strings.ContainsAny(string(v), ".eE") {
+			// Python reads a fraction or an exponent as a float: inf when it is too large.
+			if f, _ := strconv.ParseFloat(string(v), 64); math.IsInf(f, 0) {
+				return "is not a finite number"
+			}
+		} else if len(strings.TrimPrefix(string(v), "-")) >= 4300 {
+			// An integer of 4300 digits is at least json_values.py _TOO_LARGE, 10**4299.
+			return "is too large a number"
+		}
+	}
+	return ""
 }
 
 // UTF16Len is a JavaScript string's length: what the agent's bounds count.

@@ -1,0 +1,32 @@
+{
+  "description": "JSON texts and the first problem backend/scadbuddy/core/json_values.py `unstorable` finds in each (null: none), held to tools/go/core/internal/jsonv `Unstorable` (#9922). A text is a string, or a list of parts joined: a string, or {\"repeat\": s, \"times\": n}, s n times.",
+  "vectors": [
+    {"name": "plain text", "json": "{\"title\":\"x\"}", "problem": null},
+    {"name": "a NUL escape in a value", "json": "{\"title\":\"a\\u0000b\"}", "problem": "holds a character that cannot be stored"},
+    {"name": "a NUL escape in a key", "json": "{\"properties\":{\"a\\u0000\":{}}}", "problem": "holds a character that cannot be stored"},
+    {"name": "a NUL escape in an array", "json": "{\"a\":[{\"b\":\"\\u0000\"}]}", "problem": "holds a character that cannot be stored"},
+    {"name": "an escaped backslash before u0000 is text", "json": "{\"a\":\"\\\\u0000\"}", "problem": null},
+    {"name": "a lone high surrogate", "json": "{\"title\":\"\\ud800\"}", "problem": "holds a character that cannot be stored"},
+    {"name": "a lone low surrogate", "json": "{\"title\":\"a\\udfffb\"}", "problem": "holds a character that cannot be stored"},
+    {"name": "a lone surrogate in a key", "json": "{\"\\udc00\":1}", "problem": "holds a character that cannot be stored"},
+    {"name": "a surrogate pair is one character", "json": "{\"title\":\"\\ud83d\\ude00\"}", "problem": null},
+    {"name": "a character past the basic plane, as UTF-8", "json": "{\"title\":\"\ud83d\ude00 \ud7ff\ue000\"}", "problem": null},
+    {"name": "a pair in the wrong order is two lone surrogates", "json": "{\"title\":\"\\ude00\\ud83d\"}", "problem": "holds a character that cannot be stored"},
+    {"name": "a high surrogate before a pair", "json": "{\"title\":\"\\ud83d\\ud83d\\ude00\"}", "problem": "holds a character that cannot be stored"},
+    {"name": "an escaped backslash before ud800 is text", "json": "{\"title\":\"\\\\ud800\"}", "problem": null},
+    {"name": "a float too large is infinite", "json": "{\"default\":1e400}", "problem": "is not a finite number"},
+    {"name": "a negative float too large is infinite", "json": "{\"default\":-1.5E400}", "problem": "is not a finite number"},
+    {"name": "the largest float", "json": "{\"default\":1.7976931348623157e308}", "problem": null},
+    {"name": "a float too small is zero", "json": "{\"default\":1e-400}", "problem": null},
+    {"name": "an integer of 4299 digits", "json": ["{\"default\":", {"repeat": "9", "times": 4299}, "}"], "problem": null},
+    {"name": "an integer of 4300 digits", "json": ["{\"default\":1", {"repeat": "0", "times": 4299}, "}"], "problem": "is too large a number"},
+    {"name": "a negative integer of 4300 digits", "json": ["{\"default\":-", {"repeat": "9", "times": 4300}, "}"], "problem": "is too large a number"},
+    {"name": "an integer of 4300 digits with a fraction is a float", "json": ["{\"default\":", {"repeat": "9", "times": 4300}, ".0}"], "problem": "is not a finite number"},
+    {"name": "32 levels of nesting", "json": [{"repeat": "[", "times": 32}, {"repeat": "]", "times": 32}], "problem": null},
+    {"name": "33 levels of nesting", "json": [{"repeat": "[", "times": 33}, {"repeat": "]", "times": 33}], "problem": "is nested too deeply"},
+    {"name": "33 levels of objects", "json": [{"repeat": "{\"a\":", "times": 32}, "{}", {"repeat": "}", "times": 32}], "problem": "is nested too deeply"},
+    {"name": "the first problem in document order", "json": "{\"a\":[1e400],\"b\":\"\\u0000\"}", "problem": "is not a finite number"},
+    {"name": "a key's problem before its object's values", "json": "{\"a\":1e400,\"\\ud800\":1}", "problem": "holds a character that cannot be stored"},
+    {"name": "a repeated key keeps its last value", "json": "{\"a\":\"\\u0000\",\"a\":\"x\"}", "problem": null}
+  ]
+}
