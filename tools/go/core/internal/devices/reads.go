@@ -173,17 +173,23 @@ type readIn struct {
 }
 
 func readResult(b *crud.Body, method string) *readIn {
-	names := []string{"blob_key", "media_type"}
-	nfc := strings.HasPrefix(method, "nfc.")
-	if nfc {
-		names = []string{"blob_key", "uid", "tech", "complete", "missing_blocks"}
-	}
 	result := b.Need("result", "read")
 	if result == nil {
 		return nil
 	}
 	defer result.Done()
-	n := result.Need("read", names...)
+	return readOf(&result.Body, method)
+}
+
+// readOf is the read b's member "read" names, the shape a method's read takes: the done
+// result's read, and a stream call's read (stream.go).
+func readOf(b *crud.Body, method string) *readIn {
+	names := []string{"blob_key", "media_type"}
+	nfc := strings.HasPrefix(method, "nfc.")
+	if nfc {
+		names = []string{"blob_key", "uid", "tech", "complete", "missing_blocks"}
+	}
+	n := b.Need("read", names...)
 	if n == nil {
 		return nil
 	}
@@ -208,9 +214,10 @@ func readResult(b *crud.Body, method string) *readIn {
 }
 
 // result ends an open call from its device. outcome "error" ends it with the device's
-// error; "done" records the read its result names. A read whose blob this call's device did
-// not upload, or whose kind is not the method's, is refused (422 foreign_blob): no
-// device_reads row, and the call ends with outcome error.
+// error; "done" records the read its result names, or, for a stream call, takes {reads: n}
+// and no read, since each read was posted to call-read (stream.go). A read whose blob this
+// call's device did not upload, or whose kind is not the method's, is refused (422
+// foreign_blob): no device_reads row, and the call ends with outcome error.
 func (s *Store) result(r *http.Request, d Device) (any, error) {
 	ctx := r.Context()
 	id := r.PathValue("id")
@@ -230,6 +237,8 @@ func (s *Store) result(r *http.Request, d Device) (any, error) {
 		readID   string
 		refusal  error
 		failText string
+		streamed bool
+		reads    int
 	)
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		call, err = s.openCall(ctx, tx, id, d)
@@ -243,50 +252,41 @@ func (s *Store) result(r *http.Request, d Device) (any, error) {
 			}
 			return end(ctx, tx, id, "error", map[string]any{"error": failText}, now)
 		}
+		if streamed = isStream(call.Method, call.Args); streamed {
+			if result := b.Need("result", "reads"); result != nil {
+				result.IntRange("reads", 0, streamReadsMax)
+				result.Done()
+			}
+			if err := b.Err(); err != nil {
+				return err
+			}
+			// The result keeps core's count of the reads, which a post that failed on the way
+			// back to the device may have moved past the device's own.
+			if reads, err = streamReads(ctx, tx, id); err != nil {
+				return err
+			}
+			return end(ctx, tx, id, "done", map[string]any{"reads": reads}, now)
+		}
 		in = readResult(b, call.Method)
 		if err := b.Err(); err != nil {
 			return err
 		}
-		kind := kindOf(call.Method)
-		var held bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM blob_refs WHERE key = $1 AND holder_kind = $2
-			AND holder_id = $3)`, in.key, Holder, call.ID).Scan(&held); err != nil {
-			return err
-		}
-		if !held || !strings.HasPrefix(in.key, kind+"-") {
-			failText = "foreign_blob"
-			refusal = invalid("foreign_blob", "The result names a blob this call's device did not upload as a "+kind+".")
+		readID, err = s.insertRead(ctx, tx, d, call, in, false, now)
+		if errors.Is(err, errForeignBlob) {
+			failText, refusal = "foreign_blob", foreignBlob(kindOf(call.Method))
 			return end(ctx, tx, id, "error", map[string]any{"error": failText}, now)
 		}
-		mediaType := dumpType
-		readKind := "nfc"
-		if kind == KindPhoto {
-			readKind = "photo"
-			if mediaType, err = s.mediaType(ctx, in.key); err != nil {
-				return err
-			}
-		}
-		var uid, tech *string
-		if in.uid != "" {
-			uid = &in.uid
-		}
-		if in.tech != "" {
-			tech = &in.tech
-		}
-		missing := in.missing
-		if missing == nil {
-			missing = []int{}
-		}
-		if err := tx.QueryRow(ctx, `INSERT INTO device_reads (device_id, call_id, at, kind, uid, tech, blob_key,
-			media_type, complete, missing_blocks) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10)
-			RETURNING id::text`, d.ID, call.ID, now, readKind, uid, tech, in.key, mediaType, in.complete, missing).
-			Scan(&readID); err != nil {
+		if err != nil {
 			return err
 		}
-		return end(ctx, tx, id, "done", doneResult(readID, kind, in), now)
+		return end(ctx, tx, id, "done", doneResult(readID, kindOf(call.Method), in), now)
 	})
 	if err != nil {
 		return nil, err
+	}
+	if streamed {
+		s.publishStreamDone(ctx, id, d.ID, reads)
+		return map[string]any{"reads": reads}, nil
 	}
 	if outcome == "error" || refusal != nil {
 		s.publishFailed(ctx, id, d.ID, "error", failText)
@@ -303,6 +303,64 @@ func (s *Store) result(r *http.Request, d Device) (any, error) {
 		httpx.Field{Key: "retention_seconds", Value: Retention})
 	bus.Publish(ctx, s.Pool, "device.call_done", fields...)
 	return doneResult(readID, kindOf(call.Method), in), nil
+}
+
+// errForeignBlob is a read whose blob this call's device did not upload as its method's kind.
+var errForeignBlob = errors.New("devices: the read names a blob this call's device did not upload")
+
+func foreignBlob(kind string) error {
+	return invalid("foreign_blob", "The read names a blob this call's device did not upload as a "+kind+".")
+}
+
+// insertRead writes the read in of call, which tx holds locked open (openCall), as a
+// device_reads row, and answers its id: a stream call's read with the call's next seq, a single
+// read's with none. A blob this call's device did not upload as its method's kind is
+// errForeignBlob, and no row.
+func (s *Store) insertRead(ctx context.Context, tx pgx.Tx, d Device, call *Call, in *readIn, stream bool,
+	now time.Time) (string, error) {
+	kind := kindOf(call.Method)
+	var held bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM blob_refs WHERE key = $1 AND holder_kind = $2
+		AND holder_id = $3)`, in.key, Holder, call.ID).Scan(&held); err != nil {
+		return "", err
+	}
+	if !held || !strings.HasPrefix(in.key, kind+"-") {
+		return "", errForeignBlob
+	}
+	mediaType := dumpType
+	readKind := "nfc"
+	if kind == KindPhoto {
+		readKind = "photo"
+		var err error
+		if mediaType, err = s.mediaType(ctx, in.key); err != nil {
+			return "", err
+		}
+	}
+	var uid, tech *string
+	if in.uid != "" {
+		uid = &in.uid
+	}
+	if in.tech != "" {
+		tech = &in.tech
+	}
+	missing := in.missing
+	if missing == nil {
+		missing = []int{}
+	}
+	var seq *int
+	if stream {
+		seq = new(int)
+		if err := tx.QueryRow(ctx, `SELECT coalesce(max(seq), 0) + 1 FROM device_reads WHERE call_id = $1::uuid`,
+			call.ID).Scan(seq); err != nil {
+			return "", err
+		}
+	}
+	var readID string
+	err := tx.QueryRow(ctx, `INSERT INTO device_reads (device_id, call_id, at, kind, uid, tech, blob_key,
+		media_type, complete, missing_blocks, seq) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		RETURNING id::text`, d.ID, call.ID, now, readKind, uid, tech, in.key, mediaType, in.complete, missing, seq).
+		Scan(&readID)
+	return readID, err
 }
 
 func doneResult(readID, kind string, in *readIn) map[string]any {
@@ -341,6 +399,8 @@ type Read struct {
 	MediaType     string    `json:"media_type"`
 	Complete      bool      `json:"complete"`
 	MissingBlocks []int     `json:"missing_blocks"`
+	// Seq is a stream call's read's place in its call, from 1; null for a single read.
+	Seq *int `json:"seq"`
 
 	owner, caller, callerKind string
 }
@@ -353,10 +413,10 @@ func (s *Store) ReadOf(ctx context.Context, id string) (Read, error) {
 		return out, notFound("read")
 	}
 	err := s.Pool.QueryRow(ctx, `SELECT r.id::text, r.device_id::text, r.call_id::text, r.at, r.kind, r.uid, r.tech,
-		r.blob_key, r.media_type, r.complete, r.missing_blocks, d.owner, c.caller, c.caller_kind FROM device_reads r
+		r.blob_key, r.media_type, r.complete, r.missing_blocks, r.seq, d.owner, c.caller, c.caller_kind FROM device_reads r
 		JOIN devices d ON d.id = r.device_id JOIN device_calls c ON c.id = r.call_id
 		WHERE r.id = $1::uuid`, id).Scan(&out.ID, &out.DeviceID, &out.CallID, &at, &out.Kind, &out.UID, &out.Tech,
-		&out.BlobKey, &out.MediaType, &out.Complete, &out.MissingBlocks, &out.owner, &out.caller, &out.callerKind)
+		&out.BlobKey, &out.MediaType, &out.Complete, &out.MissingBlocks, &out.Seq, &out.owner, &out.caller, &out.callerKind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, notFound("read")
 	}

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -162,12 +164,79 @@ func (s *Store) call(r *http.Request) (any, error) {
 	if b.Present("args") {
 		args = b.RawObject("args")
 	}
-	timeout := b.IntOr("timeout_s", DefaultTimeout, 1, MaxTimeout)
+	// start holds a call that is not a stream to MaxTimeout.
+	timeout := b.IntOr("timeout_s", DefaultTimeout, 1, StreamMaxTimeout)
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
-	if args, err = checkArgs(method, args); err != nil {
+	callID, pendingID, err := s.start(ctx, StartIn{DeviceID: id, CallerKind: kind, Caller: who, Method: method,
+		Args: args, TimeoutS: int(timeout)})
+	if err != nil {
 		return nil, err
+	}
+	if pendingID != nil {
+		return &crud.Reply{Status: http.StatusAccepted, Value: map[string]any{"call_id": callID, "pending_action_id": *pendingID}}, nil
+	}
+	if wait {
+		return s.wait(ctx, callID)
+	}
+	return &crud.Reply{Status: http.StatusAccepted, Value: map[string]any{"call_id": callID}}, nil
+}
+
+// StartIn is a call a Go caller makes (the receive scan, #8778): the call route's body and its
+// caller, with no HTTP.
+type StartIn struct {
+	// CallerKind is person, assistant or flow; Caller is the person the call acts for.
+	DeviceID, CallerKind, Caller, Method string
+	// Args are the method's args; nil is {}.
+	Args json.RawMessage
+	// TimeoutS is the call's deadline in seconds; 0 is DefaultTimeout.
+	TimeoutS int
+}
+
+// Start starts a call as the call route does, with each of its checks: the args, the
+// deadline, the device's owner, the method the device announced, the online rule, and the
+// approval of an assistant's or a flow's nfc.write (that call then waits for its confirm).
+// Its refusals are the route's, as *httpx.Problem.
+func (s *Store) Start(ctx context.Context, in StartIn) (callID string, err error) {
+	callID, _, err = s.start(ctx, in)
+	return callID, err
+}
+
+// start is Start, and the call's pending action when it waits for an approval.
+func (s *Store) start(ctx context.Context, in StartIn) (string, *string, error) {
+	id, kind, who, method, args, timeout := in.DeviceID, in.CallerKind, in.Caller, in.Method, in.Args, in.TimeoutS
+	if !crud.IsUUID(id) {
+		return "", nil, notFound("device")
+	}
+	if !slices.Contains(Methods, method) {
+		return "", nil, httpx.Invalid(httpx.Issue{Loc: []string{"body", "method"},
+			Msg: "Input should be " + strings.Join(Methods, ", ")})
+	}
+	if !slices.Contains([]string{"person", "assistant", "flow"}, kind) || who == "" {
+		return "", nil, fmt.Errorf("devices: a call needs a caller kind of person, assistant or flow and a caller, not %q %q",
+			kind, who)
+	}
+	if args == nil {
+		args = json.RawMessage(`{}`)
+	}
+	if timeout == 0 {
+		timeout = DefaultTimeout
+	}
+	args, err := checkArgs(method, args)
+	if err != nil {
+		return "", nil, err
+	}
+	most := MaxTimeout
+	if isStream(method, args) {
+		most = StreamMaxTimeout
+	}
+	switch {
+	case timeout < 1:
+		return "", nil, httpx.Invalid(httpx.Issue{Loc: []string{"body", "timeout_s"}, Msg: "Input should be greater than or equal to 1"})
+	case timeout > most:
+		return "", nil, httpx.Invalid(httpx.Issue{Loc: []string{"body", "timeout_s"},
+			Msg: fmt.Sprintf("Input should be less than or equal to %d", most)})
 	}
 	var (
 		owner, name string
@@ -178,38 +247,38 @@ func (s *Store) call(r *http.Request) (any, error) {
 	err = s.Pool.QueryRow(ctx, `SELECT owner, name, capabilities, front_at FROM devices
 		WHERE id = $1::uuid AND revoked_at IS NULL`, id).Scan(&owner, &name, &caps, &front)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, notFound("device")
+		return "", nil, notFound("device")
 	}
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if owner != who {
-		return nil, httpx.WithReason(http.StatusForbidden, "That device is another person's.", "not_your_device")
+		return "", nil, httpx.WithReason(http.StatusForbidden, "That device is another person's.", "not_your_device")
 	}
 	if !slices.Contains(caps, method) {
-		return nil, httpx.WithReason(http.StatusUnprocessableEntity,
+		return "", nil, httpx.WithReason(http.StatusUnprocessableEntity,
 			"The device did not announce "+method+".", "method_not_announced")
 	}
 	if !s.callable(front) {
-		return nil, offline()
+		return "", nil, offline()
 	}
 	now := s.now()
 	deadline := now.Add(time.Duration(timeout) * time.Second)
 	// The call goes to the device in one device.call_requested event: args that would take it
 	// past bus.PayloadMax are refused here, never dropped by Publish after a 202.
 	if !bus.Fits("device.call_requested", requested("00000000-0000-0000-0000-000000000000", id, method, args, deadline)...) {
-		return nil, argsTooLarge()
+		return "", nil, argsTooLarge()
 	}
 	approve := method == "nfc.write" && kind != "person"
 	if approve && s.Keys == nil {
-		return nil, httpx.WithReason(http.StatusServiceUnavailable,
+		return "", nil, httpx.WithReason(http.StatusServiceUnavailable,
 			"An approval needs "+seal.Variable+", which this core does not have.", "not_configured")
 	}
 	shown := ""
 	if approve {
 		// What the person approves is all of what will be written, or the call is refused.
 		if shown, err = summary(method, name, args); err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		// The approval waits for a person; the call's deadline starts again at the confirm.
 		deadline = now.Add(ApprovalTTL)
@@ -229,19 +298,16 @@ func (s *Store) call(r *http.Request) (any, error) {
 			id, who, kind, method, args, timeout, pendingID, now, deadline).Scan(&callID)
 	})
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	s.schedule(callID, deadline)
 	if approve {
-		return &crud.Reply{Status: http.StatusAccepted, Value: map[string]any{"call_id": callID, "pending_action_id": *pendingID}}, nil
+		return callID, pendingID, nil
 	}
 	if err := s.send(ctx, callID, id, method, args, deadline); err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	if wait {
-		return s.wait(ctx, callID)
-	}
-	return &crud.Reply{Status: http.StatusAccepted, Value: map[string]any{"call_id": callID}}, nil
+	return callID, nil, nil
 }
 
 func requested(call, device, method string, args json.RawMessage, deadline time.Time) []httpx.Field {
@@ -306,21 +372,35 @@ func (s *Store) schedule(call string, deadline time.Time) {
 	})
 }
 
-// expire ends the call when its deadline has passed and it is still open: offline when the
-// device has gone, timeout when it is still online, denied when its approval never came. It
-// says whether it ended the call.
+// expire ends the call when its deadline has passed and it is still open: done with {reads: n}
+// when it is a stream call with n reads (#8778), else offline when the device has gone,
+// timeout when it is still online, denied when its approval never came. It says whether it
+// ended the call.
 func (s *Store) expire(ctx context.Context, call string) (bool, error) {
 	now := s.now()
 	var outcome, device string
+	reads := 0
 	ended := false
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		// The call's row is locked before its reads are counted, in a statement of its own, so a
+		// read posted while the call was open is counted once it commits.
+		tag, err := tx.Exec(ctx, `SELECT 1 FROM device_calls WHERE id = $1::uuid AND outcome IS NULL
+			AND deadline <= $2 FOR UPDATE`, call, now)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if reads, err = streamReads(ctx, tx, call); err != nil {
+			return err
+		}
 		var approval *string
-		err := tx.QueryRow(ctx, `UPDATE device_calls c SET ended_at = $2, outcome = CASE
+		err = tx.QueryRow(ctx, `UPDATE device_calls c SET ended_at = $2, outcome = CASE
 				WHEN c.sent_at IS NULL THEN 'denied'
+				WHEN $4 > 0 THEN 'done'
 				WHEN d.revoked_at IS NULL AND d.front_at > $3 THEN 'timeout'
-				ELSE 'offline' END
+				ELSE 'offline' END,
+				result = CASE WHEN c.sent_at IS NOT NULL AND $4 > 0 THEN jsonb_build_object('reads', $4::integer) END
 			FROM devices d WHERE c.id = $1::uuid AND d.id = c.device_id AND c.outcome IS NULL AND c.deadline <= $2
-			RETURNING c.outcome, c.device_id::text, c.approval_id::text`, call, now, now.Add(-OnlineWindow)).
+			RETURNING c.outcome, c.device_id::text, c.approval_id::text`, call, now, now.Add(-OnlineWindow), reads).
 			Scan(&outcome, &device, &approval)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -339,6 +419,10 @@ func (s *Store) expire(ctx context.Context, call string) (bool, error) {
 	})
 	if err != nil || !ended {
 		return false, err
+	}
+	if outcome == "done" {
+		s.publishStreamDone(ctx, call, device, reads)
+		return true, nil
 	}
 	s.publishFailed(ctx, call, device, outcome, "the call's deadline passed")
 	return true, nil
@@ -806,7 +890,7 @@ func (s *Store) sameInput(approved string, c *Call) bool {
 
 func ptr[T any](v T) *T { return &v }
 
-// openMax bounds GET /api/v1/devices/calls/open. A call is open for at most MaxTimeout
+// openMax bounds GET /api/v1/devices/calls/open. A call is open for at most StreamMaxTimeout
 // seconds, so a device holds far fewer.
 const openMax = 100
 
