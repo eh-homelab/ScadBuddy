@@ -234,6 +234,45 @@ async def test_a_swept_run_ends_its_open_block(store: PrintRunStore, events: Eve
     assert _block_events(events) == [("print.unblocked", "r1", "r1:2")]
     assert isinstance(events.published[-1], PrintRunEvent)
 
+    # The sequence's own late write ends the same block another way: it ended already.
+    late = stopped.result.model_copy(update={"blocks": [first, _block(2, ended=True, how="other")]})
+    events.published.clear()
+    await store.update_result(run.id, "demo", late)
+    assert _block_events(events) == []
+
+
+async def test_a_stop_ends_an_open_block_with_nothing_left_to_start(
+    store: PrintRunStore, events: Events
+) -> None:
+    """A run whose prints all started but whose block is still open has it ended
+    ``stopped`` by a stop; nothing waits, so no stop is recorded on the run."""
+    run = await accept(store)
+    await store.succeed(run.id, "demo", RESULT.model_copy(update={"path": "native"}))
+    open_block = RESULT.model_copy(update={"path": "native", "blocks": [_block(1)]})
+    await store.update_result(run.id, "demo", open_block)
+    events.published.clear()
+
+    stopped = await store.record_lan_stopped(
+        run.id, LanStopped(stage="cancelled", message="Stopped.")
+    )
+
+    assert stopped is not None and stopped.result is not None
+    (block,) = stopped.result.blocks
+    assert block.how == "stopped" and block.ended_at is not None
+    assert stopped.result.lan_stopped is None
+    assert _block_events(events) == [("print.unblocked", "r1", "r1:1")]
+
+
+async def test_a_first_write_that_holds_a_block_publishes_print_blocked(
+    store: PrintRunStore, events: Events
+) -> None:
+    """Every writer of a result announces its blocks: a run that succeeds already
+    holding an open block publishes ``print.blocked`` with its ``print.run``."""
+    run = await accept(store)
+    await store.succeed(run.id, "demo", WAITING.model_copy(update={"blocks": [_block(1)]}))
+    assert _block_events(events) == [("print.blocked", "r1", "r1:1")]
+    assert isinstance(events.published[-1], PrintRunEvent)
+
 
 async def test_lan_waiting_reads_each_printers_oldest_run_with_prints_to_start(
     store: PrintRunStore, jobs: JobProjection
