@@ -76,6 +76,11 @@ def _block_ended_in(conn: Connection[DictRow], block_id: str) -> bool:
     return True
 
 
+class UnknownPrinterError(ValueError):
+    """A `camera` block of the task's context names a printer that is not in the registry,
+    so no task is opened (#9889)."""
+
+
 def _check_camera_printers(conn: Connection[DictRow], context: list[dict[str, Any]]) -> None:
     named = camera_printers(context)
     if not named:
@@ -91,11 +96,6 @@ def _check_camera_printers(conn: Connection[DictRow], context: list[dict[str, An
             raise UnknownPrinterError(
                 f"context camera: no printer has the id {printer}; use an id from list_printers"
             )
-
-
-class UnknownPrinterError(ValueError):
-    """A `camera` block of the task's context names a printer that is not in the registry,
-    so the task opens no task (#9889)."""
 
 
 class RunBehindError(Exception):

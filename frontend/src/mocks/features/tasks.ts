@@ -27,6 +27,7 @@ function defaults(): Task[] {
       id: PROMPT_TASK_ID,
       run_id: 'run-prompt',
       source: 'flow',
+      notify: false,
       title: 'Where do we send the pickup note?',
       schema: {
         type: 'object',
@@ -76,6 +77,7 @@ function defaults(): Task[] {
       id: STATION_TASK_ID,
       run_id: 'run-station',
       source: 'flow',
+      notify: false,
       title: 'Shelve the new spool',
       schema: {
         type: 'object',
@@ -142,6 +144,7 @@ export function addTask(task: Partial<Task> & Pick<Task, 'id' | 'title'>): Task 
     created_at: at(1),
     updated_at: at(1),
     ...task,
+    notify: task.notify ?? false,
   }
   tasks = [...tasks, made]
   return made

@@ -152,6 +152,70 @@ describe('context blocks', () => {
       expect(await screen.findByTestId('live-player')).toBeInTheDocument()
     })
 
+    it('ends live when the block leaves the screen', async () => {
+      const callbacks: ((entries: { isIntersecting: boolean }[]) => void)[] = []
+      class FakeObserver {
+        constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+          callbacks.push(callback)
+        }
+        observe() {}
+        disconnect() {}
+      }
+      vi.stubGlobal('IntersectionObserver', FakeObserver)
+      try {
+        serveCamera({ bambuddy_printer_id: 3 }, true)
+        draw([{ camera: { printer: 'p-1', start: 'live' } }])
+        expect(await screen.findByTestId('live-player')).toBeInTheDocument()
+        act(() => callbacks.forEach((call) => call([{ isIntersecting: false }])))
+        expect(screen.queryByTestId('live-player')).toBeNull()
+        act(() => callbacks.forEach((call) => call([{ isIntersecting: true }])))
+        expect(screen.queryByTestId('live-player')).toBeNull()
+        expect(screen.getByRole('button', { name: 'Watch live' })).toBeInTheDocument()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('a relay-only printer starts live only on ask, can stop, and stays stopped when the tab returns', async () => {
+      serveCamera({ bambuddy_printer_id: null }, true)
+      const { user } = draw([{ camera: { printer: 'p-1' } }])
+      await user.click(await screen.findByRole('button', { name: 'Watch live' }))
+      expect(screen.getByTestId('live-player')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Stop live' }))
+      expect(screen.queryByTestId('live-player')).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Watch live' }))
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      hidden.mockReturnValue(false)
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(screen.queryByTestId('live-player')).toBeNull()
+      hidden.mockRestore()
+    })
+
+    it('a printer the registry does not know says there is no camera', async () => {
+      server.use(
+        http.get('/api/v1/printers', () => HttpResponse.json([])),
+        http.get('/api/v1/printers/:id/camera', () => HttpResponse.json({ title: 'Not Found', status: 404 }, { status: 404 })),
+      )
+      draw([{ camera: { printer: 'p-1' } }])
+      expect(await screen.findByText('No camera for this printer.')).toBeInTheDocument()
+    })
+
+    it('shows the text of any other camera failure', async () => {
+      server.use(
+        http.get('/api/v1/printers', () => HttpResponse.json([{ id: 'p-1', name: 'H2C', bambuddy_printer_id: 3 }])),
+        http.get('/api/v1/printers/:id/camera', () =>
+          HttpResponse.json({ title: 'Bad Gateway', status: 502, detail: 'the relay is down' }, { status: 502 }),
+        ),
+      )
+      draw([{ camera: { printer: 'p-1' } }])
+      expect(await screen.findByText(/The camera could not be read: the relay is down/)).toBeInTheDocument()
+    })
+
     it('a printer with no camera says so and keeps the answer', async () => {
       serveCamera({ bambuddy_printer_id: null }, false)
       draw([{ camera: { printer: 'p-1' } }, { text: 'Still here' }])
