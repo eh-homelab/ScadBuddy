@@ -7,6 +7,9 @@
  * A push carries {request_id, session_id, reason} and nothing the conversation said, so the
  * notification names the reason only; a click opens ScadBuddy at that request's session, or,
  * for a flow grant or an agent's pairing request (#6399), at the Activity page's "Needs you".
+ * A flow task (#9889) also carries task_id, run_id and, for a schema of one confirm button,
+ * confirm_field and confirm_label: the button answers the task from here with the person's
+ * session, and any other click (or a refused answer) opens the task's run page.
  * Titles mirror src/agent/attentionNotifications.ts `noticeTitle`. */
 
 const TITLES = {
@@ -16,6 +19,7 @@ const TITLES = {
   approval: 'The assistant needs your approval',
   grant: 'A flow asks for a grant',
   pairing: 'An agent asks to use ScadBuddy',
+  task: 'A flow asks you',
 }
 /** What to do, by reason (the agent's notify/dispatcher.ts `noticeBody`). */
 const BODIES = {
@@ -26,6 +30,14 @@ const BODIES = {
 /** The reasons answered on Activity's "Needs you" (src/lib/needsYou.ts `NEEDS_YOU_PATH`), not in a session. */
 const NEEDS_YOU = { grant: true, pairing: true }
 const NEEDS_YOU_PATH = '/activity#needs-you'
+const CONFIRM_ACTION = 'confirm'
+/** The page a pushed notice opens in this app, or null for a session (frontend `lib/needsYou.ts` `taskPath`). */
+function hrefOf(data) {
+  if (data.reason === 'task') {
+    return typeof data.run_id === 'string' ? `/workflows/runs/${encodeURIComponent(data.run_id)}` : NEEDS_YOU_PATH
+  }
+  return NEEDS_YOU[data.reason] === true ? NEEDS_YOU_PATH : null
+}
 
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
@@ -43,36 +55,57 @@ self.addEventListener('push', (event) => {
       // A tab in view shows it in the badge and the panel, and raises its own while hidden.
       if (windows.some((w) => w.visibilityState === 'visible')) return
       const id = typeof data.request_id === 'string' ? data.request_id : undefined
+      const confirm = data.reason === 'task' && typeof data.task_id === 'string' && typeof data.confirm_field === 'string' && typeof data.confirm_label === 'string'
       await self.registration.showNotification(TITLES[data.reason] || 'The assistant needs you', {
         body: BODIES[data.reason] || 'Open ScadBuddy to answer it.',
         icon: '/logo-512.png',
         // One per request: a page's own notification for it (same tag) replaces this, and the reverse.
         ...(id ? { tag: id } : {}),
+        ...(confirm ? { actions: [{ action: CONFIRM_ACTION, title: data.confirm_label }] } : {}),
         data: {
           sessionId: typeof data.session_id === 'string' ? data.session_id : null,
-          needsYou: NEEDS_YOU[data.reason] === true,
+          href: hrefOf(data),
+          ...(confirm ? { taskId: data.task_id, confirmField: data.confirm_field } : {}),
         },
       })
     })(),
   )
 })
 
+/** Answers the task as the signed-in person; true when the API took it (a 2xx). */
+async function answerTask(taskId, field) {
+  try {
+    const response = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/answer`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID() },
+      body: JSON.stringify({ answer: { [field]: true } }),
+    })
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const sessionId = event.notification.data && event.notification.data.sessionId
-  const needsYou = Boolean(event.notification.data && event.notification.data.needsYou)
+  const info = event.notification.data || {}
+  const sessionId = info.sessionId
+  const href = typeof info.href === 'string' ? info.href : null
   event.waitUntil(
     (async () => {
+      // A refused or lost answer opens the task, so the person can answer it by hand.
+      if (event.action === CONFIRM_ACTION && info.taskId && info.confirmField && (await answerTask(info.taskId, info.confirmField))) return
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
       const tab = windows.find((w) => new URL(w.url).origin === self.location.origin)
-      if (needsYou) {
+      if (href) {
         if (tab) {
-          // The worker controls no page, so it cannot navigate one: the page goes there itself.
+          // The worker controls no page, so it cannot navigate one: the page itself goes there.
           await tab.focus()
-          tab.postMessage({ type: 'scadbuddy.openSession', sessionId: null, href: NEEDS_YOU_PATH })
+          tab.postMessage({ type: 'scadbuddy.openSession', sessionId: null, href })
           return
         }
-        await self.clients.openWindow(new URL(NEEDS_YOU_PATH, self.location.origin).href)
+        await self.clients.openWindow(new URL(href, self.location.origin).href)
         return
       }
       if (tab) {

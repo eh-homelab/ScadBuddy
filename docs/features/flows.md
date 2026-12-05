@@ -114,7 +114,12 @@ except Exception as e:
     raise
 ```
 With `notify=True` the task is a notice: `GET /api/v1/tasks?notify=true&state=open` lists the
-open ones. Both are behind `PROMPT_BLOCK_PATCH`, a patch id per call.
+open ones. With every tab closed, the agent also pushes it (`agent/src/notify/waiting.ts`, notice
+id `task:<id>`, to a person's subscriptions as grants are). When the task's schema has exactly
+one boolean property with `x-sb-widget: confirm`, the push has that field's title as an action
+button, which answers the task from the service worker (`frontend/public/push-sw.js`) as the
+signed-in person; if the answer is refused, a click opens the task's run page, as any other click
+does. A push carries no image. Both are behind `PROMPT_BLOCK_PATCH`, a patch id per call.
 
 **Old runs keep their timer.** A `wait_for_human` that a run called before this change
 replays with the old callback, its default of an hour and its range of 10 to 86400 seconds

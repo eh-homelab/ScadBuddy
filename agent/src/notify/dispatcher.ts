@@ -45,6 +45,8 @@ export type AttentionNotice = {
   reason: string
   /** #6399: when a grant or pairing request started to wait (ms since the epoch); past WAITING_PUSH_WINDOW_MS it is not pushed. */
   since?: number
+  /** #9889: a flow task's id and run, and the one confirm button of its schema, when it has one. */
+  task?: { id: string; runId: string; confirm?: { field: string; label: string } }
 }
 
 /**
@@ -246,7 +248,7 @@ export class NotificationDispatcher {
   }
 
   async #send(sub: PushSubscriptionRow, notice: AttentionNotice, vapid: Vapid, hosts: readonly string[], deadline: AbortSignal): Promise<void> {
-    const payload = Buffer.from(JSON.stringify({ request_id: notice.id, session_id: notice.sessionId, reason: notice.reason }))
+    const payload = Buffer.from(JSON.stringify(pushPayload(notice)))
     try {
       const pinned = this.#deps.pinEndpoint
         ? await this.#deps.pinEndpoint(sub.endpoint)
@@ -282,6 +284,18 @@ export class NotificationDispatcher {
   }
 }
 
+/**
+ * What a push carries: the notice's id, session and reason; for a flow task also its id, its
+ * run and its confirm button (`confirm_field`, `confirm_label`). Never the task's title or
+ * context, and no image: no camera still is stored as a blob per printer.
+ */
+export function pushPayload(notice: AttentionNotice): Record<string, string | null> {
+  const base = { request_id: notice.id, session_id: notice.sessionId, reason: notice.reason }
+  if (!notice.task) return base
+  const { id, runId, confirm } = notice.task
+  return { ...base, task_id: id, run_id: runId, ...(confirm ? { confirm_field: confirm.field, confirm_label: confirm.label } : {}) }
+}
+
 /** A notification's title by reason (frontend `attentionNotifications.ts` `noticeTitle`, `public/push-sw.js`). */
 export function noticeTitle(reason: string): string {
   switch (reason) {
@@ -297,6 +311,8 @@ export function noticeTitle(reason: string): string {
       return 'A flow asks for a grant'
     case 'pairing':
       return 'An agent asks to use ScadBuddy'
+    case 'task':
+      return 'A flow asks you'
     default:
       return 'The assistant needs you'
   }
@@ -310,8 +326,10 @@ export function sessionLink(publicUrl: string | undefined, sessionId: string | n
   return url.href
 }
 
-/** The page a notice's click opens: "Needs you" for a grant or pairing request, else its session. */
+/** The page a notice's click opens: a task's run, "Needs you" for a grant or pairing request, else its session. */
 export function noticeLink(publicUrl: string | undefined, notice: AttentionNotice): string | undefined {
+  // A flow task opens its run's page (frontend `lib/flows.ts` `flowRunPath`).
+  if (notice.task) return publicUrl ? new URL(`/workflows/runs/${encodeURIComponent(notice.task.runId)}`, publicUrl).href : undefined
   if (!NEEDS_YOU_REASONS.has(notice.reason)) return sessionLink(publicUrl, notice.sessionId)
   return publicUrl ? new URL(NEEDS_YOU_PATH, publicUrl).href : undefined
 }

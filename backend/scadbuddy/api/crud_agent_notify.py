@@ -405,31 +405,79 @@ async def push_poll_lease(body: PollLease, state: StateDep) -> Held:
 
 
 class WaitingRequest(BaseModel):
-    """A flow grant waiting for a person's decision, as a push names it: the id the page's
-    own notification uses as its tag (frontend `lib/needsYou.ts`), never what it asks."""
+    """A flow grant or an open notify task waiting for a person, as a push names it: the id
+    the page's own notification uses as its tag (frontend `lib/needsYou.ts`), never what it
+    asks. A task also names itself and its run, and, when its schema is one confirm button,
+    that field and its label (``confirm_of``)."""
 
     id: str
-    reason: Literal["grant"]
+    reason: Literal["grant", "task"]
     #: When it started to wait: the agent pushes it only while it is young, so a swept claim
     #: (``SENT_KEEP_DAYS``) is never claimed again.
     since: datetime
+    task_id: str | None = None
+    run_id: str | None = None
+    confirm_field: str | None = None
+    confirm_label: str | None = None
+
+
+def confirm_of(schema: Any) -> tuple[str, str] | None:
+    """The one boolean property with ``x-sb-widget: confirm`` of a task's schema and its label
+    (its title, else its name); none when the schema has any other property
+    (`tools/go/core/internal/notify/waiting.go` ``confirmOf``)."""
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict) or len(props) != 1:
+        return None
+    ((name, prop),) = props.items()
+    if not isinstance(prop, dict):
+        return None
+    if prop.get("type") != "boolean" or prop.get("x-sb-widget") != "confirm":
+        return None
+    title = prop.get("title")
+    return name, title if isinstance(title, str) and title else name
 
 
 class WaitingRequests(BaseModel):
     requests: list[WaitingRequest]
 
 
-@router.get("/push/waiting", name="crud_agent_push_waiting")
-async def push_waiting(triggers: TriggersDep) -> WaitingRequests:
+@router.get("/push/waiting", name="crud_agent_push_waiting", response_model_exclude_none=True)
+async def push_waiting(triggers: TriggersDep, state: StateDep) -> WaitingRequests:
     """#6399: the flow grants waiting for a person (a run's and a trigger's standing grant),
     which the agent pushes to a closed tab beside its own pending input: those of
     ``GET /api/v1/flow-grant-requests`` requested within ``PUSH_WINDOW``, by id only. A
     standing grant's id carries its ``requested_at`` (epoch seconds), as the page's does, so
-    a grant an edit returned to ``requested`` is a new request with a claim of its own."""
+    a grant an edit returned to ``requested`` is a new request with a claim of its own.
+    #9889: the open tasks a flow opened with ``notify`` follow, under ``task:<id>``."""
     # Only those the agent still pushes, so older ones never crowd a new one out of the page.
     newer_than = datetime.now(UTC) - PUSH_WINDOW
     runs, _ = await triggers.flows.store.requested_grants(GRANT_REQUESTS_MAX, newer_than)
     standing = await triggers.store.requested_grant_ids(GRANT_REQUESTS_MAX, newer_than)
+
+    def read_tasks(conn: psycopg.Connection[Any]) -> list[WaitingRequest]:
+        rows = conn.execute(
+            "SELECT id, run_id, schema, created_at FROM tasks"
+            " WHERE state = 'open' AND notify AND created_at > %s"
+            " ORDER BY created_at DESC, id DESC LIMIT %s",
+            (newer_than, GRANT_REQUESTS_MAX),
+        ).fetchall()
+        out = []
+        for row in rows:
+            confirm = confirm_of(row["schema"])
+            out.append(
+                WaitingRequest(
+                    id=f"task:{row['id']}",
+                    reason="task",
+                    since=row["created_at"],
+                    task_id=row["id"],
+                    run_id=row["run_id"],
+                    confirm_field=confirm[0] if confirm else None,
+                    confirm_label=confirm[1] if confirm else None,
+                )
+            )
+        return out
+
+    tasks = await _in_tx(state, read_tasks)
     return WaitingRequests(
         requests=[
             WaitingRequest(id=f"run-grant:{grant.id}", reason="grant", since=grant.created_at)
@@ -439,6 +487,7 @@ async def push_waiting(triggers: TriggersDep) -> WaitingRequests:
             WaitingRequest(id=f"trigger-grant:{gid}:{_epoch_s(asked)}", reason="grant", since=asked)
             for gid, asked in standing
         ]
+        + tasks
     )
 
 

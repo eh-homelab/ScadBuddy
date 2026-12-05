@@ -9,12 +9,23 @@ import type { AttentionNotice } from './dispatcher.js'
 // page's "Needs you" gives it (frontend `lib/needsYou.ts`), so a push and the page's own
 // notification share a tag.
 
-/** The flow grants waiting for a person, as the API lists them. */
+type WaitingRow = { id: string; reason: string; since: string; task_id?: string; run_id?: string; confirm_field?: string; confirm_label?: string }
+
+/** The flow grants and the open notify tasks waiting for a person, as the API lists them. */
 export function crudGrantRequests(target: CrudTarget): () => Promise<AttentionNotice[]> {
   const call = crudOf(target)
   return async () => {
-    const { requests } = await call<{ requests: { id: string; reason: string; since: string }[] }>('the flow grants waiting', '/push/waiting')
-    return requests.map((r) => ({ id: r.id, sessionId: null, reason: r.reason, since: Date.parse(r.since) }))
+    const { requests } = await call<{ requests: WaitingRow[] }>('the flow grants waiting', '/push/waiting')
+    return requests.map((r) => ({
+      id: r.id,
+      sessionId: null,
+      reason: r.reason,
+      since: Date.parse(r.since),
+      // #9889: an open flow task that notifies.
+      ...(r.task_id && r.run_id
+        ? { task: { id: r.task_id, runId: r.run_id, ...(r.confirm_field && r.confirm_label ? { confirm: { field: r.confirm_field, label: r.confirm_label } } : {}) } }
+        : {}),
+    }))
   }
 }
 
