@@ -101,7 +101,7 @@ type StartIn struct {
     Args     json.RawMessage
     TimeoutS int
 }
-func (s *Store) Start(ctx context.Context, in StartIn) (callID string, err error) // the route's refusals as *httpx.Problem
+func (s *Store) Start(ctx context.Context, in StartIn) (callID string, pendingActionID *string, err error) // the route's refusals as *httpx.Problem; pendingActionID only for an assistant's or a flow's nfc.write
 
 // Stream is the consumer of a stream call's reads. Owns says whether it takes this call.
 type Stream interface {
@@ -516,6 +516,11 @@ The design's rulings D1 to D12 hold. These add the plan's decisions.
 
 - Ruling 21 (the join check before Task 1, replaces the stop in "Before Task 1" for this finding): the read-only count on prod (2026-12-05, `scadbuddy-db-1`, `pg_is_in_recovery()` false, one `BEGIN READ ONLY` query over bound tags whose spool has an invoice line) compared 9 spools: 6 equal, 2 different, 1 SKU outside the variant pattern. Both differences are one format: the tag writes the colour part with a zero pad (letter, `0`, digit), and the SKU writes it without (letter, digit); material and colour agree. The bundle SKU is a lithophane bundle's, outside `invoiceparse.VariantID`'s pattern. So the join compares with `SameVariant` (material part equal; colour part equal as its letter and its number with no leading zero), not string equality, and a bundle's tags fall to the `no_line` question — the tags and the SKUs name the same product in two spellings, and a stop would wait on a question the data answers — cost if wrong: if Bambu Lab sells two variants whose colour parts differ only by a zero pad, a tag of one joins a line of the other (`TestAZeroPaddedColourJoinsItsSKU` pins the rule).
 - Ruling 22: Tasks run one at a time, in order, Task 6 included (subagent-driven development dispatches no two implementers at once; Ruling 20's parallel start is not used) — cost if wrong: Task 6 starts later.
+- Ruling T1-1: `call-read`'s read body uses `blob_key`, the shape `result`'s read takes; the phone (Task 6) posts `blob_key` — one parser for both routes — cost if wrong: none.
+- Ruling T1-2: a stream call with no read ends by the deadline rule of other calls (`timeout`, or `offline` when the phone has gone); with reads it ends `done` with `{reads: n}` — cost if wrong: the run sees `offline` where it would see `timeout`; both are a failed scan.
+- Ruling T1-3: a stream call's stored result is core's own count of its reads, not the phone's number — cost if wrong: none.
+- Ruling T1-4: `call-read` is idempotent on the read's `blob_key` within its call: a post whose blob key the call already has a read of answers that read again (the same `read_id`, no second row, no second `device.tag_read`; the consumer is asked again, so Task 3's consumer answers a read it has already kept as that read, not as a repeat), and the phone (Task 6) retries a 502 or a lost reply by posting the same read again — the key is the SHA-256 of the dump's bytes, so a retry needs no header, column or index, and the check runs under the call's row lock — cost if wrong: two taps of one tag in one call that give the same bytes are one read, which the receive scan counts as one spool anyway (Ruling 3).
+- Ruling T1-5: a foreign blob on `call-read` refuses that one read (422 `foreign_blob`) and leaves the stream open; `result` still ends a single read's call `error` — one bad post must not lose a scan of up to 30 minutes — cost if wrong: a device that keeps posting foreign blobs keeps its stream open until its deadline or the person's Done.
 
 ## Blockers to check before the build
 

@@ -347,15 +347,20 @@ func (s *Store) insertRead(ctx context.Context, tx pgx.Tx, d Device, call *Call,
 	if missing == nil {
 		missing = []int{}
 	}
-	var seq *int
-	if stream {
-		seq = new(int)
-		if err := tx.QueryRow(ctx, `SELECT coalesce(max(seq), 0) + 1 FROM device_reads WHERE call_id = $1::uuid`,
-			call.ID).Scan(seq); err != nil {
-			return "", err
-		}
-	}
 	var readID string
+	if !stream {
+		// A single read names no seq, so it is written before the API's StreamsMigration too.
+		err := tx.QueryRow(ctx, `INSERT INTO device_reads (device_id, call_id, at, kind, uid, tech, blob_key,
+			media_type, complete, missing_blocks) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10)
+			RETURNING id::text`, d.ID, call.ID, now, readKind, uid, tech, in.key, mediaType, in.complete, missing).
+			Scan(&readID)
+		return readID, err
+	}
+	var seq int
+	if err := tx.QueryRow(ctx, `SELECT coalesce(max(seq), 0) + 1 FROM device_reads WHERE call_id = $1::uuid`,
+		call.ID).Scan(&seq); err != nil {
+		return "", err
+	}
 	err := tx.QueryRow(ctx, `INSERT INTO device_reads (device_id, call_id, at, kind, uid, tech, blob_key,
 		media_type, complete, missing_blocks, seq) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		RETURNING id::text`, d.ID, call.ID, now, readKind, uid, tech, in.key, mediaType, in.complete, missing, seq).
@@ -412,8 +417,11 @@ func (s *Store) ReadOf(ctx context.Context, id string) (Read, error) {
 	if !crud.IsUUID(id) {
 		return out, notFound("read")
 	}
+	// seq is read through to_jsonb, so a core that starts before the API's StreamsMigration
+	// (no seq column) reads null.
 	err := s.Pool.QueryRow(ctx, `SELECT r.id::text, r.device_id::text, r.call_id::text, r.at, r.kind, r.uid, r.tech,
-		r.blob_key, r.media_type, r.complete, r.missing_blocks, r.seq, d.owner, c.caller, c.caller_kind FROM device_reads r
+		r.blob_key, r.media_type, r.complete, r.missing_blocks, (to_jsonb(r) ->> 'seq')::integer,
+		d.owner, c.caller, c.caller_kind FROM device_reads r
 		JOIN devices d ON d.id = r.device_id JOIN device_calls c ON c.id = r.call_id
 		WHERE r.id = $1::uuid`, id).Scan(&out.ID, &out.DeviceID, &out.CallID, &at, &out.Kind, &out.UID, &out.Tech,
 		&out.BlobKey, &out.MediaType, &out.Complete, &out.MissingBlocks, &out.Seq, &out.owner, &out.caller, &out.callerKind)

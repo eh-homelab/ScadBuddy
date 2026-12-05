@@ -125,7 +125,12 @@ type pod struct {
 
 func newHarness(t *testing.T, mode auth.Mode) *harness {
 	t.Helper()
-	pool := testdb.New(t)
+	return newHarnessOn(t, mode, testdb.New(t))
+}
+
+// newHarnessOn is a harness over pool, such as a database a migration has not reached yet.
+func newHarnessOn(t *testing.T, mode auth.Mode, pool *pgxpool.Pool) *harness {
+	t.Helper()
 	h := &harness{t: t, pool: pool, clock: &clock{at: time.Now().UTC().Truncate(time.Second)},
 		blobs: &memBlobs{objects: map[string][]byte{}}}
 	h.store = &Store{Pool: pool, Keys: testKeys(t), Blobs: h.blobs, Now: h.clock.now, Idle: DefaultIdle,

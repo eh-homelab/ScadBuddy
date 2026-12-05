@@ -13,6 +13,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
 
 // fakeStream is a stream call's consumer that answers as a test sets it and keeps what it got.
@@ -48,10 +49,17 @@ func (f *fakeStream) Answer(_ context.Context, call Call, readID, askID string, 
 
 const streamCall = `{"method":"nfc.read","args":{"stream":true,"title":"Receive"},"timeout_s":1800}`
 
-// tagRead uploads a tag's dump for the stream call and posts its read to call-read.
+// tagRead uploads a tag's dump for the stream call (the fixture's, with uid as its UID, so each
+// UID has a blob of its own) and posts its read to call-read.
 func (h *harness) tagRead(d paired, call, uid string) answer {
 	h.t.Helper()
-	key := h.upload(d, call, "tag_dump", fixtureDump(h.t))
+	dump := strings.Replace(fixtureDump(h.t), `"uid":"DC999BE3"`, `"uid":"`+strings.ToUpper(uid)+`"`, 1)
+	return h.postRead(d, call, h.upload(d, call, "tag_dump", dump), uid)
+}
+
+// postRead posts a read of the blob key to call-read.
+func (h *harness) postRead(d paired, call, key, uid string) answer {
+	h.t.Helper()
 	return h.do("POST", "/api/v1/devices/call-read?call="+call, d.token,
 		`{"read":{"blob_key":"`+key+`","uid":"`+uid+`","tech":"mifare_classic","complete":true,"missing_blocks":[]}}`)
 }
@@ -315,7 +323,8 @@ func TestAStreamResultTakesReadsAndNoRead(t *testing.T) {
 	expectStatus(t, h.post(d, call, "result", `{"outcome":"done","result":{"read":{"blob_key":"`+key+`","uid":"DC999BE3"}}}`), 422)
 	expectStatus(t, h.post(d, call, "result", `{"outcome":"done","result":{"reads":-1}}`), 422)
 	expect(t, outcome(h.view(me, call)), nil)
-	got := h.post(d, call, "result", `{"outcome":"done","result":{"reads":2}}`)
+	// Ruling T1-3: the phone's count is not kept; core's own count of the call's reads is.
+	got := h.post(d, call, "result", `{"outcome":"done","result":{"reads":5}}`)
 	expectStatus(t, got, 200)
 	expect(t, got.body["reads"], any(float64(2)))
 	v := h.view(me, call)
@@ -335,9 +344,9 @@ func TestStartRefusesAsTheRouteDoes(t *testing.T) {
 	ctx := t.Context()
 	in := StartIn{DeviceID: id, CallerKind: "flow", Caller: "user:i#me", Method: "nfc.read",
 		Args: []byte(`{"stream":true,"title":"Receive"}`), TimeoutS: StreamMaxTimeout}
-	call, err := h.store.Start(ctx, in)
-	if err != nil {
-		t.Fatal(err)
+	call, pending, err := h.store.Start(ctx, in)
+	if err != nil || pending != nil {
+		t.Fatal(pending, err)
 	}
 	expect(t, h.count(`SELECT count(*) FROM device_calls WHERE id = $1::uuid AND sent_at IS NOT NULL
 		AND caller_kind = 'flow' AND timeout_s = 1800`, call), 1)
@@ -349,17 +358,17 @@ func TestStartRefusesAsTheRouteDoes(t *testing.T) {
 		"a method not offered": {StartIn{DeviceID: id, CallerKind: "flow", Caller: "user:i#me", Method: "code.scan"}, "method_not_announced"},
 		"an other key":         {StartIn{DeviceID: id, CallerKind: "flow", Caller: "user:i#me", Method: "nfc.read", Args: []byte(`{"x":1}`)}, "bad_args"},
 	} {
-		if _, err := h.store.Start(ctx, c.in); reasonOf(err) != c.reason {
+		if _, _, err := h.store.Start(ctx, c.in); reasonOf(err) != c.reason {
 			t.Errorf("%s: %v, want %s", name, err, c.reason)
 		}
 	}
 	var p *httpx.Problem
-	if _, err := h.store.Start(ctx, StartIn{DeviceID: id, CallerKind: "flow", Caller: "user:i#me", Method: "nfc.read",
+	if _, _, err := h.store.Start(ctx, StartIn{DeviceID: id, CallerKind: "flow", Caller: "user:i#me", Method: "nfc.read",
 		TimeoutS: MaxTimeout + 1}); !errors.As(err, &p) || p.Status != 422 {
 		t.Fatalf("a single read past MaxTimeout: %v", err)
 	}
 	h.clock.add(2 * time.Minute)
-	if _, err := h.store.Start(ctx, in); reasonOf(err) != "offline" {
+	if _, _, err := h.store.Start(ctx, in); reasonOf(err) != "offline" {
 		t.Fatalf("offline: %v", err)
 	}
 	expect(t, h.count(`SELECT count(*) FROM device_calls`), 1)
@@ -432,4 +441,124 @@ func TestAReplyIsCheckedBeforeThePhoneGetsIt(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+}
+
+// An answer on a stream call that no consumer owns, or with no consumer at all, is 204 and
+// reaches no one.
+func TestAnAnswerNoConsumerOwnsChangesNothing(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	call := h.start(me, d, streamCall)
+	readID := h.tagRead(d, call, "DC999BE3").body["read_id"].(string)
+	body := `{"read_id":"` + readID + `","ask_id":"a1","option":0}`
+	expectStatus(t, h.do("POST", "/api/v1/devices/call-answer?call="+call, d.token, body), 204)
+	fake := &fakeStream{}
+	h.store.Stream = fake
+	expectStatus(t, h.do("POST", "/api/v1/devices/call-answer?call="+call, d.token, body), 204)
+	expect(t, len(fake.answers), 0)
+	expect(t, len(fake.reads), 0)
+	expect(t, outcome(h.view(me, call)), nil)
+	expect(t, h.count(`SELECT count(*) FROM device_reads WHERE call_id = $1::uuid`, call), 1)
+}
+
+// Ruling T1-4: a post of a read whose blob key the call already has (the phone's retry after a
+// 502 or a lost reply) answers the same read: no second row, no second device.tag_read, and the
+// consumer is asked again.
+func TestARetriedReadIsTheSameRead(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	fake := &fakeStream{owns: true, err: errors.New("the consumer broke")}
+	h.store.Stream = fake
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	call := h.start(me, d, streamCall)
+	dump := fixtureDump(t)
+	key := h.upload(d, call, "tag_dump", dump)
+	expectStatus(t, h.postRead(d, call, key, "DC999BE3"), 502)
+	fake.mu.Lock()
+	fake.err, fake.reply = nil, Reply{Say: Say{Text: "Line 1: 1 of 1"}}
+	fake.mu.Unlock()
+	// The phone uploads the same dump again (the same key) and posts it again.
+	expect(t, h.upload(d, call, "tag_dump", dump), key)
+	got := h.postRead(d, call, key, "DC999BE3")
+	expectStatus(t, got, 200)
+	expect(t, got.body["say"].(map[string]any)["text"], any("Line 1: 1 of 1"))
+	again := h.postRead(d, call, key, "DC999BE3")
+	expectStatus(t, again, 200)
+	expect(t, again.body["read_id"], got.body["read_id"])
+	expect(t, h.count(`SELECT count(*) FROM device_reads WHERE call_id = $1::uuid`, call), 1)
+	expect(t, strings.Count(strings.Join(kinds(h.view(me, call)), " "), "device.tag_read"), 1)
+	expect(t, len(fake.reads), 3)
+	expect(t, fake.reads[2].ID, got.body["read_id"].(string))
+	// Another tag is a read of its own, with the next seq.
+	next := h.tagRead(d, call, "DC999BE4")
+	expectStatus(t, next, 200)
+	expect(t, h.count(`SELECT seq FROM device_reads WHERE id = $1::uuid`, next.body["read_id"].(string)), 2)
+}
+
+// Ruling T1-5: a read that names a blob this call's device did not upload is refused alone;
+// the stream stays open and takes the next read.
+func TestAForeignBlobRefusesOneReadAndKeepsTheStream(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	other := h.start(me, d, streamCall)
+	foreign := h.upload(d, other, "tag_dump", fixtureDump(t))
+	call := h.start(me, d, streamCall)
+	for _, key := range []string{foreign, "tag_dump-" + strings.Repeat("0", 64)} {
+		got := h.postRead(d, call, key, "DC999BE3")
+		expectStatus(t, got, 422)
+		expect(t, got.body["reason"], any("foreign_blob"))
+	}
+	v := h.view(me, call)
+	expect(t, outcome(v), nil)
+	if strings.Contains(strings.Join(kinds(v), " "), "device.call_failed") {
+		t.Fatalf("a foreign blob ended the stream: %v", kinds(v))
+	}
+	expect(t, h.count(`SELECT count(*) FROM device_reads WHERE call_id = $1::uuid`, call), 0)
+	got := h.tagRead(d, call, "DC999BE4")
+	expectStatus(t, got, 200)
+	expect(t, h.count(`SELECT seq FROM device_reads WHERE id = $1::uuid`, got.body["read_id"].(string)), 1)
+}
+
+// Start answers the pending action an assistant's or a flow's nfc.write waits for, as the
+// route's 202 does, and does not send the call.
+func TestStartKeepsAWritesPendingAction(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	call, pending, err := h.store.Start(t.Context(), StartIn{DeviceID: d.id, CallerKind: "flow", Caller: "user:i#me",
+		Method: "nfc.write", Args: []byte(`{"records":[{"recordType":"text","text":"PLA"}]}`)})
+	if err != nil || pending == nil {
+		t.Fatal(pending, err)
+	}
+	expect(t, h.count(`SELECT count(*) FROM device_calls WHERE id = $1::uuid AND approval_id = $2::uuid
+		AND sent_at IS NULL`, call, *pending), 1)
+	expect(t, h.count(`SELECT count(*) FROM ai_approvals WHERE id = $1::uuid AND decision IS NULL`, *pending), 1)
+}
+
+// A core that starts before the API has applied StreamsMigration (no device_reads.seq) still
+// takes a single read's result and ends a call at its deadline; it refuses a stream call until
+// the migration is applied.
+func TestCallsWorkBeforeTheStreamsMigration(t *testing.T) {
+	pool, rest := testdb.Migrated(t, StreamsMigration)
+	h := newHarnessOn(t, auth.Off, pool)
+	d := h.pair("")
+	call := h.start("", d, `{"method":"nfc.read"}`)
+	key := h.upload(d, call, "tag_dump", fixtureDump(t))
+	done := h.post(d, call, "result", `{"outcome":"done","result":{"read":{"blob_key":"`+key+`","uid":"DC999BE3"}}}`)
+	expectStatus(t, done, 200)
+	read := h.do("GET", "/api/v1/devices/reads/"+done.body["read_id"].(string), "", "")
+	expectStatus(t, read, 200)
+	expect(t, read.body["seq"], any(nil))
+	late := h.start("", d, `{"method":"code.scan","timeout_s":5}`)
+	h.clock.add(6 * time.Second)
+	h.fire()
+	expect(t, outcome(h.view("", late)), any("timeout"))
+	got := h.do("POST", "/api/v1/devices/"+d.id+"/calls", "", streamCall)
+	expectStatus(t, got, 503)
+	expect(t, got.body["reason"], any("streams_unavailable"))
+	rest()
+	stream := h.start("", d, streamCall)
+	expectStatus(t, h.tagRead(d, stream, "DC999BE3"), 200)
 }

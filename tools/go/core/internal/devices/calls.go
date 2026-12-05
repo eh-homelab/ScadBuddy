@@ -197,13 +197,12 @@ type StartIn struct {
 // Start starts a call as the call route does, with each of its checks: the args, the
 // deadline, the device's owner, the method the device announced, the online rule, and the
 // approval of an assistant's or a flow's nfc.write (that call then waits for its confirm).
-// Its refusals are the route's, as *httpx.Problem.
-func (s *Store) Start(ctx context.Context, in StartIn) (callID string, err error) {
-	callID, _, err = s.start(ctx, in)
-	return callID, err
+// Its refusals are the route's, as *httpx.Problem. pendingActionID is the approval the call
+// waits for (an assistant's or a flow's nfc.write, as the route's 202 names it), else nil.
+func (s *Store) Start(ctx context.Context, in StartIn) (callID string, pendingActionID *string, err error) {
+	return s.start(ctx, in)
 }
 
-// start is Start, and the call's pending action when it waits for an approval.
 func (s *Store) start(ctx context.Context, in StartIn) (string, *string, error) {
 	id, kind, who, method, args, timeout := in.DeviceID, in.CallerKind, in.Caller, in.Method, in.Args, in.TimeoutS
 	if !crud.IsUUID(id) {
@@ -230,6 +229,16 @@ func (s *Store) start(ctx context.Context, in StartIn) (string, *string, error) 
 	most := MaxTimeout
 	if isStream(method, args) {
 		most = StreamMaxTimeout
+		// A stream's reads need device_reads.seq: a core that starts before the API has
+		// applied StreamsMigration serves every other call, and refuses a stream.
+		applied, err := MigrationApplied(ctx, s.Pool, StreamsMigration)
+		if err != nil {
+			return "", nil, err
+		}
+		if !applied {
+			return "", nil, httpx.WithReason(http.StatusServiceUnavailable,
+				"A stream call waits for the API's database migration.", "streams_unavailable")
+		}
 	}
 	switch {
 	case timeout < 1:
@@ -384,13 +393,22 @@ func (s *Store) expire(ctx context.Context, call string) (bool, error) {
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		// The call's row is locked before its reads are counted, in a statement of its own, so a
 		// read posted while the call was open is counted once it commits.
-		tag, err := tx.Exec(ctx, `SELECT 1 FROM device_calls WHERE id = $1::uuid AND outcome IS NULL
-			AND deadline <= $2 FOR UPDATE`, call, now)
-		if err != nil || tag.RowsAffected() == 0 {
+		var method string
+		var args json.RawMessage
+		err := tx.QueryRow(ctx, `SELECT method, args FROM device_calls WHERE id = $1::uuid AND outcome IS NULL
+			AND deadline <= $2 FOR UPDATE`, call, now).Scan(&method, &args)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		if reads, err = streamReads(ctx, tx, call); err != nil {
-			return err
+		// Only a stream call reads device_reads.seq, which a core that starts before the API's
+		// StreamsMigration does not have.
+		if isStream(method, args) {
+			if reads, err = streamReads(ctx, tx, call); err != nil {
+				return err
+			}
 		}
 		var approval *string
 		err = tx.QueryRow(ctx, `UPDATE device_calls c SET ended_at = $2, outcome = CASE

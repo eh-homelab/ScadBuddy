@@ -178,8 +178,15 @@ type readReply struct {
 // It keeps the read as a device_reads row with the call's next seq, publishes device.tag_read
 // on the call's topics, and answers {read_id, say, ask?}: the consumer's reply when it owns the
 // call, else {say: {text: "Read"}}. A consumer that fails is 502 stream_failed, and the read
-// stays. A blob this call's device did not upload is 422 foreign_blob, and the call ends error,
-// as in result.
+// stays.
+//
+// A post is idempotent on its blob_key within the call (plan Ruling T1-4): a blob key the call
+// already has a read of answers that read again, with no new row and no second
+// device.tag_read, and the consumer is asked again. The key is the SHA-256 of the dump, so the
+// phone's retry after a 502 or a lost reply needs no key of its own.
+//
+// A blob this call's device did not upload is 422 foreign_blob for that read only (plan Ruling
+// T1-5): the stream stays open, unlike result, where the call ends error.
 func (s *Store) callRead(r *http.Request, d Device) (any, error) {
 	ctx := r.Context()
 	id, err := crud.QueryUUID(r, "call", false)
@@ -193,10 +200,9 @@ func (s *Store) callRead(r *http.Request, d Device) (any, error) {
 	}
 	now := s.now()
 	var (
-		call    *Call
-		in      *readIn
-		readID  string
-		refused bool
+		call   *Call
+		in     *readIn
+		readID string
 	)
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if call, err = s.streamCall(ctx, tx, *id, d); err != nil {
@@ -206,10 +212,19 @@ func (s *Store) callRead(r *http.Request, d Device) (any, error) {
 		if err := b.Err(); err != nil {
 			return err
 		}
+		// The call's row is locked (openCall), so no other post of this call runs between this
+		// read and the insert.
+		err := tx.QueryRow(ctx, `SELECT id::text FROM device_reads WHERE call_id = $1::uuid AND seq IS NOT NULL AND blob_key = $2
+			ORDER BY seq LIMIT 1`, call.ID, in.key).Scan(&readID)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		readID, err = s.insertRead(ctx, tx, d, call, in, true, now)
 		if errors.Is(err, errForeignBlob) {
-			refused = true
-			return end(ctx, tx, call.ID, "error", map[string]any{"error": "foreign_blob"}, now)
+			return foreignBlob(kindOf(call.Method))
 		}
 		if err != nil {
 			return err
@@ -224,10 +239,6 @@ func (s *Store) callRead(r *http.Request, d Device) (any, error) {
 	})
 	if err != nil {
 		return nil, err
-	}
-	if refused {
-		s.publishFailed(ctx, call.ID, d.ID, "error", "foreign_blob")
-		return nil, foreignBlob(kindOf(call.Method))
 	}
 	read, err := s.ReadOf(ctx, readID)
 	if err != nil {
