@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -360,20 +361,102 @@ public static partial class DeviceProtocol
 	};
 
 	/// <summary>An nfc.read's or an nfc.write's result: the uploaded dump and what it holds.</summary>
-	public static JsonObject NfcResult(string blobKey, string uid, string tech, IReadOnlyList<int> missing) => Done(new JsonObject
+	public static JsonObject NfcResult(string blobKey, string uid, string tech, IReadOnlyList<int> missing) => Done(ReadOf(blobKey, uid, tech, missing));
+
+	static JsonObject ReadOf(string blobKey, string uid, string tech, IReadOnlyList<int> missing) => new()
 	{
 		["blob_key"] = blobKey,
 		["uid"] = uid,
 		["tech"] = tech,
 		["complete"] = missing.Count == 0,
 		["missing_blocks"] = new JsonArray(missing.Select(i => (JsonNode)i).ToArray()),
-	});
+	};
 
 	/// <summary>A code.scan's or a camera.capture's result: the uploaded photo.</summary>
 	public static JsonObject PhotoResult(string blobKey, string mediaType) =>
 		Done(new JsonObject { ["blob_key"] = blobKey, ["media_type"] = mediaType });
 
 	static JsonObject Done(JsonObject read) => new() { ["outcome"] = "done", ["result"] = new JsonObject { ["read"] = read } };
+
+	/// <summary>Core's limit for a stream's title, in characters (tools/go/core/internal/devices/stream.go <c>titleMax</c>).</summary>
+	public const int StreamTitleMax = 80;
+
+	/// <summary>What the phone says when a tag it already sent in this stream is tapped again.</summary>
+	public const string StreamAlreadyRead = "Already read";
+
+	/// <summary>What the phone says when a stream read did not reach ScadBuddy.</summary>
+	public const string StreamNotSent = "Not sent: tap it again";
+
+	/// <summary>
+	/// An nfc.read's args (#8778): <c>{}</c> is one read; <c>{stream: true, title?}</c> reads tag after
+	/// tag until the person presses Done, with a title of 1 to 80 characters and no control
+	/// character, as core checks them (devices <c>streamArgsOf</c>). Any other value is <c>Bad</c>.
+	/// </summary>
+	public static (bool Stream, string? Title, string? Bad) ReadArgs(JsonObject args)
+	{
+		const string bad = "bad_args: nfc.read takes {} or {stream: true, title?}";
+		if (args.Count == 0) return (false, null, null);
+		if (args["stream"] is not JsonValue s || !s.TryGetValue<bool>(out var stream) || !stream) return (false, null, bad);
+		string? title = null;
+		foreach (var (key, value) in args)
+		{
+			if (key == "stream") continue;
+			if (key != "title" || value is not JsonValue v || !v.TryGetValue<string>(out title)) return (false, null, bad);
+			var runes = title.EnumerateRunes().ToList();
+			if (runes.Count is < 1 or > StreamTitleMax || runes.Any(Rune.IsControl)) return (false, null, bad);
+		}
+		return (true, title, null);
+	}
+
+	/// <summary>The stream route that takes one tag's read (core's devices <c>callRead</c>).</summary>
+	public static string CallReadPath(string call) => "/api/v1/devices/call-read?call=" + call;
+
+	/// <summary>The stream route that takes the person's choice (core's devices <c>callAnswer</c>).</summary>
+	public static string CallAnswerPath(string call) => "/api/v1/devices/call-answer?call=" + call;
+
+	/// <summary>
+	/// <c>call-read</c>'s body: <c>{read: {blob_key, uid, tech, complete, missing_blocks}}</c>, the read
+	/// a single read's result holds (plan Ruling T1-1).
+	/// </summary>
+	public static JsonObject StreamRead(string blobKey, string uid, string tech, IReadOnlyList<int> missing) =>
+		new() { ["read"] = ReadOf(blobKey, uid, tech, missing) };
+
+	/// <summary>
+	/// <c>call-read</c>'s answer, <c>{read_id, say: {text, detail?}, ask?: {id, question, options}}</c>,
+	/// or null when it is not one (a proxy's page, a field of another type, an ask without 2 to 4
+	/// options).
+	/// </summary>
+	public static StreamReply? ReplyOf(JsonNode? body)
+	{
+		static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;
+		if (body is not JsonObject o || Str(o["read_id"]) is not { } readId || o["say"] is not JsonObject say || Str(say["text"]) is not { } text) return null;
+		string? detail = null;
+		if (say["detail"] is { } d)
+		{
+			if (d is not JsonValue dv || !dv.TryGetValue<string>(out var given)) return null;
+			detail = given.Length > 0 ? given : null;
+		}
+		StreamAsk? ask = null;
+		if (o["ask"] is { } a)
+		{
+			if (a is not JsonObject ao || Str(ao["id"]) is not { } id || Str(ao["question"]) is not { } question || ao["options"] is not JsonArray options) return null;
+			var texts = options.Select(Str).ToList();
+			if (texts.Count is < 2 or > 4 || texts.Any(t => t is null)) return null;
+			ask = new StreamAsk(readId, id, question, texts.Select(t => t!).ToList());
+		}
+		return new StreamReply(readId, text, detail, ask);
+	}
+
+	/// <summary>
+	/// A stream call's end when the person pressed Done: <c>{outcome: "done", result: {reads}}</c>.
+	/// Core keeps its own count of the call's reads (plan Ruling T1-3).
+	/// </summary>
+	public static JsonObject StreamResult(int reads) =>
+		new() { ["outcome"] = "done", ["result"] = new JsonObject { ["reads"] = reads } };
+
+	/// <summary><c>call-answer</c>'s body: the option (from 0) the person chose for the ask of a read.</summary>
+	public static JsonObject AnswerBody(string readId, string askId, int option) =>
+		new() { ["read_id"] = readId, ["ask_id"] = askId, ["option"] = option };
 
 	/// <summary>
 	/// Why a read that ended (by its last tap, or at the deadline) is not sent, or null to send it.
@@ -695,6 +778,72 @@ public sealed class WriteBackup
 	/// <summary>Keeps <paramref name="key"/> as the backup of <paramref name="uid"/> that holds <paramref name="records"/>.</summary>
 	public void Took(string uid, string records, string key) => (this.uid, this.records, this.key) = (uid, records, key);
 }
+
+/// <summary>
+/// #8778: the UIDs a stream call has sent, so a tag tapped again in the same call is not read and
+/// sent again. A tap whose read did not reach ScadBuddy, or reached it partial, is forgotten, so
+/// the next tap of that tag reads and sends it.
+/// </summary>
+public sealed class StreamSeen
+{
+	readonly HashSet<string> sent = new(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>True when the call has not sent <paramref name="uid"/>: the tap reads it, and the UID counts as sent from now.</summary>
+	public bool Take(string uid) => sent.Add(uid);
+
+	/// <summary>The read of <paramref name="uid"/> failed, or was partial: the next tap of it sends again.</summary>
+	public void Forget(string uid) => sent.Remove(uid);
+}
+
+/// <summary>
+/// #8778: the choices a stream call's reads ask for. One shows at a time; a choice that comes while
+/// another is open waits behind it, in the order the reads came. The screen's buttons answer on the
+/// UI thread while the call's loop reads on another, so every member takes the lock.
+/// </summary>
+public sealed class StreamAsks
+{
+	readonly object gate = new();
+	readonly LinkedList<StreamAsk> waiting = new();
+	StreamAsk? open;
+
+	/// <summary>Takes a read's choice: true when the screen shows it now, false when it waits behind the open one.</summary>
+	public bool Offer(StreamAsk ask)
+	{
+		lock (gate)
+		{
+			if (open is null)
+			{
+				open = ask;
+				return true;
+			}
+			waiting.AddLast(ask);
+			return false;
+		}
+	}
+
+	/// <summary>The open choice was sent: the next one to show, or null when none waits.</summary>
+	public StreamAsk? Answered()
+	{
+		lock (gate)
+		{
+			open = waiting.First?.Value;
+			if (open is not null) waiting.RemoveFirst();
+			return open;
+		}
+	}
+
+	/// <summary>The choice the screen shows, or null. A choice whose answer was not sent stays open.</summary>
+	public StreamAsk? Open
+	{
+		get { lock (gate) return open; }
+	}
+}
+
+/// <summary><c>call-read</c>'s answer: the read's id, what the phone says, and at most one choice.</summary>
+public sealed record StreamReply(string ReadId, string Say, string? Detail, StreamAsk? Ask);
+
+/// <summary>A choice of a stream read: its read, its id, its question and its 2 to 4 options.</summary>
+public sealed record StreamAsk(string ReadId, string Id, string Question, IReadOnlyList<string> Options);
 
 /// <summary>A pairing: the origin it belongs to, the device's id, its token and its hard cap.</summary>
 public sealed record Pairing(string Origin, string DeviceId, string Token, DateTimeOffset HardCapAt);

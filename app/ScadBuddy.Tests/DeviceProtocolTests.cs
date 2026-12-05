@@ -636,6 +636,111 @@ public class DeviceProtocolTests
 		Assert.False(gate.Next());
 	}
 
+	[Fact]
+	public void ReadArgsTakeEmptyAndStream()
+	{
+		Assert.Equal((false, (string?)null, (string?)null), DeviceProtocol.ReadArgs(Obj("{}")));
+		Assert.Equal((true, (string?)null, (string?)null), DeviceProtocol.ReadArgs(Obj("""{"stream":true}""")));
+		Assert.Equal((true, (string?)"Receive invoice 12", (string?)null), DeviceProtocol.ReadArgs(Obj("""{"stream":true,"title":"Receive invoice 12"}""")));
+		Assert.Equal((true, (string?)new string('t', 80), (string?)null), DeviceProtocol.ReadArgs(Obj($$"""{"title":"{{new string('t', 80)}}","stream":true}""")));
+	}
+
+	[Theory]
+	[InlineData("""{"stream":true,"x":1}""")]
+	[InlineData("""{"stream":false}""")]
+	[InlineData("""{"stream":"true"}""")]
+	[InlineData("""{"title":"Receive"}""")]
+	[InlineData("""{"stream":true,"title":""}""")]
+	[InlineData("""{"stream":true,"title":1}""")]
+	[InlineData("""{"stream":true,"title":"a\nb"}""")]
+	public void ReadArgsRefuseAnOtherKey(string args)
+	{
+		var (stream, title, bad) = DeviceProtocol.ReadArgs(Obj(args));
+		Assert.False(stream);
+		Assert.Null(title);
+		Assert.StartsWith("bad_args: ", bad);
+		Assert.StartsWith("bad_args: ", DeviceProtocol.ReadArgs(Obj($$"""{"stream":true,"title":"{{new string('t', 81)}}"}""")).Bad);
+	}
+
+	[Fact]
+	public void ReplyOfReadsSayAndAsk()
+	{
+		const string read = "7a1e7c2a-0000-4000-8000-0000000000bb";
+		var said = DeviceProtocol.ReplyOf(JsonNode.Parse($$"""{"read_id":"{{read}}","say":{"text":"Line 2: 1 of 3"}}"""));
+		Assert.Equal(new StreamReply(read, "Line 2: 1 of 3", null, null), said);
+		var asked = DeviceProtocol.ReplyOf(JsonNode.Parse($$"""
+			{"read_id":"{{read}}","say":{"text":"Line 4","detail":"PLA Basic Black"},
+			 "ask":{"id":"line:{{read}}","question":"A refill or a spool?","options":["Refill","Spool"]}}
+			"""));
+		Assert.NotNull(asked);
+		Assert.Equal("PLA Basic Black", asked.Detail);
+		Assert.Equal(read, asked.Ask!.ReadId);
+		Assert.Equal("line:" + read, asked.Ask.Id);
+		Assert.Equal("A refill or a spool?", asked.Ask.Question);
+		Assert.Equal(["Refill", "Spool"], asked.Ask.Options.ToArray());
+		// A null ask or detail is none.
+		Assert.Equal(new StreamReply(read, "Read", null, null),
+			DeviceProtocol.ReplyOf(JsonNode.Parse($$"""{"read_id":"{{read}}","say":{"text":"Read","detail":null},"ask":null}""")));
+		Assert.Equal("""{"read_id":"r","ask_id":"line:r","option":1}""", DeviceProtocol.AnswerBody("r", "line:r", 1).ToJsonString());
+	}
+
+	[Theory]
+	[InlineData("""{"read_id":"r","say":{"text":"x"},"ask":{"id":"a","question":"q","options":["1","2","3","4","5"]}}""")]
+	[InlineData("""{"read_id":"r","say":{"text":"x"},"ask":{"id":"a","question":"q","options":["1"]}}""")]
+	[InlineData("""{"read_id":"r","say":{"text":"x"},"ask":{"id":"a","question":"q","options":["1",""]}}""")]
+	[InlineData("""{"read_id":"r","say":{"text":"x"},"ask":{"id":"a","options":["1","2"]}}""")]
+	[InlineData("""{"read_id":"r","say":{"text":""}}""")]
+	[InlineData("""{"read_id":"r","say":{"text":"x","detail":2}}""")]
+	[InlineData("""{"say":{"text":"x"}}""")]
+	[InlineData("""{"read_id":1,"say":{"text":"x"}}""")]
+	[InlineData("[]")]
+	public void ReplyOfRefusesFiveOptions(string body) => Assert.Null(DeviceProtocol.ReplyOf(JsonNode.Parse(body)));
+
+	[Fact]
+	public void StreamResultCountsTheReads()
+	{
+		Assert.Equal("""{"outcome":"done","result":{"reads":3}}""", DeviceProtocol.StreamResult(3).ToJsonString());
+		Assert.Equal("""{"read":{"blob_key":"tag_dump-ab","uid":"DC999BE3","tech":"mifare_classic","complete":false,"missing_blocks":[9]}}""",
+			DeviceProtocol.StreamRead("tag_dump-ab", "DC999BE3", "mifare_classic", [9]).ToJsonString());
+		Assert.Equal("/api/v1/devices/call-read?call=" + Call, DeviceProtocol.CallReadPath(Call));
+		Assert.Equal("/api/v1/devices/call-answer", DeviceProtocol.RouteOf(DeviceProtocol.CallAnswerPath(Call)));
+	}
+
+	[Fact]
+	public void StreamSeenSkipsAUidItHasSent()
+	{
+		var seen = new StreamSeen();
+		Assert.True(seen.Take("DC999BE3"));
+		Assert.False(seen.Take("DC999BE3"));
+		Assert.False(seen.Take("dc999be3"));
+		Assert.True(seen.Take("0A0B0C0D"));
+	}
+
+	[Fact]
+	public void AFailedReadIsForgottenSoTheNextTapSends()
+	{
+		var seen = new StreamSeen();
+		Assert.True(seen.Take("DC999BE3"));
+		seen.Forget("DC999BE3");
+		Assert.True(seen.Take("DC999BE3"));
+		Assert.False(seen.Take("DC999BE3"));
+	}
+
+	[Fact]
+	public void AChoiceWaitsBehindTheOpenOne()
+	{
+		var asks = new StreamAsks();
+		var first = new StreamAsk("r1", "line:r1", "A refill or a spool?", ["Refill", "Spool"]);
+		var second = new StreamAsk("r2", "line:r2", "A refill or a spool?", ["Refill", "Spool"]);
+		Assert.True(asks.Offer(first));
+		Assert.False(asks.Offer(second));
+		Assert.Equal(first, asks.Open);
+		Assert.Equal(second, asks.Answered());
+		Assert.Null(asks.Answered());
+		Assert.Null(asks.Open);
+		Assert.True(asks.Offer(first));
+	}
+
 	[Theory]
 	[InlineData("/api/v1/devices/tasks", "/api/v1/devices/tasks")]
 	[InlineData("/api/v1/devices/task?id=abc", "/api/v1/devices/task")]

@@ -81,6 +81,21 @@ that holds other records:
 3. In a new call, tap the tag, press "Write over it", then tap another tag. The screen says
    "That is another tag", and nothing is written.
 
+The stream read (#8778, `DeviceMethods.NfcStream`) is Android-only; its pure parts
+(`ReadArgs`, `ReplyOf`, `StreamResult`, `StreamSeen`, `StreamAsks`) are in `DeviceProtocolTests`.
+Check it by hand with a paired phone in front and a box of Bambu spools:
+
+1. Start a receive by RFID from an invoice page. The phone shows the call screen with Done, and
+   the screen stays on.
+2. Tap a boxed Bambu spool. The tally line moves.
+3. Tap it again. The screen says "Already read".
+4. Tap its other side. The tally line says "Already read" (core's reply: the tray UID is the same).
+5. Lift a tag at once. The screen says to tap it again, and the next tap of it is sent.
+6. Tap a spool whose line asks refill or spool. The choice buttons show; press one. A second
+   such spool tapped while the first choice is open shows its choice after the first is pressed.
+7. Press Done. The call ends `done`, and the run goes on. `adb -P 5039 logcat -d -s ScadBuddyNfc`
+   shows one `stream read <UID> status=…` line per sent read, with no block data.
+
 The raw memory read of a tag that reads as blank (#9566, `NfcBridge.RawCheck`, `NfcVTag.ReadRaw`)
 is Android-only. Check it by hand with an NTAG that holds other data outside an NDEF message (for
 example, write raw pages 4 to 7 with NXP's NFC TagInfo or a Proxmark3, and leave the capability
@@ -244,6 +259,19 @@ That stays until a release key signs every build (the #8376 follow-up).
   is refused. "Keep the tag", or the deadline with the question open, fails the call
   `overwrite_not_confirmed`. The deadline after "Write over it" with no later tap of the tag fails
   it `overwrite_not_tapped` (`DeviceProtocol.LastWriteTap`). It reads every write back and fails `read_back_mismatch` on a difference.
+  An `nfc.read` takes `{}` (one read) or `{stream: true, title?}` (`DeviceProtocol.ReadArgs`; any
+  other args fail `bad_args`). A stream (#8778, `NfcStream`) keeps the screen on and reads tag after
+  tag until the person presses Done: each tag is read with resume, its dump goes up as a `tag_dump`,
+  and its read is posted to `POST /api/v1/devices/call-read?call=` (`DeviceProtocol.StreamRead`).
+  Core's reply (`DeviceProtocol.ReplyOf`) goes on the tally line, and its choice on up to four
+  buttons; a choice that comes while another is open waits behind it (`StreamAsks`), and a press
+  posts `call-answer` (`DeviceProtocol.AnswerBody`). A UID the call has sent is not read again
+  ("Already read", `StreamSeen`). A read that did not reach core (no answer, a 502, another
+  refusal, or a 200 that is not core's reply) or that went up partial is forgotten, so the next
+  tap of that tag sends it ("Not sent: tap it again"); core answers a read it already has as that
+  read. Done ends the call `{outcome: "done", result: {reads: n}}` (`DeviceProtocol.StreamResult`),
+  Cancel ends it `cancelled`, and the deadline ends it done when a read went up, else `no_tag`.
+  Core's routes are in `tools/go/core/README.md` (the devices routes and "A stream call").
 - `Platforms/Android/TagLaunchActivity.cs` and `TagLaunch.cs` (the filter's action; #9550): a tag
   tapped while the app is closed or behind opens the app through the activity's
   `TECH_DISCOVERED` filter (`Platforms/Android/Resources/xml/nfc_tech_filter.xml`: MIFARE

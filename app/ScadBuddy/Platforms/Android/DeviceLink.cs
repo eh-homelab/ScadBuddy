@@ -632,6 +632,21 @@ public sealed class DeviceCall
 		var key = (JsonNode.Parse(await answer.Content.ReadAsStringAsync()) as JsonObject)?["key"]?.GetValue<string>();
 		return key ?? throw new UploadFailed((int)answer.StatusCode);
 	}
+
+	/// <summary>
+	/// Posts a stream call's JSON body to <paramref name="path"/> (<c>call-read</c>, <c>call-answer</c>)
+	/// and answers the status and the body. A 409 means core ended the call: it stops. A 401 ends
+	/// the pairing. It throws when no answer came, or when the call ended before (core, or Cancel).
+	/// </summary>
+	public async Task<(int Status, string Body)> Post(string path, JsonObject body)
+	{
+		using var request = DeviceLink.Request(pairing, HttpMethod.Post, path);
+		request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+		using var answer = await DeviceLink.Client.SendAsync(request, ended.Token);
+		if (answer.StatusCode == HttpStatusCode.Conflict) End();
+		if (answer.StatusCode == HttpStatusCode.Unauthorized) { End(); link.Ended(pairing, null); }
+		return ((int)answer.StatusCode, await answer.Content.ReadAsStringAsync());
+	}
 }
 
 /// <summary>An upload core did not take.</summary>
