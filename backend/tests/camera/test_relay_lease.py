@@ -330,6 +330,22 @@ async def test_stop_pulls_leaves_no_deleted_path_wanted_while_the_lock_is_held()
     await a.aclose()
 
 
+async def test_stop_pulls_leaves_no_path_mediamtx_lost_wanted_while_the_lock_is_held() -> None:
+    # #9908: a MediaMTX-only restart lost P1, so `stop_pulls` has no path to delete, and
+    # P1 must not stay in `wanted` until `_forget_pulls` runs under the lock.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    await Leadership(api.client(), a, "relay-a", "10.0.0.1").step()
+    assert a.wanted() == {P1}
+    del mtx.paths[P1]
+    async with a._lock:
+        await a.stop_pulls()
+        assert a.wanted() == set()
+        assert await healthy(mtx.client(), None, a.wanted())
+    await a.aclose()
+
+
 async def test_a_synced_leader_renews_while_a_reconcile_holds_the_lock() -> None:
     api = LeaseApi([source(P1)])
     mtx = FakeMtx()

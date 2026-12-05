@@ -265,10 +265,14 @@ class S3ContentBackend:
         """Close ``clients`` in a task of its own, which a cancel of the caller does not
         stop: a close cut short leaves its connections open, and ``clients`` is in neither
         `_clients` nor `_retired` by then, so nothing would close them (#9804)."""
+        await asyncio.shield(self._start_close(clients))
+
+    def _start_close(self, clients: _Clients) -> asyncio.Task[None]:
+        """A task that closes ``clients``, kept in `_closing` until it ends."""
         closing = asyncio.create_task(_close(clients))
         self._closing.add(closing)
         closing.add_done_callback(self._closing.discard)
-        await asyncio.shield(closing)
+        return closing
 
     async def _loaded_session(self) -> AioSession:
         """One session for both clients, its data files read in a thread (#7359).
@@ -363,13 +367,17 @@ class S3ContentBackend:
         return await call()
 
     async def aclose(self) -> None:
+        """Close every client, and wait for every close in `_closing`, one started while it
+        waits included. Each close runs in a task of its own, so a cancel of ``aclose`` (a
+        shutdown with a deadline) ends the wait, not the closes (#9907)."""
         async with self._opening:
             every = [self._clients, *self._retired]
             self._clients = _Clients()
             self._retired.clear()
         for clients in every:
-            await _close(clients)
-        await asyncio.gather(*self._closing)
+            self._start_close(clients)
+        while self._closing:
+            await asyncio.shield(asyncio.gather(*self._closing))
 
     async def upload(
         self,
