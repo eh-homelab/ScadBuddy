@@ -118,8 +118,18 @@ def test_a_flat_ceiling_is_past_the_default_support_threshold_with_a_fix() -> No
         (AnalysisRequest(supports=SupportsChoice(enabled=True)), False),
         (AnalysisRequest(process_overrides={"enable_support": True}), False),
         (AnalysisRequest(process_overrides={"enable_support": "1"}), False),
-        (AnalysisRequest(process_overrides={"enable_support": "true"}), False),
-        (AnalysisRequest(process_overrides={"enable_support": " 1 "}), False),
+        # The slice reads the override as Bambu Studio's CLI loads a settings file, at the
+        # Dockerfile's `BAMBU_STUDIO_VERSION` (v02.09.02.62): `ConfigOptionBool::deserialize`
+        # takes only "1" and "0", untrimmed
+        # (https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Config.hpp),
+        # and any other value is substituted by `ConfigBase::set_deserialize_raw`
+        # (https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Config.cpp)
+        # with `ConfigHelpers::enum_looks_like_true_value`: trimmed, "enabled" or "on" in any
+        # case is on, anything else off.
+        (AnalysisRequest(process_overrides={"enable_support": "true"}), True),
+        (AnalysisRequest(process_overrides={"enable_support": " 1 "}), True),
+        (AnalysisRequest(process_overrides={"enable_support": " On "}), False),
+        (AnalysisRequest(process_overrides={"enable_support": "ENABLED"}), False),
         # A list goes to the slicer as joined text (`process_overrides.joined_text`).
         (AnalysisRequest(process_overrides={"enable_support": ["1"]}), False),
         (
@@ -129,9 +139,7 @@ def test_a_flat_ceiling_is_past_the_default_support_threshold_with_a_fix() -> No
             ),
             True,
         ),
-        # A list of several goes as "1,1", which Bambu Studio's bool does not read as on: its
-        # `ConfigOptionBool::deserialize` takes only "1" and "0"
-        # (https://github.com/bambulab/BambuStudio/blob/v02.08.02.61/src/libslic3r/Config.hpp).
+        # A list of several goes as "1,1", which Bambu Studio reads as off (above).
         (AnalysisRequest(process_overrides={"enable_support": ["1", "1"]}), True),
         # The override wins over the choice, as the run sends them.
         (
