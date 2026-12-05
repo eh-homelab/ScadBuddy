@@ -17,7 +17,10 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
+import psycopg
 import pytest
+import respx
 from fastapi import Response
 from fastapi.testclient import TestClient
 from temporalio.api.enums.v1 import EventType
@@ -29,6 +32,7 @@ from scadbuddy.activity.component import ACTIVITY
 from scadbuddy.api import printing as printing_api
 from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.bambuddy.filaments import FilamentPlan
+from scadbuddy.bambuddy.follow import MAX_AGE
 from scadbuddy.bambuddy.print_run import PrintRunRequest, PrintRunResult
 from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
 from scadbuddy.bambuddy.runs import PrintRun, run_key
@@ -44,6 +48,9 @@ from scadbuddy.workflows.print_models import (
     SourceSpec,
     lan_sequence_id,
 )
+from tests.api.test_printers_now import NOW, SERIAL, printer, status
+from tests.api.test_printers_now import configure as configure_strip
+from tests.api.test_send import API
 from tests.printers.conftest import KEK
 from tests.support.temporal import WorkflowReaper
 
@@ -367,6 +374,110 @@ def test_plate_cleared_while_the_printer_prints_is_a_409(
     printers.reports.put(printer, {"gcode_state": "FINISH"}, datetime.now(UTC))
     response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
     assert response.status_code == 202, response.text
+
+
+@pytest.mark.parametrize(
+    ("report", "age", "takes"),
+    [
+        ({"gcode_state": "RUNNING"}, timedelta(0), False),
+        ({"gcode_state": "RUNNING"}, MAX_AGE + timedelta(minutes=1), True),
+        ({"gcode_state": "FINISH"}, timedelta(0), True),
+        (None, timedelta(0), True),
+    ],
+    ids=["running", "running-stale", "finished", "no-report"],
+)
+def test_the_card_offers_a_clear_exactly_when_the_route_takes_it(
+    client: TestClient,
+    workflow_reaper: WorkflowReaper,
+    sequences: list[Any],
+    report: dict[str, Any] | None,
+    age: timedelta,
+    takes: bool,
+) -> None:
+    """#9791: the card's offer and the route's refusal read one report (`_report_state`).
+    A RUNNING report older than `MAX_AGE` says nothing of the printer now, so the clear
+    falls back to the run: the card offers it and the route takes it."""
+    printer_id = _printer(client)
+    printers: Printers = _state(client).components.get(PRINTERS)
+    run_id = _run(
+        client,
+        workflow_reaper,
+        WAITING.model_copy(update={"lan_awaiting_clear": True}),
+        printer=printer_id,
+    )
+    _sequence(workflow_reaper, run_id, sequences)
+    if report is not None:
+        printers.reports.put(printer_id, report, datetime.now(UTC) - age)
+
+    (card,) = client.get(NOW).json()["printers"]
+    assert card["lan_run"]["awaiting_clear"] is takes
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
+    assert (response.status_code == 202) is takes, response.text
+
+
+@respx.mock
+def test_a_bambuddy_path_card_offers_no_clear_the_route_would_refuse(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    """#9791: a printer whose card is Bambuddy's status (no fresh LAN report) reads idle
+    there, while its stored LAN report, within `MAX_AGE`, says it prints. The route refuses
+    the clear on that report, so the card offers none either."""
+    configure_strip(client)
+    # A serial Bambuddy withholds gives the row a synthetic one, which takes no LAN link.
+    respx.get(f"{API}/printers/").mock(
+        return_value=httpx.Response(200, json=[{**printer(1), "serial_number": SERIAL}])
+    )
+    respx.get(f"{API}/printers/1/status").mock(
+        return_value=httpx.Response(200, json=status(1, state="IDLE"))
+    )
+    (first,) = client.get(NOW).json()["printers"]
+    printers: Printers = _state(client).components.get(PRINTERS)
+    # Only a LAN-linked row keeps a report (`PrinterReportStore.advance_in`).
+    printers.store.kek = KEK
+    printers.store.link_lan(
+        first["id"], LanLink(host="10.0.0.9", access_code="12345678"), cert_sha256="ab" * 32
+    )
+    run_id = _run(
+        client,
+        workflow_reaper,
+        WAITING.model_copy(update={"lan_awaiting_clear": True}),
+        printer=first["id"],
+    )
+    _sequence(workflow_reaper, run_id, sequences)
+    printers.reports.put(
+        first["id"], {"gcode_state": "RUNNING"}, datetime.now(UTC) - timedelta(minutes=5)
+    )
+
+    (card,) = client.get(NOW).json()["printers"]
+    assert card["path"] == "bambuddy"
+    assert card["lan_run"]["awaiting_clear"] is False
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == printing_api.PRINTER_PRINTING
+
+
+def test_a_clear_the_sequence_took_is_a_202_when_its_record_fails(
+    client: TestClient,
+    workflow_reaper: WorkflowReaper,
+    sequences: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9648: the sequence has the signal before the route records the clear. A failed
+    record is logged, and the route answers 202 with the run as read: the sequence's next
+    record fixes the row."""
+    run_id = _run(client, workflow_reaper, WAITING.model_copy(update={"lan_awaiting_clear": True}))
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    async def fails(*_: object) -> None:
+        raise psycopg.OperationalError("the database went away")
+
+    monkeypatch.setattr(_state(client).print_runs.store, "record_clear_said", fails)
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
+
+    assert response.status_code == 202, response.text
+    assert response.json()["result"]["lan_awaiting_clear"] is True
+    kinds = [event.event_type for event in _events(workflow_reaper, handle)]
+    assert EventType.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED in kinds
 
 
 def test_the_printers_card_offers_no_clear_while_the_printer_prints(

@@ -37,7 +37,7 @@ export interface PrintSelection {
   overrides: Record<string, PresetRef>
   /** #83, #3652 — the plates to print: every one, or a set of them. */
   plate: PlateChoice
-  /** #2166, Advanced only — a slot printed on the side chosen by hand, by slot id. */
+  /** #2166 — a slot printed on the side chosen by hand, by slot id: set in Advanced, or from Print again's recorded sides (#9740). */
   sides: Record<string, Side>
 }
 

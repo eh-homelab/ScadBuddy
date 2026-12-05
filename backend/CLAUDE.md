@@ -978,8 +978,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   recorded stopped (`end_gone_sequences`) by the run-holds sweep (`RUN_HOLDS_SWEEP`, on the
   prune Schedule, so within `PRUNE_INTERVAL`, 300 s, sweeps off too), by the native-copies
   sweep, or at once by a control sent to it. A queued run's `queued_for_print` is read
-  from the printer's live state (`printers/progress.py` `printing_now`: the card's `state`,
-  or a fresh report), so its text turns to the plate once the print it waited for ends. `components/print/LanRunControls.tsx` shows the controls from
+  from the printer's live state (`printers/progress.py` `printing_now` over its stored LAN
+  report within `MAX_AGE`, `api/printing.py` `_report_state`, which the plate clear's
+  refusal reads too), so its text turns to the plate once the print it waited for ends. `components/print/LanRunControls.tsx` shows the controls from
   `PrintProgress.lan_run` and `PrinterNow.lan_run`; the agent's are `stop_print_run` and
   `confirm_plate_clear`.
 - `backend/scadbuddy/filament/` — the filament data model (#6261, epic #6260, spec
