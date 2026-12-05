@@ -56,6 +56,7 @@ from scadbuddy.batches.store import (
 from scadbuddy.core.problems import ApiError
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.main import BATCH_TTL, PENDING_BATCH_TTL
+from scadbuddy.printers.component import PRINTERS
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.store import PrinterStore
 from scadbuddy.workflows.print_activities import problem
@@ -356,6 +357,29 @@ def test_queue_all_keeps_choices_and_a_plate_remembered_after_the_step(
     store = _state(client).settings_store
     assert store.library_choices(104).tier == "draft"
     assert store.load().bed_type_of(bambuddy_printer_id=1) == "Textured PEI Plate"
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
+
+
+@respx.mock
+def test_queue_all_remembers_no_printer_removed_since_the_step(client: TestClient) -> None:
+    """#9924: a step saved naming printer B, then B removed: Queue all on printer A
+    remembers the step's other choices, and no remembered choice names B."""
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queue_route()
+    gone = linked_printer(client, 7)
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN, remember={"tier": "fine", "printer": gone})
+    _state(client).components.get(PRINTERS).store.delete(gone)
+
+    done = queue_all(client, batch["id"])
+
+    assert done["items"][0]["outcome"]["status"] == "started", done["items"][0]
+    store = _state(client).settings_store
+    assert store.library_choices(104).tier == "fine"
+    assert store.library_choices(104).printer is None
+    assert all(c.printer != gone for c in store.load().model_print_choices.values())
     follow_run(client, done["items"][0]["outcome"]["run_id"])
 
 

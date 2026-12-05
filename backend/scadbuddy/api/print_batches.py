@@ -438,9 +438,16 @@ async def _remember(deps: QueueDeps, batch_id: str, item: BatchItem) -> None:
     try:
         chosen_at = await deps.batches.chosen_at(batch_id, item.position)
         if item.remember is not None:
+            remember = item.remember
+            if remember.printer is not None:
+                held = await asyncio.to_thread(deps.printers.store.get, remember.printer)
+                if held is None:
+                    # A removed printer leaves every remembered choice (#6106), so a step
+                    # saved before the removal keeps its other choices only (#9924).
+                    remember = remember.model_copy(update={"printer": None, "printer_id": None})
             chosen = await choices_file(item.library_file_id, deps.uploads, deps.store)
             await asyncio.to_thread(
-                deps.store.set_library_choices, chosen, item.remember, older_than=chosen_at
+                deps.store.set_library_choices, chosen, remember, older_than=chosen_at
             )
         request = item.request
         if request is None or not request.choices.bed_type:
