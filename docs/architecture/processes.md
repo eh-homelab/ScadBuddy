@@ -230,11 +230,13 @@ Record each qualifying printer's camera all the time (#7328, phase 1 of #7334). 
 its image: MediaMTX and the controller. They share the pod's network (the control API on
 `127.0.0.1:9997`, the hooks to `127.0.0.1:9091`).
 
-- **Relay.** `python -m scadbuddy.camera.relay` (`scadbuddy/camera/relay.py`), one pod. It
-  reads the qualifying printers, access codes included, as CRUD caller `camera-relay`
-  (`scadbuddy/api/crud_camera_relay.py`), and gives MediaMTX one RTSPS pull per printer
-  through the control API. MediaMTX serves the streams to the recorders and the edge on 8554
-  with one read user.
+- **Relay.** `python -m scadbuddy.camera.relay` (`scadbuddy/camera/relay.py`), several
+  pods that share one lease (core's `POST …/crud/camera-relay/lease`, `Leadership`, #8717).
+  The relay that holds it reads the qualifying printers, access codes included, as CRUD
+  caller `camera-relay` (`scadbuddy/api/crud_camera_relay.py`), and gives MediaMTX one RTSPS
+  pull per printer through the control API. Each standby puts one regex path
+  (`STANDBY_PATH`) that reads the leader's streams on demand. MediaMTX serves the streams to
+  the recorders, the edge and the standby relays on 8554 with one read user.
 - **Edge.** `python -m scadbuddy.camera.edge` (`scadbuddy/camera/edge.py`), several pods (a
   StatefulSet of three in eh-homelab/clusters, #8713), CRUD
   caller `camera` (ServiceAccount `scadbuddy-camera-edge`). Its MediaMTX pulls each recorded
@@ -247,8 +249,8 @@ its image: MediaMTX and the controller. They share the pod's network (the contro
   `/segments` volume. Per printer, the recorder that holds the lease puts the segments in the
   bucket and indexes them as CRUD caller `camera` (`scadbuddy/api/crud_camera.py`). Only these
   pods hold the bucket's camera keys.
-- **Reads.** The API URL and a service proof; the recorders and the edge also the relay read
-  user, and the recorders the bucket keys. The edge's MediaMTX also reads the edge read user
+- **Reads.** The API URL and a service proof; the relay, the recorders and the edge also the relay read
+  user (the relay also its pod IP, `SCADBUDDY_CAMERA_RELAY_POD_IP`), and the recorders the bucket keys. The edge's MediaMTX also reads the edge read user
   (`MTX_AUTHINTERNALUSERS_0_*`). All three refuse a database secret and the KEK (`scadbuddy/camera/settings.py`).
   None reaches Temporal.
 - **Images.** `scadbuddy-camera-relay`, `scadbuddy-camera-recorder` and `scadbuddy-camera-edge`,

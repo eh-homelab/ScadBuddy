@@ -13,7 +13,7 @@ import { printersNowState } from './printersNow'
  * with the session in the `session` query key. The media playlist is live and has no
  * segment yet: hls.js
  * gives up on it, the player asks again each second, and says "Camera unavailable" when
- * its 10 s wait ends. A reconnect plays the relay's restart: the relay feed reports
+ * its `HLS_WAIT_MS` wait (`LivePlayer.tsx`) ends. A reconnect plays the relay's restart: the relay feed reports
  * `stopped`, then `pulling` again, each with a `camera.feed` event, as `Relay.restart` does.
  */
 const PROBLEMS = 'https://scadbuddy.dev/problems/'

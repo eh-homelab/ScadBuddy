@@ -14,6 +14,7 @@ from pydantic import SecretStr
 
 from scadbuddy.auth.service_credentials import ServiceAuth
 from scadbuddy.camera.mediamtx import MediaMtx, MediaMtxError
+from scadbuddy.camera.process import healthy
 from scadbuddy.camera.relay import (
     LEASE,
     RENEW_RETRY,
@@ -312,6 +313,20 @@ async def test_a_lead_blocked_on_the_relay_lock_stops_at_lead_for() -> None:
     with pytest.raises(TimeoutError):
         await step
     assert mtx.paths == {}
+    await a.aclose()
+
+
+async def test_stop_pulls_leaves_no_deleted_path_wanted_while_the_lock_is_held() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    await Leadership(api.client(), a, "relay-a", "10.0.0.1").step()
+    assert a.wanted() == {P1}
+    async with a._lock:
+        await a.stop_pulls()
+        assert P1 not in mtx.paths
+        # The liveness probe runs while a reconcile holds the lock.
+        assert await healthy(mtx.client(), None, a.wanted())
     await a.aclose()
 
 
