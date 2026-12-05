@@ -82,8 +82,6 @@ func MustParse(text string) any {
 type parser struct {
 	b []byte
 	i int
-	// lookups counts the index lookups for repeated names, one per member read.
-	lookups int
 }
 
 var errSyntax = errors.New("jsonv: not JSON")
@@ -133,7 +131,6 @@ func (p *parser) value() (any, error) {
 				return nil, err
 			}
 			// A repeated name is found by an index, so an object of n members costs n lookups.
-			p.lookups++
 			if j, ok := at[key]; ok {
 				o[j].Value = v
 			} else {

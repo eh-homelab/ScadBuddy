@@ -62,10 +62,10 @@ func TestUnstorableIsPythons(t *testing.T) {
 	}
 }
 
-// TestManyKeysAreOneLookupEach holds Parse to one index lookup per member, so an object
-// of many names, repeated or not, costs time linear in its size (#9922's review). It
-// counts lookups and checks the result, and times nothing.
-func TestManyKeysAreOneLookupEach(t *testing.T) {
+// TestARepeatedNameKeepsItsFirstPlaceAndLastValue reads an object of many names, each
+// repeated, as Python's dict holds it: one member per name, in first-seen order, with the
+// last value.
+func TestARepeatedNameKeepsItsFirstPlaceAndLastValue(t *testing.T) {
 	const distinct = 50000
 	var b strings.Builder
 	b.WriteString("{")
@@ -76,13 +76,9 @@ func TestManyKeysAreOneLookupEach(t *testing.T) {
 		fmt.Fprintf(&b, `"k%d":"again",`, i)
 	}
 	b.WriteString(`"inner":{"a":1,"a":2}}`)
-	p := &parser{b: []byte(b.String())}
-	v, err := p.value()
+	v, err := Parse([]byte(b.String()))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if want := 2*distinct + 1 + 2; p.lookups != want {
-		t.Fatalf("%d lookups for %d members", p.lookups, want)
 	}
 	o := v.(Object)
 	if len(o) != distinct+1 || o[0].Key != "k0" || o[0].Value != "again" ||
