@@ -707,6 +707,11 @@ class PrintRunResult(BaseModel):
     #: Each plate handed to a Bambuddy virtual printer (#9494): in Bambuddy's queue,
     #: archive or review list, not yet printing. ``path`` is ``native``.
     handed_over: list[HandedOver] = Field(default_factory=list)
+    #: The plate of each copy handed to a queue virtual printer that its target has not
+    #: started yet, while the run's ``PrintLanSequence`` follows them (#9834): each is a
+    #: print still to come, as one of ``lan_waiting`` is, but Bambuddy's queue starts it,
+    #: not ScadBuddy. Empty once every one started, or once the follow ended.
+    handed_waiting: list[int] = Field(default_factory=list)
     #: The plate of each LAN start still to come, in order (#4541): the printer has no
     #: queue, so the run starts one plate copy at a time, each once the printer has
     #: finished the one before, as Bambuddy's queue does. Empty once every one started.

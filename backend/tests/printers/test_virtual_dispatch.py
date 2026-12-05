@@ -4,6 +4,7 @@ CA. No printer or virtual printer is contacted."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import json
@@ -517,3 +518,57 @@ async def test_a_handed_copy_starts_when_the_targets_report_names_it() -> None:
     assert booked == [
         SlotUse(slot_id=1, spool_id=spool, grams=3.5, plate_started_at=at, length_m=1.2)
     ]
+
+
+def _handed_deps(reports: ScriptedReports) -> LanDeps:
+    return LanDeps(
+        printers=cast(PrinterStore, None),
+        settings_store=cast(SettingsStore, None),
+        reports=cast(PrinterReportStore, reports),
+        uses=Uses(),
+        wait_poll=0,
+    )
+
+
+async def test_an_earlier_print_of_the_same_name_is_not_the_copys_start() -> None:
+    """#9834: the target still names the copy's ``subtask_name`` from an earlier print
+    of that file, and the watch keeps its report's time newer than the hand-over. That
+    print running, or ended, is not this copy's start; the copy starts once a report
+    shows it running after one that showed it ended."""
+    wait = HandedWait(subtask_name="scadbuddy-run9834-p1", plate_id=1, named_before=True)
+    named = dict(REPORT, subtask_name=wait.subtask_name)
+    at = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
+    reports = ScriptedReports(
+        [
+            (dict(named, gcode_state="RUNNING"), at),
+            (dict(named, gcode_state="FINISH"), at + timedelta(seconds=10)),
+            (dict(named, gcode_state="FINISH"), at + timedelta(seconds=20)),
+            (dict(named, gcode_state="PREPARE"), at + timedelta(seconds=30)),
+        ]
+    )
+    beats: list[Any] = []
+    env = ActivityEnvironment()
+    env.on_heartbeat = lambda *details: beats.append(details)
+    started = await env.run(
+        LanActivities(_handed_deps(reports)).lan_handed_start,
+        LanHandedStartInput(printer=TARGET, run_id="run-9834", waiting=[wait]),
+    )
+    assert reports.reads == 4
+    assert started.subtask_name == wait.subtask_name
+    assert started.started_at == at + timedelta(seconds=30)
+    assert beats == [([],), ([wait.subtask_name],), ([wait.subtask_name],)]
+
+
+async def test_a_retried_wait_keeps_the_earlier_prints_end() -> None:
+    """#9834: an attempt tried again after its last heartbeat saw the earlier print end
+    takes the copy's next running report as its start."""
+    wait = HandedWait(subtask_name="scadbuddy-run9834-p1", plate_id=1, named_before=True)
+    at = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
+    running = dict(REPORT, gcode_state="RUNNING", subtask_name=wait.subtask_name)
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, heartbeat_details=[[wait.subtask_name]])
+    started = await env.run(
+        LanActivities(_handed_deps(ScriptedReports([(running, at)]))).lan_handed_start,
+        LanHandedStartInput(printer=TARGET, run_id="run-9834", waiting=[wait]),
+    )
+    assert started.started_at == at

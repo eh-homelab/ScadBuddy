@@ -29,6 +29,7 @@ from scadbuddy.printers.progress import (
     AWAITING_CLEAR,
     AWAITING_SPOOLS,
     AWAITING_TRAY_READ,
+    HANDED_WAITING,
     IDLE_SINCE,
     MOVED_ON,
     NOT_HEARD,
@@ -554,6 +555,40 @@ async def test_a_stopped_run_settles_the_starts_it_never_made(
     assert progress.copies_detail[1].message == stopped.message
     assert progress.copies_detail[1].plate_id == 2
     assert progress.error_message == (stopped.message if stage == "failed" else None)
+
+
+async def test_a_handed_over_run_stays_open_until_its_last_copy_has_started_and_ended() -> None:
+    """#9834: a run handed to a queue virtual printer whose first copy has ended still has
+    its second in Bambuddy's queue (``handed_waiting``), so its progress is not settled
+    and names that copy as queued there. It offers no controls: ScadBuddy does not start
+    that copy, Bambuddy does."""
+    done = OURS.model_copy(update={"plate_id": 1, "ended": "done"})
+    result = PrintRunResult(
+        library_file_id=41, copies=2, path="native", lan=[done], handed_waiting=[1]
+    )
+    idle = ({"subtask_name": OURS.subtask_name, "gcode_state": "FINISH"}, at(hours=2))
+    progress = await _lan(_run(result), idle).read("o" * 32)
+    assert progress is not None and progress.route == "lan"
+    assert (progress.stage, progress.settled) == ("queued", False)
+    assert [copy.stage for copy in progress.copies_detail] == ["done", "queued"]
+    assert progress.copies_detail[1].waiting_reason == HANDED_WAITING.format(printer="H2C")
+    assert [copy.plate_id for copy in progress.copies_detail] == [1, 1]
+    assert progress.lan_run is None and progress.run_id == "r"
+    # Once the follow has seen the last copy start, or ended early, none is to come.
+    ended = result.model_copy(update={"handed_waiting": []})
+    progress = await _lan(_run(ended), idle).read("o" * 32)
+    assert progress is not None and progress.settled
+
+
+async def test_a_handed_over_run_none_of_whose_copies_started_reads_as_queued() -> None:
+    """#9834: before the target starts any copy, each is queued in Bambuddy's queue."""
+    result = PrintRunResult(library_file_id=41, copies=2, path="native", handed_waiting=[1, 2])
+    progress = await _lan(_run(result), None).read("o" * 32)
+    assert progress is not None
+    assert (progress.stage, progress.settled, progress.copies) == ("queued", False, 2)
+    assert [copy.plate_id for copy in progress.copies_detail] == [1, 2]
+    reason = HANDED_WAITING.format(printer="H2C")
+    assert [copy.waiting_reason for copy in progress.copies_detail] == [reason, reason]
 
 
 async def test_a_sequenced_run_names_its_controls() -> None:

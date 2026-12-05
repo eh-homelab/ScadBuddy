@@ -109,6 +109,10 @@ class HandedOver(BaseModel):
     #: LAN report by it. ``None`` for an ``archive`` or ``review`` virtual printer, which
     #: starts no print, and on a hand-over from before it.
     subtask_name: str | None = None
+    #: Whether the target's report named ``subtask_name`` before the upload (an earlier
+    #: print of a file of that name, #9834): that report is not this copy's start
+    #: (`print_activities.LanActivities.lan_handed_start`).
+    named_before: bool = False
     #: The plate's sliced grams and metres per filament slot (`slice_info.plate_uses`),
     #: which the start books against the SB spools in the trays (#9500). Empty for a file
     #: that does not say.

@@ -27,6 +27,11 @@ for its spools (#8683, ``lan_awaiting_spools``) names each and where it is
 the rest, and say the plate is clear. A queued run's place is read when the progress is
 read (#8908, `live_place`). The place in the result was read once, when the run checked
 the printer, and can be stale.
+
+A run handed to a queue virtual printer (#9500) starts its copies as Bambuddy's queue
+sends them to the target: each one not started yet (#9834, ``handed_waiting``) is a copy
+``queued`` (`HANDED_WAITING`), so the run settles only once the last has started and
+ended. Its follow empties the list when it ends early.
 """
 
 from __future__ import annotations
@@ -202,6 +207,9 @@ AWAITING_CLEAR = "Waiting for someone to say the plate of {printer} is clear."
 #: The next print once someone said the plate is clear (#9155, ``lan_clear_said``), until
 #: the run records the start.
 STARTING_NEXT = "The plate of {printer} was said clear: ScadBuddy starts this print."
+#: A copy handed to a queue virtual printer that its target has not started yet (#9834):
+#: Bambuddy's queue sends it to the printer in its turn.
+HANDED_WAITING = "In Bambuddy's queue: Bambuddy starts it on {printer} in its turn."
 #: A run's first print, queued because the printer was busy with another (#6871).
 QUEUED_BUSY = "Queued: {printer} is busy with another print. Nothing was sent to it yet."
 #: A queued run's first print once the printer holds an ended print (#6871): the print it
@@ -402,11 +410,14 @@ class LanProgress:
             return None
         started = run.result.lan
         printer = run.printer
-        # A run queued on a busy printer (#6871), or for its spools (#8683), has started
-        # nothing yet.
-        if not (started or run.result.lan_queued or run.result.lan_awaiting_spools) or (
-            printer is None
-        ):
+        # A run queued on a busy printer (#6871), or for its spools (#8683), or handed to a
+        # queue virtual printer (#9834), has started nothing yet.
+        if not (
+            started
+            or run.result.lan_queued
+            or run.result.lan_awaiting_spools
+            or run.result.handed_waiting
+        ) or (printer is None):
             return None
         try:
             report = await asyncio.to_thread(self.reports.get, printer)
@@ -451,6 +462,8 @@ class LanProgress:
         elif reasons and result.lan_queued is not None:
             reasons[0] = QUEUED_PLATE.format(printer=name or "the printer")
         plates += [waiting_plate(name, result.lan_stopped, reason) for reason in reasons]
+        handed = HANDED_WAITING.format(printer=name or "the printer")
+        plates += [waiting_plate(name, None, handed) for _ in result.handed_waiting]
         if len(plates) == 1:
             # A run of one print queued on a busy printer still has its controls.
             return plates[0].model_copy(update={"run_id": run.id, "lan_run": control})
@@ -459,6 +472,7 @@ class LanProgress:
             [
                 *(plate.plate_id or index for index, plate in enumerate(started, start=1)),
                 *result.lan_waiting,
+                *result.handed_waiting,
             ],
             slice_job_id=None,
             queue_item_id=None,

@@ -221,6 +221,7 @@ sequenceDiagram
      (`LanSequenceInput.handed`, #9500): `lan_handed_start` waits for the target's
      report to name each copy, books its spool use, and the sequence records it as a
      LAN start (`scadbuddy/workflows/printing.py` `LanSequenceWorkflow._follow_handed`).
+     The copies not started yet are `PrintRunResult.handed_waiting` (#9834).
 6. `FollowPrint` (`scadbuddy/workflows/follow.py:70`) follows progress; `PrinterWatch`
    (`scadbuddy/workflows/printer_watch.py:79`) holds each printer's MQTT connection and
    writes `printer_reports`. More copies or plates on the LAN go to `PrintLanSequence`

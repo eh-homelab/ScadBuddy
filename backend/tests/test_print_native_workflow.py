@@ -728,6 +728,8 @@ async def test_a_queued_copy_is_handed_over_alone_and_followed_once_its_target_s
     stem = f"scadbuddy-{run_id[:8]}-p2"
     [handed] = run.result.handed_over
     assert handed.subtask_name == stem
+    # The fake printer named no print before the hand-over (#9834).
+    assert not handed.named_before
     [upload] = fake_lan.received()["ftps"]
     assert upload["name"] == f"/{stem}.3mf" and upload["size"] != len(payload)
     [sent] = fake_lan.project_files()
