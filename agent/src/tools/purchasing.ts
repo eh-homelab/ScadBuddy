@@ -530,7 +530,7 @@ const generic: Tool[] = [
       'or spools that no invoice line has and that take that cost instead of new stock (invoice_candidates lists them); the rest ' +
       'is received on `received_at` (a date), today when absent. The line then owes `units` less and has received `units` more. ' +
       "Answers the line, whose `made` holds what this receive made or adopted. 409 `more_than_owed` (with the line's " +
-      '`owed_units`) for more than it owes; 404 `invoice_line_not_found`; 503 `owed_units_unavailable` while the API has not ' +
+      '`owed_units`) for more than it owes; 409 `invoice_not_confirmed` for a draft invoice; 404 `invoice_line_not_found`; 503 `owed_units_unavailable` while the API has not ' +
       'applied the owed-units migration. A receive that answers `still_running` may still land: read its operation with ' +
       'inventory_operation_get, and do not send it again. Only what the person says came. Writes ScadBuddy only.',
     input: z.object({
@@ -540,7 +540,7 @@ const generic: Tool[] = [
       adopt_ids: z.array(z.guid()).max(1000).optional().describe('Lots, units or spools that no invoice line has, taken instead of new stock'),
       received_at: day.optional().describe('The day they came; today when absent'),
     }),
-    risk: 'write',
+    risk: 'outward',
     source: SOURCE,
     routes: ['POST /api/v1/inventory/invoices/{invoice_id}/lines/{line_id}/receive-owed'],
     summarize: ({ invoice_id, line_id, units }) => `Receive ${units} owed unit(s) of line ${line_id} of invoice ${invoice_id}`,

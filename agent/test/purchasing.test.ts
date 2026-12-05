@@ -807,7 +807,7 @@ describe('owed units (#8778)', () => {
       }),
     )
     const t = tool('invoice_receive_owed')
-    expect(t.risk).toBe('write')
+    expect(t.risk).toBe('outward')
     const input = { invoice_id: INVOICE, line_id: LINE, units: '2', received_at: '2026-12-05' }
     expect(firstText(await t.execute(input, ctx('call:s:1')))).toMatchObject({ id: LINE })
     expect(seen[0]?.key).toMatch(/^[0-9a-f]{64}:receive-owed$/)

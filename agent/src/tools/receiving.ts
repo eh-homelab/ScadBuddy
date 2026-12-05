@@ -12,8 +12,8 @@ import { onBehalfOf } from './devices.js'
 // with the scan and lets only that kind read it back (Ruling T3-21): the agent starts a scan and
 // reads it, so both calls come from this service.
 
-/** core `devices.StreamMaxTimeout` in seconds (30 minutes). */
-const MAX_TIMEOUT_S = 1800
+/** core `devices.StreamMaxTimeout` (`tools/go/core/internal/devices/areas.go`) in seconds (30 minutes). */
+export const MAX_TIMEOUT_S = 1800
 /** The long poll's cap: core refuses a `wait_s` above it. */
 const MAX_WAIT_S = 100
 /** How long past `wait_s` a read may take, for the route to answer and the network to carry it. */
@@ -35,6 +35,8 @@ const NAMED = new Set([
   'no_delegation',
   'device_not_found',
   'not_configured',
+  'streams_unavailable',
+  'call_closed',
   'receive_scan_invalid',
   'receive_scans_unavailable',
   'invoice_not_found',
@@ -43,13 +45,17 @@ const NAMED = new Set([
 const HINTS: Record<string, string> = {
   not_claimed: " The invoice's import is not held by this run: call invoice_import_claim first.",
   nothing_to_receive: ' No line of the invoice has units to scan for.',
-  scan_open: ' The invoice has a scan open: read it with receive_scan_get (its scan_id is in the detail).',
+  scan_open: ' The invoice has a scan open: read it with receive_scan_get, with the scan id named below.',
+  streams_unavailable: ' The API has not applied the migration that streams need: try again shortly.',
+  call_closed: ' The scan ended before the phone was sent it: start it again.',
   offline: ' The phone is not online, or its app is not in front: ask the person to open the ScadBuddy app, then call again.',
   method_not_announced: " The phone did not announce nfc.read: read device_list's capabilities.",
   not_your_device: ' The device is not the person this call acts for.',
   no_delegation: ' This server does not let the assistant call a device for a person (SCADBUDDY_DEVICE_DELEGATES).',
   scan_not_found: ' No such scan, or one that another caller started.',
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 async function scanOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
   const { data, error, response } = await pending
@@ -61,7 +67,7 @@ async function scanOk<T>(pending: Promise<{ data?: T; error?: unknown; response:
     throw new ToolError(`${what} failed (HTTP 404): this server does not serve the receive-scans area yet (core area receive-scans)`, status)
   }
   const detail = typeof problem.detail === 'string' ? problem.detail : undefined
-  const open = typeof problem.scan_id === 'string' ? ` The open scan is ${problem.scan_id}.` : ''
+  const open = typeof problem.scan_id === 'string' && UUID.test(problem.scan_id) ? ` The open scan is ${problem.scan_id}.` : ''
   throw new ToolError(
     `${what} failed (HTTP ${status}${named ? `, ${named}` : ''}).${named ? (HINTS[named] ?? '') : ''}${open}`,
     status,
