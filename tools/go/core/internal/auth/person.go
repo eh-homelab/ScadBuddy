@@ -74,10 +74,15 @@ const (
 var Areas = []string{AreaFleet, AreaTmux, AreaSettings, AreaAccounts, AreaMoney, AreaFlows}
 
 // AnonymousAllowed says whether an anonymous caller passes a route of area while
-// AllowAnonymousSetting holds allow: it holds AnonymousAll or area. No area passes nothing.
+// AllowAnonymousSetting holds allow: it holds AnonymousAll or area. A route with no area (an
+// "api" or flow.host route, which any login passes) takes AnonymousAll only.
 func AnonymousAllowed(allow []string, area string) bool {
-	return area != "" && (slices.Contains(allow, AnonymousAll) || slices.Contains(allow, area))
+	return slices.Contains(allow, AnonymousAll) || (area != "" && slices.Contains(allow, area))
 }
+
+// AnyLoginClass says whether class is a route any login passes ("api", flow.host): an
+// anonymous caller passes it while AllowAnonymousSetting holds AnonymousAll.
+func AnyLoginClass(class string) bool { return class == "api" || class == "flow.host" }
 
 // PersonEntry is c's entry in PersonAlsoSetting, or "" for a caller no entry names. A
 // caller with no principal has none: the route must act for a real person.
@@ -150,31 +155,25 @@ func ReadPersonAlso(ctx context.Context, q queryRower) ([]string, error) {
 	})
 }
 
-// ReadAllowAnonymous reads AllowAnonymousSetting now, never from a cache. An entry it does not
-// know is dropped.
-func ReadAllowAnonymous(ctx context.Context, q queryRower) ([]string, error) {
-	return readList(ctx, q, AllowAnonymousSetting, func(n string) bool {
-		return n == AnonymousAll || slices.Contains(Areas, n)
-	})
+// allowAnonymousOf is AllowAnonymousSetting's stored value as a list: an entry it does not know
+// is dropped; no row or a value that is not a list is nil.
+func allowAnonymousOf(raw []byte) []string {
+	var names []string
+	if raw == nil || json.Unmarshal(raw, &names) != nil {
+		return nil
+	}
+	return slices.DeleteFunc(names, func(n string) bool { return n != AnonymousAll && !slices.Contains(Areas, n) })
 }
 
-// ReadAnonymousAs reads PersonAnonymousAsSetting now, never from a cache: the principal, or
+// anonymousAsOf is PersonAnonymousAsSetting's stored value: the principal, or
 // AnonymousPrincipal for no row, a value that is not a string, or one that is not a principal
 // (principalPattern).
-func ReadAnonymousAs(ctx context.Context, q queryRower) (string, error) {
-	var raw []byte
-	err := q.QueryRow(ctx, `SELECT value FROM settings WHERE name = $1`, PersonAnonymousAsSetting).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return AnonymousPrincipal, nil
-	}
-	if err != nil {
-		return "", err
-	}
+func anonymousAsOf(raw []byte) string {
 	var principal string
-	if json.Unmarshal(raw, &principal) != nil || !principalPattern.MatchString(principal) {
-		return AnonymousPrincipal, nil
+	if raw == nil || json.Unmarshal(raw, &principal) != nil || !principalPattern.MatchString(principal) {
+		return AnonymousPrincipal
 	}
-	return principal, nil
+	return principal
 }
 
 // principalPattern is core/authorship.py _PRINCIPAL: printable ASCII with no space, at most
@@ -248,16 +247,19 @@ func PassesPerson(ctx context.Context, area string) bool {
 	return c.Principal != "" && passesPerson(c, PersonAlsoOf(ctx))
 }
 
-// personCaller is the caller of a "person" or fleet.transcripts route as the gate puts it on
-// the request, with what it read of PersonAlsoSetting and AllowAnonymousSetting. An anonymous
-// caller gets PersonAnonymousAsSetting's principal (AnonymousPrincipal when it names none)
-// while AllowAnonymousSetting lets it through the route's Area, and only on a request that
-// carries X-ScadBuddy-Request: 1 (header) or on a scriptless GET, so that another site's page
-// cannot act as that principal. On a "person" route PersonAlsoSetting is read for a caller an
-// entry names. Any other caller, and every caller of a route of another class, reads nothing
-// and is unchanged. A failed read is the default, and logged.
-func (r *Resolver) personCaller(ctx context.Context, route Route, c Caller, header bool) (Caller, []string, []string) {
-	if r.Pool == nil || (route.Class != "person" && route.Class != TranscriptsClass) {
+// personCaller is the caller of a route as the gate puts it on the request, with what it read
+// of PersonAlsoSetting and AllowAnonymousSetting. An anonymous caller of a "person" or
+// fleet.transcripts route, or, when refusing is enforce's or observe's to do (refusing), of an
+// "api" or flow.host route (AnyLoginClass), gets PersonAnonymousAsSetting's principal
+// (AnonymousPrincipal when it names none) while AllowAnonymousSetting lets it through the
+// route's Area (AnonymousAll only for a route with none), and only on a request that carries
+// X-ScadBuddy-Request: 1 (header) or on a scriptless GET, so that another site's page cannot act
+// as that principal. On a "person" route PersonAlsoSetting is read for a caller an entry names.
+// Any other caller, and every caller of a route of another class, reads nothing and is
+// unchanged. A failed read is the default, and logged.
+func (r *Resolver) personCaller(ctx context.Context, route Route, c Caller, header, refusing bool) (Caller, []string, []string) {
+	anyLogin := refusing && AnyLoginClass(route.Class) && c.Kind == KindAnonymous
+	if r.Pool == nil || (!NeedsArea(route.Class) && !anyLogin) {
 		return c, nil, nil
 	}
 	if c.Kind == KindAnonymous {
@@ -292,27 +294,41 @@ func (r *Resolver) AnonymousAs(ctx context.Context, area string) string {
 	return principal
 }
 
-// anonymousAs is AnonymousAs with what it read of AllowAnonymousSetting.
+// anonymousAs is AnonymousAs with what it read of AllowAnonymousSetting. Both settings come
+// in one read of their two rows by primary key.
 func (r *Resolver) anonymousAs(ctx context.Context, area string) ([]string, string) {
 	if r.Pool == nil {
 		return nil, ""
 	}
-	allow, err := ReadAllowAnonymous(ctx, r.Pool)
+	rows := map[string][]byte{}
+	result, err := r.Pool.Query(ctx, `SELECT name, value FROM settings WHERE name = ANY($1)`,
+		[]string{AllowAnonymousSetting, PersonAnonymousAsSetting})
+	if err == nil {
+		for result.Next() {
+			var (
+				name  string
+				value []byte
+			)
+			if err = result.Scan(&name, &value); err != nil {
+				break
+			}
+			rows[name] = value
+		}
+		result.Close()
+		if err == nil {
+			err = result.Err()
+		}
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "the setting "+AllowAnonymousSetting+" was not read; an anonymous caller passes no person route",
 			"err_type", errType(err))
 		return nil, ""
 	}
+	allow := allowAnonymousOf(rows[AllowAnonymousSetting])
 	if !AnonymousAllowed(allow, area) {
 		return nil, ""
 	}
-	principal, err := ReadAnonymousAs(ctx, r.Pool)
-	if err != nil {
-		slog.WarnContext(ctx, "the setting "+PersonAnonymousAsSetting+" was not read; an anonymous caller passes no person route",
-			"err_type", errType(err))
-		return nil, ""
-	}
-	return allow, principal
+	return allow, anonymousAsOf(rows[PersonAnonymousAsSetting])
 }
 
 func errType(err error) string {

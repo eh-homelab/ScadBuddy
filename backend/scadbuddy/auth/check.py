@@ -8,7 +8,8 @@ reason a minute; in ``off`` nothing is looked at, except a ``fleet`` access toke
 every mode refuses where ``enforce`` would (#8041), and the settings of who else passes the
 person routes (#9412), which every mode reads for a caller they may name: an anonymous
 caller takes the principal ``person_routes_anonymous_as`` names (``user:anonymous`` when it
-names none) on a ``person`` route whose area ``allow_anonymous`` names, and a handler's own
+names none) on a ``person`` route whose area ``allow_anonymous`` names, and, outside ``off``,
+on an ``api`` or ``flow.host`` route while it names ``all``, and a handler's own
 person check takes it for an area that setting names (`auth/routes.py` ``let_anonymous``); a
 caller ``person_routes_also_allow`` names passes the handlers' own person checks
 (`core/authorship.py` ``let_person_by_setting``). ``enforce`` (plan phase 8) refuses the
@@ -37,6 +38,7 @@ from scadbuddy.auth.models import Anonymous, PersonalToken
 from scadbuddy.auth.personal_tokens import PERSON_SCOPES
 from scadbuddy.auth.routes import (
     ANONYMOUS_PRINCIPAL,
+    ANY_LOGIN_CLASSES,
     REQUEST_HEADER,
     Reason,
     RouteClass,
@@ -151,7 +153,12 @@ async def auth_check(connection: HTTPConnection) -> None:
             allow, principal = await asyncio.to_thread(_anonymous_allowance, state.settings_store)
             if allow:
                 let_anonymous(allow, principal)
-            if route_cls == "person" and anonymous_allowed(allow, person_area(route)):
+            # A route any login passes is one more only where something is refused (not
+            # `off`), so in `off` the caller there stays as it is.
+            any_login = route_cls in ANY_LOGIN_CLASSES and state.settings.auth_mode != "off"
+            if (route_cls == "person" or any_login) and anonymous_allowed(
+                allow, person_area(route)
+            ):
                 caller = Anonymous(principal=principal)
                 connection.scope[CALLER_SCOPE_KEY] = caller
     elif person_entry(caller) is not None:

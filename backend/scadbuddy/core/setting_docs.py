@@ -520,7 +520,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "allow_anonymous": SettingDoc(
             "Allow anonymous",
             "What a browser that is not signed in may do, as the person below. `all` is every"
-            " action for a person only, one added later among them. Or pick areas: `fleet`"
+            " action for a person only, one added later among them, and every action any"
+            " signed-in caller may do. Or pick areas of the actions for a person only: `fleet`"
             " (sessions, transcripts, files, chat, logins, machines, rescans, archive,"
             " transcript grants, the Fleet page), `tmux` (spawn, send and read tmux sessions on"
             " fleet machines), `settings` (the settings only a person changes, this one among"

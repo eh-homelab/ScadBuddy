@@ -9,14 +9,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.auth import check
 from scadbuddy.auth.check import auth_check
 from scadbuddy.auth.component import AUTH
-from scadbuddy.auth.gate import SESSION_COOKIE
+from scadbuddy.auth.gate import CALLER_SCOPE_KEY, SESSION_COOKIE
 from scadbuddy.auth.models import ANONYMOUS, Caller, PersonalToken, Service
 from scadbuddy.auth.routes import person_principal
 from scadbuddy.core.problems import install_problem_handlers
@@ -90,6 +90,8 @@ def _app(
     anonymous_as: str | None = None,
     allow: list[str] | None = None,
     area: str | None = "accounts",
+    route_cls: str = "person",
+    mode: str = "enforce",
 ) -> tuple[TestClient, list[str]]:
     """A `person` route of ``area`` behind `auth_check` in `enforce`, its caller ``caller``,
     `person_routes_also_allow` ``stored``, `allow_anonymous` ``allow`` and
@@ -102,12 +104,12 @@ def _app(
         reads.append(setting.name)
         return values[setting.name]
 
-    monkeypatch.setattr(check, "route_class", lambda route: "person")
+    monkeypatch.setattr(check, "route_class", lambda route: route_cls)
     monkeypatch.setattr(check, "person_area", lambda route: area)
     monkeypatch.setattr(check, "caller_of", lambda scope: caller)
     app = FastAPI(dependencies=[Depends(auth_check)])
     app.state.scadbuddy = SimpleNamespace(
-        settings=SimpleNamespace(auth_mode="enforce"),
+        settings=SimpleNamespace(auth_mode=mode),
         components=SimpleNamespace(get=lambda key: None),
         settings_store=SimpleNamespace(get=get),
     )
@@ -171,6 +173,48 @@ def test_an_anonymous_caller_passes_a_route_of_an_area_the_setting_names(
         assert got.json() == {"principal": principal}
 
 
+@pytest.mark.parametrize("route_cls", ["api", "flow.host"])
+@pytest.mark.parametrize(
+    ("allow", "status"),
+    [
+        (None, 401),
+        ([], 401),
+        (["fleet", "tmux", "settings", "accounts", "money", "flows"], 401),
+        (["all"], 200),
+    ],
+)
+def test_all_lets_an_anonymous_caller_through_a_route_any_login_passes(
+    monkeypatch: pytest.MonkeyPatch, route_cls: str, allow: list[str] | None, status: int
+) -> None:
+    """#9412: under `enforce`, an `api` or `flow.host` route takes an anonymous caller only
+    while `allow_anonymous` names `all`, acting as the same principal; no area reaches it."""
+    client, _ = _app(monkeypatch, ANONYMOUS, [], ALICE, allow, area=None, route_cls=route_cls)
+    assert client.post("/p", headers={"x-scadbuddy-request": "1"}).status_code == status
+    # Another site's page sends no header, and stays refused.
+    assert client.post("/p").status_code == 401
+
+
+@pytest.mark.parametrize(("mode", "principal"), [("off", None), ("enforce", "user:anonymous")])
+def test_an_api_route_gives_the_principal_only_where_something_is_refused(
+    monkeypatch: pytest.MonkeyPatch, mode: str, principal: str | None
+) -> None:
+    """`off` refuses nothing, so there an anonymous caller of an `api` route stays as it is;
+    elsewhere `all` makes it act as `person_routes_anonymous_as`, else `user:anonymous`."""
+    client, _ = _app(
+        monkeypatch, ANONYMOUS, [], None, ["all"], area=None, route_cls="api", mode=mode
+    )
+
+    async def who(request: Request) -> dict[str, str | None]:
+        caller = request.scope.get(CALLER_SCOPE_KEY)
+        return {"principal": getattr(caller, "principal", None)}
+
+    assert isinstance(client.app, FastAPI)
+    client.app.add_api_route("/who", who, methods=["POST"])
+    got = client.post("/who", headers={"x-scadbuddy-request": "1"})
+    assert got.status_code == 200
+    assert got.json() == {"principal": principal}
+
+
 def test_another_sites_page_stays_anonymous(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without the request header the setting is not read, and the caller passes nothing."""
     client, reads = _app(monkeypatch, ANONYMOUS, [], ALICE, ["all"])
@@ -178,8 +222,11 @@ def test_another_sites_page_stays_anonymous(monkeypatch: pytest.MonkeyPatch) -> 
     assert reads == []
 
 
-def test_a_route_with_no_area_takes_no_anonymous_caller(monkeypatch: pytest.MonkeyPatch) -> None:
-    client, _ = _app(monkeypatch, ANONYMOUS, [], ALICE, ["all"], area=None)
+def test_a_route_with_no_area_takes_an_anonymous_caller_only_with_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    every_area = ["fleet", "tmux", "settings", "accounts", "money", "flows"]
+    client, _ = _app(monkeypatch, ANONYMOUS, [], ALICE, every_area, area=None)
     assert client.post("/p", headers={"x-scadbuddy-request": "1"}).status_code == 401
 
 

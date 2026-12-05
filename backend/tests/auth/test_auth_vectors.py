@@ -47,6 +47,7 @@ from scadbuddy.auth.personal_tokens import PersonalTokenStore
 from scadbuddy.auth.routes import (
     ALLOW_ANONYMOUS_ENTRIES,
     ANONYMOUS_PRINCIPAL,
+    ANY_LOGIN_CLASSES,
     PERSON_AREAS,
     PERSON_ENDPOINTS,
     anonymous_allowed,
@@ -747,6 +748,8 @@ def _allow_anonymous_vectors() -> dict[str, Any]:
         "entries": list(ALLOW_ANONYMOUS_ENTRIES),
         "areas": list(PERSON_AREAS),
         "principal": ANONYMOUS_PRINCIPAL,
+        # The classes a route with no area (None in the rows) is: any login passes them.
+        "any_login_classes": sorted(ANY_LOGIN_CLASSES),
         "person_routes": dict(sorted(PERSON_ENDPOINTS.items())),
         "columns": ["allow_anonymous", "area", "allowed"],
         "rows": rows,

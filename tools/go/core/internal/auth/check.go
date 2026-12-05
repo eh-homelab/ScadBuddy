@@ -111,9 +111,10 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 	case class == "flow.host" && service && c.Service.Has("flow.host"):
 		return ""
 	case c.Kind == KindAnonymous:
-		// An anonymous caller passes a "person" or fleet.transcripts route only with the
-		// principal the gate gives it where AllowAnonymousSetting names the route's area.
-		if (class == "person" || class == TranscriptsClass) && passesPerson(c, also) {
+		// An anonymous caller passes a "person", fleet.transcripts, "api" or flow.host route
+		// only with the principal the gate gives it where AllowAnonymousSetting names the
+		// route's area, or AnonymousAll (Resolver.personCaller).
+		if (NeedsArea(class) || AnyLoginClass(class)) && passesPerson(c, also) {
 			if headerNeeded && !requestHeader {
 				return NoRequestHeader
 			}
@@ -273,7 +274,8 @@ func (g *Gate) Wrap(route Route, next http.Handler) http.Handler {
 			telemetry.SetRoute(r.Context(), route.Template)
 		}
 		c, also, allow := g.Resolver.personCaller(r.Context(), route,
-			g.Resolver.Caller(withSource(r.Context(), r.RemoteAddr), r.Header), r.Header.Get(RequestHeader) == "1")
+			g.Resolver.Caller(withSource(r.Context(), r.RemoteAddr), r.Header), r.Header.Get(RequestHeader) == "1",
+			g.Mode == Observe || g.Mode == Enforce)
 		r = r.WithContext(WithAllowAnonymous(WithPersonAlso(WithCaller(r.Context(), c), also), allow))
 		if c.IsFleetToken() {
 			// Refused in every mode where enforce would refuse it (auth/check.py auth_check,

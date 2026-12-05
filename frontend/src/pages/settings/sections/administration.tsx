@@ -305,7 +305,7 @@ export function Component() {
       {allowAnonymous.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           Anyone who reaches ScadBuddy gets these powers, acting as the person below:{' '}
-          {anonymousAll ? 'every one of your person-only powers' : allowAnonymous.join(', ')}.
+          {anonymousAll ? 'every one of your powers, signed-in and person-only' : allowAnonymous.join(', ')}.
           With tmux that is typing into your fleet machines&rsquo; terminals; with settings, widening
           this list.
         </p>

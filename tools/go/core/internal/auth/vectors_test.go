@@ -85,12 +85,13 @@ type vectors struct {
 		Rows    [][]any
 	} `json:"person_also"`
 	AllowAnonymous struct {
-		Entries      []string
-		Areas        []string
-		Principal    string
-		PersonRoutes map[string]string `json:"person_routes"`
-		Columns      []string
-		Rows         [][]any
+		Entries         []string
+		Areas           []string
+		Principal       string
+		AnyLoginClasses []string          `json:"any_login_classes"`
+		PersonRoutes    map[string]string `json:"person_routes"`
+		Columns         []string
+		Rows            [][]any
 	} `json:"allow_anonymous"`
 	Refusals []struct {
 		Class, Reason, Type, Title, Detail string
@@ -457,6 +458,11 @@ func TestAllowAnonymousVectors(t *testing.T) {
 	}
 	if v.Principal != AnonymousPrincipal {
 		t.Fatalf("principal %q", v.Principal)
+	}
+	for _, class := range []string{"public", "api", "person", "flow.host", "fleet.transcripts", "internal.outputs", "crud.agent"} {
+		if AnyLoginClass(class) != slices.Contains(v.AnyLoginClasses, class) {
+			t.Errorf("AnyLoginClass(%q) is %v; Python's are %v", class, AnyLoginClass(class), v.AnyLoginClasses)
+		}
 	}
 	if want := []string{"allow_anonymous", "area", "allowed"}; !slices.Equal(v.Columns, want) || len(v.Rows) == 0 {
 		t.Fatalf("columns %v, %d rows", v.Columns, len(v.Rows))

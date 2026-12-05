@@ -104,8 +104,14 @@ ANONYMOUS_PRINCIPAL = "user:anonymous"
 
 def anonymous_allowed(allow: Collection[str], area: str | None) -> bool:
     """Whether an anonymous caller passes a person route or check of ``area`` while
-    ``allow_anonymous`` holds ``allow``: it holds ``all`` or ``area``."""
-    return area is not None and ("all" in allow or area in allow)
+    ``allow_anonymous`` holds ``allow``: it holds ``all`` or ``area``. A route with no area (an
+    ``api`` or ``flow.host`` route, which any login passes) takes ``all`` only."""
+    return "all" in allow or (area is not None and area in allow)
+
+
+#: The classes any login passes (Go's ``auth.AnyLoginClass``): an anonymous caller passes them
+#: while ``allow_anonymous`` holds ``all`` (#9412).
+ANY_LOGIN_CLASSES: frozenset[str] = frozenset({"api", "flow.host"})
 
 
 #: What ``auth/check.py`` ``auth_check`` read of ``allow_anonymous`` for an anonymous caller,
@@ -432,9 +438,12 @@ def would_refuse(
     if route_cls == "flow.host" and isinstance(caller, Service) and "flow.host" in caller.scopes:
         return None
     if isinstance(caller, Anonymous):
-        # Only with the principal `auth_check` gives it on a `person` route, or core gives it
-        # on its fleet read routes, whose area `allow_anonymous` names (#9412, #9453).
-        if route_cls in ("person", TRANSCRIPTS_CLASS) and passes_person(caller, person_also):
+        # Only with the principal `auth_check` (or core's gate) gives it on a `person` or fleet
+        # read route whose area `allow_anonymous` names, or on a route any login passes while
+        # it names `all` (#9412, #9453).
+        if (
+            route_cls in ("person", TRANSCRIPTS_CLASS) or route_cls in ANY_LOGIN_CLASSES
+        ) and passes_person(caller, person_also):
             return "no_request_header" if header_needed and not request_header else None
         return "signed_out"
     # A credential whose scopes leave out the public routes (print, render, projects).

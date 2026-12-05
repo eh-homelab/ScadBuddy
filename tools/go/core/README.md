@@ -966,7 +966,11 @@ default: nothing): `all`, or areas. Every `person` and `fleet.transcripts` route
 (`auth.Route.Area`, `auth.Areas`; Python's `auth/routes.py` `PERSON_ENDPOINTS`): `fleet` (the
 fleet's sessions, transcripts, files, chat, logins, machines, rescans, archive, transcript grants
 and the Fleet page's forward), `tmux` (`fleet` `TmuxPublic`: spawn, send and the read), `settings`,
-`accounts`, `money` and `flows`. `Gate.Wrap` panics on such a route that names none
+`accounts`, `money` and `flows`. `all` also covers the routes any login passes (`api` and
+`flow.host`, `auth.AnyLoginClass`, Python's `auth/routes.py` `ANY_LOGIN_CLASSES`): in `observe`
+and `enforce` the gate reads `allow_anonymous` for an anonymous caller there (one read of its two
+rows by primary key) and, with `all`, gives it the same principal; in `off`, which refuses
+nothing, it reads nothing there. No area reaches those routes. `Gate.Wrap` panics on such a route that names none
 (`TestGateWrapRefusesAPersonRouteWithNoArea`), and Python's `tests/auth/test_routes.py` fails for
 one, so `all` reaches every person route, one added later among them. The tmux routes' switches
 (`fleet_tmux_spawn`, `fleet_tmux_send`, `fleet_tmux_any_person`) are not auth and decide the rest.
