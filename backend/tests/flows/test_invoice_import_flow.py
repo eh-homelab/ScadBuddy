@@ -1366,6 +1366,33 @@ def test_a_refused_owed_receive_stops_the_receives() -> None:
     assert "filament_spool_bind_tag" not in host.names()
 
 
+def test_a_failed_last_read_of_an_owed_run_keeps_its_receives() -> None:
+    """Ruling T5-20: the receives and binds stand, `owed` is not known, and the reason is
+    `lines_unread` unless the run has one already."""
+    unread = _failure("read failed (HTTP 503)")
+    answers = [GO_ON, {"came": 0}, {"came": 1}, YES]
+    host = _owed_host(answers, [_new_read()], invoice_get=[_fixture("receive_owed.json"), unread])
+    out = host.run()
+    assert out["outcome"] == "received"
+    assert len(host.args("invoice_receive_owed")) == 2
+    assert [entry["spool_id"] for entry in out["bound"]] == ["s-owed-c1"]
+    assert out["owed"] is None
+    assert out["reason"].startswith("lines_unread: ")
+    # A refused receive's reason is kept.
+    refused = _failure("receive owed units failed (HTTP 409, over_owed)")
+    kept = _owed_host(
+        list(answers),
+        [_new_read()],
+        invoice_get=[_fixture("receive_owed.json"), unread],
+        invoice_receive_owed=[None, refused],
+    )
+    out = kept.run()
+    assert out["outcome"] == "received"
+    assert out["reason"].startswith("line_not_received:2: ")
+    assert out["owed"] is None
+    assert [entry["spool_id"] for entry in out["bound"]] == ["s-owed-c1"]
+
+
 def test_a_failed_read_after_a_confirm_with_no_lines_is_its_own_end() -> None:
     """The confirm answered no lines and the read after it failed: no tag is bound or listed,
     `owed` is not known, and the reason says so."""
