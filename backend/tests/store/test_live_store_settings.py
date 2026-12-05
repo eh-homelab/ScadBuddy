@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -157,6 +157,120 @@ async def test_a_cancel_during_a_retired_close_still_closes_it() -> None:
     finally:
         await backend.aclose()
     assert session.open == 0
+
+
+class GatedCloseSession(CountingSession):
+    """A session whose nth client's close sets ``closing[n]`` and waits for ``gates[n]``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.closing: list[asyncio.Event] = []
+        self.gates: list[asyncio.Event] = []
+
+    def create_client(self, *args: object, **kwargs: object) -> AbstractAsyncContextManager[object]:
+        closing, gate = asyncio.Event(), asyncio.Event()
+        self.closing.append(closing)
+        self.gates.append(gate)
+
+        @asynccontextmanager
+        async def client() -> AsyncIterator[object]:
+            self.open += 1
+            self.made += 1
+            yield object()
+            # No `finally`: a close cut short by a cancel leaves the client open.
+            closing.set()
+            await gate.wait()
+            self.open -= 1
+
+        return client()
+
+
+class ReadClosing(set[asyncio.Task[None]]):
+    """`S3ContentBackend._closing` that sets ``read`` each time it is iterated, which
+    `aclose` does to start each wait for the closes in it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.read = asyncio.Event()
+
+    def __iter__(self) -> Iterator[asyncio.Task[None]]:
+        self.read.set()
+        return super().__iter__()
+
+
+async def _retire(backend: S3ContentBackend, key: str) -> asyncio.Task[bool]:
+    """Open the current client, then rekey in a task whose close of it is held open by its
+    gate; returns once that close has started."""
+    session = cast(GatedCloseSession, backend._session)
+    await backend.client()
+    started = session.closing[-1]
+    rekeying = asyncio.create_task(backend.rekey(S3.model_copy(update={"access_key_id": key})))
+    await started.wait()
+    return rekeying
+
+
+async def test_a_cancelled_aclose_still_finishes_a_retired_close() -> None:
+    """#9907: a cancel of `aclose` while it waits for a retired client's close cut that
+    close short and left its connections open."""
+    backend = S3ContentBackend(S3)
+    session = GatedCloseSession()
+    backend._session = cast(Any, session)
+    closing = backend._closing = ReadClosing()
+    rekeying = await _retire(backend, "k2")
+    closing.read.clear()
+    stopping = asyncio.create_task(backend.aclose())
+    await closing.read.wait()
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    session.gates[0].set()
+    await backend.aclose()
+    assert session.open == 0
+    assert await rekeying is True
+
+
+async def test_a_cancelled_aclose_still_finishes_its_own_close() -> None:
+    """#9907: the current clients are out of `_clients` once `aclose` has taken them, so a
+    cancel must not cut their close short either."""
+    backend = S3ContentBackend(S3)
+    session = GatedCloseSession()
+    backend._session = cast(Any, session)
+    await backend.client()
+    stopping = asyncio.create_task(backend.aclose())
+    await session.closing[0].wait()
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    session.gates[0].set()
+    await backend.aclose()
+    assert session.open == 0
+
+
+async def test_aclose_waits_for_a_close_started_while_it_waits() -> None:
+    """#9907: a retired close that starts after `aclose` began waiting is waited for too."""
+    backend = S3ContentBackend(S3)
+    session = GatedCloseSession()
+    backend._session = cast(Any, session)
+    closing = backend._closing = ReadClosing()
+    first = await _retire(backend, "k2")
+    closing.read.clear()
+    stopping = asyncio.create_task(backend.aclose())
+    await closing.read.wait()
+    closing.read.clear()
+    second = await _retire(backend, "k3")
+    session.gates[0].set()
+    read_again = asyncio.create_task(closing.read.wait())
+    try:
+        # `aclose` either returns, or reads `_closing` again to wait for the second close.
+        await asyncio.wait({stopping, read_again}, return_when=asyncio.FIRST_COMPLETED)
+        assert not stopping.done()
+    finally:
+        read_again.cancel()
+        session.gates[1].set()
+        await stopping
+    assert session.open == 0
+    assert await first is True
+    assert await second is True
 
 
 class Body:

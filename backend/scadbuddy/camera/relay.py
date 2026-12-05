@@ -288,12 +288,16 @@ class Relay:
     async def stop_pulls(self) -> None:
         """End the lead, if this relay had it, and delete every printer path, outside the
         lock, and drop each from `wanted`, so the liveness probe does not wait on the lock for
-        `_forget_pulls`. The standby path stays."""
+        `_forget_pulls`. A path that MediaMTX no longer lists (a MediaMTX-only restart) is
+        dropped from `wanted` too. The standby path stays."""
         if self._leading:
             logger.warning("camera relay: this relay no longer holds the lease; it stops pulling")
             self._leading = False
             LEADING.set(0)
-        for name in sorted(set(await self._all_paths()) - {STANDBY_PATH}):
+        listed = set(await self._all_paths()) - {STANDBY_PATH}
+        for name in set(self._confs) - listed:
+            self._confs.pop(name, None)
+        for name in sorted(listed):
             await self._delete(name)
             self._confs.pop(name, None)
 
