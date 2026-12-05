@@ -284,25 +284,49 @@ describe('Administration activity settings', () => {
     expect(put.mock.calls[1]?.[0]).toMatchObject({ person_routes_also_allow: ['write_token'] })
   })
 
-  it('lets a browser that is not signed in act as the person who turns it on, and warns while it is on (#9453)', async () => {
+  it('lets an anonymous caller do all or chosen areas, as the person who saves it, and warns while any is on (#9412)', async () => {
     mockSignedIn('break_glass')
     const put = vi.spyOn(api, 'putSettings')
     const { user } = renderSettingsSection(<Administration />)
     await loaded()
-    const anonymous = within(region()).getByRole('switch', { name: /not signed in/ })
-    expect(anonymous).not.toBeChecked()
+    const all = within(region()).getByRole('switch', { name: 'Allow anonymous for all' })
+    const tmux = () => within(region()).getByRole('switch', { name: /^Tmux/ })
+    const fleet = () => within(region()).getByRole('switch', { name: /^The fleet/ })
+    expect(all).not.toBeChecked()
+    expect(tmux()).not.toBeChecked()
+    expect(tmux()).toBeEnabled()
     expect(within(region()).queryByRole('alert')).not.toBeInTheDocument()
-    expect(within(region()).getByText('No one')).toBeInTheDocument()
+    expect(within(region()).getByText('user:anonymous')).toBeInTheDocument()
 
-    await user.click(anonymous)
-    expect(within(region()).getByRole('alert')).toHaveTextContent(/Anyone who reaches ScadBuddy past the front door/)
+    await user.click(tmux())
+    expect(within(region()).getByRole('alert')).toHaveTextContent(/Anyone who reaches ScadBuddy gets these powers/)
     await user.click(save())
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
     const sent = put.mock.calls[0]?.[0]
-    expect(sent).toMatchObject({ person_routes_also_allow: ['anonymous'] })
+    expect(sent).toMatchObject({ allow_anonymous: ['tmux'] })
     // The principal is never the page's to send: the API stores the caller's own.
     expect(sent).not.toHaveProperty('person_routes_anonymous_as')
     await waitFor(() => expect(within(region()).getByText('user:https://idp.example#alice')).toBeInTheDocument())
+    await landed(put, 0)
+
+    // All implies every area: each area's switch is on and cannot be changed.
+    await user.click(within(region()).getByRole('switch', { name: 'Allow anonymous for all' }))
+    expect(fleet()).toBeChecked()
+    expect(fleet()).toBeDisabled()
+    expect(tmux()).toBeDisabled()
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(put.mock.calls[1]?.[0]).toMatchObject({ allow_anonymous: ['all', 'tmux'] })
+    await landed(put, 1)
+
+    // Every switch off: nothing, and the principal is cleared.
+    await user.click(within(region()).getByRole('switch', { name: 'Allow anonymous for all' }))
+    await user.click(tmux())
+    expect(within(region()).queryByRole('alert')).not.toBeInTheDocument()
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(3))
+    expect(put.mock.calls[2]?.[0]).toMatchObject({ allow_anonymous: [] })
+    await waitFor(() => expect(within(region()).getByText('user:anonymous')).toBeInTheDocument())
   })
 
   it.each([

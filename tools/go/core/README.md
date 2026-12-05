@@ -12,7 +12,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_CORE_CRUD_LISTEN` | none | The CRUD port (`:8082`): only the CRUD routes, the service-token exchange and `/healthz`, as `crud/listener.py` |
 | `SCADBUDDY_CORE_CRUD_UPSTREAM` | required with the CRUD port | Python's own CRUD listener (`http://127.0.0.1:<SCADBUDDY_CRUD_PORT>`): what the CRUD port does not answer goes there, never to the full API |
 | `SCADBUDDY_CORE_TRUSTED_PROXIES` | none | Proxies whose `X-Forwarded-For` is believed, as `SCADBUDDY_TRUSTED_PROXIES` reads them |
-| `SCADBUDDY_CORE_FLEET_URL` | none | The fleet server (`http://scadbuddy-fleet:8080`). Set, core forwards the Fleet page's `GET /fleet/api/sessions`, `GET /fleet/api/rotations`, `POST /fleet/api/continue`, `GET /fleet/api/channels` and `GET /fleet/api/messages` to its `/api/…` routes, so the page works on every host that reaches core, not only the LAN host (`fleet_proxy.go`). Only a caller of the class `person` (a person signed in themselves, or a caller the setting `person_routes_also_allow` names: "The person class"), with `X-ScadBuddy-Request: 1`, is forwarded, in every auth mode; the forward carries no cookie or `Authorization`, and a body over 64 KiB is a 413. Every such person sees and may continue every machine's sessions, not only their own (the owner's decision of 2026-12-01; the fleet's README, "Binary"). Unset, those paths go on to Python. A value that is not an `http://` or `https://` URL stops the start |
+| `SCADBUDDY_CORE_FLEET_URL` | none | The fleet server (`http://scadbuddy-fleet:8080`). Set, core forwards the Fleet page's `GET /fleet/api/sessions`, `GET /fleet/api/rotations`, `POST /fleet/api/continue`, `GET /fleet/api/channels` and `GET /fleet/api/messages` to its `/api/…` routes, so the page works on every host that reaches core, not only the LAN host (`fleet_proxy.go`). Only a caller of the class `person` (a person signed in themselves, a caller the setting `person_routes_also_allow` names, or an anonymous caller while `allow_anonymous` names `fleet` or `all`: "The person class"), with `X-ScadBuddy-Request: 1`, is forwarded, in every auth mode; the forward carries no cookie or `Authorization`, and a body over 64 KiB is a 413. Every such person sees and may continue every machine's sessions, not only their own (the owner's decision of 2026-12-01; the fleet's README, "Binary"). Unset, those paths go on to Python. A value that is not an `http://` or `https://` URL stops the start |
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
@@ -905,7 +905,7 @@ Each commit (a transcript chunk or a file) publishes the bus event `fleet.sessio
 `{session_id, path, generation, uploaded_bytes}` on the topic `fleet:session:<session_id>`,
 after the commit. The realtime socket (`internal/realtime/fleet.go`) lets a person signed in
 themselves follow that topic for a session of theirs only, read at each subscribe, and, while
-the person routes' `anonymous` entry is on ("The person class"), an anonymous socket from
+the setting `allow_anonymous` names `fleet` or `all` ("The person class"), an anonymous socket from
 ScadBuddy's own origin the stored principal's sessions; a token's or
 a device's socket follows none. It counts against the same per-frame cap as a device call's
 topic (`MaxCallTopics`).
@@ -957,44 +957,55 @@ A `person` route takes a person signed in themselves (`auth.Caller.SignedIn`: a 
 `break_glass` session cookie, or a front-door caller, #9444, with `X-ScadBuddy-Request: 1`). On
 every `person` route, core's and Python's, the stored setting `person_routes_also_allow` (#9412,
 Settings › System › Administration; empty by default) may also name `delegated` (a delegated
-session: the browser the assistant drives for its person), `write_token` (a person's access token
-of scope `write`) and `anonymous` (#9453: a caller with no credential). The fleet's tmux routes
-(`fleet` `TmuxPublic`) take it as every other `person` route does; their switches
-(`fleet_tmux_spawn`, `fleet_tmux_send`, `fleet_tmux_any_person`) are not auth and decide the rest.
-No value lets a service, or a `read`, `fleet` or `transcripts` token through.
+session: the browser the assistant drives for its person) and `write_token` (a person's access
+token of scope `write`). No value lets a service, or a `read`, `fleet` or `transcripts` token
+through.
 
-An anonymous caller passes only as the principal the stored setting `person_routes_anonymous_as`
-names (a JSON string). No client writes it: Python's settings route (`api/settings.py`
-`_person_routes_by_a_person`) stores the principal of the person signed in themselves who saves
-`anonymous` (a break-glass session's is `user:break-glass#break-glass`, which on prod owns the
-fleet tokens: measured with psql on 2026-12-01), clears it when `anonymous` goes, and refuses
-either setting to every other caller, an anonymous one included, so the allowance never widens
-itself. With no such principal, `anonymous` lets no one through. The gate (`Resolver.personCaller`) puts that principal on the anonymous caller of a
-`person` or `fleet.transcripts` route, and only when the request carries `X-ScadBuddy-Request: 1` or the
-route is a scriptless GET, so another site's page cannot act as it. Python's `auth/check.py`
-`auth_check` does the same for its `person` routes. On the `fleet.transcripts` read
-routes (`Files.Public`'s reads) `fleet` `readers` takes their reader
-from `auth.FleetReader`: a person signed in themselves, their `transcripts` token, or that
-anonymous caller. The realtime socket reads the same two settings with `Resolver.AnonymousAs`
-for an anonymous handshake whose `Origin` is exactly the public URL's origin or a
-`SCADBUDDY_ALLOWED_ORIGINS` entry (`ownOrigin`; the socket's loopback shortcut does not apply; a socket carries no request
-header; `realtime.Socket.anonymousReader`), and again at each `settings.changed` and resync,
-when a changed or withdrawn principal drops every `fleet:session:` topic it followed
-(`anonymousReaderLive`) and, when it followed one, closes the socket with
-`FleetAccessChanged`, so the page reconnects and subscribes again as the new principal. Anyone who reaches ScadBuddy past the front
-door then has that principal's powers on every `person` route. The rule is `internal/auth/person.go` (`PassesPerson`, read by `WouldRefuse`), held to
-Python's `auth/routes.py` `would_refuse` by `backend/tests/fixtures/auth-vectors.json`
-(`person_also`). The gate reads the setting for the caller of every `person` route when an entry
-names that caller, and puts it on the request (`PersonAlsoOf`). The routes' own checks (`fleet`
-`person`, `fleet_logins`, `fleet_forget`, and in Python `auth/routes.py` `person_principal` and
-`core/authorship.py` `by_a_person`) use the same rule. One write keeps a person signed in
-themselves only: these two settings themselves, and the front door's (`api/settings.py`
-`_person_routes_by_a_person`, `_front_door_by_a_person`), so no caller the setting lets in
-widens its own access. The route acts for the caller's
-principal (a token's owner, the delegated session's person, the anonymous caller's named
+What a caller with no credential may do is the stored setting `allow_anonymous` (#9412; empty by
+default: nothing): `all`, or areas. Every `person` and `fleet.transcripts` route names its area
+(`auth.Route.Area`, `auth.Areas`; Python's `auth/routes.py` `PERSON_ENDPOINTS`): `fleet` (the
+fleet's sessions, transcripts, files, chat, logins, machines, rescans, archive, transcript grants
+and the Fleet page's forward), `tmux` (`fleet` `TmuxPublic`: spawn, send and the read), `settings`,
+`accounts`, `money` and `flows`. `Gate.Wrap` panics on such a route that names none
+(`TestGateWrapRefusesAPersonRouteWithNoArea`), and Python's `tests/auth/test_routes.py` fails for
+one, so `all` reaches every person route, one added later among them. The tmux routes' switches
+(`fleet_tmux_spawn`, `fleet_tmux_send`, `fleet_tmux_any_person`) are not auth and decide the rest.
+
+An anonymous caller passes a route while `allow_anonymous` names `all` or the route's area, as the
+principal the stored setting `person_routes_anonymous_as` names (a JSON string), else
+`user:anonymous` (`auth.AnonymousPrincipal`). No client writes that principal: Python's settings
+route (`api/settings.py` `_person_routes_by_a_person`) stores the principal of the person signed
+in themselves who saves `allow_anonymous` non-empty (a break-glass session's is
+`user:break-glass#break-glass`, which on prod owns the fleet tokens: measured with psql on
+2026-12-01), and clears it when they save it empty. These settings and the front door's are
+changed by a person signed in themselves, or by an anonymous caller while `allow_anonymous`
+names `settings` or `all`. The gate (`Resolver.personCaller`) puts that principal on the
+anonymous caller of a `person` or `fleet.transcripts` route, and only when the request carries
+`X-ScadBuddy-Request: 1` or the route is a scriptless GET, so another site's page cannot act as
+it; it puts what it read of `allow_anonymous` on the request (`AllowAnonymousOf`). Python's
+`auth/check.py` `auth_check` does the same. On the `fleet.transcripts` read routes
+(`Files.Public`'s reads) `fleet` `readers` takes their reader from `auth.FleetReader`: a person
+signed in themselves, their `transcripts` token, or that anonymous caller. The realtime socket
+reads the same settings with `Resolver.AnonymousAs` for area `fleet`, for an anonymous handshake
+whose `Origin` is exactly the public URL's origin or a `SCADBUDDY_ALLOWED_ORIGINS` entry
+(`ownOrigin`; the socket's loopback shortcut does not apply; a socket carries no request header;
+`realtime.Socket.anonymousReader`), and again at each `settings.changed` and resync, when a
+changed or withdrawn principal drops every `fleet:session:` topic it followed
+(`anonymousReaderLive`) and, when it followed one, closes the socket with `FleetAccessChanged`,
+so the page reconnects and subscribes again as the new principal. Anyone who reaches ScadBuddy
+then has that principal's powers on every route of the areas named.
+
+The rule is `internal/auth/person.go` (`PassesPerson`, `AnonymousAllowed`, read by
+`WouldRefuse`), held to Python's `auth/routes.py` by `backend/tests/fixtures/auth-vectors.json`
+(`person_also`, `allow_anonymous`). The gate reads `person_routes_also_allow` for the caller of
+every `person` route when an entry names that caller, and puts it on the request
+(`PersonAlsoOf`). The routes' own checks (`fleet` `person`, `fleet_logins`, `fleet_forget`, the
+Fleet page's forward, and in Python `auth/routes.py` `person_principal` and `core/authorship.py`
+`by_a_person`) use the same rule, each with its area (`auth.PersonCaller`). The route acts for
+the caller's principal (a token's owner, the delegated session's person, the anonymous caller's
 principal), and the fleet's audit rows name the caller in `principal_label`: the principal,
-`write token <id> of <principal>`, `delegated session of <principal>`, or `anonymous caller acting
-as <principal>`.
+`write token <id> of <principal>`, `delegated session of <principal>`, or `anonymous caller
+(acting as <principal>)`.
 
 Area `blobs` † (`internal/blobstore`, #7958) is a shared area: any service credential whose scopes
 hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`. Only the render worker holds that

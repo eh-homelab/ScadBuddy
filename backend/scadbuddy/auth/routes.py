@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
+from contextvars import ContextVar
 from typing import Literal, get_args
 
 from fastapi.routing import APIRoute, APIWebSocketRoute
@@ -75,20 +76,55 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 #: ``person_routes_also_allow`` lets through every ``person`` route, Python's and core's
 #: (#9412), and every handler's own person check (:func:`person_principal`,
 #: `core/authorship.py` ``by_a_person``): a ``delegated`` session (the browser the assistant
-#: drives), a person's access token of scope ``write``, and ``anonymous`` (#9453): a caller
-#: with no credential, which acts as the principal the setting ``person_routes_anonymous_as``
-#: names (``auth/check.py`` ``auth_check`` gives it that principal). Go's
-#: `internal/auth/person.go` names the same.
-PersonAlso = Literal["anonymous", "delegated", "write_token"]
+#: drives) and a person's access token of scope ``write``. An anonymous caller is the setting
+#: ``allow_anonymous``'s (:data:`ALLOW_ANONYMOUS_ENTRIES`). Go's `internal/auth/person.go` names the
+#: same.
+PersonAlso = Literal["delegated", "write_token"]
 PERSON_ALSO: tuple[PersonAlso, ...] = get_args(PersonAlso)
+
+#: The areas of the person routes (#9412): each ``person`` route names one
+#: (:data:`PERSON_ENDPOINTS`, Go's ``auth.Route.Area``), and the setting ``allow_anonymous``
+#: names the ones an anonymous caller may use. ``fleet``: the fleet's sessions, transcripts,
+#: files, chat, logins, machines, rescans, archive, transcript grants and the Fleet page's
+#: forward. ``tmux``: a person's tmux commands on a fleet machine. ``settings``: a settings
+#: write only a person makes. ``accounts``: the login configuration, sessions, access tokens
+#: and service credentials. ``money``: payments, the bank link and an order's bank deposits
+#: and messages. ``flows``: a flow's approvals and grants. Go's `internal/auth/person.go`
+#: ``Areas`` names the same.
+PersonArea = Literal["fleet", "tmux", "settings", "accounts", "money", "flows"]
+PERSON_AREAS: tuple[PersonArea, ...] = get_args(PersonArea)
+#: What the setting ``allow_anonymous`` may hold: ``all`` (every area, one added later among
+#: them) or an area.
+AllowAnonymous = Literal["all", "fleet", "tmux", "settings", "accounts", "money", "flows"]
+ALLOW_ANONYMOUS_ENTRIES: tuple[AllowAnonymous, ...] = get_args(AllowAnonymous)
+#: The principal an anonymous caller acts as while ``person_routes_anonymous_as`` names none
+#: (Go's ``auth.AnonymousPrincipal``).
+ANONYMOUS_PRINCIPAL = "user:anonymous"
+
+
+def anonymous_allowed(allow: Collection[str], area: str | None) -> bool:
+    """Whether an anonymous caller passes a person route or check of ``area`` while
+    ``allow_anonymous`` holds ``allow``: it holds ``all`` or ``area``."""
+    return area is not None and ("all" in allow or area in allow)
+
+
+#: What ``auth/check.py`` ``auth_check`` read of ``allow_anonymous`` for an anonymous caller,
+#: and the principal it acts as (:func:`let_anonymous`); ``None`` where it read nothing.
+_anonymous: ContextVar[tuple[frozenset[str], str] | None] = ContextVar(
+    "scadbuddy_anonymous_allowance", default=None
+)
+
+
+def let_anonymous(allow: Collection[str], principal: str) -> None:
+    """Records, for :func:`person_principal`, what ``allow_anonymous`` holds for this request's
+    anonymous caller and the principal it acts as."""
+    _anonymous.set((frozenset(allow), principal))
 
 
 def person_entry(caller: Caller) -> PersonAlso | None:
     """``caller``'s entry in ``person_routes_also_allow``, or ``None`` for a caller that no
-    entry names: a service, a read, fleet or transcripts token, and a caller with no
-    principal (an anonymous caller that ``auth_check`` gave no principal among them)."""
-    if isinstance(caller, Anonymous) and caller.principal:
-        return "anonymous"
+    entry names: an anonymous caller, a service, a read, fleet or transcripts token, and a
+    caller with no principal."""
     if isinstance(caller, Person) and caller.session.kind == "delegated" and caller.principal:
         return "delegated"
     if isinstance(caller, PersonalToken) and caller.scope == "write" and caller.principal:
@@ -97,21 +133,28 @@ def person_entry(caller: Caller) -> PersonAlso | None:
 
 
 def passes_person(caller: Caller, person_also: Collection[str] = ()) -> bool:
-    """Whether ``caller`` passes the ``person`` class while the setting holds
-    ``person_also``."""
-    if signed_in_themselves(caller):
+    """Whether ``caller`` passes the ``person`` class while ``person_routes_also_allow``
+    holds ``person_also``. An anonymous caller passes with a principal, which ``auth_check``
+    gives it only on a route whose area ``allow_anonymous`` names."""
+    if signed_in_themselves(caller) or (isinstance(caller, Anonymous) and caller.principal):
         return True
     entry = person_entry(caller)
     return entry is not None and entry in person_also
 
 
-def person_principal(caller: Caller) -> str | None:
-    """The principal a person-only action acts for, or ``None``: a person signed in
-    themselves, or a caller ``auth/check.py`` ``auth_check`` found the setting
-    ``person_routes_also_allow`` names (`core/authorship.py` ``person_by_setting``). A
-    handler's own person check calls it, so that it takes the callers the gate takes."""
+def person_principal(caller: Caller, area: PersonArea) -> str | None:
+    """The principal a person-only action of ``area`` acts for, or ``None``: a person signed
+    in themselves, a caller ``auth/check.py`` ``auth_check`` found ``person_routes_also_allow``
+    names (`core/authorship.py` ``person_by_setting``), or an anonymous caller while
+    ``allow_anonymous`` names ``area`` or ``all`` (:func:`let_anonymous`). Every handler's own
+    person check calls it, so that it takes the callers the gate takes."""
     if signed_in_themselves(caller):
         return caller.principal
+    if isinstance(caller, Anonymous):
+        anonymous = _anonymous.get()
+        if anonymous is None or not anonymous_allowed(anonymous[0], area):
+            return None
+        return anonymous[1]
     if isinstance(caller, Service) or not person_by_setting() or person_entry(caller) is None:
         return None
     return caller.principal
@@ -145,59 +188,59 @@ PUBLIC_ENDPOINTS = frozenset(
 #: The service-token exchange (#5494, spec 2026-11-05 §6.2): the proof in its body is
 #: its credential, so it takes no cookie and no service credential.
 EXCHANGE_ENDPOINTS = frozenset({"scadbuddy.api.service_token.exchange_service_token"})
-#: A person's own session only (§8.1): what an agent must never do for them.
-PERSON_ENDPOINTS = frozenset(
-    {
-        # `browser_only` today (`api/flows.py`): a flow's approvals and grants. Its answers
-        # are `api` routes, which ask `flow_answerers` and the run's grant (#7471).
-        "scadbuddy.api.flows.decide_flow_run",
-        "scadbuddy.api.flows.get_flow_run_proposal",
-        "scadbuddy.api.flows.approve_flow_grant",
-        "scadbuddy.api.flows.decline_flow_grant",
-        "scadbuddy.api.flow_triggers.approve_flow_trigger_grant",
-        "scadbuddy.api.flow_triggers.decline_flow_trigger_grant",
-        # Sign-out, the person's sessions and the login's configuration.
-        "scadbuddy.api.auth.logout",
-        "scadbuddy.api.auth.list_sessions",
-        "scadbuddy.api.auth.revoke_session",
-        "scadbuddy.api.auth.revoke_all_sessions",
-        "scadbuddy.api.auth.get_login_config",
-        "scadbuddy.api.auth.put_login_config",
-        "scadbuddy.api.auth.test_login_config",
-        # A person's access tokens (#4975 phase 6): minted, listed and revoked by them.
-        "scadbuddy.api.access_tokens.list_access_tokens",
-        "scadbuddy.api.access_tokens.create_access_token",
-        "scadbuddy.api.access_tokens.revoke_access_token",
-        # The services' credentials (#4975 phase 4).
-        "scadbuddy.api.service_credentials.list_service_credentials",
-        "scadbuddy.api.service_credentials.rotate_service_credential",
-        "scadbuddy.api.service_credentials.revoke_service_credential",
-        # Revocation by pod and suspension of a caller (#5494, spec 2026-11-05 §6.5).
-        "scadbuddy.api.service_credentials.revoke_pod_service_credentials",
-        "scadbuddy.api.service_credentials.list_service_callers",
-        "scadbuddy.api.service_credentials.suspend_service_caller",
-        "scadbuddy.api.service_credentials.resume_service_caller",
-        # The shop's payment provider accounts (#4957): settings writes, never an agent's.
-        "scadbuddy.api.payments.connect_provider",
-        "scadbuddy.api.payments.disconnect_provider",
-        "scadbuddy.api.payments.default_provider",
-        # The shop's bank account through Plaid (#4961): keys, link and unlink.
-        "scadbuddy.api.bank_link.put_bank_keys",
-        "scadbuddy.api.bank_link.delete_bank_keys",
-        "scadbuddy.api.bank_link.create_bank_link_token",
-        "scadbuddy.api.bank_link.create_bank_link",
-        "scadbuddy.api.bank_link.delete_bank_link",
-        # The storefront's SMTP password (#5283): a settings write, never an agent's.
-        "scadbuddy.api.storefront.put_mail_password",
-        "scadbuddy.api.storefront.delete_mail_password",
-        "scadbuddy.api.bank_link.reconnect_bank_link",
-        # A suggested deposit is recorded or dismissed by the shop on the order (#4961).
-        "scadbuddy.api.order_bank_deposits.record_order_bank_deposit",
-        "scadbuddy.api.order_bank_deposits.dismiss_order_bank_deposit",
-        # Only a person says a message whose outcome is unknown reached the customer (#5660).
-        "scadbuddy.api.order_messages.mark_order_message_sent",
-    }
-)
+#: A person's own session only (§8.1): what an agent must never do for them, each with its
+#: area (:data:`PersonArea`), which ``allow_anonymous`` names to let an anonymous caller do it.
+#: ``tests/auth/test_routes.py`` fails for a ``person`` route with no area.
+PERSON_ENDPOINTS: dict[str, PersonArea] = {
+    # `browser_only` today (`api/flows.py`): a flow's approvals and grants. Its answers
+    # are `api` routes, which ask `flow_answerers` and the run's grant (#7471).
+    "scadbuddy.api.flows.decide_flow_run": "flows",
+    "scadbuddy.api.flows.get_flow_run_proposal": "flows",
+    "scadbuddy.api.flows.approve_flow_grant": "flows",
+    "scadbuddy.api.flows.decline_flow_grant": "flows",
+    "scadbuddy.api.flow_triggers.approve_flow_trigger_grant": "flows",
+    "scadbuddy.api.flow_triggers.decline_flow_trigger_grant": "flows",
+    # Sign-out, the person's sessions and the login's configuration.
+    "scadbuddy.api.auth.logout": "accounts",
+    "scadbuddy.api.auth.list_sessions": "accounts",
+    "scadbuddy.api.auth.revoke_session": "accounts",
+    "scadbuddy.api.auth.revoke_all_sessions": "accounts",
+    "scadbuddy.api.auth.get_login_config": "accounts",
+    "scadbuddy.api.auth.put_login_config": "accounts",
+    "scadbuddy.api.auth.test_login_config": "accounts",
+    # A person's access tokens (#4975 phase 6): minted, listed and revoked by them.
+    "scadbuddy.api.access_tokens.list_access_tokens": "accounts",
+    "scadbuddy.api.access_tokens.create_access_token": "accounts",
+    "scadbuddy.api.access_tokens.revoke_access_token": "accounts",
+    # The services' credentials (#4975 phase 4).
+    "scadbuddy.api.service_credentials.list_service_credentials": "accounts",
+    "scadbuddy.api.service_credentials.rotate_service_credential": "accounts",
+    "scadbuddy.api.service_credentials.revoke_service_credential": "accounts",
+    # Revocation by pod and suspension of a caller (#5494, spec 2026-11-05 §6.5).
+    "scadbuddy.api.service_credentials.revoke_pod_service_credentials": "accounts",
+    "scadbuddy.api.service_credentials.list_service_callers": "accounts",
+    "scadbuddy.api.service_credentials.suspend_service_caller": "accounts",
+    "scadbuddy.api.service_credentials.resume_service_caller": "accounts",
+    # The shop's payment provider accounts (#4957): settings writes, never an agent's.
+    "scadbuddy.api.payments.connect_provider": "money",
+    "scadbuddy.api.payments.disconnect_provider": "money",
+    "scadbuddy.api.payments.default_provider": "money",
+    # The shop's bank account through Plaid (#4961): keys, link and unlink.
+    "scadbuddy.api.bank_link.put_bank_keys": "money",
+    "scadbuddy.api.bank_link.delete_bank_keys": "money",
+    "scadbuddy.api.bank_link.create_bank_link_token": "money",
+    "scadbuddy.api.bank_link.create_bank_link": "money",
+    "scadbuddy.api.bank_link.delete_bank_link": "money",
+    # The storefront's SMTP password (#5283): a settings write, never an agent's.
+    "scadbuddy.api.storefront.put_mail_password": "settings",
+    "scadbuddy.api.storefront.delete_mail_password": "settings",
+    "scadbuddy.api.bank_link.reconnect_bank_link": "money",
+    # A suggested deposit is recorded or dismissed by the shop on the order (#4961).
+    "scadbuddy.api.order_bank_deposits.record_order_bank_deposit": "money",
+    "scadbuddy.api.order_bank_deposits.dismiss_order_bank_deposit": "money",
+    # Only a person says a message whose outcome is unknown reached the customer (#5660).
+    "scadbuddy.api.order_messages.mark_order_message_sent": "money",
+}
 #: The public routes the projects worker's flow host functions and grant checks call
 #: (#5298): `workflows/flow_tools.py` through `workflows/flow_routes.py`,
 #: `workflows/flow_grants.py` `facts_of`, and `flows/print_binding.py` `api_lookup` and
@@ -311,6 +354,11 @@ def endpoint_name(route: Route) -> str:
     return f"{route.endpoint.__module__}.{route.endpoint.__qualname__}"
 
 
+def person_area(route: Route) -> PersonArea | None:
+    """The area of a ``person`` route (:data:`PERSON_ENDPOINTS`), or ``None``."""
+    return PERSON_ENDPOINTS.get(endpoint_name(route))
+
+
 def route_class(route: Route) -> RouteClass:
     module = route.endpoint.__module__
     if module in PUBLIC_MODULES or endpoint_name(route) in PUBLIC_ENDPOINTS:
@@ -384,8 +432,8 @@ def would_refuse(
     if route_cls == "flow.host" and isinstance(caller, Service) and "flow.host" in caller.scopes:
         return None
     if isinstance(caller, Anonymous):
-        # Only as the principal `auth_check` gives it on a `person` route (#9453), or on
-        # core's fleet read routes.
+        # Only with the principal `auth_check` gives it on a `person` route, or core gives it
+        # on its fleet read routes, whose area `allow_anonymous` names (#9412, #9453).
         if route_cls in ("person", TRANSCRIPTS_CLASS) and passes_person(caller, person_also):
             return "no_request_header" if header_needed and not request_header else None
         return "signed_out"

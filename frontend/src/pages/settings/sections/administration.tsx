@@ -23,7 +23,16 @@ import {
 const PERSON_ALSO = [
   { entry: 'delegated', label: "The assistant's browser, for its person" },
   { entry: 'write_token', label: 'A write access token, for its person' },
-  { entry: 'anonymous', label: 'A browser that is not signed in, acting as you' },
+] as const
+
+/** #9412 — the areas `allow_anonymous` may name besides `all`, with the switch that names each. */
+const ANONYMOUS_AREAS = [
+  { area: 'fleet', label: 'The fleet: sessions, transcripts, files, chat, logins and machines' },
+  { area: 'tmux', label: "Tmux: start, type into and read your fleet machines' terminals" },
+  { area: 'settings', label: 'Settings only a person changes, this one among them' },
+  { area: 'accounts', label: 'Accounts: the login, sessions, access tokens and service credentials' },
+  { area: 'money', label: "Money: payments, the bank link, an order's bank deposits and messages" },
+  { area: 'flows', label: "Flows: a flow's approvals and grants" },
 ] as const
 
 /** #9444 — the front door's text settings, each with an example of its value. */
@@ -55,8 +64,8 @@ export const fieldIds = {
 
 /**
  * Who the activity bell follows, how long activity and ended service credentials are kept
- * (#8539), whether fleetd uploads session files (#8612) and how long they are kept (#9617), who else passes the fleet person routes
- * (#9412), whom the front door signs in (#9444), and the Temporal UI (#668).
+ * (#8539), whether fleetd uploads session files (#8612) and how long they are kept (#9617), who else passes the person routes
+ * and what an anonymous caller may do (#9412), whom the front door signs in (#9444), and the Temporal UI (#668).
  */
 export function Component() {
   const form = useBackendSettings(id, (s) => fieldsOf(id, s))
@@ -67,6 +76,13 @@ export function Component() {
     setField(
       'person_routes_also_allow',
       personAlsoValue(on ? [...personAlso, entry] : personAlso.filter((name) => name !== entry)),
+    )
+  const allowAnonymous = value('allow_anonymous').split(',').filter(Boolean)
+  const anonymousAll = allowAnonymous.includes('all')
+  const setAllowAnonymous = (entry: string, on: boolean) =>
+    setField(
+      'allow_anonymous',
+      personAlsoValue(on ? [...allowAnonymous, entry] : allowAnonymous.filter((name) => name !== entry)),
     )
   return (
     <SavedSection form={form} id={id} title={title}>
@@ -259,6 +275,42 @@ export function Component() {
         </div>
       </FieldRow>
       <FieldRow
+        id="setting-allow_anonymous"
+        {...docOf(form.settings, 'allow_anonymous')}
+        error={errors.allow_anonymous}
+      >
+        <div id="setting-allow_anonymous" className="grid gap-2">
+          <SwitchField
+            id="setting-allow_anonymous-all"
+            label="Allow anonymous for all"
+            userOnly={false}
+            checked={anonymousAll}
+            onCheckedChange={(checked) => setAllowAnonymous('all', checked)}
+          />
+          <div className="grid gap-2 pl-6">
+            {ANONYMOUS_AREAS.map(({ area, label }) => (
+              <SwitchField
+                key={area}
+                id={`setting-allow_anonymous-${area}`}
+                label={label}
+                userOnly={false}
+                checked={anonymousAll || allowAnonymous.includes(area)}
+                disabled={anonymousAll}
+                onCheckedChange={(checked) => setAllowAnonymous(area, checked)}
+              />
+            ))}
+          </div>
+        </div>
+      </FieldRow>
+      {allowAnonymous.length > 0 && (
+        <p role="alert" className="text-sm text-destructive">
+          Anyone who reaches ScadBuddy gets these powers, acting as the person below:{' '}
+          {anonymousAll ? 'every one of your person-only powers' : allowAnonymous.join(', ')}.
+          With tmux that is typing into your fleet machines&rsquo; terminals; with settings, widening
+          this list.
+        </p>
+      )}
+      <FieldRow
         id="setting-front_door_identity"
         {...docOf(form.settings, 'front_door_identity')}
         error={errors.front_door_identity}
@@ -297,17 +349,9 @@ export function Component() {
       </FieldRow>
       <FieldRow id="setting-person_routes_anonymous_as" {...docOf(form.settings, 'person_routes_anonymous_as')}>
         <output id="setting-person_routes_anonymous_as" className="font-mono text-sm">
-          {form.settings.person_routes_anonymous_as ?? 'No one'}
+          {form.settings.person_routes_anonymous_as ?? 'user:anonymous'}
         </output>
       </FieldRow>
-      {personAlso.includes('anonymous') && (
-        <p role="alert" className="text-sm text-destructive">
-          Anyone who reaches ScadBuddy past the front door gets every one of your person-only powers:
-          fleet logins, your machines and their terminals, your sessions’ transcripts and files,
-          access tokens, payments and the bank link. Saving needs you signed in yourself; the browser
-          that is not signed in then acts as you.
-        </p>
-      )}
       <FieldRow
         id="setting-fleet_remote_control_after_rotation"
         {...docOf(form.settings, 'fleet_remote_control_after_rotation')}

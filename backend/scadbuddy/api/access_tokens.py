@@ -1,8 +1,9 @@
 """Settings > Access & security > Tokens (#4975 phase 6, spec 2026-11-01 §7.5; D6): a signed-in
 person's personal access tokens, for `bambuddy-fs` and the Go client. A new token is answered once;
-the list never carries one. Every route here is ``person`` (`auth/routes.py`): a service never
-mints one, and a token or the agent's browser only while the setting ``person_routes_also_allow``
-names it (`auth/routes.py` ``person_principal``)."""
+the list never carries one. Every route here is ``person`` (`auth/routes.py`, area ``accounts``):
+a service never mints one; a token or the agent's browser only while the setting
+``person_routes_also_allow`` names it, and an anonymous caller only while ``allow_anonymous``
+names ``accounts`` (`auth/routes.py` ``person_principal``)."""
 
 from __future__ import annotations
 
@@ -59,7 +60,7 @@ def _view(info: TokenInfo) -> AccessTokenView:
 
 
 def _principal(caller: Caller) -> str:
-    principal = person_principal(caller)
+    principal = person_principal(caller, "accounts")
     if principal:
         return principal
     raise ApiError(401, "sign in to manage your access tokens", type_=f"{PROBLEMS}signed-out")

@@ -84,6 +84,14 @@ type vectors struct {
 		Columns []string
 		Rows    [][]any
 	} `json:"person_also"`
+	AllowAnonymous struct {
+		Entries      []string
+		Areas        []string
+		Principal    string
+		PersonRoutes map[string]string `json:"person_routes"`
+		Columns      []string
+		Rows         [][]any
+	} `json:"allow_anonymous"`
 	Refusals []struct {
 		Class, Reason, Type, Title, Detail string
 		Bearer                             bool
@@ -269,10 +277,15 @@ func TestModeVectors(t *testing.T) {
 		})
 		for _, class := range []string{"public", "api", "person", "flow.host", "internal.outputs",
 			"crud.agent", "crud.render", "crud.fleet-rotator", "transfer", "exchange"} {
-			mux.Handle("/v/"+class, gate.Wrap(Route{Class: class, Template: "/v/" + class}, ok))
+			// The vectors store no allow_anonymous, so the area changes no answer.
+			area := ""
+			if NeedsArea(class) {
+				area = AreaFleet
+			}
+			mux.Handle("/v/"+class, gate.Wrap(Route{Class: class, Area: area, Template: "/v/" + class}, ok))
 			mux.Handle("GET /v/"+class+"/img",
-				gate.Wrap(Route{Class: class, Template: "/v/" + class + "/img", Scriptless: true}, ok))
-			mux.Handle("GET /ws/"+class, gate.Wrap(Route{Class: class, Template: "/ws/" + class}, ok))
+				gate.Wrap(Route{Class: class, Area: area, Template: "/v/" + class + "/img", Scriptless: true}, ok))
+			mux.Handle("GET /ws/"+class, gate.Wrap(Route{Class: class, Area: area, Template: "/ws/" + class}, ok))
 		}
 		counts := map[[2]string]int64{}
 		for _, c := range v.Modes {
@@ -424,10 +437,46 @@ func TestPersonAlsoVectors(t *testing.T) {
 		if got != want {
 			t.Errorf("%v: %q", row, got)
 		}
-		// A handler's own check (PassesPerson) agrees with the gate's, header aside.
-		ctx := WithPersonAlso(WithCaller(context.Background(), c), also)
-		if passes := WouldRefuse("person", c, true, true, "POST", also) == ""; PassesPerson(ctx) != passes {
+		// A handler's own check (PassesPerson) agrees with the gate's, header aside. The gate
+		// gives an anonymous caller a principal only where AllowAnonymousSetting lets it through
+		// the route's area, which the context then carries.
+		ctx := WithAllowAnonymous(WithPersonAlso(WithCaller(context.Background(), c), also), []string{AnonymousAll})
+		if passes := WouldRefuse("person", c, true, true, "POST", also) == ""; PassesPerson(ctx, AreaFleet) != passes {
 			t.Errorf("%v: PassesPerson %v", row, !passes)
+		}
+	}
+}
+
+// TestAllowAnonymousVectors holds AllowAnonymousSetting's entries, the areas, the principal an
+// anonymous caller acts as by default, and AnonymousAllowed to Python's (#9412). Each of
+// Python's "person" routes names one of the areas, as each of core's does (Gate.Wrap).
+func TestAllowAnonymousVectors(t *testing.T) {
+	v := loadVectors(t).AllowAnonymous
+	if !slices.Equal(v.Areas, Areas) || !slices.Equal(v.Entries, append([]string{AnonymousAll}, Areas...)) {
+		t.Fatalf("areas %v, entries %v; core has %v", v.Areas, v.Entries, Areas)
+	}
+	if v.Principal != AnonymousPrincipal {
+		t.Fatalf("principal %q", v.Principal)
+	}
+	if want := []string{"allow_anonymous", "area", "allowed"}; !slices.Equal(v.Columns, want) || len(v.Rows) == 0 {
+		t.Fatalf("columns %v, %d rows", v.Columns, len(v.Rows))
+	}
+	for _, row := range v.Rows {
+		allow := []string{}
+		for _, x := range row[0].([]any) {
+			allow = append(allow, x.(string))
+		}
+		area, _ := row[1].(string)
+		if got := AnonymousAllowed(allow, area); got != row[2].(bool) {
+			t.Errorf("%v: %v", row, got)
+		}
+	}
+	if len(v.PersonRoutes) == 0 {
+		t.Fatal("no person routes")
+	}
+	for route, area := range v.PersonRoutes {
+		if !slices.Contains(Areas, area) {
+			t.Errorf("Python's %s names area %q, which core does not know", route, area)
 		}
 	}
 }

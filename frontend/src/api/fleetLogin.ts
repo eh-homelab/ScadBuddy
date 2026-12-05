@@ -2,7 +2,8 @@
  * A person adds a Claude login for the fleet's machines (#7984): core's
  * `POST /api/v1/fleet/logins` (`tools/go/core/internal/secrets/fleet_logins.go`), which Python
  * does not serve, so it is not in `schema.d.ts`. It takes the class `person`: a person signed in
- * themselves, or a caller the setting `person_routes_also_allow` names.
+ * themselves, a caller the setting `person_routes_also_allow` names, or an anonymous caller while
+ * `allow_anonymous` names `fleet` or `all`.
  * The assistant never uses the row; the fleet's machines lease it.
  */
 import { request } from './client'

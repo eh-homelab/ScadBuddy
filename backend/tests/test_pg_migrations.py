@@ -925,6 +925,56 @@ def test_the_tags_migration_rewrites_the_old_values(
     assert (None if again is None else again[0]) == after
 
 
+@pytest.mark.requires_postgres
+@pytest.mark.parametrize(
+    ("also", "allow", "after_also", "after_allow"),
+    [
+        # Prod's row: every person route open to an anonymous caller stays open.
+        (["anonymous"], None, [], ["all"]),
+        (["anonymous", "delegated", "write_token"], None, ["delegated", "write_token"], ["all"]),
+        # An allow_anonymous already stored is left as it is.
+        (["anonymous", "write_token"], ["tmux"], ["write_token"], ["tmux"]),
+        (["delegated"], None, ["delegated"], None),
+        ([], None, [], None),
+        ("anonymous", None, "anonymous", None),
+        (None, None, None, None),
+    ],
+)
+def test_the_allow_anonymous_migration_moves_the_anonymous_entry(
+    pg_conninfo: str,
+    also: Any,
+    allow: list[str] | None,
+    after_also: Any,
+    after_allow: list[str] | None,
+) -> None:
+    """#9412: a `person_routes_also_allow` that names `anonymous` becomes `allow_anonymous`
+    ["all"], unless one is stored, and loses the entry; anything else stays. A second run
+    changes nothing."""
+    at = _index("allow_anonymous")
+
+    def read(conn: psycopg.Connection[tuple[Any, ...]], name: str) -> Any:
+        row = conn.execute("SELECT value FROM settings WHERE name = %s", (name,)).fetchone()
+        return None if row is None else row[0]
+
+    with psycopg.connect(pg_conninfo) as conn:
+        migrate(conn, MIGRATIONS[:at])
+        for name, value in (("person_routes_also_allow", also), ("allow_anonymous", allow)):
+            if value is not None:
+                conn.execute(
+                    "INSERT INTO settings (name, value) VALUES (%s, %s)", (name, Jsonb(value))
+                )
+        assert MIGRATIONS[at].id in migrate(conn)
+        assert (read(conn, "person_routes_also_allow"), read(conn, "allow_anonymous")) == (
+            after_also,
+            after_allow,
+        )
+        conn.execute(MIGRATIONS[at].sql.encode("utf-8"))
+        assert (read(conn, "person_routes_also_allow"), read(conn, "allow_anonymous")) == (
+            after_also,
+            after_allow,
+        )
+
+
 def _table_columns(conn: psycopg.Connection[tuple[object, ...]], table: str) -> set[str]:
     return {
         str(row[0])

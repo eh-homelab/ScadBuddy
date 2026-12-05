@@ -184,9 +184,10 @@ def test_a_delegated_session(client: TestClient, app: FastAPI, settings: Setting
 
 
 def test_the_setting_decides_who_else_mints_a_token(client: TestClient, app: FastAPI) -> None:
-    """#9412: the access-token routes are `person` routes, and their own check takes the
-    setting `person_routes_also_allow` as the gate does: off by default, then a write token
-    and an anonymous caller (as `person_routes_anonymous_as`) mint for that person."""
+    """#9412: the access-token routes are `person` routes of area `accounts`, and their own
+    check takes the settings as the gate does: off by default, then a write token
+    (`person_routes_also_allow`) and an anonymous caller (`allow_anonymous`, as
+    `person_routes_anonymous_as`) mint for that person."""
     principal = _sign_in(client, app)
     write = {"Authorization": f"Bearer {_mint(client, scope='write')['token']}"}
     read = {"Authorization": f"Bearer {_mint(client, scope='read')['token']}"}
@@ -198,7 +199,8 @@ def test_the_setting_decides_who_else_mints_a_token(client: TestClient, app: Fas
 
     _sign_in(client, app)
     stored = client.put(
-        "/api/v1/settings", json={"person_routes_also_allow": ["anonymous", "write_token"]}
+        "/api/v1/settings",
+        json={"person_routes_also_allow": ["write_token"], "allow_anonymous": ["accounts"]},
     )
     assert stored.status_code == 200, stored.text
     client.cookies.clear()

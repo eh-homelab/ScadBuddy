@@ -508,27 +508,37 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Who else may do what a signed-in person does",
             "Every action for a person only takes a person signed in themselves: the fleet"
             " (logins, machines, sessions, transcripts, tmux commands, the Fleet page), the"
-            " login configuration, access tokens, service credentials, payments, the bank"
-            " link, flow approvals and grants. Check `delegated` to let the browser the"
+            " login configuration, sessions, access tokens, service credentials, payments, the"
+            " bank link, flow approvals and grants. Check `delegated` to let the browser the"
             " assistant drives for a person do all of them too, and `write_token` to let a"
             " person's write access token do them. Each acts as its person, and the fleet's"
-            " audit rows name which one acted. Check `anonymous` to let a browser that is not"
-            " signed in do all of them as you, the person who saves it. Warning: anyone who"
-            " reaches ScadBuddy past the front door then gets every one of your person-only"
-            " powers, typing into your fleet machines' terminals among them."
-            " Off by default. A service never passes. Only a person signed in themselves"
-            " changes this setting and the front door's: never a token, the assistant, a"
-            " delegated session or a browser that is not signed in.",
+            " audit rows name which one acted. Off by default. A service never passes. Only a"
+            " person signed in themselves changes this setting and the front door's, or a"
+            " browser that is not signed in while Allow anonymous names settings: never a token,"
+            " the assistant or a delegated session.",
+        ),
+        "allow_anonymous": SettingDoc(
+            "Allow anonymous",
+            "What a browser that is not signed in may do, as the person below. `all` is every"
+            " action for a person only, one added later among them. Or pick areas: `fleet`"
+            " (sessions, transcripts, files, chat, logins, machines, rescans, archive,"
+            " transcript grants, the Fleet page), `tmux` (spawn, send and read tmux sessions on"
+            " fleet machines), `settings` (the settings only a person changes, this one among"
+            " them), `accounts` (the login configuration, sessions, access tokens, service"
+            " credentials), `money` (payments, the bank link, an order's bank deposits and"
+            " messages) and `flows` (a flow's approvals and grants). Warning: anyone who reaches"
+            " ScadBuddy then gets those powers, typing into your fleet machines' terminals"
+            " among them with `tmux`, and with `settings` they can widen this list. Only a page"
+            " on ScadBuddy's own origin acts this way. Each audit row says an anonymous caller"
+            " acted. Empty by default: nothing. A service never passes.",
         ),
         "person_routes_anonymous_as": SettingDoc(
             "Anonymous callers act as",
-            "The person a browser that is not signed in acts as while `anonymous` is checked"
-            " above. It is not typed: it is the person signed in who checked `anonymous` and"
-            " saved, and unchecking it clears it. The fleet's machines, transcripts and audit"
-            " rows are that person's, and each audit row says an anonymous caller acted."
-            " Anyone who reaches ScadBuddy past the front door gets every one of this person's"
-            " person-only powers, except changing who passes the person routes and the front"
-            " door.",
+            "The person a browser that is not signed in acts as where Allow anonymous lets it"
+            " through. It is not typed: it is the person signed in who last saved Allow"
+            " anonymous with something checked, and saving it empty clears it. With no person,"
+            " anonymous callers act as user:anonymous. The fleet's machines, transcripts and"
+            " audit rows are that person's, and each audit row says an anonymous caller acted.",
         ),
         "fleet_remote_control_after_rotation": SettingDoc(
             "Type /remote-control after a login rotation",

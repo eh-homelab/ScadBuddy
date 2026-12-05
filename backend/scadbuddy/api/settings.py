@@ -32,8 +32,8 @@ from scadbuddy.api.printing import printer_keys
 from scadbuddy.api.runtime import apply_runtime, restart_required
 from scadbuddy.api.storefront_slice import check_profile
 from scadbuddy.auth.component import CallerDep
-from scadbuddy.auth.models import Caller, Person
-from scadbuddy.auth.routes import PersonAlso
+from scadbuddy.auth.models import Anonymous, Caller, Person
+from scadbuddy.auth.routes import AllowAnonymous, PersonAlso, person_principal
 from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.errors import SCOPE_PROBLEM, Scope, UpstreamAnswer
 from scadbuddy.bambuddy.models import Folder, NozzleSize, Printer, RackAlgorithm
@@ -275,10 +275,13 @@ class SettingsView(BaseModel):
     front_door_audience: str | None = None
     front_door_jwks_url: str | None = None
     front_door_people: list[str] = Field(default_factory=list)
-    #: #9412: the callers besides a person signed in themselves that pass core's fleet
-    #: ``person`` routes; empty by default.
+    #: #9412: the callers besides a person signed in themselves that pass every ``person``
+    #: route; empty by default.
     person_routes_also_allow: list[PersonAlso] = Field(default_factory=list)
-    #: #9453: the principal an anonymous caller acts as on core's fleet routes; ``None``: none.
+    #: #9412: what an anonymous caller may do: ``all`` or areas of the person routes; empty by
+    #: default.
+    allow_anonymous: list[AllowAnonymous] = Field(default_factory=list)
+    #: #9453: the principal an anonymous caller acts as; ``None``: ``user:anonymous``.
     person_routes_anonymous_as: str | None = None
     #: #9413: the fleet's tmux switches, each off by default.
     fleet_remote_control_after_rotation: bool = False
@@ -614,6 +617,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         front_door_jwks_url=stored.front_door_jwks_url,
         front_door_people=stored.front_door_people or [],
         person_routes_also_allow=stored.person_routes_also_allow or [],
+        allow_anonymous=stored.allow_anonymous or [],
         person_routes_anonymous_as=stored.person_routes_anonymous_as,
         fleet_remote_control_after_rotation=stored.fleet_remote_control_after_rotation,
         fleet_tmux_spawn=stored.fleet_tmux_spawn,
@@ -906,11 +910,11 @@ FRONT_DOOR_CHANGERS = frozenset({"login", "break_glass"})
 
 def _front_door_by_a_person(patch: SettingsPatch, caller: Caller) -> None:
     """403 ``person_only`` for a change (or reset) of the front door's settings by anyone
-    but a person signed in with a ScadBuddy session (:data:`FRONT_DOOR_CHANGERS`), whatever
-    ``SCADBUDDY_AUTH_MODE`` says: an anonymous caller never changes them."""
+    but a person signed in with a ScadBuddy session (:data:`FRONT_DOOR_CHANGERS`), or an
+    anonymous caller while ``allow_anonymous`` names ``settings`` (`auth/routes.py`
+    ``person_principal``), whatever ``SCADBUDDY_AUTH_MODE`` says."""
     touched = (patch.model_fields_set | set(patch.reset)) & FRONT_DOOR
-    signed_in = isinstance(caller, Person) and caller.session.kind in FRONT_DOOR_CHANGERS
-    if touched and not (signed_in and by_a_person()):
+    if touched and not (_settings_changer(caller) and by_a_person()):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "Only a person changes who the front door signs in: " + ", ".join(sorted(touched)),
@@ -930,31 +934,41 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
         )
 
 
-#: Who besides a person signed in themselves passes every `person` route (#9412, #9453). Only a
-#: person signed in themselves changes them, whatever they hold, so that no token, agent,
-#: delegated session or anonymous caller they let through widens its own access.
-PERSON_ROUTES = frozenset({"person_routes_also_allow", "person_routes_anonymous_as"})
-
-
-def _person_routes_by_a_person(patch: SettingsPatch, caller: Caller) -> SettingsPatch:
-    """403 ``person_only`` for a change (or reset) of either setting of :data:`PERSON_ROUTES`
-    by anyone but a person signed in with a ScadBuddy session (:data:`FRONT_DOOR_CHANGERS`)
-    and a principal, in every auth mode: never an agent, a token, a delegated or front-door
-    session, a service or an anonymous caller.
-
-    ``person_routes_anonymous_as`` is never the client's (#9453): a value or reset sent
-    for it is dropped. A write of ``person_routes_also_allow`` that names ``anonymous``
-    stores the caller's own principal there; any other write of it clears it. So an
-    anonymous caller only ever acts as the person who turned the entry on."""
-    touched = (patch.model_fields_set | set(patch.reset)) & PERSON_ROUTES
-    # A person signed in themselves only: never an anonymous caller (#9453), which the
-    # `anonymous` entry lets through core's fleet routes and must not let widen itself.
-    signed_in = (
+def _settings_changer(caller: Caller) -> bool:
+    """Whether ``caller`` may change who the front door and the person routes let through: a
+    person signed in with a ScadBuddy session (:data:`FRONT_DOOR_CHANGERS`) and a principal,
+    or an anonymous caller while ``allow_anonymous`` names ``settings`` or ``all``
+    (`auth/routes.py` ``person_principal``)."""
+    if isinstance(caller, Anonymous):
+        return person_principal(caller, "settings") is not None
+    return (
         isinstance(caller, Person)
         and caller.session.kind in FRONT_DOOR_CHANGERS
         and bool(caller.principal)
     )
-    if touched and not (signed_in and by_a_person()):
+
+
+#: Who besides a person signed in themselves passes the person routes (#9412, #9453). Only a
+#: person signed in themselves changes them (:func:`_settings_changer`), or an anonymous
+#: caller while ``allow_anonymous`` names ``settings``, so that no token, agent or delegated
+#: session they let through widens its own access.
+PERSON_ROUTES = frozenset(
+    {"person_routes_also_allow", "allow_anonymous", "person_routes_anonymous_as"}
+)
+
+
+def _person_routes_by_a_person(patch: SettingsPatch, caller: Caller) -> SettingsPatch:
+    """403 ``person_only`` for a change (or reset) of a setting of :data:`PERSON_ROUTES` by
+    anyone :func:`_settings_changer` refuses, in every auth mode: never an agent, a token, a
+    delegated or front-door session or a service.
+
+    ``person_routes_anonymous_as`` is never the client's (#9453): a value or reset sent for
+    it is dropped. A person signed in themselves who writes ``allow_anonymous`` stores their
+    own principal there when the list is not empty, and clears it when it is; an anonymous
+    caller's write leaves it as it is. So an anonymous caller acts as the person who turned
+    it on, or as ``user:anonymous``."""
+    touched = (patch.model_fields_set | set(patch.reset)) & PERSON_ROUTES
+    if touched and not (_settings_changer(caller) and by_a_person()):
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "Only a person signed in themselves changes who passes the person routes: "
@@ -964,14 +978,15 @@ def _person_routes_by_a_person(patch: SettingsPatch, caller: Caller) -> Settings
     anonymous_as = "person_routes_anonymous_as"
     patch = patch.model_copy(update={"reset": [n for n in patch.reset if n != anonymous_as]})
     patch.__pydantic_fields_set__.discard(anonymous_as)
-    if "person_routes_also_allow" in patch.model_fields_set:
-        also = patch.person_routes_also_allow or []
-    elif "person_routes_also_allow" in patch.reset:
-        also = []
+    if not isinstance(caller, Person):
+        return patch
+    if "allow_anonymous" in patch.model_fields_set:
+        allow = patch.allow_anonymous or []
+    elif "allow_anonymous" in patch.reset:
+        allow = []
     else:
         return patch
-    principal = caller.principal if "anonymous" in also and isinstance(caller, Person) else None
-    return patch.model_copy(update={anonymous_as: principal})
+    return patch.model_copy(update={anonymous_as: caller.principal if allow else None})
 
 
 #: The label print server (#7170). A person's to change, so that no agent aims a

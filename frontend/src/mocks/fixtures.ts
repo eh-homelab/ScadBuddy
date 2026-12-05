@@ -1371,7 +1371,9 @@ export const settings: Settings = {
   front_door_people: [],
   // #9412 — who else passes core's fleet person routes; stored only, nobody by default.
   person_routes_also_allow: [],
-  // #9453 — the principal an anonymous caller acts as on those routes; stored only, none by default.
+  // #9412 — what an anonymous caller may do: `all` or areas; nothing by default.
+  allow_anonymous: [],
+  // #9453 — the principal an anonymous caller acts as; stored only, none by default.
   person_routes_anonymous_as: null,
   // #9413 — fleetd's tmux switches; stored only, off by default.
   fleet_remote_control_after_rotation: false,

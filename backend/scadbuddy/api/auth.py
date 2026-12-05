@@ -16,6 +16,7 @@ import html
 import json
 import logging
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from urllib.parse import urlencode, urlsplit
@@ -39,6 +40,7 @@ from scadbuddy.auth.login_state import (
 )
 from scadbuddy.auth.models import ABSOLUTE_LIFETIME, AuthSession, Caller, Person, Service
 from scadbuddy.auth.oidc import OidcError, check_url
+from scadbuddy.auth.routes import person_principal
 from scadbuddy.core.events import AuthSessionRevoked, emit
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.proxies import client_address
@@ -542,11 +544,24 @@ class AuthSessionInfo(BaseModel):
     user_agent: str | None
 
 
-def _signed_in(caller: Caller) -> AuthSession:
+@dataclass(frozen=True)
+class _Owner:
+    """Whose sessions a request lists or revokes, and the session it came with, if any."""
+
+    principal: str
+    id_hash: bytes | None
+
+
+def _signed_in(caller: Caller) -> _Owner:
+    """A request's own session, or an anonymous caller's principal while ``allow_anonymous``
+    names ``accounts`` (`auth/routes.py` ``person_principal``), which carries no session."""
     session = _person(caller)
-    if session is None:
+    if session is not None:
+        return _Owner(session.principal, session.id_hash)
+    principal = person_principal(caller, "accounts")
+    if principal is None:
         raise _problem(401, "signed-out", "sign in to see your sessions")
-    return session
+    return _Owner(principal, None)
 
 
 @router.get(

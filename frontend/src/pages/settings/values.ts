@@ -109,8 +109,10 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'front_door_audience',
     'front_door_jwks_url',
     'front_door_people',
-    // #9412 — who besides a person signed in themselves passes core's fleet person routes (none by default).
+    // #9412 — who besides a person signed in themselves passes the person routes (none by default).
     'person_routes_also_allow',
+    // #9412 — what an anonymous caller may do: `all` or areas (nothing by default).
+    'allow_anonymous',
     // #9413 — fleetd's tmux: /remote-control after a rotation, start and type (stored only, off by default).
     'fleet_remote_control_after_rotation',
     'fleet_tmux_spawn',
@@ -259,7 +261,7 @@ export function answerersValue(rules: readonly string[]): string {
   return answerersOrder(rules).join(',')
 }
 
-/** #9412 — `person_routes_also_allow` as the form holds it: sorted, once each, comma-joined. */
+/** #9412 — `person_routes_also_allow` or `allow_anonymous` as the form holds it: sorted, once each, comma-joined. */
 export function personAlsoValue(entries: readonly string[]): string {
   return [...new Set(entries)].sort().join(',')
 }
@@ -288,6 +290,7 @@ export function baseline(settings: Settings, name: FieldName): string {
   if (name === 'filament_auto_add_unknown_rfid') return settings.filament_auto_add_unknown_rfid === false ? 'false' : 'true'
   if (name === 'flow_answerers') return answerersValue(settings.flow_answerers ?? [])
   if (name === 'person_routes_also_allow') return personAlsoValue(settings.person_routes_also_allow ?? [])
+  if (name === 'allow_anonymous') return personAlsoValue(settings.allow_anonymous ?? [])
   // #8574 — on until the settings say otherwise, as the backend's default.
   if (name === 'device_task_answers') return settings.device_task_answers === false ? 'false' : 'true'
   if (name === 'print_auto_import_sources') return sourcesValue(settings.print_auto_import_sources ?? [])
@@ -371,6 +374,8 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
   if (name === 'flow_answerers') return raw === '' ? [] : raw.split(',')
   // #9412 — an empty list is a person signed in themselves only.
   if (name === 'person_routes_also_allow') return raw === '' ? [] : raw.split(',')
+  // #9412 — an empty list lets an anonymous caller do nothing.
+  if (name === 'allow_anonymous') return raw === '' ? [] : raw.split(',')
   // #4699 — an empty list allows no source (each print goes to Unsorted imports) or skips no printer.
   if (name === 'print_auto_import_sources') return raw === '' ? [] : raw.split(',')
   if (name === 'print_auto_import_skip_printers') return raw === '' ? [] : raw.split(',').map(Number)

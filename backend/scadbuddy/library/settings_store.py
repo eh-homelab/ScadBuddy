@@ -74,7 +74,7 @@ from pydantic import (
 )
 
 from scadbuddy.auth.front_door import FrontDoorSettings, ascii_lower
-from scadbuddy.auth.routes import PersonAlso
+from scadbuddy.auth.routes import AllowAnonymous, PersonAlso
 from scadbuddy.bambuddy.models import (
     DEFAULT_ALGORITHM,
     NozzleChoice,
@@ -597,12 +597,18 @@ class StoredSettings(BambuddyIds):
     #: (`tools/go/core/internal/auth/person.go` ``PersonAlsoSetting``). A person's to change
     #: (`api/settings.py`).
     person_routes_also_allow: list[PersonAlso] | None = None
-    #: #9453: the principal an anonymous caller acts as on every ``person`` route while
-    #: ``person_routes_also_allow`` names ``anonymous``. ``None`` or empty lets no anonymous
-    #: caller through. Read by `auth/check.py` ``auth_check`` and by core
+    #: #9412: what an anonymous caller may do: ``all`` or the areas of the person routes
+    #: (`auth/routes.py` ``AllowAnonymous``). Empty by default: nothing. Read by
+    #: `auth/check.py` ``auth_check`` and by core (`tools/go/core/internal/auth/person.go`
+    #: ``AllowAnonymousSetting``). A person's to change, or an anonymous caller's while it
+    #: names ``settings`` (`api/settings.py`).
+    allow_anonymous: list[AllowAnonymous] | None = None
+    #: #9453: the principal an anonymous caller acts as where ``allow_anonymous`` lets it
+    #: through; ``None`` or empty: ``user:anonymous`` (`auth/routes.py`
+    #: ``ANONYMOUS_PRINCIPAL``). Read by `auth/check.py` ``auth_check`` and by core
     #: (`tools/go/core/internal/auth/person.go` ``PersonAnonymousAsSetting``). Never the
-    #: client's: the settings route stores the principal of the person who turns
-    #: ``anonymous`` on (`api/settings.py`).
+    #: client's: the settings route stores the principal of the person signed in themselves
+    #: who turns ``allow_anonymous`` on (`api/settings.py`).
     person_routes_anonymous_as: str | None = None
     #: #9413: whether fleetd types /remote-control into a rotated config dir's tmux sessions.
     #: Off by default. Stored only: fleetd reads it at start and at each rescan
@@ -1030,9 +1036,12 @@ class SettingsPatch(BaseModel):
     #: #9412: the callers besides a person signed in themselves that pass every ``person``
     #: route; ``null`` or ``[]`` puts back the default (none). A person's to change.
     person_routes_also_allow: list[PersonAlso] | None = Field(default=None, max_length=4)
-    #: #9453: the principal an anonymous caller acts as on every ``person`` route. The settings
-    #: route drops a value sent here and stores the principal of the person who turns
-    #: ``anonymous`` on (`api/settings.py` ``_person_routes_by_a_person``).
+    #: #9412: what an anonymous caller may do (``all`` or areas); ``null`` or ``[]`` puts back
+    #: the default (nothing).
+    allow_anonymous: list[AllowAnonymous] | None = Field(default=None, max_length=8)
+    #: #9453: the principal an anonymous caller acts as. The settings route drops a value sent
+    #: here and stores the principal of the person signed in themselves who turns
+    #: ``allow_anonymous`` on (`api/settings.py` ``_person_routes_by_a_person``).
     person_routes_anonymous_as: (
         Annotated[str, StringConstraints(pattern=r"^[\x21-\x7e]{0,300}$")] | None
     ) = None
@@ -1308,6 +1317,13 @@ class SettingsPatch(BaseModel):
     def _person_also_once(cls, also: list[PersonAlso] | None) -> list[PersonAlso] | None:
         return None if also is None else sorted(set(also))
 
+    @field_validator("allow_anonymous")
+    @classmethod
+    def _allow_anonymous_once(
+        cls, allow: list[AllowAnonymous] | None
+    ) -> list[AllowAnonymous] | None:
+        return None if allow is None else sorted(set(allow))
+
     @field_validator("person_routes_anonymous_as")
     @classmethod
     def _anonymous_as_or_none(cls, principal: str | None) -> str | None:
@@ -1400,6 +1416,7 @@ FRONT_DOOR_JWKS_URL: Setting[str | None] = Setting("front_door_jwks_url")
 FRONT_DOOR_PEOPLE: Setting[list[str] | None] = Setting("front_door_people")
 PERSON_ROUTES_ALSO_ALLOW: Setting[list[PersonAlso] | None] = Setting("person_routes_also_allow")
 PERSON_ROUTES_ANONYMOUS_AS: Setting[str | None] = Setting("person_routes_anonymous_as")
+ALLOW_ANONYMOUS: Setting[list[AllowAnonymous] | None] = Setting("allow_anonymous")
 
 
 @dataclass(frozen=True)

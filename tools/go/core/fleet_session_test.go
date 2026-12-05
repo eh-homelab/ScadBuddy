@@ -267,7 +267,7 @@ func TestTheTouchesReadNamesTheSessionsContext(t *testing.T) {
 
 	// An anonymous caller with the allowance reads it as the stored principal's, and only then.
 	expect(t, f.page("/touches", signedOut).status, 403)
-	f.sql(`INSERT INTO settings (name, value) VALUES ('person_routes_also_allow', '["anonymous"]'::jsonb)`)
+	allowAnonymous(f.api, `["fleet"]`)
 	anonymousAs(f.api, `"`+alice+`"`)
 	anon := f.page("/touches", signedOut)
 	expect(t, anon.status, 200)

@@ -33,6 +33,7 @@ from scadbuddy.auth.routes import (
     EXCHANGE_ENDPOINTS,
     FLOW_HOST_ENDPOINTS,
     INTERNAL_MODULES,
+    PERSON_AREAS,
     PERSON_ENDPOINTS,
     PUBLIC_ENDPOINTS,
     PUBLIC_MODULES,
@@ -94,11 +95,23 @@ def test_every_named_endpoint_and_module_exists() -> None:
     names = {endpoint_name(route) for route in ROUTES}
     modules = {route.endpoint.__module__ for route in ROUTES}
     assert names >= PUBLIC_ENDPOINTS
-    assert names >= PERSON_ENDPOINTS
+    assert names >= set(PERSON_ENDPOINTS)
     assert names >= EXCHANGE_ENDPOINTS
     assert names >= FLOW_HOST_ENDPOINTS
     assert modules >= PUBLIC_MODULES
     assert set(INTERNAL_MODULES) <= modules
+
+
+def test_every_person_route_names_its_area() -> None:
+    """Each `person` route names the area `allow_anonymous` lets an anonymous caller through
+    (#9412), so no person route is added that the setting cannot reach or that `all` misses."""
+    missing = {
+        endpoint_name(route): PERSON_ENDPOINTS.get(endpoint_name(route))
+        for route in ROUTES
+        if route_class(route) == "person"
+        and PERSON_ENDPOINTS.get(endpoint_name(route)) not in PERSON_AREAS
+    }
+    assert not missing, missing
 
 
 def test_every_scriptless_get_is_a_get_route() -> None:

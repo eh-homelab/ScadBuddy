@@ -44,7 +44,14 @@ from scadbuddy.auth.models import (
 )
 from scadbuddy.auth.observe import WouldRefuse
 from scadbuddy.auth.personal_tokens import PersonalTokenStore
-from scadbuddy.auth.routes import would_refuse
+from scadbuddy.auth.routes import (
+    ALLOW_ANONYMOUS_ENTRIES,
+    ANONYMOUS_PRINCIPAL,
+    PERSON_AREAS,
+    PERSON_ENDPOINTS,
+    anonymous_allowed,
+    would_refuse,
+)
 from scadbuddy.auth.service_credentials import ServiceCredentialStore
 from scadbuddy.auth.store import SessionStore
 from scadbuddy.core.metrics import Metrics
@@ -374,7 +381,8 @@ def _session(kind: str) -> AuthSession:
 
 REFUSE_CALLERS = {
     "anonymous": ANONYMOUS,
-    # The principal `auth_check` gives an anonymous caller on a `person` route (#9453).
+    # The principal `auth_check` gives an anonymous caller on a `person` route whose area
+    # `allow_anonymous` names (#9412, #9453).
     "anonymous-as": Anonymous(principal=f"user:{ISSUER}#alice"),
     "person-login": Person(_session("login")),
     "person-delegated": Person(_session("delegated")),
@@ -689,9 +697,7 @@ PERSON_ALSO_SETS: list[list[str]] = [
     [],
     ["delegated"],
     ["write_token"],
-    ["anonymous"],
     ["delegated", "write_token"],
-    ["anonymous", "delegated", "write_token"],
 ]
 
 
@@ -714,6 +720,35 @@ def _person_also_vectors() -> dict[str, Any]:
                     rows.append([also, name, method, request_header, reason])
     return {
         "columns": ["person_also", "caller", "method", "request_header", "reason"],
+        "rows": rows,
+    }
+
+
+#: The values of `allow_anonymous` (#9412) the `allow_anonymous` rows take.
+ALLOW_ANONYMOUS_SETS: list[list[str]] = [
+    [],
+    ["all"],
+    *([str(area)] for area in PERSON_AREAS),
+    ["fleet", "tmux"],
+    ["all", "money"],
+]
+
+
+def _allow_anonymous_vectors() -> dict[str, Any]:
+    """`allow_anonymous`: its entries, the areas, the principal an anonymous caller acts as
+    when `person_routes_anonymous_as` names none, the area of each of Python's `person`
+    routes, and whether an anonymous caller passes a route of each area at each value."""
+    rows = [
+        [allow, area, anonymous_allowed(allow, area)]
+        for allow in ALLOW_ANONYMOUS_SETS
+        for area in [*PERSON_AREAS, None]
+    ]
+    return {
+        "entries": list(ALLOW_ANONYMOUS_ENTRIES),
+        "areas": list(PERSON_AREAS),
+        "principal": ANONYMOUS_PRINCIPAL,
+        "person_routes": dict(sorted(PERSON_ENDPOINTS.items())),
+        "columns": ["allow_anonymous", "area", "allowed"],
         "rows": rows,
     }
 
@@ -806,6 +841,7 @@ def test_the_shared_vectors(pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch) ->
         "modes": _mode_vectors(pg_pool, monkeypatch),
         "would_refuse": _would_refuse_vectors(),
         "person_also": _person_also_vectors(),
+        "allow_anonymous": _allow_anonymous_vectors(),
         "refusals": _refusal_vectors(),
         "mode_settings": _mode_settings(monkeypatch),
         "metric": _metric(),

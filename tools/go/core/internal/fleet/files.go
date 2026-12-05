@@ -760,8 +760,8 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 // --- The reads ---------------------------------------------------------------------------
 
 // readers are the persons whose machines' files the caller may read: a person signed in
-// themselves, their `transcripts` token, or an anonymous caller acting as the principal the
-// setting auth.PersonAnonymousAsSetting names (auth.FleetReader) reads that person's; a
+// themselves, their `transcripts` token, or an anonymous caller the gate gave a principal
+// (auth.AllowAnonymousSetting, auth.FleetReader) reads that person's; a
 // service reads those of the persons that granted its caller. Anyone else is a 403 not_granted.
 func (f *Files) readers(ctx context.Context) ([]string, error) {
 	c := auth.CallerOf(ctx)
