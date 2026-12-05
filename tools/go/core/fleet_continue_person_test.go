@@ -291,8 +291,8 @@ const personContinuePath = "/api/v1/fleet/continue"
 
 // A signed-in person's continue may carry their own text, told from `rotator` in place of the
 // default. It is recorded as an ai_operations row of kind fleet_continue, with the person, the
-// target, seen_since and the text, finished with how many were told, and Activity shows it; the
-// audit row notes the own text but does not hold it.
+// target, seen_since and own_text, finished with how many were told, and Activity shows it. The
+// record and the audit row note the own text but do not hold it.
 func TestAPersonsOwnTextIsToldAndRecorded(t *testing.T) {
 	l, _ := newContinueLogins(t)
 	s := uuid()
@@ -306,11 +306,13 @@ func TestAPersonsOwnTextIsToldAndRecorded(t *testing.T) {
 	expect(t, msgs[0]["from"], "rotator")
 	expect(t, msgs[0]["text"], "Pull main, then go on.")
 
-	expect(t, l.text(`SELECT principal || ' ' || status || ' ' || subject || ' ' || (request->>'text') || ' ' ||
-		(request ? 'seen_since' AND NOT request ? 'default_text')::text || ' ' || (result->>'told') || ' ' || (workflow_run_id NOT LIKE 'pending:%')::text
-		FROM ai_operations WHERE kind = 'fleet_continue'`), alice+" succeeded session:"+s+" Pull main, then go on. true 1 true")
-	expect(t, l.text(`SELECT kind || ' ' || status || ' ' || principal || ' ' || (detail->'request'->>'text')
-		FROM activity WHERE kind = 'agent.fleet_continue'`), "agent.fleet_continue succeeded "+alice+" Pull main, then go on.")
+	// The record and Activity say the person wrote their own text, but hold no copy of it, as the
+	// audit row does: the text stays only in the messages.
+	expect(t, l.text(`SELECT principal || ' ' || status || ' ' || subject || ' ' || (request->>'own_text') || ' ' ||
+		(request ? 'seen_since' AND NOT request ? 'default_text' AND NOT request ? 'text')::text || ' ' || (result->>'told') || ' ' || (workflow_run_id NOT LIKE 'pending:%')::text
+		FROM ai_operations WHERE kind = 'fleet_continue'`), alice+" succeeded session:"+s+" true true 1 true")
+	expect(t, l.text(`SELECT kind || ' ' || status || ' ' || principal || ' ' || (detail->'request'->>'own_text') || ' ' || (detail::text NOT LIKE '%Pull main%')::text
+		FROM activity WHERE kind = 'agent.fleet_continue'`), "agent.fleet_continue succeeded "+alice+" true true")
 	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.continue-person'
 		AND detail LIKE '%own text%' AND detail NOT LIKE '%Pull main%'`), 1)
 	// The audit row names the person who sent it, as the Activity row does, not the fleet server.
@@ -427,4 +429,48 @@ func TestAContinueClosesStaleRecords(t *testing.T) {
 	l.continueTarget(object("session_id", s), 200)
 	expect(t, l.text(`SELECT string_agg(id || ' ' || status, ', ' ORDER BY id) FROM ai_operations
 		WHERE id IN ('stale-1', 'fresh-1')`), "fresh-1 running, stale-1 failed")
+}
+
+// A record whose run ended without finishing it (the run's timeout, a terminate, a failure
+// activity that failed too, or a worker from before records) is finished failed by the fleet's
+// periodic sweep once the run's timeout has passed. A run that still finishes it later replaces
+// that failure with how many it told.
+func TestTheSweepClosesARecordItsRunLeftRunning(t *testing.T) {
+	l, f := newContinueLogins(t)
+	s := uuid()
+	l.liveOn(s)
+	l.sql(`INSERT INTO ai_operations (id, kind, subject, operation_key, status, request, workflow_id,
+		workflow_run_id, principal, created_at) VALUES ('stuck-1', 'fleet_continue', 'all', '', 'running', '{}',
+		'fleet-continue-all', 'run-stuck', 'service:fleet', now() - interval '1 hour'),
+		('fresh-2', 'fleet_continue', 'all', '', 'running', '{}', 'fleet-continue-all', 'run-fresh',
+		'service:fleet', now())`)
+	if _, err := (&fleet.TextExpiry{Pool: l.pool}).Activity(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, l.text(`SELECT string_agg(id || ' ' || status || coalesce(' ' || (error->>'message'), ''), ', ' ORDER BY id)
+		FROM ai_operations WHERE id IN ('stuck-1', 'fresh-2')`),
+		"fresh-2 running, stuck-1 failed the continue's run ended without finishing it")
+	expect(t, l.text(`SELECT status FROM activity WHERE id = 'agent_operation:stuck-1'`), "failed")
+
+	if _, err := f.c.Tell(context.Background(), fleet.ContinueInput{Target: "all", OperationID: "stuck-1"}, uuid()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, l.text(`SELECT status || ' ' || (result->>'told') FROM ai_operations WHERE id = 'stuck-1'`), "succeeded 1")
+}
+
+// The failure activity's own write: the record and its Activity row are failed, and Activity
+// knows the kind (an ai_activity_kinds row labels it).
+func TestAFailedRunFinishesItsRecordAndActivityRow(t *testing.T) {
+	l, f := newContinueLogins(t)
+	l.sql(`INSERT INTO ai_operations (id, kind, subject, operation_key, status, request, workflow_id,
+		workflow_run_id, principal) VALUES ('failing-1', 'fleet_continue', 'all', '', 'running', '{}',
+		'fleet-continue-all', 'run-failing', 'service:fleet')`)
+	if err := f.c.Failed(context.Background(), fleet.ContinueInput{Target: "all", OperationID: "failing-1"}); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, l.text(`SELECT status || ' ' || (error->>'message') || ' ' || (finished_at IS NOT NULL)::text
+		FROM ai_operations WHERE id = 'failing-1'`), "failed the continue could not be sent true")
+	expect(t, l.text(`SELECT status || ' ' || (finished_at IS NOT NULL)::text FROM activity
+		WHERE id = 'agent_operation:failing-1'`), "failed true")
+	expect(t, l.text(`SELECT label FROM ai_activity_kinds WHERE key = 'agent.fleet_continue'`), "Fleet continue")
 }

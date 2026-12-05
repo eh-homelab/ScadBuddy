@@ -62,11 +62,16 @@ describe('continueFleet', () => {
     expect(wait).toBeLessThan(40_000)
   })
 
-  it('takes a JSON 404 as a target the fleet does not know, with its detail', async () => {
-    answer(() => problem(404, 'no machine or session has that id'))
+  it.each(['unknown-machine', 'unknown-session'])('takes core\'s 404 %s as a target the fleet does not know, with its detail', async (reason) => {
+    answer(() => HttpResponse.json({ status: 404, detail: 'no fleet session has that id', reason }, { status: 404, headers: PROBLEM }))
     const error = await continueFleet({ session_id: 'gone' }).catch((cause: unknown) => cause)
     expect(error).toBeInstanceOf(FleetUnknownTargetError)
-    expect((error as Error).message).toBe('no machine or session has that id')
+    expect((error as Error).message).toBe('no fleet session has that id')
+  })
+
+  it('takes a JSON 404 with no target reason (Python, when core serves no fleet area) as the fleet being absent', async () => {
+    answer(() => HttpResponse.json({ detail: 'Not Found' }, { status: 404 }))
+    await expect(continueFleet({ all: true })).rejects.toBeInstanceOf(FleetAbsentError)
   })
 
   it.each([404, 405])('takes a non-JSON %i as the fleet being absent', async (status) => {

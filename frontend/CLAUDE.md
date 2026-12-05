@@ -340,18 +340,18 @@ same way, `vite.config.ts`).
   [spools-and-filament.md](../docs/features/spools-and-filament.md) ("Tag scans in an assistant message").
 - Fleet (#7994, epic #7972): `pages/FleetPage.tsx` at `/fleet` (nav "Fleet"). It reads the
   fleet server's own API, never core's tables: `api/fleet.ts` (types by hand from `tools/go/fleetchat`
-  `registry.go`, `rotations.go`, `continue.go` and `chat.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
+  `registry.go`, `rotations.go` and `chat.go`, and core's `tools/go/core/internal/fleet/continue_target.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
   has no cursor) and `/fleet/api/rotations` (paged by `after`; a refresh lays the first page over the
   pages read, `components/fleet/fleetView.ts` `mergeRotations`). The LAN host routes `/fleet/api/`
   to the fleet server (eh-homelab/clusters#4657); any other host serves it only when core has
   `SCADBUDDY_CORE_FLEET_URL` set (`tools/go/core/fleet_proxy.go`), which needs every request to
-  carry `X-ScadBuddy-Request: 1` (`api/fleet.ts` sends it). A non-JSON 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError` (a JSON 404 is the fleet server's own and shows its `detail`), which shows
+  carry `X-ScadBuddy-Request: 1` (`api/fleet.ts` sends it). A non-JSON 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError` (a JSON 404 is the fleet server's own and shows its `detail`; a continue's JSON 404 is core's only with the reason `unknown-machine` or `unknown-session`, else Python's, which is `FleetAbsentError` too), which shows
   "The fleet is reachable on the LAN host only" with a link to the host's `internal` sibling
   (`lanFleetUrl`); a 404 on rotations alone says the server lists none yet. A 403 `not_a_person` or
   401 `signed_out` is `FleetSignInError` (#9430), which shows "Sign in to see the fleet". Machines are derived from
   the sessions' hosts; live is a host's `stale` false. It reads again on Refresh and every
   `FLEET_POLL_MS` while the tab is shown. Its write is "Continue" (`api/fleet.ts` `continueFleet`,
-  `POST /fleet/api/continue` with the target only): on the header for all live sessions, under each
+  core's `POST /api/v1/fleet/continue`, `CONTINUE_PATH`, with the target, `seen_since` and the person's `text`): on the header for all live sessions, under each
   machine with a live host and on each live session's row (none where nothing is live), through `components/fleet/ContinueDialog.tsx`, which asks,
   sends, then says how many sessions the started send tells or why not (429 `continue-too-soon` gives the time it
   can be sent again, and after a timeout says a send to the target is already going out, and whether a try that timed out had a different message; any other failure offers "Try again"). Core answers once the send is started (#9633), and

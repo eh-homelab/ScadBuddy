@@ -518,7 +518,7 @@ it('says nothing about the message when every timed-out try had this one', async
 })
 
 it('says when the fleet no longer knows the target', async () => {
-  server.use(http.post('/api/v1/fleet/continue', () => HttpResponse.json({ status: 404, detail: 'no machine or session has that id' }, { status: 404, headers: { 'Content-Type': 'application/problem+json' } })))
+  server.use(http.post('/api/v1/fleet/continue', () => HttpResponse.json({ status: 404, detail: 'no fleet machine has that id', reason: 'unknown-machine' }, { status: 404, headers: { 'Content-Type': 'application/problem+json' } })))
   const { user } = renderPage(<FleetPage />)
   await sessionList()
   await user.click(screen.getByRole('button', { name: `Continue the sessions on ${LAPTOP.hostname}` }))

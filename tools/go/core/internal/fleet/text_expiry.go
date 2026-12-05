@@ -40,9 +40,13 @@ type TextExpiry struct {
 	Pool *pgxpool.Pool
 }
 
-// Activity is the clearing as the Temporal activity TextExpiryActivity. It answers how many
-// texts it cleared.
+// Activity is the clearing as the Temporal activity TextExpiryActivity. It also closes the
+// continue records their runs left running (CloseStaleContinues). It answers how many texts it
+// cleared.
 func (e *TextExpiry) Activity(ctx context.Context) (int64, error) {
+	if err := CloseStaleContinues(ctx, e.Pool); err != nil {
+		return 0, err
+	}
 	n, err := clearTexts(ctx, e.Pool)
 	if err != nil {
 		return 0, err

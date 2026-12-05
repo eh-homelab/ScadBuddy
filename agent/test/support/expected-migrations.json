@@ -442,5 +442,9 @@
   {
     "id": "20261128T1530Z_credential_lease_dir_expiry",
     "sha256": "42f6e9c6ce46bd74ec1509556cf58371063bc4f70c0f64c4f53073e0b69f8c67"
+  },
+  {
+    "id": "20261205T2013Z_fleet_continue_activity_kind",
+    "sha256": "c2bcc9f2f7374a782afc1a8bbb3a4fb888a13e2a17637c9e40372f86f0b801c8"
   }
 ]

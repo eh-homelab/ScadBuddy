@@ -280,8 +280,8 @@ func (c *continueRoute) read(r *http.Request, withText bool) (ContinueInput, err
 // start starts in's continue and answers {workflow_id, sessions}: the workflow's id and how
 // many live sessions with a fleet agent the target has now, which the workflow tells. It records
 // the continue as an ai_operations row of kind ContinueOperationKind, so it shows in Activity
-// with its sender (in.Person, else fleetPrincipal), the target, seen_since and the text; the
-// workflow finishes the row. A target
+// with its sender (in.Person, else fleetPrincipal), the target, seen_since and the default text
+// or own_text; the workflow finishes the row. A target
 // whose continue runs (one that told a session, started less than a minute ago or held open by
 // its activity's tries) is a 429 continue-too-soon with retry_at and Retry-After, tells no one
 // and records nothing.
@@ -301,8 +301,11 @@ func (c *continueRoute) start(ctx context.Context, in ContinueInput) (any, error
 	if in.SeenSince != nil {
 		request["seen_since"] = in.SeenSince.UTC().Format(time.RFC3339Nano)
 	}
+	// A person's own text is not kept here, as the audit row does not keep it (ownText): the
+	// record and its Activity row have no expiry, so they say only that the person wrote it. The
+	// text stays in the told messages.
 	if in.Text != "" {
-		request["text"] = in.Text
+		request["own_text"] = true
 	} else {
 		request["text"] = PersonContinueText
 		request["default_text"] = true
@@ -311,7 +314,9 @@ func (c *continueRoute) start(ctx context.Context, in ContinueInput) (any, error
 	if err != nil {
 		return nil, err
 	}
-	c.closeStale(ctx)
+	if err := CloseStaleContinues(ctx, c.pool); err != nil {
+		slog.ErrorContext(ctx, "stale continue records were not closed", "error", err)
+	}
 	// The row's run id is a placeholder until the start answers the real one: the workflow may
 	// finish the row first, by its id.
 	if err := c.pool.QueryRow(ctx, `INSERT INTO ai_operations (id, kind, subject, operation_key,
@@ -373,37 +378,52 @@ func (c *continueRoute) unstarted(ctx context.Context, op string, cause error) {
 // replaces it.
 const continueUnstarted = "the continue could not be started"
 
-// closeStale finishes failed every continue record that still waits for its start's run id
-// after continueRunTimeout: core stopped between the record and the start, so no run finishes
-// it. A failure is logged; the continue goes on.
-func (c *continueRoute) closeStale(ctx context.Context) {
+// continueAbandoned is the failure of a continue whose run ended without finishing its record:
+// the run's timeout, a terminate, a failure activity that failed too, or a worker that predates
+// records. A run that finishes it after all replaces it.
+const continueAbandoned = "the continue's run ended without finishing it"
+
+// CloseStaleContinues finishes failed every continue record still running after
+// continueRunTimeout. Its run, which starts after the record, has then ended or is about to: one
+// still waiting for its start's run id is continueUnstarted (core stopped between the record and
+// the start), any other continueAbandoned. Each continue runs it, and so does the fleet's
+// periodic TextExpiryActivity, so a record closes within TextExpiryEvery of the run's timeout.
+func CloseStaleContinues(ctx context.Context, pool *pgxpool.Pool) error {
 	bg := context.WithoutCancel(ctx)
-	err := pgx.BeginFunc(bg, c.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(bg, `SELECT id FROM ai_operations WHERE kind = $1 AND status = 'running'
-			AND workflow_run_id LIKE 'pending:%' AND created_at < now() - $2::interval
+	return pgx.BeginFunc(bg, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(bg, `SELECT id, workflow_run_id LIKE 'pending:%' FROM ai_operations
+			WHERE kind = $1 AND status = 'running' AND created_at < now() - $2::interval
 			ORDER BY created_at FOR UPDATE SKIP LOCKED`, ContinueOperationKind, continueRunTimeout)
 		if err != nil {
 			return err
 		}
-		stale, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		type stale struct {
+			id      string
+			pending bool
+		}
+		ops, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (stale, error) {
+			var s stale
+			return s, r.Scan(&s.id, &s.pending)
+		})
 		if err != nil {
 			return err
 		}
-		for _, op := range stale {
-			if err := finishOperation(bg, tx, op, nil, continueUnstarted); err != nil {
+		for _, op := range ops {
+			failure := continueAbandoned
+			if op.pending {
+				failure = continueUnstarted
+			}
+			if err := finishOperation(bg, tx, op.id, nil, failure); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	if err != nil {
-		slog.ErrorContext(ctx, "stale continue records were not closed", "error", err)
-	}
 }
 
 // finishOperation finishes the running ai_operations row op: succeeded with {"told": told}, or
 // failed with {"message": failure} when failure is set, and mirrors it into Activity. A success
-// also replaces a continueUnstarted failure: that run started after all.
+// also replaces a continueUnstarted or continueAbandoned failure: that run went on after all.
 func finishOperation(ctx context.Context, tx pgx.Tx, op string, told *int, failure string) error {
 	var err error
 	if failure != "" {
@@ -412,7 +432,8 @@ func finishOperation(ctx context.Context, tx pgx.Tx, op string, told *int, failu
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE ai_operations SET status = 'succeeded', finished_at = now(), error = NULL,
 			result = jsonb_build_object('told', $2::int) WHERE id = $1
-			AND (status = 'running' OR (status = 'failed' AND error->>'message' = $3))`, op, *told, continueUnstarted)
+			AND (status = 'running' OR (status = 'failed' AND error->>'message' IN ($3, $4)))`,
+			op, *told, continueUnstarted, continueAbandoned)
 	}
 	if err != nil {
 		return err
