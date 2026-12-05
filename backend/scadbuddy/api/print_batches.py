@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Path, Response, status
@@ -285,30 +286,50 @@ async def post_batch_queue(
         response.status_code = status.HTTP_200_OK
         return await _batch(batches, batch_id)
     settings = state.settings
-
-    async def start() -> None:
+    # Claimed, and committed, before Temporal is called: a delete that read the batch
+    # before this claim refuses, and the claim waits for a delete that locked the row
+    # first, then finds no batch if it deleted it, so nothing starts (#9737). No pool
+    # connection waits on Temporal (#9754).
+    claim = await batches.claim_queue(batch_id, QUEUE_UNSURE)
+    if claim is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "There is no such batch print.")
+    try:
         await start_queue(
             runs.client,
             batch_id,
             queue=settings.temporal_task_queue_filament_presets,
             library_queue=settings.temporal_task_queue_library,
         )
-
-    try:
-        # Started while the batch is held, so a delete either sees the run or has
-        # deleted the batch first and nothing starts (#9737).
-        kept = await batches.while_kept(batch_id, start)
     except (RPCError, RuntimeError, TimeoutError, ConnectionError):
+        # The claim stays unanswered: Temporal may still take this start, so a delete
+        # refuses until `QUEUE_UNSURE` has passed, even when a later claim's start is
+        # answered (#9754).
         raise temporal_unavailable(
             "a batch print's Queue all",
             "ScadBuddy's background service did not answer, so Queue all did not start."
             " Queue all again.",
             may_have_started=None,
         ) from None
-    if not kept:
-        raise ApiError(status.HTTP_404_NOT_FOUND, "There is no such batch print.")
+    except BaseException:
+        # A cancelled request, or an error no case above names: the start may have
+        # reached Temporal, so the claim stays unanswered too, and the log says why a
+        # delete answers `batch-queue-starting` meanwhile.
+        logger.warning(
+            "batch %s: Queue all's start ended unanswered; the batch is kept for %s",
+            batch_id,
+            QUEUE_UNSURE,
+            exc_info=True,
+        )
+        raise
+    await batches.settle_queue(batch_id, claim)
     started = await _batch(batches, batch_id)
     return started.model_copy(update={"queueing": True})
+
+
+#: How long a Queue all start that was not answered may still be taken by Temporal: a
+#: delete refuses the batch until then (#9754). A margin over `CALL_TIMEOUT_S`, the
+#: start's own bound, not a measured figure.
+QUEUE_UNSURE = timedelta(minutes=2)
 
 
 @dataclass(frozen=True)
@@ -385,22 +406,27 @@ async def queue_file(deps: QueueDeps, batch_id: str, position: int) -> str | Non
     if outcome.status == "started":
         # Before the record: a try after a failed record re-attaches to the run and
         # remembers again, which writes the same values.
-        await _remember(deps, item)
+        await _remember(deps, batch_id, item)
     await deps.batches.record_outcome(batch_id, position, outcome)
     return outcome.status
 
 
-async def _remember(deps: QueueDeps, item: BatchItem) -> None:
+async def _remember(deps: QueueDeps, batch_id: str, item: BatchItem) -> None:
     """#9520 — what a print remembers once it has started, for a file Queue all started:
     the choices its step saved (``BatchItem.remember``, the dialog's ``PUT
     /print/library/{file_id}/choices`` body) and its printer's plate (``PUT
-    /print/printers/{id}/bed-type``). Files start in order, so a printer keeps the plate
-    of the last file started on it. Best effort, as the dialog's saves are: a failure is
+    /print/printers/{id}/bed-type``). Each is written only over a value remembered before
+    the step's choices were saved (``chosen_at``), and is dated ``chosen_at``: a print of
+    the file, or on the printer, made since keeps its own, and a printer keeps the plate of
+    the batch step saved last (#9762). Best effort, as the dialog's saves are: a failure is
     logged, and the file's run stands."""
     try:
+        chosen_at = await deps.batches.chosen_at(batch_id, item.position)
         if item.remember is not None:
             chosen = await choices_file(item.library_file_id, deps.uploads, deps.store)
-            await asyncio.to_thread(deps.store.set_library_choices, chosen, item.remember)
+            await asyncio.to_thread(
+                deps.store.set_library_choices, chosen, item.remember, older_than=chosen_at
+            )
         request = item.request
         if request is None or not request.choices.bed_type:
             return
@@ -410,7 +436,10 @@ async def _remember(deps: QueueDeps, item: BatchItem) -> None:
         keys = await asyncio.to_thread(printer_keys, deps.printers.store, named, forget=False)
         if keys.printer is not None:
             await asyncio.to_thread(
-                deps.store.set_printer_bed_type, keys.printer, request.choices.bed_type
+                deps.store.set_printer_bed_type,
+                keys.printer,
+                request.choices.bed_type,
+                older_than=chosen_at,
             )
     except Exception:
         logger.exception("batch file %s: remembering its choices failed", item.position)
@@ -541,6 +570,11 @@ def batch_request_id(batch_id: str, item: BatchItem, attempt: int = 0) -> str:
 
 QUEUE_RUNNING_PROBLEM = "https://scadbuddy.dev/problems/batch-queue-running"
 QUEUE_UNKNOWN_PROBLEM = "https://scadbuddy.dev/problems/batch-queue-unknown"
+QUEUE_STARTING_PROBLEM = "https://scadbuddy.dev/problems/batch-queue-starting"
+QUEUE_STARTING = (
+    "Queue all is starting on this batch print, or its start was not answered and may"
+    " still begin, so the batch is kept. Try again in a few minutes."
+)
 
 
 @router.delete("/{batch_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Drop a batch print")
@@ -549,31 +583,37 @@ async def delete_batch(batch_id: BatchIdPath, batches: PrintBatchesDep, runs: Pr
     with a file still being checked is kept, 409: it is what follows that file's run, so
     a new batch does not send it again (#3798). One whose Queue all runs is kept too,
     409, and so is one whose Queue all Temporal cannot describe: the workflow would find
-    the batch gone and send none of its remaining files (#9573). The check holds the
-    batch's row, so a Queue all sent meanwhile starts only after the delete, and then
-    finds no batch (#9737)."""
-
-    async def unless_queueing() -> None:
-        state = await queue_state(runs.client, batch_id)
-        if state is True:
-            raise ApiError(
-                status.HTTP_409_CONFLICT,
-                "Queue all is still sending this batch print's files, so the batch is"
-                " kept. Delete it once Queue all has ended.",
-                type_=QUEUE_RUNNING_PROBLEM,
-            )
-        if state is None:
-            raise ApiError(
-                status.HTTP_409_CONFLICT,
-                "ScadBuddy's background service did not answer, so it cannot tell whether"
-                " Queue all is still sending this batch print's files. The batch is kept;"
-                " try again later.",
-                type_=QUEUE_UNKNOWN_PROBLEM,
-            )
-
-    deleted = await batches.delete(batch_id, unless=unless_queueing)
+    the batch gone and send none of its remaining files (#9573). So is one Queue all
+    claimed after the delete read the batch, or whose Queue all start was not answered
+    within `QUEUE_UNSURE`, as Temporal may still take it (#9737, #9754)."""
+    claim = await batches.queue_claim(batch_id)
+    if claim is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "There is no such batch print.")
+    if claim.unsure:
+        raise ApiError(status.HTTP_409_CONFLICT, QUEUE_STARTING, type_=QUEUE_STARTING_PROBLEM)
+    # Read with no pool connection held (#9754): the delete below goes ahead only while
+    # no Queue all has claimed the batch since `claim` was read.
+    state = await queue_state(runs.client, batch_id)
+    if state is True:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "Queue all is still sending this batch print's files, so the batch is"
+            " kept. Delete it once Queue all has ended.",
+            type_=QUEUE_RUNNING_PROBLEM,
+        )
+    if state is None:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "ScadBuddy's background service did not answer, so it cannot tell whether"
+            " Queue all is still sending this batch print's files. The batch is kept;"
+            " try again later.",
+            type_=QUEUE_UNKNOWN_PROBLEM,
+        )
+    deleted = await batches.delete(batch_id, claims=claim.claims)
     if deleted == "missing":
         raise ApiError(status.HTTP_404_NOT_FOUND, "There is no such batch print.")
+    if deleted == "starting":
+        raise ApiError(status.HTTP_409_CONFLICT, QUEUE_STARTING, type_=QUEUE_STARTING_PROBLEM)
     if deleted == "pending":
         raise ApiError(
             status.HTTP_409_CONFLICT,

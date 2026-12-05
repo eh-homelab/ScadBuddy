@@ -2354,11 +2354,14 @@ export function PrintPicker({
           ? firstEmpty.message
           : filamentError
             ? 'ScadBuddy could not read the filament inventory.'
-            : runRefuses
-              ? (check.verdict?.errors?.[0] ?? null)
-              : quoting && unpriced
-                ? 'Choose a price-book filament for each slot.'
-                : null
+            : itemPrint && itemSeed !== null && !seedDone
+              ? // #9762 — an item's Print waits for the quote's setup (`run-item-print`).
+                "Loading the accepted quote's setup…"
+              : runRefuses
+                ? (check.verdict?.errors?.[0] ?? null)
+                : quoting && unpriced
+                  ? 'Choose a price-book filament for each slot.'
+                  : null
   /**
    * #9476 — what holds Quote and an item's Print as it holds Print: no plate, the
    * inventory unread, a refusal the check found, a 422 for these choices.

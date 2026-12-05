@@ -138,6 +138,31 @@ describe('OrdersPage (#4249)', () => {
     expect(await screen.findByTestId(`order-row-${ORDER_ACCEPTED}`)).toBeInTheDocument()
   })
 
+  it('keeps old=1 with Show all and drops it with Clear filters (#9779)', async () => {
+    const { user, unmount } = renderPage(
+      <>
+        <OrdersPage />
+        <Location />
+      </>,
+      { route: '/orders?status=draft&old=1' },
+    )
+    await screen.findByRole('table', { name: 'Orders' })
+    await user.click(screen.getByRole('button', { name: 'Show all' }))
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/orders\?old=1$/))
+    unmount()
+
+    const again = renderPage(
+      <>
+        <OrdersPage />
+        <Location />
+      </>,
+      { route: '/orders?status=draft&old=1' },
+    )
+    await screen.findByRole('table', { name: 'Orders' })
+    await again.user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/orders$/))
+  })
+
   it('shows the earlier query in the box after Back from a picked value (#9487)', async () => {
     const { user } = renderPage(
       <>

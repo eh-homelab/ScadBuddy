@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -218,30 +217,41 @@ class PrintBatchStore:
             pending=sorted(row["id"] for row in deleted if row["pending"]),
         )
 
-    async def delete(
-        self, batch_id: str, *, unless: Callable[[], Coroutine[Any, Any, None]] | None = None
-    ) -> Deleted:
+    async def delete(self, batch_id: str, *, claims: int) -> Deleted:
         """``pending`` refuses it: a file still being checked is followed by the batch,
-        and a new one would send it again (#3798).
+        and a new one would send it again (#3798). ``starting`` refuses it too: Queue all
+        claimed the batch since the caller read ``claims`` (``queue_claim``), or a start
+        it claimed may still land (#9737, #9754).
 
         The batch's row is locked ``FOR UPDATE`` first, so a file's write
-        (``_lock_batch``) waits for the delete and then finds the batch gone. ``unless``
-        runs under that lock, before the delete, and an error it raises keeps the
-        batch: no ``while_kept`` action can start between its check and the delete
-        (#9737)."""
-        loop = asyncio.get_running_loop()
-        return await asyncio.to_thread(self._delete, batch_id, unless, loop)
+        (``_lock_batch``) and a claim (``claim_queue``) wait for the delete and then find
+        the batch gone. No Temporal call is made under that lock."""
+        return await asyncio.to_thread(self._delete, batch_id, claims)
 
-    async def while_kept(
-        self, batch_id: str, action: Callable[[], Coroutine[Any, Any, None]]
-    ) -> bool:
-        """Runs ``action`` while the batch's row is held, so a ``delete`` waits for it to
-        end and its ``unless`` sees what the action did (#9737). False, and ``action`` not
-        run, when the batch is gone. An error ``action`` raises is raised. The hold is
-        ``FOR KEY SHARE``: the files' writes, which lock the row ``FOR NO KEY UPDATE``,
-        do not wait for it."""
-        loop = asyncio.get_running_loop()
-        return await asyncio.to_thread(self._while_kept, batch_id, action, loop)
+    async def queue_claim(self, batch_id: str) -> QueueClaim | None:
+        """The batch's Queue all claims as a delete reads them before it asks Temporal,
+        or ``None`` when the batch is gone."""
+        return await asyncio.to_thread(self._queue_claim, batch_id)
+
+    async def claim_queue(self, batch_id: str, unsure_for: timedelta) -> int | None:
+        """Claims the batch for a Queue all start, committed before Temporal is called:
+        a delete that read the claims before this write refuses (``starting``), and the
+        batch stays unsure until every claim made within ``unsure_for`` of the newest one
+        is answered (``settle_queue``), or until ``unsure_for`` after the newest claim:
+        Temporal may still take a start it did not answer (#9754). The claim's number, for
+        ``settle_queue``; ``None`` when the batch is gone, and then nothing may start."""
+        return await asyncio.to_thread(self._claim_queue, batch_id, unsure_for)
+
+    async def settle_queue(self, batch_id: str, claim: int) -> None:
+        """The start of claim ``claim`` was answered. The batch is unsure no longer once
+        no other claim is unanswered: an earlier start that timed out keeps it unsure
+        (#9754 review)."""
+        await asyncio.to_thread(self._settle_queue, batch_id, claim)
+
+    async def chosen_at(self, batch_id: str, position: int) -> datetime | None:
+        """When the file's step choices were last saved (#9762), or ``None`` for a file
+        chosen before the time was kept, or one that is gone."""
+        return await asyncio.to_thread(self._chosen_at, batch_id, position)
 
     def _create(self, files: list[NewBatchFile]) -> PrintBatch:
         batch_id = uuid.uuid4().hex
@@ -314,7 +324,7 @@ class PrintBatchStore:
             request = _request_json(choice.request)
             changed = conn.execute(
                 "UPDATE print_batch_items SET request = %s, remember = %s, skipped = %s,"
-                " removed = %s, summary = %s, problems = %s,"
+                " removed = %s, summary = %s, problems = %s, chosen_at = now(),"
                 # A refusal of other choices than these says so (#3798), and one edited
                 # back to the choices it refused does not (#3932 review).
                 " outcome = CASE WHEN outcome->>'status' = 'refused'"
@@ -404,35 +414,61 @@ class PrintBatchStore:
                 == 1
             )
 
-    def _while_kept(
-        self,
-        batch_id: str,
-        action: Callable[[], Coroutine[Any, Any, None]],
-        loop: asyncio.AbstractEventLoop,
-    ) -> bool:
-        with self._pool.connection() as conn, conn.transaction():
-            held = conn.execute(
-                "SELECT 1 FROM print_batches WHERE id = %s FOR KEY SHARE", (batch_id,)
+    def _queue_claim(self, batch_id: str) -> QueueClaim | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT queue_claims, queue_unsure_until > now() AS unsure"
+                " FROM print_batches WHERE id = %s",
+                (batch_id,),
             ).fetchone()
-            if held is None:
-                return False
-            asyncio.run_coroutine_threadsafe(action(), loop).result()
-        return True
+        if row is None:
+            return None
+        return QueueClaim(claims=row["queue_claims"], unsure=bool(row["unsure"]))
 
-    def _delete(
-        self,
-        batch_id: str,
-        unless: Callable[[], Coroutine[Any, Any, None]] | None,
-        loop: asyncio.AbstractEventLoop,
-    ) -> Deleted:
+    def _claim_queue(self, batch_id: str, unsure_for: timedelta) -> int | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                # Each claim's window ends before the newest one's, so the unanswered
+                # claims of a window that has passed are dropped.
+                "UPDATE print_batches SET queue_claims = queue_claims + 1,"
+                " queue_unanswered = CASE WHEN queue_unsure_until > now()"
+                " THEN queue_unanswered ELSE '{}'::bigint[] END || (queue_claims + 1),"
+                " queue_unsure_until = now() + %s WHERE id = %s RETURNING queue_claims",
+                (unsure_for, batch_id),
+            ).fetchone()
+        return None if row is None else int(row["queue_claims"])
+
+    def _settle_queue(self, batch_id: str, claim: int) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                "UPDATE print_batches"
+                " SET queue_unanswered = array_remove(queue_unanswered, %(claim)s::bigint),"
+                " queue_unsure_until = CASE"
+                " WHEN cardinality(array_remove(queue_unanswered, %(claim)s::bigint)) = 0"
+                " THEN NULL ELSE queue_unsure_until END"
+                " WHERE id = %(batch)s",
+                {"claim": claim, "batch": batch_id},
+            )
+
+    def _chosen_at(self, batch_id: str, position: int) -> datetime | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT chosen_at FROM print_batch_items WHERE batch_id = %s AND position = %s",
+                (batch_id, position),
+            ).fetchone()
+        return None if row is None else row["chosen_at"]
+
+    def _delete(self, batch_id: str, claims: int) -> Deleted:
         with self._pool.connection() as conn, conn.transaction():
             locked = conn.execute(
-                "SELECT 1 FROM print_batches WHERE id = %s FOR UPDATE", (batch_id,)
+                "SELECT queue_claims = %s AND NOT COALESCE(queue_unsure_until > now(), false)"
+                " AS settled FROM print_batches WHERE id = %s FOR UPDATE",
+                (claims, batch_id),
             ).fetchone()
             if locked is None:
                 return "missing"
-            if unless is not None:
-                asyncio.run_coroutine_threadsafe(unless(), loop).result()
+            if not locked["settled"]:
+                return "starting"
             found = conn.execute(
                 # Every part reads the statement's one snapshot: `kept` sees the batch as
                 # it was before the DELETE, so it is true whenever the batch existed.
@@ -462,7 +498,19 @@ def _lock_batch(conn: Connection[DictRow], batch_id: str) -> bool:
     )
 
 
-Deleted = Literal["deleted", "pending", "missing"]
+Deleted = Literal["deleted", "pending", "starting", "missing"]
+
+
+@dataclass(frozen=True)
+class QueueClaim:
+    """A batch's Queue all claims, read before a delete asks Temporal (#9754)."""
+
+    #: How many times Queue all has claimed the batch: the delete goes ahead only while
+    #: it is unchanged.
+    claims: int
+    #: A claimed start was not answered, and Temporal may still take it, whatever a
+    #: later claim's start answered.
+    unsure: bool
 
 
 @dataclass(frozen=True)
