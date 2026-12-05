@@ -761,6 +761,10 @@ async function confirmRow(row: Stored, zeroCost: S['ZeroCostValue'][]): Promise<
 // to its confirm task (`invoiceImportAnswered`), each with the run's handle (`ImportRun`): this
 // module imports nothing from `flows.ts`, which imports it. The mock reads no PDF: it asks to
 // confirm the draft as it stands, and on a yes confirms it as the flow's one `invoice_confirm` does.
+// #8778: with the input `receive` it scans no box. On a draft it asks the same confirm task and
+// ends with the receive fields over the spools the confirm made: the first spool to label, a tag
+// on each of the others, and one tag with no spool (`MOCK_TRAY`). On a confirmed invoice that owes
+// units it asks one summary task, and a yes receives every owed unit (no stock is made).
 
 /** A run of the flow, as `flows.ts` hands it over: its inputs, and a write of it. */
 export type ImportRun = {
@@ -769,14 +773,29 @@ export type ImportRun = {
   change: (fields: Pick<S['Run'], 'status'> & Partial<Pick<S['Run'], 'waiting_on' | 'result' | 'result_value'>>) => void
 }
 
+/** A receive run's own fields (`invoice_import_flow.py` `result` with `received`). */
+type ReceiveFields = {
+  bound?: { spool_id: string; tray_uuid: string }[]
+  unbound?: { tray_uuid: string; spool_id: string | null; reason: string }[]
+  label_spool_ids?: string[]
+  owed?: { position: number; owed_units: string }[] | null
+  scan?: { matched: number; expected: number } | null
+  counted?: { matched: number; expected: number } | null
+}
+
+/** The tray UUID of the mock's tag that no spool takes. */
+export const MOCK_TRAY = 'A1B2C3D4E5F60718293A4B5C6D7E8F90'
+
 /**
  * A run's end as the API keeps it: the script's value as `result_value` (Ruling T8-1), and the
- * harness's text of it (`result: ` and its Python `repr`), which the run page shows.
+ * harness's text of it (`result: ` and its Python `repr`), which the run page shows. A receive
+ * run's value (`receive` set) has its fields too; the text leaves them out.
  */
 function importResult(
   invoiceId: string,
   outcome: string,
   fields: { reason?: string; existing_invoice_id?: string; run_id?: string; session_id?: string } = {},
+  receive: ReceiveFields | null = null,
 ): Pick<S['Run'], 'result' | 'result_value'> {
   const value = {
     outcome,
@@ -786,6 +805,7 @@ function importResult(
     run_id: fields.run_id ?? null,
     session_id: fields.session_id ?? null,
     lines: [],
+    ...(receive ? { bound: [], unbound: [], label_spool_ids: [], owed: [], scan: null, counted: null, ...receive } : {}),
   }
   const text = (one: string | null) => (one === null ? 'None' : `'${one.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`)
   const result =
@@ -800,47 +820,86 @@ const IMPORT_CONFIRM = {
   additionalProperties: false,
 }
 
-/** The run's start: the invoice's checks, its claim, then its confirm task. */
+/** Each line's units still owed, as the flow's `owed_list`. */
+const owedList = (row: Stored) =>
+  row.lines.filter((line) => cmpDecimals(line.owed_units, '0') > 0).map((line) => ({ position: line.position, owed_units: line.owed_units }))
+
+/** The whole owed units of the invoice, as the flow's `counted` over a scan that read each of them. */
+const owedCount = (row: Stored) => row.lines.reduce((sum, line) => sum + Math.floor(Number(line.owed_units)), 0)
+
+/** The run's start: the invoice's checks, its claim, then its confirm task (in owed mode, its summary task). */
 export function invoiceImportStarted(run: ImportRun): void {
   const invoiceId = String(run.inputs?.['invoice_id'] ?? '')
+  const receive = run.inputs?.['receive'] === true
   const row = invoiceOf(invoiceId)
   const end = (outcome: string, fields?: Parameters<typeof importResult>[2]) =>
-    run.change({ status: 'succeeded', waiting_on: [], ...importResult(invoiceId, outcome, fields) })
+    run.change({ status: 'succeeded', waiting_on: [], ...importResult(invoiceId, outcome, fields, receive ? {} : null) })
+  const ask = (title: string, context: string) => {
+    const task = addTask({ id: newId(), run_id: run.id, title, schema: IMPORT_CONFIRM, context: [{ text: context }] })
+    run.change({
+      status: 'waiting',
+      waiting_on: [{ call_id: task.id, kind: 'answer', fn: 'prompt', prompt: title, since: now(), proposed: false, hops: [] }],
+    })
+  }
   if (!row) return run.change({ status: 'failed', result: `Script error (no invoice ${invoiceId})` })
-  if (row.status === 'confirmed') return end('confirmed')
-  if (row.file?.media_type.toLowerCase() !== 'application/pdf') return end('assistant', { reason: 'not_a_pdf' })
+  if (row.status === 'confirmed') {
+    if (!receive || owedList(row).length === 0) return end('confirmed')
+    // Owed mode takes no claim (plan step 9).
+    return ask(`Receive the owed units of invoice ${row.number ?? row.id}`, `${owedCount(row)} owed units read. Yes receives them.`)
+  }
+  // Receive mode keeps a draft's lines and reads no PDF (Ruling 17).
+  if (!(receive && row.lines.length > 0) && row.file?.media_type.toLowerCase() !== 'application/pdf') return end('assistant', { reason: 'not_a_pdf' })
   const held = row.import_run_id
   if (held && isSessionLive(held)) return end('import_running', { session_id: held })
   if (held && state.importRuns.has(held)) return end('import_running', { run_id: held })
   row.import_run_id = run.id
   row.updated_at = now()
   state.importRuns.add(run.id)
-  const title = `Confirm invoice ${row.number ?? row.id}`
-  const task = addTask({
-    id: newId(),
-    run_id: run.id,
-    title,
-    schema: IMPORT_CONFIRM,
-    context: [{ text: `${row.lines.length} line${row.lines.length === 1 ? '' : 's'}, ${row.total} ${row.currency}. Confirm receives the stock.` }],
-  })
-  run.change({
-    status: 'waiting',
-    waiting_on: [{ call_id: task.id, kind: 'answer', fn: 'prompt', prompt: title, since: now(), proposed: false, hops: [] }],
-  })
+  ask(`Confirm invoice ${row.number ?? row.id}`, `${row.lines.length} line${row.lines.length === 1 ? '' : 's'}, ${row.total} ${row.currency}. Confirm receives the stock.`)
 }
 
-/** The confirm task's answer: no leaves the draft; yes confirms it once, and a refusal leaves the draft with its code. */
+/** A draft receive's fields over the spools its confirm made: the first to label, a tag on each other, and one tag with no spool. */
+function receivedDraft(row: Stored): ReceiveFields {
+  const spools = row.lines.flatMap((line) => line.spools.map((one) => one.spool_id))
+  const bound = spools.slice(1).map((spool, at) => ({ spool_id: spool, tray_uuid: `${String(at + 1).padStart(2, '0')}${MOCK_TRAY.slice(2)}` }))
+  return {
+    bound,
+    unbound: [{ tray_uuid: MOCK_TRAY, spool_id: null, reason: 'no_spool' }],
+    label_spool_ids: spools.slice(0, 1),
+    owed: owedList(row),
+    scan: { matched: bound.length + 1, expected: spools.length },
+  }
+}
+
+/**
+ * The confirm task's answer: no leaves the draft; yes confirms it once, and a refusal leaves the
+ * draft with its code. In owed mode (a confirmed invoice the run did not claim) a yes receives
+ * every owed unit and ends `received`; a no ends `confirmed` with `not_confirmed`.
+ */
 export async function invoiceImportAnswered(run: ImportRun, answer: Record<string, unknown> | null): Promise<void> {
   const invoiceId = String(run.inputs?.['invoice_id'] ?? '')
+  const receive = run.inputs?.['receive'] === true
   const row = invoiceOf(invoiceId)
-  const end = (outcome: string, reason?: string) => {
+  const end = (outcome: string, reason?: string, fields: ReceiveFields = {}) => {
     state.importRuns.delete(run.id)
-    run.change({ status: 'succeeded', waiting_on: [], ...importResult(invoiceId, outcome, reason === undefined ? {} : { reason }) })
+    run.change({ status: 'succeeded', waiting_on: [], ...importResult(invoiceId, outcome, reason === undefined ? {} : { reason }, receive ? fields : null) })
+  }
+  if (receive && row?.status === 'confirmed' && !state.importRuns.has(run.id)) {
+    const counted = { matched: owedCount(row), expected: owedCount(row) }
+    if (answer?.['confirm'] !== true) return end('confirmed', 'not_confirmed', { owed: owedList(row), counted })
+    for (const line of row.lines) {
+      if (cmpDecimals(line.owed_units, '0') <= 0) continue
+      line.received_units = plain(addDecimals(receivedOf(line), line.owed_units))
+      line.owed_units = '0'
+      line.updated_at = now()
+    }
+    row.updated_at = now()
+    return end('received', undefined, { owed: [], counted })
   }
   if (!row || answer?.['confirm'] !== true) return end('left_as_draft')
   if (row.status === 'confirmed') return end('confirmed')
   const done = await confirmRow(row, [])
-  if (!(done instanceof Response)) return end('confirmed')
+  if (!(done instanceof Response)) return end('confirmed', undefined, receive ? receivedDraft(row) : {})
   const refusal = (await done.json()) as { code?: string; detail?: string }
   end('left_as_draft', `${refusal.code ?? 'refused'}: ${refusal.detail ?? ''}`)
 }

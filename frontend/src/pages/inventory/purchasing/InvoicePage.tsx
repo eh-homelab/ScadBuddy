@@ -504,9 +504,10 @@ export function InvoicePage() {
           </h1>
           <Badge variant={draft ? 'outline' : 'secondary'}>{draft ? 'Draft' : 'Confirmed'}</Badge>
         </div>
+        {/* Outside the draft's buttons, so a receive run's end stays on screen once its confirm lands. */}
+        <InvoiceFlowImport key={invoice.id} invoice={invoice} onChanged={reload} unsaved={draft && (dirty || headerSaves > 0)} />
         {draft && (
           <>
-            <InvoiceFlowImport key={invoice.id} invoice={invoice} onChanged={reload} unsaved={dirty || headerSaves > 0} />
             <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setAsking('delete')}>
               Delete draft
             </Button>

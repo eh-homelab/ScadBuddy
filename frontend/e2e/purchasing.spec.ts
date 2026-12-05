@@ -219,6 +219,39 @@ test('Import runs the invoice-import flow, and its confirm task confirms the inv
   await expect(page.getByRole('table', { name: 'Invoice lines' })).toContainText('Jade White PLA')
 })
 
+// #8778 — "Receive by RFID" runs the same flow with the input `receive` (mocked: no box is
+// scanned; the confirm task confirms the draft, and the run ends with a tag on the second spool,
+// the first spool to label, and one tag with no spool). Its end stays on the confirmed invoice.
+test('Receive by RFID confirms the invoice, and its end says the tags bound and links the labels', async ({ page }) => {
+  await addSupplierAndProduct(page, JADE)
+  await startDraft(page)
+  await page.getByRole('button', { name: 'Add line' }).click()
+  await typeLine(page, 1, { description: 'Jade White PLA', sku: 'ACME-JADE', packs: '2', unitPrice: '20.00' })
+  await expect(page.getByRole('combobox', { name: 'Item, line 1' })).toContainText('Jade White')
+  await header(page, { number: 'AC-3002', subtotal: '40.00', shipping: '0', tax: '0', total: '40.00' })
+  await expect(page.getByRole('status').filter({ hasText: 'Reconciles with the lines' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Receive by RFID' }).click()
+  await expect(page.getByText('Receive by RFID waits for you')).toBeVisible()
+  await expect(page.getByRole('list', { name: "The import's questions" })).toContainText('Confirm invoice AC-3002')
+  await expect(page.getByRole('button', { name: 'Import', exact: true })).toHaveCount(0)
+
+  // In-app: a reload would reset the msw worker's data.
+  await page.getByRole('link', { name: 'Open the run' }).click()
+  await expect(page).toHaveURL(/\/workflows\/runs\/run-new-\d+$/)
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0)
+  await page.goBack()
+
+  await expect(page).toHaveURL(/\/inventory\/invoices\/[0-9a-f-]+$/)
+  await expect(page.getByText('Confirmed', { exact: true }).first()).toBeVisible()
+  const note = page.getByRole('status', { name: 'What Receive by RFID did' })
+  await expect(note).toContainText('1 tag is on its new spool.')
+  await expect(note.getByRole('list', { name: 'Tags not on a spool' })).toContainText('its line made no spool for it')
+  await expect(note.getByRole('link', { name: 'Print labels' })).toHaveAttribute('href', /^\/filament\/labels\?ids=[0-9a-f-]+$/)
+  await expect(page.getByRole('button', { name: 'Receive by RFID' })).toHaveCount(0)
+})
+
 test('a total that does not add up cannot be confirmed', async ({ page }) => {
   await addSupplierAndProduct(page, JADE)
   await startDraft(page)
