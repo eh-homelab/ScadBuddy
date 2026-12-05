@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
+import { Link } from 'react-router'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from '../api/client'
 import type { AmsUnitView } from '../api/types'
@@ -179,7 +180,12 @@ it('scrolls to the hotend usage once it draws, and again as the cards above it g
   expect(scrolled.every((one) => one === 'hotend-usage:drawn')).toBe(true)
 })
 
-it('stops scrolling to the hotend usage once the person scrolls away', async () => {
+it.each([
+  ['scrolls', () => new WheelEvent('wheel', { deltaY: 400 })],
+  ['touches', () => new Event('touchmove')],
+  ['presses a key', () => new KeyboardEvent('keydown', { key: 'ArrowDown' })],
+  ['clicks', () => new Event('pointerdown')],
+])('stops scrolling to the hotend usage once the person %s (#9778)', async (_, moveAway) => {
   const scrolled: string[] = []
   Element.prototype.scrollIntoView = function (this: Element) {
     scrolled.push(this.id)
@@ -200,12 +206,63 @@ it('stops scrolling to the hotend usage once the person scrolls away', async () 
 
   await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
   await waitFor(() => expect(scrolled).toContain('hotend-usage'))
-  window.dispatchEvent(new WheelEvent('wheel', { deltaY: 400 }))
+  window.dispatchEvent(moveAway())
   const before = scrolled.length
 
   release()
   await swatches(await card('Garage'))
   expect(scrolled).toHaveLength(before)
+})
+
+it('scrolls again when the person follows a link to the same printer after scrolling away (#9778)', async () => {
+  const scrolled: string[] = []
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.id)
+  }
+  setLanLinked(H2C)
+  setLanLinked(GARAGE)
+  const target = `printer-${GARAGE}`
+  const { user } = renderPage(
+    <>
+      <Link to={{ hash: target }}>Garage slots</Link>
+      <PrintersPage />
+    </>,
+    { route: `/printers#${target}` },
+  )
+
+  await swatches(await card('Garage'))
+  await waitFor(() => expect(scrolled).toEqual([target, target]))
+  window.dispatchEvent(new WheelEvent('wheel', { deltaY: 400 }))
+
+  await user.click(screen.getByRole('link', { name: 'Garage slots' }))
+  await waitFor(() => expect(scrolled.length).toBeGreaterThan(2))
+  expect(new Set(scrolled)).toEqual(new Set([target]))
+})
+
+it('scrolls again to the hotend usage when the person follows its link a second time (#9778)', async () => {
+  const scrolled: string[] = []
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this.id)
+  }
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  renderPage(
+    <>
+      <Link to={{ hash: 'hotend-usage' }}>Hotend usage</Link>
+      <PrintersPage />
+    </>,
+    { route: '/printers#hotend-usage' },
+  )
+
+  await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
+  await swatches(await card(H2C_NAME))
+  await waitFor(() => expect(scrolled).toContain('hotend-usage'))
+  window.dispatchEvent(new WheelEvent('wheel', { deltaY: 400 }))
+  const before = scrolled.length
+
+  screen.getByRole('link', { name: 'Hotend usage' }).click()
+  await waitFor(() => expect(scrolled.length).toBeGreaterThan(before))
+  expect(new Set(scrolled)).toEqual(new Set(['hotend-usage']))
 })
 
 it('shows no hotend usage heading at any point when no printer has a rack', async () => {

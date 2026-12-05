@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+import trimesh
 from pydantic import ValidationError
 
+from scadbuddy.api.jobs import ViewOverBudgetError, draw_view
 from scadbuddy.core.settings import Settings, check_value
+from scadbuddy.render.glb import write_glb
 from scadbuddy.render.read_budget import (
     CEILINGS,
     NO_LIMIT,
@@ -14,6 +19,7 @@ from scadbuddy.render.read_budget import (
     budget_of,
     env_name,
 )
+from scadbuddy.render.split import ColourPart
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
 
 
@@ -81,6 +87,20 @@ def test_triangles_default_to_no_limit_with_no_ceiling() -> None:
     assert ReadBudgetOverride(max_triangles=10**12).max_triangles == 10**12
     assert check_value("read_max_triangles", 0) == 0
     assert "0 is no limit" in ReadBudget(max_triangles=5).refusal("max_triangles")
+
+
+def test_a_refusal_names_the_file_it_read(tmp_path: Path) -> None:
+    """#9657: a 3MF by default, else the subject given: a job view reads a preview GLB."""
+    budget = ReadBudget(max_triangles=11, max_objects=5)
+    assert budget.refusal("max_triangles").startswith("the 3MF expands to more than 11")
+    assert budget.refusal("max_objects", subject="the file").startswith("the file places")
+
+    glb = tmp_path / "preview.glb"
+    write_glb([ColourPart(1, "Color 1", "#FF0000", trimesh.creation.box())], glb)
+    with pytest.raises(ViewOverBudgetError) as refused:
+        draw_view(glb, "iso", 64, None, budget)
+
+    assert str(refused.value).startswith("the preview has 12 triangles, past the max_triangles")
 
 
 def test_the_defaults_sit_under_their_ceilings() -> None:

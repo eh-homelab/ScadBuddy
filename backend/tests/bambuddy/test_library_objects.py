@@ -293,7 +293,7 @@ async def test_a_library_stl_past_the_triangle_budget_is_refused_before_it_is_lo
         await read_library_objects(
             bambuddy, 91, blobs=blobs, cache=cache, budget=ReadBudget(max_triangles=11)
         )
-    assert "is an STL of 12 triangles" in refused.value.reason
+    assert refused.value.reason.startswith("the STL has 12 triangles, past the max_triangles")
     assert "max_triangles read budget" in refused.value.reason
     assert f"(the file is {len(stl):,} bytes)" in refused.value.reason
 

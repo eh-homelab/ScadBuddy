@@ -38,25 +38,28 @@ const HOTEND_USAGE = 'hotend-usage'
  * strip's "Slots" link) scrolls that printer's card into view once the card is drawn, and again
  * once its slots are read. `#hotend-usage` scrolls to the hotend usage once it draws, and again
  * as each card's slots are read, as the cards above it grow then. Once the person scrolls, clicks
- * or presses a key, the page scrolls no more for that address. A swatch opens the slot's dialog
- * (`SlotDialog`). Below the cards, each rack hotend's use (`HotendUsagePanel`), read from
+ * or presses a key, the page scrolls no more until the next navigation, one to the same address
+ * included. A swatch opens the slot's dialog (`SlotDialog`). Below the cards, each rack hotend's use (`HotendUsagePanel`), read from
  * Bambuddy's printers; with no Bambuddy, or no rack, the section does not show.
  */
 export function PrintersPage() {
   const { cards, error } = usePrintersNow()
   const targets = useAsync(() => api.getBambuddyTargets().catch(() => null), [])
-  const { hash } = useLocation()
+  const { hash, key } = useLocation()
   const target = hashTarget(hash)
   /** The target already scrolled to once its card was drawn, and once its slots were read. */
   const drawnFor = useRef<string | null>(null)
   const settledFor = useRef<string | null>(null)
   /** Whether the hotend usage has drawn, so a card that grows after it scrolls to it again. */
   const hotendDrawn = useRef(false)
-  /** Whether the person has scrolled, clicked or pressed a key since the address named its target. */
+  /** Whether the person has scrolled, clicked or pressed a key since the last navigation. */
   const moved = useRef(false)
+  // Each navigation (`key`) starts over, so a second link to the same target scrolls again.
   useEffect(() => {
     moved.current = false
-  }, [target])
+    drawnFor.current = null
+    settledFor.current = null
+  }, [target, key])
   useEffect(() => {
     const move = () => {
       moved.current = true
@@ -72,11 +75,11 @@ export function PrintersPage() {
     document.getElementById(id)?.scrollIntoView?.({ block: 'start' })
   }, [])
   useEffect(() => {
-    if (target === null || target === HOTEND_USAGE || drawnFor.current === target || cards === null) return
-    if (!document.getElementById(target)) return
+    if (target === null || drawnFor.current === target) return
+    if (target === HOTEND_USAGE ? !hotendDrawn.current : cards === null || !document.getElementById(target)) return
     drawnFor.current = target
     scrollTo(target)
-  }, [target, cards, scrollTo])
+  }, [target, key, cards, scrollTo])
   // The card grows when its slots come in, so the page scrolls to it again then.
   const settled = useCallback(
     (printerId: string) => {
@@ -92,7 +95,9 @@ export function PrintersPage() {
   )
   const hotendShown = useCallback(() => {
     hotendDrawn.current = true
-    if (target === HOTEND_USAGE) scrollTo(HOTEND_USAGE)
+    if (target !== HOTEND_USAGE) return
+    drawnFor.current = HOTEND_USAGE
+    scrollTo(HOTEND_USAGE)
   }, [target, scrollTo])
   /** The slot a swatch opened, and each card's newest view, which the open dialog follows. */
   const [opened, setOpened] = useState<SlotTarget | null>(null)
