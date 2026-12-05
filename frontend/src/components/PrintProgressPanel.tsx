@@ -48,10 +48,40 @@ function queuedCount(progress: PrintProgress): number {
   ).length
 }
 
+/**
+ * A print started over the LAN (#9857): it has no slice job and no queue entry, so it
+ * is told from its prints' stages. A print still to start is `queued`, whether it waits
+ * in the run's own sequence or in Bambuddy's queue after a virtual-printer hand-over;
+ * one with no report since its start is `unknown`.
+ */
+function lanHeadline(progress: PrintProgress): string {
+  const ended = progress.settled || progress.stage === 'failed' || progress.stage === 'cancelled'
+  if (progress.copies <= 1) {
+    if (ended) return `Print — ${progress.stage}`
+    if (progress.stage === 'running') return 'Printing'
+    if (progress.stage === 'queued') return 'Queued'
+    return 'Starting on the printer…'
+  }
+  if (ended) return `${progress.copies} prints — ${progress.stage}`
+  const stages = (progress.copies_detail ?? []).map((copy) => copy.stage)
+  const counted = (stage: string) => stages.filter((each) => each === stage).length
+  const parts = [`${progress.copies_completed} of ${progress.copies} prints done`]
+  for (const [stage, said] of [
+    ['running', 'printing'],
+    ['unknown', 'starting'],
+    ['queued', 'queued'],
+  ] as const) {
+    const count = counted(stage)
+    if (count > 0) parts.push(`${count} ${said}`)
+  }
+  return parts.join(', ')
+}
+
 function headline(progress: PrintProgress): string {
   // #1049 — the run failed before it queued anything: there is no slice or queue entry,
   // only its reason, in `error_message`.
   if (progress.route === 'run') return 'Print failed before it was queued'
+  if (progress.route === 'lan') return lanHeadline(progress)
   // The slice-and-queue route has no run: the queue item is the whole print, and until
   // a plate has sliced it does not exist yet. An all-plates print is still slicing until
   // one of its plates has an entry (#295).
