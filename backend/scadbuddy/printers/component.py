@@ -177,7 +177,7 @@ async def _run(printers: Printers) -> AsyncIterator[None]:
         merges.bind(asyncio.get_running_loop())
     # Beside the start, so a slow flows repository delays nothing.
     registering: asyncio.Task[bool] | None = None
-    if printers.flows is not None:
+    if printers.flows is not None and printers.core.settings.plate_clear_flow:
         registering = asyncio.create_task(
             ensure_builtin(printers.flows, plate_clear_flow()),
             name="register built-in plate-clear flow",

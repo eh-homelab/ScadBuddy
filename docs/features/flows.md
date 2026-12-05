@@ -49,7 +49,8 @@ with another script adds a new version. After a person edits the flow, no build 
   ([Import with the flow](inventory.md#import-with-the-flow)). With the input `receive` it
   receives a delivery by its Bambu tags
   ([Receive by RFID](inventory.md#receive-by-rfid), #8778).
-- `plate-clear` (`backend/scadbuddy/printers/plate_clear_flow.py`, #9889). It asks a person to
+- `plate-clear` (`backend/scadbuddy/printers/plate_clear_flow.py`, #9889), switched by
+  `SCADBUDDY_PLATE_CLEAR_FLOW`. It asks a person to
   clear a printer's plate ([Blocked prints](#blocked-prints-9889)).
 
 **The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
