@@ -324,13 +324,27 @@ func TestABadSyncIsRefused(t *testing.T) {
 	if got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{bad}, "complete": true, "read_after": a.fence()}); got.status != 422 {
 		t.Fatalf("%d", got.status)
 	}
-	// #9810: a NUL escape in the schema, which the json column would store, as Python refuses it.
-	for _, schema := range []string{`{"type":"object","title":"a\u0000b"}`, `{"type":"object","properties":{"a\u0000":{}}}`} {
-		bad["input_hash"] = approval["input_hash"]
-		bad["schema"] = json.RawMessage(schema)
+	// #9810, #9922: what Python's TaskOpen refuses as unstorable, sent as escapes that
+	// encoding/json would read as U+FFFD or keep as NUL.
+	for _, c := range []struct{ field, raw string }{
+		{"schema", `{"type":"object","title":"a\u0000b"}`},
+		{"schema", `{"type":"object","properties":{"a\u0000":{}}}`},
+		{"schema", `{"type":"object","title":"\ud800"}`},
+		{"schema", `{"type":"object","properties":{"\udc00":{}}}`},
+		{"schema", `{"type":"object","default":1e400}`},
+		{"title", `"a\ud800"`},
+		{"title", `"a\u0000"`},
+		{"context", `[{"text":"\udfff"}]`},
+		{"assignee", `"b\ud800"`},
+	} {
+		bad = map[string]any{}
+		for k, v := range approval {
+			bad[k] = v
+		}
+		bad[c.field] = json.RawMessage(c.raw)
 		got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{bad}, "complete": true, "read_after": a.fence()})
 		if got.status != 422 {
-			t.Fatalf("%s: %d", schema, got.status)
+			t.Fatalf("%s %s: %d", c.field, c.raw, got.status)
 		}
 	}
 	if got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}}); got.status != 422 {
@@ -341,16 +355,19 @@ func TestABadSyncIsRefused(t *testing.T) {
 	}
 }
 
-func TestHoldsNULReadsTheDecodedText(t *testing.T) {
-	for text, want := range map[string]bool{
-		`{"a":"x\u0000"}`:        true,
-		`{"a\u0000":1}`:          true,
-		`{"a":[{"b":"\u0000"}]}`: true,
-		`{"a":"\\u0000"}`:        false,
-		`{"a":"x"}`:              false,
-	} {
-		if got := holdsNUL(text); got != want {
-			t.Errorf("%s: %v", text, got)
-		}
+func TestASurrogatePairIsStored(t *testing.T) {
+	a := newAPI(t)
+	task := map[string]any{}
+	for k, v := range approval {
+		task[k] = v
+	}
+	task["schema"] = json.RawMessage(`{"type":"object","title":"😀"}`)
+	task["title"] = json.RawMessage(`"😀"`)
+	got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{task}, "complete": true, "read_after": a.fence()})
+	if got.status != 200 || len(got.body["opened"].([]any)) != 1 {
+		t.Fatalf("%d %v", got.status, got.body)
+	}
+	if a.one(`SELECT title FROM tasks WHERE id = $1`, TaskID(approval["request_id"].(string))) != "\U0001f600" {
+		t.Fatal("the pair was not stored as its character")
 	}
 }
