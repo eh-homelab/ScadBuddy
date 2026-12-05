@@ -782,7 +782,7 @@ def test_a_slice_with_an_attachment_id_quotes_its_asset(bambuddy: TestClient) ->
     commit = bambuddy.get(f"/api/v1/models/{SLUG}").json()["version"]
     attachment_id = _attached(bambuddy, HEART_SVG, "heart.svg")
     _slice(shop, commit=commit, inputs={"params": {"label": attachment_id}})
-    asset = _upload(bambuddy, HEART_SVG)
+    asset = _upload(bambuddy, HEART_SVG, slug=SLUG)
     revision = shop.get_item()["revisions"][-1]
     assert revision["reference"]["inputs"]["params"]["label"] == asset["id"]
 
