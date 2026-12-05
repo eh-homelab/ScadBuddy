@@ -4,8 +4,8 @@ Postgres. `tests/api/test_flow_prompt.py` answers a prompt through its route."""
 import asyncio
 import dataclasses
 import uuid
-from datetime import timedelta
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
 import pytest
 from temporal_agent_harness.harness.agent_client import AgentClient, CallbackResultError
@@ -16,6 +16,9 @@ from temporalio.exceptions import ApplicationError
 from temporalio.service import RPCError
 from temporalio.testing import ActivityEnvironment
 
+from scadbuddy.bambuddy.print_run import PrintRunResult
+from scadbuddy.bambuddy.runs import PrintRunStore
+from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.core import input_schema
 from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.crud.tasks import RemoteTasks
@@ -23,7 +26,9 @@ from scadbuddy.crud.wire import PATTERN_TIMEOUT
 from scadbuddy.flows.models import HOST_FN, TERMINAL, Run
 from scadbuddy.flows.sweep import sweep_flow_runs
 from scadbuddy.flows.typecheck import check_script
+from scadbuddy.printers.lan_models import Block
 from scadbuddy.render.projection import JobProjection
+from scadbuddy.tasks.block_end import end_block_tasks, sweep_block_tasks
 from scadbuddy.tasks.models import Task, TaskOpen
 from scadbuddy.tasks.store import RunBehindError, RunEndedError, RunNotFoundError, TaskStore
 from scadbuddy.workflows import projects_worker as projects_worker_module
@@ -808,3 +813,165 @@ def test_every_callback_tool_has_its_host_function() -> None:
     assert {t.__name__ for t in _INNER} <= set(HOST_FN)
     offered = {t.__name__ for t in FLOW_TOOLS} - {t.__name__ for t in _INNER}
     assert set(HOST_FN.values()) <= offered
+
+
+# -- a prompt tied to a print block (#9889) --------------------------------------------
+
+
+def _print_block(n: int, *, how: str | None = None) -> Block:
+    return Block(
+        block_id=f"pr-1:{n}",
+        reason="plate_clear",
+        detail="Clear the plate.",
+        waiting=1,
+        since=datetime(2026, 12, 5, 9, tzinfo=UTC),
+        ended_at=datetime(2026, 12, 5, 10, tzinfo=UTC) if how else None,
+        how=cast(Any, how),
+    )
+
+
+async def _with_blocks(flows: Flows, *blocks: Block) -> PrintRunStore:
+    """The print run `pr-1`, its result holding ``blocks``."""
+    runs = PrintRunStore(flows.store._pool)
+    if await runs.get("pr-1") is None:
+        await runs.insert_accepted(
+            "pr-1",
+            subject=PrintSubject.output("a" * 32),
+            key="k",
+            slug="demo",
+            workflow_id="print-k",
+            workflow_run_id="w",
+            retention=None,
+        )
+        await runs.succeed("pr-1", "demo", PrintRunResult(library_file_id=1, copies=1))
+    result = PrintRunResult(library_file_id=1, copies=1, path="native", blocks=[*blocks])
+    await runs.update_result("pr-1", "demo", result)
+    return runs
+
+
+def _caught(call: str) -> str:
+    return script(
+        "try:",
+        f"    await {call}",
+        "    return 'answered'",
+        "except Exception as e:",
+        "    return str(e)",
+    )
+
+
+@temporal
+@postgres
+@pytest.mark.parametrize(
+    "call",
+    [
+        f"prompt('Clear?', {EMAIL!r}, block='pr-1:1', notify=True)",
+        "wait_for_human('Clear?', block='pr-1:1', notify=True)",
+    ],
+    ids=["prompt", "wait"],
+)
+async def test_a_block_bound_prompt_ends_when_its_block_ends(flows: Flows, call: str) -> None:
+    await _with_blocks(flows, _print_block(1))
+    run_id = await flows.start(_caught(call))
+    run = await parked(flows, run_id)
+    call_id = run.waiting_on[0].call_id
+    task = await task_of(flows, call_id)
+    assert (task.block_id, task.notify, task.state) == ("pr-1:1", True, "open")
+    runs = await _with_blocks(flows, _print_block(1, how="answered"))
+    block = await runs.block("pr-1", "pr-1:1")
+    assert await end_block_tasks(flows.client, tasks_of(flows), "pr-1:1", block) == 1
+    done = await flows.finished(run_id)
+    assert done.status == "succeeded"
+    assert done.result == "result: 'BlockEnded: the print block pr-1:1 has ended'", done.result
+    task = await task_of(flows, call_id)
+    assert (task.state, task.ended_reason) == ("ended", "The plate was said clear")
+    assert "flow_task_close" not in await activities(flows, run_id)
+    # Heard again (another replica, the sweep): nothing is marked, and nothing fails.
+    assert await end_block_tasks(flows.client, tasks_of(flows), "pr-1:1", block) == 0
+    assert (await task_of(flows, call_id)).state == "ended"
+
+
+@temporal
+@postgres
+async def test_a_prompt_without_a_block_stays_open_after_it_ends(flows: Flows) -> None:
+    await _with_blocks(flows, _print_block(1))
+    run_id = await flows.start(_caught(f"prompt('Where to?', {EMAIL!r})"))
+    run = await parked(flows, run_id)
+    call_id = run.waiting_on[0].call_id
+    runs = await _with_blocks(flows, _print_block(1, how="stopped"))
+    block = await runs.block("pr-1", "pr-1:1")
+    assert await end_block_tasks(flows.client, tasks_of(flows), "pr-1:1", block) == 0
+    task = await task_of(flows, call_id)
+    assert (task.state, task.block_id, task.notify) == ("open", None, False)
+    await give(flows, run, call_id, JANE)
+    assert (await flows.finished(run_id)).result == "result: 'answered'"
+
+
+@temporal
+@postgres
+@pytest.mark.parametrize("block", ["pr-1:1", "pr-1:9", "gone:1"], ids=["ended", "none", "no-run"])
+async def test_a_prompt_for_an_ended_block_raises_at_once_and_opens_no_task(
+    flows: Flows, block: str
+) -> None:
+    await _with_blocks(flows, _print_block(1, how="stopped"))
+    run_id = await flows.start(_caught(f"prompt('Clear?', {EMAIL!r}, block={block!r})"))
+    done = await flows.finished(run_id)
+    assert done.result == f"result: 'BlockEnded: the print block {block} has ended'", done.result
+    assert done.steps == []
+    assert await run_tasks(flows, run_id) == []
+
+
+@temporal
+@postgres
+async def test_the_sweep_ends_a_task_whose_block_ended_unheard(flows: Flows) -> None:
+    """A `print.unblocked` sent while the API was down; a block still open is left."""
+    await _with_blocks(flows, _print_block(1), _print_block(2))
+    ended_id = await flows.start(_caught(f"prompt('A?', {EMAIL!r}, block='pr-1:1')"))
+    open_id = await flows.start(_caught(f"prompt('B?', {EMAIL!r}, block='pr-1:2')"))
+    ended_call = (await parked(flows, ended_id)).waiting_on[0].call_id
+    open_run = await parked(flows, open_id)
+    runs = await _with_blocks(flows, _print_block(1, how="stopped"), _print_block(2))
+    assert await sweep_block_tasks(flows.client, tasks_of(flows), runs) == 1
+    done = await flows.finished(ended_id)
+    assert done.result == "result: 'BlockEnded: the print block pr-1:1 has ended'"
+    ended = await task_of(flows, ended_call)
+    assert (ended.state, ended.ended_reason) == ("ended", "The print was stopped")
+    assert (await task_of(flows, open_run.waiting_on[0].call_id)).state == "open"
+    assert await sweep_block_tasks(flows.client, tasks_of(flows), runs) == 0
+    await give(flows, open_run, open_run.waiting_on[0].call_id, JANE)
+    assert (await flows.finished(open_id)).result == "result: 'answered'"
+
+
+@temporal
+@postgres
+async def test_an_answer_before_the_block_ends_stands(flows: Flows) -> None:
+    await _with_blocks(flows, _print_block(1))
+    run_id = await flows.start(_caught(f"prompt('Clear?', {EMAIL!r}, block='pr-1:1')"))
+    run = await parked(flows, run_id)
+    call_id = run.waiting_on[0].call_id
+    await give(flows, run, call_id, JANE)
+    assert (await flows.finished(run_id)).result == "result: 'answered'"
+    runs = await _with_blocks(flows, _print_block(1, how="answered"))
+    block = await runs.block("pr-1", "pr-1:1")
+    assert await end_block_tasks(flows.client, tasks_of(flows), "pr-1:1", block) == 0
+    assert (await task_of(flows, call_id)).state == "answered"
+
+
+@temporal
+@postgres
+async def test_a_block_id_of_another_shape_is_refused(flows: Flows) -> None:
+    call = f"prompt('q', {EMAIL!r}, block='no colon')"
+    run_id = await flows.start(
+        script("try:", f"    await {call}", "except ValueError as e:", "    return str(e)")
+    )
+    done = await flows.finished(run_id)
+    assert done.status == "succeeded" and "block_id" in (done.result or ""), done.result
+    assert await run_tasks(flows, run_id) == []
+
+
+async def test_the_type_check_refuses_a_notify_that_is_no_boolean() -> None:
+    assert await check_script(script(f"await prompt('q', {EMAIL!r}, notify='yes')"))
+    assert await check_script(script("await wait_for_human('q', block=7)"))
+    assert (
+        await check_script(script(f"await prompt('q', {EMAIL!r}, block='pr-1:1', notify=True)"))
+        == []
+    )

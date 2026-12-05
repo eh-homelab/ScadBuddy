@@ -56,7 +56,7 @@ func init() {
 	kinds([]Field{str("name")}, "flow.changed", "plugin_packages.changed")
 	// A task of an entry the assistant parked on a person has no run (#9275).
 	kinds([]Field{str("task_id"), {Name: "run_id", Type: "str", Required: true, Nullable: true},
-		choice("state", "open", "answered", "cancelled", "expired"), optStr("place")}, "task.changed")
+		choice("state", "open", "answered", "cancelled", "expired", "ended"), optStr("place")}, "task.changed")
 	kinds([]Field{choice("slicer", "bambuddy", "native"), integer("job_id")},
 		"preview_slice.progress", "preview_slice.settled")
 	kinds([]Field{str("activity_id"), optStr("principal")}, "activity.changed")

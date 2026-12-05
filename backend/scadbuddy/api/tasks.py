@@ -137,12 +137,17 @@ def list_tasks(
         Query(max_length=MAX_CODE_CHARS, description="A scanned code, in any case, such as `l-7`."),
     ] = None,
     assignee: Annotated[Literal["me"] | None, Query()] = None,
+    notify: Annotated[
+        bool | None,
+        Query(description="Only the notices (`true`) or only the other tasks (`false`)."),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_TASKS)] = 100,
 ) -> TaskList:
     """The tasks in ``state``, at ``place`` when it is given, oldest first. Without their
     answers: ``GET /tasks/{id}`` has one task's own. With ``code``, the open tasks that
     expect that code or its kind (422 for text that is no code). With ``assignee=me``,
-    the tasks for the signed-in person. The assistant's entries (#9275) are a person's
+    the tasks for the signed-in person. With ``notify=true``, the notices only: the tasks a
+    flow opened with `notify` (#9889). The assistant's entries (#9275) are a person's
     only: an agent or a token gets the flows' tasks alone."""
     parsed = None
     if code is not None:
@@ -158,6 +163,7 @@ def list_tasks(
             assignee=browser_principal()[:MAX_BY_CHARS] if assignee == "me" else None,
             limit=limit,
             flows_only=not _a_person(caller),
+            notify=notify,
         )
     )
 

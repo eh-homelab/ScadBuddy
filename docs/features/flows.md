@@ -63,7 +63,7 @@ grant a run inherits, are not covered by this check: #9866.
 
 A script asks with a host function (`backend/scadbuddy/workflows/flow_tools.py`):
 
-| | `wait_for_human(question, timeout_s=None, people_only=False)` | `prompt(title, schema, context=None, place=None, ui=None, timeout_s=None, people_only=False, assignee=None)` |
+| | `wait_for_human(question, timeout_s=None, people_only=False, block=None, notify=False)` | `prompt(title, schema, context=None, place=None, ui=None, timeout_s=None, people_only=False, assignee=None, block=None, notify=False)` |
 |---|---|---|
 | The question | a text, the task's title | a title and a form |
 | The answer | `{answer}`, a text | a dict by field name |
@@ -95,6 +95,16 @@ years (`OPEN_WAIT`): a longer `timeout_s` is ten years. The callbacks declare th
 years to the harness, which ends a call with no `timeout_s` then. The script does not get
 `TimeoutError` for that. It gets the harness's `CallbackToolError`, which a script sees as a
 plain `Exception`, and the prompt's task is `cancelled`.
+
+**Tied to a print block (#9889).** With `block` (a `print.blocked` trigger's `block_id`,
+`<print run id>:<n>`), the task names the block. When the block ends, the API marks the task
+`ended`, with `ended_reason` "The plate was said clear" (a `plate_clear` block someone
+answered), "The print was stopped" or "The print is no longer blocked", and the call raises
+`BlockEnded`, which a script sees as `Exception("BlockEnded: ...")`
+(`backend/scadbuddy/tasks/block_end.py`). A block that has ended, or whose run is gone,
+raises `BlockEnded` at once and opens no task. An answer that reached the run first stands.
+With `notify=True` the task is a notice: `GET /api/v1/tasks?notify=true&state=open` lists the
+open ones. Both are behind `PROMPT_BLOCK_PATCH`, a patch id per call.
 
 **Old runs keep their timer.** A `wait_for_human` that a run called before this change
 replays with the old callback, its default of an hour and its range of 10 to 86400 seconds

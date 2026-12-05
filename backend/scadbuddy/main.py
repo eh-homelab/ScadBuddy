@@ -225,6 +225,8 @@ from scadbuddy.store.geometry import GeometryIndex
 from scadbuddy.store.index import STAGE_LOCK_SLOTS, BlobIndex, StageLocks
 from scadbuddy.store.local import LocalContentBackend
 from scadbuddy.store.migrate import migrate_activity
+from scadbuddy.tasks.block_end import listen_for_block_ends
+from scadbuddy.tasks.component import TASKS
 from scadbuddy.worker import (
     MAKE_CURRENT_BACKOFF,
     MAKE_CURRENT_ERROR_AFTER,
@@ -2605,16 +2607,22 @@ def _flow_triggers(
 ) -> tuple[list[Callable[..., Any]], Callable[[], Coroutine[Any, Any, None]]]:
     """Flow triggers (#2484) on the library worker: their fires run here, beside the data
     volume; their Schedules are put right now and every `RECONCILE_INTERVAL`; their events
-    are heard by every replica. The fire activities, and what stops the rest."""
+    are heard by every replica, as is each print block's end (`tasks/block_end.py`). The
+    fire activities, and what stops the rest."""
     triggers = state.components.get(FLOW_TRIGGERS)
     schedules = asyncio.create_task(
         reconcile_trigger_schedules(client, queue, triggers.store, stop)
     )
     unlisten = listen_for_triggers(state.events, client, queue, triggers.store)
+    # #9889: a task tied to a print block ends with the block, heard by every replica.
+    unlisten_blocks = listen_for_block_ends(
+        state.events, client, state.components.get(TASKS).store, state.print_runs.store
+    )
 
     async def stop_all() -> None:
         schedules.cancel()
         await unlisten()
+        await unlisten_blocks()
 
     return TriggerFires(triggers.store, lambda: triggers.flows, client, queue).all(), stop_all
 

@@ -288,7 +288,8 @@ class TaskChanged(BaseEvent):
     task_id: str
     #: None for an entry the assistant parked on a person (#9275), which has no run.
     run_id: str | None
-    state: Literal["open", "answered", "cancelled", "expired"]
+    #: `ended`: the print block the task was tied to ended (#9889).
+    state: Literal["open", "answered", "cancelled", "expired", "ended"]
     place: str | None = None
 
 

@@ -16,6 +16,7 @@ from scadbuddy.crud.client import CrudClient, CrudRefusedError, CrudUnavailableE
 from scadbuddy.crud.guard import PREFIX
 from scadbuddy.tasks.models import Task, TaskOpen
 from scadbuddy.tasks.store import (
+    BlockEndedError,
     RunBehindError,
     RunEndedError,
     RunNotFoundError,
@@ -27,6 +28,7 @@ BASE = f"/api/v1{PREFIX}/projects/tasks"
 RUN_NOT_FOUND = "run-not-found"
 RUN_ENDED = "run-ended"
 RUN_BEHIND = "run-behind"
+BLOCK_ENDED = "block-ended"
 TASK_NOT_FOUND = "task-not-found"
 NOT_OPEN = "task-not-open"
 
@@ -50,7 +52,8 @@ class RemoteTasks:
     ) -> Task:
         """`TaskStore.open`: the same id again returns the stored row. Raises
         `RunNotFoundError` for an unknown run and `RunEndedError` for one that ended, or
-        whose execution ``workflow_run_id`` a Reset replaced."""
+        whose execution ``workflow_run_id`` a Reset replaced, and `BlockEndedError` for a
+        print block that ended."""
         body = task.model_dump(mode="json", by_alias=True) | {
             "widgets": widgets,
             "workflow_run_id": workflow_run_id,
@@ -63,6 +66,8 @@ class RemoteTasks:
                 raise RunNotFoundError(task.run_id) from error
             if error.status == 409 and reason == RUN_ENDED:
                 raise RunEndedError(task.run_id) from error
+            if error.status == 409 and reason == BLOCK_ENDED:
+                raise BlockEndedError(task.block_id) from error
             raise
         return Task.model_validate(response.json())
 

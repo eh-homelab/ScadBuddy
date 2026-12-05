@@ -1781,7 +1781,8 @@
           "open",
           "answered",
           "cancelled",
-          "expired"
+          "expired",
+          "ended"
         ],
         "required": true
       },

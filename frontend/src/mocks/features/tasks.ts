@@ -204,6 +204,7 @@ export const handlers = [
     const query = new URL(request.url).searchParams
     const state = query.get('state') ?? 'open'
     const place = query.get('place')
+    const notify = query.get('notify')
     const code = query.get('code')
     const resolved = code ? resolveCodeText(code) : null
     if (code && !resolved) return problem(422, 'That is not a code.')
@@ -219,7 +220,13 @@ export const handlers = [
         )
       })
     const found = tasks
-      .filter((task) => task.state === state && (!place || task.place === place) && (!code || (task.state === 'open' && waits(task))))
+      .filter(
+        (task) =>
+          task.state === state &&
+          (!place || task.place === place) &&
+          (notify === null || (task.notify ?? false) === (notify === 'true')) &&
+          (!code || (task.state === 'open' && waits(task))),
+      )
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
       .map(({ answer: _answer, answered_by: _by, ...question }) => question)
     return HttpResponse.json({ tasks: found })

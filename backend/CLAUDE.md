@@ -396,7 +396,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `expects_entries`; no I/O, a workflow imports it), `answer_check.py` (the scan, photo, file
   and library file fields of an answer, which need the database), `store.py`
   (`TaskStore`, the table `tasks`), `component.py` (`TASKS`, `TasksDep`). Routes
-  `api/tasks.py`: `GET /tasks` (`TaskQuestion`s, by `state`, `place`, `code` and `assignee=me`; a task keeps its
+  `api/tasks.py`: `GET /tasks` (`TaskQuestion`s, by `state`, `place`, `code`, `assignee=me` and `notify`; a task keeps its
   scan fields' `expects` and its `assignee`), `GET /tasks/{id}` and `POST /tasks/{id}/answer`
   (a person, or an agent that `flow_answerers` or the run's grant admits, `api/flows.py` `answerer` and `admit`;
   the answer sealed into the operation). The projects
@@ -411,6 +411,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   it for the agent, and `api/tasks.py` `_answer_pending` keeps a person's answer on it
   (`TaskStore.answer_pending`) for the agent's respond path; `docs/features/flows.md`, "The
   assistant's entries".
+  A task may name a print block (`block_id`, #9889) and be a notice (`notify`), behind
+  `flow_tools.PROMPT_BLOCK_PATCH`. `tasks/block_end.py` ends it as `ended` (with
+  `ended_reason`) when the block ends: the API hears `print.unblocked` beside the trigger
+  listener (`main._flow_triggers`), marks the task, then resolves its call with
+  `BLOCK_ENDED_ERROR`, which `prompt` raises as `BlockEnded`; the listener's start sweeps the
+  ends it missed. `TaskStore.open` refuses a block that has ended (`BlockEndedError`), reading
+  the print run's row `FOR SHARE`.
 - `backend/scadbuddy/agent_data/` — the agent's settings, Claude credentials and payload data
   keys behind the CRUD service (#5299 step 4, D5; #5342), for `api/crud_agent_secrets.py`
   (class `crud.agent`, areas `settings`, `credentials`, `payload-keys`): `credentials.py` is

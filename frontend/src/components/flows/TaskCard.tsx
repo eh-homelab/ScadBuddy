@@ -13,12 +13,15 @@ const STATE_TEXT: Record<Exclude<TaskQuestion['state'], 'open'>, string> = {
   answered: 'Answered',
   expired: 'Timed out',
   cancelled: 'Cancelled',
+  // #9889: the print block it was tied to ended; `ended_reason` says how.
+  ended: 'Ended',
 }
 
-function closedText({ state, updated_at }: TaskQuestion, closed: Closed | null): string | null {
+function closedText({ state, updated_at, ended_reason }: TaskQuestion, closed: Closed | null): string | null {
   // An open row newer than the one closed here was opened again.
   const by = closed && !(state === 'open' && Date.parse(updated_at) > Date.parse(closed.at)) ? closed.by : null
   if (by === 'elsewhere' && (state === 'open' || state === 'answered')) return ELSEWHERE
+  if (state === 'ended') return ended_reason ?? STATE_TEXT.ended
   if (state !== 'open') return STATE_TEXT[state]
   return by && STATE_TEXT.answered
 }
