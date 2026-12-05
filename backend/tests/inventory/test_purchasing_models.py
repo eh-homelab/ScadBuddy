@@ -47,6 +47,15 @@ def test_owed_units_round_trips_from_go() -> None:
     assert model.model_dump(mode="json", by_alias=True) == recorded
 
 
+def test_an_answer_stored_before_owed_units_reads_them_as_zero() -> None:
+    # An Idempotency-Key answer stored before #8778 has no `owed_units`; `forward` validates it.
+    recorded = json.loads((ANSWERS / "InvoiceLinesReplace.json").read_text(encoding="utf-8"))
+    for line in recorded["lines"]:
+        line.pop("owed_units", None)
+    model = InventoryInvoice.model_validate(recorded)
+    assert [line.owed_units for line in model.lines] == [Decimal(0)] * len(model.lines)
+
+
 def test_a_receive_of_owed_units_takes_units_above_zero() -> None:
     assert ReceiveOwedInput.model_validate({"units": "2"}).units == Decimal(2)
     for units in ("0", "-1", "0.0000001"):

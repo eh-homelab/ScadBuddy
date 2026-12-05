@@ -10,12 +10,12 @@ export interface ReceiveScanStarted {
   scan_id: string
   call_id: string
   mode: 'draft' | 'owed'
-  expected: unknown
+  expected: number
 }
 
 export interface ReceiveScanHolder {
   spool_id: string
-  item_id: string
+  item_id: string | null
   costed: boolean
   archived: boolean
   received: boolean

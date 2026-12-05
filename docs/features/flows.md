@@ -56,7 +56,7 @@ newer `invoice-import`. `backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS` l
 that a grant may name only for a version the build wrote (`backend/tests/test_builtin_grant_tools.py` checks it): `invoice_confirm` and its alias
 `filament_invoice_confirm`, and `invoice_receive_owed` (#8778). The API refuses such a grant, at a start and at an approval, for a
 version another author wrote. The page starts the run only on a version whose `created_by` is
-the build's, and hides "Import" when the newest version is not. A grant on a trigger, and a
+the build's, and hides "Import" and "Receive by RFID" when the newest version is not. A grant on a trigger, and a
 grant a run inherits, are not covered by this check: #9866.
 
 ## Questions to a person

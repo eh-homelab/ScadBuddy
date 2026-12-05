@@ -164,7 +164,7 @@ One migration creates them.
 - The 30-day hard cap.
 - 10 minutes for a pairing code.
 - A 30 s heartbeat.
-- At most 2 minutes for a call's deadline.
+- At most 2 minutes for a call's deadline; a stream `nfc.read`, at most 30 minutes (`devices.StreamMaxTimeout`, #8778).
 - A device belongs to the person who paired it, and its calls act as that person.
 - Device-token routes check the token in every auth mode, and person routes follow the global mode.
 - A person's own click approves an outward call made from a page. The assistant and flows need a pending action.

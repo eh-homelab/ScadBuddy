@@ -362,7 +362,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   receives a delivery by RFID, #8778: `SOURCE` is the script, `SCRIPT = stored_script(SOURCE)` is
   what the flow registers (the same lines less docstrings and comment-only lines, to stay under
   `flows/typecheck.py` `MAX_SCRIPT_BYTES`), and its pure functions run in Monty in
-  `tests/flows/test_invoice_import_flow_sandbox.py`; `docs/features/inventory.md` "Receive by RFID"
+  `tests/flows/test_invoice_import_flow_sandbox.py`; `SCRIPT` must stay under
+  `MAX_SCRIPT_BYTES`, and that file's `test_the_stored_script_drops_only_docstrings_and_comments`
+  checks it; it had little room left on 2026-12-05 (`len(SCRIPT.encode())` against the cap), so
+  a change that adds to the flow may need to strip more or move code out of the script; `docs/features/inventory.md` "Receive by RFID"
   says what it does), `agent_reads.py` (the
   agent's questions about the flow tables, read only, for `api/crud_agent.py` area `flows`,
   #5299 D7: the queries the agent ran over SQL, of which the agent's tests keep a copy,

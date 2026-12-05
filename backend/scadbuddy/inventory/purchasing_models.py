@@ -166,7 +166,7 @@ class InventoryInvoiceLine(BaseModel):
     offer_id: UUID | None
     pack_size: Decimal
     received_units: Decimal | None
-    owed_units: Decimal
+    owed_units: Decimal = Decimal(0)
     #: The item the line proposes, made only at confirm: its ``kind``, and a filament
     #: one's ``spool_type`` or another's ``name``. As the line stored it.
     proposed_item: dict[str, Any] | None

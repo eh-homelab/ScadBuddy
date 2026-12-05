@@ -594,6 +594,8 @@ The design's rulings D1 to D12 hold. These add the plan's decisions.
 - Ruling T7-6: the mock's receive run scans no box: a draft's yes confirms it and ends with the first spool the confirm made to label, a tag on each other one, and one tag with no spool (`MOCK_TRAY`, `no_spool`); an owed run's yes moves every owed unit to received and makes no stock — cost if wrong: the mock only.
 - Ruling T7-7: core receive-scans `start` answers 409 `scan_held` (no `scan_id`) when the open scan's `run_id` differs from the caller's or either is null; `scan_open` with the id stays only for the same run's retried start; the flow ends with reason `scan_held`, which the page states — a server-side guard, so two runs can never share a scan, from any tab or flow version — cost if wrong: a person must wait for or stop the other run.
 - Ruling T7-8: a confirmed invoice's stored end (from `import_run_id`) shows with its run's date, and its owed and "Still to come" text shows only for an end this page saw live — the lines table is the truth for owed units — cost if wrong: none known.
+- **Ruling F-1** (final M4): no page action for owed units without a tag; a back-ordered part with no tag is received by the assistant tool `invoice_receive_owed` with the person's approval, and the docs say so — no feature beyond the plan — cost if wrong: such a part is received through chat, not a button.
+- **Ruling F-2** (final M8): the stored flow script's headroom (63,378 of 65,536 B) is recorded in `backend/CLAUDE.md` beside the flow; no change now — cost if wrong: the next flow change must strip more or move code.
 
 ## Blockers to check before the build
 

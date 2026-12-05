@@ -1641,8 +1641,10 @@ A call and its events go over the bus, as opaque events (Python has no model for
 7 days (`retention_seconds`). Core publishes `device.call_requested` `{call, device, method, args,
 deadline}` on the topic `device:<device id>` and `device.revoked` `{device}` on the same topic;
 each event a device posts as `device.<kind>` `{call, device, …data}`, and the end as
-`device.call_done` `{call, device, read_id, uid?, complete?}` or `device.call_failed` `{call,
-device, outcome, error}`, on the topics `device:<device id>` and `device:call:<call id>`. Each pod's
+`device.call_done` `{call, device, read_id, uid?, complete?}` (a stream call's: `{call, device,
+reads}`) or `device.call_failed` `{call, device, outcome, error}`, on the topics `device:<device
+id>` and `device:call:<call id>`. A stream call also publishes `device.tag_read` `{call, device,
+read_id, uid}` for each read, on the same topics. Each pod's
 listener hears every event, so a call reaches the device's socket on whichever pod holds it.
 
 A device holds the realtime socket (area `ws`) at a path of its own, `WS /api/v1/devices/ws`.
