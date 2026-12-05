@@ -1,5 +1,5 @@
 {
-  "description": "JSON texts and the first problem backend/scadbuddy/core/json_values.py `unstorable` finds in each (null: none), held to tools/go/core/internal/jsonv `Unstorable` (#9922). A text is a string, or a list of parts joined: a string, or {\"repeat\": s, \"times\": n}, s n times.",
+  "description": "JSON texts and the first problem backend/scadbuddy/core/json_values.py `unstorable` finds in each (null: none), held to tools/go/core/internal/jsonv `Unstorable` (#9922). A text is a string, or a list of parts joined: a string, or {\"repeat\": s, \"times\": n}, s n times. With \"loads_refuses\": true, Python's json.loads refuses the text itself (ValueError), so `unstorable` never reads it, and the problem is Go's.",
   "vectors": [
     {"name": "plain text", "json": "{\"title\":\"x\"}", "problem": null},
     {"name": "a NUL escape in a value", "json": "{\"title\":\"a\\u0000b\"}", "problem": "holds a character that cannot be stored"},
@@ -21,6 +21,7 @@
     {"name": "an integer of 4299 digits", "json": ["{\"default\":", {"repeat": "9", "times": 4299}, "}"], "problem": null},
     {"name": "an integer of 4300 digits", "json": ["{\"default\":1", {"repeat": "0", "times": 4299}, "}"], "problem": "is too large a number"},
     {"name": "a negative integer of 4300 digits", "json": ["{\"default\":-", {"repeat": "9", "times": 4300}, "}"], "problem": "is too large a number"},
+    {"name": "an integer of 4301 digits: json.loads refuses it for sys.int_info.default_max_str_digits, Go finds it too large", "json": ["{\"default\":1", {"repeat": "0", "times": 4300}, "}"], "problem": "is too large a number", "loads_refuses": true},
     {"name": "an integer of 4300 digits with a fraction is a float", "json": ["{\"default\":", {"repeat": "9", "times": 4300}, ".0}"], "problem": "is not a finite number"},
     {"name": "32 levels of nesting", "json": [{"repeat": "[", "times": 32}, {"repeat": "]", "times": 32}], "problem": null},
     {"name": "33 levels of nesting", "json": [{"repeat": "[", "times": 33}, {"repeat": "]", "times": 33}], "problem": "is nested too deeply"},
