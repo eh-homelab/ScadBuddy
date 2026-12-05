@@ -4,15 +4,19 @@ Temporal, is `tests/flows/test_prompt.py`."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
+from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from temporal_agent_harness.harness.agent_client import CallbackResultError
+from temporalio.service import RPCError, RPCStatusCode
 
+from scadbuddy.core.events import BusResync, Event, PrintUnblocked
 from scadbuddy.printers.lan_models import Block
 from scadbuddy.tasks import block_end
 from scadbuddy.tasks.block_end import (
@@ -166,6 +170,10 @@ class _Calls:
             raise answer
 
 
+def _lost() -> RPCError:
+    return RPCError("unavailable", RPCStatusCode.UNAVAILABLE, b"")
+
+
 @pytest.fixture
 def no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(block_end, "FIRST_WAIT_S", 0)
@@ -205,9 +213,7 @@ async def test_a_call_not_parked_yet_and_a_lost_answer_are_tried_again(
     store: TaskStore, monkeypatch: pytest.MonkeyPatch, no_wait: None
 ) -> None:
     store.open(_task("t1"))
-    calls = _Calls(
-        CallbackResultError("x", error_type="UnknownCallback"), ConnectionError("lost"), None
-    )
+    calls = _Calls(CallbackResultError("x", error_type="UnknownCallback"), _lost(), None)
     monkeypatch.setattr(block_end, "AgentClient", calls)
     block = _block(ended=True, how="stopped")
     assert await end_block_tasks(cast(Any, None), store, BLOCK, block) == 1
@@ -224,8 +230,74 @@ async def test_a_call_that_never_ends_is_left_for_the_sweep(
     store: TaskStore, monkeypatch: pytest.MonkeyPatch, no_wait: None
 ) -> None:
     store.open(_task("t1"))
-    calls = _Calls(*[ConnectionError("down")] * block_end.ATTEMPTS)
+    calls = _Calls(*[_lost() for _ in range(block_end.ATTEMPTS)])
     monkeypatch.setattr(block_end, "AgentClient", calls)
     assert await end_block_tasks(cast(Any, None), store, BLOCK, _block(ended=True)) == 1
     assert len(calls.sent) == block_end.ATTEMPTS
     assert store.blocks_to_end() == [BLOCK]
+
+
+async def test_only_a_failure_a_retry_can_pass_is_tried_again(no_wait: None) -> None:
+    tries: list[int] = []
+
+    async def lost() -> int:
+        tries.append(1)
+        if len(tries) < 3:
+            raise OperationalError("connection lost")
+        return 7
+
+    assert await block_end._retried("a read", lost) == 7
+    assert len(tries) == 3
+
+    async def broken() -> int:
+        tries.append(1)
+        raise ValueError("a bug")
+
+    tries.clear()
+    with pytest.raises(ValueError, match="a bug"):
+        await block_end._retried("a read", broken)
+    assert len(tries) == 1
+
+
+class _Bus:
+    """An event bus that hands each event to its one listener on the caller's thread."""
+
+    def add_listener(self, listener: Any) -> Any:
+        self.listener = listener
+        return lambda: None
+
+    def publish(self, event: Event) -> None:
+        self.listener(event)
+
+
+async def test_a_bus_resync_starts_a_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Events were lost while the bus was down: a block's end among them is swept."""
+    swept: list[str] = []
+    ended: list[str] = []
+
+    async def sweep(client: Any, store: Any, runs: Any) -> int:
+        swept.append("sweep")
+        return 0
+
+    class _Runs:
+        async def block(self, run_id: str, block_id: str) -> None:
+            return None
+
+    async def end(client: Any, store: Any, block_id: str, block: Any) -> int:
+        ended.append(block_id)
+        return 0
+
+    monkeypatch.setattr(block_end, "sweep_block_tasks", sweep)
+    monkeypatch.setattr(block_end, "end_block_tasks", end)
+    bus = _Bus()
+    remove = block_end.listen_for_block_ends(
+        cast(Any, bus), cast(Any, None), cast(Any, None), cast(Any, _Runs())
+    )
+    await asyncio.sleep(0)
+    assert swept == ["sweep"]  # the start's
+    bus.publish(BusResync())
+    bus.publish(PrintUnblocked(run_id="pr-1", block_id=BLOCK))
+    await asyncio.sleep(0)  # the loop takes what the listener handed it
+    await remove()
+    assert swept == ["sweep", "sweep"]
+    assert ended == [BLOCK]

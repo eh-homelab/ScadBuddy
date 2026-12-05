@@ -195,7 +195,7 @@ push list), TypeScript agent (tools, notify), React 19 frontend, Postgres.
 
 **Interfaces:**
 - Consumes: Task 3 `PrintUnblocked`, `PrintRunStore.block`.
-- Produces: `prompt(..., block: str | None = None, notify: bool = False)`; `BlockEnded` importable from the script API; task JSON gains `block_id`, `notify`, `ended_reason`; ended texts: `answered` "The plate was said clear from the Prints page" (for `plate_clear`), else "The print is no longer blocked"; `stopped` "The print was stopped".
+- Produces: `prompt(..., block: str | None = None, notify: bool = False)`; a script sees `BlockEnded` as an `Exception` whose message starts with `BlockEnded:` (`flow_tools.BLOCK_ENDED_PREFIX`; catch it with `except Exception as e:` and `str(e).startswith("BlockEnded")`), not as a name it can import; task JSON gains `block_id`, `notify`, `ended_reason`; ended texts: `answered` "The plate was said clear" (for `plate_clear`), else "The print is no longer blocked"; `stopped` "The print was stopped".
 
 - [ ] **Step 1: Write the failing tests** `test_a_block_bound_prompt_ends_when_its_block_ends`
   (task state `ended`, script sees `BlockEnded`), `test_a_prompt_without_a_block_stays_open_after_it_ends`,
@@ -270,7 +270,7 @@ push list), TypeScript agent (tools, notify), React 19 frontend, Postgres.
 - Test: `backend/tests/flows/test_builtin_flow_sandbox.py`, `backend/tests/flows/test_plate_clear_flow.py`
 
 **Interfaces:**
-- Consumes: Tasks 4–7: `trigger()` → `PrintBlocked`; `prompt(title=f"Clear the plate of {printer_name}", schema={"type":"object","properties":{"cleared":{"type":"boolean","title":"Plate is clear","x-sb-widget":"confirm"}}}, context=[{"camera":{"printer":printer,"start":"still"}},{"text":detail}], block=block_id, notify=True)`; on `cleared` → `tool("confirm_plate_clear", {"run_id": run_id, "block_id": block_id})`; `BlockEnded` → return.
+- Consumes: Tasks 4–7: `trigger()` → `PrintBlocked`; `prompt(title=f"Clear the plate of {printer_name}", schema={"type":"object","properties":{"cleared":{"type":"boolean","title":"Plate is clear","x-sb-widget":"confirm"}}}, context=[{"camera":{"printer":printer,"start":"still"}},{"text":detail}], block=block_id, notify=True)`; on `cleared` → `tool("confirm_plate_clear", {"run_id": run_id, "block_id": block_id})`; an `Exception` whose message starts with `BlockEnded:` (how a script sees `BlockEnded`) → return.
 
 - [ ] **Step 1: Write the failing tests** `test_the_plate_clear_flow_checks_in_the_sandbox` and
   `test_the_plate_clear_flow_confirms_only_its_block` (fired for `r:1`, answered → the

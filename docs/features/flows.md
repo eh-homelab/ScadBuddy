@@ -100,9 +100,19 @@ plain `Exception`, and the prompt's task is `cancelled`.
 `<print run id>:<n>`), the task names the block. When the block ends, the API marks the task
 `ended`, with `ended_reason` "The plate was said clear" (a `plate_clear` block someone
 answered), "The print was stopped" or "The print is no longer blocked", and the call raises
-`BlockEnded`, which a script sees as `Exception("BlockEnded: ...")`
-(`backend/scadbuddy/tasks/block_end.py`). A block that has ended, or whose run is gone,
-raises `BlockEnded` at once and opens no task. An answer that reached the run first stands.
+`BlockEnded` (`backend/scadbuddy/tasks/block_end.py`). A block that has ended, or whose run
+is gone, raises `BlockEnded` at once and opens no task. An answer that reached the run first
+stands. A script cannot import `BlockEnded`: it sees an `Exception` whose message starts with
+`BlockEnded:` (`flow_tools.BLOCK_ENDED_PREFIX`), and catches it so:
+
+```python
+try:
+    answer = await prompt("Clear the plate?", schema, block=block_id, notify=True)
+except Exception as e:
+    if str(e).startswith("BlockEnded"):
+        return "block ended"
+    raise
+```
 With `notify=True` the task is a notice: `GET /api/v1/tasks?notify=true&state=open` lists the
 open ones. Both are behind `PROMPT_BLOCK_PATCH`, a patch id per call.
 

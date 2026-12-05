@@ -278,6 +278,15 @@ ATTEMPT_MEDIA_PATCH = "housekeeping-import-attempt-media"
 #: ``storefront_warm_prices`` off it does nothing.
 WARM_LISTINGS_SWEEP = "housekeeping_warm_listings"
 WARM_LISTINGS_PATCH = "housekeeping-warm-listings"
+#: #9889: end the flow tasks tied to a print block that has ended, and resolve the calls
+#: an earlier end could not (`tasks.block_end.sweep_block_tasks`). The API ends them as it
+#: hears `print.unblocked` and sweeps at start and on `bus.resync`; this is the backstop
+#: for an end whose call stayed unresolved, and for a NOTIFY lost while every replica ran.
+#: Last, behind its own patch; on the prune Schedule too, since a task left open keeps a
+#: flow run waiting and a notice showing, so it runs within `PRUNE_INTERVAL` with the
+#: sweeps off as well. One indexed read when no task is tied to a block.
+BLOCK_TASKS_SWEEP = "housekeeping_end_block_tasks"
+BLOCK_TASKS_PATCH = "housekeeping-end-block-tasks"
 #: Today's order: settled jobs first (they hold blob refs), then what they freed.
 SWEEPS = (
     "housekeeping_prune_jobs",
@@ -315,6 +324,7 @@ SWEEPS = (
     RUN_HOLDS_SWEEP,
     ATTEMPT_MEDIA_SWEEP,
     WARM_LISTINGS_SWEEP,
+    BLOCK_TASKS_SWEEP,
 )
 #: Every `PRUNE_INTERVAL`, whatever the sweep interval: settled jobs and request claims,
 #: which would otherwise pile up for good with the sweeps off (review 3c M1); the files
@@ -346,7 +356,8 @@ SWEEPS = (
 #: interval; with ``print_auto_import`` off it calls nothing. And the LAN runs' holds an
 #: end left (#6122), behind `RUN_HOLDS_PATCH`. And the order attempts' missed media
 #: (#7234), behind `ATTEMPT_MEDIA_PATCH`: imported within the hour. And the published
-#: listings with no price (#7665), behind `WARM_LISTINGS_PATCH`.
+#: listings with no price (#7665), behind `WARM_LISTINGS_PATCH`. And the flow tasks of
+#: ended print blocks (#9889), behind `BLOCK_TASKS_PATCH`.
 PRUNE_SWEEPS = (
     SWEEPS[0],
     SWEEPS[4],
@@ -367,6 +378,7 @@ PRUNE_SWEEPS = (
     RUN_HOLDS_SWEEP,
     ATTEMPT_MEDIA_SWEEP,
     WARM_LISTINGS_SWEEP,
+    BLOCK_TASKS_SWEEP,
 )
 #: An asset sweep converges with the store over Bambuddy, at length.
 SWEEP_TIMEOUT = timedelta(minutes=30)
@@ -469,6 +481,9 @@ TEMPLATE_COPY_TIMEOUT = timedelta(minutes=15)
 #: Temporal read per listing with none and at most `prepare.WARM_SWEEP_BATCH` starts; the
 #: renders and slices run in each listing's own ``PrepareListing``, not here.
 WARM_LISTINGS_TIMEOUT = timedelta(minutes=5)
+#: A read of the blocks to end, then per block its record and its tasks, and per task a
+#: mark and an Update tried up to `block_end.ATTEMPTS` times (about 16 s of waits).
+BLOCK_TASKS_TIMEOUT = timedelta(minutes=5)
 #: What a run spends between its activities: workflow tasks, and a start on a busy worker.
 RUN_MARGIN = timedelta(minutes=3)
 
@@ -531,6 +546,8 @@ def sweep_timeout(sweep: str) -> timedelta:
         return TEMPLATE_COPY_TIMEOUT
     if sweep == WARM_LISTINGS_SWEEP:
         return WARM_LISTINGS_TIMEOUT
+    if sweep == BLOCK_TASKS_SWEEP:
+        return BLOCK_TASKS_TIMEOUT
     return SWEEP_TIMEOUT
 
 
@@ -609,6 +626,8 @@ class Housekeeping:
             if sweep == TEMPLATE_COPY_SWEEP and not workflow.patched(TEMPLATE_COPY_PATCH):
                 continue
             if sweep == WARM_LISTINGS_SWEEP and not workflow.patched(WARM_LISTINGS_PATCH):
+                continue
+            if sweep == BLOCK_TASKS_SWEEP and not workflow.patched(BLOCK_TASKS_PATCH):
                 continue
             try:
                 await workflow.execute_activity(

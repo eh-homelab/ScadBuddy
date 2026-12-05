@@ -415,8 +415,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `flow_tools.PROMPT_BLOCK_PATCH`. `tasks/block_end.py` ends it as `ended` (with
   `ended_reason`) when the block ends: the API hears `print.unblocked` beside the trigger
   listener (`main._flow_triggers`), marks the task, then resolves its call with
-  `BLOCK_ENDED_ERROR`, which `prompt` raises as `BlockEnded`; the listener's start sweeps the
-  ends it missed. `TaskStore.open` refuses a block that has ended (`BlockEndedError`), reading
+  `BLOCK_ENDED_ERROR`, which `prompt` raises as `BlockEnded` (a script sees an `Exception`
+  whose message starts with `flow_tools.BLOCK_ENDED_PREFIX`); the listener's start and each
+  `bus.resync` sweep the ends it missed, and so does the housekeeping sweep
+  `BLOCK_TASKS_SWEEP` on both Schedules, which also resolves a call an end could not. `TaskStore.open` refuses a block that has ended (`BlockEndedError`), reading
   the print run's row `FOR SHARE`.
 - `backend/scadbuddy/agent_data/` — the agent's settings, Claude credentials and payload data
   keys behind the CRUD service (#5299 step 4, D5; #5342), for `api/crud_agent_secrets.py`

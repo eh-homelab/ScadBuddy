@@ -11,7 +11,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from temporalio.service import RPCError, RPCStatusCode
@@ -410,6 +410,8 @@ async def test_a_failing_sweep_fails_its_activity(
     monkeypatch.setattr(main, "warm_unpriced", _broken_async)
     # #7317: the copy of the templates' files to rows.
     monkeypatch.setattr(main, "copy_templates", _broken(OSError("the volume is gone")))
+    # #9889: the flow tasks of ended print blocks.
+    monkeypatch.setattr(main, "sweep_block_tasks", _broken_async)
     monkeypatch.setattr(
         main, "ClaimStore", lambda root: SimpleNamespace(sweep=_broken(OSError("read-only")))
     )
@@ -464,14 +466,14 @@ async def test_a_failing_sweep_fails_its_activity(
         settings=SimpleNamespace(media_upload_max_bytes=1 << 20),
         uploads=None,
         history=SimpleNamespace(maintain=_broken(OSError("the volume is gone"))),
-        print_runs=SimpleNamespace(client=object(), task_queue="bambuddy"),
+        print_runs=SimpleNamespace(client=object(), task_queue="bambuddy", store=None),
     )
     activities = dict(zip(SWEEPS, main._housekeeping_activities(state), strict=True))  # type: ignore[arg-type]
     with (
         caplog.at_level(logging.ERROR, logger="scadbuddy.main"),
         pytest.raises((RuntimeError, OSError, ValueError)),
     ):
-        await ActivityEnvironment().run(activities[sweep])
+        await ActivityEnvironment(client=cast(Any, object())).run(activities[sweep])
     assert caplog.records, "the failure is logged too"
 
 
@@ -646,7 +648,14 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
     async def slow_floor() -> None:
         await asyncio.sleep(0.1)
 
-    state.print_runs = SimpleNamespace(client=None, task_queue="bambuddy")
+    state.print_runs = SimpleNamespace(client=None, task_queue="bambuddy", store=None)
+
+    # #9889: the flow tasks of ended print blocks, a read and an Update per task.
+    async def slow_block_tasks(*args: object) -> int:
+        await asyncio.sleep(0.1)
+        return 0
+
+    monkeypatch.setattr(main, "sweep_block_tasks", slow_block_tasks)
     state.settings_store = SimpleNamespace(load=StoredSettings)
     # #2718: the claims sweep's batch-print store, beside the library index.
     state.components = SimpleNamespace(
@@ -692,7 +701,7 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
     )
     activities = dict(zip(SWEEPS, main._housekeeping_activities(state), strict=True))  # type: ignore[arg-type]
     beats: list[object] = []
-    env = ActivityEnvironment()
+    env = ActivityEnvironment(client=cast(Any, object()))
     env.on_heartbeat = lambda *details: beats.append(details)
     await env.run(activities[sweep])
     assert len(beats) >= 3

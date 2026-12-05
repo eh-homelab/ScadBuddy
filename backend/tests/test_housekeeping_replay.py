@@ -51,8 +51,10 @@ patches and their activities, and retired ``OUTPUTS_CUT_OVER_PATCH`` with
 ``output_copy``, ``output_copy_attempt_media``, ``output_bytes``,
 ``output_bytes_attempt_media``, ``template_output_copy``, ``template_output_bytes`` and
 ``warm_listings``. No run recorded before ``OUTPUTS_CUT_OVER_PATCH`` was still open on
-prod then. ``SCADBUDDY_RECORD_HISTORIES=1`` runs the recording below, which writes a
-history of the code as it is now (``output_copies_removed.json``).
+prod then. ``SCADBUDDY_RECORD_HISTORIES=1`` runs the recordings below, which write a
+history of the code as it is now (``output_copies_removed.json``, ``block_tasks.json``).
+``block_tasks`` was recorded with ``BLOCK_TASKS_PATCH`` (#9889) and every patch before it,
+and also runs ``BLOCK_TASKS_SWEEP``.
 Never re-record them: a later change adds a history recorded on the changed code beside
 them. ``template_copy`` and ``template_copy_attempt_media`` (and the removed
 ``template_output_copy``) were recorded again before #7317 merged, when
@@ -109,6 +111,7 @@ HISTORIES = Path(__file__).parent / "fixtures" / "housekeeping_histories"
         "template_copy",
         "template_copy_attempt_media",
         "outputs_cut_over",
+        "block_tasks",
     ],
 )
 async def test_housekeeping_replays_its_recorded_history(name: str) -> None:
@@ -127,6 +130,16 @@ def recording_temporal() -> Iterator[str]:
 @pytest.mark.requires_temporal
 @pytest.mark.skipif(os.environ.get("SCADBUDDY_RECORD_HISTORIES") != "1", reason="records a history")
 async def test_record_output_copies_removed(recording_temporal: str) -> None:
+    await _record(recording_temporal, "output_copies_removed")
+
+
+@pytest.mark.requires_temporal
+@pytest.mark.skipif(os.environ.get("SCADBUDDY_RECORD_HISTORIES") != "1", reason="records a history")
+async def test_record_block_tasks(recording_temporal: str) -> None:
+    await _record(recording_temporal, "block_tasks")
+
+
+async def _record(recording_temporal: str, name: str) -> None:
     """Every sweep a stub, so only the workflow's own commands are recorded."""
 
     def stub(name: str) -> Any:
@@ -155,4 +168,4 @@ async def test_record_output_copies_removed(recording_temporal: str) -> None:
         if e.HasField("activity_task_scheduled_event_attributes")
     ]
     assert names == list(SWEEPS)
-    (HISTORIES / "output_copies_removed.json").write_text(history.to_json())
+    (HISTORIES / f"{name}.json").write_text(history.to_json())

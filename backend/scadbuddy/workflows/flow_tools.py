@@ -111,10 +111,17 @@ RESULT_PATTERNS_PATCH = "flow-result-patterns-9049"
 _TASK_WRITE = timedelta(seconds=60)
 
 
+#: How a script tells `BlockEnded` (#9889): the harness hands a script a host function's
+#: exception as `Exception("<class name>: <message>")`, so the message starts with this.
+#: A script catches it with `except Exception as e:` and `str(e).startswith("BlockEnded")`.
+#: `tests/flows/test_prompt.py` holds it equal to the class's name.
+BLOCK_ENDED_PREFIX = "BlockEnded:"
+
+
 class BlockEnded(Exception):  # noqa: N818 - the name a script sees
     """The print block a `prompt` or `wait_for_human` was tied to (`block`) has ended, so
-    the question is no longer asked (#9889). The script sees it as
-    `Exception("BlockEnded: ...")`."""
+    the question is no longer asked (#9889). A script sees it as an `Exception` whose
+    message starts with `BLOCK_ENDED_PREFIX`. Never rename it: scripts match that text."""
 
 
 class HumanAnswer(BaseModel):
@@ -333,8 +340,9 @@ async def prompt(
     may answer. `block` ties the question to a print block (a `print.blocked` trigger's
     `block_id`): when the block ends, the task ends and the call raises `BlockEnded`, and a
     block that has ended already raises it at once, with no task. With `notify`, the open
-    task is a notice: "Needs you", the bell and pushes list it. The script sees
-    `BlockEnded` as `Exception("BlockEnded: ...")`.
+    task is a notice: "Needs you", the bell and pushes list it. A script does not import
+    `BlockEnded`: it sees an `Exception` whose message starts with "BlockEnded:", and
+    catches it with `except Exception as e:` and `if str(e).startswith("BlockEnded"):`.
 
     A property may add `x-sb-widget` to draw a control for its type: `scan` (a string, a
     code; `expects` `{"kinds": ["spool"], "codes": ["S-3"]}` limits it), `photo` or `file`

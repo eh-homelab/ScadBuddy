@@ -163,7 +163,7 @@ block N+1 before a flow's confirm arrives, that confirm is for N.
 
 - The task is linked to the block.
 - When that block ends, the task closes as `ended`, its card says why ("The plate was said
-  clear from the Prints page"), and the call raises `BlockEnded` in the script, which a flow may
+  clear"), and the call raises `BlockEnded` in the script, which a flow may
   catch to tidy up.
 - A block that already ended when the task would open raises `BlockEnded` at once, and no
   task opens.
