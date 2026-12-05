@@ -31,6 +31,7 @@ from scadbuddy.orders.storefront.customers import customer_actor
 from scadbuddy.store.refs import BlobRefs
 from tests.conftest import PgPool
 from tests.orders.storefront.test_customer_actor import storefront_order
+from tests.orders.storefront.test_mail import link, queued
 from tests.orders.test_lifecycle import BY, Shop, _priced, resolved
 
 pytestmark = pytest.mark.requires_postgres
@@ -244,3 +245,19 @@ def test_only_the_shop_accepts_a_settings_requote(shop: Shop, pool: PgPool) -> N
 
     shop.lifecycle.accept_quote(order.id, item.id, new.id, BY)
     assert accepted_quote(shop, item).id == new.id
+
+
+def test_a_settings_requote_mails_the_customer_no_price(shop: Shop) -> None:
+    """Only the shop accepts a settings re-quote, so the customer gets no `price_ready`
+    mail for it; the item's first quote still mails one."""
+    shop.lifecycle.mail_ready = lambda: True
+    order = shop.order()
+    item = shop.lifecycle.add_library_item(order.id, BY, FILE, quantity=1)
+    link(shop.rows, order)
+    shop.quoted(order, item)
+    order = shop.lifecycle.accept_order(order.id, BY)
+    assert len(queued(shop.rows, "price_ready")) == 1
+
+    slice_quote(shop, order, shop.get_item(item))
+
+    assert len(queued(shop.rows, "price_ready")) == 1

@@ -4,5 +4,5 @@
 -- is accepted only while that quote is still the accepted one and the item still names that
 -- file (`orders/lifecycle.py` `_settings_requote`). Null on every other quote.
 ALTER TABLE order_item_quotes
-    ADD COLUMN requotes_quote_id text REFERENCES order_item_quotes (id) ON DELETE CASCADE,
+    ADD COLUMN requotes_quote_id text REFERENCES order_item_quotes (id) ON DELETE SET NULL,
     ADD COLUMN library_file_id bigint;

@@ -4660,8 +4660,9 @@ class Lifecycle:
         mail: bool = True,
     ) -> _Change:
         """What recording ``quote`` does past its row: the item `quoted` from `draft`,
-        the audit row, the order rederived, and §3.4's release of the item's older
-        unaccepted quotes' sliced files (the newest unaccepted one is this)."""
+        the audit row, the customer's `price_ready` mail unless ``mail`` is false, the
+        order rederived, and §3.4's release of the item's older unaccepted quotes' sliced
+        files (the newest unaccepted one is this)."""
         changed: list[tuple[OrderItem, int | None]] = []
         if item.status == "draft":
             item = self.store.update_item(conn, item.id, status="quoted")
@@ -4764,6 +4765,8 @@ class Lifecycle:
                 basis=basis,
             )
             self._hold(conn, [quote])
+            # A settings re-quote is the shop's to accept (`_settings_requote`), so the
+            # customer gets no price to accept.
             change = self._recorded(conn, order, item, quote, by, mail=not settings)
         self._told(change)
         return quote

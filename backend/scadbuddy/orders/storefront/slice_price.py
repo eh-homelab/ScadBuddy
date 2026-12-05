@@ -647,10 +647,12 @@ def key_setup(
     and settings per part the request slices with, and the template's own print settings
     and settings per part that the slice takes (``template_settings``, #7633). Each of
     the template's two is in the setup only when it is not empty, so the key of a
-    template with none is the key it would have without #7633 at the same `KEY_VERSION`."""
+    template with none is the key it would have without #7633 at the same `KEY_VERSION`.
+    The request's filament profiles (#9091) are in it only when it names some, so a
+    request with none keys as before."""
     setup = request.model_dump(mode="json", include=set(SETUP_FIELDS))
-    if not setup.get("filament_profiles"):
-        setup.pop("filament_profiles", None)
+    if request.filament_profiles:
+        setup["filament_profiles"] = list(request.filament_profiles)
     if template_settings is None:
         return setup
     if template_settings.refusal is not None:

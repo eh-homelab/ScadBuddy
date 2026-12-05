@@ -493,6 +493,9 @@ def test_a_templates_settings_are_in_its_key_only_when_it_has_some() -> None:
     )
     assert key_setup(request) == NO_SETUP
     assert key_setup(request, TemplateSettings()) == NO_SETUP
+    # #9091: no filament profiles keep the setup; one profile moves it.
+    silk = request.model_copy(update={"filament_profiles": ["silk-pla"]})
+    assert key_setup(silk) == {**NO_SETUP, "filament_profiles": ["silk-pla"]}
     empty = key_setup(request, TemplateSettings())
     assert price_key(**{**PINNED, "setup": empty}) == price_key(**PINNED)
     supported = key_setup(request, SUPPORTED)

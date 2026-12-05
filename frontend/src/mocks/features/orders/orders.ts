@@ -137,8 +137,13 @@ const productionOf = (itemId: string) => attemptsOf(itemId).filter((f) => f.purp
  * start still under way. */
 export const printsStarting = new Set<string>()
 
+/** `order_item_quotes.requotes_quote_id` (#9091): a settings re-quote's id to the quote
+ * that was accepted when it was recorded. */
+export const requotes = new Map<string, string>()
+
 export function reset(): void {
   printsStarting.clear()
+  requotes.clear()
   resetStockSettling()
 }
 
@@ -193,6 +198,17 @@ export function settingsRequoteOpen(order: Order, item: OrderItem): boolean {
     quotesOf(item.id).some((q) => q.accepted) &&
     !state.fulfilments.some((f) => f.order_item_id === item.id && f.purpose === 'production' && f.accepted_at != null)
   )
+}
+/** `Lifecycle._settings_requote` (#9091): only the shop accepts a settings re-quote, never
+ * for the customer, and only while it re-quotes the item's agreed price at its current design. */
+export function checkSettingsRequote(order: Order, item: OrderItem, quote: Quote, forCustomer: boolean) {
+  if (forCustomer) {
+    throw new Refused('requote_shop_accepts', `quote ${quote.id} re-prices accepted item ${item.id} with other slicer settings: the shop accepts it as the shop, never for the customer`, [item.id])
+  }
+  const agreed = quotesOf(item.id).find((q) => q.accepted)?.id
+  if (requotes.get(quote.id) !== agreed || quote.revision_id !== item.current_revision_id || requoteOpen(order, item) || !settingsRequoteOpen(order, item)) {
+    throw new Refused('quote_stale', `quote ${quote.id} is not a re-quote of item ${item.id}'s agreed price, its current design and its file: quote the item again`, [item.id])
+  }
 }
 /** `Lifecycle._open_for_requote` (#5350): the refusal names the route that revises an accepted item. */
 export function openForRequote(order: Order, item: OrderItem, what: string) {
@@ -1637,11 +1653,12 @@ export const handlers = [
       const quote = state.quotes.find((q) => q.id === params.quote && q.order_item_id === found.id)
       // #9091: a slice quote of an accepted item's settings is accepted in its place, and
       // it is the shop's to accept on a storefront order too (`_accept_quote_of`).
-      const requote = quote?.source === 'slice' && settingsRequoteOpen(order, found)
+      const requote = quote !== undefined && quote.source === 'slice' && (requotes.has(quote.id) || settingsRequoteOpen(order, found))
       if (!requote) customerAccepts(order)
       if (!requote) openForRequote(order, found, "an item's price")
       notOnHold(order)
       if (!quote) throw new Refused('quote_not_found', `no quote ${String(params.quote)} of item ${found.id}`, [], true)
+      if (requote) checkSettingsRequote(order, found, quote, false)
       return acceptQuote(order, found, quote)
     }),
   ),
