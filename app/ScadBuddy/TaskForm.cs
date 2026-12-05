@@ -736,3 +736,77 @@ public sealed class TaskReadGate(TimeSpan limit)
 		}
 	}
 }
+
+/// <summary>
+/// The open tasks of <c>TaskInbox</c>, and the ids it has announced, under one lock. A
+/// notification is posted through <see cref="WhileOpen"/>, under that lock, so a list change
+/// either lands before the post (and the task is skipped) or after it (and its <c>Left</c>
+/// cancels what was posted): a post never puts back a question a change just cancelled (#9816).
+/// </summary>
+public sealed class OpenTasks
+{
+	readonly object gate = new();
+	List<DeviceTask> open = [];
+	// The ids already announced: a task notifies once per process.
+	readonly HashSet<string> announced = [];
+
+	/// <summary>The open tasks, oldest first.</summary>
+	public IReadOnlyList<DeviceTask> All { get { lock (gate) return open.ToList(); } }
+
+	/// <summary>The open task with this id, or null.</summary>
+	public DeviceTask? Find(string id)
+	{
+		lock (gate) return open.Find(o => o.Id == id);
+	}
+
+	/// <summary>The list becomes <paramref name="tasks"/>: the ids that left it, and the tasks not announced before.</summary>
+	public (List<string> Gone, List<DeviceTask> Arrived) Replace(List<DeviceTask> tasks)
+	{
+		lock (gate)
+		{
+			var gone = open.Where(o => tasks.All(t => t.Id != o.Id)).Select(o => o.Id).ToList();
+			var arrived = tasks.Where(t => announced.Add(t.Id)).ToList();
+			open = tasks;
+			return (gone, arrived);
+		}
+	}
+
+	/// <summary>Puts the task in the list, in its place or last: the task when it was not announced before, else null.</summary>
+	public DeviceTask? Put(DeviceTask task)
+	{
+		lock (gate)
+		{
+			var at = open.FindIndex(o => o.Id == task.Id);
+			if (at >= 0)
+			{
+				open[at] = task;
+				return null;
+			}
+			open.Add(task);
+			return announced.Add(task.Id) ? task : null;
+		}
+	}
+
+	/// <summary>Takes the task out of the list: whether it was there.</summary>
+	public bool Remove(string id)
+	{
+		lock (gate) return open.RemoveAll(o => o.Id == id) > 0;
+	}
+
+	/// <summary>Forgets the announced ids: a task the next pairing lists notifies again.</summary>
+	public void Forget()
+	{
+		lock (gate) announced.Clear();
+	}
+
+	/// <summary>Runs <paramref name="post"/> under the list's lock while the task is open; answers whether it ran.</summary>
+	public bool WhileOpen(string id, Action post)
+	{
+		lock (gate)
+		{
+			if (!open.Exists(o => o.Id == id)) return false;
+			post();
+			return true;
+		}
+	}
+}

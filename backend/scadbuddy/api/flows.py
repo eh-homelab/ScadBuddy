@@ -1049,9 +1049,10 @@ async def _run_view(
         view.grant = run_grant_view(
             grant, await flows.store.grant_uses(run.id), await flows.store.grant_in_force(grant)
         )
+    decisions = await flows.store.answers_of(run.id)
     view.answers = [
         AnswerBy(call_id=d.call_id, answered_by=d.responder, admitted_by=d.admitted_by)
-        for d in await flows.store.answers_of(run.id)
+        for d in decisions
     ]
     if run.status in TERMINAL:
         return view
@@ -1068,12 +1069,15 @@ async def _run_view(
         )
     # A question's step is on the row (and its event sent) before its callback is parked,
     # so a read made on that event may find no callback yet, and no later event comes.
-    # The row's question whose task is open is listed meanwhile (#8525).
+    # The row's question whose task is open is listed meanwhile (#8525). An answer is on
+    # record before its Update lands, and the task and the row's step change only after it:
+    # a question this execution has an answer for is not listed again from the row (#9820).
     listed = {entry.call_id for entry in view.pending}
+    decided = {d.call_id for d in decisions if d.workflow_run_id == run.workflow_run_id}
     early = [
         PendingEntry.model_validate(w.model_dump())
         for w in run.waiting_on
-        if w.kind == "answer" and w.call_id not in listed
+        if w.kind == "answer" and w.call_id not in listed and w.call_id not in decided
     ]
     if asked := [entry for entry in view.pending if entry.kind == "answer"] + early:
         found = await asyncio.to_thread(tasks.store.of_run, run.id, [e.call_id for e in asked])

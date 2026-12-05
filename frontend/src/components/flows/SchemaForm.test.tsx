@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { AnswerProblem } from '../../api/types'
 import { renderPage } from '../../test/utils'
@@ -215,6 +215,27 @@ describe('SchemaForm (#7364)', () => {
     await user.click(screen.getByRole('checkbox', { name: 'NFC pocket' }))
     await user.click(press())
     expect(onSubmit).toHaveBeenLastCalledWith({ extras: ['Back engraving'], sizes: [10, 20] })
+  })
+
+  it('draws each choice once, and types an array whose enum holds other values (#9810)', () => {
+    draw({
+      extras: { type: 'array', title: 'Extras', items: { type: 'string', enum: ['a', 'b', 'a'] } },
+      odd: { type: 'array', title: 'Odd', items: { type: 'string', enum: ['a', null, true] } },
+    })
+    const extras = screen.getByRole('group', { name: /Extras/ })
+    expect(within(extras).getAllByRole('checkbox').map((box) => box.closest('label')?.textContent)).toEqual(['a', 'b'])
+    expect(screen.getByRole('textbox', { name: /Odd/ })).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: 'null' })).not.toBeInTheDocument()
+  })
+
+  it('types an array whose option holds a line break or is blank, one per line (#9810)', () => {
+    draw({
+      lines: { type: 'array', title: 'Lines', items: { type: 'string', enum: ['one', 'two\nlines'] } },
+      blank: { type: 'array', title: 'Blank', items: { type: 'string', enum: ['one', '  '] } },
+    })
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /Lines/ })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /Blank/ })).toBeInTheDocument()
   })
 
   it('says a required array of choices is required', async () => {

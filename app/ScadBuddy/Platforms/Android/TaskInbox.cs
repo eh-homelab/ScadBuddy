@@ -33,16 +33,19 @@ public sealed class TaskInbox
 	/// <summary>The logcat tag of each reload's outcome (#9077). It names no task.</summary>
 	public const string LogTag = "ScadBuddyTasks";
 
-	readonly object gate = new();
 	// The list's reads and changes, one at a time; each bounded, so one that never ends (a
 	// request parked after the network went away) cannot stop every later read (#9077).
 	readonly TaskReadGate reading = new(TimeSpan.FromSeconds(60));
-	List<DeviceTask> open = [];
-	// The ids already announced: a task notifies once per process.
-	readonly HashSet<string> announced = [];
+	readonly OpenTasks open = new();
 
 	/// <summary>The open tasks, oldest first.</summary>
-	public IReadOnlyList<DeviceTask> Open { get { lock (gate) return open.ToList(); } }
+	public IReadOnlyList<DeviceTask> Open => open.All;
+
+	/// <summary>
+	/// Runs <paramref name="post"/> while the task is open, under the list's lock, so a change of
+	/// the list never lands between the check and the post (#9816). It answers whether it ran.
+	/// </summary>
+	public bool WhileOpen(string id, Action post) => open.WhileOpen(id, post);
 
 	/// <summary>Whether core said this phone may not answer tasks (the setting, or this device's switch).</summary>
 	public bool Off { get; private set; }
@@ -152,8 +155,7 @@ public sealed class TaskInbox
 					var fresh = new List<DeviceTask>();
 					foreach (var task in tasks.Where(t => t.State == "open"))
 					{
-						DeviceTask? existing;
-						lock (gate) existing = open.Find(o => o.Id == task.Id);
+						var existing = open.Find(task.Id);
 						// The list has no context_view: a known task keeps the cards it was read with.
 						if (existing is not null) fresh.Add(task with { ContextView = existing.ContextView });
 						else fresh.Add(await ReadOrNull(p, task.Id, turn.Token) ?? task);
@@ -235,18 +237,8 @@ public sealed class TaskInbox
 		}
 		turn.Commit(() =>
 		{
-			DeviceTask? arrived = null;
 			Off = false;
-			lock (gate)
-			{
-				var at = open.FindIndex(o => o.Id == id);
-				if (at >= 0) open[at] = task;
-				else
-				{
-					open.Add(task);
-					if (announced.Add(id)) arrived = task;
-				}
-			}
+			var arrived = open.Put(task);
 			Changed?.Invoke();
 			if (arrived is not null) Arrived?.Invoke(arrived);
 		});
@@ -401,20 +393,12 @@ public sealed class TaskInbox
 	public void Clear()
 	{
 		Replace([]);
-		lock (gate) announced.Clear();
+		open.Forget();
 	}
 
 	void Replace(List<DeviceTask> tasks)
 	{
-		List<string> gone;
-		List<DeviceTask> arrived = [];
-		lock (gate)
-		{
-			gone = open.Where(o => tasks.All(t => t.Id != o.Id)).Select(o => o.Id).ToList();
-			foreach (var task in tasks)
-				if (announced.Add(task.Id)) arrived.Add(task);
-			open = tasks;
-		}
+		var (gone, arrived) = open.Replace(tasks);
 		Changed?.Invoke();
 		foreach (var id in gone) Left?.Invoke(id);
 		foreach (var task in arrived) Arrived?.Invoke(task);
@@ -423,9 +407,7 @@ public sealed class TaskInbox
 
 	void Remove(string id)
 	{
-		bool removed;
-		lock (gate) removed = open.RemoveAll(o => o.Id == id) > 0;
-		if (removed) Changed?.Invoke();
+		if (open.Remove(id)) Changed?.Invoke();
 		Left?.Invoke(id);
 	}
 }

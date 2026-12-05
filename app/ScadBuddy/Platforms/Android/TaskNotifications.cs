@@ -115,7 +115,10 @@ static class TaskNotifications
 			.SetPublicVersion(publicVersion);
 		if (TaskForm.NotificationText(task) is { } text) builder.SetContentText(text);
 		var manager = (NotificationManager)context.GetSystemService(Context.NotificationService)!;
-		manager.Notify(task.Id, QuestionId, builder.Build());
+		var question = builder.Build();
+		// Only while the task is open, under the inbox's lock: a list change that cancels it
+		// lands before (the post is skipped) or after (its Left cancels the post) (#9816).
+		TaskInbox.Instance.WhileOpen(task.Id, () => manager.Notify(task.Id, QuestionId, question));
 	}
 
 	static void Cancel(Context context, string id)
