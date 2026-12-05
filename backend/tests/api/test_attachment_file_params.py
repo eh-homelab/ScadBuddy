@@ -195,3 +195,8 @@ def test_a_preset_update_keeps_the_asset_id_of_an_attachment(client: TestClient)
     assert updated.status_code == 200, updated.text
     asset = _upload(client, HEART_SVG)
     assert updated.json()["params"] == {"label": asset["id"]}
+    assert updated.json()["inputs"]["params"] == {"label": asset["id"]}
+    listed = client.get(f"/api/v1/models/{MODEL_SLUG}/presets").json()
+    heart = [p for p in listed if p["name"] == "Heart"]
+    assert [p["params"] for p in heart] == [{"label": asset["id"]}]
+    assert [p["inputs"]["params"] for p in heart] == [{"label": asset["id"]}]
