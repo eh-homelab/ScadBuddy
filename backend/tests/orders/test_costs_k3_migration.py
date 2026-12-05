@@ -94,6 +94,9 @@ async def test_job_costs_are_the_same_after_the_migration(pg_conninfo: str) -> N
         "ALTER TABLE filaments ADD COLUMN cost_source text NOT NULL DEFAULT 'import'"
         " CHECK (cost_source IN ('import', 'manual'))"
     )
+    # And `customers.merged_into` (`20261204T0609Z_customers_merged_into.sql`), read with
+    # every customer row.
+    conn.execute("ALTER TABLE customers ADD COLUMN merged_into text REFERENCES customers (id)")
     _invoiced_spool(conn)
     pool = _unmigrated_pool(pg_conninfo)
     try:
