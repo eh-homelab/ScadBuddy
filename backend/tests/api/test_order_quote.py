@@ -781,10 +781,11 @@ def test_a_slice_with_an_attachment_id_quotes_its_asset(bambuddy: TestClient) ->
     assert put_source(bambuddy, FILE_SOURCE).status_code == 200
     commit = bambuddy.get(f"/api/v1/models/{SLUG}").json()["version"]
     attachment_id = _attached(bambuddy, HEART_SVG, "heart.svg")
-    _slice(shop, commit=commit, inputs={"params": {"label": attachment_id}})
+    quote = _slice(shop, commit=commit, inputs={"params": {"label": attachment_id}})["result"]
     asset = _upload(bambuddy, HEART_SVG, slug=SLUG)
     revision = shop.get_item()["revisions"][-1]
     assert revision["reference"]["inputs"]["params"]["label"] == asset["id"]
+    assert quote["revision_id"] == revision["id"]
 
 
 def test_a_resent_slice_with_new_inputs_makes_one_revision(bambuddy: TestClient) -> None:
