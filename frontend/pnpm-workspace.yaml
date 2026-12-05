@@ -12,3 +12,6 @@ overrides:
   # monaco-editor pins a dompurify with open advisories (#7789, #9859), fixed in 3.5.0.
   # No monaco-editor release takes 3.5.0 yet; drop this once one does.
   monaco-editor>dompurify: 3.5.1
+  # eslint (@eslint/config-array) and typescript-estree resolve minimatch 11.0.6 to 11.0.9, which
+  # have an open advisory (#9873), fixed in 11.0.10. Drop this once they resolve it unaided.
+  minimatch@>=11.0.6 <11.0.10: 11.0.10

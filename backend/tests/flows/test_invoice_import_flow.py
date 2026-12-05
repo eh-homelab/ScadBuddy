@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,8 @@ from scadbuddy.orders import builtin_flow
 from scadbuddy.render.projection import JobProjection
 from scadbuddy.rows.component import ROWS
 
+#: The script's own `CLAIM_TRIES`, which lives in the script's text, not the module.
+CLAIM_TRIES = int(cast(re.Match[str], re.search(r"^CLAIM_TRIES = (\d+)", SCRIPT, re.M))[1])
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "invoice_import"
 INVOICE = "5e0a1c2d-0000-4000-8000-0000000000a1"
 SUPPLIER = "5e0a1c2d-0000-4000-8000-0000000000b1"
@@ -440,6 +443,34 @@ def test_a_claim_that_answered_still_running_waits_then_claims_again() -> None:
     assert host.args("inventory_operation_get") == [{"operation_id": "op-claim"}] * 2
     assert host.slept == [2]
     assert out["outcome"] == "assistant" and out["reason"] == "supplier_mismatch"
+
+
+def _changed() -> Exception:
+    return _failure(
+        f"the import of invoice {INVOICE} changed while it was claimed (HTTP 409,"
+        " import_run_changed); call invoice_import_claim again"
+    )
+
+
+def test_a_claim_that_answered_import_run_changed_claims_again() -> None:
+    """The holder ended between the claim's write and its re-read: one more claim succeeds."""
+    unread = {"outcome": "unread", "reason": "no_text", "lines": []}
+    host = _Host(
+        invoice_import_claim=[_changed(), {"claimed": True, "run_id": RUN}],
+        supplier_list=[{"id": SUPPLIER, "name": "Someone else"}],
+        invoice_proposal=[_fixture("proposal.json"), unread],
+    )
+    host.answers = [{"confirm": False}]
+    out = host.run()
+    assert host.names().count("invoice_import_claim") == 2
+    assert out["outcome"] == "assistant" and out["reason"] == "supplier_mismatch"
+
+
+def test_claims_that_all_answer_import_run_changed_end_the_run() -> None:
+    host = _Host(invoice_import_claim=[_changed() for _ in range(CLAIM_TRIES)])
+    with pytest.raises(Exception, match="import_run_changed"):
+        host.run()
+    assert host.names().count("invoice_import_claim") == CLAIM_TRIES
 
 
 def test_a_known_number_ends_duplicate_and_writes_no_line() -> None:
