@@ -150,10 +150,12 @@ from scadbuddy.core.events import (
     PluginPackagesChanged,
     PresetsChanged,
     PreviewSliceEvent,
+    PrintBlocked,
     PrinterEvent,
     PrintEvent,
     PrintOutcome,
     PrintRunEvent,
+    PrintUnblocked,
     SessionBusEvent,
     SettingsChanged,
     SourceChanged,
@@ -237,6 +239,8 @@ _TOPIC = re.compile(
             f"print:{_strip_anchors(OUTPUT_ID_PATTERN)}",
             # A library file's print run (#742): its ``output_id`` is ``library:<file id>``.
             r"print:library:[1-9][0-9]{0,17}",
+            # One print run's blocks (#9889): its id is 32 hex, as `print_insert` makes it.
+            f"print-run:{_strip_anchors(HEX_ID_PATTERN)}",
             # The print dialog's background slice (#265): its slicer and its job id.
             r"preview-slice:(?:bambuddy|native):[1-9][0-9]{0,17}",
             f"workflow-run:{FLOW_RUN_ID_PATTERN}",
@@ -281,6 +285,8 @@ def topics_of(event: AnyEvent) -> list[str]:
             return [f"print:{event.output_id}", "print-runs"]
         case PrintEvent() | PrintOutcome():
             return [f"print:{event.output_id}"]
+        case PrintBlocked() | PrintUnblocked():
+            return ["print-runs", f"print-run:{event.run_id}"]
         case FlowRunEvent():
             return ["workflow-runs", f"workflow-run:{event.run_id}"]
         case FlowChanged():

@@ -254,6 +254,9 @@ def test_every_kind_from_the_spec_is_known() -> None:
         "print.settled",
         "print.run",
         "print.outcome",
+        # A native run's block began or ended (#9889).
+        "print.blocked",
+        "print.unblocked",
         "operation.changed",
         "flow_run.changed",
         # #265: a flow's definition, and the dialog's background slice.

@@ -1136,6 +1136,38 @@
         "required": true
       }
     ],
+    "print.blocked": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "str",
+        "required": false
+      },
+      {
+        "name": "at",
+        "nullable": false,
+        "type": "datetime",
+        "required": false
+      },
+      {
+        "name": "kind",
+        "type": "kind",
+        "nullable": false,
+        "required": false
+      },
+      {
+        "name": "run_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "block_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      }
+    ],
     "print.outcome": [
       {
         "name": "id",
@@ -1290,6 +1322,38 @@
       },
       {
         "name": "slug",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      }
+    ],
+    "print.unblocked": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "str",
+        "required": false
+      },
+      {
+        "name": "at",
+        "nullable": false,
+        "type": "datetime",
+        "required": false
+      },
+      {
+        "name": "kind",
+        "type": "kind",
+        "nullable": false,
+        "required": false
+      },
+      {
+        "name": "run_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "block_id",
         "nullable": false,
         "type": "str",
         "required": true
@@ -2539,6 +2603,46 @@
         ],
         "ws": "{\"type\":\"event\",\"id\":\"0123456789abcdef0123456789abcd99\",\"kind\":\"needs_you.changed\",\"topics\":[\"needs-you:home_returns\"],\"data\":{\"source\":\"home_returns\"}}"
       }
+    },
+    {
+      "name": "a print run's block began",
+      "payload": "{\"id\":\"90888888888888888888888888888888\",\"at\":\"2026-12-05T10:00:00Z\",\"kind\":\"print.blocked\",\"run_id\":\"0123456789abcdef0123456789abcdef\",\"block_id\":\"0123456789abcdef0123456789abcdef:1\"}",
+      "stored": "{\"at\": \"2026-12-05T10:00:00Z\", \"id\": \"90888888888888888888888888888888\", \"kind\": \"print.blocked\", \"run_id\": \"0123456789abcdef0123456789abcdef\", \"block_id\": \"0123456789abcdef0123456789abcdef:1\"}",
+      "want": {
+        "decodes": true,
+        "live": "id: 90888888888888888888888888888888\nevent: change\ndata: {\"c\":\"scadbuddy_events\",\"p\":\"{\\\"id\\\":\\\"90888888888888888888888888888888\\\",\\\"at\\\":\\\"2026-12-05T10:00:00Z\\\",\\\"kind\\\":\\\"print.blocked\\\",\\\"run_id\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"block_id\\\":\\\"0123456789abcdef0123456789abcdef:1\\\"}\"}\n\n",
+        "keep": {
+          "agent": true,
+          "fleet": false,
+          "camera": false
+        },
+        "replay": "id: 90888888888888888888888888888888\nevent: change\ndata: {\"c\":\"scadbuddy_events\",\"p\":\"{\\\"id\\\":\\\"90888888888888888888888888888888\\\",\\\"at\\\":\\\"2026-12-05T10:00:00Z\\\",\\\"kind\\\":\\\"print.blocked\\\",\\\"run_id\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"block_id\\\":\\\"0123456789abcdef0123456789abcdef:1\\\"}\"}\n\n",
+        "topics": [
+          "print-runs",
+          "print-run:0123456789abcdef0123456789abcdef"
+        ],
+        "ws": "{\"type\":\"event\",\"id\":\"90888888888888888888888888888888\",\"kind\":\"print.blocked\",\"topics\":[\"print-runs\",\"print-run:0123456789abcdef0123456789abcdef\"],\"data\":{\"run_id\":\"0123456789abcdef0123456789abcdef\",\"block_id\":\"0123456789abcdef0123456789abcdef:1\"}}"
+      }
+    },
+    {
+      "name": "a print run's block ended",
+      "payload": "{\"id\":\"91888888888888888888888888888888\",\"at\":\"2026-12-05T10:00:00Z\",\"kind\":\"print.unblocked\",\"run_id\":\"0123456789abcdef0123456789abcdef\",\"block_id\":\"0123456789abcdef0123456789abcdef:1\"}",
+      "stored": "{\"at\": \"2026-12-05T10:00:00Z\", \"id\": \"91888888888888888888888888888888\", \"kind\": \"print.unblocked\", \"run_id\": \"0123456789abcdef0123456789abcdef\", \"block_id\": \"0123456789abcdef0123456789abcdef:1\"}",
+      "want": {
+        "decodes": true,
+        "live": "id: 91888888888888888888888888888888\nevent: change\ndata: {\"c\":\"scadbuddy_events\",\"p\":\"{\\\"id\\\":\\\"91888888888888888888888888888888\\\",\\\"at\\\":\\\"2026-12-05T10:00:00Z\\\",\\\"kind\\\":\\\"print.unblocked\\\",\\\"run_id\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"block_id\\\":\\\"0123456789abcdef0123456789abcdef:1\\\"}\"}\n\n",
+        "keep": {
+          "agent": true,
+          "fleet": false,
+          "camera": false
+        },
+        "replay": "id: 91888888888888888888888888888888\nevent: change\ndata: {\"c\":\"scadbuddy_events\",\"p\":\"{\\\"id\\\":\\\"91888888888888888888888888888888\\\",\\\"at\\\":\\\"2026-12-05T10:00:00Z\\\",\\\"kind\\\":\\\"print.unblocked\\\",\\\"run_id\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"block_id\\\":\\\"0123456789abcdef0123456789abcdef:1\\\"}\"}\n\n",
+        "topics": [
+          "print-runs",
+          "print-run:0123456789abcdef0123456789abcdef"
+        ],
+        "ws": "{\"type\":\"event\",\"id\":\"91888888888888888888888888888888\",\"kind\":\"print.unblocked\",\"topics\":[\"print-runs\",\"print-run:0123456789abcdef0123456789abcdef\"],\"data\":{\"run_id\":\"0123456789abcdef0123456789abcdef\",\"block_id\":\"0123456789abcdef0123456789abcdef:1\"}}"
+      }
     }
   ],
   "topics": [
@@ -2644,6 +2748,18 @@
     },
     {
       "topic": "needs-you:nope",
+      "valid": false
+    },
+    {
+      "topic": "print-run:0123456789abcdef0123456789abcdef",
+      "valid": true
+    },
+    {
+      "topic": "print-run:r1",
+      "valid": false
+    },
+    {
+      "topic": "print-run:0123456789ABCDEF0123456789ABCDEF",
       "valid": false
     }
   ],

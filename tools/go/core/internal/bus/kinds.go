@@ -46,6 +46,8 @@ func init() {
 	kinds([]Field{str("output_id"), str("slug")}, "output.created", "output.deleted", "output.updated",
 		"print.progress", "print.settled")
 	kinds([]Field{str("output_id"), str("slug"), str("run_id")}, "print.run")
+	// A native run's block began or ended (#9889): ids only.
+	kinds([]Field{str("run_id"), str("block_id")}, "print.blocked", "print.unblocked")
 	kinds([]Field{str("output_id"), str("slug"), str("run_id"),
 		choice("outcome", "finished", "failed", "cancelled", "unknown"), optStr("printer")}, "print.outcome")
 	kinds([]Field{str("printer_id")}, "printer.report", "printer.changed", "camera.feed", "camera.reconnect")

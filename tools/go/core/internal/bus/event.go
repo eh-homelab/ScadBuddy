@@ -202,6 +202,8 @@ func (e *Event) Topics() []string {
 		return []string{"print:" + t("output_id"), "print-runs"}
 	case "print.progress", "print.settled", "print.outcome":
 		return []string{"print:" + t("output_id")}
+	case "print.blocked", "print.unblocked":
+		return []string{"print-runs", "print-run:" + t("run_id")}
 	case "flow_run.changed":
 		return []string{"workflow-runs", "workflow-run:" + t("run_id")}
 	case "flow.changed":

@@ -50,12 +50,12 @@ from scadbuddy.bambuddy.activity import row_of
 from scadbuddy.bambuddy.print_run import PrintRunRequest, PrintRunResult
 from scadbuddy.bambuddy.progress import PrintProgress, from_failed_run, queue_url
 from scadbuddy.bambuddy.subject import PrintSubject
-from scadbuddy.core.events import Event, PrintRunEvent
+from scadbuddy.core.events import Event, PrintBlocked, PrintRunEvent, PrintUnblocked
 from scadbuddy.core.problems import DATABASE_ERRORS
 from scadbuddy.crud.client import CrudUnavailableError
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.operations.kinds import without_bb_ids
-from scadbuddy.printers.lan_models import LanStopped
+from scadbuddy.printers.lan_models import Block, LanStopped
 from scadbuddy.store.refs import BlobRefs
 
 logger = logging.getLogger(__name__)
@@ -297,6 +297,29 @@ def lan_started_in(
     return [PrintRun.model_validate(row) for row in rows]
 
 
+def _blocks_of(result: Any) -> list[Block]:
+    """The blocks a stored result (its ``jsonb``, or ``None``) records."""
+    if not isinstance(result, dict):
+        return []
+    return [Block.model_validate(block) for block in result.get("blocks") or []]
+
+
+def block_events(run_id: str, before: list[Block], after: list[Block]) -> list[Event]:
+    """What a write of ``after`` over ``before`` announces (#9889): ``print.blocked`` for
+    a block new in ``after``, ``print.unblocked`` for one whose ``ended_at`` became set,
+    both, in that order, for a block that is new and ended already. The same blocks give
+    nothing."""
+    was = {block.block_id: block for block in before}
+    events: list[Event] = []
+    for block in after:
+        old = was.get(block.block_id)
+        if old is None:
+            events.append(PrintBlocked(run_id=run_id, block_id=block.block_id))
+        if block.ended_at is not None and (old is None or old.ended_at is None):
+            events.append(PrintUnblocked(run_id=run_id, block_id=block.block_id))
+    return events
+
+
 class PrintRunStore:
     """``print_runs`` (migrations ``20260928T1200Z_print_runs``,
     ``*_print_runs_on_temporal``), on the process's pool. Every method runs its queries
@@ -330,6 +353,14 @@ class PrintRunStore:
 
     async def get(self, run_id: str) -> PrintRun | None:
         return await asyncio.to_thread(self._get, run_id)
+
+    async def block(self, run_id: str, block_id: str) -> Block | None:
+        """The block ``block_id`` of run ``run_id`` as its record holds it now (#9889);
+        ``None`` for no such run or block."""
+        run = await self.get(run_id)
+        if run is None or run.result is None:
+            return None
+        return next((b for b in run.result.blocks if b.block_id == block_id), None)
 
     async def get_many(self, run_ids: list[str]) -> dict[str, PrintRun]:
         """The runs of ``run_ids`` still kept, by id, in one read (#2718 review)."""
@@ -505,7 +536,21 @@ class PrintRunStore:
 
     # The blocking bodies, run in a worker thread by the coroutines above.
 
-    def _announce(self, conn: Connection[DictRow], run: PrintRun, slug: str, row: DictRow) -> None:
+    def _announce(
+        self,
+        conn: Connection[DictRow],
+        run: PrintRun,
+        slug: str,
+        row: DictRow,
+        before: list[Block] | None = None,
+    ) -> None:
+        """Publish ``print.run`` (and upsert the activity row) for ``run``. With
+        ``before``, the blocks the row held before this write, the blocks' own events
+        first (`block_events`)."""
+        if self.events is not None and before is not None:
+            after = run.result.blocks if run.result is not None else []
+            for event in block_events(run.id, before, after):
+                self.events.publish_in(conn, event)
         if self.activity is not None:
             self.activity.upsert_in(
                 conn, lambda: row_of(run, slug, row["workflow_id"], row["workflow_run_id"])
@@ -615,11 +660,21 @@ class PrintRunStore:
                 or result.lan_stopped is not None
             ):
                 return run
+            now = conn.execute("SELECT now() AS now").fetchone()
+            assert now is not None
+            # #9889: no sequence will end the wait, so the stop ends it.
+            blocks = [
+                b.model_copy(update={"ended_at": now["now"], "how": "stopped"})
+                if b.ended_at is None
+                else b
+                for b in result.blocks
+            ]
             value = result.model_copy(
                 update={
                     "lan_stopped": stopped,
                     "lan_awaiting_clear": False,
                     "lan_awaiting_spools": [],
+                    "blocks": blocks,
                 }
             )
             updated = conn.execute(
@@ -629,7 +684,7 @@ class PrintRunStore:
             assert updated is not None  # the row is locked
             _release_run_files(conn, run_id)
             run = PrintRun.model_validate(updated)
-            self._announce(conn, run, slug, updated)
+            self._announce(conn, run, slug, updated, result.blocks)
             return run
 
     def _record_clear_said(self, run_id: str, starts: int) -> PrintRun | None:
@@ -804,6 +859,10 @@ class PrintRunStore:
         # A resend of the same result (a retried activity, its CRUD call sent again,
         # #5298) changes nothing and announces nothing.
         with self._pool.connection() as conn, conn.transaction():
+            # The blocks before the write, under the row's lock, for its block events.
+            old = conn.execute(
+                "SELECT result FROM print_runs WHERE id = %s FOR UPDATE", (run_id,)
+            ).fetchone()
             row = conn.execute(
                 "UPDATE print_runs SET result = %s WHERE id = %s AND status = 'succeeded'"
                 f" AND result IS DISTINCT FROM %s::jsonb RETURNING {_COLUMNS}",
@@ -811,8 +870,9 @@ class PrintRunStore:
             ).fetchone()
             _release_run_files(conn, run_id)
             if row is not None:
+                assert old is not None  # the row is locked
                 run = PrintRun.model_validate(row)
-                self._announce(conn, run, slug, row)
+                self._announce(conn, run, slug, row, _blocks_of(old["result"]))
                 return run
             current = conn.execute(
                 f"SELECT {_COLUMNS} FROM print_runs WHERE id = %s", (run_id,)

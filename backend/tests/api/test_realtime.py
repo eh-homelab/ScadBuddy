@@ -37,9 +37,11 @@ from scadbuddy.core.events import (
     OutputEvent,
     PluginPackagesChanged,
     PreviewSliceEvent,
+    PrintBlocked,
     PrinterEvent,
     PrintEvent,
     PrintRunEvent,
+    PrintUnblocked,
     SessionBusEvent,
     SettingsChanged,
     Subscription,
@@ -405,6 +407,15 @@ def test_allowed_origins_env_is_split_on_commas() -> None:
             PrintRunEvent(output_id="library:89", slug="library-89", run_id="r1"),
             ["print:library:89", "print-runs"],
         ),
+        # #9889: a run's blocks.
+        (
+            PrintBlocked(run_id=OUTPUT_ID, block_id=f"{OUTPUT_ID}:1"),
+            ["print-runs", f"print-run:{OUTPUT_ID}"],
+        ),
+        (
+            PrintUnblocked(run_id=OUTPUT_ID, block_id=f"{OUTPUT_ID}:1"),
+            ["print-runs", f"print-run:{OUTPUT_ID}"],
+        ),
         (LibraryRemoved(name="BOSL2", commits=["c" * 40]), ["libraries"]),
         (SettingsChanged(section="connection"), ["settings"]),
         (
@@ -523,6 +534,8 @@ def test_every_topic_an_event_names_is_one_a_client_may_follow() -> None:
         PrintEvent(kind="print.settled", output_id=OUTPUT_ID, slug="demo"),
         PrintRunEvent(output_id=OUTPUT_ID, slug="demo", run_id="r1"),
         PrintRunEvent(output_id="library:89", slug="library-89", run_id="r2"),
+        PrintBlocked(run_id=OUTPUT_ID, block_id=f"{OUTPUT_ID}:1"),
+        PrintUnblocked(run_id=OUTPUT_ID, block_id=f"{OUTPUT_ID}:1"),
         LibraryRemoved(name="BOSL2", commits=[]),
         FontInstalled(family="DejaVu Sans"),
         SettingsChanged(section="connection"),
