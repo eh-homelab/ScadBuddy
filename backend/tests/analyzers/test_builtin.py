@@ -129,6 +129,10 @@ def test_a_flat_ceiling_is_past_the_default_support_threshold_with_a_fix() -> No
             ),
             True,
         ),
+        # A list of several goes as "1,1", which Bambu Studio's bool does not read as on: its
+        # `ConfigOptionBool::deserialize` takes only "1" and "0"
+        # (https://github.com/bambulab/BambuStudio/blob/v02.08.02.61/src/libslic3r/Config.hpp).
+        (AnalysisRequest(process_overrides={"enable_support": ["1", "1"]}), True),
         # The override wins over the choice, as the run sends them.
         (
             AnalysisRequest(
