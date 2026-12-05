@@ -1830,9 +1830,10 @@ class SettingsStore:
         """Remember one options scope's choices (#1754); an empty ``choices`` forgets.
         Only the registry printer is stored (#5167): a ``printer_id`` sent with no
         ``printer`` is kept as the registry printer that links it, and as no printer
-        when none does. With ``older_than``, only over a row last written before it, and
-        the row is dated ``older_than`` (#9762): later batch steps' choices then still
-        write over an earlier step's. Whether anything was written."""
+        when none does. With ``older_than``, only over a row last written no later than
+        it, and the row is dated ``older_than`` (#9762): later batch steps' choices then
+        still write over an earlier step's, one saved at the same instant too. Whether
+        anything was written."""
         if choices.printer is None and choices.printer_id is not None:
             try:
                 printer: str | None = self._linked_printer(choices.printer_id)
@@ -1844,7 +1845,7 @@ class SettingsStore:
             if stored == ModelPrintChoices():
                 deleted = conn.execute(
                     "DELETE FROM model_print_choices WHERE model_id = %s"
-                    " AND (%s::timestamptz IS NULL OR updated_at < %s)",
+                    " AND (%s::timestamptz IS NULL OR updated_at <= %s)",
                     (scope, older_than, older_than),
                 ).rowcount
                 return older_than is None or deleted > 0
@@ -1853,7 +1854,7 @@ class SettingsStore:
                 " VALUES (%s, %s, COALESCE(%s::timestamptz, now()))"
                 " ON CONFLICT (model_id) DO UPDATE"
                 " SET choices = EXCLUDED.choices, updated_at = EXCLUDED.updated_at"
-                " WHERE %s::timestamptz IS NULL OR model_print_choices.updated_at < %s",
+                " WHERE %s::timestamptz IS NULL OR model_print_choices.updated_at <= %s",
                 (
                     scope,
                     Jsonb(stored.model_dump(mode="json", exclude={"printer_id"})),
@@ -1873,13 +1874,13 @@ class SettingsStore:
         self, printer: str, bed_type: str | None, *, older_than: datetime | None = None
     ) -> StoredSettings:
         """Remember the plate on one registry printer (#4971, #5153); ``None`` forgets
-        it. With ``older_than``, only over a plate remembered before it, and the plate is
-        dated ``older_than`` (#9762), as in ``_put_choices``."""
+        it. With ``older_than``, only over a plate remembered no later than it, and the
+        plate is dated ``older_than`` (#9762), as in ``_put_choices``."""
         with self._pool.connection() as conn:
             if bed_type is None:
                 written = conn.execute(
                     "DELETE FROM printer_bed_types WHERE printer = %s"
-                    " AND (%s::timestamptz IS NULL OR updated_at < %s)",
+                    " AND (%s::timestamptz IS NULL OR updated_at <= %s)",
                     (printer, older_than, older_than),
                 ).rowcount
             else:
@@ -1888,7 +1889,7 @@ class SettingsStore:
                     " VALUES (%s, %s, COALESCE(%s::timestamptz, now()))"
                     " ON CONFLICT (printer) DO UPDATE"
                     " SET bed_type = EXCLUDED.bed_type, updated_at = EXCLUDED.updated_at"
-                    " WHERE %s::timestamptz IS NULL OR printer_bed_types.updated_at < %s",
+                    " WHERE %s::timestamptz IS NULL OR printer_bed_types.updated_at <= %s",
                     (printer, bed_type, older_than, older_than, older_than),
                 ).rowcount
         if older_than is not None and not written:
@@ -1971,7 +1972,7 @@ class SettingsStore:
         self, file_id: int, choices: ModelPrintChoices, *, older_than: datetime | None = None
     ) -> ModelPrintChoices:
         """Remember one library file's choices; an empty ``choices`` forgets them. With
-        ``older_than``, only over choices remembered before it (#9762)."""
+        ``older_than``, only over choices remembered no later than it (#9762)."""
         if self._put_choices(library_options_scope(file_id), choices, older_than):
             # The dialog's remembered choices, as for a model: no new section is needed.
             self._changed("model_choices")

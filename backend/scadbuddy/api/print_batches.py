@@ -301,14 +301,26 @@ async def post_batch_queue(
             library_queue=settings.temporal_task_queue_library,
         )
     except (RPCError, RuntimeError, TimeoutError, ConnectionError):
-        # The claim stays unsure: Temporal may still take this start, so a delete
-        # refuses until `QUEUE_UNSURE` has passed (#9754).
+        # The claim stays unanswered: Temporal may still take this start, so a delete
+        # refuses until `QUEUE_UNSURE` has passed, even when a later claim's start is
+        # answered (#9754).
         raise temporal_unavailable(
             "a batch print's Queue all",
             "ScadBuddy's background service did not answer, so Queue all did not start."
             " Queue all again.",
             may_have_started=None,
         ) from None
+    except BaseException:
+        # A cancelled request, or an error no case above names: the start may have
+        # reached Temporal, so the claim stays unanswered too, and the log says why a
+        # delete answers `batch-queue-starting` meanwhile.
+        logger.warning(
+            "batch %s: Queue all's start ended unanswered; the batch is kept for %s",
+            batch_id,
+            QUEUE_UNSURE,
+            exc_info=True,
+        )
+        raise
     await batches.settle_queue(batch_id, claim)
     started = await _batch(batches, batch_id)
     return started.model_copy(update={"queueing": True})

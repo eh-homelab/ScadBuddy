@@ -235,15 +235,17 @@ class PrintBatchStore:
 
     async def claim_queue(self, batch_id: str, unsure_for: timedelta) -> int | None:
         """Claims the batch for a Queue all start, committed before Temporal is called:
-        a delete that read the claims before this write refuses (``starting``), and a
-        start that times out stays unsure for ``unsure_for``, as Temporal may still take
-        it (#9754). The claim's number, for ``settle_queue``; ``None`` when the batch is
-        gone, and then nothing may start."""
+        a delete that read the claims before this write refuses (``starting``), and the
+        batch stays unsure until every claim made within ``unsure_for`` of the newest one
+        is answered (``settle_queue``), or until ``unsure_for`` after the newest claim:
+        Temporal may still take a start it did not answer (#9754). The claim's number, for
+        ``settle_queue``; ``None`` when the batch is gone, and then nothing may start."""
         return await asyncio.to_thread(self._claim_queue, batch_id, unsure_for)
 
     async def settle_queue(self, batch_id: str, claim: int) -> None:
-        """The start of claim ``claim`` was answered: it is unsure no longer, unless a
-        later claim has made it so."""
+        """The start of claim ``claim`` was answered. The batch is unsure no longer once
+        no other claim is unanswered: an earlier start that timed out keeps it unsure
+        (#9754 review)."""
         await asyncio.to_thread(self._settle_queue, batch_id, claim)
 
     async def chosen_at(self, batch_id: str, position: int) -> datetime | None:
@@ -426,7 +428,11 @@ class PrintBatchStore:
     def _claim_queue(self, batch_id: str, unsure_for: timedelta) -> int | None:
         with self._pool.connection() as conn:
             row = conn.execute(
+                # Each claim's window ends before the newest one's, so the unanswered
+                # claims of a window that has passed are dropped.
                 "UPDATE print_batches SET queue_claims = queue_claims + 1,"
+                " queue_unanswered = CASE WHEN queue_unsure_until > now()"
+                " THEN queue_unanswered ELSE '{}'::bigint[] END || (queue_claims + 1),"
                 " queue_unsure_until = now() + %s WHERE id = %s RETURNING queue_claims",
                 (unsure_for, batch_id),
             ).fetchone()
@@ -435,9 +441,13 @@ class PrintBatchStore:
     def _settle_queue(self, batch_id: str, claim: int) -> None:
         with self._pool.connection() as conn:
             conn.execute(
-                "UPDATE print_batches SET queue_unsure_until = NULL"
-                " WHERE id = %s AND queue_claims = %s",
-                (batch_id, claim),
+                "UPDATE print_batches"
+                " SET queue_unanswered = array_remove(queue_unanswered, %(claim)s::bigint),"
+                " queue_unsure_until = CASE"
+                " WHEN cardinality(array_remove(queue_unanswered, %(claim)s::bigint)) = 0"
+                " THEN NULL ELSE queue_unsure_until END"
+                " WHERE id = %(batch)s",
+                {"claim": claim, "batch": batch_id},
             )
 
     def _chosen_at(self, batch_id: str, position: int) -> datetime | None:
@@ -498,7 +508,8 @@ class QueueClaim:
     #: How many times Queue all has claimed the batch: the delete goes ahead only while
     #: it is unchanged.
     claims: int
-    #: A claimed start was not answered, and Temporal may still take it.
+    #: A claimed start was not answered, and Temporal may still take it, whatever a
+    #: later claim's start answered.
     unsure: bool
 
 

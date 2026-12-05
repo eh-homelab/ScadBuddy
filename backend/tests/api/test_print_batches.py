@@ -298,6 +298,35 @@ def test_queue_all_remembers_each_started_files_choices_and_plate(client: TestCl
 
 
 @respx.mock
+def test_queue_all_gives_a_printer_the_later_plate_of_steps_saved_at_one_instant(
+    client: TestClient,
+) -> None:
+    """#9762: two steps whose choices were saved at the same instant: the later file
+    started still sets its printer's plate."""
+    configure(client)
+    sliced_file(104)
+    sliced_file(105)
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104, 105)
+    choices = cast(dict[str, Any], SLICED_RUN["choices"])
+    for position, bed_type in enumerate(("Cool Plate", "Engineering Plate")):
+        request = {**SLICED_RUN, "choices": {**choices, "bed_type": bed_type}}
+        choose(client, batch["id"], position, request=request)
+    _sql(
+        _state(client).components.get(PRINT_BATCHES),
+        "UPDATE print_batch_items SET chosen_at = '2026-01-01T00:00:00Z' WHERE batch_id = %s",
+        (batch["id"],),
+    )
+
+    done = queue_all(client, batch["id"])
+
+    assert [i["outcome"]["status"] for i in done["items"]] == ["started", "started"]
+    store = _state(client).settings_store
+    assert store.load().bed_type_of(bambuddy_printer_id=1) == "Engineering Plate"
+
+
+@respx.mock
 def test_queue_all_keeps_choices_and_a_plate_remembered_after_the_step(
     client: TestClient,
 ) -> None:
@@ -945,6 +974,57 @@ def test_a_queue_all_start_that_times_out_keeps_the_batch_until_it_is_sure(
     assert done["items"][0]["outcome"]["status"] == "started", done["items"][0]
     follow_run(client, done["items"][0]["outcome"]["run_id"])
     assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 409
+    store = _state(client).components.get(PRINT_BATCHES)
+    _sql(
+        store,
+        "UPDATE print_batches SET queue_unsure_until = now() - interval '1 second' WHERE id = %s",
+        (batch["id"],),
+    )
+    assert client.delete(f"{BATCHES}/{batch['id']}").status_code == 204
+
+
+@respx.mock
+def test_a_later_queue_all_answered_keeps_an_earlier_unanswered_start_unsure(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9754 review: Queue all A times out, Queue all B is answered and its run ends. B's
+    answer must not end A's wait: a delete is refused until ``QUEUE_UNSURE`` has passed,
+    so A's start that lands late still finds its batch."""
+    configure(client)
+    sliced_file(104)
+    run_routes()
+    queue_route()
+    batch = new_batch(client, 104)
+    choose(client, batch["id"], 0, request=SLICED_RUN)
+    accept = threading.Event()
+    late: list[asyncio.Task[None]] = []
+
+    async def times_out(temporal: Any, batch_id: str, **rest: Any) -> None:
+        async def lands_later() -> None:
+            await asyncio.to_thread(accept.wait, QUEUE_WAIT_S)
+            await start_queue(temporal, batch_id, **rest)
+
+        late.append(asyncio.get_running_loop().create_task(lands_later()))
+        raise TimeoutError
+
+    monkeypatch.setattr(print_batches, "start_queue", times_out)
+    assert client.post(f"{BATCHES}/{batch['id']}/queue").status_code == 503
+    monkeypatch.setattr(print_batches, "start_queue", start_queue)
+    done = queue_all(client, batch["id"])
+    assert done["items"][0]["outcome"]["status"] == "started", done["items"][0]
+    follow_run(client, done["items"][0]["outcome"]["run_id"])
+
+    refused = client.delete(f"{BATCHES}/{batch['id']}")
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["type"] == print_batches.QUEUE_STARTING_PROBLEM
+    accept.set()
+    for _ in range(int(QUEUE_WAIT_S / 0.1)):
+        if late[0].done():
+            break
+        time.sleep(0.1)
+    late[0].result()
+    settled(client, batch["id"])
     store = _state(client).components.get(PRINT_BATCHES)
     _sql(
         store,

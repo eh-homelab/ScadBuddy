@@ -24,11 +24,12 @@ cannot tell, so the workflow never loses its batch mid-run (#9573). Queue all cl
 batch's row (`print_batches.queue_claims`) before it calls Temporal, and the delete goes
 ahead only while no claim has landed since it read the batch, so a Queue all sent during a
 delete either finds no batch or keeps it (#9737). A start that Temporal did not answer
-stays unsure for `api/print_batches.py` `QUEUE_UNSURE`, and the delete refuses (409)
-until then. Neither holds a pool connection while Temporal answers (#9754). Queue all
-remembers a started file's step choices, and its printer's plate, only over values
-remembered before the step was saved, and dates them by the step, so a later step's plate
-replaces an earlier step's (#9762).
+stays unsure (`print_batches.queue_unanswered`), and the delete refuses (409) until
+`api/print_batches.py` `QUEUE_UNSURE` after the newest claim, even when a later Queue
+all's start was answered. Neither holds a pool connection while Temporal answers (#9754).
+Queue all remembers a started file's step choices, and its printer's plate, only over
+values remembered no later than the step was saved, and dates them by the step, so a later
+step's plate replaces an earlier step's (#9762).
 
 ## Code
 
