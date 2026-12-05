@@ -126,18 +126,19 @@ class ReadBudget(BaseModel):
             return None
         return triangles * MODEL_BYTES_PER_TRIANGLE + self.max_paint_digits + MODEL_BYTES_OVERHEAD
 
-    def refusal(self, budget: Budget, past: str | None = None) -> str:
+    def refusal(self, budget: Budget, past: str | None = None, subject: str = "the 3MF") -> str:
         """Why a read past ``budget`` was refused, and how to raise it: ``past`` says what
-        the file was found to hold, when not the budget's own (:data:`PAST`)."""
+        the file was found to hold, when not the budget's own (:data:`PAST`), and
+        ``subject`` names the file read."""
         found = past if past is not None else PAST[budget].format(getattr(self, budget))
         if CEILINGS[budget] is None:
             # The operator's limit: a request may lower it but never raise it.
             return (
-                f"the 3MF {found}, past the {budget} read budget; raise it under Settings"
+                f"{subject} {found}, past the {budget} read budget; raise it under Settings"
                 f" → Projects & files ({env_name(budget)}, 0 is no limit)"
             )
         return (
-            f"the 3MF {found}, past the {budget} read"
+            f"{subject} {found}, past the {budget} read"
             f" budget; raise it under Settings > Library > Projects & files ({env_name(budget)}, at"
             f" most {CEILINGS[budget]:,}) or for one request (its read_budget.{budget},"
             f" or ?{budget}= on a GET)"

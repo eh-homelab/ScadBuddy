@@ -143,6 +143,22 @@ describe('printRows (#3745): each print once, in one list', () => {
     expect(rest.map((row) => row.print.archive_id)).toEqual([300])
   })
 
+  it.each([
+    ['no start', null],
+    ['a start that does not parse', 'not a date'],
+  ])('takes a dated print over one with %s, in either order (#9802)', (_, started_at) => {
+    const undated = print(300, { status: 'printing', printer_id: 4, started_at })
+    const dated = print(361, { status: 'printing', printer_id: 4, started_at: '2026-11-27T15:30:55' })
+    for (const prints of [
+      [undated, dated],
+      [dated, undated],
+    ]) {
+      const { top, rest } = printRows(liveJobs([reprint], []), prints, false)
+      expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+      expect(rest.map((row) => row.print.archive_id)).toEqual([300])
+    }
+  })
+
   it('takes a print Bambuddy calls running', () => {
     const prints = [print(361, { status: 'running', printer_id: 4 })]
     const { top } = printRows(liveJobs([reprint], []), prints, false)

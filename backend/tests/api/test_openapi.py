@@ -107,6 +107,16 @@ def test_the_view_routes_document_a_png(tmp_path: Path) -> None:
         assert set(paths[path]["get"]["responses"]["200"]["content"]) == {"image/png"}, path
 
 
+def test_the_job_view_documents_its_304(tmp_path: Path) -> None:
+    """#9657: a done job's view answers 304 to a matching `If-None-Match`."""
+    paths = json.loads(export(tmp_path / "openapi.json").read_text(encoding="utf-8"))["paths"]
+
+    responses = paths["/api/v1/jobs/{job_id}/views/{view}.png"]["get"]["responses"]
+
+    assert "304" in responses
+    assert "content" not in responses["304"]
+
+
 def test_the_view_routes_document_the_camera(tmp_path: Path) -> None:
     """#830: an agent works a camera out from a feature's coordinates, so the
     conventions are in the spec, not only in the code."""
