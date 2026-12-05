@@ -6,7 +6,7 @@ import source from '../public/push-sw.js?raw'
 
 type Listener = (event: unknown) => void
 
-function boot(fetchResult: () => Promise<{ ok: boolean }>) {
+function boot(fetchResult: () => Promise<{ ok: boolean; status?: number }>) {
   const listeners = new Map<string, Listener>()
   const shown: { title: string; options: Record<string, unknown> }[] = []
   const opened: string[] = []
@@ -71,14 +71,35 @@ describe('the push service worker and a flow task', () => {
     expect(sw.fetches[0]!.init).toMatchObject({
       method: 'POST',
       credentials: 'include',
+      redirect: 'error',
       headers: { 'content-type': 'application/json', 'idempotency-key': 'uuid-1' },
       body: JSON.stringify({ answer: { cleared: true } }),
     })
     expect(sw.opened).toEqual([])
   })
 
+  it('sends a lost or 5xx answer once more under the same key, and a refusal never', async () => {
+    const answers = [() => Promise.reject(new TypeError('offline')), () => Promise.resolve({ ok: true, status: 202 })]
+    const sw = boot(() => answers.shift()!())
+    await sw.run('push', push(task))
+    await sw.run('notificationclick', { notification: { close: vi.fn(), data: sw.shown[0]!.options['data'] }, action: 'confirm' })
+    expect(sw.fetches).toHaveLength(2)
+    expect(sw.fetches.map((f) => (f.init.headers as Record<string, string>)['idempotency-key'])).toEqual(['uuid-1', 'uuid-1'])
+    expect(sw.opened).toEqual([])
+    const refused = boot(() => Promise.resolve({ ok: false, status: 409 }))
+    await refused.run('push', push(task))
+    await refused.run('notificationclick', { notification: { close: vi.fn(), data: refused.shown[0]!.options['data'] }, action: 'confirm' })
+    expect(refused.fetches).toHaveLength(1)
+    expect(refused.opened).toEqual(['https://sb.example/workflows/runs/r%201'])
+  })
+
   it('opens the task when the answer fails, or for any other click', async () => {
-    for (const result of [() => Promise.resolve({ ok: false }), () => Promise.reject(new Error('offline'))]) {
+    const failures = [
+      () => Promise.resolve({ ok: false, status: 409 }),
+      () => Promise.resolve({ ok: false, status: 503 }),
+      () => Promise.reject(new TypeError('offline')),
+    ]
+    for (const result of failures) {
       const sw = boot(result)
       await sw.run('push', push(task))
       const notification = { close: vi.fn(), data: sw.shown[0]!.options['data'] }

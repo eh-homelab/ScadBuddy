@@ -214,16 +214,16 @@ export const sourceOf = (item: NeedsYouItem): NeedsYouSource =>
     : item.kind === 'task'
       ? 'tasks'
       : item.kind === 'pairing'
-      ? 'pairings'
-      : item.kind === 'unknown_spool'
-        ? 'filament'
-        : item.kind === 'home-return'
-          ? 'homes'
-          : item.kind === 'spool-wait'
-            ? item.tray
-              ? 'awaited-trays'
-              : 'awaited'
-            : 'grants'
+        ? 'pairings'
+        : item.kind === 'unknown_spool'
+          ? 'filament'
+          : item.kind === 'home-return'
+            ? 'homes'
+            : item.kind === 'spool-wait'
+              ? item.tray
+                ? 'awaited-trays'
+                : 'awaited'
+              : 'grants'
 
 /**
  * #6399 — a toast for each request that starts to wait while this page is open, of every kind

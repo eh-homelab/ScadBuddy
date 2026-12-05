@@ -120,8 +120,9 @@ open ones. With every tab closed, the agent also pushes it (`agent/src/notify/wa
 id `task:<id>`, to a person's subscriptions as grants are). When the task's schema has exactly
 one boolean property with `x-sb-widget: confirm`, the push has that field's title as an action
 button, which answers the task from the service worker (`frontend/public/push-sw.js`) as the
-signed-in person; if the answer is refused, a click opens the task's run page, as any other click
-does. A push carries no image. Both are behind `PROMPT_BLOCK_PATCH`, a patch id per call.
+signed-in person. An answer lost to a network error or a 5xx is sent once more under the same
+`Idempotency-Key`; if it is refused, redirected or fails again, the task's run page opens, as it
+does for any other click. A push carries no image yet, not even the camera still. Both are behind `PROMPT_BLOCK_PATCH`, a patch id per call.
 
 **Old runs keep their timer.** A `wait_for_human` that a run called before this change
 replays with the old callback, its default of an hour and its range of 10 to 86400 seconds
@@ -251,9 +252,10 @@ drawn as that block (`context_problems`, `frontend/src/components/flows/ContextB
 `table` (`{columns, rows}`), `checklist` (a list of texts, ticked on the screen and not
 kept), `expect` (`{weight_g, tolerance_g}`, which a `weight` field checks the weighing
 against) and `camera` (`{printer: <registry id>, start: "still" | "live"}`, #9889;
-`start` is `still` when absent). A `camera` block shows the printer's latest still with its
-time, Refresh and, where the relay records the printer, Watch live and Back to still
-(`frontend/src/components/flows/CameraBlock.tsx`); the live feed ends when the tab is
+`start` is `still` when absent). A `camera` block shows the printer's latest still from
+Bambuddy's camera with its time, Refresh and, where the relay records the printer, Watch live
+and Back to still (`frontend/src/components/flows/CameraBlock.tsx`); a printer with no
+Bambuddy link has no still. The live feed ends when the tab is
 hidden and when the block leaves the screen. A printer with no camera says so. Opening a
 task whose `camera` block names a printer that is not in the registry is refused with 422
 (`TaskStore.open`, `UnknownPrinterError`). Any other item is stored and drawn as before.
@@ -475,8 +477,11 @@ and a `camera` context block shows the printer's still, with Watch live and Back
 asks "Clear the plate of <printer>" as a notice with a confirm button. The question shows the
 printer's camera still (when the block names a printer), the block's detail and the prints
 waiting. An answer with `cleared: true` calls `confirm_plate_clear`, and the call carries
-the run's id and the block's id; any other answer confirms nothing. A block that ends first ends the run with no call. Any other failure ends
-the run as a failure. To use it:
+the run's id and the block's id; any other answer confirms nothing. A block that ends first ends
+the run with no call, and so does a block that ends as the person answers (the confirm is
+refused 409 `block_ended`): both end with the outcome `ended`. A clear said elsewhere (the Prints
+page, the assistant, another flow) ends the block at once, so the question closes. Any other
+failure ends the run as a failure. To use it:
 
 1. Add an event trigger on `plate-clear` for `print.blocked` with `match: {reason: [plate_clear]}`.
    Narrow its subject to one printer if the flow should serve only that printer.

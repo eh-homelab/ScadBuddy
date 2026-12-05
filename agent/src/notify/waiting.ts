@@ -4,8 +4,9 @@ import type { AttentionNotice } from './dispatcher.js'
 
 // #6399: the requests that wait on a person outside the agent's pending input, for Web Push
 // and the channels (dispatcher.ts `waiting`). The flow grants are the API's: read through its
-// CRUD route (backend api/crud_agent_notify.py `push_waiting`, area `notify`), by id only. The
-// pairing requests are this service's own (bridge/pairings.ts). Each notice's id is the one the
+// CRUD route (backend api/crud_agent_notify.py `push_waiting`, area `notify`), by id only, and
+// the open tasks a flow opened with `notify` (#9889) with them, each with its task id, its run id
+// and its confirm field. The pairing requests are this service's own (bridge/pairings.ts). Each notice's id is the one the
 // page's "Needs you" gives it (frontend `lib/needsYou.ts`), so a push and the page's own
 // notification share a tag.
 
@@ -15,7 +16,7 @@ type WaitingRow = { id: string; reason: string; since: string; task_id?: string;
 export function crudGrantRequests(target: CrudTarget): () => Promise<AttentionNotice[]> {
   const call = crudOf(target)
   return async () => {
-    const { requests } = await call<{ requests: WaitingRow[] }>('the flow grants waiting', '/push/waiting')
+    const { requests } = await call<{ requests: WaitingRow[] }>('the flow grants and notify tasks waiting', '/push/waiting')
     return requests.map((r) => ({
       id: r.id,
       sessionId: null,

@@ -105,7 +105,7 @@ function askText(item: NeedsYouItem): string {
       }
       return `${awaitedSpoolTitle(item.spool)}${item.spool.names?.location ? `. It is stored in ${item.spool.names.location}` : ''}. Load it into a tray of the printer and the print starts.`
     case 'task':
-      return 'A flow waits for your answer.'
+      return "A flow run waits for your answer. Open the task to answer it on the run's page."
     case 'pairing':
       return 'It could see this tab and change it as you can. Type the code it gave you in the pairing prompt on this page.'
   }

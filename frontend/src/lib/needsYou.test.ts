@@ -1,8 +1,10 @@
+import { renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { AwaitedTray, Spool } from '../api/filament'
 import type { TaskQuestion } from '../api/types'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
-import { needsYouItems, needsYouNotices, sourceOf } from './needsYou'
+import { needsYouItems, needsYouNotices, sourceOf, useNeedsYouToasts, type NeedsYouItem, type NeedsYouSource } from './needsYou'
+import { dismissToast, getToasts } from './toast'
 
 const tray = (first_seen_at: string): UnknownSpoolTray => ({
   id: 't1',
@@ -117,6 +119,23 @@ describe('needsYouItems: a flow task that notifies (#9889)', () => {
       { id: 'task:t1', sessionId: null, reason: 'task', message: 'Clear the plate of H2C', href: '/workflows/runs/run-1' },
     ])
     expect(needsYouItems([], null, [], [], [], [], [], [{ ...open, state: 'ended', ended_reason: 'block_ended' }])).toEqual([])
+  })
+
+  it('toasts a task that starts to wait once the tasks have answered, and drops the toast when it ends', () => {
+    for (const one of getToasts()) dismissToast(one.id)
+    const known = new Set<NeedsYouSource>(['tasks'])
+    const { rerender } = renderHook(({ items }) => useNeedsYouToasts(items, known), {
+      initialProps: { items: [] as readonly NeedsYouItem[] },
+    })
+    rerender({ items: needsYouItems([], null, [], [], [], [], [], [task('t1')]) })
+    expect(getToasts()).toHaveLength(1)
+    expect(getToasts()[0]).toMatchObject({
+      title: 'A flow asks you',
+      detail: 'Clear the plate of H2C',
+      actions: [{ label: 'Review', href: '/activity#needs-you' }],
+    })
+    rerender({ items: needsYouItems([], null, [], [], [], [], [], [task('t1', { state: 'ended', ended_reason: 'block_ended' })]) })
+    expect(getToasts()).toHaveLength(0)
   })
 
   it('a task without notify is not listed', () => {

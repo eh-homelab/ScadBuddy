@@ -52,6 +52,8 @@ describe('NeedsYouSection (#6399)', () => {
       </NeedsYouHarness>,
     )
     await waitFor(() => expect(items()).toHaveLength(4))
+    // The mocks' default ended task (`ENDED_TASK_ID`, "Clear the plate of Prusa") is never listed.
+    expect(screen.queryByText('Clear the plate of Prusa')).not.toBeInTheDocument()
     const row = items().find((el) => el.textContent?.includes('Clear the plate of H2C'))!
     expect(within(row).getByRole('heading', { name: 'Flow task' })).toBeInTheDocument()
     expect(within(row).getByRole('link', { name: 'Open task' })).toHaveAttribute('href', '/workflows/runs/run-block')

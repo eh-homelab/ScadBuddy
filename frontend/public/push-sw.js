@@ -4,12 +4,13 @@
  * Registered by src/agent/webPush.ts under the scope /push-sw/, so it controls no page and
  * never stands in the way of the app's own fetches (or msw's worker in the mocked build).
  *
- * A push carries {request_id, session_id, reason} and nothing the conversation said, so the
- * notification names the reason only; a click opens ScadBuddy at that request's session, or,
+ * A push carries at least {request_id, session_id, reason} and nothing the conversation said, so
+ * the notification names the reason only; a click opens ScadBuddy at that request's session, or,
  * for a flow grant or an agent's pairing request (#6399), at the Activity page's "Needs you".
  * A flow task (#9889) also carries task_id, run_id and, for a schema of one confirm button,
  * confirm_field and confirm_label: the button answers the task from here with the person's
- * session, and any other click (or a refused answer) opens the task's run page.
+ * session (`answerTask`: sent once more after a network error or a 5xx), and any other click,
+ * or an answer that is refused or still fails, opens the task's run page.
  * Titles mirror src/agent/attentionNotifications.ts `noticeTitle`. */
 
 const TITLES = {
@@ -72,19 +73,31 @@ self.addEventListener('push', (event) => {
   )
 })
 
-/** Answers the task as the signed-in person; true when the API took it (a 2xx). */
+/**
+ * Answers the task as the signed-in person; true when the API took it (a 2xx). A redirect (a
+ * sign-in page) is a failure, never a 200 taken for the answer. A network error or a 5xx is
+ * sent once more under the same Idempotency-Key, so an answer the API took is not taken twice.
+ */
 async function answerTask(taskId, field) {
-  try {
-    const response = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/answer`, {
+  const key = crypto.randomUUID()
+  const send = () =>
+    fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/answer`, {
       method: 'POST',
       credentials: 'include',
-      headers: { 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID() },
+      redirect: 'error',
+      headers: { 'content-type': 'application/json', 'idempotency-key': key },
       body: JSON.stringify({ answer: { [field]: true } }),
     })
-    return response.ok
-  } catch {
-    return false
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await send()
+      if (response.ok) return true
+      if (response.status < 500) return false
+    } catch {
+      // A network error, or a redirect refused: tried once more.
+    }
   }
+  return false
 }
 
 self.addEventListener('notificationclick', (event) => {
