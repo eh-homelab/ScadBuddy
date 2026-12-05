@@ -310,3 +310,12 @@ document's claim and the code. These specs and docs were not changed in this PR.
 - `README.md:2781-2784` one dashboard / seven (`deploy/grafana/kustomization.yaml:33-89`).
 - `.github/workflows/build-image.yml:317-320` agent-durable as a third container in the
   pod / its own Deployment (`Dockerfile:373`).
+
+**Fleet tmux spec** (`docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`)
+
+- §3 step 1 and §7 "Only a person signed in themselves (class `person`) asks, never a token" /
+  core's `TmuxPublic` (`tools/go/core/internal/fleet/tmux.go`) sets `auth.Route.PersonAlso`,
+  so the callers the setting `person_routes_also_allow` names (a delegated session, a write
+  token, an anonymous caller acting as `person_routes_anonymous_as`) also spawn, send and
+  read; the agent, fleet chat, a machine token and every other service are still refused
+  (#9942).
