@@ -699,7 +699,7 @@ const generic: Tool[] = [
         // Another import claimed it, or a person confirmed it, after the read: answer what holds now.
         const now = await settled(await read())
         if (now) return json(now)
-        throw new ToolError(`the import of invoice ${invoice_id} changed while it was claimed; call invoice_import_claim again`, 409, undefined, 'import_run_changed')
+        throw new ToolError(`the import of invoice ${invoice_id} changed while it was claimed (HTTP 409, import_run_changed); call invoice_import_claim again`, 409, undefined, 'import_run_changed')
       }
       const done = await wrote(Promise.resolve(written), `claim the import of invoice ${invoice_id}`)
       if (!isStillRunning(done)) return json({ claimed: true, run_id: runId })
