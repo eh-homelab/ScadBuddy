@@ -186,6 +186,50 @@ async def test_documents_are_read_at_once_up_to_the_bound(pg_pool: PgPool, tmp_p
     assert blobs.most == sb_presets.DOCUMENT_READS
 
 
+class _FailingBlobs(LocalBlobStore):
+    """A store whose first read fails and whose other reads wait, counting the ones that finish."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.first = True
+        self.finished = 0
+
+    async def read_file(self, key: str, name: str) -> bytes | None:
+        if self.first:
+            self.first = False
+            raise OSError("blob store down")
+        await asyncio.sleep(0.2)
+        self.finished += 1
+        return await super().read_file(key, name)
+
+
+async def test_a_failed_document_read_cancels_the_other_reads(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = _FailingBlobs(tmp_path / "blobs")
+    ids: list[int] = []
+    for n in range(sb_presets.DOCUMENT_READS * 2):
+        doc = _doc(f"P{n}")
+        key, sha256 = await keep_document(blobs, document_bytes(doc))
+        with pg_pool.connection() as conn, conn.transaction():
+            ids.append(
+                create_on(
+                    conn,
+                    name=f"P{n}",
+                    source="manual",
+                    key=key,
+                    sha256=sha256,
+                    doc=doc,
+                    made_by="t",
+                )
+            )
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    with pytest.raises(OSError, match="blob store down"):
+        await store.documents(ids)
+    await asyncio.sleep(0.4)
+    assert blobs.finished == 0
+
+
 async def test_a_new_document_is_a_new_version_of_the_same_preset(
     pg_pool: PgPool, tmp_path: Path
 ) -> None:

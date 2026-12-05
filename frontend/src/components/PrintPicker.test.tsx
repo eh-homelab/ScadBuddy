@@ -198,7 +198,8 @@ describe('PrintPicker · 3D preview (#1723)', () => {
     // The mock's own answer: what the dialog read its slots and spools from.
     const options = await api.getFilaments(output.id, {})
     const design = options.slots!.find((need) => need.slot_id === 1)!.colour!
-    const picked = options.spools!.find((row) => String(row.spool_id) === chosen)!.colour!
+    // The spool's `rgba`, alpha included: the preview draws a spelled alpha (`plateColors.ts`).
+    const picked = options.spools!.find((row) => String(row.spool_id) === chosen)!.rgba!
 
     fireEvent.click(screen.getByTestId('plate-preview-open'))
     const preview = await screen.findByRole('dialog', { name: /in 3D$/ })
@@ -206,7 +207,7 @@ describe('PrintPicker · 3D preview (#1723)', () => {
     expect(scene).toHaveAttribute('data-url', `/api/v1/outputs/${output.id}/preview.glb`)
     // Slot 1's design colour now draws in the spool just chosen for it.
     const colors = new Map(JSON.parse(scene.getAttribute('data-colors')!) as [string, string][])
-    expect(colors.get(normalizeHex(design))).toBe(normalizeHex(picked))
+    expect(colors.get(normalizeHex(design))).toBe(picked)
 
     fireEvent.click(within(preview).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /in 3D$/ })).toBeNull())

@@ -33,6 +33,7 @@ const spool = (extra: Partial<SpoolOption> = {}): SpoolOption => ({
   subtype: 'Silk',
   brand: 'Bambu Lab',
   colour: '#0047BB',
+  rgba: '#0047BBFF',
   remaining_g: 800,
   ...extra,
 })
@@ -41,6 +42,10 @@ describe('spoolFilament', () => {
   it('finds the record of the spool’s names and colour, case aside', () => {
     const blue = record({})
     expect(spoolFilament(spool({ brand: 'bambu lab' }), [record({ id: 'other', colour: '#000000' }), blue])).toBe(blue)
+  })
+
+  it('finds no record for a spool with no rgba, as the backend does', () => {
+    expect(spoolFilament(spool({ rgba: null }), [record({})])).toBeNull()
   })
 
   it('tells a translucent spool from an opaque record, and skips an archived one', () => {
