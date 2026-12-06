@@ -27,7 +27,7 @@ no binary and no storage of its own: **the host supplies the `Store` and the
 
 - `NewService(store, bus, Config)` validates each call, `Touch`es the caller,
   calls the store, and publishes a send's recipients. A publish error is only
-  logged: the message is kept. `DefaultConfig()` is a 16 MiB text limit and
+  logged: the message is kept. `DefaultConfig()` is a 5 MiB text limit and
   inbox pages of 50, at most 200.
 - `NewServer(ctx, svc, name, version)` returns the `*mcp.Server`
   ([go-sdk](https://github.com/modelcontextprotocol/go-sdk) v1.8.0), and
@@ -44,9 +44,9 @@ no binary and no storage of its own: **the host supplies the `Store` and the
   [MCP spec](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#listening-for-messages-from-the-server)
   lets a server answer (measured 2026-11-28 in the Claude Code 2.1.332 binary:
   `if(d.status===405){e.onRequestStreamEnd?.();return}`).
-- `NewHandler` accepts request bodies up to `2 × MaxText + 1 MiB`. Text that is
-  mostly control bytes (6× when JSON-escaped), or HTML-heavy text from an encoder
-  that escapes `<>&`, can get HTTP 413 before `ErrTooLong`.
+- `NewHandler` accepts request bodies up to `6 × MaxText + 1 MiB`: a text at
+  `MaxText` fits at its longest JSON escape (a control byte is 6 bytes,
+  `\u0001`), so a longer text gets `ErrTooLong`, never HTTP 413.
 
 An agent is its Claude Code `session_id`, a canonical lower-case UUID; its
 handle is the first 8 hex characters.

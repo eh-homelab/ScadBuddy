@@ -164,7 +164,7 @@ it notifies every inbox URI that has a subscriber.
 ### 6.5 Settings
 
 Flags with `FLEETCHAT_*` environment fallbacks **(owner: all configurable)**: largest message
-text (default 16 MiB **(owner)**), page size (50, max 200), listen address (`:8080`), core's
+text (default 16 MiB **(owner)**; 5 MiB since #9951, so its longest JSON escape fits core's body cap), page size (50, max 200), listen address (`:8080`), core's
 URL, the proof file (or a fixed credential file), the MCP session timeout (24 h).
 
 ### 6.6 Binary

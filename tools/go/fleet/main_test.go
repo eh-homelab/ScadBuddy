@@ -34,7 +34,7 @@ func TestConfig(t *testing.T) {
 		}
 		want := config{
 			Listen: ":8080", CoreURL: "http://core:8080", CredentialFile: "/run/token",
-			MaxText: 16777216, PageSize: 50, MaxPageSize: 200,
+			MaxText: 5242880, PageSize: 50, MaxPageSize: 200,
 		}
 		if c != want {
 			t.Errorf("got %+v, want %+v", c, want)

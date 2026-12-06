@@ -49,8 +49,8 @@ telemetry's `Transport`); `(*Exchange).WrapTransport` does the same for the exch
   `fleetchat.ErrNotMember`, and
   `handle-taken` (409, two session ids that share their first 8 hex characters) to
   `sbfleet.ErrHandleTaken`, `seq-ahead` (422, a rewind past the cursor) to
-  `fleetchat.ErrBadSeq`, and `text-too-long` (422, a text over core's 16 MiB, detail
-  `text is longer than 16777216 bytes`) to `fleetchat.ErrTooLong`. `virtual-sender` (422,
+  `fleetchat.ErrBadSeq`, and `text-too-long` (422, a text over core's 5 MiB, detail
+  `text is longer than 5242880 bytes`) to `fleetchat.ErrTooLong`. `virtual-sender` (422,
   a DM to a virtual sender's name such as `rotator`) is `fleetchat.ErrVirtualSender`, as a
   `fleetchat.VirtualSenderError` whose text is core's detail, the sender's reject message
   alone, so `fleet_send` shows that text. Any other answer is an error that names the status. A 403
@@ -285,7 +285,7 @@ core's (#7990).
 | `-service-token-file` | `FLEETCHAT_SERVICE_TOKEN_FILE` | a projected ServiceAccount token, exchanged for the `fleet` credential |
 | `-service-bootstrap-file` | `FLEETCHAT_SERVICE_BOOTSTRAP_FILE` | a bootstrap secret, exchanged for the `fleet` credential |
 | `-credential-file` | `FLEETCHAT_CREDENTIAL_FILE` | a fixed `fleet` credential, read again at every request and never renewed (tests, local runs) |
-| `-max-text` | `FLEETCHAT_MAX_TEXT` | `16777216` (16 MiB) |
+| `-max-text` | `FLEETCHAT_MAX_TEXT` | `5242880` (5 MiB) |
 | `-page-size` | `FLEETCHAT_PAGE_SIZE` | `50` |
 | `-max-page-size` | `FLEETCHAT_MAX_PAGE_SIZE` | `200` |
 | `-github-app-id` | `FLEETCHAT_GITHUB_APP_ID` | none: the App's id (5941183 for "ScadBuddy Fleet") |
@@ -310,9 +310,10 @@ Claude Code 2.1.332: four `claude -p` runs through a logging proxy against a loc
 sent none), which no longer leaves anything open. The `-session-timeout` setting went
 with the sessions; `FLEETCHAT_SESSION_TIMEOUT` is ignored if it is still set.
 
-Core caps a send's body at twice its own 16 MiB text limit plus 1 MiB, and refuses a
-longer text with a 422 that names the limit, so a `-max-text` above 16 MiB does not let
-longer texts through.
+Core measures a text decoded and refuses one over its own 5 MiB limit with a 422 that names
+the limit, so a `-max-text` above 5 MiB does not let longer texts through. Core caps a send's
+body at six times that limit plus 1 MiB, room for every byte of a text at the limit as a
+6-byte JSON escape (`\u0001`), so a text within the limit is never a 413.
 
 ## Deploying
 

@@ -29,10 +29,16 @@ import (
 const Caller = "fleet"
 
 const (
-	// textMax is fleetchat's default MaxText, in bytes.
-	textMax = 16 << 20
-	// messageBodyMax bounds a send's body: the text, escaped, and the rest.
-	messageBodyMax = 2*textMax + 1<<20
+	// textMax is the longest message text, in bytes of the decoded text: fleetchat's default
+	// MaxText.
+	textMax = 5 << 20
+	// textEscapeMax is the most bytes one byte of the text can take in a JSON body: a control
+	// byte written as "\u0001".
+	textEscapeMax = 6
+	// messageBodyMax bounds a send's body: a text of textMax bytes at textEscapeMax bytes each
+	// and 1 MiB for the rest, so the text's own check (422) refuses a long text, not the
+	// body's size. It is what core holds in memory for one send.
+	messageBodyMax = textEscapeMax*textMax + 1<<20
 	smallBodyMax   = 1 << 10
 	pageDefault    = 50
 	pageMax        = 200

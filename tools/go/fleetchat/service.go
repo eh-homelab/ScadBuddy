@@ -19,9 +19,9 @@ type Config struct {
 	MaxPageSize int // largest inbox page
 }
 
-// DefaultConfig returns 16 MiB texts and pages of 50, at most 200.
+// DefaultConfig returns 5 MiB texts and pages of 50, at most 200.
 func DefaultConfig() Config {
-	return Config{MaxText: 16 << 20, PageSize: 50, MaxPageSize: 200}
+	return Config{MaxText: 5 << 20, PageSize: 50, MaxPageSize: 200}
 }
 
 var (

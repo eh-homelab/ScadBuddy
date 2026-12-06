@@ -127,7 +127,9 @@ func (c *client) do(ctx context.Context, method, route string, body, out any) er
 	var encoded []byte
 	header := http.Header{"Accept": {"application/json"}}
 	if body != nil {
-		// No HTML escapes: core caps a send's body at about twice the largest text.
+		// No HTML escapes, which only make the body longer. Core's body cap leaves
+		// room for every byte of a text at core's limit escaped as "\u0001", so a
+		// text within the limit is never refused for its escaped size.
 		var b bytes.Buffer
 		enc := json.NewEncoder(&b)
 		enc.SetEscapeHTML(false)

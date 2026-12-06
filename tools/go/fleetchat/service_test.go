@@ -33,8 +33,8 @@ func TestHandle(t *testing.T) {
 }
 
 func TestValidation(t *testing.T) {
-	if got := DefaultConfig().MaxText; got != 16<<20 {
-		t.Fatalf("DefaultConfig().MaxText = %d; want %d", got, 16<<20)
+	if got := DefaultConfig().MaxText; got != 5<<20 {
+		t.Fatalf("DefaultConfig().MaxText = %d; want %d", got, 5<<20)
 	}
 	ctx := context.Background()
 	cfg := DefaultConfig()
