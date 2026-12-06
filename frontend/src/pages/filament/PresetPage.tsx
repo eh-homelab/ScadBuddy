@@ -30,6 +30,18 @@ const DOCUMENT_ERROR: Record<string, string> = {
   store_unavailable: 'The blob store did not answer. Reload to try again.',
 }
 
+/**
+ * Why a behind fork's base changes are not shown (`changes_error`): the base's documents at the
+ * pin and now are read, not the fork's own.
+ */
+function baseChangesError(code: string | null, pin: number | null, now: number): string {
+  const which = `The base's document at v${pin} or v${now}`
+  if (code === 'document_missing') return `${which} is not in the store.`
+  if (code === 'document_too_large') return `${which} is too large to compare.`
+  if (code === 'document_unreadable') return `${which} cannot be read.`
+  return DOCUMENT_ERROR[code ?? ''] ?? 'The changes of the base cannot be shown.'
+}
+
 /** Why a diff failed (its problem `code`). */
 const DIFF_ERROR: Record<string, string> = {
   document_missing: 'The document of one of these versions is not in the store.',
@@ -120,6 +132,12 @@ function useDiffCache(id: number) {
 
 type Diffs = ReturnType<typeof useDiffCache>
 
+/**
+ * The ref of the base a version followed: the server's `ref` when it is the preset's base now. A
+ * version row carries only the id, so a base the preset followed before a re-base is `sb-<id>`.
+ */
+const baseRefOf = (preset: PresetDetail, baseId: number) => (preset.base?.id === baseId ? preset.base.ref : `sb-${baseId}`)
+
 /** How many versions show their changed keys at first, and how many more each "Show more" adds. */
 const PAGE = 10
 
@@ -183,9 +201,9 @@ function Versions({ preset, diffs, onRestore, off }: { preset: PresetDetail; dif
                     <Commit commit={one.commit} />
                     <span className="font-mono text-[12px] text-muted-foreground" title={`Document sha256 ${one.sha256}`}>{one.sha256.slice(0, 8)}</span>
                     {one.base_id !== null && (
-                      <span className="inline-flex items-center gap-1 text-muted-foreground" title={`This version follows sb-${one.base_id} at v${one.base_version}`}>
+                      <span className="inline-flex items-center gap-1 text-muted-foreground" title={`This version follows ${baseRefOf(preset, one.base_id)} at v${one.base_version}`}>
                         <GitForkIcon aria-hidden className="size-3" />
-                        {`sb-${one.base_id} v${one.base_version}`}
+                        {`${baseRefOf(preset, one.base_id)} v${one.base_version}`}
                       </span>
                     )}
                     {one.pulled && <Badge variant="secondary" className="font-normal">pulled</Badge>}
@@ -363,7 +381,7 @@ function BaseChanges({ preset, off, onPull }: { preset: PresetDetail; off: boole
         <span className="text-[13px] text-muted-foreground tabular-nums">{`${base.ref} is at v${base.version}. This fork follows v${preset.base_version}.`}</span>
       </div>
       {preset.changes === null ? (
-        <p className="text-[13px] text-warn">{DOCUMENT_ERROR[preset.changes_error ?? ''] ?? 'The changes of the base cannot be shown.'}</p>
+        <p className="text-[13px] text-warn">{baseChangesError(preset.changes_error, preset.base_version, base.version)}</p>
       ) : (
         <ChangesTable label={`Changes in ${base.ref} since v${preset.base_version}`} changes={preset.changes} conflicts={preset.conflicts ?? []} />
       )}
@@ -626,13 +644,14 @@ function Actions({
       )}
       {pulling && (
         <PullDialog
-          key={`pull-${preset.version}-${preset.base?.version}`}
           preset={preset}
           onClose={onPullClose}
           onOff={writesOff}
+          onPending={reload}
           onMoved={(failure) => {
             onPullClose()
             setNotice({ text: failure.text, tone: 'warn' })
+            setFocusNotice((was) => was + 1)
             reload()
           }}
           onPulled={(pulled) => {

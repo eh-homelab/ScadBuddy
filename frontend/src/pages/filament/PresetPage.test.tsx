@@ -787,23 +787,38 @@ describe('the preset page', () => {
 
     it('reloads and shows the new changes when the base moved again', async () => {
       let reads = 0
+      const sent: unknown[] = []
       const colour = { key: 'filament_colour', before: ['#FFFFFF'], after: ['#F5F5F5'] }
       server.use(
         http.get(`/api/v1/filament/presets/${BEHIND_FORK}`, () => {
           reads += 1
           return HttpResponse.json(reads === 1 ? forkAt(2, [colour], ['filament_colour']) : forkAt(3, [colour, { key: 'hot_plate_temp', before: ['55'], after: ['60'] }], ['filament_colour']))
         }),
-        http.post(`/api/v1/filament/presets/${BEHIND_FORK}/pull`, () => problem(409, 'base_moved', 'the base is at version 3 now', { current_base_version: 3 })),
+        http.post(`/api/v1/filament/presets/${BEHIND_FORK}/pull`, async ({ request }) => {
+          sent.push(await request.json())
+          return problem(409, 'base_moved', 'the base is at version 3 now', { current_base_version: 3 })
+        }),
       )
       const { user } = show(BEHIND_FORK)
       await user.click(await screen.findByRole('button', { name: 'Pull v2' }))
       await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Pull' }))
-      expect(await screen.findByText('The base has a newer version: check its changes and pull again.')).toBeInTheDocument()
+      const moved = 'The base has a newer version: check its changes and pull again.'
+      expect(await screen.findByText(moved)).toBeInTheDocument()
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
       const changes = await screen.findByRole('region', { name: 'Base changes' })
       expect(await within(changes).findByRole('button', { name: 'Pull v3' })).toBeInTheDocument()
       expect(within(changes).getByText('hot_plate_temp')).toBeInTheDocument()
       expect(reads).toBe(2)
+      // The notice outlives the second read and holds the focus.
+      expect(screen.getByText(moved)).toHaveFocus()
+
+      await user.click(within(changes).getByRole('button', { name: 'Pull v3' }))
+      const dialog = screen.getByRole('alertdialog', { name: `Pull sb-${FORK_BASE} v3?` })
+      const choice = within(dialog).getByRole('radiogroup', { name: 'filament_colour' })
+      expect(within(choice).getByRole('radio', { name: 'Keep mine' })).toBeChecked()
+      await user.click(within(dialog).getByRole('button', { name: 'Pull' }))
+      await waitFor(() => expect(sent).toHaveLength(2))
+      expect(sent[1]).toEqual({ expected_version: 1, base_version: 3 })
     })
 
     it('says why the base changes cannot be shown, and still offers the pull', async () => {
@@ -812,6 +827,13 @@ describe('the preset page', () => {
       const changes = await screen.findByRole('region', { name: 'Base changes' })
       expect(within(changes).getByText('The blob store did not answer. Reload to try again.')).toBeInTheDocument()
       expect(within(changes).getByRole('button', { name: 'Pull v2' })).toBeInTheDocument()
+    })
+
+    it("names the base's documents, not the fork's, when one is missing", async () => {
+      server.use(http.get(`/api/v1/filament/presets/${BEHIND_FORK}`, () => HttpResponse.json({ ...forkAt(2, [], []), changes: null, conflicts: null, changes_error: 'document_missing' })))
+      show(BEHIND_FORK)
+      const changes = await screen.findByRole('region', { name: 'Base changes' })
+      expect(within(changes).getByText("The base's document at v1 or v2 is not in the store.")).toBeInTheDocument()
     })
 
     it('an edit of a fork offers no remove for an inherited key', async () => {

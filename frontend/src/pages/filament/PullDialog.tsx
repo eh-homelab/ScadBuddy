@@ -52,13 +52,16 @@ export function PullDialog({
   preset,
   onPulled,
   onMoved,
+  onPending,
   onClose,
   onOff,
 }: {
   preset: PresetDetail
   onPulled: (pulled: PresetEdited) => void
-  /** 409 `version_moved` or `base_moved`: the page reads the preset again. */
+  /** 409 `version_moved` or `base_moved`: the page reads the preset again and focuses its notice. */
   onMoved: (failure: WriteFailure) => void
+  /** 503 `preset_write_pending`: the pull may still run, so the page reads the preset again. */
+  onPending: () => void
   onClose: () => void
   onOff: () => void
 }) {
@@ -69,6 +72,7 @@ export function PullDialog({
   const [frozen, setFrozen] = useState<PresetPull | null>(null)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<WriteFailure | null>(null)
+  // A pull that landed or moved closes the dialog and the page focuses its notice: the close leaves the focus alone.
   const pulled = useRef(false)
   const locked = busy || frozen !== null
   const base = opened.base!
@@ -100,10 +104,15 @@ export function PullDialog({
     } catch (cause) {
       const next = forkFailure(cause)
       if (next.off) onOff()
-      else if (next.moved || problemCode(cause) === 'base_moved') onMoved(next)
-      else {
+      else if (next.moved || problemCode(cause) === 'base_moved') {
+        pulled.current = true
+        onMoved(next)
+      } else {
         setFailure(next)
-        if (next.pending) setFrozen(body)
+        if (next.pending) {
+          setFrozen(body)
+          onPending()
+        }
       }
       setBusy(false)
     }

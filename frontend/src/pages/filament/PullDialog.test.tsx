@@ -26,7 +26,7 @@ function pulls(answer?: () => Response | Promise<Response>) {
 
 async function open(preset?: PresetDetail) {
   const fork = preset ?? (await getPreset(BEHIND_FORK))
-  const calls = { onPulled: vi.fn(), onMoved: vi.fn(), onClose: vi.fn(), onOff: vi.fn() }
+  const calls = { onPulled: vi.fn(), onMoved: vi.fn(), onPending: vi.fn(), onClose: vi.fn(), onOff: vi.fn() }
   const view = renderPage(<PullDialog preset={fork} {...calls} />)
   const dialog = await screen.findByRole('alertdialog', { name: `Pull sb-${FORK_BASE} v2?` })
   return { ...view, ...calls, dialog }
@@ -77,11 +77,12 @@ describe('PullDialog', () => {
       calls += 1
       return calls === 1 ? problem(503, 'preset_write_pending', 'not done yet') : HttpResponse.json({ changed: true, preset: { id: BEHIND_FORK } })
     })
-    const { user, dialog, onPulled } = await open()
+    const { user, dialog, onPulled, onPending } = await open()
     const colour = within(dialog).getByRole('radiogroup', { name: 'filament_colour' })
     await user.click(within(colour).getByRole('radio', { name: "Take the base's" }))
     await user.click(within(dialog).getByRole('button', { name: 'Pull' }))
     expect(await within(dialog).findByText('The write has not finished yet, and it may still run. Try again: it is not done twice.')).toBeInTheDocument()
+    expect(onPending).toHaveBeenCalledTimes(1)
     expect(within(colour).getByRole('radio', { name: 'Keep mine' })).toBeDisabled()
     expect(within(dialog).getByRole('textbox', { name: 'Commit message' })).toBeDisabled()
     await user.click(within(dialog).getByRole('button', { name: 'Pull' }))
