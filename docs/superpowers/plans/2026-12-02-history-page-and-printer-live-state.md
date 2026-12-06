@@ -156,7 +156,7 @@ Order: 1.1, then 1.2, then 1.3 and 1.4 in parallel (1.3 touches `PrintersPage`, 
 - [ ] **Step 3: Implement.**
   - `PrintersPage` reads `useParams().printerId`. A legacy `#printer-<id>` hash renders `<Navigate replace to={printerCardPath(id)}>`.
   - The layout is `md:grid-cols-[18rem_minmax(0,1fr)]`: `PrinterList` on the left, `PrinterCard` for the selected card on the right.
-  - On a wide screen with no id, the selection is the first card for which `needsAttention` is true, else the first card. This choice is not written to the URL.
+  - On a wide screen with no id, the selection is the first card for which `needsAttention` is true, else the first card. The page writes this choice to the address (a replace navigation that keeps the hash), so later reads do not move it.
   - Remove the scroll-into-view refs (`drawnFor`, `settledFor`). `SlotDialog` and its `views` bookkeeping stay as they are.
 - [ ] **Step 4: Run** the typecheck, eslint, and `pnpm exec vitest run src/pages/PrintersPage.test.tsx src/App.test.tsx src/components/AppShell.test.tsx src/components/printers`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(printers): a list of the printers and the selected printer's card, at /printers/:id`
@@ -256,6 +256,8 @@ Order: 2.1, then 2.2. Both edit `PrintsPage.tsx` and its test.
 
 ## PR 3: the grouped query and stacks
 
+> **Replaced (owner, 2026-12-06):** the grouped read is a Go route in `tools/go/core` over ScadBuddy's own print records, with Bambuddy's archive details only as an optional integration. It is not the Python route below: new routes go in Go (#7667), and Bambuddy is not a dependency of core behaviour. Tasks 3.1 to 3.4 below are the reference for the behaviour only; the frontend Tasks 3.5 to 3.7 still apply.
+
 Order: 3.1 and 3.2 in parallel, then 3.3 and 3.4 in parallel, then 3.5, then 3.6, then 3.7.
 
 ### Task 3.1: Family roots from `upstream`
@@ -294,28 +296,28 @@ Order: 3.1 and 3.2 in parallel, then 3.3 and 3.4 in parallel, then 3.5, then 3.6
 
 **Interfaces:**
 - Produces:
-```python
-GroupBy = Literal["file", "family"]
+  ```python
+  GroupBy = Literal["file", "family"]
 
-@dataclass(frozen=True)
-class GroupingRow:
-    archive_id: int
-    subject: str
-    output_id: str | None
-    slug: str | None          # the output's template, or an imported print's model
-    library_file_id: int | None
+  @dataclass(frozen=True)
+  class GroupingRow:
+      archive_id: int
+      subject: str
+      output_id: str | None
+      slug: str | None          # the output's template, or an imported print's model
+      library_file_id: int | None
 
-@dataclass(frozen=True)
-class GroupKey:
-    kind: Literal["output", "library", "family", "print"]
-    by: GroupBy
-    id: str
+  @dataclass(frozen=True)
+  class GroupKey:
+      kind: Literal["output", "library", "family", "print"]
+      by: GroupBy
+      id: str
 
-def group_key(row: GroupingRow, by: GroupBy, roots: Mapping[str, str]) -> str: ...
-def parse_group_key(key: str) -> GroupKey: ...          # ValueError for anything else
-def group_subjects(key: GroupKey, *, output_ids_for: Callable[[str], list[str]],
-                   roots: Mapping[str, str], slugs: Iterable[str]) -> list[PrintSubject] | None: ...
-```
+  def group_key(row: GroupingRow, by: GroupBy, roots: Mapping[str, str]) -> str: ...
+  def parse_group_key(key: str) -> GroupKey: ...          # ValueError for anything else
+  def group_subjects(key: GroupKey, *, output_ids_for: Callable[[str], list[str]],
+                     roots: Mapping[str, str], slugs: Iterable[str]) -> list[PrintSubject] | None: ...
+  ```
   - Keys:
     - File level: an output's print gives `file:output:<id>`, a library file's gives `file:library:<id>`, and anything else gives `print:<archive id>`.
     - Family level: a print with a slug gives `family:<roots.get(slug, slug)>`, and a library file's print gives `family:library:<id>`.
@@ -372,28 +374,28 @@ def group_subjects(key: GroupKey, *, output_ids_for: Callable[[str], list[str]],
 **Interfaces:**
 - Consumes: Tasks 3.1 and 3.2; `ArchiveCache.prime` and `ArchiveCache.archive`; `client.queue(status="pending")`; and `PrintLinkStore.jobs` (as `api/farm.py` `_jobs` uses it).
 - Produces:
-```python
-class PrintGroupCounts(_Response):
-    total: int; done: int; failed: int; cancelled: int; printing: int; queued: int
-    success_percent: float | None   # done / (done + failed + cancelled); None with none finished
-    average_seconds: int | None     # mean actual_time_seconds of the done copies
-    filament_grams: float           # sum over the counted copies
+  ```python
+  class PrintGroupCounts(_Response):
+      total: int; done: int; failed: int; cancelled: int; printing: int; queued: int
+      success_percent: float | None   # done / (done + failed + cancelled); None with none finished
+      average_seconds: int | None     # mean actual_time_seconds of the done copies
+      filament_grams: float           # sum over the counted copies
 
-class PrintGroupPrinter(_Response):
-    printer_id: int; printer_name: str | None; done: int; failed: int; printing: bool
+  class PrintGroupPrinter(_Response):
+      printer_id: int; printer_name: str | None; done: int; failed: int; printing: bool
 
-class PrintGroup(_Response):
-    key: str; level: GroupBy; name: str
-    slug: str | None; output_id: str | None; library_file_id: int | None
-    cover: PrintCover | None          # the newest copy's
-    newest_archive_id: int
-    counts: PrintGroupCounts
-    printers: list[PrintGroupPrinter]
-    counted_all: bool                 # False when the group had more copies than MAX_COUNTED
+  class PrintGroup(_Response):
+      key: str; level: GroupBy; name: str
+      slug: str | None; output_id: str | None; library_file_id: int | None
+      cover: PrintCover | None          # the newest copy's
+      newest_archive_id: int
+      counts: PrintGroupCounts
+      printers: list[PrintGroupPrinter]
+      counted_all: bool                 # False when the group had more copies than MAX_COUNTED
 
-class PrintGroupPage(_Response):
-    items: list[PrintGroup]; next_cursor: str | None = None
-```
+  class PrintGroupPage(_Response):
+      items: list[PrintGroup]; next_cursor: str | None = None
+  ```
   - The route is `list_print_groups(by: GroupBy (required), slug, library_file_id, status, printer_id, from, to, q, limit=DEFAULT_GROUP_LIMIT (12, max MAX_GROUP_LIMIT 50), cursor)`. Its parameters, patterns and 422s are those of `list_prints`.
   - Constants: `MAX_COUNTED = 500` archives read per group, and `MAX_GROUP_ARCHIVES = 1500` per request.
   - Algorithm:
@@ -601,7 +603,7 @@ Order: 4.1 and 4.2 in parallel, then 4.3.
 ## Decisions taken where the spec left the choice
 
 - **Detail routes move** under `/history/…`, and one `prints/*` splat redirect keeps the path, query and hash.
-- **Printer selection** is in the path (`/printers/:id`). The old `#printer-<id>` hash redirects there. A wide screen with no id shows the first printer that needs attention; this choice is not written to the URL.
+- **Printer selection** is in the path (`/printers/:id`). The old `#printer-<id>` hash redirects there. A wide screen with no id shows the first printer that needs attention; the page writes this choice to the address, so later reads do not move it (review of #9979).
 - **Large groups** are counted from the archive cache: one archive-list prime per group window, then bounded single reads. The limits are `MAX_COUNTED` per group and `MAX_GROUP_ARCHIVES` per request. A group past the limit says so (`counted_all: false`). The PR description says this.
 - **Queued copies** are counted only on an unfiltered stack, as the flat list shows no queued row when it is filtered. A group with only queued copies (no archive yet) is not a stack; its items stay rows under Happening.
 - **With grouping on, Happening stays flat** and Happened lists the stacks. A stack's counts cover happening and happened copies.

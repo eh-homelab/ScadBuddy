@@ -45,8 +45,8 @@ function legacyTarget(hash: string): string | null {
  * #8948 — the printers (`usePrintersNow`) as a list, and the selected printer's card beside
  * it: its camera, state, HMS errors, run controls, nozzles and the filament in each slot
  * (`PrinterCard`). The address `/printers/<id>` selects a printer; with none, a wide screen
- * shows the first printer that needs attention, else the first, and a narrow one shows the
- * list alone. Only the selected card is drawn, so only its camera plays. A `#printer-<id>`
+ * goes to the first printer that needs attention, else the first (written to the address, so
+ * later reads do not move it), and a narrow one shows the list alone. Only the selected card is drawn, so only its camera plays. A `#printer-<id>`
  * address goes to `/printers/<id>`. A swatch opens the slot's dialog (`SlotDialog`).
  *
  * Below, each rack hotend's use (`HotendUsagePanel`), read from Bambuddy's printers; with no
@@ -124,6 +124,8 @@ export function PrintersPage() {
   const loading = cards === null && error === null
   const showList = cards !== null && cards.length > 0 && !(narrow && addressed !== undefined)
   if (legacy !== null) return <Navigate replace to={printerCardPath(legacy)} />
+  // The first choice goes into the address, so the shown printer stays put as the reads change.
+  if (addressed === undefined && selected) return <Navigate replace to={{ pathname: printerCardPath(selected.printer.id), hash }} />
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-page px-4 py-6">
