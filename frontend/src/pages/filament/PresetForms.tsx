@@ -442,6 +442,8 @@ export function EditForm({
 export interface RestoreTarget {
   version: PresetVersion
   expected: number
+  /** What the restore does to the fork's pin, for the confirm: null when the pin stays as it is. */
+  pinNote: string | null
 }
 
 /**
@@ -511,7 +513,7 @@ export function RestoreDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{`Restore v${old.version}?`}</AlertDialogTitle>
           <AlertDialogDescription>
-            {`The settings of v${old.version} come back as a new version after v${target.expected}. Nothing is lost: v${target.expected} stays in the history.`}
+            {`The settings of v${old.version} come back as a new version after v${target.expected}. Nothing is lost: v${target.expected} stays in the history.${target.pinNote ? ` ${target.pinNote}` : ''}`}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {summary && <p className="border-l-2 pl-2 text-[13px] text-muted-foreground">{summary}</p>}

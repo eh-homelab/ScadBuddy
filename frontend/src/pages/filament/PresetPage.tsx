@@ -157,6 +157,13 @@ type Diffs = ReturnType<typeof useDiffCache>
  */
 const baseRefOf = (preset: PresetDetail, baseId: number) => (preset.base?.id === baseId ? preset.base.ref : `sb-${baseId}`)
 
+/** What restoring `version` does to the preset's pin: a restore brings the version's pin back with its settings. */
+function restorePinNote(preset: PresetDetail, version: PresetVersion): string | null {
+  if (version.base_id === null) return preset.base ? `It no longer follows ${preset.base.ref}.` : null
+  if (version.base_id === preset.base?.id && version.base_version === preset.base_version) return null
+  return `It follows ${baseRefOf(preset, version.base_id)} at v${version.base_version} again.`
+}
+
 /** How many versions show their changed keys at first, and how many more each "Show more" adds. */
 const PAGE = 10
 
@@ -793,7 +800,7 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
           preset={preset}
           diffs={diffs}
           off={off}
-          onRestore={manual ? (version) => setRestoring({ version, expected: preset.version }) : undefined}
+          onRestore={manual ? (version) => setRestoring({ version, expected: preset.version, pinNote: restorePinNote(preset, version) }) : undefined}
         />
         <Compare key={`compare-${preset.version}`} preset={preset} diffs={diffs} />
         <Document key={`document-${preset.version}`} preset={preset} />

@@ -390,6 +390,57 @@ describe('the preset page', () => {
       expect(await within(dialog).findByText(text)).toBeInTheDocument()
     })
 
+    it.each([
+      ['cycle', 'This restore would make the preset follow itself or one of its own forks. Restore another version.'],
+      ['depth_exceeded', 'This restore would make a chain of forks that is at its longest. Restore another version.'],
+    ] as const)('says %s in its own words in the dialog', async (code, text) => {
+      restoreBody(() => problem(409, code, 'filament preset 5 is a base of filament preset 3'))
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      expect(await within(dialog).findByText(text)).toBeInTheDocument()
+    })
+
+    describe('the pin', () => {
+      const pinned = (current: { id: number; version: number } | null, old: { id: number; version: number } | null) => {
+        const versions = versionsOf([2, 1]).map((one) => (one.version === 1 && old ? { ...one, base_id: old.id, base_version: old.version } : one))
+        server.use(
+          http.get('/api/v1/filament/presets/3', () =>
+            HttpResponse.json(
+              detail({
+                version: 2,
+                versions,
+                base: current && { id: current.id, ref: `sb-${current.id}`, name: 'Base', version: 9 },
+                base_version: current?.version ?? null,
+                own_keys: current && ['name'],
+              }),
+            ),
+          ),
+        )
+      }
+
+      it('says a restore of a whole version detaches a fork', async () => {
+        pinned({ id: 6, version: 2 }, null)
+        const { user } = show(3)
+        const dialog = await openRestore(user)
+        expect(within(dialog).getByText(/It no longer follows sb-6\.$/)).toBeInTheDocument()
+      })
+
+      it('says a restore re-attaches a preset, or moves the pin, to the version before', async () => {
+        pinned(null, { id: 6, version: 1 })
+        const { user } = show(3)
+        const dialog = await openRestore(user)
+        expect(within(dialog).getByText(/It follows sb-6 at v1 again\.$/)).toBeInTheDocument()
+      })
+
+      it('says nothing of the pin when the restore leaves it as it is', async () => {
+        pinned({ id: 6, version: 1 }, { id: 6, version: 1 })
+        const { user } = show(3)
+        const dialog = await openRestore(user)
+        expect(within(dialog).queryByText(/follows/)).not.toBeInTheDocument()
+      })
+    })
+
     it('refuses a restore message whose first line is over 200 characters, and sends nothing', async () => {
       const seen = restoreBody(() => HttpResponse.json({ changed: true, preset: detail({ version: 3 }) }))
       const { user } = show(3)

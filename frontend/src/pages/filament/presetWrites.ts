@@ -1,5 +1,5 @@
 import { ApiError } from '../../api/client'
-import { charCount, isBlank, MAX_FORK_DEPTH, MESSAGE_MAX, problemCode, subjectOf, SUBJECT_MAX, type MirrorOutcome, type PresetRow } from '../../api/filamentPresets'
+import { charCount, isBlank, MESSAGE_MAX, problemCode, subjectOf, SUBJECT_MAX, type MirrorOutcome, type PresetRow } from '../../api/filamentPresets'
 
 /** What a failed write says, and what the page does about it. */
 export interface WriteFailure {
@@ -64,6 +64,8 @@ const RESTORE_TEXT: Record<string, string> = {
   not_manual: 'Only a manual preset can be restored. Make a copy first.',
   version_not_found: 'There is no such version of this preset.',
   document_missing: 'The settings of that version are not in the store, so it cannot be restored.',
+  cycle: 'This restore would make the preset follow itself or one of its own forks. Restore another version.',
+  depth_exceeded: 'This restore would make a chain of forks that is at its longest. Restore another version.',
 }
 
 /** A failed restore: as `writeFailure`, with the restore's own words for its codes. */
@@ -78,7 +80,7 @@ const FORK_TEXT: Record<string, string> = {
   not_a_fork: 'This preset is not a fork. It has no base.',
   base_moved: 'The base has a newer version: check its changes and pull again.',
   cycle: 'A preset cannot follow itself or one of its own forks. Choose another base.',
-  depth_exceeded: `A chain of forks holds at most ${MAX_FORK_DEPTH} presets. Fork a preset higher up the chain.`,
+  depth_exceeded: 'A chain of forks is at its longest. Fork a preset higher up the chain.',
   same_base: 'This preset already follows that base. Pull its changes instead.',
   base_not_found: 'There is no such base preset.',
 }
