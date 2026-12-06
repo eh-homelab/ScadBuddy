@@ -128,6 +128,7 @@ from scadbuddy.filament.component import FILAMENT
 from scadbuddy.filament.fila_presets import app_deps as fila_preset_deps
 from scadbuddy.filament.fila_presets import fila_presets_activity
 from scadbuddy.filament.inventory import PoolSbSpoolReads
+from scadbuddy.filament.preset_fork_writes import preset_fork_activities
 from scadbuddy.filament.preset_history import sweep_pending
 from scadbuddy.filament.preset_mirror import mirror_after_pull
 from scadbuddy.filament.preset_writes import preset_write_activities
@@ -2639,16 +2640,18 @@ def _unknown_tray_activities(state: AppState) -> list[Callable[..., Any]]:
 
 
 def _preset_write_activities(state: AppState) -> list[Callable[..., Any]]:
-    """The copy, edit, send again and restore of a filament preset (#7204, #9989): the API
-    alone holds the database secret."""
-    return list(
-        preset_write_activities(
-            lambda: state.settings_store.pool,
-            lambda: state.store.blobs,
-            lambda: state.settings_store.load(),
-            lambda: state.components.get(FILAMENT).history,
-        ).values()
+    """The copy, edit, send again and restore of a filament preset (#7204, #9989), and the
+    writes of a fork (#9990): the API alone holds the database secret."""
+    deps = (
+        lambda: state.settings_store.pool,
+        lambda: state.store.blobs,
+        lambda: state.settings_store.load(),
+        lambda: state.components.get(FILAMENT).history,
     )
+    return [
+        *preset_write_activities(*deps).values(),
+        *preset_fork_activities(*deps).values(),
+    ]
 
 
 def _price_book_activities(state: AppState) -> list[Callable[..., Any]]:

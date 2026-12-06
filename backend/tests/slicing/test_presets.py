@@ -15,6 +15,7 @@ from scadbuddy.bambuddy.client import BambuddyClient, BambuddyConfig
 from scadbuddy.bambuddy.dispatch import SlicePlan, slice_request
 from scadbuddy.bambuddy.models import PresetRef
 from scadbuddy.core.credentials import strip_credentials
+from scadbuddy.filament.preset_forks import merge
 from scadbuddy.slicing.presets import (
     apply_overrides,
     build_presets,
@@ -579,3 +580,27 @@ async def test_a_name_lookup_with_no_bambuddy_says_so(profiles: Profiles, plan: 
     unknown = plan.model_copy(update={"filament_presets": [PresetRef(source="cloud", id="GF?")]})
     with pytest.raises(ProfileError, match="needs Bambuddy, and none is configured"):
         await build_presets(unknown, profiles, None)
+
+
+async def test_a_forks_filament_file_equals_the_whole_preset_it_replaces(plan: SlicePlan) -> None:
+    """#9990: a fork's stored document is the base's under its own keys, so it slices as
+    the whole preset that holds the same values, its name aside."""
+    base = {
+        "type": "filament",
+        "name": "Base",
+        "inherits": "Test PLA",
+        "nozzle_temperature": ["215"],
+        "filament_flow_ratio": ["0.98"],
+    }
+    whole = {**base, "name": "Whole", "nozzle_temperature": ["230"]}
+    fork = merge(base, {"name": "Fork", "nozzle_temperature": ["230"]})
+    profiles = Profiles(PROFILES, own=MemoryOwn({1: whole, 2: fork}))
+    files = {}
+    for ref in ("sb-1", "sb-2"):
+        local = plan.model_copy(update={"filament_presets": [PresetRef(source="local", id=ref)]})
+        files[ref] = json.loads((await build_presets(local, profiles, None)).filaments[0])
+
+    assert files["sb-1"].pop("name") == "Whole"
+    assert files["sb-2"].pop("name") == "Fork"
+    assert files["sb-1"] == files["sb-2"]
+    assert files["sb-2"]["nozzle_temperature"] == ["230"]

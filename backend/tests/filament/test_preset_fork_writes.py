@@ -1,0 +1,378 @@
+"""#9990 Task 4: fork a ScadBuddy filament preset, and the existing writes (edit, restore,
+copy) on a fork. A fork's version blob is its merged document: the base's document at
+the pin under the fork's own keys."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from scadbuddy import main
+from scadbuddy.filament.preset_fork_writes import (
+    FORK_ACTIVITIES,
+    FORK_ACTIVITY,
+    PresetForkInput,
+    fork_preset,
+    preset_fork_activities,
+)
+from scadbuddy.filament.preset_forks import ForkPin
+from scadbuddy.filament.preset_writes import EDIT_ACTIVITY, preset_write_activities
+from scadbuddy.filament.sb_presets import version_on
+from scadbuddy.library.settings_store import StoredSettings
+from scadbuddy.store.local import LocalBlobStore
+from tests.conftest import PgPool
+from tests.filament.test_preset_writes import OFF, Writes, _count, _doc, _make, _refused
+from tests.filament.test_sb_presets import _type
+
+pytestmark = pytest.mark.requires_postgres
+
+
+class ForkWrites(Writes):
+    """The writes of `Writes`, and the fork."""
+
+    async def fork(
+        self, preset_id: int, name: str, key: str = "f1", message: str | None = None
+    ) -> Any:
+        body = PresetForkInput(
+            preset_id=preset_id, name=name, message=message, actor="ann", idempotency_key=key
+        )
+        return await fork_preset(self.pool, self.blobs, self.settings, body, self.history)
+
+
+def _writes(pool: PgPool, tmp_path: Path, settings: StoredSettings = OFF) -> ForkWrites:
+    return ForkWrites(pool, LocalBlobStore(tmp_path / "blobs"), settings)
+
+
+def _pin_row(pool: PgPool, preset_id: int) -> dict[str, Any]:
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT name, source, version, sha256, blob_key, base_id, base_version, own_keys,"
+            " type_id, printer_model, nozzle_diameter FROM filament_presets WHERE id = %s",
+            (preset_id,),
+        ).fetchone()
+    assert row is not None
+    return dict(row)
+
+
+def _version_row(pool: PgPool, preset_id: int, version: int) -> dict[str, Any] | None:
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT sha256, blob_key, base_id, base_version, own_keys, message"
+            " FROM filament_preset_versions WHERE preset_id = %s AND version = %s",
+            (preset_id, version),
+        ).fetchone()
+    return None if row is None else dict(row)
+
+
+async def _repin(pool: PgPool, blobs: LocalBlobStore, preset_id: int, fork: ForkPin | None) -> int:
+    """The preset's current document as its next version with ``fork``'s pin, written
+    straight to the store."""
+    row = _pin_row(pool, preset_id)
+    doc = await _doc(pool, blobs, preset_id)
+    assert doc is not None
+    with pool.connection() as conn, conn.transaction():
+        version = version_on(
+            conn,
+            preset_id,
+            name=row["name"],
+            key=row["blob_key"],
+            sha256=row["sha256"],
+            doc=doc,
+            made_by="t",
+            fork=fork,
+        )
+    assert version is not None
+    return version
+
+
+def _unused() -> Any:
+    raise AssertionError("a refused input and a listing read nothing")
+
+
+@pytest.mark.parametrize("source", ["3dfp", "bambuddy", "manual"])
+async def test_a_fork_of_any_source_is_allowed(
+    pg_pool: PgPool, tmp_path: Path, source: str
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1"}, source=source)
+
+    made = await writes.fork(base, "Fork")
+
+    row = _pin_row(pg_pool, made.preset_id)
+    assert (row["source"], row["base_id"], row["base_version"]) == ("manual", base, 1)
+
+
+async def test_a_fork_is_a_manual_preset_of_the_base_document_and_its_name(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    type_id = _type(pg_pool, "PLA-FORK")
+    doc = {"name": "Silk @H2C", "filament_type": ["PLA"], "nozzle_temperature": ["220"]}
+    base = await _make(
+        pg_pool,
+        writes.blobs,
+        doc,
+        source="3dfp",
+        type_id=type_id,
+        printer_model="H2C",
+        nozzle_diameter="0.4",
+        tdfp_id=30174,
+    )
+
+    made = await writes.fork(base, "  My silk  ")
+
+    assert (made.version, made.changed, made.mirror) == (1, True, "off")
+    assert made.preset_id != base
+    row = _pin_row(pg_pool, made.preset_id)
+    assert (row["name"], row["source"], row["version"]) == ("My silk", "manual", 1)
+    assert (row["base_id"], row["base_version"], row["own_keys"]) == (base, 1, ["name"])
+    assert (row["type_id"], row["printer_model"], row["nozzle_diameter"]) == (type_id, "H2C", "0.4")
+    assert await _doc(pg_pool, writes.blobs, made.preset_id) == {**doc, "name": "My silk"}
+    first = _version_row(pg_pool, made.preset_id, 1)
+    assert first is not None
+    assert (first["base_id"], first["base_version"], first["own_keys"]) == (base, 1, ["name"])
+    assert first["message"] == f"Fork sb-{made.preset_id} from sb-{base} version 1"
+
+
+async def test_a_fork_keeps_the_writers_message(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base"})
+
+    made = await writes.fork(base, "Fork", message="For the hot nozzle")
+
+    first = _version_row(pg_pool, made.preset_id, 1)
+    assert first is not None
+    assert first["message"] == "For the hot nozzle"
+
+
+async def test_a_repeated_fork_key_makes_one_fork(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Once"})
+    before = _count(pg_pool)
+
+    first = await writes.fork(base, "Fork", "same")
+    again = await writes.fork(base, "Fork", "same")
+
+    assert again.preset_id == first.preset_id
+    assert _count(pg_pool) == before + 1
+
+
+async def test_a_fork_of_a_missing_preset_is_preset_not_found(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    error = await _refused(_writes(pg_pool, tmp_path).fork(999_999, "Fork"))
+    assert error.type == "preset_not_found"
+
+
+async def test_a_fifth_level_is_depth_exceeded(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    level = await _make(pg_pool, writes.blobs, {"name": "Root"})
+    for depth in range(2, 5):
+        level = (await writes.fork(level, f"Level {depth}", f"l{depth}")).preset_id
+    before = _count(pg_pool)
+
+    error = await _refused(writes.fork(level, "Level 5", "l5"))
+
+    assert error.type == "depth_exceeded"
+    assert _count(pg_pool) == before
+
+
+async def test_an_edit_of_a_fork_changes_its_own_keys_over_the_pinned_base(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1", "b": "1"})
+    fork = (await writes.fork(base, "Fork")).preset_id
+    await writes.edit(base, "base", expected_version=1, set={"a": "2"})
+
+    done = await writes.edit(fork, "fork", expected_version=1, set={"b": "9"})
+
+    assert (done.version, done.changed) == (2, True)
+    assert await _doc(pg_pool, writes.blobs, fork) == {"name": "Fork", "a": "1", "b": "9"}
+    row = _pin_row(pg_pool, fork)
+    assert (row["base_id"], row["base_version"], row["own_keys"]) == (base, 1, ["b", "name"])
+    second = _version_row(pg_pool, fork, 2)
+    assert second is not None
+    assert (second["base_version"], second["own_keys"]) == (1, ["b", "name"])
+
+
+async def test_unsetting_an_own_key_takes_the_base_value_back(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1", "b": "1"})
+    fork = (await writes.fork(base, "Fork")).preset_id
+    await writes.edit(fork, "e1", expected_version=1, set={"b": "9"})
+
+    done = await writes.edit(fork, "e2", expected_version=2, unset=["b"])
+
+    assert (done.version, done.changed) == (3, True)
+    assert await _doc(pg_pool, writes.blobs, fork) == {"name": "Fork", "a": "1", "b": "1"}
+    assert _pin_row(pg_pool, fork)["own_keys"] == ["name"]
+
+
+async def test_unsetting_an_inherited_key_is_key_inherited(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1"})
+    fork = (await writes.fork(base, "Fork")).preset_id
+    before = writes.blobs.keys()
+
+    error = await _refused(writes.edit(fork, expected_version=1, unset=["a"]))
+
+    assert (error.type, error.details) == ("key_inherited", ("a",))
+    assert _pin_row(pg_pool, fork)["version"] == 1
+    assert writes.blobs.keys() == before
+
+
+@pytest.mark.parametrize("fields", [{"set": {"_scadbuddy": "x"}}, {"unset": ["_scadbuddy"]}])
+async def test_the_header_key_is_refused(
+    pg_pool: PgPool, tmp_path: Path, fields: dict[str, Any]
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base"})
+    fork = (await writes.fork(base, "Fork")).preset_id
+
+    edit = preset_write_activities(lambda: pg_pool, lambda: writes.blobs, lambda: OFF, _unused)[
+        EDIT_ACTIVITY
+    ]
+    for preset_id in (base, fork):
+        error = await _refused(
+            edit(
+                {"preset_id": preset_id, "expected_version": 1, "actor": "ann"}
+                | {"idempotency_key": "k"}
+                | fields
+            )
+        )
+        assert (error.type, error.details) == ("key_refused", ("_scadbuddy",))
+
+
+async def test_a_base_edit_leaves_its_forks_alone(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1"})
+    fork = (await writes.fork(base, "Fork")).preset_id
+    before = _pin_row(pg_pool, fork)
+    doc = await _doc(pg_pool, writes.blobs, fork)
+
+    await writes.edit(base, expected_version=1, set={"a": "2"})
+
+    after = _pin_row(pg_pool, fork)
+    assert (after["version"], after["sha256"]) == (before["version"], before["sha256"])
+    assert (after["base_version"], after["own_keys"]) == (1, ["name"])
+    assert await _doc(pg_pool, writes.blobs, fork) == doc
+
+
+async def test_a_copy_of_a_fork_is_a_whole_preset(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1", "b": "1"})
+    fork = (await writes.fork(base, "Fork")).preset_id
+    await writes.edit(fork, expected_version=1, set={"b": "9"})
+
+    made = await writes.copy(fork, "Copy")
+
+    row = _pin_row(pg_pool, made.preset_id)
+    assert (row["source"], row["base_id"], row["base_version"], row["own_keys"]) == (
+        "manual",
+        None,
+        None,
+        None,
+    )
+    assert await _doc(pg_pool, writes.blobs, made.preset_id) == {
+        "name": "Copy",
+        "a": "1",
+        "b": "9",
+    }
+
+
+async def test_a_restore_of_a_fork_version_restores_its_pin(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1", "b": "1"})
+    fork = (await writes.fork(base, "Fork")).preset_id
+    await writes.edit(fork, "e1", expected_version=1, set={"b": "9"})
+    assert await _repin(pg_pool, writes.blobs, fork, None) == 3
+
+    done = await writes.restore(fork, "r1", version=2, expected_version=3)
+
+    assert (done.version, done.changed) == (4, True)
+    row = _pin_row(pg_pool, fork)
+    assert (row["base_id"], row["base_version"], row["own_keys"]) == (base, 1, ["b", "name"])
+    assert await _doc(pg_pool, writes.blobs, fork) == {"name": "Fork", "a": "1", "b": "9"}
+    restored = _version_row(pg_pool, fork, 4)
+    assert restored is not None
+    assert (restored["base_id"], restored["base_version"]) == (base, 1)
+
+    # A restore of a whole version on a fork detaches it.
+    again = await writes.restore(fork, "r2", version=3, expected_version=4)
+
+    assert (again.version, again.changed) == (5, True)
+    row = _pin_row(pg_pool, fork)
+    assert (row["base_id"], row["base_version"], row["own_keys"]) == (None, None, None)
+
+
+async def test_a_restore_that_would_close_a_cycle_is_refused(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """A was a fork of B; A was detached; B was made a fork of A. A restore of A's old
+    version would pin A to B again, and B follows A."""
+    writes = _writes(pg_pool, tmp_path)
+    b = await _make(pg_pool, writes.blobs, {"name": "B", "a": "1"})
+    a = (await writes.fork(b, "A")).preset_id
+    detached = await _repin(pg_pool, writes.blobs, a, None)
+    await _repin(pg_pool, writes.blobs, b, ForkPin.of(a, detached, []))
+    before = _pin_row(pg_pool, a)
+
+    error = await _refused(writes.restore(a, version=1, expected_version=detached))
+
+    assert error.type == "cycle"
+    assert _pin_row(pg_pool, a) == before
+
+
+async def test_a_restore_past_the_depth_cap_is_refused(pg_pool: PgPool, tmp_path: Path) -> None:
+    """X was a fork at the chain's last allowed level; detached, it took a fork of its
+    own. A restore of its old version would make that fork a fifth level."""
+    writes = _writes(pg_pool, tmp_path)
+    level = await _make(pg_pool, writes.blobs, {"name": "Root"})
+    for depth in range(2, 4):
+        level = (await writes.fork(level, f"Level {depth}", f"l{depth}")).preset_id
+    x = (await writes.fork(level, "X", "x")).preset_id
+    detached = await _repin(pg_pool, writes.blobs, x, None)
+    await writes.fork(x, "Below X", "below")
+    before = _pin_row(pg_pool, x)
+
+    error = await _refused(writes.restore(x, version=1, expected_version=detached))
+
+    assert error.type == "depth_exceeded"
+    assert _pin_row(pg_pool, x) == before
+
+
+def test_the_fork_activities_are_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert list(preset_fork_activities(_unused, _unused, _unused, _unused)) == list(FORK_ACTIVITIES)
+    assert FORK_ACTIVITY in FORK_ACTIVITIES
+    made: list[dict[str, Any]] = []
+
+    def kept(*args: Any) -> dict[str, Any]:
+        made.append(preset_fork_activities(*args))
+        return made[-1]
+
+    monkeypatch.setattr(main, "preset_fork_activities", kept)
+
+    served = main._library_activities(MagicMock(), MagicMock(), MagicMock(), [])
+
+    assert all(fn in served for fn in made[0].values())
+
+
+async def test_the_fork_activity_forks(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    base = await _make(pg_pool, blobs, {"name": "Base"})
+    activities = preset_fork_activities(lambda: pg_pool, lambda: blobs, lambda: OFF, lambda: None)
+
+    done = await activities[FORK_ACTIVITY](
+        {"preset_id": base, "name": "Fork", "actor": "ann", "idempotency_key": "k"}
+    )
+
+    assert (done.version, done.changed) == (1, True)
+    assert _pin_row(pg_pool, done.preset_id)["base_id"] == base

@@ -318,6 +318,8 @@ _MANY = {f"k{i}": "1" for i in range(MAX_EDIT_KEYS + 1)}
     "fields",
     [
         {"set": {"name": "X"}},
+        {"set": {"_scadbuddy": "x"}},
+        {"unset": ["_scadbuddy"]},
         {"set": {"printhost_apikey": "s"}},
         {"unset": ["my_token"]},
         {"set": {"bad key": "1"}},
@@ -326,7 +328,18 @@ _MANY = {f"k{i}": "1" for i in range(MAX_EDIT_KEYS + 1)}
         {"set": _MANY},
         {},
     ],
-    ids=["name", "printhost_apikey", "my_token", "bad key", "empty", "both", "501", "empty edit"],
+    ids=[
+        "name",
+        "header",
+        "unset header",
+        "printhost_apikey",
+        "my_token",
+        "bad key",
+        "empty",
+        "both",
+        "501",
+        "empty edit",
+    ],
 )
 def test_refused_keys(fields: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
