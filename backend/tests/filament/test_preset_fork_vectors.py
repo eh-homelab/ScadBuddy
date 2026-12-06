@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from scadbuddy.filament.preset_forks import (
+    clean,
     conflicts,
     fork_changes,
     merge,
@@ -94,6 +95,48 @@ BEHIND: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], list[str
         {"name": "F", "a": "9", "b": "9"},
         ["a"],
     ),
+    (
+        "a credential key nested in a value",
+        {"name": "B", "a": "1", "o": {"printhost_apikey": "x", "k": "1"}, "l": [{"password": "p"}]},
+        {"name": "B", "a": "2", "o": {"printhost_apikey": "y", "k": "2"}, "l": [{"password": "q"}]},
+        {"name": "F", "o": {"printhost_apikey": "z", "k": "9"}},
+        [],
+    ),
+    (
+        "the base sets a key to null",
+        {"name": "B", "a": "1", "b": "1"},
+        {"name": "B", "a": None, "b": "1"},
+        {"name": "F", "a": "9"},
+        [],
+    ),
+    (
+        "the base drops a key the pin held as null",
+        {"name": "B", "a": None, "b": "1"},
+        {"name": "B", "b": "1"},
+        {"name": "F", "a": "9"},
+        [],
+    ),
+    (
+        "the fork holds null for a key the base changes",
+        {"name": "B", "a": "1"},
+        {"name": "B", "a": "2"},
+        {"name": "F", "a": None},
+        [],
+    ),
+    (
+        "take the base's for name",
+        {"name": "B", "a": "1"},
+        {"name": "B", "a": "2"},
+        {"name": "F", "a": "9"},
+        ["name"],
+    ),
+    (
+        "take the base's for a key the fork does not own",
+        {"name": "B", "a": "1", "b": "1"},
+        {"name": "B", "a": "2", "b": "2"},
+        {"name": "F", "a": "9"},
+        ["b", "x"],
+    ),
 ]
 
 
@@ -113,7 +156,7 @@ def _behind(
         "own": own,
         "take_base": take_base,
         "changes": changes,
-        "conflicts": conflicts(changes, sorted({*own, "name"})),
+        "conflicts": conflicts(changes, sorted({*clean(own), "name"})),
         "pulled": merged,
         "pulled_own_keys": list(own_keys),
     }

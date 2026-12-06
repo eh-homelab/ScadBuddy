@@ -367,6 +367,256 @@
         "b",
         "name"
       ]
+    },
+    {
+      "name": "a credential key nested in a value",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "o": {
+          "printhost_apikey": "x",
+          "k": "1"
+        },
+        "l": [
+          {
+            "password": "p"
+          }
+        ]
+      },
+      "now": {
+        "name": "B",
+        "a": "2",
+        "o": {
+          "printhost_apikey": "y",
+          "k": "2"
+        },
+        "l": [
+          {
+            "password": "q"
+          }
+        ]
+      },
+      "own": {
+        "name": "F",
+        "o": {
+          "printhost_apikey": "z",
+          "k": "9"
+        }
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        },
+        {
+          "key": "o",
+          "before": {
+            "k": "1"
+          },
+          "after": {
+            "k": "2"
+          }
+        }
+      ],
+      "conflicts": [
+        "o"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "2",
+        "o": {
+          "k": "9"
+        },
+        "l": [
+          {}
+        ]
+      },
+      "pulled_own_keys": [
+        "name",
+        "o"
+      ]
+    },
+    {
+      "name": "the base sets a key to null",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "b": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": null,
+        "b": "1"
+      },
+      "own": {
+        "name": "F",
+        "a": "9"
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": null
+        }
+      ],
+      "conflicts": [
+        "a"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "9",
+        "b": "1"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "the base drops a key the pin held as null",
+      "at_pin": {
+        "name": "B",
+        "a": null,
+        "b": "1"
+      },
+      "now": {
+        "name": "B",
+        "b": "1"
+      },
+      "own": {
+        "name": "F",
+        "a": "9"
+      },
+      "take_base": [],
+      "changes": [],
+      "conflicts": [],
+      "pulled": {
+        "name": "F",
+        "b": "1",
+        "a": "9"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "the fork holds null for a key the base changes",
+      "at_pin": {
+        "name": "B",
+        "a": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "2"
+      },
+      "own": {
+        "name": "F",
+        "a": null
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [
+        "a"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": null
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "take the base's for name",
+      "at_pin": {
+        "name": "B",
+        "a": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "2"
+      },
+      "own": {
+        "name": "F",
+        "a": "9"
+      },
+      "take_base": [
+        "name"
+      ],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [
+        "a"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "9"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "take the base's for a key the fork does not own",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "b": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "2",
+        "b": "2"
+      },
+      "own": {
+        "name": "F",
+        "a": "9"
+      },
+      "take_base": [
+        "b",
+        "x"
+      ],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        },
+        {
+          "key": "b",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [
+        "a"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "9",
+        "b": "2"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
     }
   ],
   "chains": [

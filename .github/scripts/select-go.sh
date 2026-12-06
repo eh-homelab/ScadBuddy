@@ -11,7 +11,8 @@
 # secrets and gate tests read secret-, payload-, subject-, approval-hash-, response-hash- and
 # pending-input-vectors.json (#7709, #7712), tagreads reads test-fixtures/filament/tag-uid-vectors.json (#8226),
 # devices reads device-assertion-vectors.json (#8574) and costing reads cost-refusal-vectors.json
-# (#9734), and jsonv reads unstorable-vectors.json (#9922). Core's inventory store reads
+# (#9734), jsonv reads unstorable-vectors.json (#9922) and the preset-fork rules read
+# preset-fork-vectors.json (#9990). Core's inventory store reads
 # backend/scadbuddy/filament/shopping.py `_ITEM_LOCK` (#9146). Core's invoice-file read and
 # invoice proposal read test-fixtures/inventory/invoice-text-wire.json (#8774).
 set -euo pipefail

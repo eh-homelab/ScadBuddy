@@ -66,3 +66,10 @@ def test_the_file_holds_the_own_keys_and_the_header() -> None:
 
 def test_a_pin_always_owns_name_once() -> None:
     assert ForkPin.of(1, 1, ["z", "name", "z"]).own_keys == ("name", "z")
+
+
+def test_a_credential_key_is_never_a_change() -> None:
+    assert fork_changes(
+        {"name": "B", "printhost_apikey": "old", "a": "1"},
+        {"name": "B", "printhost_apikey": "new", "a": "2"},
+    ) == [{"key": "a", "before": "1", "after": "2"}]
