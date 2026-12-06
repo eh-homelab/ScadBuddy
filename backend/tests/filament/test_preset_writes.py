@@ -5,6 +5,7 @@ once per idempotency key, and then sends it to Bambuddy (respx) after the commit
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -36,16 +37,19 @@ from scadbuddy.filament.preset_writes import (
     MAX_EDIT_KEYS,
     MIRROR_AGAIN_ACTIVITY,
     PRESET_WRITE_ACTIVITIES,
+    RESTORE_ACTIVITY,
     WRITE_MIRROR_TIMEOUT,
     PresetCopyInput,
     PresetEditInput,
     PresetMirrorInput,
+    PresetRestoreInput,
     PresetWritten,
     _edited,
     _parsed,
     copy_preset,
     edit_preset,
     preset_write_activities,
+    restore_preset,
 )
 from scadbuddy.filament.rfid_push import acquire_lock
 from scadbuddy.filament.sb_presets import (
@@ -68,7 +72,7 @@ ON = StoredSettings(bambuddy_url=BASE, bambuddy_api_key="k")
 
 
 class Writes:
-    """The two writes over one pool, blob store and settings, and the presets' repository
+    """The writes over one pool, blob store and settings, and the presets' repository
     when one is given."""
 
     def __init__(
@@ -80,8 +84,12 @@ class Writes:
     ) -> None:
         self.pool, self.blobs, self.settings, self.history = pool, blobs, settings, history
 
-    async def copy(self, preset_id: int, name: str, key: str = "k1") -> PresetWritten:
-        body = PresetCopyInput(preset_id=preset_id, name=name, actor="ann", idempotency_key=key)
+    async def copy(
+        self, preset_id: int, name: str, key: str = "k1", message: str | None = None
+    ) -> PresetWritten:
+        body = PresetCopyInput(
+            preset_id=preset_id, name=name, message=message, actor="ann", idempotency_key=key
+        )
         return await copy_preset(self.pool, self.blobs, self.settings, body, self.history)
 
     async def edit(self, preset_id: int, key: str = "e1", **fields: Any) -> PresetWritten:
@@ -89,6 +97,12 @@ class Writes:
             {"preset_id": preset_id, "actor": "ann", "idempotency_key": key} | fields
         )
         return await edit_preset(self.pool, self.blobs, self.settings, body, self.history)
+
+    async def restore(self, preset_id: int, key: str = "r1", **fields: Any) -> PresetWritten:
+        body = PresetRestoreInput.model_validate(
+            {"preset_id": preset_id, "actor": "ann", "idempotency_key": key} | fields
+        )
+        return await restore_preset(self.pool, self.blobs, self.settings, body, self.history)
 
 
 @pytest.fixture
@@ -524,7 +538,12 @@ def test_the_library_worker_serves_the_preset_activities(monkeypatch: pytest.Mon
     served = main._library_activities(MagicMock(), MagicMock(), MagicMock(), [])
 
     assert list(made[0]) == list(PRESET_WRITE_ACTIVITIES)
-    assert list(PRESET_WRITE_ACTIVITIES) == [COPY_ACTIVITY, EDIT_ACTIVITY, MIRROR_AGAIN_ACTIVITY]
+    assert list(PRESET_WRITE_ACTIVITIES) == [
+        COPY_ACTIVITY,
+        EDIT_ACTIVITY,
+        MIRROR_AGAIN_ACTIVITY,
+        RESTORE_ACTIVITY,
+    ]
     assert all(fn in served for fn in made[0].values())
 
 
@@ -534,6 +553,13 @@ def _unused() -> Any:
 
 _ACTIVITIES = preset_write_activities(_unused, _unused, _unused, _unused)
 _EDIT = {"preset_id": 1, "expected_version": 1, "actor": "ann", "idempotency_key": "k"}
+_RESTORE = {
+    "preset_id": 1,
+    "version": 1,
+    "expected_version": 2,
+    "actor": "ann",
+    "idempotency_key": "k",
+}
 
 
 @pytest.mark.parametrize(
@@ -573,8 +599,11 @@ async def test_a_long_refused_key_is_cut_in_the_message_and_details() -> None:
         ),
         (EDIT_ACTIVITY, _EDIT | {"expected_version": 0, "name": "A"}, ["expected_version"]),
         (MIRROR_AGAIN_ACTIVITY, {"preset_id": "x"}, ["preset_id"]),
+        (RESTORE_ACTIVITY, _RESTORE | {"version": 0}, ["version"]),
+        (RESTORE_ACTIVITY, _RESTORE | {"message": ""}, ["message"]),
+        (EDIT_ACTIVITY, _EDIT | {"name": "A", "message": "x" * 2001}, ["message"]),
     ],
-    ids=["copy", "edit", "mirror again"],
+    ids=["copy", "edit", "mirror again", "restore", "empty message", "long message"],
 )
 async def test_an_activity_refuses_a_bad_input_once(
     name: str, raw: dict[str, Any], loc: list[str]
@@ -597,8 +626,9 @@ SENTINEL = "sentinel-s3cret-value"
         ),
         (EDIT_ACTIVITY, _EDIT | {"set": {"a": {"nested": SENTINEL}}}),
         (EDIT_ACTIVITY, _EDIT | {"name": SENTINEL * 20}),
+        (RESTORE_ACTIVITY, _RESTORE | {"message": SENTINEL * 20}),
     ],
-    ids=["copy id", "edit set value", "edit name"],
+    ids=["copy id", "edit set value", "edit name", "restore message"],
 )
 async def test_a_refused_input_never_echoes_its_values(name: str, raw: dict[str, Any]) -> None:
     error = await _refused(_ACTIVITIES[name](raw))
@@ -721,8 +751,9 @@ async def test_an_activity_refuses_a_payload_that_is_no_object(name: str) -> Non
             _EDIT | {"set": {"a": "1", "b": ["2", "3"]}, "unset": ["c"], "name": "New"},
         ),
         (MIRROR_AGAIN_ACTIVITY, PresetMirrorInput, {"preset_id": 3}),
+        (RESTORE_ACTIVITY, PresetRestoreInput, _RESTORE | {"message": "Back\n\nWhy"}),
     ],
-    ids=["copy", "edit", "mirror again"],
+    ids=["copy", "edit", "mirror again", "restore"],
 )
 def test_a_valid_object_decodes_and_reaches_the_body_as_the_model(
     name: str, model: type[Any], valid: dict[str, Any]
@@ -761,3 +792,242 @@ async def test_a_new_body_under_an_old_key_is_refused_after_the_first_edit_commi
 
     assert error.type == "idempotency_key_reused"
     assert _row(pg_pool, made)["version"] == 2
+
+
+def _version(pool: PgPool, preset_id: int, version: int) -> dict[str, Any] | None:
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT blob_key, sha256, message FROM filament_preset_versions"
+            " WHERE preset_id = %s AND version = %s",
+            (preset_id, version),
+        ).fetchone()
+    return None if row is None else dict(row)
+
+
+def _body_of(history: PresetHistory, commit: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(history.root), "log", "-1", "--format=%b", commit],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+@pytest.mark.requires_git
+async def test_an_edit_keeps_its_message_as_the_commit_subject(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    """The first line of the writer's message is the commit's subject, the rest its body;
+    the version row keeps the whole message."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Noted", "a": "1"})
+    message = "Hotter for the silk spool\n\nIt strung at 220."
+
+    done = await Writes(pg_pool, blobs, OFF, history).edit(
+        made, expected_version=1, set={"a": "2"}, message=message
+    )
+
+    assert done.commit is not None
+    version = _version(pg_pool, made, 2)
+    assert version is not None
+    assert version["message"] == message
+    [edit, _] = history.log_for(preset_path(made))
+    assert (edit.commit, edit.subject) == (done.commit, "Hotter for the silk spool")
+    assert "It strung at 220." in _body_of(history, done.commit)
+
+
+@pytest.mark.requires_git
+async def test_a_copy_keeps_its_message_as_the_commit_subject(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    source = await _make(pg_pool, blobs, {"name": "Base", "a": "1"}, source="3dfp")
+
+    made = await Writes(pg_pool, blobs, OFF, history).copy(
+        source, "Mine", message="Start from the 3DFP profile"
+    )
+
+    [commit] = history.log_for(preset_path(made.preset_id))
+    assert commit.subject == "Start from the 3DFP profile"
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["", "x" * 201, "x" * 201 + "\nbody", "x" * 2001, "  \nbody"],
+    ids=["empty", "long subject", "long subject and a body", "too long", "blank subject"],
+)
+def test_a_message_with_a_200_plus_character_subject_is_invalid_input(message: str) -> None:
+    writes: list[tuple[type[Any], dict[str, Any]]] = [
+        (PresetCopyInput, {"name": "A"}),
+        (PresetEditInput, {"expected_version": 1, "name": "A"}),
+        (PresetRestoreInput, {"version": 1, "expected_version": 2}),
+    ]
+    for model, fields in writes:
+        raw = {"preset_id": 1, "actor": "ann", "idempotency_key": "k", "message": message}
+        with pytest.raises(ApplicationError) as caught:
+            _parsed(model, raw | fields)
+        assert caught.value.type == "invalid_input"
+    assert _parsed(PresetEditInput, _EDIT | {"name": "A", "message": "x" * 200 + "\nbody"})
+
+
+@pytest.mark.requires_git
+@respx.mock
+async def test_a_restore_makes_a_new_version_with_the_old_document(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    first = {"name": "Before", "a": "1"}
+    made = await _make(pg_pool, blobs, first)
+    await Writes(pg_pool, blobs, OFF, history).edit(
+        made, "e1", expected_version=1, name="After", set={"a": "2"}
+    )
+    respx.get(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(200, json={"filament": [], "printer": [], "process": []})
+    )
+    create = respx.post(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(200, json=_preset_json(42, "Before"))
+    )
+
+    done = await Writes(pg_pool, blobs, ON, history).restore(made, version=1, expected_version=2)
+
+    assert (done.preset_id, done.version, done.changed, done.mirror) == (made, 3, True, "sent")
+    assert json.loads(create.calls[0].request.content)["setting"] == first
+    row = _row(pg_pool, made)
+    assert (row["name"], row["version"]) == ("Before", 3)
+    assert await _doc(pg_pool, blobs, made) == first
+    old, new = _version(pg_pool, made, 1), _version(pg_pool, made, 3)
+    assert old is not None and new is not None
+    assert (new["blob_key"], new["sha256"]) == (old["blob_key"], old["sha256"])
+    assert new["message"] == f"Restore sb-{made} to version 1"
+    with pg_pool.connection() as conn:
+        held = conn.execute(
+            "SELECT holder_id FROM blob_refs WHERE key = %s AND holder_kind = 'filament_preset'"
+            " ORDER BY holder_id",
+            (new["blob_key"],),
+        ).fetchall()
+    assert [h["holder_id"] for h in held] == [f"{made}:1", f"{made}:3"]
+    assert done.commit is not None
+    assert done.commit == _commit(pg_pool, made, 3)
+    [restore, *_] = history.log_for(preset_path(made))
+    assert restore.subject == f"Restore sb-{made} to version 1"
+    assert json.loads(history.read_at(done.commit, preset_path(made))) == first
+
+
+async def test_a_restore_keeps_the_writers_message(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Mine", "a": "1"})
+    writes = Writes(pg_pool, blobs, OFF)
+    await writes.edit(made, expected_version=1, set={"a": "2"})
+
+    await writes.restore(made, version=1, expected_version=2, message="The old temps were right")
+
+    version = _version(pg_pool, made, 3)
+    assert version is not None
+    assert version["message"] == "The old temps were right"
+
+
+@pytest.mark.requires_git
+async def test_a_restore_of_the_current_document_changes_nothing(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    """Version 3 holds version 1's document again: a restore of version 1 at version 3
+    writes no version and no commit."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Same", "a": "1"})
+    writes = Writes(pg_pool, blobs, OFF, history)
+    await writes.edit(made, "e1", expected_version=1, set={"a": "2"})
+    await writes.edit(made, "e2", expected_version=2, set={"a": "1"})
+    commits = history.commit_count()
+
+    done = await writes.restore(made, version=1, expected_version=3)
+
+    assert (done.version, done.changed) == (3, False)
+    assert done.commit == _commit(pg_pool, made, 3)
+    assert _row(pg_pool, made)["version"] == 3
+    assert _version(pg_pool, made, 4) is None
+    assert history.commit_count() == commits
+
+
+async def test_a_restore_of_a_missing_version_is_version_not_found(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Short", "a": "1"})
+
+    error = await _refused(Writes(pg_pool, blobs, OFF).restore(made, version=5, expected_version=1))
+
+    assert error.type == "version_not_found"
+    assert _row(pg_pool, made)["version"] == 1
+
+
+async def test_a_restore_at_an_old_expected_version_is_version_moved(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Moved", "a": "1"})
+    writes = Writes(pg_pool, blobs, OFF)
+    await writes.edit(made, "e1", expected_version=1, set={"a": "2"})
+    await writes.edit(made, "e2", expected_version=2, set={"a": "3"})
+
+    error = await _refused(writes.restore(made, version=1, expected_version=2))
+
+    assert (error.type, error.details) == ("version_moved", (3,))
+    assert _row(pg_pool, made)["version"] == 3
+
+
+@pytest.mark.parametrize("source", ["3dfp", "bambuddy"])
+async def test_a_restore_of_a_3dfp_preset_is_not_manual(
+    pg_pool: PgPool, tmp_path: Path, source: str
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Fetched"}, source=source)
+
+    error = await _refused(Writes(pg_pool, blobs, OFF).restore(made, version=1, expected_version=1))
+
+    assert error.type == "not_manual"
+
+
+async def test_a_restore_of_a_missing_preset_is_preset_not_found(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = Writes(pg_pool, LocalBlobStore(tmp_path / "blobs"), OFF)
+    error = await _refused(writes.restore(999_999, version=1, expected_version=1))
+    assert error.type == "preset_not_found"
+
+
+async def test_a_restore_repeated_with_its_key_answers_the_stored_reply(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Again", "a": "1"})
+    writes = Writes(pg_pool, blobs, OFF)
+    await writes.edit(made, expected_version=1, set={"a": "2"})
+
+    first = await writes.restore(made, "r1", version=1, expected_version=2)
+    again = await writes.restore(made, "r1", version=1, expected_version=2)
+
+    assert first == again
+    assert (again.version, again.changed) == (3, True)
+    assert _row(pg_pool, made)["version"] == 3
+    error = await _refused(writes.restore(made, "r1", version=2, expected_version=3))
+    assert error.type == "idempotency_key_reused"
+
+
+async def test_a_restore_activity_restores(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Run", "a": "1"})
+    await Writes(pg_pool, blobs, OFF).edit(made, expected_version=1, set={"a": "2"})
+    activities = preset_write_activities(lambda: pg_pool, lambda: blobs, lambda: OFF, lambda: None)
+
+    done = await activities[RESTORE_ACTIVITY](
+        {
+            "preset_id": made,
+            "version": 1,
+            "expected_version": 2,
+            "actor": "ann",
+            "idempotency_key": "r1",
+        }
+    )
+
+    assert (done.version, done.changed) == (3, True)
+    assert await _doc(pg_pool, blobs, made) == {"name": "Run", "a": "1"}

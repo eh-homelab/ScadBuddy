@@ -121,6 +121,18 @@ def import_message(origin: str) -> Callable[[int], str]:
     return lambda preset_id: f"Import {sb_ref(preset_id)} from {origin}"
 
 
+def restore_message(preset_id: int, version: int) -> str:
+    """The message of a version a restore wrote: ``Restore sb-<id> to version <n>``."""
+    return f"Restore {sb_ref(preset_id)} to version {version}"
+
+
+def split_message(message: str) -> tuple[str, str | None]:
+    """``message``'s first line, its commit subject, and the rest, its body (None when
+    there is none)."""
+    subject, _, body = message.partition("\n")
+    return subject.removesuffix("\r"), body or None
+
+
 def _quoted(name: str, room: int) -> str:
     """``name`` as JSON in at most ``room`` characters, on one line: control characters
     and runs of blanks one space, as `subject_line` makes them. A name too long is cut
@@ -208,8 +220,14 @@ class PresetHistory(GitRepo):
         ]
         if pending.made_by is not None and _PRINCIPAL.fullmatch(pending.made_by):
             trailers.append(f"{PRINCIPAL_TRAILER}: {pending.made_by}")
+        subject, body = split_message(pending.message)
         sha = self._commit_locked(
-            pending.message, path, trailers=trailers, allow_empty=True, date=pending.made_at
+            subject,
+            path,
+            trailers=trailers,
+            allow_empty=True,
+            date=pending.made_at,
+            body=body,
         )
         if sha is None:  # pragma: no cover - an allowed-empty commit always lands
             raise GitError(f"no commit for {sb_ref(pending.preset_id)} v{pending.version}")

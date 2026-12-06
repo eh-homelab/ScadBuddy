@@ -2639,8 +2639,8 @@ def _unknown_tray_activities(state: AppState) -> list[Callable[..., Any]]:
 
 
 def _preset_write_activities(state: AppState) -> list[Callable[..., Any]]:
-    """The copy, edit and send again of a filament preset (#7204): the API alone holds the
-    database secret."""
+    """The copy, edit, send again and restore of a filament preset (#7204, #9989): the API
+    alone holds the database secret."""
     return list(
         preset_write_activities(
             lambda: state.settings_store.pool,
