@@ -5,7 +5,7 @@ import { mockModels, setMockMedia } from '../../handlers'
 import { printersState } from '../printers'
 import { upload } from './attachments'
 import type { Resolved } from './orders'
-import { acceptQuote, checkQuote, checkSettingsRequote, customerAccepts, event, itemOf, printInFlight, printRequestId, lock, notEnded, notOnHold, OPEN_FOR_EDITS, openForRequote, quotesOf, rederive, refused, resolveReference, sameDesign, settingsRequoteOpen, SETTLED, TAKES_ITEMS, transition, withFilaments } from './orders'
+import { acceptQuote, checkQuote, checkSettingsRequote, customerAccepts, event, itemOf, printInFlight, printRequestId, lock, notEnded, notOnHold, OPEN_FOR_EDITS, openForRequote, quotesOf, rederive, refused, requoteOpen, resolveReference, sameDesign, settingsRequoteOpen, SETTLED, TAKES_ITEMS, transition, withFilaments } from './orders'
 import { depositUnpaid, retax } from './money'
 import { BROWSER, fieldProblem, newId, now, problem, PROBLEMS, Refused, revisionsOf, state } from './state'
 
@@ -255,8 +255,8 @@ export const handlers = [
         notEnded(order)
         const quote = state.quotes.find((q) => q.id === body.target_id && q.order_item_id === found.id)
         // #9091: a settings re-quote is the shop's own to accept, as is any slice quote
-        // while the item takes one (`Lifecycle._accept_quote_of`).
-        if (quote && quote.source === 'slice' && (quote.requotes_quote_id != null || settingsRequoteOpen(order, found))) checkSettingsRequote(order, found, quote, true)
+        // while the item takes one (`Lifecycle._open_for_slice_quote`).
+        if (quote && quote.source === 'slice' && (quote.requotes_quote_id != null || (!requoteOpen(order, found) && settingsRequoteOpen(order, found)))) checkSettingsRequote(order, found, quote, true)
         openForRequote(order, found, "an item's price")
         notOnHold(order)
         if (!quote) throw new Refused('quote_not_found', `no quote ${body.target_id} of item ${found.id}`, [], true)

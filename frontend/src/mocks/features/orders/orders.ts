@@ -1648,7 +1648,7 @@ export const handlers = [
       const quote = state.quotes.find((q) => q.id === params.quote && q.order_item_id === found.id)
       // #9091: a slice quote of an accepted item's settings is accepted in its place, and
       // it is the shop's to accept on a storefront order too (`_accept_quote_of`).
-      const requote = quote !== undefined && quote.source === 'slice' && (quote.requotes_quote_id != null || settingsRequoteOpen(order, found))
+      const requote = quote !== undefined && quote.source === 'slice' && (quote.requotes_quote_id != null || (!requoteOpen(order, found) && settingsRequoteOpen(order, found)))
       if (!requote) customerAccepts(order)
       if (!requote) openForRequote(order, found, "an item's price")
       notOnHold(order)
