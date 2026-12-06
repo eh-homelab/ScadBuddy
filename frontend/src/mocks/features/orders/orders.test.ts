@@ -403,7 +403,7 @@ describe('orders mock (#4249)', () => {
     state.orders.find((o) => o.id === ORDER_ACCEPTED)!.source = 'storefront'
     state.items.find((i) => i.id === ITEM_APPROVED)!.revised_after_acceptance = true
     slice('q-customer')
-    await api.acceptForCustomer(ORDER_ACCEPTED, ITEM_APPROVED, { what: 'quote', target_id: 'q-customer', reason: 'by phone' })
+    expect(await api.acceptForCustomer(ORDER_ACCEPTED, ITEM_APPROVED, { what: 'quote', target_id: 'q-customer', reason: 'by phone' })).toMatchObject({ status: 'approved' })
     expect(state.quotes.find((q) => q.id === 'q-customer')!.accepted).toBe(true)
   })
 })
