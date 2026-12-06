@@ -51,7 +51,9 @@ const CHIP_FIELDS =
 async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
   const result = await pending
   const status = result.response.status
-  const problem = result.error as { code?: unknown; current_version?: unknown; key?: unknown; detail?: unknown } | undefined
+  const problem = result.error as
+    | { code?: unknown; current_version?: unknown; current_base_version?: unknown; key?: unknown; detail?: unknown }
+    | undefined
   const code = problem?.code
   if (status === 404 && typeof code !== 'string') {
     throw new ToolError('the presets routes are not on yet on this server (core area filament-presets)')
@@ -63,9 +65,15 @@ async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; respons
         ? ` The preset has a newer version than \`expected_version\`; nothing was written.${
             typeof problem?.current_version === 'number' ? ` Its current version is ${problem.current_version}.` : ''
           } Read it again, then repeat the edit.`
-        : code === 'key_refused' && typeof problem?.key === 'string'
-          ? ` The key is ${JSON.stringify(problem.key)}.`
-          : ''
+        : code === 'base_moved'
+          ? ` The base has a newer version than \`base_version\`; nothing was written.${
+              typeof problem?.current_base_version === 'number'
+                ? ` The base's current version is ${problem.current_base_version}.`
+                : ''
+            } Read the fork again, then repeat the pull.`
+          : KEYED_CODES.has(code) && typeof problem?.key === 'string'
+            ? ` The key is ${JSON.stringify(problem.key)}.`
+            : ''
     throw new ToolError(
       `${what} failed (HTTP ${status}, ${code}).${extra}`,
       status,
@@ -75,6 +83,9 @@ async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; respons
   }
   return ok(Promise.resolve(result), what)
 }
+
+/** #9990: the preset problems that carry the refused `key`. */
+const KEYED_CODES = new Set(['key_refused', 'key_inherited', 'not_a_conflict'])
 
 /** Python's whitespace for `str.strip()`, as core's `pythonSpace` spells it: Unicode White_Space, and U+001C to U+001F. */
 const isPythonSpace = (cp: number) =>
@@ -2698,8 +2709,12 @@ const tools: Tool[] = [
       'spools use it. `source` says where the preset came from: `3dfp` (fetched from 3dfilamentprofiles.com), ' +
       '`bambuddy` (taken from Bambuddy) or `manual` (made in ScadBuddy). Only a `manual` preset can be edited. ' +
       '`mirror` is the state of its copy in Bambuddy: `sent`, `pending`, `failed` or `bambuddy_owned`. ' +
-      '`source` and `type_id` limit the list. The order is by name. The tools filament_preset_copy, filament_preset_update, filament_preset_restore and filament_preset_mirror write them. ' +
-      'Writes nothing.',
+      'A fork (#9990) also has `base` (the preset it follows, at the base\'s current version), ' +
+      '`base_version` (the base\'s version it pins), `own_keys`, `behind`, `changes`, `conflicts` and ' +
+      '`changes_error`, as filament_preset_get describes them; on a whole preset `base` is null and `behind` false. ' +
+      '`source` and `type_id` limit the list. The order is by name. The tools filament_preset_copy, ' +
+      'filament_preset_update, filament_preset_restore, filament_preset_fork, filament_preset_pull, ' +
+      'filament_preset_detach, filament_preset_rebase and filament_preset_mirror write them. Writes nothing.',
     input: z.object({
       source: z.enum(['3dfp', 'bambuddy', 'manual']).optional(),
       type_id: z.string().uuid().transform((s) => s.toLowerCase()).optional(),
@@ -2725,9 +2740,24 @@ const tools: Tool[] = [
       'it cannot be read, and `document_error` says why. Each of the `versions` (newest first) has `version`, ' +
       '`sha256`, `made_by`, `made_at`, `commit` (the sha of its commit in the presets repository, null until it is ' +
       'committed) and `message` (the message it was written with; null when it has none, and its commit then says ' +
-      'what the write did). Only a `manual` preset can be ' +
-      'edited. The tools filament_preset_copy, filament_preset_update, filament_preset_restore and ' +
-      'filament_preset_mirror write them. 404 `preset_not_found`. Writes nothing.',
+      'what the write did), and its pin: `base_id` and `base_version` (the base and base version a fork ' +
+      'version followed, both null on a whole version) and `pulled` (true when a pull made it). Only a `manual` ' +
+      'preset can be edited. ' +
+      'A fork (#9990) is a `manual` preset that follows another one, its base: its document is the base\'s at ' +
+      'the pinned version, with the keys it sets itself on top. `base` is the base (`id`, `ref`, `name` and ' +
+      '`version`, the base\'s current version), `base_version` the base\'s version it pins, and `own_keys` the ' +
+      'keys it sets itself (`name` among them). `behind` is true when the base has versions after the pin; ' +
+      '`changes` are then the base\'s changes since the pin (each `key`, `before` and `after`), and ' +
+      '`conflicts` the changed keys the fork sets itself. `changes` and `conflicts` are empty when it is not ' +
+      'behind, and null on a whole preset or when they could not be read (`changes_error` then says why). ' +
+      'filament_preset_pull moves the pin to the base\'s current version: pass `base.version` as its ' +
+      '`base_version`. A conflict keeps the fork\'s value unless the pull names its key in `take_base`. ' +
+      '`base`, `base_version` and `own_keys` are null on a whole preset. `forks` lists the presets that ' +
+      'follow this one, each with `id`, `ref`, `name`, `base_version` and `behind`. The history is the ' +
+      '`versions`; filament_preset_diff compares any two of them. The tools filament_preset_copy, ' +
+      'filament_preset_update, filament_preset_restore, filament_preset_fork, filament_preset_pull, ' +
+      'filament_preset_detach, filament_preset_rebase and filament_preset_mirror write them. ' +
+      '404 `preset_not_found`. Writes nothing.',
     input: z.object({ preset_id: z.number().int().positive() }),
     risk: 'read',
     source: SOURCE,
@@ -2808,12 +2838,15 @@ const tools: Tool[] = [
       '200 characters). `set` gives settings by key; a value is a string or a list of strings. `unset` lists the ' +
       'keys to remove. A key matches `^[A-Za-z0-9_.-]{1,128}$`. `set` and `unset` hold at most 500 keys together. ' +
       'An edit needs a `name`, a `set` or an `unset`. `name` and credential keys are refused as keys. ' +
+      'On a fork, a `set` key becomes one the fork sets itself, and an `unset` of such a key gives it the ' +
+      "base's value again; an `unset` of a key the fork does not set is refused 422 `key_inherited` (with the " +
+      '`key`): detach the fork first to remove it. ' +
       MESSAGE_TEXT +
       ' The ' +
       'answer is `changed` (false when the edit changes nothing, so no version is made) and the `preset`. While ' +
       'the setting `filament_preset_mirror` is on, it also writes the new version to Bambuddy through the mirror; ' +
       'filament_preset_mirror sends it again. Problems, each with a `code`: 409 `not_manual` (the preset is not ' +
-      'manual: copy it first), 409 `version_moved`, 422 `key_refused` (with the `key`), 422 `invalid_input`, 422 ' +
+      'manual: copy it first), 409 `version_moved`, 422 `key_refused` (with the `key`), 422 `key_inherited`, 422 `invalid_input`, 422 ' +
       '`idempotency_key_reused`, 404 `preset_not_found`, 409 `document_missing`, 503 `writes_not_configured`, and ' +
       '503 `preset_write_pending` (the write may still run: read the preset before you repeat it). Any other ' +
       'failure is 500. Writes ScadBuddy, and Bambuddy through the mirror. Approved first.',
@@ -2857,6 +2890,8 @@ const tools: Tool[] = [
       'Bambuddy through the mirror; filament_preset_mirror sends it again. A repeat of the same call gets the ' +
       'first answer. Problems, each with a `code`: 409 `not_manual` (the preset is not manual: copy it first), ' +
       '409 `version_moved`, 404 `version_not_found` (the preset has no such version), 404 `preset_not_found`, ' +
+      '409 `cycle` and 409 `depth_exceeded` (the version\'s pin would make the preset follow itself, or make a ' +
+      'chain of forks too long: restoring a fork version restores its pin too, and a whole version detaches it), ' +
       '409 `document_missing` (the store lost that version\'s document), 422 `invalid_input`, 422 ' +
       '`idempotency_key_reused`, 503 `writes_not_configured`, and 503 `preset_write_pending` (the write may ' +
       'still run: read the preset before you repeat it). Any other failure is 500. Writes ScadBuddy, and ' +
@@ -2885,6 +2920,180 @@ const tools: Tool[] = [
   }),
 
   defineTool({
+    name: 'filament_preset_fork',
+    label: 'Fork a filament preset',
+    description:
+      'Fork a filament preset (#9990): a new `manual` preset named `name` (1 to 200 characters) that follows ' +
+      "this one, its base, at the base's current version. The base may be of any source. The fork sets only " +
+      "its name itself, and takes the base's type, printer model and nozzle; edit it with " +
+      'filament_preset_update to set its own values, and pull what the base changes later with ' +
+      'filament_preset_pull. It answers the fork at version 1 as filament_preset_get does. While the setting ' +
+      '`filament_preset_mirror` is on, it also writes the fork to Bambuddy through the mirror; ' +
+      'filament_preset_mirror sends it again. ' +
+      '`message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its first ' +
+      'line, the subject, not blank and at most 200 characters); without one it is ' +
+      '`Fork sb-<id> from sb-<base> version <n>`. A repeat of the same call gets the first answer. Problems, ' +
+      'each with a `code`: 404 `preset_not_found` (no such base), 409 `depth_exceeded` (the base is at the ' +
+      "end of the longest chain of forks allowed), 409 `document_missing` (the store lost the base's " +
+      'document), 422 `invalid_input` (the name, the message or the call is not valid), 422 ' +
+      '`idempotency_key_reused`, 503 `writes_not_configured`, and 503 `preset_write_pending` (the write may ' +
+      'still run: read the presets before you repeat it). Any other failure is 500. Writes ScadBuddy, and ' +
+      'Bambuddy through the mirror. Approved first.',
+    input: z.object({ preset_id: z.number().int().positive(), name: z.string().min(1).max(200), message: presetMessage }),
+    risk: 'outward',
+    source: SOURCE,
+    routes: [],
+    summarize: ({ preset_id, name, message }) => `Fork sb-${preset_id} as "${name}"${withMessage(message)}`,
+    handler: async ({ preset_id, ...body }, ctx) =>
+      json(
+        await presetOk(
+          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/fork', {
+            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+            body,
+          }),
+          `fork filament preset ${preset_id}`,
+        ),
+      ),
+  }),
+
+  defineTool({
+    name: 'filament_preset_pull',
+    label: "Pull a filament preset's base",
+    description:
+      "Pull into a fork (#9990) what its base changed since the pin, and pin the base's current version. Read " +
+      'the fork with filament_preset_get first: `expected_version` is its `version`, and `base_version` is its ' +
+      '`base.version`, the base version whose `changes` you saw. The fork takes each change of a key it does ' +
+      "not set itself. A conflict, a changed key the fork sets itself, keeps the fork's value unless its key " +
+      "is in `take_base` (at most 500 keys, each one of the fork's `conflicts`): the fork then takes the " +
+      "base's value and no longer sets that key itself. Leave `take_base` out to keep every value of the fork. " +
+      "Name a key in `take_base` only when the user chose the base's value for it. " +
+      '`message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its first ' +
+      'line, the subject, not blank and at most 200 characters); without one the commit names the base ' +
+      "version and how many conflicts kept the fork's value. The answer is `changed` (false when the pin is " +
+      'already at `base_version`, so no version is made) and the `preset`. While the setting ' +
+      '`filament_preset_mirror` is on, it also writes the new version to Bambuddy through the mirror; ' +
+      'filament_preset_mirror sends it again. A repeat of the same call gets the first answer. Problems, each ' +
+      'with a `code`: 409 `not_a_fork` (the preset follows no base), 409 `not_manual`, 409 `version_moved` ' +
+      '(with `current_version`), 409 `base_moved` (the base has a version past `base_version`, named in ' +
+      '`current_base_version`: read the fork again, show the user the new changes, then pull), 422 ' +
+      '`not_a_conflict` (a `take_base` key is not a conflict, with the `key`), 404 `base_not_found`, 404 ' +
+      '`preset_not_found`, 409 `document_missing`, 422 `invalid_input`, 422 `idempotency_key_reused`, 503 ' +
+      '`writes_not_configured`, and 503 `preset_write_pending` (the write may still run: read the preset ' +
+      'before you repeat it). Any other failure is 500. Writes ScadBuddy, and Bambuddy through the mirror. ' +
+      'Approved first.',
+    input: z.object({
+      preset_id: z.number().int().positive(),
+      expected_version: z.number().int().positive(),
+      base_version: z.number().int().positive(),
+      take_base: z.array(z.string()).max(500).optional(),
+      message: presetMessage,
+    }),
+    risk: 'outward',
+    source: SOURCE,
+    routes: [],
+    summarize: ({ preset_id, expected_version, base_version, take_base, message }) => {
+      const taken = take_base?.length ?? 0
+      const keys = taken === 0 ? 'no key' : taken === 1 ? '1 key' : `${taken} keys`
+      return (
+        `Pull base version ${base_version} into sb-${preset_id} (from version ${expected_version}), ` +
+        `taking the base's value for ${keys}${withMessage(message)}`
+      )
+    },
+    handler: async ({ preset_id, ...body }, ctx) =>
+      json(
+        await presetOk(
+          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/pull', {
+            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+            body,
+          }),
+          `pull into filament preset ${preset_id}`,
+        ),
+      ),
+  }),
+
+  defineTool({
+    name: 'filament_preset_detach',
+    label: 'Detach a filament preset fork',
+    description:
+      'Detach a fork from its base (#9990): its next version keeps the same document, as a whole preset that ' +
+      'follows no base and sets every key itself. Its own forks keep following it. `expected_version` is the ' +
+      '`version` you read; a newer one is refused 409 `version_moved` with `current_version`, and nothing is ' +
+      'written. `message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its ' +
+      'first line, the subject, not blank and at most 200 characters); without one it is ' +
+      '`Detach sb-<id> from sb-<base>`. The answer is `changed` and the `preset`. While the setting ' +
+      '`filament_preset_mirror` is on, it also writes the new version to Bambuddy through the mirror; ' +
+      'filament_preset_mirror sends it again. A repeat of the same call gets the first answer. Problems, each ' +
+      'with a `code`: 409 `not_a_fork` (the preset follows no base), 409 `not_manual`, 409 `version_moved`, ' +
+      '404 `preset_not_found`, 409 `document_missing`, 422 `invalid_input`, 422 `idempotency_key_reused`, 503 ' +
+      '`writes_not_configured`, and 503 `preset_write_pending` (the write may still run: read the preset ' +
+      'before you repeat it). Any other failure is 500. Writes ScadBuddy, and Bambuddy through the mirror. ' +
+      'Approved first.',
+    input: z.object({
+      preset_id: z.number().int().positive(),
+      expected_version: z.number().int().positive(),
+      message: presetMessage,
+    }),
+    risk: 'outward',
+    source: SOURCE,
+    routes: [],
+    summarize: ({ preset_id, expected_version, message }) =>
+      `Detach sb-${preset_id} from its base (from version ${expected_version})${withMessage(message)}`,
+    handler: async ({ preset_id, ...body }, ctx) =>
+      json(
+        await presetOk(
+          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/detach', {
+            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+            body,
+          }),
+          `detach filament preset ${preset_id}`,
+        ),
+      ),
+  }),
+
+  defineTool({
+    name: 'filament_preset_rebase',
+    label: 'Re-base a filament preset',
+    description:
+      "Make a `manual` preset follow `base_id` (#9990), a whole preset or a fork, at that base's current " +
+      'version. The preset then sets itself its name and each key of its document that the base lacks or ' +
+      'holds with another value; the keys only the base has join its document. Its next version shows the ' +
+      'result. `expected_version` is the `version` you read; a newer one is refused 409 `version_moved` with ' +
+      '`current_version`, and nothing is written. `message` is the commit message of the version it makes (1 ' +
+      'to 2000 characters with no NUL; its first line, the subject, not blank and at most 200 characters); ' +
+      'without one it is `Rebase sb-<id> onto sb-<base> version <n>`. The answer is `changed` and the ' +
+      '`preset`. While the setting `filament_preset_mirror` is on, it also writes the new version to Bambuddy ' +
+      'through the mirror; filament_preset_mirror sends it again. A repeat of the same call gets the first ' +
+      'answer. Problems, each with a `code`: 409 `not_manual` (copy it first), 409 `version_moved`, 409 ' +
+      '`cycle` (the base is the preset or follows it), 409 `depth_exceeded` (the chain of forks would be ' +
+      'longer than allowed), 409 `same_base` (it follows that base already: pull instead), 404 ' +
+      '`base_not_found`, 404 `preset_not_found`, 409 `document_missing`, 422 `invalid_input`, 422 ' +
+      '`idempotency_key_reused`, 503 `writes_not_configured`, and 503 `preset_write_pending` (the write may ' +
+      'still run: read the preset before you repeat it). Any other failure is 500. Writes ScadBuddy, and ' +
+      'Bambuddy through the mirror. Approved first.',
+    input: z.object({
+      preset_id: z.number().int().positive(),
+      base_id: z.number().int().positive(),
+      expected_version: z.number().int().positive(),
+      message: presetMessage,
+    }),
+    risk: 'outward',
+    source: SOURCE,
+    routes: [],
+    summarize: ({ preset_id, base_id, expected_version, message }) =>
+      `Rebase sb-${preset_id} onto sb-${base_id} (from version ${expected_version})${withMessage(message)}`,
+    handler: async ({ preset_id, ...body }, ctx) =>
+      json(
+        await presetOk(
+          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/rebase', {
+            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+            body,
+          }),
+          `re-base filament preset ${preset_id} onto ${body.base_id}`,
+        ),
+      ),
+  }),
+
+  defineTool({
     name: 'filament_preset_mirror',
     label: 'Send a filament preset to Bambuddy again',
     description:
@@ -2892,7 +3101,7 @@ const tools: Tool[] = [
       'is `outcome` and the `preset` row. `outcome` is `sent` (Bambuddy took it), `failed` (the send ran and ' +
       "failed; the preset's `mirror_error` says why), `busy` (another send of this preset runs: read the preset " +
       'again later), `in_sync` (nothing to send: Bambuddy has it already) or `pending` (the send did not finish ' +
-      'in time and may still run). Unlike the copy, the edit and the restore, it does not change the preset. Problems, ' +
+      'in time and may still run). Unlike the other preset writes, it does not change the preset. Problems, ' +
       'each with a `code`: 409 `mirror_off` (the setting `filament_preset_mirror` is off), 409 `not_configured` ' +
       '(no Bambuddy is set), 409 `instance_changed` (the Bambuddy URL changed: reset the links first), 409 ' +
       '`not_mirrored` (a `bambuddy` preset is Bambuddy\'s own), 404 `preset_not_found`, 503 ' +
@@ -3074,6 +3283,10 @@ const linked: Tool[] = linkingTools(tools, {
   filament_location_upsert: 'location',
   filament_preset_list: 'preset',
   filament_preset_get: 'preset',
+  filament_preset_fork: 'preset',
+  filament_preset_pull: 'preset',
+  filament_preset_detach: 'preset',
+  filament_preset_rebase: 'preset',
 })
 
 /** The filament forms of the purchasing reads are aliases for one release (#9006 K3, R-K3-8; #9011 removes them). */
