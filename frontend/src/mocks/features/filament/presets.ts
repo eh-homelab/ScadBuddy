@@ -1,5 +1,23 @@
 import { HttpResponse, http } from 'msw'
-import { charCount, isBlank, MESSAGE_MAX, subjectOf, SUBJECT_MAX, type PresetDetail, type PresetDiff, type PresetEdit, type PresetKeyChange, type PresetRestore, type PresetRow, type PresetSource, type PresetVersion } from '../../../api/filamentPresets'
+import {
+  charCount,
+  isBlank,
+  MAX_FORK_DEPTH,
+  MESSAGE_MAX,
+  subjectOf,
+  SUBJECT_MAX,
+  type PresetDetach,
+  type PresetDetail,
+  type PresetDiff,
+  type PresetEdit,
+  type PresetKeyChange,
+  type PresetPull,
+  type PresetRebase,
+  type PresetRestore,
+  type PresetRow,
+  type PresetSource,
+  type PresetVersion,
+} from '../../../api/filamentPresets'
 import { T } from './seed'
 
 /**
@@ -17,20 +35,47 @@ import { T } from './seed'
  * 503 `preset_write_pending`, and `mirrorShows()` answers a send again with a refusal (409
  * `mirror_off`, `not_configured`, `instance_changed`) or an outcome (`busy`, `pending`, `failed`).
  * One key with one body answers the first result again. A body that is not a JSON object is 422
- * `invalid_input`, and `keyReused()` answers each copy, edit and restore 422
+ * `invalid_input`, and `keyReused()` answers each keyed write 422
  * `idempotency_key_reused`, as the activity does for one key sent with another body.
  * Key sets are tested against `test-fixtures/filament/preset-wire.json`.
+ *
+ * #9990 — forks: `FORK_BASE` (a `3dfp` preset at version 2) has two forks, `BEHIND_FORK` pinned
+ * at its version 1 (behind, with a conflict on the colour it sets) and `EVEN_FORK` pinned at
+ * version 2. A preset's pin is its current version's. The fork, pull, detach and re-base writes
+ * merge and compare as `backend/scadbuddy/filament/preset_forks.py` does (`clean`, `merge`,
+ * `fork_changes`, `conflicts`, `pulled`, `rebased_own`), refuse as `preset_fork_writes.py`
+ * does, and an edit or a restore of a fork keeps or restores its pin as `preset_writes.py` does.
  */
 
 const BASE = '/api/v1/filament/presets'
 
 /** The preset whose version 1 has no document: its diff is 409 `document_missing`. */
 export const LOST_PRESET = 4
+/** A `3dfp` preset at version 2 with two forks. */
+export const FORK_BASE = 6
+/** A fork of `FORK_BASE` pinned at its version 1, which sets its own colour: behind, with that colour a conflict. */
+export const BEHIND_FORK = 7
+/** A fork of `FORK_BASE` pinned at its current version. */
+export const EVEN_FORK = 8
 
 type Doc = Record<string, unknown>
+/** The fork fields of a row, which the mock works out at each read (`viewOf`). */
+type ForkFields = 'base' | 'base_version' | 'own_keys' | 'behind' | 'changes' | 'conflicts' | 'changes_error'
+type StoredRow = Omit<PresetRow, ForkFields>
+interface StoredVersion {
+  version: PresetVersion
+  document: Doc | null
+  /** The keys a fork version sets itself; a fork version stored with none owns only `name`. */
+  own_keys?: string[]
+}
 interface Seeded {
-  row: PresetRow
-  versions: { version: PresetVersion; document: Doc | null }[]
+  row: StoredRow
+  versions: StoredVersion[]
+}
+interface Pin {
+  base_id: number
+  base_version: number
+  own_keys: string[]
 }
 
 const SHA = (n: number) => String(n).padStart(64, 'a')
@@ -38,7 +83,7 @@ const SHA = (n: number) => String(n).padStart(64, 'a')
 const COMMIT = (n: number) => String(n).padStart(40, 'c')
 
 function seeded(): Seeded[] {
-  const row = (id: number, source: PresetSource, over: Partial<PresetRow>): PresetRow => ({
+  const row = (id: number, source: PresetSource, over: Partial<StoredRow>): StoredRow => ({
     id,
     ref: `sb-${id}`,
     name: `Preset ${id}`,
@@ -71,7 +116,16 @@ function seeded(): Seeded[] {
     bb_updated_at: null,
     commit,
     message,
+    base_id: null,
+    base_version: null,
+    pulled: false,
   })
+  const forkVersion = (n: number, sha: string, baseVersion: number, message: string): PresetVersion => ({
+    ...version(n, 'fork', sha, sha.slice(-40), message),
+    base_id: FORK_BASE,
+    base_version: baseVersion,
+  })
+  const matte = (nozzle: string, colour: string) => ({ name: 'Bambu PLA Matte @H2C 0.4', nozzle_temperature: [nozzle], filament_colour: [colour] })
   return [
     {
       row: row(1, '3dfp', {
@@ -117,6 +171,34 @@ function seeded(): Seeded[] {
       row: row(5, '3dfp', { name: 'Zed PETG HF @H2C 0.4', filament_type: 'PETG', type_id: T.ORANGE, filament_colour: '#FF6A13' }),
       versions: [{ version: version(1, 'profile_fetch', SHA(5)), document: { name: 'Zed PETG HF @H2C 0.4', nozzle_temperature: ['250'] } }],
     },
+    {
+      row: row(FORK_BASE, '3dfp', { name: 'Bambu PLA Matte @H2C 0.4', type_id: T.JADE, filament_colour: '#F5F5F5', version: 2, sha256: SHA(62) }),
+      versions: [
+        { version: version(1, 'profile_fetch', SHA(61)), document: matte('220', '#FFFFFF') },
+        { version: version(2, 'profile_fetch', SHA(62)), document: matte('225', '#F5F5F5') },
+      ],
+    },
+    {
+      // Named apart from its base, so the list's order by name would not put it under the base.
+      row: row(BEHIND_FORK, 'manual', { name: 'Signal Red PLA Matte', type_id: T.JADE, filament_colour: '#C12E1F' }),
+      versions: [
+        {
+          version: forkVersion(1, SHA(BEHIND_FORK), 1, `Fork sb-${BEHIND_FORK} from sb-${FORK_BASE} version 1`),
+          document: { name: 'Signal Red PLA Matte', nozzle_temperature: ['220'], filament_colour: ['#C12E1F'] },
+          own_keys: ['filament_colour', 'name'],
+        },
+      ],
+    },
+    {
+      row: row(EVEN_FORK, 'manual', { name: 'Arctic Blue PLA Matte', type_id: T.JADE, filament_colour: '#3A7BD5', mirror: 'pending' }),
+      versions: [
+        {
+          version: forkVersion(1, SHA(EVEN_FORK), 2, `Fork sb-${EVEN_FORK} from sb-${FORK_BASE} version 2`),
+          document: { name: 'Arctic Blue PLA Matte', nozzle_temperature: ['225'], filament_colour: ['#3A7BD5'] },
+          own_keys: ['filament_colour', 'name'],
+        },
+      ],
+    },
   ]
 }
 
@@ -145,7 +227,7 @@ export function writePending(on = true) {
   pendingWrites = on
 }
 
-/** The ledger that holds each key with another body: 422 `idempotency_key_reused` on each copy and edit. */
+/** The ledger that holds each key with another body: 422 `idempotency_key_reused` on each keyed write. */
 export function keyReused(on = true) {
   reusedKeys = on
 }
@@ -177,15 +259,96 @@ const keyRequired = () =>
 
 const bare404 = () => new HttpResponse(null, { status: 404 })
 
-const find = (raw: string | readonly string[] | undefined) => presets.find((one) => String(one.row.id) === String(raw))
+const find = (raw: number | string | readonly string[] | undefined) => presets.find((one) => String(one.row.id) === String(raw))
 
-const detailOf = (one: Seeded): PresetDetail => {
-  const current = one.versions.find((v) => v.version.version === one.row.version)
+const versionOf = (one: Seeded, version: number) => one.versions.find((v) => v.version.version === version)
+const currentOf = (one: Seeded) => versionOf(one, one.row.version)
+
+/** The pin of a stored version, or null for a whole preset's version. */
+function pinOfVersion(stored: StoredVersion | undefined): Pin | null {
+  const { base_id, base_version } = stored?.version ?? {}
+  if (base_id == null || base_version == null) return null
+  return { base_id, base_version, own_keys: stored!.own_keys ?? [NAME] }
+}
+
+/** A preset's pin: its current version's. */
+const pinOf = (one: Seeded) => pinOfVersion(currentOf(one))
+
+const NAME = 'name'
+const HEADER_KEY = '_scadbuddy'
+
+/** `clean`: the document less its credential keys and the fork header (the mock's documents hold no nested objects). */
+const clean = (doc: Doc): Doc => Object.fromEntries(Object.entries(doc).filter(([key]) => key !== HEADER_KEY && !isCredential(key)))
+const merge = (base: Doc, own: Doc): Doc => ({ ...clean(base), ...clean(own) })
+const ownOf = (merged: Doc, keys: string[]): Doc => Object.fromEntries(Object.entries(merged).filter(([key]) => keys.includes(key)))
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+const sortedKeys = (keys: Iterable<string>) => [...new Set(keys)].sort()
+
+/** `fork_changes`: the keys that differ between the base at the pin and now, less `name`. */
+function forkChanges(atPin: Doc, now: Doc): PresetKeyChange[] {
+  const a = clean(atPin)
+  const b = clean(now)
+  return sortedKeys([...Object.keys(a), ...Object.keys(b)])
+    .filter((key) => key !== NAME && !same(a[key] ?? null, b[key] ?? null))
+    .map((key) => ({ key, before: a[key] ?? null, after: b[key] ?? null }))
+}
+
+const conflictsOf = (changes: PresetKeyChange[], own: string[]) => changes.map((change) => change.key).filter((key) => own.includes(key))
+
+/** `rebased_own`: `name` and each key of the document the base lacks or holds with another value. */
+const rebasedOwn = (doc: Doc, base: Doc): Doc => {
+  const b = clean(base)
+  return Object.fromEntries(Object.entries(clean(doc)).filter(([key, value]) => key === NAME || !(key in b) || !same(b[key], value)))
+}
+
+/** `chain_on`: the preset and its bases, nearest first. */
+function chainOf(id: number): number[] {
+  const chain: number[] = []
+  for (let at: Seeded | undefined = find(id); at && !chain.includes(at.row.id); at = find(pinOf(at)?.base_id)) chain.push(at.row.id)
+  return chain
+}
+
+const forksOf = (id: number) => presets.filter((one) => pinOf(one)?.base_id === id)
+
+/** `fork_height_on`: how many fork levels hang below the preset. */
+const heightOf = (id: number, seen: number[] = []): number =>
+  seen.includes(id) ? 0 : Math.max(0, ...forksOf(id).map((fork) => 1 + heightOf(fork.row.id, [...seen, id])))
+
+const byName = (a: { name: string; id: number }, b: { name: string; id: number }) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id - b.id
+
+/** The row as Go's `withForkState` answers it: the base at its current version, behind, and the changes and conflicts of a behind fork. */
+function viewOf(one: Seeded): PresetRow {
+  const pin = pinOf(one)
+  const base = pin && find(pin.base_id)
+  if (!pin || !base) return { ...one.row, base: null, base_version: null, own_keys: null, behind: false, changes: null, conflicts: null, changes_error: null }
+  const behind = base.row.version > pin.base_version
+  const atPin = versionOf(base, pin.base_version)?.document
+  const now = currentOf(base)?.document
+  const read = !behind || (atPin && now)
+  const changes = !behind ? [] : read ? forkChanges(atPin!, now!) : null
   return {
     ...one.row,
+    base: { id: base.row.id, ref: base.row.ref, name: base.row.name, version: base.row.version },
+    base_version: pin.base_version,
+    own_keys: pin.own_keys,
+    behind,
+    changes,
+    conflicts: changes && conflictsOf(changes, pin.own_keys),
+    changes_error: read ? null : 'document_missing',
+  }
+}
+
+const detailOf = (one: Seeded): PresetDetail => {
+  const current = currentOf(one)
+  return {
+    ...viewOf(one),
     versions: [...one.versions].reverse().map((v) => v.version),
     document: current?.document ?? null,
     document_error: current?.document ? null : 'document_missing',
+    forks: forksOf(one.row.id)
+      .map(viewOf)
+      .sort(byName)
+      .map((fork) => ({ id: fork.id, ref: fork.ref, name: fork.name, base_version: fork.base_version!, behind: fork.behind })),
   }
 }
 
@@ -271,7 +434,7 @@ function editRefusal(body: PresetEdit): Response | null {
   const setKeys = set && typeof set === 'object' && !Array.isArray(set) ? Object.keys(set) : []
   const unsetKeys = Array.isArray(unset) ? unset.filter((item): item is string => typeof item === 'string') : []
   for (const field of [...setKeys, ...unsetKeys]) {
-    if (!KEY_PATTERN.test(field) || field === 'name' || isCredential(field)) return keyRefused(field)
+    if (!KEY_PATTERN.test(field) || field === NAME || field === HEADER_KEY || isCredential(field)) return keyRefused(field)
   }
   if (!Number.isInteger(body.expected_version) || body.expected_version < 1) return invalid('expected_version: the field is required, as an integer')
   const nameProblem = nameRefusal(body.name, false)
@@ -314,38 +477,206 @@ function positiveRefusal(value: unknown, name: string): Response | null {
   return Number.isInteger(value) && value >= 1 ? null : invalid(`${name}: an integer above 0`)
 }
 
-function addVersion(one: Seeded, document: Doc, madeBy: string, message: string | null, sha?: string) {
+function addVersion(one: Seeded, document: Doc, madeBy: string, message: string | null, pin: Pin | null, made: { sha?: string; pulled?: boolean } = {}) {
   const version = one.row.version + 1
-  const sha256 = sha ?? SHA(one.row.id * 100 + version)
-  one.versions.push({ version: { version, sha256, made_by: madeBy, made_at: NOW, fetch_run_id: null, bb_updated_at: null, commit: COMMIT(one.row.id * 100 + version), message }, document })
+  const sha256 = made.sha ?? SHA(one.row.id * 100 + version)
+  one.versions.push({
+    version: {
+      version,
+      sha256,
+      made_by: madeBy,
+      made_at: NOW,
+      fetch_run_id: null,
+      bb_updated_at: null,
+      commit: COMMIT(one.row.id * 100 + version),
+      message,
+      base_id: pin?.base_id ?? null,
+      base_version: pin?.base_version ?? null,
+      pulled: made.pulled ?? false,
+    },
+    document,
+    own_keys: pin?.own_keys,
+  })
   one.row = { ...one.row, version, sha256, updated_at: NOW, mirror: 'sent', mirror_error: null, mirror_error_at: null }
 }
 
-/** `_restore_once`: the old version's document (and its sha256) as the next version, the row named as that document is. */
-function applyRestore(one: Seeded, body: PresetRestore): { changed: boolean } | { refused: [number, string, string] } {
-  const old = one.versions.find((v) => v.version.version === body.version)
-  if (!old) return { refused: [404, 'version_not_found', `filament preset ${one.row.id} has no version ${body.version}`] }
-  if (!old.document) return { refused: [409, 'document_missing', `the document of filament preset ${one.row.id} version ${body.version} is lost`] }
-  const current = one.versions.find((v) => v.version.version === one.row.version)
-  if (JSON.stringify(old.document) === JSON.stringify(current?.document ?? null)) return { changed: false }
+/** A refusal, as `problem` takes it. */
+type Refused = { refused: [status: number, code: string, detail: string, extra?: Record<string, unknown>] }
+type Outcome = { changed: boolean } | Refused
+const refuse = (status: number, code: string, detail: string, extra: Record<string, unknown> = {}): Refused => ({ refused: [status, code, detail, extra] })
+const versionMoved = (one: Seeded) => refuse(409, 'version_moved', 'another edit came first', { current_version: one.row.version })
+const notAFork = (one: Seeded) => refuse(409, 'not_a_fork', `filament preset ${one.row.id} is not a fork`)
+const lost = (id: number) => refuse(409, 'document_missing', `the document of filament preset ${id} is lost`)
+const tooDeep = () => refuse(409, 'depth_exceeded', `a chain of forks holds at most ${MAX_FORK_DEPTH} filament presets`)
+
+/** `_editable`: a manual preset still at the version the writer saw. */
+const notEditable = (one: Seeded, expected: number): Refused | null =>
+  one.row.source !== 'manual' ? refuse(409, 'not_manual', 'only a manual preset can be changed') : expected !== one.row.version ? versionMoved(one) : null
+
+/** `check_chain_on`: a pin of the preset to `baseId` that closes no cycle and makes no chain past `MAX_FORK_DEPTH`. */
+function chainRefusal(id: number, baseId: number): Refused | null {
+  const chain = chainOf(baseId)
+  if (chain.includes(id)) return refuse(409, 'cycle', `filament preset ${id} is a base of filament preset ${baseId}`)
+  return chain.length + 1 + heightOf(id) > MAX_FORK_DEPTH ? tooDeep() : null
+}
+
+/** `_restore_once`: the old version's document (and its sha256) and pin as the next version, the row named as that document is. */
+function applyRestore(one: Seeded, body: PresetRestore): Outcome {
+  const old = versionOf(one, body.version)
+  if (!old) return refuse(404, 'version_not_found', `filament preset ${one.row.id} has no version ${body.version}`)
+  if (!old.document) return refuse(409, 'document_missing', `the document of filament preset ${one.row.id} version ${body.version} is lost`)
+  const pin = pinOfVersion(old)
+  if (same(old.document, currentOf(one)?.document ?? null) && same(pin, pinOf(one))) return { changed: false }
+  const chained = pin && chainRefusal(one.row.id, pin.base_id)
+  if (chained) return chained
   const named = old.document.name
-  addVersion(one, { ...old.document }, 'restore', body.message ?? `Restore ${one.row.ref} to version ${body.version}`, old.version.sha256)
+  addVersion(one, { ...old.document }, 'restore', body.message ?? `Restore ${one.row.ref} to version ${body.version}`, pin, { sha: old.version.sha256 })
   one.row = { ...one.row, name: typeof named === 'string' && named.trim() ? named : one.row.name }
   return { changed: true }
 }
 
-function applyEdit(one: Seeded, body: PresetEdit): { changed: boolean } {
-  const current = one.versions.find((v) => v.version.version === one.row.version)
-  const document: Doc = { ...(current?.document ?? {}) }
-  if (body.name !== undefined) document.name = body.name.trim()
-  for (const [key, value] of Object.entries(body.set ?? {})) document[key] = value
-  for (const key of body.unset ?? []) delete document[key]
+/** `_edit_once`: a whole preset's document edited, or a fork's own keys edited over its base at the pin (an inherited key cannot be unset). */
+function applyEdit(one: Seeded, body: PresetEdit): Outcome {
+  const current = currentOf(one)?.document ?? {}
+  const pin = pinOf(one)
   const name = body.name?.trim() ?? one.row.name
-  if (JSON.stringify(document) === JSON.stringify(current?.document ?? {}) && name === one.row.name) return { changed: false }
-  addVersion(one, document, 'edit', body.message ?? null)
+  let document: Doc
+  let next: Pin | null = null
+  if (pin) {
+    const inherited = (body.unset ?? []).find((key) => !pin.own_keys.includes(key))
+    if (inherited !== undefined) return refuse(422, 'key_inherited', `the key ${shown(inherited)} comes from the base`, { key: shown(inherited) })
+    const atPin = versionOf(find(pin.base_id)!, pin.base_version)?.document
+    if (!atPin) return lost(pin.base_id)
+    const own = ownOf(current, pin.own_keys)
+    for (const key of body.unset ?? []) delete own[key]
+    Object.assign(own, body.set ?? {}, { [NAME]: name })
+    document = merge(atPin, own)
+    next = { ...pin, own_keys: sortedKeys([...Object.keys(own), NAME]) }
+  } else {
+    document = { ...current }
+    if (body.name !== undefined) document.name = name
+    for (const [key, value] of Object.entries(body.set ?? {})) document[key] = value
+    for (const key of body.unset ?? []) delete document[key]
+  }
+  if (same(document, current) && name === one.row.name && same(next, pin)) return { changed: false }
+  addVersion(one, document, 'edit', body.message ?? null, next)
   one.row = { ...one.row, name }
   return { changed: true }
 }
+
+/** `_forked`: a manual preset that follows the base at its current version and owns only its name. */
+function applyFork(base: Seeded, name: string, message: string | undefined): Seeded | Refused {
+  const doc = currentOf(base)?.document
+  if (!doc) return lost(base.row.id)
+  if (chainOf(base.row.id).length + 1 > MAX_FORK_DEPTH) return tooDeep()
+  const id = Math.max(...presets.map((p) => p.row.id)) + 1
+  const fork: Seeded = {
+    row: { ...base.row, id, ref: `sb-${id}`, name, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: 'sent', mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, created_at: NOW, updated_at: NOW },
+    versions: [
+      {
+        version: {
+          version: 1,
+          sha256: SHA(id),
+          made_by: 'fork',
+          made_at: NOW,
+          fetch_run_id: null,
+          bb_updated_at: null,
+          commit: COMMIT(id * 100 + 1),
+          message: message ?? `Fork sb-${id} from ${base.row.ref} version ${base.row.version}`,
+          base_id: base.row.id,
+          base_version: base.row.version,
+          pulled: false,
+        },
+        document: merge(doc, { [NAME]: name }),
+        own_keys: [NAME],
+      },
+    ],
+  }
+  presets.push(fork)
+  return fork
+}
+
+/** `_pull_once`: the fork's own keys, less `take_base`, over the base's version `base_version`, pinned to it. */
+function applyPull(one: Seeded, body: PresetPull): Outcome {
+  const pin = pinOf(one)
+  if (!pin) return notAFork(one)
+  const editable = notEditable(one, body.expected_version)
+  if (editable) return editable
+  const base = find(pin.base_id)
+  if (!base) return refuse(404, 'base_not_found', `no filament preset ${pin.base_id}`)
+  if (base.row.version !== body.base_version) {
+    return refuse(409, 'base_moved', `filament preset ${base.row.id}, the base, is at version ${base.row.version} now`, { current_base_version: base.row.version })
+  }
+  const atPin = versionOf(base, pin.base_version)?.document
+  const now = versionOf(base, body.base_version)?.document
+  if (!atPin || !now) return lost(base.row.id)
+  const conflicting = conflictsOf(forkChanges(atPin, now), pin.own_keys)
+  const takeBase = body.take_base ?? []
+  const notOne = takeBase.find((key) => !conflicting.includes(key))
+  if (notOne !== undefined) return refuse(422, 'not_a_conflict', `${shown(notOne)} is not a conflict of filament preset ${one.row.id}`, { key: shown(notOne) })
+  if (body.base_version === pin.base_version) return { changed: false }
+  const kept = Object.fromEntries(Object.entries(clean(ownOf(currentOf(one)?.document ?? {}, pin.own_keys))).filter(([key]) => key === NAME || !takeBase.includes(key)))
+  const keptConflicts = conflicting.length - takeBase.length
+  const message = body.message ?? `Pull ${base.row.ref} v${body.base_version} into ${one.row.ref}${conflicting.length ? `, kept ${keptConflicts} of ${conflicting.length} conflicts` : ''}`
+  addVersion(one, merge(now, kept), 'pull', message, { base_id: base.row.id, base_version: body.base_version, own_keys: sortedKeys([...Object.keys(kept), NAME]) }, { pulled: true })
+  return { changed: true }
+}
+
+/** `_detach_once`: the fork's document, and its sha256, as a whole preset's next version. */
+function applyDetach(one: Seeded, body: PresetDetach): Outcome {
+  const pin = pinOf(one)
+  if (!pin) return notAFork(one)
+  const editable = notEditable(one, body.expected_version)
+  if (editable) return editable
+  const current = currentOf(one)!
+  addVersion(one, { ...(current.document ?? {}) }, 'detach', body.message ?? `Detach ${one.row.ref} from sb-${pin.base_id}`, null, { sha: current.version.sha256 })
+  return { changed: true }
+}
+
+/** `_rebase_once`: the preset owns its name and each key the base lacks or holds with another value, over the base now. */
+function applyRebase(one: Seeded, body: PresetRebase): Outcome {
+  const editable = notEditable(one, body.expected_version)
+  if (editable) return editable
+  if (body.base_id === one.row.id) return refuse(409, 'cycle', `filament preset ${one.row.id} cannot be its own base`)
+  const base = find(body.base_id)
+  if (!base) return refuse(404, 'base_not_found', `no filament preset ${body.base_id}`)
+  if (pinOf(one)?.base_id === base.row.id) return refuse(409, 'same_base', `filament preset ${one.row.id} is a fork of filament preset ${base.row.id}: pull it instead`)
+  const baseDoc = currentOf(base)?.document
+  if (!baseDoc) return lost(base.row.id)
+  const own = { ...rebasedOwn(currentOf(one)?.document ?? {}, baseDoc), [NAME]: one.row.name }
+  const chained = chainRefusal(one.row.id, base.row.id)
+  if (chained) return chained
+  const pin = { base_id: base.row.id, base_version: base.row.version, own_keys: sortedKeys([...Object.keys(own), NAME]) }
+  addVersion(one, merge(baseDoc, own), 'rebase', body.message ?? `Rebase ${one.row.ref} onto ${base.row.ref} version ${base.row.version}`, pin)
+  return { changed: true }
+}
+
+/** `take_base` as Go's pull route checks it: left out or null, else a list of preset keys, at most `MAX_EDIT_KEYS`, none twice. */
+function takeBaseRefusal(takeBase: unknown): Response | null {
+  if (takeBase === undefined || takeBase === null) return null
+  if (!Array.isArray(takeBase) || takeBase.some((key) => typeof key !== 'string')) return invalid('take_base: not a list of strings')
+  if (takeBase.length > MAX_EDIT_KEYS) return invalid(`take_base: at most ${MAX_EDIT_KEYS} keys`)
+  if (takeBase.some((key: string) => !KEY_PATTERN.test(key))) return invalid('take_base: a key is not a preset key')
+  return new Set(takeBase).size === takeBase.length ? null : invalid('take_base: a key is named twice')
+}
+
+/**
+ * A keyed write's checks before its activity, in Go's order: `begin`, the body, the write that did not
+ * finish, the ledger, then the preset. Answers the refusal, or the body, the preset and the key.
+ */
+async function keyedWrite<B>(request: Request, id: string | readonly string[] | undefined, check: (body: B) => Response | null): Promise<Response | { body: B; one: Seeded; key: string }> {
+  const began = begin(request, id, true)
+  if (began instanceof Response) return began
+  const body = await bodyOf<B>(request)
+  if (body instanceof Response) return body
+  const refusal = check(body) ?? messageRefusal(body as { message?: unknown }) ?? pendingAnswer() ?? reusedAnswer()
+  if (refusal) return refusal
+  const one = find(id)
+  return one ? { body, one, key: began.key } : problem(404, 'preset_not_found', 'no such preset')
+}
+
+/** An `Edited` answer, or the refusal. */
+const editedAnswer = (one: Seeded, result: Outcome) => ('refused' in result ? problem(...result.refused) : HttpResponse.json({ changed: result.changed, preset: detailOf(one) }))
 
 /** Once for each key and body: a second send of both answers the first result. */
 function once<T>(op: string, id: number, key: string, body: unknown, make: () => T): T {
@@ -373,7 +704,12 @@ export const handlers = [
       const document: Doc = { ...(current?.document ?? {}), name }
       const copy: Seeded = {
         row: { ...one.row, id, ref: `sb-${id}`, name, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: 'sent', mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, created_at: NOW, updated_at: NOW },
-        versions: [{ version: { version: 1, sha256: SHA(id), made_by: 'copy', made_at: NOW, fetch_run_id: null, bb_updated_at: null, commit: COMMIT(id * 100 + 1), message: body.message ?? null }, document }],
+        versions: [
+          {
+            version: { version: 1, sha256: SHA(id), made_by: 'copy', made_at: NOW, fetch_run_id: null, bb_updated_at: null, commit: COMMIT(id * 100 + 1), message: body.message ?? null, base_id: null, base_version: null, pulled: false },
+            document,
+          },
+        ],
       }
       presets.push(copy)
       return copy
@@ -392,12 +728,8 @@ export const handlers = [
     const one = find(params.id)
     if (!one) return problem(404, 'preset_not_found', 'no such preset')
     if (one.row.source !== 'manual') return problem(409, 'not_manual', 'only a manual preset can be edited')
-    const result = once('edit', one.row.id, began.key, body, () => {
-      if (body.expected_version !== one.row.version) return { moved: one.row.version }
-      return applyEdit(one, body)
-    })
-    if ('moved' in result) return problem(409, 'version_moved', 'another edit came first', { current_version: result.moved })
-    return HttpResponse.json({ changed: result.changed, preset: detailOf(one) })
+    const result = once('edit', one.row.id, began.key, body, () => (body.expected_version !== one.row.version ? versionMoved(one) : applyEdit(one, body)))
+    return editedAnswer(one, result)
   }),
   http.post(`${BASE}/:id/restore`, async ({ request, params }) => {
     const began = begin(request, params.id, true)
@@ -411,13 +743,33 @@ export const handlers = [
     const one = find(params.id)
     if (!one) return problem(404, 'preset_not_found', 'no such preset')
     if (one.row.source !== 'manual') return problem(409, 'not_manual', 'only a manual preset can be restored')
-    const result = once('restore', one.row.id, began.key, body, () => {
-      if (body.expected_version !== one.row.version) return { moved: one.row.version }
-      return applyRestore(one, body)
-    })
-    if ('refused' in result) return problem(...result.refused)
-    if ('moved' in result) return problem(409, 'version_moved', 'another edit came first', { current_version: result.moved })
-    return HttpResponse.json({ changed: result.changed, preset: detailOf(one) })
+    const result = once('restore', one.row.id, began.key, body, () => (body.expected_version !== one.row.version ? versionMoved(one) : applyRestore(one, body)))
+    return editedAnswer(one, result)
+  }),
+  http.post(`${BASE}/:id/fork`, async ({ request, params }) => {
+    const write = await keyedWrite<{ name?: string; message?: string }>(request, params.id, (body) => nameRefusal(body.name, true))
+    if (write instanceof Response) return write
+    const { body, one, key } = write
+    const made = once('fork', one.row.id, key, body, () => applyFork(one, (body.name as string).trim(), body.message))
+    return 'refused' in made ? problem(...made.refused) : HttpResponse.json(detailOf(made), { status: 201 })
+  }),
+  http.post(`${BASE}/:id/pull`, async ({ request, params }) => {
+    const write = await keyedWrite<PresetPull>(request, params.id, (body) => positiveRefusal(body.expected_version, 'expected_version') ?? positiveRefusal(body.base_version, 'base_version') ?? takeBaseRefusal(body.take_base))
+    if (write instanceof Response) return write
+    const { body, one, key } = write
+    return editedAnswer(one, once('pull', one.row.id, key, body, () => applyPull(one, body)))
+  }),
+  http.post(`${BASE}/:id/detach`, async ({ request, params }) => {
+    const write = await keyedWrite<PresetDetach>(request, params.id, (body) => positiveRefusal(body.expected_version, 'expected_version'))
+    if (write instanceof Response) return write
+    const { body, one, key } = write
+    return editedAnswer(one, once('detach', one.row.id, key, body, () => applyDetach(one, body)))
+  }),
+  http.post(`${BASE}/:id/rebase`, async ({ request, params }) => {
+    const write = await keyedWrite<PresetRebase>(request, params.id, (body) => positiveRefusal(body.base_id, 'base_id') ?? positiveRefusal(body.expected_version, 'expected_version'))
+    if (write instanceof Response) return write
+    const { body, one, key } = write
+    return editedAnswer(one, once('rebase', one.row.id, key, body, () => applyRebase(one, body)))
   }),
   http.post(`${BASE}/:id/mirror`, ({ request, params }) => {
     const began = begin(request, params.id, false)
@@ -432,12 +784,12 @@ export const handlers = [
     if (mirrorForced === 'instance_changed') return problem(409, 'instance_changed', 'the Bambuddy URL changed: reset the links before a send')
     if (mirrorForced === 'failed') {
       one.row = { ...one.row, mirror: 'failed', mirror_error: 'Bambuddy did not answer. The next pull sends it again.', mirror_error_at: NOW }
-      return HttpResponse.json({ outcome: 'failed', preset: one.row })
+      return HttpResponse.json({ outcome: 'failed', preset: viewOf(one) })
     }
-    if (mirrorForced === 'busy' || mirrorForced === 'pending') return HttpResponse.json({ outcome: mirrorForced, preset: one.row })
-    if (one.row.mirror === 'sent') return HttpResponse.json({ outcome: 'in_sync', preset: one.row })
+    if (mirrorForced === 'busy' || mirrorForced === 'pending') return HttpResponse.json({ outcome: mirrorForced, preset: viewOf(one) })
+    if (one.row.mirror === 'sent') return HttpResponse.json({ outcome: 'in_sync', preset: viewOf(one) })
     one.row = { ...one.row, mirror: 'sent', mirror_error: null, mirror_error_at: null }
-    return HttpResponse.json({ outcome: 'sent', preset: one.row })
+    return HttpResponse.json({ outcome: 'sent', preset: viewOf(one) })
   }),
   http.get(BASE, ({ request }) => {
     if (off) return bare404()
@@ -446,9 +798,9 @@ export const handlers = [
     const typeId = url.searchParams.get('type_id')
     return HttpResponse.json(
       presets
-        .map((one) => one.row)
+        .map(viewOf)
         .filter((row) => (!source || row.source === source) && (!typeId || row.type_id === typeId))
-        .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id - b.id),
+        .sort(byName),
     )
   }),
   http.get(`${BASE}/:id`, ({ params }) => {

@@ -1,5 +1,5 @@
 import { ApiError } from '../../api/client'
-import { charCount, isBlank, MESSAGE_MAX, problemCode, subjectOf, SUBJECT_MAX, type MirrorOutcome, type PresetRow } from '../../api/filamentPresets'
+import { charCount, isBlank, MAX_FORK_DEPTH, MESSAGE_MAX, problemCode, subjectOf, SUBJECT_MAX, type MirrorOutcome, type PresetRow } from '../../api/filamentPresets'
 
 /** What a failed write says, and what the page does about it. */
 export interface WriteFailure {
@@ -65,6 +65,40 @@ export function restoreFailure(cause: unknown): WriteFailure {
   const failure = writeFailure(cause)
   const own = RESTORE_TEXT[problemCode(cause) ?? '']
   return own ? { ...failure, text: own } : failure
+}
+
+const FORK_TEXT: Record<string, string> = {
+  not_a_fork: 'This preset is not a fork. It has no base.',
+  base_moved: 'The base has a newer version: check its changes and pull again.',
+  cycle: 'A preset cannot follow itself or one of its own forks. Choose another base.',
+  depth_exceeded: `A chain of forks holds at most ${MAX_FORK_DEPTH} presets. Fork a preset higher up the chain.`,
+  same_base: 'This preset already follows that base. Pull its changes instead.',
+  base_not_found: 'There is no such base preset.',
+}
+
+/** Texts that name the key of `key_inherited` and `not_a_conflict`. */
+function forkKeyText(code: string | null, key: string | null): string | null {
+  if (key === null) return null
+  if (code === 'key_inherited') return `The key ${key} comes from the base, so it cannot be removed. Set your own value, or detach the preset first.`
+  if (code === 'not_a_conflict') return `The key ${key} is not a conflict of this pull. Load the preset again and check its changes.`
+  return null
+}
+
+/** A failed fork, pull, detach or re-base, or an edit of a fork: as `writeFailure`, with the forks' own words for their codes. */
+export function forkFailure(cause: unknown): WriteFailure {
+  const failure = writeFailure(cause)
+  const code = problemCode(cause)
+  const extra = cause instanceof ApiError ? (cause.problem as unknown as { key?: unknown }) : {}
+  const own = forkKeyText(code, typeof extra.key === 'string' ? extra.key : null) ?? FORK_TEXT[code ?? '']
+  return own ? { ...failure, text: own } : failure
+}
+
+/** How far behind its base a fork is, for the chip beside its name; null when it is not behind. */
+export function behindText(row: Pick<PresetRow, 'behind' | 'changes'>): string | null {
+  if (!row.behind) return null
+  const changed = row.changes?.length ?? 0
+  if (changed === 0) return 'Behind'
+  return changed === 1 ? '1 change behind' : `${changed} changes behind`
 }
 
 /**

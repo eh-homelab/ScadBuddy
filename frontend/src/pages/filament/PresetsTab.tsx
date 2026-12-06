@@ -1,4 +1,4 @@
-import { XIcon } from 'lucide-react'
+import { GitForkIcon, XIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
@@ -10,10 +10,11 @@ import type { QueryField } from '../../components/search/QueryBox'
 import { useQueryText } from '../../components/search/useQueryText'
 import { readQueryText, writeQueryText } from '../../lib/queryTokens'
 import { filamentLinks } from '../../lib/filamentLinks'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { count } from './plural'
-import { canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
+import { behindText, canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
 
 const SOURCES: { id: PresetSource; label: string }[] = [
   { id: '3dfp', label: '3DFP' },
@@ -41,6 +42,39 @@ const PRESET_KEYS = new Set(['source', 'type'])
 const shortId = (id: string) => id.slice(0, 8)
 
 const searchDoc = (row: PresetRow) => [row.name, row.ref, row.printer_model, row.filament_type, row.nozzle_diameter].filter(Boolean).join(' ').toLowerCase()
+
+/**
+ * #9990 — the rows in list order, each fork right under its base when the base is shown (its forks
+ * in list order), and a fork whose base is not shown in its own place. `depth` is how far a row
+ * sits under a shown base.
+ */
+function forkTree(rows: PresetRow[]): { row: PresetRow; depth: number }[] {
+  const shown = new Set(rows.map((row) => row.id))
+  const under = new Map<number, PresetRow[]>()
+  for (const row of rows) if (row.base && shown.has(row.base.id)) under.set(row.base.id, [...(under.get(row.base.id) ?? []), row])
+  const placed = new Set<number>()
+  const tree: { row: PresetRow; depth: number }[] = []
+  const place = (row: PresetRow, depth: number) => {
+    if (placed.has(row.id)) return
+    placed.add(row.id)
+    tree.push({ row, depth })
+    for (const fork of under.get(row.id) ?? []) place(fork, depth + 1)
+  }
+  for (const row of rows) if (!row.base || !shown.has(row.base.id)) place(row, 0)
+  // Rows whose bases loop back to them have no root above; they keep their place rather than drop out.
+  for (const row of rows) place(row, 0)
+  return tree
+}
+
+/** The mark of a fork: which base it follows, and at which version. */
+function ForkMark({ base, pin }: { base: NonNullable<PresetRow['base']>; pin: number | null }) {
+  const label = `Fork of ${base.name} at v${pin}`
+  return (
+    <span role="img" aria-label={label} title={label} className="inline-flex shrink-0 text-muted-foreground">
+      <GitForkIcon aria-hidden className="size-3.5" />
+    </span>
+  )
+}
 
 /** The mirror state of a preset. Its error is shown under it, and kept in the title. */
 function MirrorState({ row }: { row: PresetRow }) {
@@ -204,37 +238,48 @@ export function PresetsTab() {
             </tr>
           </thead>
           <tbody>
-            {shown.map((row) => (
-              <tr key={row.id} data-preset={row.id} className="border-t">
-                <td className="px-2 py-1.5">
-                  <Link to={filamentLinks.preset(row.id)} className="font-medium underline-offset-4 hover:underline">
-                    {row.name}
-                  </Link>
-                </td>
-                <td className="px-2 py-1.5">{SOURCE_LABEL[row.source]}</td>
-                <td className="px-2 py-1.5">
-                  {row.type_id ? (
-                    <Link to={filamentLinks.type(row.type_id)} aria-label={typeCodes.get(row.type_id) ?? `Type ${row.type_id}`} className="underline-offset-4 hover:underline">
-                      {typeCodes.get(row.type_id) ?? shortId(row.type_id)}
-                    </Link>
-                  ) : (
-                    <span className="text-muted-foreground" aria-label="No type">—</span>
-                  )}
-                </td>
-                <td className="px-2 py-1.5">{[row.printer_model, row.nozzle_diameter && `${row.nozzle_diameter} mm`].filter(Boolean).join(', ')}</td>
-                <td className="px-2 py-1.5 text-right tabular-nums">{`v${row.version}`}</td>
-                <td className="px-2 py-1.5">
-                  <MirrorState row={row} />
-                  {canSendAgain(row) && !writesOff && (
-                    <Button type="button" variant="outline" size="sm" className="mt-1" disabled={sending !== null} onClick={() => sendAgain(row)}>
-                      Send again
-                    </Button>
-                  )}
-                </td>
-                <td className="px-2 py-1.5 text-right tabular-nums">{row.bb_preset_id ?? <span className="text-muted-foreground">None</span>}</td>
-                <td className="px-2 py-1.5 text-right tabular-nums">{`${count(row.used_by_types, 'type')}, ${count(row.used_by_spools, 'spool')}`}</td>
-              </tr>
-            ))}
+            {forkTree(shown).map(({ row, depth }) => {
+              const behind = behindText(row)
+              return (
+                <tr key={row.id} data-preset={row.id} data-depth={depth} className="border-t">
+                  <td className="px-2 py-1.5" style={depth > 0 ? { paddingLeft: `${0.5 + depth * 1.25}rem` } : undefined}>
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      {row.base && <ForkMark base={row.base} pin={row.base_version} />}
+                      <Link to={filamentLinks.preset(row.id)} className="font-medium underline-offset-4 hover:underline">
+                        {row.name}
+                      </Link>
+                      {behind && row.base && (
+                        <Badge variant="outline" className="border-warn/40 font-normal text-warn" title={`${row.base.ref} is at v${row.base.version}. This fork follows v${row.base_version}.`}>
+                          {behind}
+                        </Badge>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-2 py-1.5">{SOURCE_LABEL[row.source]}</td>
+                  <td className="px-2 py-1.5">
+                    {row.type_id ? (
+                      <Link to={filamentLinks.type(row.type_id)} aria-label={typeCodes.get(row.type_id) ?? `Type ${row.type_id}`} className="underline-offset-4 hover:underline">
+                        {typeCodes.get(row.type_id) ?? shortId(row.type_id)}
+                      </Link>
+                    ) : (
+                      <span className="text-muted-foreground" aria-label="No type">—</span>
+                    )}
+                  </td>
+                  <td className="px-2 py-1.5">{[row.printer_model, row.nozzle_diameter && `${row.nozzle_diameter} mm`].filter(Boolean).join(', ')}</td>
+                  <td className="px-2 py-1.5 text-right tabular-nums">{`v${row.version}`}</td>
+                  <td className="px-2 py-1.5">
+                    <MirrorState row={row} />
+                    {canSendAgain(row) && !writesOff && (
+                      <Button type="button" variant="outline" size="sm" className="mt-1" disabled={sending !== null} onClick={() => sendAgain(row)}>
+                        Send again
+                      </Button>
+                    )}
+                  </td>
+                  <td className="px-2 py-1.5 text-right tabular-nums">{row.bb_preset_id ?? <span className="text-muted-foreground">None</span>}</td>
+                  <td className="px-2 py-1.5 text-right tabular-nums">{`${count(row.used_by_types, 'type')}, ${count(row.used_by_spools, 'spool')}`}</td>
+                </tr>
+              )
+            })}
             {shown.length === 0 && (
               <tr className="border-t">
                 <td colSpan={8} className="px-2 py-3 text-muted-foreground">

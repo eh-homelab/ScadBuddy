@@ -1,15 +1,17 @@
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { ApiError } from '../../../api/client'
-import { copyPreset, diffPreset, editPreset, getPreset, listPresets, mirrorPreset, restorePreset, routeMissing, type PresetEdit } from '../../../api/filamentPresets'
+import { copyPreset, detachPreset, diffPreset, editPreset, forkPreset, getPreset, listPresets, mirrorPreset, pullPreset, rebasePreset, restorePreset, routeMissing, type PresetEdit } from '../../../api/filamentPresets'
 import { resetMockState } from '../../handlers'
-import { LOST_PRESET, keyReused, mirrorShows, presetsOff, writePending, writesOff } from './presets'
+import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, keyReused, mirrorShows, presetsOff, writePending, writesOff } from './presets'
 
 // #7204 — the preset mocks answer as `tools/go/core/internal/filamentpresets` does.
 
 const wire = JSON.parse(readFileSync(`${import.meta.dirname}/../../../../../test-fixtures/filament/preset-wire.json`, 'utf8')) as {
   row: object
-  detail: { versions: object[] }
+  fork_row: object
+  detail: { versions: object[]; forks: object[] }
+  fork_detail: object
   edited: object
   mirror_again_outcome: object
   diff: { changes: object[] }
@@ -32,6 +34,11 @@ describe('the preset mocks (#7204)', () => {
     const detail = await getPreset(rows[0]!.id)
     expect(keys(detail)).toEqual(keys(wire.detail))
     for (const version of detail.versions) expect(keys(version)).toEqual(keys(wire.detail.versions[0]!))
+    const base = await getPreset(FORK_BASE)
+    expect(base.forks.length).toBeGreaterThan(0)
+    for (const fork of base.forks) expect(keys(fork)).toEqual(keys(wire.detail.forks[0]!))
+    expect(keys(rows.find((row) => row.id === BEHIND_FORK)!)).toEqual(keys(wire.fork_row))
+    expect(keys(await getPreset(BEHIND_FORK))).toEqual(keys(wire.fork_detail))
     const manual = rows.find((row) => row.source === 'manual' && row.mirror === 'failed')!
     const diff = await diffPreset(manual.id)
     expect(keys(diff)).toEqual(keys(wire.diff))
@@ -300,6 +307,117 @@ describe('the preset mocks (#7204)', () => {
       expect(await failure(mirrorPreset(3))).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
       expect(await failure(copyPreset(3, 'x', 'k'))).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
       expect((await getPreset(3)).id).toBe(3)
+    })
+  })
+
+  describe('forks (#9990)', () => {
+    it('show a fork with its base, how far behind it is and its conflicts, and the base with its forks', async () => {
+      const fork = await getPreset(BEHIND_FORK)
+      expect(fork).toMatchObject({
+        source: 'manual',
+        base: { id: FORK_BASE, ref: `sb-${FORK_BASE}`, version: 2 },
+        base_version: 1,
+        own_keys: ['filament_colour', 'name'],
+        behind: true,
+        conflicts: ['filament_colour'],
+        changes_error: null,
+      })
+      expect(fork.changes).toEqual([
+        { key: 'filament_colour', before: ['#FFFFFF'], after: ['#F5F5F5'] },
+        { key: 'nozzle_temperature', before: ['220'], after: ['225'] },
+      ])
+      expect(fork.versions[0]).toMatchObject({ base_id: FORK_BASE, base_version: 1, pulled: false })
+      expect(await getPreset(EVEN_FORK)).toMatchObject({ base_version: 2, behind: false, changes: [], conflicts: [] })
+      const base = await getPreset(FORK_BASE)
+      expect(base).toMatchObject({ base: null, base_version: null, own_keys: null, behind: false, changes: null, conflicts: null })
+      expect(base.forks.map((one) => [one.id, one.base_version, one.behind])).toEqual([
+        [EVEN_FORK, 2, false],
+        [BEHIND_FORK, 1, true],
+      ])
+    })
+
+    it('a pull merges and moves the pin', async () => {
+      const pulled = await pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 2 }, 'p1')
+      expect(pulled.changed).toBe(true)
+      expect(keys(pulled)).toEqual(keys(wire.edited))
+      expect(pulled.preset).toMatchObject({ version: 2, base_version: 2, own_keys: ['filament_colour', 'name'], behind: false, changes: [], conflicts: [] })
+      expect(pulled.preset.document).toEqual({ name: 'Signal Red PLA Matte', nozzle_temperature: ['225'], filament_colour: ['#C12E1F'] })
+      expect(pulled.preset.versions[0]).toMatchObject({
+        version: 2,
+        base_id: FORK_BASE,
+        base_version: 2,
+        pulled: true,
+        message: `Pull sb-${FORK_BASE} v2 into sb-${BEHIND_FORK}, kept 1 of 1 conflicts`,
+      })
+      expect((await pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 2 }, 'p1')).preset.version).toBe(2)
+      expect(await pullPreset(BEHIND_FORK, { expected_version: 2, base_version: 2 }, 'p2')).toMatchObject({ changed: false, preset: { version: 2 } })
+    })
+
+    it("a pull takes the base's value for each conflict it names, and refuses a key that is not one", async () => {
+      expect(await failure(pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 2, take_base: ['nozzle_temperature'] }, 't1'))).toMatchObject({
+        status: 422,
+        problem: { code: 'not_a_conflict', key: 'nozzle_temperature' },
+      })
+      const pulled = await pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 2, take_base: ['filament_colour'], message: 'Take the new white' }, 't2')
+      expect(pulled.preset).toMatchObject({ own_keys: ['name'], document: { filament_colour: ['#F5F5F5'] } })
+      expect(pulled.preset.versions[0]!.message).toBe('Take the new white')
+    })
+
+    it('a stale base version answers base_moved', async () => {
+      expect(await failure(pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 1 }, 'k1'))).toMatchObject({ status: 409, problem: { code: 'base_moved', current_base_version: 2 } })
+      expect(await failure(pullPreset(BEHIND_FORK, { expected_version: 9, base_version: 2 }, 'k2'))).toMatchObject({ status: 409, problem: { code: 'version_moved', current_version: 1 } })
+      expect(await failure(pullPreset(FORK_BASE, { expected_version: 2, base_version: 2 }, 'k3'))).toMatchObject({ status: 409, problem: { code: 'not_a_fork' } })
+      expect((await getPreset(BEHIND_FORK)).version).toBe(1)
+    })
+
+    it('a fork of the fifth level is depth_exceeded', async () => {
+      const third = await forkPreset(BEHIND_FORK, 'Third', 'f1')
+      expect(keys(third)).toEqual(keys(wire.fork_detail))
+      expect(third).toMatchObject({ source: 'manual', version: 1, base: { id: BEHIND_FORK }, base_version: 1, own_keys: ['name'], behind: false })
+      expect(third.document).toEqual({ name: 'Third', nozzle_temperature: ['220'], filament_colour: ['#C12E1F'] })
+      expect(third.versions[0]!.message).toBe(`Fork sb-${third.id} from sb-${BEHIND_FORK} version 1`)
+      expect((await forkPreset(BEHIND_FORK, 'Third', 'f1')).id).toBe(third.id)
+      const fourth = await forkPreset(third.id, 'Fourth', 'f2')
+      expect(await failure(forkPreset(fourth.id, 'Fifth', 'f3'))).toMatchObject({ status: 409, problem: { code: 'depth_exceeded' } })
+      expect((await listPresets()).rows.some((row) => row.name === 'Fifth')).toBe(false)
+    })
+
+    it('an edit of a fork owns what it sets, and refuses to unset a key it inherits', async () => {
+      expect(await failure(editPreset(BEHIND_FORK, { expected_version: 1, unset: ['nozzle_temperature'] }, 'e1'))).toMatchObject({
+        status: 422,
+        problem: { code: 'key_inherited', key: 'nozzle_temperature' },
+      })
+      const edited = await editPreset(BEHIND_FORK, { expected_version: 1, set: { nozzle_temperature: ['230'] }, unset: ['filament_colour'] }, 'e2')
+      expect(edited.preset).toMatchObject({ base_version: 1, own_keys: ['name', 'nozzle_temperature'], document: { nozzle_temperature: ['230'], filament_colour: ['#FFFFFF'] } })
+    })
+
+    it('a detach keeps the document and drops the pin; a rebase owns only what differs', async () => {
+      const detached = await detachPreset(BEHIND_FORK, { expected_version: 1 }, 'd1')
+      expect(detached.preset).toMatchObject({ version: 2, base: null, base_version: null, own_keys: null, behind: false })
+      expect(detached.preset.versions[0]).toMatchObject({ base_id: null, base_version: null, message: `Detach sb-${BEHIND_FORK} from sb-${FORK_BASE}` })
+      expect(await failure(detachPreset(BEHIND_FORK, { expected_version: 2 }, 'd2'))).toMatchObject({ status: 409, problem: { code: 'not_a_fork' } })
+      const rebased = await rebasePreset(BEHIND_FORK, { base_id: FORK_BASE, expected_version: 2 }, 'r1')
+      expect(rebased.preset).toMatchObject({ version: 3, base: { id: FORK_BASE }, base_version: 2, own_keys: ['filament_colour', 'name', 'nozzle_temperature'], behind: false })
+      expect(rebased.preset.versions[0]!.message).toBe(`Rebase sb-${BEHIND_FORK} onto sb-${FORK_BASE} version 2`)
+    })
+
+    it('refuse a rebase as the activity does', async () => {
+      expect(await failure(rebasePreset(BEHIND_FORK, { base_id: FORK_BASE, expected_version: 1 }, 'k1'))).toMatchObject({ status: 409, problem: { code: 'same_base' } })
+      expect(await failure(rebasePreset(3, { base_id: 3, expected_version: 2 }, 'k2'))).toMatchObject({ status: 409, problem: { code: 'cycle' } })
+      expect(await failure(rebasePreset(3, { base_id: 9999, expected_version: 2 }, 'k3'))).toMatchObject({ status: 404, problem: { code: 'base_not_found' } })
+      expect(await failure(rebasePreset(1, { base_id: 3, expected_version: 1 }, 'k4'))).toMatchObject({ status: 409, problem: { code: 'not_manual' } })
+      const third = await forkPreset(BEHIND_FORK, 'Third', 'f1')
+      expect(await failure(rebasePreset(BEHIND_FORK, { base_id: third.id, expected_version: 1 }, 'k5'))).toMatchObject({ status: 409, problem: { code: 'cycle' } })
+    })
+
+    it('answer 428 with no key and 503 writes_not_configured on each fork write', async () => {
+      for (const path of ['fork', 'pull', 'detach', 'rebase']) {
+        const response = await fetch(`/api/v1/filament/presets/${BEHIND_FORK}/${path}`, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } })
+        expect(response.status).toBe(428)
+      }
+      writesOff()
+      expect(await failure(forkPreset(FORK_BASE, 'x', 'k'))).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
+      expect(await failure(pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 2 }, 'k'))).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
     })
   })
 })
