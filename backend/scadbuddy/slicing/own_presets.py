@@ -14,7 +14,10 @@ from __future__ import annotations
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from typing import Any, Final, Protocol
+from typing import Any, Final, Literal, Protocol
+
+#: What a preset is for: a filament preset, or a process preset (print settings).
+PresetKind = Literal["filament", "process"]
 
 #: What a ScadBuddy preset's ref starts with.
 PREFIX: Final = "sb-"
@@ -47,6 +50,7 @@ class OwnRow:
     filament_colour: str | None = None
     compatible_printers: list[str] = field(default_factory=list)
     bb_preset_id: int | None = None
+    kind: PresetKind = "filament"
 
 
 class OwnPresets(Protocol):
@@ -56,9 +60,11 @@ class OwnPresets(Protocol):
         """Every preset, without its document."""
         ...
 
-    async def documents(self, ids: Collection[int]) -> dict[int, dict[str, Any]]:
+    async def documents(
+        self, ids: Collection[int], kind: PresetKind = "filament"
+    ) -> dict[int, dict[str, Any]]:
         """The current documents of ``ids``, each without print-host credential keys; an
-        id with no preset is left out."""
+        id with no preset of ``kind`` is left out."""
         ...
 
 

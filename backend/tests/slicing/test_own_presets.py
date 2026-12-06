@@ -16,7 +16,7 @@ from scadbuddy.bambuddy.models import PresetRef
 from scadbuddy.bambuddy.resolver import resolve
 from scadbuddy.filament.models import EffectivePreset
 from scadbuddy.slicing.catalogue import catalogue_for
-from scadbuddy.slicing.own_presets import OwnRow, facts
+from scadbuddy.slicing.own_presets import OwnRow, PresetKind, facts
 from scadbuddy.slicing.presets import build_presets, needs_bambuddy
 from scadbuddy.slicing.profiles import ProfileError, Profiles
 from tests.slicing.conftest import PROFILES
@@ -40,8 +40,14 @@ SILK: dict[str, Any] = {
 class MemoryOwn:
     """`OwnPresets` in memory."""
 
-    def __init__(self, docs: dict[int, dict[str, Any]], bb: dict[int, int] | None = None):
+    def __init__(
+        self,
+        docs: dict[int, dict[str, Any]],
+        bb: dict[int, int] | None = None,
+        kinds: dict[int, PresetKind] | None = None,
+    ):
         self.docs = docs
+        self.kinds = kinds or {}
         self.bb = bb or {}
         self.asked: list[list[int]] = []
 
@@ -62,9 +68,13 @@ class MemoryOwn:
             )
         return out
 
-    async def documents(self, ids: Collection[int]) -> dict[int, dict[str, Any]]:
+    async def documents(
+        self, ids: Collection[int], kind: PresetKind = "filament"
+    ) -> dict[int, dict[str, Any]]:
         self.asked.append(sorted(ids))
-        return {i: self.docs[i] for i in ids if i in self.docs}
+        return {
+            i: self.docs[i] for i in ids if i in self.docs and self.kinds.get(i, "filament") == kind
+        }
 
 
 @pytest.fixture

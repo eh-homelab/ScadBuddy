@@ -217,7 +217,7 @@ from scadbuddy.printers.store import (
 )
 from scadbuddy.rack.rank import Usage
 from scadbuddy.rack.usage import PickedHotend, RackUsageStore
-from scadbuddy.slicing.own_presets import OwnRow
+from scadbuddy.slicing.own_presets import OwnRow, PresetKind
 from scadbuddy.slicing.store import NativeSlice, NativeSliceStore, SliceSubjectError
 from scadbuddy.spools.models import SeenTray
 
@@ -1690,13 +1690,18 @@ class RemoteFilamentPresets:
             for row in body
         ]
 
-    async def documents(self, ids: Collection[int]) -> dict[int, dict[str, Any]]:
+    async def documents(
+        self, ids: Collection[int], kind: PresetKind = "filament"
+    ) -> dict[int, dict[str, Any]]:
         unique = sorted(set(ids))
         out: dict[int, dict[str, Any]] = {}
         # The route takes at most `OWN_PRESET_DOCUMENTS_MAX` ids a request.
         for start in range(0, len(unique), OWN_PRESET_DOCUMENTS_MAX):
             batch = unique[start : start + OWN_PRESET_DOCUMENTS_MAX]
-            url = f"{BASE}/own-presets/documents?{urlencode({'id': batch}, doseq=True)}"
+            query: dict[str, Any] = {"id": batch}
+            if kind != "filament":
+                query["kind"] = kind
+            url = f"{BASE}/own-presets/documents?{urlencode(query, doseq=True)}"
             body = (await self._client.request("GET", url)).json()
             # The route already strips them; stripped here too, against an older API.
             out |= {int(found): strip_credentials(doc) for found, doc in body.items()}

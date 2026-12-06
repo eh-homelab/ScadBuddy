@@ -65,7 +65,7 @@ from scadbuddy.filament.preset_history import (
 from scadbuddy.filament.rfid_push import acquire_lock
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.orders.attachments import keep_file, read_blob
-from scadbuddy.slicing.own_presets import OwnRow, facts, sb_id, sb_ref
+from scadbuddy.slicing.own_presets import OwnRow, PresetKind, facts, sb_id, sb_ref
 from scadbuddy.store import BlobStore
 
 logger = logging.getLogger(__name__)
@@ -167,6 +167,9 @@ class FilamentPreset(BaseModel):
     base_id: int | None
     base_version: int | None
     own_keys: list[str] | None
+    #: What the preset is for; a ``process`` one is manual and never bound, mirrored or
+    #: fetched (migration ``process_presets``).
+    kind: PresetKind
     created_at: datetime
     updated_at: datetime
 
@@ -223,8 +226,9 @@ def create_on(
     mirrored_sha256: str | None = None,
     message: Message = None,
     fork: ForkPin | None = None,
+    kind: PresetKind = "filament",
 ) -> int:
-    """A new preset at version 1, its blob ``key`` held, with ``message`` for its commit
+    """A new preset of ``kind`` at version 1, its blob ``key`` held, with ``message`` for its commit
     (`preset_history.py`) and ``fork``'s pin on the row and the version; its id. On
     ``conn``, in the caller's transaction."""
     _lock(conn)
@@ -234,8 +238,8 @@ def create_on(
         "INSERT INTO filament_presets (name, source, type_id, printer_model, nozzle_diameter,"
         " tdfp_id, fetch_run_id, blob_key, sha256, filament_type, filament_colour,"
         " compatible_printers, bb_preset_id, bb_instance, bb_updated_at, mirrored_sha256,"
-        " base_id, base_version, own_keys)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        " base_id, base_version, own_keys, kind)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
         " RETURNING id",
         (
             name,
@@ -257,6 +261,7 @@ def create_on(
             base_id,
             base_version,
             own_keys,
+            kind,
         ),
     ).fetchone()
     assert row is not None
@@ -503,11 +508,14 @@ class FilamentPresetStore:
                     if p.bb_instance is None or instance is None or p.bb_instance == instance
                     else None
                 ),
+                kind=p.kind,
             )
             for p in await asyncio.to_thread(self.all)
         ]
 
-    async def documents(self, ids: Collection[int]) -> dict[int, dict[str, Any]]:
+    async def documents(
+        self, ids: Collection[int], kind: PresetKind = "filament"
+    ) -> dict[int, dict[str, Any]]:
         if not ids:
             return {}
         wanted = sorted(set(ids))
@@ -515,7 +523,8 @@ class FilamentPresetStore:
         def keys() -> dict[int, str]:
             with self._pool.connection() as conn:
                 rows = conn.execute(
-                    "SELECT id, blob_key FROM filament_presets WHERE id = ANY(%s)", (wanted,)
+                    "SELECT id, blob_key FROM filament_presets WHERE id = ANY(%s) AND kind = %s",
+                    (wanted, kind),
                 ).fetchall()
             return {row["id"]: row["blob_key"] for row in rows}
 
