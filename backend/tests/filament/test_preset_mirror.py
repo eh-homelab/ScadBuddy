@@ -20,6 +20,7 @@ from temporalio.exceptions import ApplicationError
 from scadbuddy.bambuddy.client import BambuddyClient, BambuddyConfig
 from scadbuddy.bambuddy.models import LocalPreset, LocalPresetCatalogue
 from scadbuddy.filament.bb_sync_results import ResetRefusedError, reset_links, reset_preview
+from scadbuddy.filament.preset_forks import ForkPin
 from scadbuddy.filament.preset_mirror import (
     LOCK,
     MirrorAgain,
@@ -152,6 +153,93 @@ async def test_a_new_preset_is_created_and_a_changed_one_rewritten_in_place(
     assert json.loads(update.calls[0].request.content) == {"name": "Silk @H2C", "setting": second}
     assert create.call_count == 1
     assert _row(pg_pool, made)["mirrored_sha256"] == sha256
+
+
+async def _fork_of(
+    pool: PgPool,
+    blobs: LocalBlobStore,
+    base: int,
+    doc: dict[str, Any],
+    own: list[str],
+    **cols: Any,
+) -> int:
+    """A ``manual`` fork of ``base`` at its version 1, owning ``own``, whose version blob
+    is ``doc`` (the merged document)."""
+    key, sha256 = await keep_document(blobs, document_bytes(doc))
+    with pool.connection() as conn, conn.transaction():
+        return create_on(
+            conn,
+            name=doc["name"],
+            source="manual",
+            key=key,
+            sha256=sha256,
+            doc=doc,
+            made_by="t",
+            fork=ForkPin.of(base, 1, own),
+            **cols,
+        )
+
+
+@respx.mock
+async def test_a_fork_is_mirrored_as_its_merged_document(
+    pg_pool: PgPool, tmp_path: Path, client: BambuddyClient
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    base = await _make(
+        pg_pool, blobs, {"name": "Base", "a": "1", "b": "1"}, bb_id=50, instance=HERE
+    )
+    merged = {"name": "Fork", "a": "1", "b": "9"}
+    fork = await _fork_of(pg_pool, blobs, base, merged, ["b"])
+    respx.put(f"{API}/local-presets/50").mock(
+        return_value=httpx.Response(200, json=_preset_json(50, "Base"))
+    )
+    listed()
+    create = respx.post(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(200, json=_preset_json(141, "Fork"))
+    )
+
+    assert await mirror_with(client, pg_pool, store, HERE) == 2
+
+    assert json.loads(create.calls[0].request.content) == {
+        "name": "Fork",
+        "preset_type": "filament",
+        "setting": merged,
+    }
+    row = _row(pg_pool, fork)
+    assert (row["bb_preset_id"], row["mirrored_sha256"]) == (141, row["sha256"])
+
+
+@respx.mock
+async def test_a_base_edit_sends_nothing_for_its_forks(
+    pg_pool: PgPool, tmp_path: Path, client: BambuddyClient
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    base = await _make(pg_pool, blobs, {"name": "Base", "a": "1"}, bb_id=50, instance=HERE)
+    fork = await _fork_of(
+        pg_pool, blobs, base, {"name": "Fork", "a": "1"}, [], bb_preset_id=60, bb_instance=HERE
+    )
+    base_put = respx.put(f"{API}/local-presets/50").mock(
+        return_value=httpx.Response(200, json=_preset_json(50, "Base"))
+    )
+    fork_put = respx.put(f"{API}/local-presets/60").mock(
+        return_value=httpx.Response(200, json=_preset_json(60, "Fork"))
+    )
+    assert await mirror_with(client, pg_pool, store, HERE) == 2
+    edited = {"name": "Base", "a": "2"}
+    key, sha256 = await keep_document(blobs, document_bytes(edited))
+    with pg_pool.connection() as conn, conn.transaction():
+        version_on(
+            conn, base, name="Base", key=key, sha256=sha256, doc=edited, made_by="t", fork=None
+        )
+
+    assert await mirror_with(client, pg_pool, store, HERE) == 1
+
+    assert (base_put.call_count, fork_put.call_count) == (2, 1)
+    assert json.loads(base_put.calls[1].request.content) == {"name": "Base", "setting": edited}
+    row = _row(pg_pool, fork)
+    assert row["mirrored_sha256"] == row["sha256"]
 
 
 @respx.mock
