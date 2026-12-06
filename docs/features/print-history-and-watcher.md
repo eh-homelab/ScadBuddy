@@ -2,8 +2,10 @@
 
 ## What it does
 
-History (`/history`, the nav item "History") shows what is printing now, the queue and the
-finished prints, with each print's photos, videos and timelapse. A print's page is
+History (`/history`, the nav item "History") is one list in two parts: Happening (what
+prints now, then what waits in the queue) and Happened (the finished prints, newest first;
+`liveJobs.ts` `historyParts`), with each print's photos, videos and timelapse. A model's
+Prints tab shows the same parts for that model: its printing jobs, but not the queue. A print's page is
 `/history/<archive id>` and a queue item's `/history/queue/<item id>`; an old `/prints…`
 address redirects there with its path, query and hash (`frontend/src/pages/movedPrints.tsx`). A print ScadBuddy did not start can be linked to a model or to a
 file of ScadBuddy's own library by hand (**Import print**, `backend/scadbuddy/api/print_imports.py:101`), and the print watcher does it with no user step for prints

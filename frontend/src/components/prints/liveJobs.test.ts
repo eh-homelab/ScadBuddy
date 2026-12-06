@@ -3,7 +3,7 @@ import type { PrinterNow, PrintSummary, QueueItem } from '../../api/types'
 import { PRINTERS_NOW } from '../../mocks/features/printersNow'
 import { PRINT_QUEUE } from '../../mocks/features/printQueue'
 import type { NowCard } from './nowCards'
-import { liveJobs, liveLabel, newStart, printRows, QUEUE_SHOWN, startedOn } from './liveJobs'
+import { historyParts, liveJobs, liveLabel, newStart, QUEUE_SHOWN, startedOn } from './liveJobs'
 
 const card = (printer: Partial<PrinterNow>): NowCard => ({
   printer: { ...PRINTERS_NOW[2]!, ...printer },
@@ -86,33 +86,38 @@ describe('liveJobs (#3745): one job per print, keyed by what ties its copies tog
   })
 })
 
-describe('printRows (#3745): each print once, in one list', () => {
+describe('historyParts (#3745, #9561): each print once, in Happening or Happened', () => {
   const jobs = liveJobs([printing], [item({ id: 8, position: 1 }), item({ id: 12, position: 2 })])
 
-  it('lifts the archived print of a working job to the top, with its live state, and lists it once', () => {
-    const { top, rest } = printRows(jobs, [print(38), print(37, { status: 'printing' }), print(36)], false)
-    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([
+  it('puts working jobs then queued items in Happening, the rest in Happened', () => {
+    const { happening, happened } = historyParts(jobs, [print(38), print(37, { status: 'printing' }), print(36)], false)
+    expect(happening.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([
       ['archive:37', 37],
       ['queue:8', null],
       ['queue:12', null],
     ])
-    expect(rest.map((row) => row.print.archive_id)).toEqual([38, 36])
-    expect(rest.every((row) => row.live === null)).toBe(true)
+    expect(happened.map((row) => row.print.archive_id)).toEqual([38, 36])
+    expect(happened.every((row) => row.live === null)).toBe(true)
   })
 
-  it('drops a queued item whose print the history already has: the queue read is older', () => {
-    const { top, rest } = printRows(jobs, [print(40, { queue_item_id: 12, status: 'printing' })], false)
-    expect(top.map((row) => row.key)).toEqual(['archive:37', 'queue:8'])
-    expect(rest.map((row) => row.print.archive_id)).toEqual([40])
+  it('keeps a queued item the history already has out of Happening', () => {
+    const { happening, happened } = historyParts(jobs, [print(40, { queue_item_id: 12, status: 'printing' })], false)
+    expect(happening.map((row) => row.key)).toEqual(['archive:37', 'queue:8'])
+    expect(happened.map((row) => row.print.archive_id)).toEqual([40])
   })
 
-  it('on a filtered list shows only the prints that match, with a working one\'s live state in place', () => {
-    const { top, rest } = printRows(jobs, [print(38), print(37, { status: 'printing' })], true)
-    expect(top).toEqual([])
-    expect(rest.map((row) => [row.print.archive_id, row.live?.key ?? null])).toEqual([
-      [38, null],
-      [37, 'archive:37'],
+  it('lifts a filtered working print into Happening, with no queued row', () => {
+    const { happening, happened } = historyParts(jobs, [print(38), print(37, { status: 'printing' })], true)
+    expect(happening.map((row) => [row.key, row.print?.archive_id ?? null, row.live.kind])).toEqual([
+      ['archive:37', 37, 'working'],
     ])
+    expect(happened.map((row) => [row.print.archive_id, row.live])).toEqual([[38, null]])
+  })
+
+  it('on a filtered list leaves Happening empty when no working print is listed', () => {
+    const { happening, happened } = historyParts(jobs, [print(38)], true)
+    expect(happening).toEqual([])
+    expect(happened.map((row) => row.print.archive_id)).toEqual([38])
   })
 
   // #8297: a reprint from the printer's touch screen, on a card from the printer's own
@@ -121,26 +126,23 @@ describe('printRows (#3745): each print once, in one list', () => {
   const reprinted = [print(38), print(361, { status: 'printing', printer_id: 4 }), print(36, { printer_id: 4 })]
 
   it("takes the print still printing on a job's printer when the job names no archive", () => {
-    const { top, rest } = printRows(liveJobs([reprint], []), reprinted, false)
-    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
-    expect(rest.map((row) => row.print.archive_id)).toEqual([38, 36])
+    const { happening, happened } = historyParts(liveJobs([reprint], []), reprinted, false)
+    expect(happening.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+    expect(happened.map((row) => row.print.archive_id)).toEqual([38, 36])
   })
 
-  it("on a filtered list gives that print the printer's live state in place", () => {
-    const { rest } = printRows(liveJobs([reprint], []), reprinted, true)
-    expect(rest.map((row) => [row.print.archive_id, row.live?.key ?? null])).toEqual([
-      [38, null],
-      [361, 'printer:p9'],
-      [36, null],
-    ])
+  it("on a filtered list lifts that print into Happening, with the printer's live state", () => {
+    const { happening, happened } = historyParts(liveJobs([reprint], []), reprinted, true)
+    expect(happening.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+    expect(happened.map((row) => row.print.archive_id)).toEqual([38, 36])
   })
 
   it('takes the print that started last, not an older one Bambuddy left printing (#9643)', () => {
     const stale = print(300, { status: 'printing', printer_id: 4, started_at: '2026-11-01T08:00:00' })
     const current = print(361, { status: 'printing', printer_id: 4, started_at: '2026-11-27T15:30:55' })
-    const { top, rest } = printRows(liveJobs([reprint], []), [stale, current], false)
-    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
-    expect(rest.map((row) => row.print.archive_id)).toEqual([300])
+    const { happening, happened } = historyParts(liveJobs([reprint], []), [stale, current], false)
+    expect(happening.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+    expect(happened.map((row) => row.print.archive_id)).toEqual([300])
   })
 
   it.each([
@@ -153,23 +155,23 @@ describe('printRows (#3745): each print once, in one list', () => {
       [undated, dated],
       [dated, undated],
     ]) {
-      const { top, rest } = printRows(liveJobs([reprint], []), prints, false)
-      expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
-      expect(rest.map((row) => row.print.archive_id)).toEqual([300])
+      const { happening, happened } = historyParts(liveJobs([reprint], []), prints, false)
+      expect(happening.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+      expect(happened.map((row) => row.print.archive_id)).toEqual([300])
     }
   })
 
   it('takes a print Bambuddy calls running', () => {
     const prints = [print(361, { status: 'running', printer_id: 4 })]
-    const { top } = printRows(liveJobs([reprint], []), prints, false)
-    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
+    const { happening } = historyParts(liveJobs([reprint], []), prints, false)
+    expect(happening.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', 361]])
   })
 
   it('takes no print of another printer, nor one that has finished', () => {
     const prints = [print(361, { status: 'printing', printer_id: 5 }), print(36, { printer_id: 4 })]
-    const { top, rest } = printRows(liveJobs([reprint], []), prints, false)
-    expect(top.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', null]])
-    expect(rest.map((row) => row.print.archive_id)).toEqual([361, 36])
+    const { happening, happened } = historyParts(liveJobs([reprint], []), prints, false)
+    expect(happening.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', null]])
+    expect(happened.map((row) => row.print.archive_id)).toEqual([361, 36])
   })
 })
 
