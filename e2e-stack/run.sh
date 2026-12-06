@@ -6,6 +6,8 @@
 # frontend/e2e/real-hot-path.spec.ts. On the first mode's stack it also runs
 # frontend/e2e/inventory-core.spec.ts (#6949 K1): the inventory's writes go from the
 # API through Temporal to scadbuddy-core's worker, and its reads to core's CRUD port.
+# Then frontend/e2e/real-tower-reach.spec.ts (#9441): real slices of an H2C plate whose
+# prime tower brim stands at the edge of both extruders' reach.
 #
 #   run.sh [--mode recorder|unset|both] [--keep] [--no-build]
 #   run.sh --auth [--keep] [--no-build]
@@ -138,6 +140,41 @@ done
 
 results=()
 failed=0
+
+# `run_once <name> <switch> <service>...`: frontend/e2e/<name>.spec.ts on the stack that is
+# up, with its switch set to 1, its result added to `results`. A run that skipped the spec,
+# or ran no test of it, fails too: its JSON report must count at least one passed test, and
+# none skipped or failed. On a failure the services' logs go beside its results.
+run_once() {
+  local name="$1" switch="$2"
+  shift 2
+  local report="$repo/frontend/test-results/${name}.json"
+  local reporters=list,json
+  rm -f "$report"
+  if [ -n "${CI:-}" ]; then
+    reporters=github,list,json
+  fi
+  if (
+    cd "$repo/frontend"
+    env E2E_BASE_URL=http://127.0.0.1:18080 "${switch}=1" \
+      PLAYWRIGHT_JSON_OUTPUT_NAME="$report" \
+      pnpm exec playwright test "e2e/${name}.spec.ts" --output "test-results/${name}" \
+      --reporter="$reporters"
+  ) && node -e '
+    const s = require(process.argv[1]).stats;
+    if (s.expected + s.flaky < 1 || s.skipped > 0 || s.unexpected > 0) {
+      console.error(process.argv[2] + ".spec.ts did not run: " + JSON.stringify(s));
+      process.exit(1);
+    }' "$report" "$name"; then
+    results+=("${name} (${current}): passed")
+  else
+    results+=("${name} (${current}): FAILED")
+    failed=1
+    mkdir -p "$repo/frontend/test-results/${name}"
+    "${compose[@]}" logs "$@" >"$repo/frontend/test-results/${name}/stack.log" 2>&1 || true
+    logs_saved=1
+  fi
+}
 for index in "${!modes[@]}"; do
   current="${modes[$index]}"
   echo "=== hot path, bambuddy_url ${current}"
@@ -170,39 +207,13 @@ for index in "${!modes[@]}"; do
     curl --silent "http://127.0.0.1:${SB_HOTPATH_RECORDER_PORT}/__recorded" || true
     echo
   fi
-  # The inventory through scadbuddy-core, once: on the first mode's stack, after the hot
-  # path. bambuddy_url does not change what it does. A failure here does not stop the
-  # next mode; the run fails at the end.
-  # A run that skipped the spec, or ran no test of it, fails too: its JSON report must count
-  # at least one passed test, and none skipped or failed.
+  # The once-a-run specs, on the first mode's stack, after the hot path: bambuddy_url does
+  # not change what they do. A failure here does not stop the next mode; the run fails at
+  # the end. The inventory goes through scadbuddy-core; the tower-reach spec slices an H2C
+  # plate whose tower brim stands at the reach edge (#9441).
   if [ "$index" = 0 ]; then
-    inventory_report="$repo/frontend/test-results/inventory-core.json"
-    rm -f "$inventory_report"
-    reporters=list,json
-    if [ -n "${CI:-}" ]; then
-      reporters=github,list,json
-    fi
-    if (
-      cd "$repo/frontend"
-      E2E_BASE_URL=http://127.0.0.1:18080 E2E_INVENTORY_CORE=1 \
-        PLAYWRIGHT_JSON_OUTPUT_NAME="$inventory_report" \
-        pnpm exec playwright test e2e/inventory-core.spec.ts --output test-results/inventory-core \
-        --reporter="$reporters"
-    ) && node -e '
-      const s = require(process.argv[1]).stats;
-      if (s.expected + s.flaky < 1 || s.skipped > 0 || s.unexpected > 0) {
-        console.error("inventory-core.spec.ts did not run: " + JSON.stringify(s));
-        process.exit(1);
-      }' "$inventory_report"; then
-      results+=("inventory-core (${current}): passed")
-    else
-      results+=("inventory-core (${current}): FAILED")
-      failed=1
-      mkdir -p "$repo/frontend/test-results/inventory-core"
-      "${compose[@]}" logs app core temporal \
-        >"$repo/frontend/test-results/inventory-core/stack.log" 2>&1 || true
-      logs_saved=1
-    fi
+    run_once inventory-core E2E_INVENTORY_CORE app core temporal
+    run_once real-tower-reach E2E_TOWER_REACH app slicer temporal
   fi
   if [ "$index" -lt $((${#modes[@]} - 1)) ]; then
     down

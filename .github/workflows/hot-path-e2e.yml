@@ -28,6 +28,10 @@
 # #6949 K1: the stack also runs scadbuddy-core (tools/go/core/Dockerfile), and `run.sh`
 # runs frontend/e2e/inventory-core.spec.ts once, on the first mode's stack: the
 # inventory's writes go from the API through Temporal to core's worker.
+#
+# #9441: on the same stack `run.sh` also runs frontend/e2e/real-tower-reach.spec.ts, the
+# real slicer's verdict on an H2C prime tower whose brim stands BRIM_OVERRUN inside the
+# reach of both extruders.
 name: Hot path e2e
 
 on:

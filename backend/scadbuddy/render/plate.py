@@ -165,10 +165,17 @@ EDGE_MARGIN = 2.0
 #: spacing past the brim width. ``GCodeProcessor::check_multi_extruder_gcode_valid``
 #: tests those centre lines' box. At the widest nozzle, with no layer height taken off,
 #: that is half a line. :func:`tower_reaches` keeps this, not :data:`EDGE_MARGIN`, between
-#: the tower and the edge of the reachable area. This bound is read from the source. One
-#: slice backs it: preview-slice job 544 (2026-12-01), its brim 1.9996 mm inside x 25 on
-#: an H2C. No slice has had a brim between this and :data:`EDGE_MARGIN` from the edge,
-#: where the send keeps an author's tower where it is (#9441).
+#: the tower and the edge of the reachable area. This bound is read from the source.
+#: Slices that back it, on an H2C: preview-slice job 544 (2026-12-01), its brim 1.9996 mm
+#: inside x 25; and `hot-path-e2e.yml` job `stack`, run 47632941337 (2026-12-06,
+#: `frontend/e2e/real-tower-reach.spec.ts`, #9441), a 3 mm brim on 0.4 mm nozzles placed
+#: exactly this far inside each edge. Both slices completed: the tower printed x
+#: 25.291..52.987 at ``wipe_tower_x`` 28.5, and x 297.013..324.709 at 300.222. Both
+#: filament slots printed on the left nozzle (sides L, L), so the slices show that the
+#: left nozzle's reach (x 325) holds this bound. They show nothing about the right
+#: nozzle's reach (x 25), which no slice of a brim nearer than :data:`EDGE_MARGIN` has
+#: tested. A 0.4 mm nozzle draws past the brim by about 0.21 mm, under half of this
+#: bound, which is set for the 0.8 mm nozzle.
 BRIM_OVERRUN = WIPE_TOWER_LINE_RATIO * WIDEST_NOZZLE / 2
 
 #: A printer preset names its nozzle: "Bambu Lab H2C 0.4 nozzle".
