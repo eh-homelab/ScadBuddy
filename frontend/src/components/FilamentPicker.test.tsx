@@ -591,6 +591,45 @@ describe('FilamentPicker on the native path (source: trays)', () => {
     expect(within(slot(1)).getByTestId(`spool-${UNTAGGED_TRAY}`)).not.toBeChecked()
   })
 
+  it('a click in the middle of a tile picks its tray, never a spool link (#9980)', async () => {
+    const options = hotFilaments()
+    const spools = (options.spools ?? []).map((spool) =>
+      spool.spool_id === UNTAGGED_TRAY ? { ...spool, needs_type: true, sb_spool_id: 'untagged-sb', sb_number: 9 } : spool,
+    )
+    const { user } = open({ ...options, spools })
+    await expand(user, 1)
+    const radio = within(slot(1)).getByTestId(`spool-${UNTAGGED_TRAY}`)
+    // jsdom lays nothing out, so the middle of the tile is the box the invisible radio
+    // fills: its face. A link inside that box sits over the radio and takes the click.
+    const face = radio.parentElement!
+    expect(within(face).queryAllByRole('link')).toHaveLength(0)
+    const tile = radio.closest('label')!
+    expect(within(tile).getByRole('link', { name: '#9' })).toBeInTheDocument()
+    expect(within(tile).getByRole('link', { name: 'Needs type' })).toBeInTheDocument()
+
+    const followed: Element[] = []
+    const watch = (event: MouseEvent) => {
+      const link = (event.target as Element).closest('a')
+      if (link) followed.push(link)
+    }
+    document.addEventListener('click', watch, true)
+    try {
+      await user.click(face)
+      expect(radio).toBeChecked()
+      expect(followed).toHaveLength(0)
+      // The footer's free space picks the tile too, through the label.
+      await expand(user, 1)
+      await user.click(within(slot(1)).getByTestId(`spool-${TAGGED_TRAY}`).parentElement!)
+      expect(within(slot(1)).getByTestId(`spool-${TAGGED_TRAY}`)).toBeChecked()
+      await expand(user, 1)
+      await user.click(within(slot(1)).getByTestId(`sb-spool-${UNTAGGED_TRAY}`).parentElement!)
+      expect(within(slot(1)).getByTestId(`spool-${UNTAGGED_TRAY}`)).toBeChecked()
+      expect(followed).toHaveLength(0)
+    } finally {
+      document.removeEventListener('click', watch, true)
+    }
+  })
+
   it('names an inventory spool by its SB number in RGBA (#6262)', () => {
     const suggested = fixtures.filamentOptions.suggested?.find((choice) => choice.slot_id === 1)?.spool_id
     const options: FilamentOptions = {

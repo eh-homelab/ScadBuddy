@@ -266,10 +266,13 @@ function remaining(spool: SpoolOption, trays: boolean): string {
 /**
  * #6885 — one tray or spool in the grid, as Bambu Studio's filament mapping draws a tray:
  * the colour as a swatch (with the grams arc), the one colour name, the material and what
- * is left, and the tray's code ("A3", "HT-A"). The whole tile is the radio: the button
- * covers it, invisible, so a click anywhere picks it, the arrow keys move between tiles
- * (Radix's radio group), and the tile draws the focus ring. Its name is the full sentence
- * a screen reader needs, "PLA Blue in AMS-A slot 1, 812 g left".
+ * is left, and the tray's code ("A3", "HT-A"). The tile is the radio's label, so a click
+ * anywhere on it but on a link picks it. The button covers the tile's face (its first
+ * row), invisible; the spool links sit in the footer row below the face, never over the
+ * button, so a click in the middle of the tile picks the tray rather than opening a spool
+ * page (#9980). The arrow keys move between tiles (Radix's radio group), and the tile
+ * draws the focus ring. The radio's name is the full sentence a screen reader needs,
+ * "PLA Blue in AMS-A slot 1, 812 g left".
  */
 function SpoolTile({
   spool,
@@ -303,20 +306,20 @@ function SpoolTile({
   return (
     <label
       className={cn(
-        'relative flex w-42 max-w-full min-w-0 cursor-pointer flex-col gap-1 rounded-md border px-2 py-1.5 text-xs transition-colors',
+        'flex w-42 max-w-full min-w-0 cursor-pointer flex-col gap-1 rounded-md border px-2 py-1.5 text-xs transition-colors',
         'has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50',
         checked ? 'border-primary bg-accent' : 'hover:bg-muted',
         !matches && !checked && 'text-muted-foreground',
       )}
       data-matches={matches ? 'true' : undefined}
     >
-      <RadioGroupItem
-        value={String(spool.spool_id)}
-        aria-label={label}
-        data-testid={`spool-${spool.spool_id}`}
-        className="absolute inset-0 aspect-auto size-full rounded-md border-0 opacity-0 after:hidden"
-      />
-      <span className="flex min-w-0 items-center gap-2">
+      <span className="relative flex min-w-0 items-center gap-2">
+        <RadioGroupItem
+          value={String(spool.spool_id)}
+          aria-label={label}
+          data-testid={`spool-${spool.spool_id}`}
+          className="absolute inset-0 aspect-auto size-full rounded-sm border-0 opacity-0 after:hidden"
+        />
         <SpoolChip spool={spool} grams size="row" />
         <span className="min-w-0 flex-1">
           <span className={cn('block truncate font-medium', matches || checked ? 'text-foreground' : '')}>{name}</span>
@@ -330,7 +333,7 @@ function SpoolTile({
         </span>
       </span>
       {(away || usedBy || spool.sb_number != null || spool.needs_type || (showSides && spool.side)) && (
-        <span className="relative z-10 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+        <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
           {spool.sb_number != null && (
             <span className="sb-num" data-testid={`sb-spool-${spool.spool_id}`}>
               <SpoolNumberLink spool={spool}>#{spool.sb_number}</SpoolNumberLink>
