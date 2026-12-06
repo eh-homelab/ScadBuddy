@@ -380,6 +380,15 @@ describe('orders mock (#4249)', () => {
     expect((await api.customers()).map((c) => c.display_name)).toEqual(['Bob Builder'])
     expect((await api.customers({ includeArchived: true })).length).toBe(2)
   })
+
+  it('refuses to accept a slice quote for the customer while the item takes a settings re-quote (#9091)', async () => {
+    state.orders.find((o) => o.id === ORDER_ACCEPTED)!.source = 'storefront'
+    const agreed = state.quotes.find((q) => q.order_item_id === ITEM_APPROVED && q.accepted)!
+    // A slice quote that names no agreed quote is still the shop's, as `_accept_quote_of` holds.
+    state.quotes.push({ ...agreed, id: 'q-unlinked', source: 'slice', accepted: false, requotes_quote_id: null, created_at: '2026-12-01T00:00:00Z' })
+    const refused = await failure(api.acceptForCustomer(ORDER_ACCEPTED, ITEM_APPROVED, { what: 'quote', target_id: 'q-unlinked', reason: 'by phone' }))
+    expect(refused?.problem.type).toBe(PROBLEMS + 'requote_shop_accepts')
+  })
 })
 
 // #4955 — the items card's routes, as `api/orders.py` answers them: a duplicate, and a bulk fulfil.
