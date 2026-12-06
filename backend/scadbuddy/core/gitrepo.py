@@ -130,8 +130,8 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # ASCII record/unit separators, spelled as git's own `%xNN` escapes so the argv
 # stays plain ASCII — an embedded NUL cannot be passed to execve at all — and
 # neither byte can occur inside a commit field.
-_RECORD = "\x1e"
-_FIELD = "\x1f"
+RECORD_SEPARATOR = "\x1e"
+FIELD_SEPARATOR = "\x1f"
 # The agent's trailers (core/authorship.py, #252) sit before the subject, which has to
 # stay last: `--name-status` appends its block after it.
 _LOG_FORMAT = (
@@ -1129,10 +1129,10 @@ def _parse_log(text: str) -> list[Revision]:
     """One record per ``\x1e``; the last field carries the subject and the name-status
     block, which ``--name-status`` appends after the formatted line."""
     revisions: list[Revision] = []
-    for record in text.split(_RECORD):
+    for record in text.split(RECORD_SEPARATOR):
         if not record.strip():
             continue
-        fields = record.split(_FIELD)
+        fields = record.split(FIELD_SEPARATOR)
         if len(fields) != 6:  # pragma: no cover - git always emits all six
             continue
         commit, author, date, principal, session, tail = fields

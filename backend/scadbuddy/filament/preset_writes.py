@@ -1,4 +1,4 @@
-"""#7204 Phase B: copy, edit and send again a ScadBuddy filament preset, as Temporal
+"""#7204 Phase B: copy, edit, restore and send again a ScadBuddy filament preset, as Temporal
 activities on the ``library`` queue (plan
 `docs/superpowers/plans/2026-11-26-filament-presets-view.md`, rulings R2 to R7, R11 and
 R12).
@@ -24,8 +24,8 @@ R3, R5). A blob kept for a refused write stays unheld, and the blob sweep reclai
 restore (#9989) keeps no blob: its new version holds the old version's. A copy, an edit
 and a restore take the writer's commit message (`CommitMessage`).
 After the commit the version goes to the presets' git repository
-(`preset_history.commit_written`, #9989, bounded by `WRITE_COMMIT_TIMEOUT`), and the
-reply's ``commit`` is read back from its row: None while git has not taken it, and a git
+(`preset_history.commit_written`, #9989), and the reply's ``commit`` is read back from its
+row, both within one `WRITE_COMMIT_TIMEOUT`: None while git has not taken it, and a git
 failure, the bound running out or a failed read never fails the write. Then the
 preset goes to Bambuddy (`mirror_pending`), bounded by `WRITE_MIRROR_TIMEOUT` (R11). A
 mirror failure never fails the write (Decision 11).
@@ -60,6 +60,7 @@ from scadbuddy.core.credentials import is_credential
 from scadbuddy.core.gitrepo import MAX_SUBJECT
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.idempotency import Replay, idempotent_write, stored
+from scadbuddy.filament import preset_history
 from scadbuddy.filament.preset_history import (
     PresetHistory,
     commit_written,
@@ -124,7 +125,7 @@ DOCUMENT_MISSING: Final = "document_missing"
 KEY_REFUSED: Final = "key_refused"
 #: An idempotency key sent again with another body (`crud/idempotency.py` `KEY_PROBLEM`).
 KEY_REUSED: Final = "idempotency_key_reused"
-#: An input that is not a copy or an edit, for a reason other than a key.
+#: An input that is not a copy, an edit or a restore, for a reason other than a key.
 INVALID_INPUT: Final = "invalid_input"
 
 SHOWN_KEY: Final = 64
@@ -135,9 +136,12 @@ def _shown(key: str) -> str:
     return key if len(key) <= SHOWN_KEY else key[:SHOWN_KEY] + "\u2026"
 
 
-def _subject_fits(message: str) -> str:
-    """Refuse a message whose first line, the commit subject, is blank or longer than
-    `MAX_SUBJECT`. The message is never in the failure."""
+def _message_fits(message: str) -> str:
+    """Refuse a message that holds a NUL, which Postgres cannot store, or whose first
+    line, the commit subject, is blank or longer than `MAX_SUBJECT`. The message is never
+    in the failure."""
+    if "\x00" in message:
+        raise ValueError("the message holds a NUL character")
     subject, _ = split_message(message)
     if not subject.strip():
         raise ValueError("the message's first line, its subject, is blank")
@@ -150,7 +154,7 @@ PresetName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=
 #: A writer's commit message (#9989): the version row keeps it, and its first line is the
 #: commit's subject (`preset_history.split_message`).
 CommitMessage = Annotated[
-    str, StringConstraints(min_length=1, max_length=MAX_MESSAGE), AfterValidator(_subject_fits)
+    str, StringConstraints(min_length=1, max_length=MAX_MESSAGE), AfterValidator(_message_fits)
 ]
 Mirror = Literal["sent", "failed", "pending", "off"]
 
@@ -352,10 +356,21 @@ async def _committed(
     written: dict[str, Any],
 ) -> str | None:
     """The written version committed to ``history`` after the transaction, and its commit
-    read back from its row. A failed read is logged and answers None: the write stands."""
-    await commit_written(history, pool, blobs)
-    try:
+    read back from its row, both within one `WRITE_COMMIT_TIMEOUT`. A failed read or the
+    bound running out is logged and answers None: the write stands."""
+
+    async def commit_and_read() -> str | None:
+        await commit_written(history, pool, blobs)
         return await asyncio.to_thread(_commit_of, pool, written["preset_id"], written["version"])
+
+    try:
+        return await asyncio.wait_for(commit_and_read(), preset_history.WRITE_COMMIT_TIMEOUT)
+    except TimeoutError:
+        logger.warning(
+            "committing and reading a filament preset version's commit ran past the write's"
+            " bound; the write stands"
+        )
+        return None
     except Exception as error:
         logger.warning(
             "could not read a filament preset version's commit; the write stands",

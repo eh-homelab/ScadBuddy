@@ -2583,9 +2583,9 @@ def _library_activities(
         # The activity that links an unknown AMS tray to a spool (#7143, G5). The Go route in
         # tools/go/core/internal/unknowntrays starts it, through core's workflow LibraryRun.
         *_unknown_tray_activities(state),
-        # Copy, edit and send again of ScadBuddy's own filament presets (#7204, N7). The Go
-        # routes in tools/go/core/internal/filamentpresets start them, through core's
-        # workflow LibraryRun.
+        # Copy, edit, restore and send again of ScadBuddy's own filament presets (#7204,
+        # #9989). The Go routes in tools/go/core/internal/filamentpresets start them,
+        # through core's workflow LibraryRun.
         *_preset_write_activities(state),
         # A confirmed invoice's new Bambu spool types' presets from their filament ids
         # (#8774), which the confirm starts in the workflow FilaPresets.

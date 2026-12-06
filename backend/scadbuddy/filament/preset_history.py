@@ -13,15 +13,16 @@ Git is written after a write's transaction commits, never inside it. :func:`comm
 commits every version row whose ``commit`` is NULL, oldest first and each preset's in
 version order, and stores each sha on its row. A version whose commit landed but whose
 row was not updated (a crash between the two) is found by its trailers and recorded,
-never committed again; the lookup and the commits share the write lock, so runs on two
-replicas at once commit each version once.
+never committed again; each chunk's lookup and its commits share the write lock, so runs
+on two replicas at once commit each version once.
 
 Each write path runs :func:`commit_written` after its transaction
-(`preset_writes.py`'s copy and edit, `profile_fetch.import_run`, and `sb_presets.py`'s
+(`preset_writes.py`'s copy, edit and restore, `profile_fetch.import_run`, and `sb_presets.py`'s
 `refresh_bambuddy` and `adopt_held`); a failure there is logged and never fails the write.
 The API's start runs :func:`backfill_at_start` (`slicing/component.py`), and the
 housekeeping sweep ``PRESET_HISTORY_SWEEP`` runs :func:`sweep_pending`
-(`workflows/housekeeping.py`), so a version a write left without its commit gets it.
+(`workflows/housekeeping.py`), so a version a write left without its commit gets it; the
+sweep then packs the repository (`GitRepo.maintain`).
 """
 
 from __future__ import annotations
@@ -44,9 +45,11 @@ from scadbuddy.core.authorship import MAX_PRINCIPAL, PRINCIPAL_TRAILER, authored
 from scadbuddy.core.credentials import strip_credentials
 from scadbuddy.core.gitrepo import (
     DEFAULT_TIMEOUT,
+    FIELD_SEPARATOR,
     GIT,
     LOCK_NAME,
     MAX_SUBJECT,
+    RECORD_SEPARATOR,
     GitError,
     GitRepo,
     GitUnavailableError,
@@ -66,6 +69,9 @@ PRESET_TRAILER: Final = "ScadBuddy-Preset"
 PRESET_VERSION_TRAILER: Final = "ScadBuddy-Preset-Version"
 #: How many version documents :func:`commit_pending` reads from the blob store at once.
 BLOB_READS: Final = 8
+#: How many versions :meth:`PresetHistory.commit_versions` commits under one hold of the
+#: write lock, so a long batch lets a write's own commit in between its chunks.
+COMMIT_CHUNK: Final = 25
 #: A ``made_by`` that is one printable token, as `core/authorship.py` checks a principal.
 _PRINCIPAL = re.compile(rf"[\x21-\x7e]{{1,{MAX_PRINCIPAL}}}")
 _GITIGNORE = f"# Written by ScadBuddy.\n{LOCK_NAME}\n"
@@ -80,9 +86,6 @@ WRITE_COMMIT_LIMIT: Final = 20
 #: Where an import's versions came from, in their commit messages (:func:`import_message`).
 FROM_3DFP: Final = "3DFP"
 FROM_BAMBUDDY: Final = "Bambuddy"
-#: The record and field separators `_FORMAT` writes (git's `%x1e`, `%x1f`).
-_RECORD = "\x1e"
-_FIELD = "\x1f"
 _TRAILERS = (PRESET_TRAILER, PRESET_VERSION_TRAILER, PRINCIPAL_TRAILER)
 _FORMAT = "--format=format:%x1e%H%x1f%aI%x1f%s" + "".join(
     f"%x1f%(trailers:key={key},valueonly,separator=%x2c)" for key in _TRAILERS
@@ -192,21 +195,25 @@ class PresetHistory(GitRepo):
         self, versions: Sequence[PendingVersion], record: Callable[[PendingVersion, str], None]
     ) -> int:
         """Each of ``versions``, in order, as one commit, unless a commit with its two
-        trailers is there already; then ``record(version, sha)``. All under the write
-        lock, so a run on another replica waits and then finds these commits. How many
-        commits it made. The request's agent author is not taken: the row's ``made_by``
-        names who made the version."""
+        trailers is there already; then ``record(version, sha)``. It takes the write lock
+        once per `COMMIT_CHUNK` versions and looks up that chunk's presets' commits under
+        it, so a run on another replica waits and then finds these commits, and a write's
+        own commit waits for one chunk at most. How many commits it made. The request's
+        agent author is not taken: the row's ``made_by`` names who made the version."""
         made = 0
-        with authored_as(None), self.write_lock():
-            known = self._version_commits()
-            for pending in versions:
-                key = (sb_ref(pending.preset_id), str(pending.version))
-                sha = known.get(key)
-                if sha is None:
-                    sha = self._commit_version_locked(pending)
-                    known[key] = sha
-                    made += 1
-                record(pending, sha)
+        with authored_as(None):
+            for start in range(0, len(versions), COMMIT_CHUNK):
+                chunk = versions[start : start + COMMIT_CHUNK]
+                with self.write_lock():
+                    known = self._version_commits({p.preset_id for p in chunk})
+                    for pending in chunk:
+                        key = (sb_ref(pending.preset_id), str(pending.version))
+                        sha = known.get(key)
+                        if sha is None:
+                            sha = self._commit_version_locked(pending)
+                            known[key] = sha
+                            made += 1
+                        record(pending, sha)
         return made
 
     def _commit_version_locked(self, pending: PendingVersion) -> str:
@@ -235,16 +242,18 @@ class PresetHistory(GitRepo):
 
     # ── reading ───────────────────────────────────────────────────────────────
 
-    def _commits(self, *args: str) -> list[PresetCommit]:
-        """The version commits ``git log`` lists with ``args``, newest first. A commit
+    def _commits(self, *args: str, all_match: bool = True) -> list[PresetCommit]:
+        """The version commits ``git log`` lists with ``args``, newest first; its
+        ``--grep`` patterns must all match, or any one with ``all_match`` false. A commit
         whose message only quotes a trailer line is left out: both trailers must be its
         own."""
         found: list[PresetCommit] = []
-        output = self._out("log", _FORMAT, "--fixed-strings", "--all-match", *args)
-        for record in output.split(_RECORD):
+        matching = ("--all-match",) if all_match else ()
+        output = self._out("log", _FORMAT, "--fixed-strings", *matching, *args)
+        for record in output.split(RECORD_SEPARATOR):
             if not record.strip():
                 continue
-            sha, date, subject, *values = record.split(_FIELD)
+            sha, date, subject, *values = record.split(FIELD_SEPARATOR)
             trailers = {key: value.strip() for key, value in zip(_TRAILERS, values, strict=True)}
             if trailers[PRESET_TRAILER] and trailers[PRESET_VERSION_TRAILER]:
                 found.append(
@@ -257,10 +266,16 @@ class PresetHistory(GitRepo):
                 )
         return found
 
-    def _version_commits(self) -> dict[tuple[str, str], str]:
-        """Every version commit on any ref, by its preset and version trailers."""
+    def _version_commits(self, preset_ids: set[int]) -> dict[tuple[str, str], str]:
+        """The version commits of ``preset_ids`` on any ref, by their preset and version
+        trailers. ``git log`` lists only the commits whose message names one of those
+        presets; a path limit would miss a version whose file did not change."""
+        refs = {sb_ref(preset_id) for preset_id in preset_ids}
+        greps = [f"--grep={PRESET_TRAILER}: {ref}" for ref in sorted(refs)]
         known: dict[tuple[str, str], str] = {}
-        for commit in self._commits("--all", f"--grep={PRESET_VERSION_TRAILER}: "):
+        for commit in self._commits("--all", *greps, all_match=False):
+            if commit.trailers[PRESET_TRAILER] not in refs:
+                continue
             key = (commit.trailers[PRESET_TRAILER], commit.trailers[PRESET_VERSION_TRAILER])
             known.setdefault(key, commit.commit)
         return known
@@ -476,8 +491,11 @@ async def sweep_pending(
 ) -> int:
     """The housekeeping sweep ``PRESET_HISTORY_SWEEP``: the repository made when the
     start could not (`ready`), then every version with no commit committed
-    (`commit_all_pending`); how many commits it made. ``GitUnavailableError`` when the
-    repository cannot be made, so the sweep's activity fails and shows it."""
+    (`commit_all_pending`), then the repository packed when its loose objects or packs
+    piled up (`GitRepo.maintain`); how many commits it made. ``GitUnavailableError`` when
+    the repository cannot be made, so the sweep's activity fails and shows it."""
     if not await asyncio.to_thread(ready, history):
         raise GitUnavailableError(f"the {history.label} repository is unavailable")
-    return await commit_all_pending(history, pool, blobs)
+    made = await commit_all_pending(history, pool, blobs)
+    await asyncio.to_thread(history.maintain)
+    return made

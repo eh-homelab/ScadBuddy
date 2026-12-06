@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
-import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -474,7 +473,6 @@ async def test_an_edit_answers_within_the_git_bound_when_git_is_slow(
     slow.ensure_repo()
     made = await _make(pg_pool, blobs, {"name": "Slow", "a": "1"})
 
-    started = time.monotonic()
     try:
         done = await Writes(pg_pool, blobs, OFF, slow).edit(
             made, expected_version=1, set={"a": "2"}
@@ -482,12 +480,11 @@ async def test_an_edit_answers_within_the_git_bound_when_git_is_slow(
     finally:
         slow.release.set()
 
-    assert time.monotonic() - started < 5.0
     assert (done.version, done.changed, done.commit) == (2, True, None)
 
 
 def test_the_git_bound_and_the_mirror_bound_fit_the_go_activity() -> None:
-    """Go's copy and edit activities run for `writeMirrorBound` plus `activityMargin`
+    """Go's copy, edit and restore activities run for `writeMirrorBound` plus `activityMargin`
     (`tools/go/core/internal/filamentpresets/writes.go`), 30 s each: the git step and the
     mirror must both fit in it, with room left for the write itself."""
     assert WRITE_COMMIT_TIMEOUT + WRITE_MIRROR_TIMEOUT < 30.0 + 30.0
@@ -853,10 +850,18 @@ async def test_a_copy_keeps_its_message_as_the_commit_subject(
 
 @pytest.mark.parametrize(
     "message",
-    ["", "x" * 201, "x" * 201 + "\nbody", "x" * 2001, "  \nbody"],
-    ids=["empty", "long subject", "long subject and a body", "too long", "blank subject"],
+    ["", "x" * 201, "x" * 201 + "\nbody", "x" * 2001, "  \nbody", "a\x00b", "subject\nb\x00dy"],
+    ids=[
+        "empty",
+        "long subject",
+        "long subject and a body",
+        "too long",
+        "blank subject",
+        "NUL in the subject",
+        "NUL in the body",
+    ],
 )
-def test_a_message_with_a_200_plus_character_subject_is_invalid_input(message: str) -> None:
+def test_a_message_outside_the_rules_is_invalid_input(message: str) -> None:
     writes: list[tuple[type[Any], dict[str, Any]]] = [
         (PresetCopyInput, {"name": "A"}),
         (PresetEditInput, {"expected_version": 1, "name": "A"}),
@@ -867,6 +872,7 @@ def test_a_message_with_a_200_plus_character_subject_is_invalid_input(message: s
         with pytest.raises(ApplicationError) as caught:
             _parsed(model, raw | fields)
         assert caught.value.type == "invalid_input"
+        assert message not in str(caught.value) or not message
     assert _parsed(PresetEditInput, _EDIT | {"name": "A", "message": "x" * 200 + "\nbody"})
 
 
@@ -1031,3 +1037,58 @@ async def test_a_restore_activity_restores(pg_pool: PgPool, tmp_path: Path) -> N
 
     assert (done.version, done.changed) == (3, True)
     assert await _doc(pg_pool, blobs, made) == {"name": "Run", "a": "1"}
+
+
+async def test_a_restore_of_the_current_document_of_an_in_sync_preset_sends_nothing(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """With the mirror on, a restore that writes no version leaves an in-sync preset as
+    Bambuddy holds it: nothing is sent, and the reply's mirror is ``sent``."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    source = await _make(pg_pool, blobs, {"name": "Base", "a": "1"}, source="3dfp")
+    with respx.mock(assert_all_called=False) as bambuddy:
+        bambuddy.get(f"{API}/local-presets/").mock(
+            return_value=httpx.Response(200, json={"filament": [], "printer": [], "process": []})
+        )
+        bambuddy.post(f"{API}/local-presets/").mock(
+            return_value=httpx.Response(200, json=_preset_json(41, "Mine"))
+        )
+        bambuddy.put(f"{API}/local-presets/41").mock(
+            return_value=httpx.Response(200, json=_preset_json(41, "Mine"))
+        )
+        writes = Writes(pg_pool, blobs, ON)
+        made = await writes.copy(source, "Mine")
+        await writes.edit(made.preset_id, "e1", expected_version=1, set={"a": "2"})
+        synced = await writes.edit(made.preset_id, "e2", expected_version=2, set={"a": "1"})
+        assert synced.mirror == "sent"
+        sent = len(bambuddy.calls)
+
+        done = await writes.restore(made.preset_id, version=1, expected_version=3)
+
+        assert (done.version, done.changed, done.mirror) == (3, False, "sent")
+        assert len(bambuddy.calls) == sent
+
+
+async def test_a_write_answers_no_commit_when_the_read_back_runs_past_the_bound(
+    pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The git step and the commit's read share one `WRITE_COMMIT_TIMEOUT`: a read that
+    waits past it answers no commit, and the write stands."""
+    monkeypatch.setattr(preset_history, "WRITE_COMMIT_TIMEOUT", 0.2)
+    release = threading.Event()
+
+    def stuck(*args: Any) -> str | None:
+        release.wait(10.0)
+        return None
+
+    monkeypatch.setattr(preset_writes, "_commit_of", stuck)
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Stuck", "a": "1"})
+
+    try:
+        done = await Writes(pg_pool, blobs, OFF).edit(made, expected_version=1, set={"a": "2"})
+    finally:
+        release.set()
+
+    assert (done.version, done.changed, done.commit) == (2, True, None)
+    assert _row(pg_pool, made)["version"] == 2

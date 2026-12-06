@@ -271,12 +271,15 @@ The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit
   `pending`.
 
 Copy, edit and restore take an optional `message`, the version's commit message: 1 to 2000
-characters, whose first line is not blank and is at most 200 characters, else 422
+characters with no NUL, whose first line is not blank and is at most 200 characters, else 422
 `invalid_input`. The detail's `versions` carry each version's `commit` and `message`.
+Each version is one commit of `filament/<id>.json` in the git repository `data/presets`
+(`backend/scadbuddy/filament/preset_history.py`); the write commits it after its transaction,
+the API's start and the housekeeping sweep commit any it missed.
 The preset page shows each version's message and its commit as text, the first 7 hex digits
 with the whole sha in the title, or "Not committed yet" while `commit` is null. Each older
-version of a `manual` preset has "Restore this version", which asks first. The edit form and
-that confirm have an optional "Commit message" field, checked against these rules as it is
+version of a `manual` preset has "Restore this version", which asks first. The copy and edit
+forms and that confirm have an optional "Commit message" field, checked against these rules as it is
 typed and left out of the body when empty (`frontend/src/pages/filament/PresetForms.tsx`
 `RestoreDialog`, `presetWrites.ts` `messageProblem`).
 

@@ -18,6 +18,7 @@ from temporalio.testing import ActivityEnvironment
 
 from scadbuddy import main
 from scadbuddy.core.gitrepo import MAX_SUBJECT, GitError, GitTimeoutError, RepoHold
+from scadbuddy.filament import preset_history
 from scadbuddy.filament.preset_history import (
     BACKFILL_LOCK,
     PRESET_TRAILER,
@@ -221,10 +222,10 @@ async def test_two_runs_at_once_commit_each_version_once(
     overlapped: list[bool] = []
     lookup = first._version_commits
 
-    def held() -> dict[tuple[str, str], str]:
+    def held(preset_ids: set[int]) -> dict[tuple[str, str], str]:
         inside.set()
         overlapped.append(waiting.wait(10))
-        return lookup()
+        return lookup(preset_ids)
 
     monkeypatch.setattr(first, "_version_commits", held)
 
@@ -459,11 +460,19 @@ async def test_the_start_backfill_never_raises(
 
 
 async def test_the_sweep_commits_what_is_pending(
-    pg_pool: PgPool, blobs: LocalBlobStore, tmp_path: Path
+    pg_pool: PgPool, blobs: LocalBlobStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The housekeeping activity `PRESET_HISTORY_SWEEP`, as the Schedules run it: it makes
-    the repository when the start could not, and commits every version left without one."""
+    the repository when the start could not, commits every version left without one, and
+    then packs the repository when it needs it (`GitRepo.maintain`)."""
     fresh = PresetHistory(tmp_path / "swept", timeout=10.0, coordinator=None)
+    maintained: list[int] = []
+
+    def maintain() -> bool:
+        maintained.append(fresh.commit_count())
+        return False
+
+    monkeypatch.setattr(fresh, "maintain", maintain)
     await _three(pg_pool, blobs)
     filament = SimpleNamespace(history=fresh)
     state = SimpleNamespace(
@@ -480,6 +489,31 @@ async def test_the_sweep_commits_what_is_pending(
 
     assert all(r["commit"] for r in _versions(pg_pool))
     assert fresh.commit_count() == 3
+    assert maintained == [3]
+
+
+async def test_a_batch_takes_the_write_lock_once_per_chunk(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`commit_versions` holds the write lock for one `COMMIT_CHUNK` at a time, so a
+    write's own commit waits for one chunk, never the whole batch."""
+    monkeypatch.setattr(preset_history, "COMMIT_CHUNK", 2)
+    for n in range(5):
+        await _create(pg_pool, blobs, f"P{n}", _doc(f"P{n}"), T0 + timedelta(minutes=n))
+    holds: list[None] = []
+    real = history.write_lock
+
+    def counted() -> AbstractContextManager[None]:
+        holds.append(None)
+        return real()
+
+    monkeypatch.setattr(history, "write_lock", counted)
+
+    assert await commit_pending(history, pg_pool, blobs) == 5
+
+    assert len(holds) == 3
+    assert all(r["commit"] for r in _versions(pg_pool))
+    assert history.commit_count() == 5
 
 
 async def test_the_sweep_waits_out_a_held_write_lock_with_a_warning(

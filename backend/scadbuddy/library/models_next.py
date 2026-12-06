@@ -56,14 +56,14 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Final, NamedTuple, Self, TypeGuard
 
 from scadbuddy.core.gitrepo import (
-    _FIELD,
-    _RECORD,
     AUTHOR_EMAIL,
     AUTHOR_NAME,
     DEFAULT_BRANCH,
+    FIELD_SEPARATOR,
     GITATTRIBUTES_NAME,
     GITIGNORE_NAME,
     LOCK_NAME,
+    RECORD_SEPARATOR,
     GitError,
     git_env,
 )
@@ -407,8 +407,8 @@ def _walk(repo: _Repo, *args: str) -> Iterator[tuple[str, str, list[str]]]:
     # A rename names the new path only, and the old one may be another template's.
     flags = ("-z", f"--format={shape}", "--name-only", "--no-renames")
     log = repo.bytes_out("log", *flags, *args)
-    for record in os.fsdecode(log).split(_RECORD)[1:]:
-        commit, trailer, names = record.split(_FIELD, 2)
+    for record in os.fsdecode(log).split(RECORD_SEPARATOR)[1:]:
+        commit, trailer, names = record.split(FIELD_SEPARATOR, 2)
         yield commit, trailer, [name for name in names.strip("\0\n").split("\0") if name]
 
 

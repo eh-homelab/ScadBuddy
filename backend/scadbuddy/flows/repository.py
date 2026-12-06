@@ -42,11 +42,11 @@ from typing import Any
 
 from scadbuddy.core.authorship import PRINCIPAL_TRAILER, SESSION_TRAILER, AgentAuthor
 from scadbuddy.core.gitrepo import (
-    _FIELD,
-    _RECORD,
     DEFAULT_TIMEOUT,
+    FIELD_SEPARATOR,
     GIT,
     LOCK_NAME,
+    RECORD_SEPARATOR,
     GitError,
     GitRepo,
     RepoCoordinator,
@@ -501,10 +501,10 @@ class FlowHistory(GitRepo):
         found: list[
             tuple[str, str, str, datetime, str, AgentAuthor | None, str | None, str | None]
         ] = []
-        for record in completed.stdout.split(_RECORD):
+        for record in completed.stdout.split(RECORD_SEPARATOR):
             if not record.strip():
                 continue
-            fields = record.split(_FIELD)
+            fields = record.split(FIELD_SEPARATOR)
             if len(fields) != 9:  # pragma: no cover - git always emits all nine
                 continue
             commit, when, subject, name, version_id, principal, session, builtin, raw_body = fields
