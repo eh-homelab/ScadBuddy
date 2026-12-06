@@ -221,9 +221,10 @@ _NO_ENTRIES = (
 
 
 class QuoteBasis(NamedTuple):
-    """What a slice quote was recorded against, kept off the API's `Quote`: the quote that
-    was accepted when a settings re-quote (#9091) was recorded, None for any other quote,
-    and a library file item's file when the quote was recorded, None for other items."""
+    """What a slice quote was recorded against: the quote that was accepted when a
+    settings re-quote (#9091) was recorded (also on the API's `Quote` as
+    `requotes_quote_id`), None for any other quote, and a library file item's file when
+    the quote was recorded (kept off the API's `Quote`), None for other items."""
 
     requotes_quote_id: str | None
     library_file_id: int | None
