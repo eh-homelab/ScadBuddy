@@ -19,6 +19,10 @@ type Version struct {
 	MadeAt      jsonv.Time `json:"made_at"`
 	FetchRunID  *string    `json:"fetch_run_id"`
 	BBUpdatedAt *string    `json:"bb_updated_at"`
+	// Commit is the version's commit in the presets' git repository, null until Python has
+	// committed it; Message is the writer's commit message, null for the default one (#9989).
+	Commit  *string `json:"commit"`
+	Message *string `json:"message"`
 }
 
 // Detail is one preset: its row, its versions newest first, and the current version's
@@ -52,7 +56,7 @@ func read(ctx context.Context, pool *pgxpool.Pool, id int64) (*Row, []Version, e
 		return nil, nil, errNoPreset
 	}
 	res, err = tx.Query(ctx, `
-		SELECT version, sha256, made_by, made_at, fetch_run_id::text, bb_updated_at
+		SELECT version, sha256, made_by, made_at, fetch_run_id::text, bb_updated_at, commit, message
 		FROM filament_preset_versions WHERE preset_id = $1 ORDER BY version DESC`, id)
 	if err != nil {
 		return nil, nil, err
@@ -61,7 +65,7 @@ func read(ctx context.Context, pool *pgxpool.Pool, id int64) (*Row, []Version, e
 	versions := []Version{}
 	for res.Next() {
 		var v Version
-		if err := res.Scan(&v.Version, &v.SHA256, &v.MadeBy, &v.MadeAt, &v.FetchRunID, &v.BBUpdatedAt); err != nil {
+		if err := res.Scan(&v.Version, &v.SHA256, &v.MadeBy, &v.MadeAt, &v.FetchRunID, &v.BBUpdatedAt, &v.Commit, &v.Message); err != nil {
 			return nil, nil, err
 		}
 		versions = append(versions, v)

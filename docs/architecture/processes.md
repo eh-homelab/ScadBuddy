@@ -119,7 +119,8 @@ flowchart LR
   on the task queue `filament-presets` (`SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS`;
   `tools/go/core/internal/libraryrun`). It runs the workflow `LibraryRun`, whose one step is a
   Python activity on `library`: `filament_preset_copy`, `filament_preset_edit`,
-  `filament_preset_mirror_again` or `filament_resolve_unknown_tray`. It also runs the
+  `filament_preset_restore` (#9989), `filament_preset_mirror_again` or
+  `filament_resolve_unknown_tray`. It also runs the
   workflow `PrintBatch` (#9479, `tools/go/core/internal/printbatch`), a batch print's Queue
   all, which the API starts; its steps are Python activities on `library` too. Without the address no
   worker starts, the reads serve, and each write answers 503 `writes_not_configured` (plan

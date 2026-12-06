@@ -253,7 +253,7 @@ fetch, and a `bambuddy` preset from the next Bambuddy refresh, so each of them i
 (plan R3). The three read tools `filament_preset_list`, `filament_preset_get` and
 `filament_preset_diff` change nothing (`agent/src/tools/filament.ts`).
 
-The Presets view has three writes (plan R2, R7, R11, R12, P21 to P25):
+The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit messages #9989):
 
 - `POST /api/v1/filament/presets/{preset_id}/copy` (body `{name}`) makes a new `manual` preset
   at version 1 from the preset's current document, whatever its source. It answers 201 and the
@@ -262,32 +262,41 @@ The Presets view has three writes (plan R2, R7, R11, R12, P21 to P25):
   makes the next version of a `manual` preset. It answers 200 and `{changed, preset}`. An edit
   that changes nothing writes no version (`changed` is false). `expected_version` is a JSON
   integer above 0.
+- `POST /api/v1/filament/presets/{preset_id}/restore` (body `{version, expected_version,
+  message?}`) makes an old version's document the next version of a `manual` preset. It
+  answers as an edit does. A restore of the document the preset holds writes no version
+  (`changed` is false). A version the preset never had is 404 `version_not_found`.
 - `POST /api/v1/filament/presets/{preset_id}/mirror` sends one preset to Bambuddy again. It
   answers 200 and `{outcome, preset}`. `outcome` is `sent`, `failed`, `busy`, `in_sync` or
   `pending`.
 
+Copy, edit and restore take an optional `message`, the version's commit message: 1 to 2000
+characters, whose first line is not blank and is at most 200 characters, else 422
+`invalid_input`. The detail's `versions` carry each version's `commit` and `message`.
+
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
-Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit` or
-`filament_preset_mirror_again`, `backend/scadbuddy/filament/preset_writes.py`), which the API
+Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,
+`filament_preset_restore` or `filament_preset_mirror_again`,
+`backend/scadbuddy/filament/preset_writes.py`), which the API
 process serves, because only the API writes the rows. Go writes no row. After the commit, the
 activity sends the preset to Bambuddy while the stored setting `filament_preset_mirror` is on
 (`backend/scadbuddy/filament/preset_mirror.py` `mirror_pending`, `mirror_again`). A mirror
-failure never fails the write. A copy or an edit bounds its mirror at 30 s and a send again
+failure never fails the write. A copy, an edit or a restore bounds its mirror at 30 s and a send again
 bounds it at 60 s; a mirror that is not done in time is the outcome `pending`. The activity
 has one attempt. Its start-to-close is its bound plus 30 s. The route waits for that time plus
-10 s, then answers 503 `preset_write_pending`, and the client sends a copy or an edit again with
-the same key. The run closes when the route stops waiting, so a write that no worker started by
+10 s, then answers 503 `preset_write_pending`, and the client sends a copy, an edit or a
+restore again with the same key. The run closes when the route stops waiting, so a write that no worker started by
 then does not start more than a moment later (the timeout counts from the moment Temporal
 records the start).
 
-A copy and an edit need an `Idempotency-Key` of 1 to 200 characters. Without one the answer is
+A copy, an edit and a restore need an `Idempotency-Key` of 1 to 200 characters. Without one the answer is
 428 with the type `https://scadbuddy.dev/problems/crud/idempotency-key-required`, and nothing
 starts. Two sends of one key and one body at the same time join one run. The activity keeps
 its reply in the idempotency ledger under the actor, the key and the preset, so a repeat gets
 the first reply, for as long as the ledger keeps it (24 hours). The same key with another body
 is 422 `idempotency_key_reused`. A send again needs no key.
 
-The codes (each is the problem's `code`): 404 `preset_not_found`; 409 `not_manual`,
+The codes (each is the problem's `code`): 404 `preset_not_found` and `version_not_found`; 409 `not_manual`,
 `version_moved` (with `current_version`), `document_missing`, `mirror_off`, `not_configured`,
 `instance_changed` and `not_mirrored`; 422 `key_refused` (with the `key`; the key is `name`, a
 print-host credential key, a key that does not match `[A-Za-z0-9_.-]{1,128}`, or a key that is both set

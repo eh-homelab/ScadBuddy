@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,9 +41,10 @@ const timeoutFailure = libraryrun.TimeoutFailure
 // The activities (filament/preset_writes.py PRESET_WRITE_ACTIVITIES) and their bounds on the
 // mirror (R11): WRITE_MIRROR_TIMEOUT and preset_mirror.py RESEND_TIMEOUT.
 const (
-	copyActivity   = "filament_preset_copy"
-	editActivity   = "filament_preset_edit"
-	mirrorActivity = "filament_preset_mirror_again"
+	copyActivity    = "filament_preset_copy"
+	editActivity    = "filament_preset_edit"
+	mirrorActivity  = "filament_preset_mirror_again"
+	restoreActivity = "filament_preset_restore"
 
 	writeMirrorBound = 30 * time.Second
 	resendBound      = 60 * time.Second
@@ -52,11 +54,14 @@ const (
 	waitMargin     = libraryrun.WaitMargin
 )
 
-// R7's limits, as preset_writes.py has them, and the idempotency key's length
+// R7's limits and a commit message's (MAX_MESSAGE, and core/gitrepo.py MAX_SUBJECT for its
+// first line), as preset_writes.py has them, and the idempotency key's length
 // (crud/idempotency.py MaybeIdempotencyKey).
 const (
 	maxEditKeys = 500
 	maxName     = 200
+	maxMessage  = 2000
+	maxSubject  = 200
 	shownKey    = 64
 	maxKeyChars = 200
 )
@@ -71,12 +76,13 @@ const (
 
 // activityCodes are the failure types an activity raises that are a problem of their own.
 var activityCodes = map[string]bool{
-	presetNotFound: true, documentMissing: true, notManual: true, versionMoved: true,
+	presetNotFound: true, versionNotFound: true, documentMissing: true, notManual: true, versionMoved: true,
 	keyRefused: true, keyReused: true, invalidInput: true, mirrorOff: true,
 	notConfigured: true, instanceChanged: true, notMirrored: true,
 }
 
-// Edited is the answer of an edit: whether it made a version, and the preset now.
+// Edited is the answer of an edit and of a restore: whether it made a version, and the
+// preset now.
 type Edited struct {
 	Changed bool    `json:"changed"`
 	Preset  *Detail `json:"preset"`
@@ -112,8 +118,13 @@ func (x *writer) copy(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, bad)
 		return
 	}
+	input := jsonv.Object{{Key: "preset_id", Value: id}, {Key: "name", Value: name}}
+	if input, bad = withMessage(input, body); bad != nil {
+		refuse(w, r, bad)
+		return
+	}
 	caller := libraryrun.Actor(auth.CallerOf(r.Context()))
-	input := jsonv.Object{{Key: "preset_id", Value: id}, {Key: "name", Value: name}, {Key: "actor", Value: caller}, {Key: "idempotency_key", Value: key}}
+	input = append(input, jsonv.Member{Key: "actor", Value: caller}, jsonv.Member{Key: "idempotency_key", Value: key})
 	result, ok := x.run(w, r, Write{WorkflowID: keyedID("copy", caller, key, id, input), Activity: copyActivity, Input: input}, writeMirrorBound, "")
 	if !ok {
 		return
@@ -138,13 +149,52 @@ func (x *writer) edit(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, bad)
 		return
 	}
+	input, bad := withMessage(append(jsonv.Object{{Key: "preset_id", Value: id}}, fields...), body)
+	if bad != nil {
+		refuse(w, r, bad)
+		return
+	}
 	caller := libraryrun.Actor(auth.CallerOf(r.Context()))
-	input := append(jsonv.Object{{Key: "preset_id", Value: id}}, fields...)
 	input = append(input, jsonv.Member{Key: "actor", Value: caller}, jsonv.Member{Key: "idempotency_key", Value: key})
 	result, ok := x.run(w, r, Write{WorkflowID: keyedID("edit", caller, key, id, input), Activity: editActivity, Input: input}, writeMirrorBound, "")
+	if ok {
+		x.answerEdited(w, r, id, result)
+	}
+}
+
+// restore makes an old version's document the preset's next version (#9989), as
+// preset_writes.py PresetRestoreInput takes it, and answers as an edit does.
+func (x *writer) restore(w http.ResponseWriter, r *http.Request) {
+	id, key, body, ok := x.begin(w, r, true)
 	if !ok {
 		return
 	}
+	version, bad := positiveField(body, "version")
+	if bad != nil {
+		refuse(w, r, bad)
+		return
+	}
+	expected, bad := expectedVersion(body)
+	if bad != nil {
+		refuse(w, r, bad)
+		return
+	}
+	input, bad := withMessage(jsonv.Object{{Key: "preset_id", Value: id}, {Key: "version", Value: version}, {Key: "expected_version", Value: expected}}, body)
+	if bad != nil {
+		refuse(w, r, bad)
+		return
+	}
+	caller := libraryrun.Actor(auth.CallerOf(r.Context()))
+	input = append(input, jsonv.Member{Key: "actor", Value: caller}, jsonv.Member{Key: "idempotency_key", Value: key})
+	result, ok := x.run(w, r, Write{WorkflowID: keyedID("restore", caller, key, id, input), Activity: restoreActivity, Input: input}, writeMirrorBound, "")
+	if ok {
+		x.answerEdited(w, r, id, result)
+	}
+}
+
+// answerEdited answers an edit's or a restore's result as Edited: whether it made a version,
+// and the preset read again, whose versions carry each one's commit.
+func (x *writer) answerEdited(w http.ResponseWriter, r *http.Request, id int64, result json.RawMessage) {
 	var out struct {
 		Changed *bool `json:"changed"`
 	}
@@ -395,16 +445,56 @@ func editFields(body jsonv.Object) (jsonv.Object, *refusal) {
 
 // expectedVersion is the body's expected_version: a JSON integer above 0.
 func expectedVersion(body jsonv.Object) (json.Number, *refusal) {
-	v, _ := body.Get("expected_version")
+	return positiveField(body, "expected_version")
+}
+
+// positiveField is the body's field name: a JSON integer above 0.
+func positiveField(body jsonv.Object, name string) (json.Number, *refusal) {
+	v, _ := body.Get(name)
 	n, isNumber := v.(json.Number)
 	if !isNumber {
-		return "", &refusal{code: invalidInput, detail: "expected_version: the field is required, as an integer"}
+		return "", &refusal{code: invalidInput, detail: name + ": the field is required, as an integer"}
 	}
 	i, err := strconv.ParseInt(string(n), 10, 64)
 	if err != nil || i < 1 {
-		return "", &refusal{code: invalidInput, detail: "expected_version: an integer above 0"}
+		return "", &refusal{code: invalidInput, detail: name + ": an integer above 0"}
 	}
 	return json.Number(strconv.FormatInt(i, 10)), nil
+}
+
+// withMessage is input with the body's message after it, as preset_writes.py CommitMessage
+// checks it: a string of 1 to maxMessage characters whose first line, the commit subject, is
+// not blank and at most maxSubject characters. A missing or null message is left out, so the
+// input and its workflow id are what they were before writes took one.
+func withMessage(input, body jsonv.Object) (jsonv.Object, *refusal) {
+	v, ok := body.Get("message")
+	if !ok || v == nil {
+		return input, nil
+	}
+	s, isText := v.(string)
+	if !isText {
+		return nil, &refusal{code: invalidInput, detail: "message: not a string"}
+	}
+	if n := utf8.RuneCountInString(s); n < 1 || n > maxMessage {
+		return nil, &refusal{code: invalidInput, detail: fmt.Sprintf("message: 1 to %d characters", maxMessage)}
+	}
+	// preset_history.py split_message: the text before the first "\n", less one "\r".
+	subject, _, _ := strings.Cut(s, "\n")
+	subject = strings.TrimSuffix(subject, "\r")
+	if strings.TrimFunc(subject, pythonSpace) == "" {
+		return nil, &refusal{code: invalidInput, detail: "message: the first line, its subject, is blank"}
+	}
+	if utf8.RuneCountInString(subject) > maxSubject {
+		return nil, &refusal{code: invalidInput, detail: fmt.Sprintf("message: the first line, its subject, is over %d characters", maxSubject)}
+	}
+	return append(input, jsonv.Member{Key: "message", Value: s}), nil
+}
+
+// pythonSpace is Python's str.isspace, which str.strip strips: unicode.IsSpace and the
+// separators U+001C to U+001F (measured 2026-12-06: every code point's str.isspace in Python
+// 3.12.3 against unicode.IsSpace in Go 1.26).
+func pythonSpace(r rune) bool {
+	return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f
 }
 
 // keysOf are the keys _keys_allowed looks at: an object's keys, or a list's strings.

@@ -93,7 +93,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `order-costs` | `POST /orders/{id}/assistant-cost`: the cost entry, its `order_events` row and, after the commit, `order.changed` and `order_item.changed`. It reads `pricing_usd_rate` and `orders_currency` from `settings`, else `SCADBUDDY_PRICING_USD_RATE` and `SCADBUDDY_ORDERS_CURRENCY` from core's own environment, else `1` and `USD`, so core needs the API's values of those two |
 | `unknown-trays:read` | `GET /api/v1/filament/unknown-trays` (public, caller `api`), and the print worker's `GET …/crud/print/filament/printers/{printer_id}/unknown-trays` (caller `print`) |
 | `unknown-trays` | those, and `POST /api/v1/filament/unknown-trays/{id}/dismiss` and `POST …/{id}/resolve` (public). Go writes no spool here (#7143): the resolve runs Python's activity `filament_resolve_unknown_tray` on queue `library` ("The unknown-tray resolve") |
-| `filament-presets` † | Public, class `api`: `GET /api/v1/filament/presets` (`?source=`, `?type_id=`), `GET …/presets/{preset_id}` and `GET …/presets/{preset_id}/diff` (`?from_version=`, `?to_version=`); the writes `POST …/presets/{preset_id}/copy`, `PATCH …/presets/{preset_id}` and `POST …/presets/{preset_id}/mirror`, each a Python activity on queue `library` ("The preset writes"). `POST …/presets/bambuddy-import` stays Python's. Go writes no preset row (#7204) |
+| `filament-presets` † | Public, class `api`: `GET /api/v1/filament/presets` (`?source=`, `?type_id=`), `GET …/presets/{preset_id}` and `GET …/presets/{preset_id}/diff` (`?from_version=`, `?to_version=`); the writes `POST …/presets/{preset_id}/copy`, `PATCH …/presets/{preset_id}`, `POST …/presets/{preset_id}/restore` (#9989) and `POST …/presets/{preset_id}/mirror`, each a Python activity on queue `library` ("The preset writes"). `POST …/presets/bambuddy-import` stays Python's. Go writes no preset row (#7204) |
 | `customer-merge` | Public, class `api` (`internal/customers`, #8701): `GET /api/v1/customers/{id}/duplicates`, the customers not archived that share an email contact with it, and `POST /api/v1/customers/{id}/merge` `{from_customer_id}`, which moves that customer's orders, contacts, addresses and storefront accounts to `{id}` in one transaction, writes each moved order's `order.customer_set` row, archives it with `merged_into`, and after the commit publishes `order.changed` per moved order. The package comment has the locks. A merge sent again after it ran answers `already_merged`. Python has no handler for either path, so the customer page's merge offer is shown only where core serves the area |
 | `relay-lease` | Caller `camera-relay` (`callerPackages`): `POST /api/v1/internal/crud/camera-relay/lease` `{holder, address, action}` (`internal/camerarelay`, #8717): the camera relays' one lease, table `camera_relay_leases`, 20 s from the database's clock. `acquire` takes it when it is free, expired or the holder's (so it also renews); `release` deletes the holder's. The answer is `{held, holder, address, expires_at}`. Python has no handler for it |
 | `invoice-files` † | Caller `intake`: `POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read` `{sha256}` (`internal/invoicefiles`, #8774): a presigned GET of the invoice's file for 5 minutes, `{url, size, sha256, media_type}` (`test-fixtures/inventory/invoice-text-wire.json` `file_read`), over the blob store in process. The size and SHA-256 are the blob row's (`blobstore.Blobs.Ref`). Refusals, each code in the problem's `reason`: 404 `invoice_not_found`, 404 `invoice_file_not_found` (no file, or no blob row), 409 `file_changed` (the file is not that SHA-256), 409 `store_not_s3` (a store or a row that is not S3, or S3 settings not fully set; the detail says which). The URL is in the answer's body only; the route logs nothing. The intake worker's other routes are Python's (`api/crud_intake.py`); Python has no handler for this one |
@@ -134,21 +134,25 @@ reads the blob's size from its `store_blobs` row first, so a blob over the cap g
 The document is the zip member `file`. Its credential keys are stripped, as
 `core/credentials.py` strips them. A document that is not read leaves the detail's
 `document` null and names why in `document_error`; the diff answers that code as a problem.
+Each of the detail's `versions` carries `commit`, its commit in the presets' git repository
+`data/presets` (null until Python has committed it), and `message`, the writer's commit message (null for
+the default one), both read from the version's row (#9989).
 
 ## The preset writes
 
-The three writes of `filament-presets` (plan
+The writes of `filament-presets` (plan
 `docs/superpowers/plans/2026-11-26-filament-presets-view.md`, rulings R7, R11, R12, P21 and
-P22) run Python's activities `filament_preset_copy`, `filament_preset_edit` and
-`filament_preset_mirror_again` (`filament/preset_writes.py`) on the queue `library`, which the
-API process serves. Go writes no row.
+P22) run Python's activities `filament_preset_copy`, `filament_preset_edit`,
+`filament_preset_restore` (#9989) and `filament_preset_mirror_again`
+(`filament/preset_writes.py`) on the queue `library`, which the API process serves. Go writes
+no row.
 
 - Each write is one run of core's workflow `LibraryRun` (`internal/libraryrun`, #8489; it was
   `FilamentPresetWrite` until then), on the queue
   `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS`. Core's own worker runs it. Its one step is
   the activity, with one JSON object as its argument, and one attempt. The mirror bound is
-  30 s for copy and edit and 60 s for a send again. The activity's start-to-close is that
-  bound plus 30 s: 60 s for copy and edit, 90 s for a send again. Its schedule-to-start is
+  30 s for copy, edit and restore and 60 s for a send again. The activity's start-to-close is
+  that bound plus 30 s: 60 s for copy, edit and restore, 90 s for a send again. Its schedule-to-start is
   the route's wait, the start-to-close plus 10 s (plan ruling P23). The route waits for the
   result for that same time, then answers 503 `preset_write_pending`. The run's execution
   timeout is that time too (P26): the schedule-to-start starts only when core's worker runs
@@ -156,8 +160,9 @@ API process serves. Go writes no row.
   route answers, and Temporal gives a closed run's activity task to no worker. So a write
   does not start later than a moment after the route answered (the timeout counts from
   the moment Temporal records the start). An activity that started in time can still end
-  after that: its write stands, and a copy or an edit keeps its reply in the ledger.
-- The run's id is `filament-preset-copy-` or `filament-preset-edit-` and the SHA-256 of the
+  after that: its write stands, and a copy, an edit or a restore keeps its reply in the ledger.
+- The run's id is `filament-preset-copy-`, `filament-preset-edit-` or
+  `filament-preset-restore-` and the SHA-256 of the
   actor, the key, the preset id and the JSON body that Go sends the activity, joined by
   `\x1f`, so one key with another body runs apart; a send again's is
   `filament-preset-mirror-<preset_id>`. The start uses the conflict policy `USE_EXISTING`, so
@@ -165,19 +170,26 @@ API process serves. Go writes no row.
   after the run closed starts a new run, and the activity answers the reply that the
   idempotency ledger keeps (`crud/idempotency.py` `idempotent_write`), or refuses the key with
   another body (`idempotency_key_reused`).
-- Copy and edit need an `Idempotency-Key` (1 to 200 characters): without one the answer is
-  428 with the type `https://scadbuddy.dev/problems/crud/idempotency-key-required`, and
-  nothing starts. Go checks the body before the start as the activity's models do (R7): a
+- Copy, edit and restore need an `Idempotency-Key` (1 to 200 characters): without one the
+  answer is 428 with the type `https://scadbuddy.dev/problems/crud/idempotency-key-required`,
+  and nothing starts. Go checks the body before the start as the activity's models do (R7): a
   refused key is 422 `key_refused` with the extension `key`, any other fault 422
   `invalid_input`. The activity checks it again.
+- A restore's body is `{version, expected_version, message?}`, each version a JSON integer
+  above 0. Copy, edit and restore take an optional `message` (`writes.go` `withMessage`, as
+  `preset_writes.py` `CommitMessage` checks it): a string of 1 to 2000 characters whose first
+  line, up to the first `\n` and less one `\r`, is not blank as Python's `str.strip` sees it
+  (`pythonSpace`) and is at most 200 characters. Characters are code points. A missing or
+  null message is left out of the activity's input.
 - An activity failure's `type` is the problem's `code`, with its status (409 for
   `not_manual`, `version_moved`, `document_missing`, `mirror_off`, `not_configured`,
-  `instance_changed` and `not_mirrored`; 404 `preset_not_found`; 422 `key_refused`,
+  `instance_changed` and `not_mirrored`; 404 `preset_not_found` and `version_not_found`; 422 `key_refused`,
   `invalid_input` and `idempotency_key_reused`). `version_moved` carries `current_version`.
   A timeout, or a start that Temporal refuses, is 503 `preset_write_pending`. Any other type
   is a 500 with no message.
-- Copy answers 201 and the new preset's detail; edit answers `{changed, preset}`; a send again
-  answers `{outcome, preset}`, `preset` the row. Each is read after the activity's answer.
+- Copy answers 201 and the new preset's detail; edit and restore answer `{changed, preset}`;
+  a send again answers `{outcome, preset}`, `preset` the row. Each is read after the
+  activity's answer, so the new version's `commit` is in the detail's `versions`.
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` core still starts with the area, the reads serve, no
   worker runs, and each write answers 503 `writes_not_configured`.
 - The `library` worker is versioned (deployment `scadbuddy-library`). Core's workflow is not,
