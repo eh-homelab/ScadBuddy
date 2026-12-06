@@ -2,8 +2,10 @@
 changes the print dialog suggests for a spool, such as Silk PLA's slower outer wall.
 
 Read only: listing them reads nothing from Bambuddy, and a preview reads the print's
-process preset values (``Manage Library``) to show each change against the value it
-replaces. Applying one is the print request's ``filament_profiles``.
+process preset values to show each change against the value it replaces: on
+``slicer_backend`` ``native`` from the image's BBL profiles, with no Bambuddy call (#9978,
+as ``api/process_values.py``), else from Bambuddy (``Manage Library``). Applying one is
+the print request's ``filament_profiles``.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field, field_validator
 
 from scadbuddy.api.deps import SettingsStoreDep
-from scadbuddy.bambuddy.client import client_for
+from scadbuddy.bambuddy.client import maybe_client
 from scadbuddy.bambuddy.filament_profiles import (
     BUILTIN,
     FilamentProfile,
@@ -22,6 +24,8 @@ from scadbuddy.bambuddy.filament_profiles import (
 )
 from scadbuddy.bambuddy.resolver import PrintChoices, process_preset_for
 from scadbuddy.slicing.catalogue import catalogue_for
+from scadbuddy.slicing.component import SlicingDep
+from scadbuddy.slicing.values import values_for
 
 router = APIRouter(prefix="/print/filament-profiles", tags=["print"])
 
@@ -56,7 +60,7 @@ async def list_profiles() -> list[FilamentProfile]:
     summary="What each profile would change on this print",
 )
 async def preview_profiles(
-    body: ProfilePreviewRequest, store: SettingsStoreDep
+    body: ProfilePreviewRequest, store: SettingsStoreDep, slicing: SlicingDep
 ) -> list[ProfilePreview]:
     """Each profile's changes against the process preset these choices resolve to: the
     preset's value (a list for a per-extruder-variant option) and the profile's. A
@@ -65,12 +69,14 @@ async def preview_profiles(
     settings (a nozzle temperature) apply only on the native slicer (``filament_applied``,
     ``filament_reason``, #2799)."""
     settings = store.load()
-    async with client_for(settings) as client:
-        process = process_preset_for(body.choices, await catalogue_for(client, native=None))
+    native = slicing.profiles if settings.slicer_backend == "native" else None
+    async with maybe_client(settings, native=native is not None) as client:
+        process = process_preset_for(body.choices, await catalogue_for(client, native=native))
         ids = body.profiles if body.profiles is not None else list(BUILTIN)
         return await previews(
             client,
             process,
             [BUILTIN[i] for i in ids],
+            read=values_for(client, native=native),
             native_slicer=settings.slicer_backend == "native",
         )

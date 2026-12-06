@@ -106,7 +106,7 @@ the file with its plate's entry alone (`only_plate`).
   `AnalyzerPanel.tsx:310`.
 - Routes: `backend/scadbuddy/api/printing.py:269` (`/print`: run `:1002`, check `:1435`,
   preview slice `:1484`, choices `:1719`), `backend/scadbuddy/api/process_values.py:29`,
-  `backend/scadbuddy/api/filament_profiles.py:26`, `backend/scadbuddy/api/analyzers.py:103`.
+  `backend/scadbuddy/api/filament_profiles.py` `router`, `backend/scadbuddy/api/analyzers.py:103`.
 - Planning: `backend/scadbuddy/bambuddy/print_run.py` (`PrintRunRequest.overrides` `:493`,
   `plan_run` `:3646`, overrides merged `:3926-3938`).
 - Slicing: `backend/scadbuddy/workflows/slicing.py:182`,
