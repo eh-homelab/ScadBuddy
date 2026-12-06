@@ -10,10 +10,11 @@ the trailers ``ScadBuddy-Preset: sb-<id>`` and ``ScadBuddy-Preset-Version: <n>``
 is the version's ``made_at``.
 
 Git is written after a write's transaction commits, never inside it. :func:`commit_pending`
-commits every version row whose ``commit`` is NULL, oldest first, and stores each sha on
-its row. A version whose commit landed but whose row was not updated (a crash between
-the two) is found by its trailers and recorded, never committed again; the lookup and the
-commits share the write lock, so runs on two replicas at once commit each version once.
+commits every version row whose ``commit`` is NULL, oldest first and each preset's in
+version order, and stores each sha on its row. A version whose commit landed but whose
+row was not updated (a crash between the two) is found by its trailers and recorded,
+never committed again; the lookup and the commits share the write lock, so runs on two
+replicas at once commit each version once.
 """
 
 from __future__ import annotations
@@ -35,15 +36,14 @@ from psycopg_pool import ConnectionPool
 from scadbuddy.core.authorship import MAX_PRINCIPAL, PRINCIPAL_TRAILER, authored_as
 from scadbuddy.core.credentials import strip_credentials
 from scadbuddy.core.gitrepo import (
-    _FIELD,
-    _RECORD,
     DEFAULT_TIMEOUT,
     GIT,
     LOCK_NAME,
+    MAX_SUBJECT,
     GitError,
     GitRepo,
     RepoCoordinator,
-    _is_control,
+    is_control,
 )
 from scadbuddy.orders.attachments import read_blob
 from scadbuddy.slicing.own_presets import sb_ref
@@ -60,6 +60,9 @@ BLOB_READS: Final = 8
 #: A ``made_by`` that is one printable token, as `core/authorship.py` checks a principal.
 _PRINCIPAL = re.compile(rf"[\x21-\x7e]{{1,{MAX_PRINCIPAL}}}")
 _GITIGNORE = f"# Written by ScadBuddy.\n{LOCK_NAME}\n"
+#: The record and field separators `_FORMAT` writes (git's `%x1e`, `%x1f`).
+_RECORD = "\x1e"
+_FIELD = "\x1f"
 _TRAILERS = (PRESET_TRAILER, PRESET_VERSION_TRAILER, PRINCIPAL_TRAILER)
 _FORMAT = "--format=format:%x1e%H%x1f%aI%x1f%s" + "".join(
     f"%x1f%(trailers:key={key},valueonly,separator=%x2c)" for key in _TRAILERS
@@ -73,19 +76,34 @@ def preset_path(preset_id: int) -> str:
 
 def file_text(document: bytes) -> str:
     """A stored document as the repository keeps it: without credential keys, sorted,
-    indented by two, one newline at the end."""
-    stripped = strip_credentials(json.loads(document))
+    indented by two, one newline at the end. ``ValueError`` for bytes that are not a JSON
+    object."""
+    found = json.loads(document)
+    if not isinstance(found, dict):
+        raise ValueError("the document is not a JSON object")
+    stripped = strip_credentials(found)
     return json.dumps(stripped, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
 def default_message(preset_id: int, version: int, name: str, message: str | None) -> str:
     """A version's commit message: the writer's own, else what the write did, the name
-    quoted as JSON with its control characters made spaces, so it stays one line."""
+    quoted as JSON (`_quoted`), so it stays one subject line."""
     if message is not None and message.strip():
         return message
-    flat = "".join(" " if _is_control(character) else character for character in name)
-    verb = "Create" if version == 1 else "Edit"
-    return f"{verb} {sb_ref(preset_id)} {json.dumps(flat, ensure_ascii=False)}"
+    prefix = f"{'Create' if version == 1 else 'Edit'} {sb_ref(preset_id)} "
+    return prefix + _quoted(name, MAX_SUBJECT - len(prefix))
+
+
+def _quoted(name: str, room: int) -> str:
+    """``name`` as JSON in at most ``room`` characters, on one line: control characters
+    and runs of blanks one space, as `subject_line` makes them. A name too long is cut
+    short with an ellipsis inside the quotes, so the commit subject keeps both quotes."""
+    flat = " ".join("".join(" " if is_control(c) else c for c in name).split())
+    quoted = json.dumps(flat, ensure_ascii=False)
+    while len(quoted) > room and flat:
+        flat = flat[:-1].rstrip()
+        quoted = json.dumps(flat + "…", ensure_ascii=False)
+    return quoted
 
 
 @dataclass(frozen=True)
@@ -217,14 +235,22 @@ class PresetHistory(GitRepo):
         return len(self._commits("--all", f"--grep={PRESET_VERSION_TRAILER}: "))
 
 
-def _pending_rows(pool: ConnectionPool[Conn], limit: int) -> list[DictRow]:
+def _pending_rows(pool: ConnectionPool[Conn], limit: int, skipped: list[int]) -> list[DictRow]:
+    """Up to ``limit`` version rows with no commit, of presets not in ``skipped``, oldest
+    first and each preset's in version order. A version is due at the newest ``made_at``
+    of its preset's pending versions up to it: ``made_at`` is the transaction's start and
+    the number is taken later, so v(n+1) can be older than v(n). So a limit never takes
+    a version without the ones before it."""
     with pool.connection() as conn:
         return conn.execute(
-            "SELECT v.preset_id, v.version, v.blob_key, v.made_by, v.made_at, v.message,"
-            " p.name FROM filament_preset_versions v"
-            " JOIN filament_presets p ON p.id = v.preset_id"
-            " WHERE v.commit IS NULL ORDER BY v.made_at, v.preset_id, v.version LIMIT %s",
-            (limit,),
+            "SELECT preset_id, version, blob_key, made_by, made_at, message, name FROM ("
+            " SELECT v.preset_id, v.version, v.blob_key, v.made_by, v.made_at, v.message,"
+            " p.name, max(v.made_at) OVER (PARTITION BY v.preset_id ORDER BY v.version"
+            " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS due"
+            " FROM filament_preset_versions v JOIN filament_presets p ON p.id = v.preset_id"
+            " WHERE v.commit IS NULL AND v.preset_id <> ALL(%s)"
+            ") pending ORDER BY due, preset_id, version LIMIT %s",
+            (skipped, limit),
         ).fetchall()
 
 
@@ -240,16 +266,9 @@ def _recorder(pool: ConnectionPool[Conn]) -> Callable[[PendingVersion, str], Non
     return record
 
 
-async def commit_pending(
-    history: PresetHistory, pool: ConnectionPool[Conn], blobs: BlobStore, *, limit: int = 500
-) -> int:
-    """Commit up to ``limit`` version rows that have no commit yet, oldest first, and
-    store each one's sha on its row; how many commits it made. A version whose commit
-    is already in the repository is recorded, not committed again. A version whose blob
-    the store does not hold is left for a later run, and logged."""
-    rows = await asyncio.to_thread(_pending_rows, pool, limit)
-    if not rows:
-        return 0
+async def _prepared(rows: list[DictRow], blobs: BlobStore) -> tuple[list[PendingVersion], set[int]]:
+    """The rows with their files, in order; and the presets left out from a version whose
+    document is missing or will not parse, with each later version of them."""
     bound = asyncio.Semaphore(BLOB_READS)
 
     async def read(key: str) -> bytes | None:
@@ -258,25 +277,54 @@ async def commit_pending(
 
     bodies = await asyncio.gather(*(read(row["blob_key"]) for row in rows))
     pending: list[PendingVersion] = []
+    bad: set[int] = set()
     for row, body in zip(rows, bodies, strict=True):
-        if body is None:
+        preset_id: int = row["preset_id"]
+        if preset_id in bad:
+            continue
+        try:
+            if body is None:
+                raise ValueError("the blob store holds no document")
+            text = file_text(body)
+        except ValueError as error:
             logger.warning(
-                "a filament preset version's document is missing; it is not committed",
-                extra={"preset_id": row["preset_id"], "version": row["version"]},
+                "a filament preset version's document cannot be committed; its preset waits",
+                extra={"preset_id": preset_id, "version": row["version"], "error": str(error)},
             )
+            bad.add(preset_id)
             continue
         pending.append(
             PendingVersion(
-                preset_id=row["preset_id"],
+                preset_id=preset_id,
                 version=row["version"],
                 made_at=row["made_at"],
                 made_by=row["made_by"],
-                message=default_message(
-                    row["preset_id"], row["version"], row["name"], row["message"]
-                ),
-                text=file_text(body),
+                message=default_message(preset_id, row["version"], row["name"], row["message"]),
+                text=text,
             )
         )
-    if not pending:
-        return 0
-    return await asyncio.to_thread(history.commit_versions, pending, _recorder(pool))
+    return pending, bad
+
+
+async def commit_pending(
+    history: PresetHistory, pool: ConnectionPool[Conn], blobs: BlobStore, *, limit: int = 500
+) -> int:
+    """Commit up to ``limit`` version rows that have no commit yet, oldest first and each
+    preset's in version order, and store each one's sha on its row; how many commits it
+    made. A version whose commit is already in the repository is recorded, not committed
+    again. A version whose document is missing or will not parse is logged and left with
+    its preset's later versions, and the rows are read again without that preset, so it
+    never holds back the others."""
+    skipped: set[int] = set()
+    made = 0
+    room = limit
+    while room > 0:
+        rows = await asyncio.to_thread(_pending_rows, pool, room, sorted(skipped))
+        pending, bad = await _prepared(rows, blobs)
+        if pending:
+            made += await asyncio.to_thread(history.commit_versions, pending, _recorder(pool))
+        if not bad or len(rows) < room:
+            break
+        skipped |= bad
+        room -= len(pending)
+    return made

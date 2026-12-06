@@ -1152,7 +1152,7 @@ def _parse_log(text: str) -> list[Revision]:
     return revisions
 
 
-def _is_control(character: str) -> bool:
+def is_control(character: str) -> bool:
     """C0, DEL and C1: none of them belongs in a one-line subject."""
     return character < " " or "\x7f" <= character <= "\x9f"
 
@@ -1166,7 +1166,7 @@ def body_text(body: str) -> str:
     dropped, as :func:`subject_line` drops them, and trailing blanks trimmed. Its
     paragraphs stay. Never parsed as trailers: they follow it in a paragraph of their
     own, and git reads only the last one."""
-    kept = "".join(c for c in body.replace("\r\n", "\n") if c == "\n" or not _is_control(c))
+    kept = "".join(c for c in body.replace("\r\n", "\n") if c == "\n" or not is_control(c))
     lines = [line.rstrip() for line in kept.split("\n")]
     return "\n".join(lines).strip("\n")[:MAX_BODY].strip()
 
@@ -1183,6 +1183,6 @@ def subject_line(message: str) -> str:
     one-line summary, and a commit message is not a place to smuggle bytes
     through. A blank result would make `git commit` fail, so it falls back.
     """
-    flattened = "".join(" " if _is_control(character) else character for character in message)
+    flattened = "".join(" " if is_control(character) else character for character in message)
     collapsed = " ".join(flattened.split())
     return collapsed[:MAX_SUBJECT] if collapsed else "(no message)"

@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from scadbuddy.core.gitrepo import MAX_SUBJECT, RepoHold
 from scadbuddy.filament.preset_history import (
     PRESET_TRAILER,
     PRESET_VERSION_TRAILER,
@@ -19,7 +22,7 @@ from scadbuddy.filament.preset_history import (
     preset_path,
 )
 from scadbuddy.filament.sb_presets import create_on, document_bytes, keep_document, version_on
-from scadbuddy.library.repo_lock import presets_coordinator
+from scadbuddy.library.repo_lock import PgRepoCoordinator, presets_coordinator
 from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import PgPool
 
@@ -190,21 +193,126 @@ async def test_a_version_number_is_matched_whole(
 
 
 async def test_two_runs_at_once_commit_each_version_once(
-    pg_pool: PgPool, pg_conninfo: str, blobs: LocalBlobStore, tmp_path: Path
+    pg_pool: PgPool,
+    pg_conninfo: str,
+    blobs: LocalBlobStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run A holds the write lock until run B, which read the same pending rows, waits
+    for it: B then finds A's commits and makes none."""
     root = tmp_path / "shared"
+    inside, waiting = threading.Event(), threading.Event()
     first = PresetHistory(root, timeout=10.0, coordinator=presets_coordinator(pg_conninfo))
-    second = PresetHistory(root, timeout=10.0, coordinator=presets_coordinator(pg_conninfo))
+    second = PresetHistory(
+        root, timeout=10.0, coordinator=_Announcing(presets_coordinator(pg_conninfo), waiting)
+    )
     first.ensure_repo()
     await _three(pg_pool, blobs)
+    overlapped: list[bool] = []
+    lookup = first._version_commits
 
-    made = await asyncio.gather(
-        commit_pending(first, pg_pool, blobs), commit_pending(second, pg_pool, blobs)
-    )
+    def held() -> dict[tuple[str, str], str]:
+        inside.set()
+        overlapped.append(waiting.wait(10))
+        return lookup()
 
-    assert sorted(made) == [0, 3]
+    monkeypatch.setattr(first, "_version_commits", held)
+
+    run_a = asyncio.create_task(commit_pending(first, pg_pool, blobs))
+    assert await asyncio.to_thread(inside.wait, 10)
+    made_b = await commit_pending(second, pg_pool, blobs)
+    made_a = await run_a
+
+    assert overlapped == [True]
+    assert (made_a, made_b) == (3, 0)
     assert first.commit_count() == 3
     assert all(row["commit"] for row in _versions(pg_pool))
+
+
+class _Announcing:
+    """A coordinator that says when a writer starts to wait for its lock."""
+
+    def __init__(self, inner: PgRepoCoordinator, waiting: threading.Event) -> None:
+        self._inner = inner
+        self._waiting = waiting
+
+    def hold(self, timeout: float) -> AbstractContextManager[RepoHold]:
+        self._waiting.set()
+        return self._inner.hold(timeout)
+
+
+async def test_a_version_made_earlier_than_the_one_before_it_is_committed_after_it(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    """Two edits at once: each one's ``made_at`` is its transaction's start, and its
+    number is taken later, so v2 can be older than v1. The history stays in version
+    order, and the file at HEAD is the newest version's."""
+    made = await _create(pg_pool, blobs, "Order", _doc("Order"), T0 + timedelta(minutes=5))
+    doc_v2 = _doc("Order", low="220")
+    await _edit(pg_pool, blobs, made, "Order", doc_v2, T0)
+
+    assert await commit_pending(history, pg_pool, blobs) == 2
+
+    log = history.log_for(preset_path(made))
+    assert [c.trailers[PRESET_VERSION_TRAILER] for c in log] == ["2", "1"]
+    assert json.loads(history.read_at("HEAD", preset_path(made))) == doc_v2
+
+
+async def test_a_limit_never_takes_a_version_without_the_one_before_it(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    made = await _create(pg_pool, blobs, "Order", _doc("Order"), T0 + timedelta(minutes=5))
+    await _edit(pg_pool, blobs, made, "Order", _doc("Order", low="220"), T0)
+
+    assert await commit_pending(history, pg_pool, blobs, limit=1) == 1
+
+    committed = [(r["version"], bool(r["commit"])) for r in _versions(pg_pool)]
+    assert committed == [(1, True), (2, False)]
+
+
+@pytest.mark.parametrize("fault", ["malformed", "missing"])
+async def test_a_bad_document_skips_its_preset_and_not_the_rest(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory, fault: str
+) -> None:
+    """A version whose document will not parse, or is gone, is not committed, nor are
+    its preset's later versions; the presets behind it are, even past the limit's share
+    the bad preset takes."""
+    bad = await _create(pg_pool, blobs, "Bad", _doc("Bad"), T0)
+    await _edit(pg_pool, blobs, bad, "Bad", _doc("Bad", low="211"), T0 + timedelta(minutes=1))
+    await _edit(pg_pool, blobs, bad, "Bad", _doc("Bad", low="212"), T0 + timedelta(minutes=2))
+    if fault == "malformed":
+        key, _ = await keep_document(blobs, b"{not json")
+    else:
+        key = "f" * 64
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_preset_versions SET blob_key = %s"
+            " WHERE preset_id = %s AND version = 1",
+            (key, bad),
+        )
+    good = await _create(pg_pool, blobs, "Good", _doc("Good"), T0 + timedelta(minutes=3))
+
+    assert await commit_pending(history, pg_pool, blobs, limit=2) == 1
+
+    rows = {(r["preset_id"], r["version"]): r["commit"] for r in _versions(pg_pool)}
+    assert rows[(good, 1)]
+    assert [rows[(bad, v)] for v in (1, 2, 3)] == [None, None, None]
+    assert history.log_for(preset_path(bad)) == []
+
+
+async def test_a_long_name_keeps_its_closing_quote(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    made = await _create(pg_pool, blobs, 'Long "x" ' + "é" * 190, _doc("Long"), T0)
+
+    await commit_pending(history, pg_pool, blobs)
+
+    (only,) = history.log_for(preset_path(made))
+    assert len(only.subject) <= MAX_SUBJECT
+    assert only.subject.startswith(f'Create sb-{made} "Long \\"x\\" é')
+    assert only.subject.endswith('…"')
+    assert json.loads(only.subject.removeprefix(f"Create sb-{made} ")).endswith("…")
 
 
 async def test_the_default_message_is_one_line(

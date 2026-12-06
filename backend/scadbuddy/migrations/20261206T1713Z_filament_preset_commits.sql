@@ -4,9 +4,10 @@
 -- the writer's commit message, NULL for the default one.
 ALTER TABLE filament_preset_versions ADD COLUMN commit text, ADD COLUMN message text;
 
--- What `commit_pending` reads: the versions with no commit yet, oldest first.
+-- What `commit_pending` reads: the versions with no commit yet, each preset's in
+-- version order.
 CREATE INDEX filament_preset_versions_uncommitted ON filament_preset_versions
-    (made_at, preset_id, version) WHERE commit IS NULL;
+    (preset_id, version) WHERE commit IS NULL;
 
 -- The HEAD the last writer left the presets repository at, as `flows_repo_head` is for
 -- flows (#2503). Every API replica commits to the one repository on the NFS share; a

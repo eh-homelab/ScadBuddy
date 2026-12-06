@@ -1863,16 +1863,18 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   read. So a printer renamed in Bambuddy can show in a check up to 5 s late. Status, AMS,
   inventory, spool assignments and the download are always read. The run never uses it.
 - `backend/scadbuddy/core/gitrepo.py` — `GitRepo`, the hermetic git core (#2503) under
-  model history (`library/history.py` `ModelHistory`) and flow scripts
+  model history (`library/history.py` `ModelHistory`), flow scripts
   (`flows/repository.py` `FlowHistory`: `data/flows/<name>/flow.py`, one commit per
   version, each with an optional message and body; `<name>/flow.json` is the flow's
   display name and description, each change a commit of its own that no version or
   restore changes, except that restoring a deleted flow brings back the ones it had at
   the restored commit, in the version's own commit, `PATCH /workflows/names/{name}`, #3186; `flows/reconcile.py` indexes a commit whose row was never written;
-  `flows/history.py` is the Reset preview, not git). Both repositories are shared by
-  every replica over NFS, so each writer holds a Postgres lock that carries the last HEAD
-  (`library/repo_lock.py`: `models_repo_head`, and `flows_coordinator`'s `flows_repo_head`;
-  the filament presets' `data/presets`, #9989, takes `presets_coordinator`'s `presets_repo_head`).
+  `flows/history.py` is the Reset preview, not git) and filament presets
+  (`filament/preset_history.py` `PresetHistory`: `data/presets/filament/<id>.json`, one
+  commit per version, #9989). Each repository is shared by every replica over NFS, so each
+  writer holds a Postgres lock that carries the last HEAD (`library/repo_lock.py`:
+  `models_repo_head`, `flows_coordinator`'s `flows_repo_head`, and
+  `presets_coordinator`'s `presets_repo_head`).
   A models repository made from #7314 on keeps its meshes (`*/meshes/*.3mf`) in Git LFS:
   `ModelHistory` passes the filter on every call (required, so a mesh it cannot read is an
   error and never its pointer), writes `.gitattributes` only in a repository with no commit,
