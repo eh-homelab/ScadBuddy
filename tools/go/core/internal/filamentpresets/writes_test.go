@@ -131,7 +131,6 @@ func TestEditBodyAppliesR7(t *testing.T) {
 		{"a list of numbers", `"set":{"a":[1]}`, invalidInput, ""},
 		{"an unset that is no list", `"unset":"a"`, invalidInput, ""},
 		{"an empty name", `"name":"  "`, invalidInput, ""},
-		{"a name of Python spaces only", `"name":"\u001c\u001f"`, invalidInput, ""},
 		{"a long name", `"name":"` + strings.Repeat("é", 201) + `"`, invalidInput, ""},
 	} {
 		body := `{"expected_version":1`

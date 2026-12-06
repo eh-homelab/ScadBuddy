@@ -349,8 +349,8 @@ func keyedID(op, caller, key string, id int64, input jsonv.Object) string {
 }
 
 // nameOf is the body's name as preset_writes.py PresetName checks it: a string of 1 to
-// maxName characters once stripped of what Python's str.strip strips (pythonSpace). It gives
-// the string as sent; the activity strips it.
+// maxName characters once stripped. Pydantic's strip_whitespace trims Unicode White_Space,
+// as strings.TrimSpace does. It gives the string as sent; the activity strips it.
 func nameOf(body jsonv.Object, required bool) (any, *refusal) {
 	v, ok := body.Get("name")
 	if !ok || v == nil {
@@ -363,7 +363,7 @@ func nameOf(body jsonv.Object, required bool) (any, *refusal) {
 	if !isText {
 		return nil, &refusal{code: invalidInput, detail: "name: not a string"}
 	}
-	if n := utf8.RuneCountInString(strings.TrimFunc(s, pythonSpace)); n < 1 || n > maxName {
+	if n := utf8.RuneCountInString(strings.TrimSpace(s)); n < 1 || n > maxName {
 		return nil, &refusal{code: invalidInput, detail: fmt.Sprintf("name: 1 to %d characters", maxName)}
 	}
 	return s, nil

@@ -492,11 +492,11 @@ async def test_the_sweep_commits_what_is_pending(
     assert maintained == [3]
 
 
-async def test_a_batch_takes_the_write_lock_once_per_chunk(
+async def test_a_batch_holds_the_write_lock_one_chunk_at_a_time(
     pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`commit_versions` holds the write lock for one `COMMIT_CHUNK` at a time, so a
-    write's own commit waits for one chunk, never the whole batch."""
+    """`commit_versions` takes the write lock once per `COMMIT_CHUNK`, so one hold lasts
+    for one chunk, never the whole batch."""
     monkeypatch.setattr(preset_history, "COMMIT_CHUNK", 2)
     for n in range(5):
         await _create(pg_pool, blobs, f"P{n}", _doc(f"P{n}"), T0 + timedelta(minutes=n))

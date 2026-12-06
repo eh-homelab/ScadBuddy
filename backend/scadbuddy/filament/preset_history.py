@@ -70,7 +70,9 @@ PRESET_VERSION_TRAILER: Final = "ScadBuddy-Preset-Version"
 #: How many version documents :func:`commit_pending` reads from the blob store at once.
 BLOB_READS: Final = 8
 #: How many versions :meth:`PresetHistory.commit_versions` commits under one hold of the
-#: write lock, so a long batch lets a write's own commit in between its chunks.
+#: write lock: a chunk bounds how long one hold lasts. A write that finds the repository busy
+#: waits up to `WRITE_COMMIT_TIMEOUT`, then answers `commit: None` and leaves its commit to
+#: the sweep.
 COMMIT_CHUNK: Final = 25
 #: A ``made_by`` that is one printable token, as `core/authorship.py` checks a principal.
 _PRINCIPAL = re.compile(rf"[\x21-\x7e]{{1,{MAX_PRINCIPAL}}}")
@@ -196,9 +198,11 @@ class PresetHistory(GitRepo):
     ) -> int:
         """Each of ``versions``, in order, as one commit, unless a commit with its two
         trailers is there already; then ``record(version, sha)``. It takes the write lock
-        once per `COMMIT_CHUNK` versions and looks up that chunk's presets' commits under
-        it, so a run on another replica waits and then finds these commits, and a write's
-        own commit waits for one chunk at most. How many commits it made. The request's
+        once per `COMMIT_CHUNK` versions, which bounds how long one hold lasts, and looks up
+        that chunk's presets' commits under it, so a run on another replica waits and then
+        finds these commits. A write that finds the repository busy waits up to
+        `WRITE_COMMIT_TIMEOUT`, then answers `commit: None` and leaves its commit to the
+        sweep. How many commits it made. The request's
         agent author is not taken: the row's ``made_by`` names who made the version."""
         made = 0
         with authored_as(None):
