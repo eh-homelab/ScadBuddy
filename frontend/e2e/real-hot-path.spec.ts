@@ -97,9 +97,7 @@ test.describe('native hot path (real stack)', () => {
       await expect(first.getByRole('radio', { name: /Neon City/i })).toBeChecked()
       await expect(first).toContainText('into the printer before this prints')
       await first.getByTestId('change-slot-1').click()
-      // The radio covers the whole tile, but the tile's spool links sit over its centre
-      // (`FilamentPicker.tsx` `SpoolTile`), so the click goes to a corner.
-      await first.getByRole('radio', { name: new RegExp(WHITE.label, 'i') }).click({ position: { x: 6, y: 6 } })
+      await first.getByRole('radio', { name: new RegExp(WHITE.label, 'i') }).click()
     }
     // With no shelf spool of slot 1's colour (`unset`), the suggestion takes a free loaded
     // tray, the white, rather than leaving the slot empty (#6885), and only after every
