@@ -11,8 +11,9 @@ import { randomUUID } from 'node:crypto'
  * The plate is the Name Keychain's two-colour output, sliced as the print dialog asks for
  * it: the test reads the dialog's own background-slice body and sends it again with process
  * overrides that put the tower where it wants (`wipe_tower_x`/`wipe_tower_y`, as the
- * dialog's "Move the prime tower" does) and fix the brim at `PRIME_TOWER_BRIM` (3 mm,
- * `prime_tower_brim_width`; the keychain is too short for the auto brim to reach it).
+ * dialog's "Move the prime tower" does), fix the brim at `PRIME_TOWER_BRIM` (3 mm,
+ * `prime_tower_brim_width`; the keychain is too short for the auto brim to reach it) and
+ * turn "No sparse layers" off (`wipe_tower_no_sparse_layers`).
  * It slices once with the brim 0.5 mm right of x 25 (the right nozzle's reach), and once
  * with it 0.5 mm left of x 325 (the left nozzle's reach), so whichever nozzle prints the
  * brim prints it 0.5 mm from its own reach edge in one of the two. The second tower's place
@@ -121,6 +122,10 @@ test.describe('prime tower brim at the H2C reach edge (real stack)', () => {
         process_overrides: {
           ...(body.process_overrides as Record<string, unknown> | undefined),
           prime_tower_brim_width: String(BRIM),
+          // The keychain's `print_settings` turn "No sparse layers" on, whose keep-out
+          // (about 96 mm from the objects) refuses a tower this near them for another
+          // reason than the reach.
+          wipe_tower_no_sparse_layers: '0',
           wipe_tower_x: [towerX.toFixed(3)],
           wipe_tower_y: [String(TOWER_Y)],
         },
