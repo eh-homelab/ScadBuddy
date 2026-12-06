@@ -652,11 +652,12 @@ opens every one and seals it again byte for byte).
     current version, and a pull whose base moved is `base_moved`, answered with `current_base_version`)
     in `tools/filament.ts`. They call Go core's routes under `/api/v1/filament/presets`
     (`tools/go/core/internal/filamentpresets`), which Python does not serve, so each has
-    `routes: []`. Each write but the mirror takes an optional commit `message`, checked as core checks
-    it (`presetMessage`), and sends an `Idempotency-Key`
+    `routes: []`. The writes other than the mirror take an optional commit `message`, checked as core checks
+    it (`presetMessage`), and send an `Idempotency-Key`
     (`idempotencyKey(ctx)`, so a repeat of one call gets the first answer; core answers 428 with none);
-    `filament_preset_mirror` needs none. Each is outward, so a person approves it first, and each
-    writes Bambuddy as well through the mirror while the setting `filament_preset_mirror` is on.
+    `filament_preset_mirror` needs none. They are outward (`test/filament.test.ts` checks the tier in
+    classic and durable modes), so a person approves them first, and they write Bambuddy as well
+    through the mirror while the setting `filament_preset_mirror` is on.
     A pull's `take_base` names the conflicts that take the base's value; `filament_preset_get` and
     `filament_preset_diff` give the history (no history tool, plan ruling 16). The fork writes answer
     with `ui_path` on the preset, its `base` and its `forks` (`filamentLinks.ts` `NESTED`).
@@ -666,8 +667,9 @@ opens every one and seals it again byte for byte).
     422 `key_refused`, `key_inherited` and `not_a_conflict` (each with the `key`), `invalid_input` and
     `idempotency_key_reused`; 404 `preset_not_found`, `version_not_found` and `base_not_found`;
     503 `writes_not_configured` (core has no Temporal address) and `preset_write_pending` (the
-    write may still run: the descriptions say to read the presets before a repeat). Only a
-    `manual` preset can be updated, restored, pulled, detached or re-based; a fork's base may be of any source. A 404 with no `code` means core does not serve the area yet. `presetOk` then
+    write may still run: the descriptions say to read the presets before a repeat). Core refuses
+    an update, restore, pull, detach or re-base of a preset that is not `manual`; a fork's base may be of any
+    source. A 404 with no `code` means core does not serve the area yet. `presetOk` then
     throws a `ToolError` that names the area `filament-presets`. Tests: `test/filament.test.ts`
     and the wire fixture `test-fixtures/filament/preset-wire.json`.
   - The inventory (#7067, `docs/features/inventory.md`): `tools/inventory.ts`, the `inventory_*` tools

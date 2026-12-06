@@ -18,7 +18,9 @@ import { toolActivities, toolCallActivities } from '../src/temporal/toolActiviti
 import { toolCallActivity } from '../src/temporal/toolCall.js'
 import { withUiPaths } from '../src/tools/filamentLinks.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
-import { runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
+import { MockActivityEnvironment } from '@temporalio/testing'
+import { TOOL_TIER_ACTIVITY } from '../src/temporal/toolTier.js'
+import { effectiveTool, runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
 
 // #6261: the filament catalogs (backend/scadbuddy/api/filament.py).
@@ -2871,6 +2873,19 @@ describe('filament preset fork tools (#9990)', () => {
     expect(tool(name).routes).toEqual([])
   })
 
+  it.each(NAMES)('%s answers the outward tier in classic mode and from the durable tool_tier activity', async (name) => {
+    const svc = services()
+    expect((await effectiveTool(tool(name), svc)).risk).toBe('outward')
+    const activities = toolActivities(ALL_TOOLS, { services: svc, sessions: { ownerOf: async () => undefined } })
+    const env = new MockActivityEnvironment({
+      activityId: 'tier-1',
+      workflowExecution: { workflowId: 'session-0b6c1e4e-7d3a-4f5e-9a51-3f1c2d4e5f60', runId: 'run-1' },
+      activityType: TOOL_TIER_ACTIVITY,
+      taskQueue: 'agent-tools',
+    })
+    expect(await env.run(activities[TOOL_TIER_ACTIVITY]!, { tool: name })).toEqual({ tier: 'outward', disabled: false })
+  })
+
   it.each([
     ['filament_preset_fork', { preset_id: 7, name: 'Red' }, '7/fork', { name: 'Red' }, 201],
     [
@@ -2973,7 +2988,7 @@ describe('filament preset fork tools (#9990)', () => {
     )
     const pull = tool('filament_preset_pull')
     expect(pull.summarize({ preset_id: 12, expected_version: 2, base_version: 3 })).toBe(
-      "Pull base version 3 into sb-12 (from version 2), taking the base's value for no key",
+      "Pull base version 3 into sb-12 (from version 2), keeping the fork's value for every conflict",
     )
     expect(pull.summarize({ preset_id: 12, expected_version: 2, base_version: 3, take_base: ['a'] })).toBe(
       "Pull base version 3 into sb-12 (from version 2), taking the base's value for 1 key",

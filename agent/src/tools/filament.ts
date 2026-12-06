@@ -122,9 +122,10 @@ const presetMessage = z
       'the rest its body; 2000 characters in all, with no NUL',
   )
 
+const MESSAGE_RULE = '(1 to 2000 characters with no NUL; its first line, the subject, not blank and at most 200 characters)'
+
 const MESSAGE_TEXT =
-  '`message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its first line, the ' +
-  'subject, not blank and at most 200 characters); without one the commit says what the write did.'
+  `\`message\` is the commit message of the version it makes ${MESSAGE_RULE}; without one the commit says what the write did.`
 
 /** How much of a message's subject a write's summary shows. */
 const SUMMARY_SUBJECT_MAX = 80
@@ -2884,8 +2885,7 @@ const tools: Tool[] = [
       'first with filament_preset_copy. `version` is the version to restore, from the `versions` that ' +
       'filament_preset_get lists. `expected_version` is the `version` you read; a newer one is refused 409 ' +
       '`version_moved` with `current_version`, and nothing is written. ' +
-      '`message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its first line, the ' +
-      'subject, not blank and at most 200 characters); without one it is `Restore sb-<id> to version <n>`. The answer is `changed` (false when the preset already holds that document, so no version is made) and ' +
+      '`message` is the commit message of the version it makes ' + MESSAGE_RULE + '; without one it is `Restore sb-<id> to version <n>`. The answer is `changed` (false when the preset already holds that document, so no version is made) and ' +
       'the `preset`. While the setting `filament_preset_mirror` is on, it also writes the new version to ' +
       'Bambuddy through the mirror; filament_preset_mirror sends it again. A repeat of the same call gets the ' +
       'first answer. Problems, each with a `code`: 409 `not_manual` (the preset is not manual: copy it first), ' +
@@ -2930,8 +2930,7 @@ const tools: Tool[] = [
       'filament_preset_pull. It answers the fork at version 1 as filament_preset_get does. While the setting ' +
       '`filament_preset_mirror` is on, it also writes the fork to Bambuddy through the mirror; ' +
       'filament_preset_mirror sends it again. ' +
-      '`message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its first ' +
-      'line, the subject, not blank and at most 200 characters); without one it is ' +
+      '`message` is the commit message of the version it makes ' + MESSAGE_RULE + '; without one it is ' +
       '`Fork sb-<id> from sb-<base> version <n>`. A repeat of the same call gets the first answer. Problems, ' +
       'each with a `code`: 404 `preset_not_found` (no such base), 409 `depth_exceeded` (the base is at the ' +
       "end of the longest chain of forks allowed), 409 `document_missing` (the store lost the base's " +
@@ -2967,8 +2966,7 @@ const tools: Tool[] = [
       "is in `take_base` (at most 500 keys, each one of the fork's `conflicts`): the fork then takes the " +
       "base's value and no longer sets that key itself. Leave `take_base` out to keep every value of the fork. " +
       "Name a key in `take_base` only when the user chose the base's value for it. " +
-      '`message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its first ' +
-      'line, the subject, not blank and at most 200 characters); without one the commit names the base ' +
+      '`message` is the commit message of the version it makes ' + MESSAGE_RULE + '; without one the commit names the base ' +
       "version and how many conflicts kept the fork's value. The answer is `changed` (false when the pin is " +
       'already at `base_version`, so no version is made) and the `preset`. While the setting ' +
       '`filament_preset_mirror` is on, it also writes the new version to Bambuddy through the mirror; ' +
@@ -2993,10 +2991,10 @@ const tools: Tool[] = [
     routes: [],
     summarize: ({ preset_id, expected_version, base_version, take_base, message }) => {
       const taken = take_base?.length ?? 0
-      const keys = taken === 0 ? 'no key' : taken === 1 ? '1 key' : `${taken} keys`
+      const took = taken === 0 ? "keeping the fork's value for every conflict" : `taking the base's value for ${taken === 1 ? '1 key' : `${taken} keys`}`
       return (
         `Pull base version ${base_version} into sb-${preset_id} (from version ${expected_version}), ` +
-        `taking the base's value for ${keys}${withMessage(message)}`
+        `${took}${withMessage(message)}`
       )
     },
     handler: async ({ preset_id, ...body }, ctx) =>
@@ -3018,8 +3016,7 @@ const tools: Tool[] = [
       'Detach a fork from its base (#9990): its next version keeps the same document, as a whole preset that ' +
       'follows no base and sets every key itself. Its own forks keep following it. `expected_version` is the ' +
       '`version` you read; a newer one is refused 409 `version_moved` with `current_version`, and nothing is ' +
-      'written. `message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its ' +
-      'first line, the subject, not blank and at most 200 characters); without one it is ' +
+      'written. `message` is the commit message of the version it makes ' + MESSAGE_RULE + '; without one it is ' +
       '`Detach sb-<id> from sb-<base>`. The answer is `changed` and the `preset`. While the setting ' +
       '`filament_preset_mirror` is on, it also writes the new version to Bambuddy through the mirror; ' +
       'filament_preset_mirror sends it again. A repeat of the same call gets the first answer. Problems, each ' +
