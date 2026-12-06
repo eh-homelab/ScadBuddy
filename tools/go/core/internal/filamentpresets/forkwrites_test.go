@@ -80,8 +80,9 @@ func TestPullPassesTakeBaseOnlyWhenSent(t *testing.T) {
 	}
 	e.send(person, http.MethodPost, path, "p2", `{"expected_version":2,"base_version":4}`)
 	e.send(person, http.MethodPost, path, "p3", `{"expected_version":2,"base_version":4,"take_base":null}`)
+	e.send(person, http.MethodPost, path, "p4", `{"expected_version":2,"base_version":4,"take_base":[]}`)
 	writes := e.starter.started()
-	if len(writes) != 3 {
+	if len(writes) != 4 {
 		t.Fatalf("%d writes", len(writes))
 	}
 	want := fmt.Sprintf(`{"preset_id":%d,"expected_version":2,"base_version":4,"take_base":["nozzle_temperature","fan_max_speed"],"message":"Pull","actor":"user:test#ann","idempotency_key":"p1"}`, id)
@@ -93,7 +94,7 @@ func TestPullPassesTakeBaseOnlyWhenSent(t *testing.T) {
 	if wid := "filament-preset-pull-" + hex.EncodeToString(sum[:]); w.WorkflowID != wid {
 		t.Errorf("workflow %s, want %s", w.WorkflowID, wid)
 	}
-	for i, key := range []string{"p2", "p3"} {
+	for i, key := range []string{"p2", "p3", "p4"} {
 		if want := fmt.Sprintf(`{"preset_id":%d,"expected_version":2,"base_version":4,"actor":"user:test#ann","idempotency_key":"%s"}`, id, key); jsonv.Dumps(writes[i+1].Input) != want {
 			t.Errorf("%s: %s", key, jsonv.Dumps(writes[i+1].Input))
 		}
@@ -255,8 +256,10 @@ func TestTheForkWritesMapTheirFailureTypes(t *testing.T) {
 		if detail, _ := problem.Text("detail"); status != c.status || code(problem) != c.failure.Type || detail != c.failure.Message {
 			t.Errorf("%s: %d %s", c.failure.Type, status, jsonv.Dumps(problem))
 		}
-		if p, ok := problems[c.failure.Type]; !ok || p.detail == "" || strings.Count(p.detail, ". ") > 0 || !strings.HasSuffix(p.detail, ".") {
-			t.Errorf("%s: its own detail %q is not one plain sentence", c.failure.Type, p.detail)
+	}
+	for _, c := range []string{notAFork, baseMoved, cycle, depthExceeded, sameBase, baseNotFound, keyInherited, notAConflict} {
+		if p, ok := problems[c]; !ok || p.detail == "" || strings.Count(p.detail, ". ") > 0 || !strings.HasSuffix(p.detail, ".") {
+			t.Errorf("%s: its own detail %q is not one plain sentence", c, p.detail)
 		}
 	}
 }

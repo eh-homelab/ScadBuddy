@@ -186,8 +186,8 @@ says of copy, edit and restore holds for them too.
   - fork `{name, message?}`: the activity gets `{preset_id, name, message?, actor,
     idempotency_key}`, `preset_id` the base.
   - pull `{expected_version, base_version, take_base?, message?}`: `take_base` is a list of
-    keys, each as an edit's key, at most 500, none named twice; a missing or null `take_base`
-    is left out of the activity's input.
+    keys, each as an edit's key, at most `maxEditKeys` (`MAX_EDIT_KEYS`), none named twice; a
+    missing, null or empty `take_base` is left out of the activity's input.
   - detach `{expected_version, message?}`.
   - rebase `{base_id, expected_version, message?}`.
 

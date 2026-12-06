@@ -253,8 +253,13 @@ func TestTheForkReadsHoldTheirBound(t *testing.T) {
 		g.put(nowKey, blob{body: packed(t, map[string]string{"file": now})})
 		rows = append(rows, Row{Behind: true, OwnKeys: []string{"name"}, pinKey: pinKey, baseKey: nowKey})
 	}
-	done := make(chan []Row)
+	// done holds the answer, and the cleanup closes release, so the goroutine ends on a
+	// failed test too.
+	done := make(chan []Row, 1)
 	go func() { done <- withForkState(context.Background(), g, rows) }()
+	var once sync.Once
+	release := func() { once.Do(func() { close(g.release) }) }
+	t.Cleanup(release)
 	for deadline := time.Now().Add(10 * time.Second); ; {
 		if open, _ := g.counts(); open == forkReads {
 			break
@@ -269,7 +274,7 @@ func TestTheForkReadsHoldTheirBound(t *testing.T) {
 	if _, most := g.counts(); most != forkReads {
 		t.Errorf("%d reads at once, want %d", most, forkReads)
 	}
-	close(g.release)
+	release()
 	for _, r := range <-done {
 		if changes, _ := json.Marshal(r.Changes); r.ChangesError != nil || string(changes) != `[{"key":"a","before":"1","after":"2"}]` {
 			t.Errorf("%v %s", r.ChangesError, changes)
