@@ -90,7 +90,7 @@ function seeded(): Seeded[] {
     source,
     version: 1,
     type_id: null,
-    printer_model: 'Bambu Lab H2C',
+    printer_model: 'H2C',
     nozzle_diameter: '0.4',
     filament_type: 'PLA',
     filament_colour: null,

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { T } from '../src/mocks/features/filament/seed'
 import { choose } from './select'
 
 test.describe('template presets', () => {
@@ -344,8 +345,24 @@ test.describe("a filament preset's forks (#9990)", () => {
     await expect(page.getByRole('region', { name: 'Document' }).getByRole('row', { name: /nozzle_temperature/ })).toContainText('210')
   })
 
-  test('forks a preset for two colours and binds each type to its fork', async ({ page }) => {
+  test("forks a preset for two colours, replaces each type's H2C 0.4 binding and keeps the rest", async ({ page }) => {
     await page.goto('/filament/presets/6')
+    await expect(page.getByRole('heading', { level: 1, name: 'Bambu PLA Matte @H2C 0.4' })).toBeVisible()
+    // Each type also has a binding for another nozzle or printer, which the run must keep.
+    const seeded = { printer_model: 'H2C', nozzle_diameter: '0.4', slicer_filament: 'GFA00', slicer_filament_name: 'Bambu PLA Basic @BBL H2C' }
+    const other = {
+      [T.JADE]: { printer_model: 'H2C', nozzle_diameter: '0.6', slicer_filament: 'GFA00', slicer_filament_name: 'Bambu PLA Basic @BBL H2C 0.6 nozzle' },
+      [T.PINK]: { printer_model: 'P1S', nozzle_diameter: '0.4', slicer_filament: 'GFA00', slicer_filament_name: 'Bambu PLA Basic @BBL P1S' },
+    }
+    const statuses = await page.evaluate(
+      async (rows) =>
+        Promise.all(
+          Object.entries(rows).map(async ([id, body]) => (await fetch(`/api/v1/filament/types/${id}/presets`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).status),
+        ),
+      { [T.JADE]: [seeded, other[T.JADE]], [T.PINK]: [seeded, other[T.PINK]] },
+    )
+    expect(statuses).toEqual([200, 200])
+
     await page.getByRole('button', { name: 'Fork for colours…' }).click()
     const dialog = page.getByRole('dialog', { name: 'Fork for colours' })
     const search = dialog.getByRole('searchbox', { name: 'Search types' })
@@ -356,14 +373,34 @@ test.describe("a filament preset's forks (#9990)", () => {
     await expect(dialog.getByRole('textbox', { name: 'Name of the Hot Pink fork' })).toHaveValue('Bambu PLA Matte @H2C 0.4 · Hot Pink')
 
     await dialog.getByRole('button', { name: 'Fork and bind' }).click()
-    await expect(dialog.getByRole('listitem', { name: /Jade White/ })).toContainText('Bound')
+    const jade = dialog.getByRole('listitem', { name: /Jade White/ })
+    await expect(jade).toContainText('Bound')
     await expect(dialog.getByRole('listitem', { name: /Hot Pink/ })).toContainText('Bound')
-    await dialog.getByRole('button', { name: 'Done' }).click()
+    const jadeFork = (await jade.getByRole('link').textContent())!
+    const done = dialog.getByRole('button', { name: 'Done' })
+    await expect(done).toBeFocused()
+    await done.click()
 
     await expect(dialog).toBeHidden()
     await expect(page.getByText(/^Made 2 forks\./)).toBeVisible()
     const forks = page.getByRole('region', { name: 'Forks' })
     await expect(forks.getByRole('link', { name: 'Bambu PLA Matte @H2C 0.4 · Jade White' })).toBeVisible()
     await expect(forks.getByRole('link', { name: 'Bambu PLA Matte @H2C 0.4 · Hot Pink' })).toBeVisible()
+
+    // Jade White's page: one H2C 0.4 row, the fork's, and its 0.6 row as it was.
+    await page.getByRole('link', { name: 'Type', exact: true }).click()
+    const presets = page.getByRole('table', { name: 'Slicer presets' })
+    const at04 = presets.getByRole('row', { name: 'Preset H2C 0.4', exact: true })
+    await expect(at04).toHaveCount(1)
+    await expect(at04.getByRole('textbox', { name: 'Slicer filament' })).toHaveValue(jadeFork)
+    const at06 = presets.getByRole('row', { name: 'Preset H2C 0.6', exact: true })
+    await expect(at06.getByRole('textbox', { name: 'Slicer filament' })).toHaveValue('GFA00')
+    await expect(presets.getByRole('row', { name: /^Preset / })).toHaveCount(2)
+
+    // Hot Pink's binding, read back: the fork's H2C 0.4 row and its P1S row.
+    const pink = await page.evaluate(async (id) => (await (await fetch(`/api/v1/filament/types/${id}`)).json()) as { presets: { printer_model: string; nozzle_diameter: string; slicer_filament: string }[] }, T.PINK)
+    expect(pink.presets.map((row) => `${row.printer_model} ${row.nozzle_diameter}`)).toEqual(['H2C 0.4', 'P1S 0.4'])
+    expect(pink.presets[0]!.slicer_filament).toMatch(/^sb-\d+$/)
+    expect(pink.presets[0]!.slicer_filament).not.toBe(jadeFork)
   })
 })

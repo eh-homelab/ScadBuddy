@@ -3,7 +3,8 @@ import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, presetsOff, writesOff } from '../../mocks/features/filament/presets'
 import { server } from '../../mocks/server'
-import { forkPreset } from '../../api/filamentPresets'
+import { detachPreset, forkPreset, getPreset, type PresetDetach } from '../../api/filamentPresets'
+import { T } from '../../mocks/features/filament/seed'
 import { choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { PresetPage } from './PresetPage'
@@ -904,6 +905,32 @@ describe('the preset page', () => {
       expect(screen.queryByRole('button', { name: 'Detach' })).not.toBeInTheDocument()
     })
 
+    it('keeps the detach open when a reload after a 503 shows it landed, and says so on the retry', async () => {
+      let calls = 0
+      server.use(
+        http.post(`/api/v1/filament/presets/${BEHIND_FORK}/detach`, async ({ request }) => {
+          calls += 1
+          // The second call is the detach that lands behind the 503: the mock runs it.
+          if (calls === 2) return undefined
+          if (calls === 1) {
+            await detachPreset(BEHIND_FORK, (await request.clone().json()) as PresetDetach, 'landed-behind-the-503')
+            return problem(503, 'preset_write_pending', 'not done yet')
+          }
+          return HttpResponse.json({ changed: true, preset: await getPreset(BEHIND_FORK) })
+        }),
+      )
+      const { user } = show(BEHIND_FORK)
+      await user.click(await screen.findByRole('button', { name: 'Detach' }))
+      const dialog = screen.getByRole('alertdialog', { name: `Detach from sb-${FORK_BASE}?` })
+      await user.click(within(dialog).getByRole('button', { name: 'Detach' }))
+      expect(await within(dialog).findByText(/The write has not finished yet/)).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText(/^Fork of/)).not.toBeInTheDocument())
+      expect(dialog).toBeInTheDocument()
+      await user.click(within(dialog).getByRole('button', { name: 'Detach' }))
+      expect(await screen.findByText(new RegExp(`^Detached from sb-${FORK_BASE} as v2\\.`))).toBeInTheDocument()
+      expect(calls).toBe(3)
+    })
+
     it('offers no detach on a preset that is not a fork', async () => {
       show(3)
       expect(await screen.findByRole('button', { name: 'Fork' })).toBeInTheDocument()
@@ -946,6 +973,27 @@ describe('the preset page', () => {
       show(3)
       expect(await screen.findByRole('button', { name: 'Fork' })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Fork for colours…' })).not.toBeInTheDocument()
+    })
+
+    it('is not offered on a preset with no nozzle', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ printer_model: 'H2C', nozzle_diameter: null }))))
+      show(3)
+      expect(await screen.findByRole('button', { name: 'Fork' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Fork for colours…' })).not.toBeInTheDocument()
+    })
+
+    it('says which types "Fork for colours" did not bind when it is closed', async () => {
+      server.use(http.put(`/api/v1/filament/types/${T.JADE}/presets`, () => problem(422, 'invalid_input', 'the row is not valid')))
+      const { user } = show(FORK_BASE)
+      await user.click(await screen.findByRole('button', { name: 'Fork for colours…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Fork for colours' })
+      await user.type(within(dialog).getByRole('searchbox', { name: 'Search types' }), 'jade')
+      await user.click(await within(dialog).findByRole('checkbox', { name: /Jade White/ }))
+      await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
+      expect(await within(dialog).findByText(/the row is not valid/)).toBeInTheDocument()
+      await user.click(within(dialog.querySelector<HTMLElement>('[data-slot="dialog-footer"]')!).getByRole('button', { name: 'Close' }))
+      const notice = await screen.findByText('Made 1 fork. This type is not bound to a fork: Jade White.')
+      expect(notice).toHaveFocus()
     })
 
     it('shows no forks section on a preset with no forks', async () => {

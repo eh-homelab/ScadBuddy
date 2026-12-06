@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
-import { ForkForColoursDialog } from './ForkForColoursDialog'
+import { ForkForColoursDialog, type ColoursOutcome } from './ForkForColoursDialog'
 import { CopyForm, DetachDialog, EditForm, ForkForm, RebaseForm, RestoreDialog, Value, type RestoreTarget } from './PresetForms'
 import { PullDialog } from './PullDialog'
 import { count } from './plural'
@@ -465,6 +465,8 @@ function Actions({
   const [panel, setPanel] = useState<'copy' | 'edit' | 'fork' | null>(null)
   const [dialog, setDialog] = useState<'detach' | 'rebase' | 'colours' | null>(null)
   const closeDialog = () => setDialog(null)
+  // The base a detach leaves, kept from its opening: a reload after a 503 may show the preset detached.
+  const detachFrom = useRef('')
   const [notice, setNotice] = useState<Notice | null>(null)
   const [sending, setSending] = useState(false)
   // A restore closes its confirm, whose opener may be gone with the old version list: the
@@ -515,6 +517,14 @@ function Actions({
     reload()
   }
 
+  /** What "Fork for colours" made and which types it did not bind; nothing when it did neither. */
+  const coloursNotice = ({ forks, unbound }: ColoursOutcome): string | null => {
+    if (forks.length === 0 && unbound.length === 0) return null
+    const made = `Made ${count(forks.length, 'fork')}.`
+    if (unbound.length === 0) return `${made} Each type slices with its own fork on the ${preset.printer_model} with the ${preset.nozzle_diameter} mm nozzle.`
+    return `${made} ${unbound.length === 1 ? 'This type is' : 'These types are'} not bound to a fork: ${unbound.join(', ')}.`
+  }
+
   const manual = preset.source === 'manual'
   const coloursOffered = preset.printer_model !== null && preset.nozzle_diameter !== null
   return (
@@ -543,7 +553,16 @@ function Actions({
           </Button>
         )}
         {manual && preset.base && (
-          <Button type="button" variant="outline" size="sm" disabled={off} onClick={() => setDialog('detach')}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={off}
+            onClick={() => {
+              detachFrom.current = preset.base?.ref ?? ''
+              setDialog('detach')
+            }}
+          >
             Detach
           </Button>
         )}
@@ -570,8 +589,8 @@ function Actions({
         />
       )}
       {panel === 'fork' && <ForkForm key="fork" preset={preset} onClose={() => setPanel(null)} onOff={writesOff} onMade={(fork) => navigate(filamentLinks.preset(fork.id))} />}
-      {dialog === 'detach' && preset.base && (
-        <DetachDialog preset={preset} onClose={closeDialog} onOff={writesOff} onPending={reload} onMoved={confirmMoved} onDone={(done) => landed(done, `Detached from ${preset.base?.ref}`)} />
+      {dialog === 'detach' && (
+        <DetachDialog preset={preset} onClose={closeDialog} onOff={writesOff} onPending={reload} onMoved={confirmMoved} onDone={(done) => landed(done, `Detached from ${detachFrom.current}`)} />
       )}
       {dialog === 'rebase' && (
         <RebaseForm
@@ -586,13 +605,19 @@ function Actions({
       {dialog === 'colours' && (
         <ForkForColoursDialog
           preset={preset}
-          onClose={() => {
+          onOff={writesOff}
+          onClose={(outcome) => {
             closeDialog()
+            const text = coloursNotice(outcome)
+            if (text) {
+              setNotice({ text, tone: outcome.unbound.length > 0 ? 'warn' : 'ok' })
+              setFocusNotice((was) => was + 1)
+            }
             reload()
           }}
           onDone={(forks) => {
             closeDialog()
-            setNotice({ text: `Made ${count(forks.length, 'fork')}. Each type slices with its own fork on the ${preset.printer_model} with the ${preset.nozzle_diameter} mm nozzle.`, tone: 'ok' })
+            setNotice({ text: coloursNotice({ forks, unbound: [] })!, tone: 'ok' })
             setFocusNotice((was) => was + 1)
             reload()
           }}

@@ -328,7 +328,10 @@ type's own `Idempotency-Key`, reads the type, and writes its bindings back with 
 the preset's printer model and nozzle set to the fork (added when the type has none) and every
 other row as it was. Each type shows "Forked", "Bound" or its failure. "Try again" runs again
 only the types not bound, with the same keys and names, so a type that has its fork is not
-forked twice.
+forked twice. A type refused with a 4xx other than 408 or 429 is not tried again, because the
+same request gets the same refusal. The person closes the dialog, and the page then says how
+many forks it made and which types are not bound. A 503 `writes_not_configured` closes the
+dialog and says that writes are not on.
 
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,

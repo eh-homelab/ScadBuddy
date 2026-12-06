@@ -20,17 +20,32 @@ const colourOf = (type: Pick<SpoolType, 'colour_name' | 'number'>) => type.colou
 /** A fork's default name: the preset's name and the type's colour, cut to the server's limit. */
 const forkNameFor = (presetName: string, type: Pick<SpoolType, 'colour_name' | 'number'>) => cutName(`${presetName} · ${colourOf(type)}`)
 
-/** Where one type is: its fork made (`fork`), its binding written (`bound`), and the last step's failure. */
+/**
+ * Where one type is: its fork made (`fork`), its binding written (`bound`), and the last step's
+ * failure. A `final` failure is a refusal that the same request gets again, so "Try again" skips it.
+ */
 interface Progress {
   fork: PresetDetail | null
   bound: boolean
   running: boolean
   failure: string | null
+  final: boolean
 }
 
-const NOT_STARTED: Progress = { fork: null, bound: false, running: false, failure: null }
+const NOT_STARTED: Progress = { fork: null, bound: false, running: false, failure: null, final: false }
+
+/** A 4xx the server would send again for the same request; a timeout and a rate limit can pass. */
+const refused = (cause: unknown) => cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408 && cause.status !== 429
+
+const FINAL_HINT = 'Close this, then fork this colour again.'
 
 const typeFailure = (cause: unknown) => (cause instanceof ApiError ? cause.detail : 'The type could not be bound. Try again.')
+
+/** What a closed dialog made: the forks, and the colours of the picked types that are not bound. */
+export interface ColoursOutcome {
+  forks: PresetDetail[]
+  unbound: string[]
+}
 
 /**
  * The type's bindings with the one for `printer_model` and `nozzle_diameter` set to the fork;
@@ -48,7 +63,18 @@ function boundTo(rows: TypePresetInput[], fork: PresetDetail, printerModel: stri
  * and once a run starts the picks and names are fixed, so "Try again" sends the same fork again
  * (the server answers the first one) and skips each step that is done.
  */
-export function ForkForColoursDialog({ preset, onDone, onClose }: { preset: PresetDetail; onDone: (forks: PresetDetail[]) => void; onClose: () => void }) {
+export function ForkForColoursDialog({
+  preset,
+  onDone,
+  onClose,
+  onOff,
+}: {
+  preset: PresetDetail
+  onDone: (forks: PresetDetail[]) => void
+  onClose: (outcome: ColoursOutcome) => void
+  /** 503 `writes_not_configured`: the server has no writes, so no retry can help. */
+  onOff: () => void
+}) {
   const [opened] = useState(preset)
   const printerModel = opened.printer_model!
   const nozzle = opened.nozzle_diameter!
@@ -98,7 +124,15 @@ export function ForkForColoursDialog({ preset, onDone, onClose }: { preset: Pres
   const ready = picked.length > 0 && picked.every((type) => nameProblem(type.id) === null)
   const stateOf = (id: string) => progress[id] ?? NOT_STARTED
   const allBound = started && picked.every((type) => stateOf(type.id).bound)
-  const anyFailed = picked.some((type) => stateOf(type.id).failure !== null)
+  const canRetry = picked.some((type) => stateOf(type.id).failure !== null && !stateOf(type.id).final)
+  const doneRef = useRef<HTMLButtonElement>(null)
+  const retryRef = useRef<HTMLButtonElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  // The run disables the focused button, and its end swaps the footer: the focus goes to the next step.
+  useEffect(() => {
+    if (!started || running) return
+    ;(doneRef.current ?? retryRef.current ?? closeRef.current)?.focus()
+  }, [started, running])
 
   const run = async () => {
     setStarted(true)
@@ -111,14 +145,21 @@ export function ForkForColoursDialog({ preset, onDone, onClose }: { preset: Pres
     }
     for (const type of picked) {
       let fork = now[type.id]?.fork ?? null
-      if (now[type.id]?.bound) continue
+      if (now[type.id]?.bound || now[type.id]?.final) continue
       put(type.id, { running: true, failure: null })
       if (!fork) {
         try {
           fork = await forkPreset(opened.id, (names[type.id] ?? '').trim(), keyOf(type.id))
           put(type.id, { fork })
         } catch (cause) {
-          put(type.id, { running: false, failure: forkFailure(cause).text })
+          const failure = forkFailure(cause)
+          if (failure.off) {
+            setRunning(false)
+            onOff()
+            return
+          }
+          const final = !failure.pending && refused(cause)
+          put(type.id, { running: false, failure: final ? `${failure.text} ${FINAL_HINT}` : failure.text, final })
           continue
         }
       }
@@ -128,16 +169,18 @@ export function ForkForColoursDialog({ preset, onDone, onClose }: { preset: Pres
         await setTypePresets(type.id, boundTo(rows, fork, printerModel, nozzle))
         put(type.id, { running: false, bound: true })
       } catch (cause) {
-        put(type.id, { running: false, failure: typeFailure(cause) })
+        const final = refused(cause)
+        put(type.id, { running: false, failure: final ? `${typeFailure(cause)} ${FINAL_HINT}` : typeFailure(cause), final })
       }
     }
     setRunning(false)
   }
 
   const made = picked.map((type) => stateOf(type.id).fork).filter((fork): fork is PresetDetail => fork !== null)
+  const close = () => onClose({ forks: made, unbound: started ? picked.filter((type) => !stateOf(type.id).bound).map(colourOf) : [] })
 
   return (
-    <Dialog open onOpenChange={(open) => !open && !running && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !running && close()}>
       <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Fork for colours</DialogTitle>
@@ -232,16 +275,16 @@ export function ForkForColoursDialog({ preset, onDone, onClose }: { preset: Pres
 
         <DialogFooter>
           {allBound ? (
-            <Button type="button" onClick={() => onDone(made)}>
+            <Button ref={doneRef} type="button" onClick={() => onDone(made)}>
               Done
             </Button>
           ) : (
             <>
-              <Button type="button" variant="outline" disabled={running} onClick={onClose}>
+              <Button ref={closeRef} type="button" variant="outline" disabled={running} onClick={close}>
                 {started ? 'Close' : 'Cancel'}
               </Button>
-              {started && anyFailed && !running ? (
-                <Button type="button" onClick={run}>
+              {started && canRetry && !running ? (
+                <Button ref={retryRef} type="button" onClick={run}>
                   Try again
                 </Button>
               ) : (
@@ -257,17 +300,26 @@ export function ForkForColoursDialog({ preset, onDone, onClose }: { preset: Pres
   )
 }
 
-/** A type's step: nothing before the run, the step in progress, then `Forked` or `Bound` with the fork's link. */
+/**
+ * A type's step: nothing before the run, the step in progress, then `Forked` or `Bound` with the
+ * fork's link. The cell stays in place as a live region, so a screen reader hears each step.
+ */
 function Step({ state }: { state: Progress }) {
-  if (state.running) return <span className="col-span-2 text-[13px] text-muted-foreground sm:col-span-1">{state.fork ? 'Binding…' : 'Forking…'}</span>
-  if (!state.fork) return <span className="hidden sm:block" />
   return (
-    <span className="col-span-2 flex items-center gap-1.5 text-[13px] whitespace-nowrap sm:col-span-1">
-      {state.bound ? <CheckIcon aria-hidden className="size-3.5 text-primary" /> : <GitForkIcon aria-hidden className="size-3.5 text-muted-foreground" />}
-      <span className={cn(state.bound ? 'font-medium' : 'text-muted-foreground')}>{state.bound ? 'Bound' : 'Forked'}</span>
-      <Link to={filamentLinks.preset(state.fork.id)} className="font-mono text-[12px] text-muted-foreground underline-offset-4 hover:underline">
-        {state.fork.ref}
-      </Link>
+    <span role="status" className="col-span-2 flex items-center gap-1.5 text-[13px] whitespace-nowrap sm:col-span-1">
+      {state.running ? (
+        <span className="text-muted-foreground">{state.fork ? 'Binding…' : 'Forking…'}</span>
+      ) : (
+        state.fork && (
+          <>
+            {state.bound ? <CheckIcon aria-hidden className="size-3.5 text-primary" /> : <GitForkIcon aria-hidden className="size-3.5 text-muted-foreground" />}
+            <span className={cn(state.bound ? 'font-medium' : 'text-muted-foreground')}>{state.bound ? 'Bound' : 'Forked'}</span>
+            <Link to={filamentLinks.preset(state.fork.id)} className="font-mono text-[12px] text-muted-foreground underline-offset-4 hover:underline">
+              {state.fork.ref}
+            </Link>
+          </>
+        )
+      )}
     </span>
   )
 }

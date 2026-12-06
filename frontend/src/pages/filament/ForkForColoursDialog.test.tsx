@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
+import { getType, setTypePresets, type TypePresetInput } from '../../api/filament'
 import { getPreset, type PresetDetail } from '../../api/filamentPresets'
 import { FORK_BASE } from '../../mocks/features/filament/presets'
 import { T } from '../../mocks/features/filament/seed'
@@ -12,7 +13,26 @@ const problem = (status: number, code: string, detail: string) =>
   HttpResponse.json({ type: 'about:blank', title: detail, status, detail, code }, { status, headers: { 'Content-Type': 'application/problem+json' } })
 
 const BASE_NAME = 'Bambu PLA Matte @H2C 0.4'
-const H2C_JADE = { printer_model: 'H2C', nozzle_diameter: '0.4', slicer_filament: 'GFA00', slicer_filament_name: 'Bambu PLA Basic @BBL H2C' }
+/** The seed's binding of Jade White and Hot Pink for the base's printer and nozzle, which the fork replaces. */
+const H2C_04 = { printer_model: 'H2C', nozzle_diameter: '0.4', slicer_filament: 'GFA00', slicer_filament_name: 'Bambu PLA Basic @BBL H2C' }
+/** Each type's binding for another nozzle or printer, which the run must keep. */
+const OTHER: Record<string, TypePresetInput> = {
+  [T.JADE]: { printer_model: 'H2C', nozzle_diameter: '0.6', slicer_filament: 'GFA00', slicer_filament_name: 'Bambu PLA Basic @BBL H2C 0.6 nozzle' },
+  [T.PINK]: { printer_model: 'P1S', nozzle_diameter: '0.4', slicer_filament: 'GFA00', slicer_filament_name: 'Bambu PLA Basic @BBL P1S' },
+}
+
+/** Gives Jade White and Hot Pink their binding for another nozzle or printer, after the seed's H2C 0.4 one. */
+async function bindElsewhere() {
+  for (const typeId of [T.JADE, T.PINK]) await setTypePresets(typeId, [H2C_04, OTHER[typeId]!])
+}
+
+/** The binding a fork gets: the base's printer and nozzle, the fork's ref and name. */
+const forkRow = (row: HTMLElement, name: string) => ({
+  printer_model: 'H2C',
+  nozzle_diameter: '0.4',
+  slicer_filament: `sb-${within(row).getByRole('link').getAttribute('href')!.split('/').pop()}`,
+  slicer_filament_name: name,
+})
 
 /** Every fork and every type binding the dialog sends, in order; the mock answers unless an answer is given. */
 function watch(answers: { fork?: () => Response | undefined; bind?: (typeId: string) => Response | undefined } = {}) {
@@ -33,7 +53,7 @@ function watch(answers: { fork?: () => Response | undefined; bind?: (typeId: str
 
 async function open(preset?: PresetDetail) {
   const base = preset ?? (await getPreset(FORK_BASE))
-  const calls = { onDone: vi.fn(), onClose: vi.fn() }
+  const calls = { onDone: vi.fn(), onClose: vi.fn(), onOff: vi.fn() }
   const view = renderPage(<ForkForColoursDialog preset={base} {...calls} />)
   const dialog = await screen.findByRole('dialog', { name: 'Fork for colours' })
   return { ...view, ...calls, dialog }
@@ -80,7 +100,8 @@ describe('ForkForColoursDialog', () => {
     expect(asked).toEqual([''])
   })
 
-  it('forks once per type and binds each type to its fork', async () => {
+  it("forks once per type and replaces each type's binding for the printer and nozzle, keeping the rest", async () => {
+    await bindElsewhere()
     const { forks, binds } = watch()
     const { user, dialog, onDone } = await open()
     await pick(user, dialog, 'jade', /Jade White/)
@@ -91,36 +112,42 @@ describe('ForkForColoursDialog', () => {
 
     expect(forks.map((one) => one.body)).toEqual([{ name: `${BASE_NAME} · Jade White` }, { name: `${BASE_NAME} · Hot Pink` }])
     expect(new Set(forks.map((one) => one.key)).size).toBe(2)
-    const jadeFork = within(rowOf(dialog, 'Jade White')).getByRole('link')
-    const pinkFork = within(rowOf(dialog, 'Hot Pink')).getByRole('link')
-    const refOf = (link: HTMLElement) => `sb-${link.getAttribute('href')!.split('/').pop()}`
+    const jade = forkRow(rowOf(dialog, 'Jade White'), `${BASE_NAME} · Jade White`)
+    const pink = forkRow(rowOf(dialog, 'Hot Pink'), `${BASE_NAME} · Hot Pink`)
     expect(binds).toEqual([
-      {
-        typeId: T.JADE,
-        body: [H2C_JADE, { printer_model: 'Bambu Lab H2C', nozzle_diameter: '0.4', slicer_filament: refOf(jadeFork), slicer_filament_name: `${BASE_NAME} · Jade White` }],
-      },
-      {
-        typeId: T.PINK,
-        body: [H2C_JADE, { printer_model: 'Bambu Lab H2C', nozzle_diameter: '0.4', slicer_filament: refOf(pinkFork), slicer_filament_name: `${BASE_NAME} · Hot Pink` }],
-      },
+      { typeId: T.JADE, body: [jade, OTHER[T.JADE]] },
+      { typeId: T.PINK, body: [pink, OTHER[T.PINK]] },
     ])
-    await user.click(within(dialog).getByRole('button', { name: 'Done' }))
+    expect((await getType(T.JADE)).presets.map(({ type_id: _, ...row }) => row)).toEqual([jade, OTHER[T.JADE]])
+
+    const done = within(dialog).getByRole('button', { name: 'Done' })
+    expect(done).toHaveFocus()
+    await user.click(done)
     expect(onDone).toHaveBeenCalledTimes(1)
     expect(onDone.mock.calls[0]![0]).toHaveLength(2)
   })
 
-  it("replaces the type's binding for the preset's printer and nozzle", async () => {
+  it('adds a binding to a type with none for the printer and nozzle', async () => {
     const { binds } = watch()
-    const base = await getPreset(FORK_BASE)
-    const { user, dialog } = await open({ ...base, printer_model: 'H2C' })
-    await pick(user, dialog, 'jade', /Jade White/)
+    const { user, dialog } = await open()
+    await pick(user, dialog, 'BL-PLA-BASIC-BLACK', /BL-PLA-BASIC-BLACK/)
     await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
-    await waitFor(() => expect(within(rowOf(dialog, 'Jade White')).getByText('Bound')).toBeInTheDocument())
-    const ref = `sb-${within(rowOf(dialog, 'Jade White')).getByRole('link').getAttribute('href')!.split('/').pop()}`
-    expect(binds).toEqual([{ typeId: T.JADE, body: [{ printer_model: 'H2C', nozzle_diameter: '0.4', slicer_filament: ref, slicer_filament_name: `${BASE_NAME} · Jade White` }] }])
+    await waitFor(() => expect(within(rowOf(dialog, 'Black')).getByText('Bound')).toBeInTheDocument())
+    expect(binds).toEqual([{ typeId: T.BLACK, body: [forkRow(rowOf(dialog, 'Black'), `${BASE_NAME} · Black`)] }])
+  })
+
+  it('says each step in a live region', async () => {
+    watch()
+    const { user, dialog } = await open()
+    await pick(user, dialog, 'jade', /Jade White/)
+    const step = within(rowOf(dialog, 'Jade White')).getByRole('status')
+    expect(step).toBeEmptyDOMElement()
+    await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
+    await waitFor(() => expect(step).toHaveTextContent('Bound'))
   })
 
   it("retries only what failed, with the same keys, and keeps a type's other bindings", async () => {
+    await bindElsewhere()
     let pinkFailures = 1
     const { forks, binds } = watch({
       bind: (typeId) => {
@@ -138,11 +165,18 @@ describe('ForkForColoursDialog', () => {
     expect(within(rowOf(dialog, 'Jade White')).getByText('Bound')).toBeInTheDocument()
     expect(within(rowOf(dialog, 'Hot Pink')).getByRole('textbox')).toBeDisabled()
 
-    await user.click(within(dialog).getByRole('button', { name: 'Try again' }))
+    const retry = within(dialog).getByRole('button', { name: 'Try again' })
+    expect(retry).toHaveFocus()
+    await user.click(retry)
     await waitFor(() => expect(within(rowOf(dialog, 'Hot Pink')).getByText('Bound')).toBeInTheDocument())
     expect(forks).toHaveLength(2)
     expect(binds.map((one) => one.typeId)).toEqual([T.JADE, T.PINK, T.PINK])
-    for (const bind of binds) expect(bind.body).toContainEqual(H2C_JADE)
+    const fork: Record<string, ReturnType<typeof forkRow>> = {
+      [T.JADE]: forkRow(rowOf(dialog, 'Jade White'), `${BASE_NAME} · Jade White`),
+      [T.PINK]: forkRow(rowOf(dialog, 'Hot Pink'), `${BASE_NAME} · Hot Pink`),
+    }
+    for (const bind of binds) expect(bind.body).toEqual([fork[bind.typeId], OTHER[bind.typeId]])
+    expect((await getType(T.PINK)).presets.map(({ type_id: _, ...row }) => row)).toEqual([fork[T.PINK], OTHER[T.PINK]])
     expect(within(dialog).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
   })
 
@@ -163,5 +197,27 @@ describe('ForkForColoursDialog', () => {
     await waitFor(() => expect(within(rowOf(dialog, 'Jade White')).getByText('Bound')).toBeInTheDocument())
     expect(forks).toHaveLength(2)
     expect(forks[1]).toEqual(forks[0])
+  })
+
+  it('offers no retry of a refused name, and says what was made and not bound on close', async () => {
+    const { forks } = watch({ fork: () => (forks.length === 2 ? problem(422, 'invalid_input', 'the name is not allowed') : undefined) })
+    const { user, dialog, onClose } = await open()
+    await pick(user, dialog, 'jade', /Jade White/)
+    await pick(user, dialog, 'pink', /Hot Pink/)
+    await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
+    expect(await within(rowOf(dialog, 'Hot Pink')).findByRole('alert')).toHaveTextContent('The change is not valid: the name is not allowed. Close this, then fork this colour again.')
+    expect(within(dialog).queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    const close = within(dialog.querySelector<HTMLElement>('[data-slot="dialog-footer"]')!).getByRole('button', { name: 'Close' })
+    expect(close).toHaveFocus()
+    await user.click(close)
+    expect(onClose).toHaveBeenCalledWith({ forks: [expect.objectContaining({ name: `${BASE_NAME} · Jade White` })], unbound: ['Hot Pink'] })
+  })
+
+  it('hands a server with no writes to the page', async () => {
+    watch({ fork: () => problem(503, 'writes_not_configured', 'writes are off') })
+    const { user, dialog, onOff } = await open()
+    await pick(user, dialog, 'jade', /Jade White/)
+    await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
+    await waitFor(() => expect(onOff).toHaveBeenCalledTimes(1))
   })
 })

@@ -130,15 +130,46 @@ interface CopyBody {
   message: string | undefined
 }
 
-/** A manual copy of any preset, under a name the person gives, with an optional commit message. It opens the copy when it is made. */
-export function CopyForm({ preset, onMade, onClose, onOff }: { preset: PresetDetail; onMade: (copy: PresetDetail) => void; onClose: () => void; onOff: () => void }) {
+interface NewPresetProps {
+  preset: PresetDetail
+  onMade: (made: PresetDetail) => void
+  onClose: () => void
+  onOff: () => void
+}
+
+/**
+ * A form that makes a new preset from another with `send`: a name, which the server limits to
+ * `NAME_MAX` code points, and an optional commit message. One key for the opened form, and the
+ * body fixed after a 503, so a retry runs the write once.
+ */
+function NewPresetForm({
+  onMade,
+  onClose,
+  onOff,
+  label,
+  intro,
+  nameLabel,
+  defaultName,
+  submit: submitLabel,
+  send,
+  failureOf,
+}: Omit<NewPresetProps, 'preset'> & {
+  label: string
+  intro: string
+  nameLabel: string
+  defaultName: string
+  submit: string
+  send: (body: CopyBody, key: string) => Promise<PresetDetail>
+  failureOf: (cause: unknown) => WriteFailure
+}) {
   const key = useFormKey()
-  const [name, setName] = useState(`${preset.name} copy`)
+  const [name, setName] = useState(defaultName)
   const [message, setMessage] = useState('')
   const [frozen, setFrozen] = useFrozen<CopyBody>()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<WriteFailure | null>(null)
   const locked = busy || frozen !== null
+  const tooLong = charCount(name.trim()) > NAME_MAX
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -146,9 +177,9 @@ export function CopyForm({ preset, onMade, onClose, onOff }: { preset: PresetDet
     setBusy(true)
     setFailure(null)
     try {
-      onMade(await copyPreset(preset.id, body.name, key, body.message))
+      onMade(await send(body, key))
     } catch (cause) {
-      const next = writeFailure(cause)
+      const next = failureOf(cause)
       if (next.off) onOff()
       else {
         setFailure(next)
@@ -159,22 +190,43 @@ export function CopyForm({ preset, onMade, onClose, onOff }: { preset: PresetDet
   }
 
   return (
-    <form aria-label="Make a copy" onSubmit={submit} className="flex flex-col gap-2 rounded-md border p-3">
-      <p className="text-[13px] text-muted-foreground">The copy is a manual preset with the same settings. You can edit it.</p>
-      <Input aria-label="Name of the copy" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} disabled={locked} className="w-full sm:w-96" />
+    <form aria-label={label} onSubmit={submit} className="flex flex-col gap-2 rounded-md border p-3">
+      <p className="text-[13px] text-muted-foreground">{intro}</p>
+      <Input aria-label={nameLabel} placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} disabled={locked} aria-invalid={tooLong} className="w-full sm:w-96" />
+      {tooLong && (
+        <p role="alert" className="text-[13px] text-warn">
+          {`A name is at most ${NAME_MAX} characters.`}
+        </p>
+      )}
       <div className="w-full sm:w-[32rem]">
         <CommitMessageField value={message} onChange={setMessage} disabled={locked} />
       </div>
       {failure && <Failure failure={failure} />}
       <div className="flex items-center gap-2">
-        <Button type="submit" size="sm" disabled={busy || (frozen === null && (name.trim() === '' || messageProblem(message) !== null))}>
-          Create copy
+        <Button type="submit" size="sm" disabled={busy || (frozen === null && (name.trim() === '' || tooLong || messageProblem(message) !== null))}>
+          {submitLabel}
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={onClose}>
           Cancel
         </Button>
       </div>
     </form>
+  )
+}
+
+/** A manual copy of any preset, with the same settings. It opens the copy when it is made. */
+export function CopyForm({ preset, ...calls }: NewPresetProps) {
+  return (
+    <NewPresetForm
+      {...calls}
+      label="Make a copy"
+      intro="The copy is a manual preset with the same settings. You can edit it."
+      nameLabel="Name of the copy"
+      defaultName={`${preset.name} copy`}
+      submit="Create copy"
+      send={(body, key) => copyPreset(preset.id, body.name, key, body.message)}
+      failureOf={writeFailure}
+    />
   )
 }
 
@@ -470,60 +522,19 @@ export function RestoreDialog({
   )
 }
 
-/**
- * A fork of any preset: a manual preset that follows it and sets only its name, with an optional
- * commit message. It opens the fork when it is made.
- */
-export function ForkForm({ preset, onMade, onClose, onOff }: { preset: PresetDetail; onMade: (fork: PresetDetail) => void; onClose: () => void; onOff: () => void }) {
-  const key = useFormKey()
-  const [name, setName] = useState('')
-  const [message, setMessage] = useState('')
-  const [frozen, setFrozen] = useFrozen<CopyBody>()
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<WriteFailure | null>(null)
-  const locked = busy || frozen !== null
-  const tooLong = charCount(name.trim()) > NAME_MAX
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault()
-    const body = frozen ?? { name: name.trim(), message: messageOf(message) }
-    setBusy(true)
-    setFailure(null)
-    try {
-      onMade(await forkPreset(preset.id, body.name, key, body.message))
-    } catch (cause) {
-      const next = forkFailure(cause)
-      if (next.off) onOff()
-      else {
-        setFailure(next)
-        if (next.pending) setFrozen(body)
-      }
-      setBusy(false)
-    }
-  }
-
+/** A fork of any preset: a manual preset that follows it and sets only its name. It opens the fork when it is made. */
+export function ForkForm({ preset, ...calls }: NewPresetProps) {
   return (
-    <form aria-label="Fork this preset" onSubmit={submit} className="flex flex-col gap-2 rounded-md border p-3">
-      <p className="text-[13px] text-muted-foreground">{`The fork is a manual preset that follows ${preset.ref}. It sets only its name and takes every other value from ${preset.name} until you change it.`}</p>
-      <Input aria-label="Name of the fork" placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} disabled={locked} aria-invalid={tooLong} className="w-full sm:w-96" />
-      {tooLong && (
-        <p role="alert" className="text-[13px] text-warn">
-          {`A name is at most ${NAME_MAX} characters.`}
-        </p>
-      )}
-      <div className="w-full sm:w-[32rem]">
-        <CommitMessageField value={message} onChange={setMessage} disabled={locked} />
-      </div>
-      {failure && <Failure failure={failure} />}
-      <div className="flex items-center gap-2">
-        <Button type="submit" size="sm" disabled={busy || (frozen === null && (name.trim() === '' || tooLong || messageProblem(message) !== null))}>
-          Create fork
-        </Button>
-        <Button type="button" variant="outline" size="sm" onClick={onClose}>
-          Cancel
-        </Button>
-      </div>
-    </form>
+    <NewPresetForm
+      {...calls}
+      label="Fork this preset"
+      intro={`The fork is a manual preset that follows ${preset.ref}. It sets only its name and takes every other value from ${preset.name} until you change it.`}
+      nameLabel="Name of the fork"
+      defaultName=""
+      submit="Create fork"
+      send={(body, key) => forkPreset(preset.id, body.name, key, body.message)}
+      failureOf={forkFailure}
+    />
   )
 }
 
