@@ -259,6 +259,7 @@ describe('the preset page', () => {
       await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
       expect(await screen.findByText('Restored v1 as v3. Sent to Bambuddy.')).toBeInTheDocument()
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByText('Restored v1 as v3. Sent to Bambuddy.')).toHaveFocus())
       const v3 = await versionItem(3)
       expect(within(v3).getByText('Back to the slow one')).toBeInTheDocument()
       expect(within(v3).getByText('Current')).toBeInTheDocument()
@@ -333,11 +334,14 @@ describe('the preset page', () => {
       })
       const { user } = show(3)
       const dialog = await openRestore(user)
+      await user.type(within(dialog).getByRole('textbox', { name: 'Commit message' }), 'Back to v1')
       await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
       expect(await within(dialog).findByText('The restore has not finished yet, and it may still run. Try again: a restore is not done twice.')).toBeInTheDocument()
       await waitFor(() => expect(reads).toBe(2))
+      expect(within(dialog).getByRole('textbox', { name: 'Commit message' })).toBeDisabled()
       await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
       await waitFor(() => expect(seen).toHaveLength(2))
+      expect(seen[0]!.body).toEqual({ version: 1, expected_version: 2, message: 'Back to v1' })
       expect(seen[1]).toEqual(seen[0])
       expect(await screen.findByText(/^Restored v1 as v3/)).toBeInTheDocument()
     })
@@ -404,6 +408,46 @@ describe('the preset page', () => {
       await user.click(screen.getByRole('button', { name: 'Create copy' }))
       expect(await screen.findByRole('heading', { level: 1, name: 'My own PLA' })).toBeInTheDocument()
       expect(screen.getByText('Manual')).toBeInTheDocument()
+    })
+
+    const copyBodies = () => {
+      const seen: unknown[] = []
+      server.use(
+        http.post('/api/v1/filament/presets/:id/copy', async ({ request }) => {
+          seen.push(await request.clone().json())
+        }),
+      )
+      return seen
+    }
+
+    it("sends the copy's commit message", async () => {
+      const seen = copyBodies()
+      const { user } = show(1)
+      await user.click(await screen.findByRole('button', { name: 'Make a copy' }))
+      await user.type(screen.getByRole('textbox', { name: 'Commit message' }), 'Start from Bambu{Enter}{Enter}For the slow nozzle.')
+      await user.click(screen.getByRole('button', { name: 'Create copy' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]).toEqual({ name: 'Bambu PLA Basic @H2C 0.4 copy', message: 'Start from Bambu\n\nFor the slow nozzle.' })
+      expect(await screen.findByRole('heading', { level: 1, name: 'Bambu PLA Basic @H2C 0.4 copy' })).toBeInTheDocument()
+    })
+
+    it('sends no message with a copy when the field is empty', async () => {
+      const seen = copyBodies()
+      const { user } = show(1)
+      await user.click(await screen.findByRole('button', { name: 'Make a copy' }))
+      await user.click(screen.getByRole('button', { name: 'Create copy' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]).toEqual({ name: 'Bambu PLA Basic @H2C 0.4 copy' })
+    })
+
+    it("names the commit message's problem in the field's description", async () => {
+      const { user } = show(1)
+      await user.click(await screen.findByRole('button', { name: 'Make a copy' }))
+      const message = screen.getByRole('textbox', { name: 'Commit message' })
+      expect(message).not.toHaveAccessibleDescription(/cannot be blank/)
+      await user.type(message, '{Enter}body')
+      expect(message).toHaveAccessibleDescription(/The first line, the summary, cannot be blank\./)
+      expect(screen.getByRole('button', { name: 'Create copy' })).toBeDisabled()
     })
 
     it('offers edit only on a manual preset', async () => {
@@ -494,6 +538,19 @@ describe('the preset page', () => {
       expect(seen[0]!.body).toEqual({ expected_version: 2, set: { k: 'v' } })
     })
 
+    it('sends no message key when the message is only whitespace', async () => {
+      const seen = patchBody(() => HttpResponse.json({ changed: true, preset: detail({ id: 3, version: 3 }) }))
+      const { user } = show(3)
+      const form = await openEdit(user)
+      await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'k')
+      await user.type(within(form).getByRole('textbox', { name: 'New value' }), 'v')
+      await user.type(within(form).getByRole('textbox', { name: 'Commit message' }), '  {Enter} ')
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]!.body).toEqual({ expected_version: 2, set: { k: 'v' } })
+      expect(seen[0]!.body).not.toHaveProperty('message')
+    })
+
     it('drops an added setting with its Remove button', async () => {
       const seen = patchBody(() => HttpResponse.json({ changed: true, preset: detail({ id: 3, version: 3 }) }))
       const { user } = show(3)
@@ -550,10 +607,15 @@ describe('the preset page', () => {
       const form = await openEdit(user)
       await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'k')
       await user.type(within(form).getByRole('textbox', { name: 'New value' }), 'v')
+      await user.type(within(form).getByRole('textbox', { name: 'Commit message' }), 'Add k')
       await user.click(within(form).getByRole('button', { name: 'Save edit' }))
       expect(await within(form).findByText('The write has not finished yet, and it may still run. Try again: a copy or an edit is not done twice.')).toBeInTheDocument()
+      expect(within(form).getByRole('textbox', { name: 'Commit message' })).toBeDisabled()
+      expect(within(form).getByRole('textbox', { name: 'New value' })).toBeDisabled()
       await user.click(within(form).getByRole('button', { name: 'Save edit' }))
       await waitFor(() => expect(seen).toHaveLength(2))
+      expect(seen[1]).toEqual(seen[0])
+      expect(seen[0]!.body).toEqual({ expected_version: 2, set: { k: 'v' }, message: 'Add k' })
       expect(seen[1]!.key).toBe(seen[0]!.key)
       expect(seen[0]!.key).toBeTruthy()
       expect(await screen.findByText(/^Saved as v3/)).toBeInTheDocument()

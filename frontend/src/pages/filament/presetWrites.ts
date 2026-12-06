@@ -6,7 +6,7 @@ export interface WriteFailure {
   text: string
   /** The server has no writes yet (503 `writes_not_configured`): offer no retry. */
   off: boolean
-  /** 503 `preset_write_pending`: the write may still run, so it goes again (a copy or an edit with the same key). */
+  /** 503 `preset_write_pending`: the write may still run, so it goes again (a copy, an edit or a restore with the same key and body). */
   pending: boolean
   /** 409 `version_moved`: another edit came first. */
   moved: boolean
@@ -70,12 +70,13 @@ export function restoreFailure(cause: unknown): WriteFailure {
 /**
  * What is wrong with a commit message as typed, or null. An empty field (or one of only spaces)
  * is no message: the server writes the default one. The rules are the server's (`MESSAGE_MAX`,
- * `SUBJECT_MAX`); a field that passes here is sent as typed.
+ * `SUBJECT_MAX`, no NUL); a field that passes here is sent as typed.
  */
 export function messageProblem(text: string): string | null {
   if (isBlank(text)) return null
   const length = charCount(text)
   if (length > MESSAGE_MAX) return `A commit message is at most ${MESSAGE_MAX} characters. It has ${length}.`
+  if (text.includes('\0')) return 'A commit message cannot hold a NUL character. Take it out.'
   const subject = subjectOf(text)
   if (isBlank(subject)) return 'The first line, the summary, cannot be blank.'
   const subjectLength = charCount(subject)

@@ -151,7 +151,7 @@ function Message({ message }: { message: string }) {
   return (
     <div className="mt-1.5 flex flex-col gap-0.5 text-[13px]">
       <p className="break-words">{subject}</p>
-      {message.includes('\n') && rest.trim() !== '' && <p className="break-words whitespace-pre-line text-muted-foreground">{rest}</p>}
+      {message.includes('\n') && rest.trim() !== '' && <p className="break-words whitespace-pre-wrap text-muted-foreground">{rest}</p>}
     </div>
   )
 }
@@ -383,6 +383,13 @@ function Actions({
   const [panel, setPanel] = useState<'copy' | 'edit' | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [sending, setSending] = useState(false)
+  // A restore closes its confirm, whose opener may be gone with the old version list: the
+  // focus goes to the notice that says what the restore did.
+  const noticeRef = useRef<HTMLParagraphElement>(null)
+  const [focusNotice, setFocusNotice] = useState(0)
+  useEffect(() => {
+    if (focusNotice > 0) noticeRef.current?.focus()
+  }, [focusNotice])
 
   const writesOff = () => {
     onOff()
@@ -429,7 +436,7 @@ function Actions({
         {manual && preset.document === null && <span className="text-[13px] text-muted-foreground">The document is not in the store, so this preset cannot be edited.</span>}
       </div>
       {notice && (
-        <p role={notice.tone === 'warn' ? 'alert' : 'status'} className={cn('text-[13px]', notice.tone === 'warn' ? 'text-warn' : 'text-muted-foreground')}>
+        <p ref={noticeRef} tabIndex={-1} role={notice.tone === 'warn' ? 'alert' : 'status'} className={cn('text-[13px] outline-none', notice.tone === 'warn' ? 'text-warn' : 'text-muted-foreground')}>
           {notice.text}
         </p>
       )}
@@ -482,6 +489,7 @@ function Actions({
                 : 'That version is the same as the current one. No new version was made.',
               tone: 'ok',
             })
+            setFocusNotice((was) => was + 1)
           }}
         />
       )}
@@ -534,7 +542,7 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
   )
 }
 
-/** #7204 — one filament preset: its versions with the keys each changed, a compare of any two, the current document, and copy, edit and send again. */
+/** #7204 — one filament preset: its versions with the keys each changed, a compare of any two, the current document, and copy, edit, restore and send again. */
 export function PresetPage() {
   const { id } = useParams()
   const [load, setLoad] = useState<{ id: string | undefined; value: Load }>({ id, value: { state: 'loading' } })

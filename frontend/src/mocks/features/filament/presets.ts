@@ -294,13 +294,14 @@ function editRefusal(body: PresetEdit): Response | null {
   return null
 }
 
-/** `withMessage`: a missing or null message is left out; else a string of 1 to 2000 characters whose subject is not blank and at most 200. */
+/** `withMessage`: a missing or null message is left out; else a string of 1 to 2000 characters, with no NUL, whose subject is not blank and at most 200. */
 function messageRefusal(body: { message?: unknown }): Response | null {
   const message = body.message
   if (message === undefined || message === null) return null
   if (typeof message !== 'string') return invalid('message: not a string')
   const length = charCount(message)
   if (length < 1 || length > MESSAGE_MAX) return invalid(`message: 1 to ${MESSAGE_MAX} characters`)
+  if (message.includes('\0')) return invalid('message: holds a NUL character')
   const subject = subjectOf(message)
   if (isBlank(subject)) return invalid('message: the first line, its subject, is blank')
   if (charCount(subject) > SUBJECT_MAX) return invalid(`message: the first line, its subject, is over ${SUBJECT_MAX} characters`)

@@ -252,6 +252,7 @@ describe('the preset mocks (#7204)', () => {
         ['a blank subject', '  \nbody'],
         ['a subject over 200 characters', 's'.repeat(201)],
         ['a message over 2000 characters', `subject\n${'b'.repeat(2000)}`],
+        ['a message with a NUL', 'subject\nb\0dy'],
       ])('refuse %s as invalid_input on a copy, an edit and a restore', async (_what, message) => {
         for (const call of [
           () => copyPreset(3, 'x', 'k', message),

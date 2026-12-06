@@ -1,5 +1,5 @@
 import { useId, useMemo, useRef, useState } from 'react'
-import { copyPreset, editPreset, restorePreset, SUBJECT_MAX, subjectOf, type PresetDetail, type PresetEdit, type PresetEdited, type PresetVersion } from '../../api/filamentPresets'
+import { copyPreset, editPreset, restorePreset, SUBJECT_MAX, subjectOf, type PresetDetail, type PresetEdit, type PresetEdited, type PresetRestore, type PresetVersion } from '../../api/filamentPresets'
 import { QueryBox, type QueryField } from '../../components/search/QueryBox'
 import {
   AlertDialog,
@@ -38,6 +38,13 @@ const hasEmptyItem = (value: string | string[]) => Array.isArray(value) && value
 /** One key for each opened form. A retry after a 503 sends it again, so the server runs the write once. */
 const useFormKey = () => useState(() => crypto.randomUUID())[0]
 
+/**
+ * The body a form sent when the server answered 503 `preset_write_pending`: the write may still
+ * run under the form's key, so the form locks its fields and a retry sends this body again, never
+ * a changed one (which the key would refuse as `idempotency_key_reused`).
+ */
+const useFrozen = <Body,>() => useState<Body | null>(null)
+
 function Failure({ failure }: { failure: WriteFailure }) {
   return (
     <p role="alert" className="text-[13px] text-warn">
@@ -64,7 +71,7 @@ function CommitMessageField({ value, onChange, disabled }: { value: string; onCh
         rows={2}
         disabled={disabled}
         aria-invalid={problem !== null}
-        aria-describedby={`${id}-hint`}
+        aria-describedby={problem ? `${id}-hint ${id}-problem` : `${id}-hint`}
         onChange={(event) => onChange(event.target.value)}
         className="min-h-14 text-[13px]"
       />
@@ -72,7 +79,7 @@ function CommitMessageField({ value, onChange, disabled }: { value: string; onCh
         {`The first line is the summary, at most ${SUBJECT_MAX} characters. Leave it empty for the default message.`}
       </p>
       {problem && (
-        <p role="alert" className="text-warn">
+        <p id={`${id}-problem`} role="alert" className="text-warn">
           {problem}
         </p>
       )}
@@ -80,23 +87,35 @@ function CommitMessageField({ value, onChange, disabled }: { value: string; onCh
   )
 }
 
-/** A manual copy of any preset, under a name the person gives. It opens the copy when it is made. */
+interface CopyBody {
+  name: string
+  message: string | undefined
+}
+
+/** A manual copy of any preset, under a name the person gives, with an optional commit message. It opens the copy when it is made. */
 export function CopyForm({ preset, onMade, onClose, onOff }: { preset: PresetDetail; onMade: (copy: PresetDetail) => void; onClose: () => void; onOff: () => void }) {
   const key = useFormKey()
   const [name, setName] = useState(`${preset.name} copy`)
+  const [message, setMessage] = useState('')
+  const [frozen, setFrozen] = useFrozen<CopyBody>()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<WriteFailure | null>(null)
+  const locked = busy || frozen !== null
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
+    const body = frozen ?? { name: name.trim(), message: messageOf(message) }
     setBusy(true)
     setFailure(null)
     try {
-      onMade(await copyPreset(preset.id, name.trim(), key))
+      onMade(await copyPreset(preset.id, body.name, key, body.message))
     } catch (cause) {
       const next = writeFailure(cause)
       if (next.off) onOff()
-      else setFailure(next)
+      else {
+        setFailure(next)
+        if (next.pending) setFrozen(body)
+      }
       setBusy(false)
     }
   }
@@ -104,16 +123,19 @@ export function CopyForm({ preset, onMade, onClose, onOff }: { preset: PresetDet
   return (
     <form aria-label="Make a copy" onSubmit={submit} className="flex flex-col gap-2 rounded-md border p-3">
       <p className="text-[13px] text-muted-foreground">The copy is a manual preset with the same settings. You can edit it.</p>
-      <div className="flex flex-wrap items-center gap-2">
-        <Input aria-label="Name of the copy" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} className="w-full sm:w-96" />
-        <Button type="submit" size="sm" disabled={busy || name.trim() === ''}>
+      <Input aria-label="Name of the copy" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} disabled={locked} className="w-full sm:w-96" />
+      <div className="w-full sm:w-[32rem]">
+        <CommitMessageField value={message} onChange={setMessage} disabled={locked} />
+      </div>
+      {failure && <Failure failure={failure} />}
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="sm" disabled={busy || (frozen === null && (name.trim() === '' || messageProblem(message) !== null))}>
           Create copy
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={onClose}>
           Cancel
         </Button>
       </div>
-      {failure && <Failure failure={failure} />}
     </form>
   )
 }
@@ -148,8 +170,10 @@ export function EditForm({
   const nextAddedId = useRef(1)
   const [filter, setFilter] = useState('')
   const [message, setMessage] = useState('')
+  const [frozen, setFrozen] = useFrozen<PresetEdit>()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<WriteFailure | null>(null)
+  const locked = frozen !== null
 
   const body = useMemo<PresetEdit>(() => {
     const set: Record<string, string | string[]> = {}
@@ -179,15 +203,19 @@ export function EditForm({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
+    const sent = frozen ?? body
     setBusy(true)
     setFailure(null)
     try {
-      onSaved(await editPreset(preset.id, body, key))
+      onSaved(await editPreset(preset.id, sent, key))
     } catch (cause) {
       const next = writeFailure(cause)
       if (next.off) onOff()
       else if (next.moved) onMoved(next)
-      else setFailure(next)
+      else {
+        setFailure(next)
+        if (next.pending) setFrozen(sent)
+      }
       setBusy(false)
     }
   }
@@ -207,7 +235,7 @@ export function EditForm({
       <p className="text-[13px] text-muted-foreground">A saved edit makes a new version. Put one item on each line to set a list.</p>
       <label className="flex flex-col gap-1 text-[13px]">
         <span className="font-medium">Name</span>
-        <Input aria-label="Name" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} className="w-full sm:w-96" />
+        <Input aria-label="Name" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} disabled={locked} className="w-full sm:w-96" />
       </label>
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-3">
@@ -231,7 +259,7 @@ export function EditForm({
                         <Textarea
                           aria-label={`Value of ${field}`}
                           value={values[field] ?? toText(value)}
-                          disabled={gone}
+                          disabled={gone || locked}
                           rows={1}
                           onChange={(event) => setValues((was) => ({ ...was, [field]: event.target.value }))}
                           className="min-h-8 py-1 font-mono text-[13px]"
@@ -242,7 +270,7 @@ export function EditForm({
                     </td>
                     <td className="px-2 py-1.5">
                       <label className="flex items-center gap-1.5 whitespace-nowrap">
-                        <Checkbox aria-label={`Remove ${field}`} checked={gone} onCheckedChange={(on) => toggle(field, on === true)} />
+                        <Checkbox aria-label={`Remove ${field}`} checked={gone} disabled={locked} onCheckedChange={(on) => toggle(field, on === true)} />
                         Remove
                       </label>
                     </td>
@@ -262,15 +290,15 @@ export function EditForm({
         <span className="text-[13px] font-medium">Add a setting</span>
         {added.map((row) => (
           <div key={row.id} className="flex flex-wrap items-start gap-2">
-            <Input aria-label="New key" placeholder="Key" value={row.key} onChange={(event) => setAddedRow(row.id, { key: event.target.value })} className="w-full font-mono sm:w-64" />
-            <Textarea aria-label="New value" placeholder="Value" value={row.value} rows={1} onChange={(event) => setAddedRow(row.id, { value: event.target.value })} className="min-h-8 w-full py-1 font-mono text-[13px] sm:w-64" />
-            <Button type="button" variant="outline" size="sm" aria-label={`Remove setting ${row.key.trim() || 'new setting'}`} onClick={() => setAdded((was) => was.filter((one) => one.id !== row.id))}>
+            <Input aria-label="New key" placeholder="Key" value={row.key} disabled={locked} onChange={(event) => setAddedRow(row.id, { key: event.target.value })} className="w-full font-mono sm:w-64" />
+            <Textarea aria-label="New value" placeholder="Value" value={row.value} rows={1} disabled={locked} onChange={(event) => setAddedRow(row.id, { value: event.target.value })} className="min-h-8 w-full py-1 font-mono text-[13px] sm:w-64" />
+            <Button type="button" variant="outline" size="sm" disabled={locked} aria-label={`Remove setting ${row.key.trim() || 'new setting'}`} onClick={() => setAdded((was) => was.filter((one) => one.id !== row.id))}>
               Remove
             </Button>
           </div>
         ))}
         <div>
-          <Button type="button" variant="outline" size="sm" onClick={() => setAdded((was) => [...was, { id: nextAddedId.current++, key: '', value: '' }])}>
+          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => setAdded((was) => [...was, { id: nextAddedId.current++, key: '', value: '' }])}>
             Add another
           </Button>
         </div>
@@ -281,11 +309,11 @@ export function EditForm({
         </p>
       ))}
       <div className="w-full sm:w-[32rem]">
-        <CommitMessageField value={message} onChange={setMessage} />
+        <CommitMessageField value={message} onChange={setMessage} disabled={locked} />
       </div>
       {failure && <Failure failure={failure} />}
       <div className="flex items-center gap-2">
-        <Button type="submit" size="sm" disabled={busy || nothing || badMessage || name.trim() === '' || emptyItems.length > 0}>
+        <Button type="submit" size="sm" disabled={busy || (!locked && (nothing || badMessage || name.trim() === '' || emptyItems.length > 0))}>
           Save edit
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={onClose}>
@@ -304,7 +332,8 @@ export interface RestoreTarget {
 
 /**
  * The confirm of a restore, with an optional commit message. One key for each opened dialog, and
- * its target fixed when it opens, so a retry after a 503 is the same write and runs once.
+ * its target fixed when it opens; after a 503 the message is locked too (`useFrozen`), so a retry
+ * is the same write and runs once. A restore that lands leaves the focus to the page's notice.
  */
 export function RestoreDialog({
   presetId,
@@ -326,24 +355,32 @@ export function RestoreDialog({
 }) {
   const key = useFormKey()
   const [message, setMessage] = useState('')
+  const [frozen, setFrozen] = useFrozen<PresetRestore>()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<WriteFailure | null>(null)
+  const restored = useRef(false)
   const old = target.version
   const summary = old.message === null ? null : subjectOf(old.message)
 
   const restore = async () => {
+    const typed = messageOf(message)
+    const body = frozen ?? { version: old.version, expected_version: target.expected, ...(typed === undefined ? {} : { message: typed }) }
     setBusy(true)
     setFailure(null)
-    const sent = messageOf(message)
     try {
-      onRestored(await restorePreset(presetId, { version: old.version, expected_version: target.expected, ...(sent === undefined ? {} : { message: sent }) }, key))
+      const done = await restorePreset(presetId, body, key)
+      restored.current = true
+      onRestored(done)
     } catch (cause) {
       const next = restoreFailure(cause)
       if (next.off) onOff()
       else if (next.moved) onMoved(next)
       else {
         setFailure(next)
-        if (next.pending) onPending()
+        if (next.pending) {
+          setFrozen(body)
+          onPending()
+        }
       }
       setBusy(false)
     }
@@ -351,7 +388,12 @@ export function RestoreDialog({
 
   return (
     <AlertDialog open onOpenChange={(open) => !open && !busy && onClose()}>
-      <AlertDialogContent className="data-[size=default]:sm:max-w-md">
+      <AlertDialogContent
+        className="data-[size=default]:sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (restored.current) event.preventDefault()
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>{`Restore v${old.version}?`}</AlertDialogTitle>
           <AlertDialogDescription>
@@ -359,11 +401,11 @@ export function RestoreDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         {summary && <p className="border-l-2 pl-2 text-[13px] text-muted-foreground">{summary}</p>}
-        <CommitMessageField value={message} onChange={setMessage} disabled={busy} />
+        <CommitMessageField value={message} onChange={setMessage} disabled={busy || frozen !== null} />
         {failure && <Failure failure={failure} />}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-          <Button type="button" disabled={busy || messageProblem(message) !== null} onClick={restore}>
+          <Button type="button" disabled={busy || (frozen === null && messageProblem(message) !== null)} onClick={restore}>
             Restore
           </Button>
         </AlertDialogFooter>
